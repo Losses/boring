@@ -1106,7 +1106,7 @@ class RustClosureBorrowPass {
 	}
 
 	static function isKnownMutatingMethod(name:String):Bool {
-		return name == "push" || name == "pop" || name == "insert" || name == "remove"
+		return name == "push" || name == "pop" || name == "shift" || name == "unshift" || name == "insert" || name == "remove"
 			|| name == "clear" || name == "sort" || name == "sort_by" || name == "reverse"
 			|| name == "retain" || name == "truncate" || name == "extend" || name == "swap"
 			|| name == "drain" || name == "put" || name == "set" || name == "add"

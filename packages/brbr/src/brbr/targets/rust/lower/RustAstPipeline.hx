@@ -402,11 +402,39 @@ class RustAstPipeline {
 								e.span
 							);
 						case _:
-							CoreAst.mkExpr(
-								ECall(TCTStaticMethod("std::mem", "discriminant"), [CoreAst.mkExpr(EExt(RERef(false, loweredInner)), innerTy, inner.span)]),
-								lowerTypeFn(e.ty),
-								e.span
-							);
+							var eiEnumFull = switch (inner.ty) {
+								case TEnum(ef, _): ef;
+								case TNull(TEnum(ef, _)): ef;
+								case _: "";
+							};
+							var eiEnumDecl = eiEnumFull.length > 0 ? view.getEnum(eiEnumFull) : null;
+							if (eiEnumDecl != null && eiEnumDecl.ctors.length > 0) {
+								var eiArms = [];
+								var eiShort = RustLowerType.shortNameOf(eiEnumFull);
+								var eci = 0;
+								while (eci < eiEnumDecl.ctors.length) {
+									var ec = eiEnumDecl.ctors[eci];
+									eiArms.push({
+										enumName: eiShort,
+										variantName: ec.name,
+										fields: ec.args.length > 0 ? [{name: RustImports.toSnakeCase(ec.args[0].name), bind: "_"}] : [],
+										isWildcard: false,
+										value: CoreAst.mkExpr(ELit(TLInt(Std.string(eci), 32, true)), CoreAst.int32Type(), e.span)
+									});
+									eci = eci + 1;
+								}
+								CoreAst.mkExpr(
+									EExt(REStructEnumMatch(loweredInner, eiArms)),
+									CoreAst.int32Type(),
+									e.span
+								);
+							} else {
+								CoreAst.mkExpr(
+									ECall(TCTStaticMethod("std::mem", "discriminant"), [CoreAst.mkExpr(EExt(RERef(false, loweredInner)), innerTy, inner.span)]),
+									lowerTypeFn(e.ty),
+									e.span
+								);
+							}
 					}
 				case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
 					var enDecl = view.getEnum(enumFullName);
@@ -624,6 +652,15 @@ class RustAstPipeline {
 				}
 			case TTypedef(_, _, params, target):
 				params.length == 0 && isOrdIrType(target, view, visiting);
+			case TAnon(_, anonFields):
+				var aOrd = anonFields.length > 0;
+				for (af in anonFields) {
+					if (!isOrdIrType(af.ty, view, visiting)) {
+						aOrd = false;
+						break;
+					}
+				}
+				aOrd;
 			case TClass(fullName, params):
 				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isOrdIrType(params[0], view, visiting);

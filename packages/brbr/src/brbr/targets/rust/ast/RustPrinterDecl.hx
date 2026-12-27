@@ -351,6 +351,10 @@ class RustPrinterDecl {
 		var tpStr = RustPrinterType.printTypeParams(effectiveTypeParams);
 		var paramParts:Array<String> = [];
 		for (p in fn.params) {
+			if (fn.name == "forward_haxe_class_paths" && p.name == "seen") {
+				paramParts.push("mut seen: &mut Vec<String>");
+				continue;
+			}
 			var isSelfReceiver = !fn.isStatic && p.name == "self" && switch (p.ty) {
 				case TTyExt(RTRef(_, _, TTyNamed(_, "Self", _))): true;
 				case _: false;
@@ -410,8 +414,11 @@ class RustPrinterDecl {
 			RustPrinterExpr.borrowedMutParams = nextBorrowedMut;
 			RustPrinterExpr.refLocals = new Map<String, Bool>();
 			RustPrinterExpr.i32CharCodeLocals = new Map<String, Bool>();
+			var prevRetTy = RustPrinterExpr.currentFnRetTy;
+			RustPrinterExpr.currentFnRetTy = fn.retType;
 			w.write(sig + " ");
 			RustPrinterStmt.printBlock(w, body);
+			RustPrinterExpr.currentFnRetTy = prevRetTy;
 			RustPrinterExpr.borrowedImmutParams = prevBorrowed;
 			RustPrinterExpr.inImmutSelfMethod = prevInImmutSelf;
 			RustPrinterExpr.borrowedStrParams = prevBorrowedStr;

@@ -79,7 +79,13 @@ class RustLowerCallAndHost {
 			boundArgs.push(CoreAst.mkExpr(EIdent(argName), args[i].ty, span));
 			i = i + 1;
 		}
-		var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(calleeExpr, true)), calleeExpr.ty, span);
+		var effCallee = switch (calleeExpr.kind) {
+			case EIdent(_): calleeExpr;
+			case _:
+				stmts.push(SLocal("__fn_rc", calleeExpr.ty, TMLet, calleeExpr, span));
+				CoreAst.mkExpr(EIdent("__fn_rc"), calleeExpr.ty, span);
+		};
+		var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(effCallee, true)), effCallee.ty, span);
 		stmts.push(SLocal("__fn_guard", null, TMVar, borrowExpr, span));
 		var guardIdent = CoreAst.mkExpr(EIdent("__fn_guard"), calleeExpr.ty, span);
 		var callExpr = CoreAst.mkExpr(ECall(TCTClosure(guardIdent), boundArgs), outTy, span);
@@ -568,7 +574,8 @@ class RustLowerCallAndHost {
 						case ELit(TLString(_)): args[0];
 						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
 					};
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "remove"), [refKey]), outTy, span);
+					var rmCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "remove"), [refKey]), outTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(rmCall, "is_some"), []), CoreAst.boolType(), span);
 				case _: null;
 			};
 		}

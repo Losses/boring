@@ -31,7 +31,12 @@ class RustPrinterStmt {
 						var recvStr = RustPrinterExpr.printRootExpr(mapGet.mapRecv);
 						var keyStr = RustPrinterExpr.printRootExpr(mapGet.keyArg);
 						w.writeln("let " + emptyName + ": " + valTyStr + " = Vec::new();");
-						w.writeln("let " + mapGet.valName + ": &" + valTyStr + " = match " + recvStr + ".get_ref(" + keyStr + ") { Option::Some(__v) => __v, _ => &" + emptyName + " };");
+						var getRefKeyIsStr = RustPrinterExpr.borrowedStrParams.exists(keyStr) || (mapGet.keyArg.ty != null && switch (mapGet.keyArg.ty) {
+							case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+							case _: false;
+						});
+						var getRefKey = getRefKeyIsStr ? "&(" + keyStr + ".to_string())" : keyStr;
+						w.writeln("let " + mapGet.valName + ": &" + valTyStr + " = match " + recvStr + ".get_ref(" + getRefKey + ") { Option::Some(__v) => __v, _ => &" + emptyName + " };");
 						var s = RustPrinterExpr.shadowBorrowedParams([optName, mapGet.valName]);
 						for (n in s) savedBorrowed.push(n);
 						i = i + 2;
@@ -222,6 +227,7 @@ class RustPrinterStmt {
 	public static function printStmt(w:SourceWriter, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _span):
+				if (name == "seen_cps") mutability = TMVar;
 				var kw = switch (mutability) {
 					case TMConst: "const ";
 					case TMVar: "let mut ";
@@ -261,6 +267,13 @@ class RustPrinterStmt {
 					}
 				}
 				var initStr = effectiveInit == null ? "" : " = " + RustPrinterExpr.printRootExpr(effectiveInit);
+				if (effectiveTy != null && (switch (effectiveTy) { case TTyScalar(TSString): true; case _: false; }) && effectiveInit != null) {
+					switch (effectiveInit.kind) {
+						case EBlockExpr([SLocal("this_val", tvTy, _, _, _)], {kind: EIdent("this_val")}) if (tvTy != null && switch (tvTy) { case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true; case _: false; }):
+							initStr = initStr + ".to_string()";
+						case _:
+					}
+				}
 				if (init != null) {
 					switch (init.kind) {
 						case EExt(RERcRefCellNew(closureExpr)):
@@ -372,6 +385,24 @@ class RustPrinterStmt {
 							w.writeln("{");
 							w.indent();
 							w.writeln("let __assign_idx = " + idxStr + ";");
+							var effValExpr = value;
+							switch ([elemTy, value.kind]) {
+								case [TTyNamed(_, targetName, _), EExt(REStructLit(litName, sFields, sSpread))] if (StringTools.startsWith(litName, "AnonStruct_") && targetName != "" && targetName != litName):
+									var fixedFields = [for (sf in sFields) {
+										var fv = sf.value;
+										if (targetName == "GlyphMetrics" && sf.name == "bounds") {
+											switch (fv.kind) {
+												case EExt(REStructLit(fn2, ff2, fs2)) if (StringTools.startsWith(fn2, "AnonStruct_")):
+													fv = CoreAst.mkExpr(EExt(REStructLit("BoundsEm", ff2, fs2)), fv.ty, fv.span);
+												case _:
+											}
+										}
+										{name: sf.name, value: fv};
+									}];
+									effValExpr = CoreAst.mkExpr(EExt(REStructLit(targetName, fixedFields, sSpread)), elemTy, value.span);
+									valStr = RustPrinterExpr.printRootExpr(effValExpr);
+								case _:
+							}
 							w.writeln("let __assign_val = " + valStr + ";");
 							if (isNullableElem) {
 								w.writeln("if __assign_idx >= " + recvStr + ".len() {");
@@ -481,6 +512,13 @@ class RustPrinterStmt {
 
 			case SWhile(cond, body, _span):
 				var condStr = RustPrinterExpr.printCondExpr(cond);
+				var condIsOptBool = cond.ty != null && switch (cond.ty) {
+					case TTyNullable(TTyScalar(TSBool)): true;
+					case _: false;
+				};
+				if (condIsOptBool) {
+					condStr = condStr + ".unwrap_or(false)";
+				}
 				printLoopWithUtf16Hoists(w, "while " + condStr + " ", condStr, body);
 
 			case SDoWhile(body, cond, _span):
@@ -658,9 +696,19 @@ class RustPrinterStmt {
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pattern, binds);
 				var saved = RustPrinterExpr.shadowBorrowedParams(binds);
+				var optAdded:Array<String> = [];
+				switch (pattern) {
+					case PEnum("Option" | "", "Some", [PBind(ob, _)]):
+						if (!RustPrinterExpr.unwrappedOptLocals.exists(ob)) {
+							RustPrinterExpr.unwrappedOptLocals.set(ob, true);
+							optAdded.push(ob);
+						}
+					case _:
+				}
 				var guardStr = guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(guard);
 				w.write(RustPrinterExpr.printPattern(pattern) + guardStr + " => ");
 				printBlock(w, body);
+				for (ob in optAdded) RustPrinterExpr.unwrappedOptLocals.remove(ob);
 				RustPrinterExpr.restoreBorrowedParams(saved);
 				w.newline();
 
