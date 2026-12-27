@@ -701,7 +701,7 @@ func boringTestResultsPath() -> String {
 
 func boringTestMakeDir(_ dirPath: String) {
     #if canImport(Glibc) || canImport(Darwin)
-    _ = mkdir(dirPath, 0777)
+    _ = mkdir(dirPath, 0o777)
     #elseif canImport(CRT)
     _ = _mkdir(dirPath)
     #endif

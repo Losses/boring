@@ -1008,6 +1008,12 @@ class SwiftBackendTests {
 		// 2. String.fromCharCode lowers to boringFromCharCode (no UnicodeScalar force unwrap)
 		var helpers = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
 		assert(contains(helpers, "public func boringFromCharCode("), "TastHelpers emits boringFromCharCode");
+		assert(contains(helpers, "public let boringAsciiChars: [String]"), "TastHelpers emits boringAsciiChars ASCII table");
+		assert(contains(helpers, "if u < 128 { return boringAsciiChars[Int(u)] }"), "boringFromCharCode uses ASCII table fast path");
+		assert(contains(helpers, "public func get_length() -> Int32 { return boringStrLen(self) }"), "get_length routes through boringStrLen");
+		var testRuntime = SwiftRuntime.testHostSource();
+		assert(contains(testRuntime, "mkdir(dirPath, 0o777)"), "Swift test runtime uses octal 0o777 for mkdir");
+		assert(!contains(testRuntime, "mkdir(dirPath, 0777)"), "Swift test runtime does not use decimal 0777 for mkdir");
 		assert(contains(helpers, "public func boringRange("), "TastHelpers emits boringRange");
 		assert(contains(helpers, "public func boringArraySet<T>("), "TastHelpers emits boringArraySet");
 
