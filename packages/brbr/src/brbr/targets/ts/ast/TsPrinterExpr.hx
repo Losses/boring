@@ -127,8 +127,16 @@ class TsPrinterExpr {
 				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer) + "." + name;
 			case EIndex(recv, index):
 				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+				var recvBang = switch (recv.ty) {
+					case TTyNullable(_):
+						switch (recv.kind) {
+							case EExt(TENonNullAssert(_)): "";
+							case _: "!";
+						}
+					case _: "";
+				};
 				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer)
-					+ "[" + printExprInner(index, writer) + "]";
+					+ recvBang + "[" + printExprInner(index, writer) + "]";
 			case ECall(target, args):
 				printCall(target, args, writer);
 			case EUnary(op, operand):
@@ -146,6 +154,28 @@ class TsPrinterExpr {
 				var parent = PrecedenceTable.lookup(TTTypeScript, pop);
 				var leftText = printExprWithParent(left, parent, pop, PSLeft, null, writer);
 				var rightText = printExprWithParent(right, parent, pop, PSRight, null, writer);
+				var isNumBin = switch (op) {
+					case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: true;
+					case _: false;
+				};
+				if (isNumBin) {
+					switch (left.ty) {
+						case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)):
+							switch (left.kind) {
+								case EExt(TENonNullAssert(_)):
+								case _: leftText = leftText + "!";
+							}
+						case _:
+					}
+					switch (right.ty) {
+						case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)):
+							switch (right.kind) {
+								case EExt(TENonNullAssert(_)):
+								case _: rightText = rightText + "!";
+							}
+						case _:
+					}
+				}
 				leftText + " " + binOpText(op) + " " + rightText;
 			case EArrayLit(elems):
 				"[" + joinExprs(elems, writer) + "]";

@@ -211,7 +211,12 @@ class TsAstPasses {
 		if (fn.body == null) {
 			return fn;
 		}
-		var withConst = inferConstStmts(fn.body);
+		var paramScope:Array<String> = [];
+		for (p in fn.params) {
+			paramScope.push(p.name);
+		}
+		var renamed = renameSelfShadowedStmts(fn.body, paramScope);
+		var withConst = inferConstStmts(renamed);
 		var simplified = optStmtList(withConst);
 		return {
 			name: fn.name,
@@ -1259,7 +1264,19 @@ class TsAstPasses {
 		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		hoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
 	):Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> {
-		return switch (e.kind) {
+		var kind = switch (e.kind) {
+			case EBlockExpr(outerStmts, tail) if (tail != null):
+				switch (tail.kind) {
+					case EBlockExpr(tailStmts, null):
+						var combined:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						for (os in outerStmts) combined.push(os);
+						for (ts in tailStmts) combined.push(ts);
+						EBlockExpr(combined, null);
+					case _: e.kind;
+				}
+			case _: e.kind;
+		};
+		return switch (kind) {
 			case EBlockExpr(stmts, resultExpr) if (resultExpr != null && stmts.length >= 2):
 				var sLen = stmts.length;
 				switch (stmts[sLen - 1]) {
@@ -2408,5 +2425,206 @@ class TsAstPasses {
 						for (e in exprs) collectFromExpr(e, keys);
 				}
 		}
+	}
+
+	static function nameInStringScope(name:String, scope:Array<String>):Bool {
+		var i = scope.length - 1;
+		while (i >= 0) {
+			if (scope[i] == name) return true;
+			i = i - 1;
+		}
+		return false;
+	}
+
+	static function exprUsesIdent(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		name:String
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(n): n == name;
+			case EBinary(_, l, r): exprUsesIdent(l, name) || exprUsesIdent(r, name);
+			case EUnary(_, inner): exprUsesIdent(inner, name);
+			case ECast(inner, _, _): exprUsesIdent(inner, name);
+			case EField(recv, _): exprUsesIdent(recv, name);
+			case EIndex(recv, idx): exprUsesIdent(recv, name) || exprUsesIdent(idx, name);
+			case ECond(c, t, e): exprUsesIdent(c, name) || exprUsesIdent(t, name) || exprUsesIdent(e, name);
+			case EArrayLit(elems):
+				var found = false;
+				for (el in elems) if (exprUsesIdent(el, name)) { found = true; break; }
+				found;
+			case ECall(target, args):
+				var found = switch (target) {
+					case TCTMethod(recv, _): exprUsesIdent(recv, name);
+					case TCTClosure(callee): exprUsesIdent(callee, name);
+					case _: false;
+				};
+				if (!found) {
+					for (a in args) if (exprUsesIdent(a, name)) { found = true; break; }
+				}
+				found;
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(inner), TETypeof(inner), TEMathFround(inner), TEIncDec(inner, _, _), TERelNullEq(inner, _):
+						exprUsesIdent(inner, name);
+					case TEInstanceOf(l, r), TENullishCoalesce(l, r), TEStrictEq(l, r, _):
+						exprUsesIdent(l, name) || exprUsesIdent(r, name);
+					case TEOptionalChain(recv, _): exprUsesIdent(recv, name);
+					case TEInlineObjectLit(fields):
+						var found = false;
+						for (f in fields) if (exprUsesIdent(f.value, name)) { found = true; break; }
+						found;
+					case TERuntimeHelperCall(_, args) | TETemplateLit(_, args):
+						var found = false;
+						for (a in args) if (exprUsesIdent(a, name)) { found = true; break; }
+						found;
+				}
+			case _: false;
+		};
+	}
+
+	static function renameIdentInExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		oldName:String,
+		newName:String
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		var kind = switch (expr.kind) {
+			case EIdent(n): EIdent(n == oldName ? newName : n);
+			case EBinary(op, l, r): EBinary(op, renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName));
+			case EUnary(op, inner): EUnary(op, renameIdentInExpr(inner, oldName, newName));
+			case ECast(inner, ty, kind): ECast(renameIdentInExpr(inner, oldName, newName), ty, kind);
+			case EField(recv, field): EField(renameIdentInExpr(recv, oldName, newName), field);
+			case EIndex(recv, idx): EIndex(renameIdentInExpr(recv, oldName, newName), renameIdentInExpr(idx, oldName, newName));
+			case ECond(c, t, e): ECond(renameIdentInExpr(c, oldName, newName), renameIdentInExpr(t, oldName, newName), renameIdentInExpr(e, oldName, newName));
+			case EArrayLit(elems):
+				EArrayLit([for (el in elems) renameIdentInExpr(el, oldName, newName)]);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(renameIdentInExpr(recv, oldName, newName), m);
+					case TCTClosure(callee): TCTClosure(renameIdentInExpr(callee, oldName, newName));
+					case _: target;
+				};
+				ECall(nt, [for (a in args) renameIdentInExpr(a, oldName, newName)]);
+			case EExt(ext):
+				var next = switch (ext) {
+					case TENonNullAssert(inner): TENonNullAssert(renameIdentInExpr(inner, oldName, newName));
+					case TETypeof(inner): TETypeof(renameIdentInExpr(inner, oldName, newName));
+					case TEMathFround(inner): TEMathFround(renameIdentInExpr(inner, oldName, newName));
+					case TEIncDec(inner, isInc, isPost): TEIncDec(renameIdentInExpr(inner, oldName, newName), isInc, isPost);
+					case TERelNullEq(inner, neg): TERelNullEq(renameIdentInExpr(inner, oldName, newName), neg);
+					case TEInstanceOf(l, r): TEInstanceOf(renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName));
+					case TENullishCoalesce(l, r): TENullishCoalesce(renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName));
+					case TEStrictEq(l, r, neg): TEStrictEq(renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName), neg);
+					case TEOptionalChain(recv, path): TEOptionalChain(renameIdentInExpr(recv, oldName, newName), path);
+					case TEInlineObjectLit(fields):
+						TEInlineObjectLit([for (f in fields) {name: f.name, value: renameIdentInExpr(f.value, oldName, newName), isShorthand: f.isShorthand}]);
+					case TERuntimeHelperCall(k, args):
+						TERuntimeHelperCall(k, [for (a in args) renameIdentInExpr(a, oldName, newName)]);
+					case TETemplateLit(parts, args):
+						TETemplateLit(parts, [for (a in args) renameIdentInExpr(a, oldName, newName)]);
+				};
+				EExt(next);
+			case _: expr.kind;
+		};
+		return {kind: kind, ty: expr.ty, span: expr.span};
+	}
+
+	static function renameIdentInStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		oldName:String,
+		newName:String
+	):{stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>, shadowed:Bool} {
+		return switch (stmt) {
+			case SLocal(n, ty, m, init, sp):
+				var ni = init != null ? renameIdentInExpr(init, oldName, newName) : null;
+				{stmt: SLocal(n, ty, m, ni, sp), shadowed: n == oldName};
+			case SReturn(e, sp):
+				{stmt: SReturn(e != null ? renameIdentInExpr(e, oldName, newName) : null, sp), shadowed: false};
+			case SAssign(t, op, v, sp):
+				{stmt: SAssign(renameIdentInExpr(t, oldName, newName), op, renameIdentInExpr(v, oldName, newName), sp), shadowed: false};
+			case SExpr(e, sp):
+				{stmt: SExpr(renameIdentInExpr(e, oldName, newName), sp), shadowed: false};
+			case SIf(c, tb, eb, sp):
+				{stmt: SIf(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(tb, oldName, newName), eb != null ? renameIdentInStmts(eb, oldName, newName) : null, sp), shadowed: false};
+			case SBlock(b, sp):
+				{stmt: SBlock(renameIdentInStmts(b, oldName, newName), sp), shadowed: false};
+			case SWhile(c, b, sp):
+				{stmt: SWhile(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(b, oldName, newName), sp), shadowed: false};
+			case _:
+				{stmt: stmt, shadowed: false};
+		};
+	}
+
+	static function renameIdentInStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		oldName:String,
+		newName:String
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var stopped = false;
+		for (st in stmts) {
+			if (stopped) {
+				out.push(st);
+				continue;
+			}
+			var rw = renameIdentInStmt(st, oldName, newName);
+			out.push(rw.stmt);
+			if (rw.shadowed) stopped = true;
+		}
+		return out;
+	}
+
+	static function renameSelfShadowedStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		parentScope:Array<String>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var work = stmts.copy();
+		var scope = parentScope.copy();
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var si = 0;
+		while (si < work.length) {
+			var stmt = work[si];
+			var nextStmt = switch (stmt) {
+				case SLocal(name, ty, mut, init, sp):
+					var effName = name;
+					if (init != null && nameInStringScope(name, scope) && exprUsesIdent(init, name)) {
+						var suffix = 1;
+						while (nameInStringScope(name + "__" + suffix, scope)) suffix = suffix + 1;
+						effName = name + "__" + suffix;
+						var rj = si + 1;
+						while (rj < work.length) {
+							var rw = renameIdentInStmt(work[rj], name, effName);
+							work[rj] = rw.stmt;
+							if (rw.shadowed) break;
+							rj = rj + 1;
+						}
+					}
+					scope.push(effName);
+					SLocal(effName, ty, mut, init, sp);
+				case SBlock(b, sp):
+					SBlock(renameSelfShadowedStmts(b, scope), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, renameSelfShadowedStmts(tb, scope), eb != null ? renameSelfShadowedStmts(eb, scope) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, renameSelfShadowedStmts(b, scope), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(renameSelfShadowedStmts(b, scope), c, sp);
+				case SForIter(n, it, b, sp):
+					var inner = scope.copy();
+					inner.push(n);
+					SForIter(n, it, renameSelfShadowedStmts(b, inner), sp);
+				case SForRange(n, st, en, inc, b, sp):
+					var inner = scope.copy();
+					inner.push(n);
+					SForRange(n, st, en, inc, renameSelfShadowedStmts(b, inner), sp);
+				case STryCatch(tb, en, et, cb, fb, sp):
+					var cScope = scope.copy();
+					if (en != null) cScope.push(en);
+					STryCatch(renameSelfShadowedStmts(tb, scope), en, et, renameSelfShadowedStmts(cb, cScope), fb != null ? renameSelfShadowedStmts(fb, scope) : null, sp);
+				case _: stmt;
+			};
+			out.push(nextStmt);
+			si = si + 1;
+		}
+		return out;
 	}
 }

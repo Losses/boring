@@ -83,7 +83,13 @@ class RustLowerCallAndHost {
 			boundArgs.push(CoreAst.mkExpr(EIdent(argName), args[i].ty, span));
 			i = i + 1;
 		}
-		var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(calleeExpr, true)), calleeExpr.ty, span);
+		var effCallee = switch (calleeExpr.kind) {
+			case EIdent(_): calleeExpr;
+			case _:
+				stmts.push(SLocal("__fn_rc", calleeExpr.ty, TMLet, calleeExpr, span));
+				CoreAst.mkExpr(EIdent("__fn_rc"), calleeExpr.ty, span);
+		};
+		var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(effCallee, true)), effCallee.ty, span);
 		stmts.push(SLocal("__fn_guard", null, TMVar, borrowExpr, span));
 		var guardIdent = CoreAst.mkExpr(EIdent("__fn_guard"), calleeExpr.ty, span);
 		var callExpr = CoreAst.mkExpr(ECall(TCTClosure(guardIdent), boundArgs), outTy, span);
@@ -367,7 +373,36 @@ class RustLowerCallAndHost {
 			case _: null;
 		};
 		if (unaryMethod != null && args.length == 1) {
-			return CoreAst.mkExpr(ECall(TCTMethod(args[0], unaryMethod), []), outTy, span);
+			var a0 = args[0];
+			var f64Ty = TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+			var isIntExpr = switch (a0.kind) {
+				case ELit(TLInt(_, _, _)): true;
+				case _: a0.ty != null && switch (a0.ty) {
+					case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+					case _: false;
+				};
+			};
+			if (isIntExpr) {
+				if (unaryMethod == "floor" || unaryMethod == "ceil" || unaryMethod == "round") {
+					return switch (outTy) {
+						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): a0;
+						case _: CoreAst.mkExpr(ECast(a0, outTy, TCNumeric), outTy, span);
+					};
+				}
+				a0 = CoreAst.mkExpr(ECast(a0, f64Ty, TCNumeric), f64Ty, a0.span);
+			}
+			var callExpr = CoreAst.mkExpr(ECall(TCTMethod(a0, unaryMethod), []), f64Ty, span);
+			if (unaryMethod == "is_nan" || unaryMethod == "is_finite") {
+				return CoreAst.mkExpr(ECall(TCTMethod(a0, unaryMethod), []), outTy, span);
+			}
+			var outIsInt = switch (outTy) {
+				case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+				case _: false;
+			};
+			if (outIsInt) {
+				return CoreAst.mkExpr(ECast(callExpr, outTy, TCNumeric), outTy, span);
+			}
+			return CoreAst.mkExpr(ECall(TCTMethod(a0, unaryMethod), []), outTy, span);
 		}
 		var binaryMethod = switch (memberName) {
 			case "min" | "max" | "atan2": memberName;
@@ -415,7 +450,29 @@ class RustLowerCallAndHost {
 						case ELit(TLString(_)): args[0];
 						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
 					};
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "join"), [sepArg]), outTy, span);
+					var isStringVec = switch (recvExpr.ty) {
+						case TTyArray(TTyScalar(TSString), _): true;
+						case TTyExt(RTRef(_, _, TTyArray(TTyScalar(TSString), _))): true;
+						case _: false;
+					};
+					if (isStringVec) {
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "join"), [sepArg]), outTy, span);
+					} else {
+						var elemTy = switch (recvExpr.ty) {
+							case TTyArray(et, _): et;
+							case TTyExt(RTRef(_, _, TTyArray(et, _))): et;
+							case _: CoreAst.int32Type();
+						};
+						var refElemTy = TTyExt(RTRef(false, null, elemTy));
+						var iterCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "iter"), []), recvExpr.ty, span);
+						var xIdent = CoreAst.mkExpr(EIdent("__x"), refElemTy, span);
+						var toStr = CoreAst.mkExpr(ECall(TCTMethod(xIdent, "to_string"), []), CoreAst.stringType(), span);
+						var mapFn = CoreAst.mkExpr(ELambda([{name: "__x", label: null, ty: refElemTy, isOptional: false, isMutable: false, isInout: false, defaultExpr: null, span: span}], CoreAst.stringType(), TLBExpr(toStr)), CoreAst.stringType(), span);
+						var strArrTy = CoreAst.arrayType(CoreAst.stringType(), false);
+						var mapped = CoreAst.mkExpr(ECall(TCTMethod(iterCall, "map"), [mapFn]), strArrTy, span);
+						var collected = CoreAst.mkExpr(ECall(TCTMethod(mapped, "collect::<Vec<String>>"), []), strArrTy, span);
+						CoreAst.mkExpr(ECall(TCTMethod(collected, "join"), [sepArg]), outTy, span);
+					}
 				case "splice" if (args.length == 2):
 					var mutRecv = CoreAst.mkExpr(EExt(RERef(true, recvExpr)), TTyExt(RTRef(true, null, recvExpr.ty)), span);
 					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_splice"], [mutRecv, args[0], args[1]])), outTy, span);
@@ -525,7 +582,8 @@ class RustLowerCallAndHost {
 						case ELit(TLString(_)): args[0];
 						case _: CoreAst.mkExpr(EExt(RERef(false, args[0])), args[0].ty, span);
 					};
-					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "remove"), [refKey]), outTy, span);
+					var rmCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "remove"), [refKey]), outTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(rmCall, "is_some"), []), CoreAst.boolType(), span);
 				case _: null;
 			};
 		}

@@ -917,9 +917,22 @@ class DartLowerExpr {
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
 		var out:Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = [];
+		var elemIsFloat = switch (dTy) {
+			case TTyArray(TTyFloat(_, _), _): true;
+			case _: false;
+		};
 		var i = 0;
 		while (i < elements.length) {
-			out.push(lowerExpr(elements[i]));
+			var el = lowerExpr(elements[i]);
+			if (elemIsFloat && isIntIrType(elements[i].ty)) {
+				el = switch (el.kind) {
+					case ELit(TLInt(raw, _, _)):
+						CoreAst.mkExpr(ELit(TLFloat(raw + ".0", 64)), CoreAst.floatType(64, FRValue), elements[i].span);
+					case _:
+						CoreAst.mkExpr(ECall(TCTMethod(el, "toDouble"), []), CoreAst.floatType(64, FRValue), elements[i].span);
+				};
+			}
+			out.push(el);
 			i = i + 1;
 		}
 		if (out.length == 1) {
@@ -958,14 +971,51 @@ class DartLowerExpr {
 		ty:IrType,
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
-		lowerType:Null<IrType>->TType<DartTyExt>
+		lowerType:Null<IrType>->TType<DartTyExt>,
+		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
+		var targetFields:Null<Array<{name:String, ty:IrType}>> = null;
+		var curTy:Null<IrType> = ty;
+		var guard = 0;
+		while (curTy != null && targetFields == null && guard < 8) {
+			guard = guard + 1;
+			switch (curTy) {
+				case TNull(inner) | TTypeRef(inner):
+					curTy = inner;
+				case TTypedef(_, _, _, target):
+					curTy = target;
+				case TAnon(_, afs):
+					targetFields = [for (af in afs) {name: af.name, ty: af.ty}];
+				case TClass(fn, _) if (view != null):
+					var cls = view.getClass(fn);
+					if (cls != null) {
+						targetFields = [for (cf in cls.fields) {name: cf.name, ty: cf.ty}];
+					}
+					curTy = null;
+				case _:
+					curTy = null;
+			}
+		}
 		var out:Array<{name:String, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}> = [];
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			out.push({name: escapeDartIdent(f.name), value: lowerExpr(f.expr)});
+			var fv = lowerExpr(f.expr);
+			if (targetFields != null) {
+				for (tf in targetFields) {
+					if (tf.name == f.name) {
+						var expTy = lowerType(tf.ty);
+						switch [expTy, fv.kind] {
+							case [TTyNamed(_, expName, _), ERecordLit(rn, rfields)] if (!StringTools.startsWith(expName, "AnonStruct_") && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+								fv = CoreAst.mkExpr(ERecordLit(expName, rfields), expTy, fv.span);
+							case _:
+						}
+						break;
+					}
+				}
+			}
+			out.push({name: escapeDartIdent(f.name), value: fv});
 			i = i + 1;
 		}
 		var typeName = switch (dTy) {
@@ -1135,6 +1185,18 @@ class DartLowerExpr {
 		}
 		var dTy = lowerType(ty);
 		var dArgs = lowerArgList(args, lowerExpr);
+		switch (callee.kind) {
+			case ETypeExpr("haxe.io.Path.withoutDirectory" | "Path.withoutDirectory") if (dArgs.length == 1):
+				var normArg = CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "replaceAll"), [
+					CoreAst.mkExpr(ELit(TLString("\\")), CoreAst.stringType(), span),
+					CoreAst.mkExpr(ELit(TLString("/")), CoreAst.stringType(), span)
+				]), CoreAst.stringType(), span);
+				var parts = CoreAst.mkExpr(ECall(TCTMethod(normArg, "split"), [
+					CoreAst.mkExpr(ELit(TLString("/")), CoreAst.stringType(), span)
+				]), CoreAst.arrayType(CoreAst.stringType(), true), span);
+				return CoreAst.mkExpr(EField(parts, "last"), CoreAst.stringType(), span);
+			case _:
+		}
 		var isTestEquals = switch (callee.kind) {
 			case EField(target, "equals", true):
 				switch (target.kind) {
@@ -1278,7 +1340,7 @@ class DartLowerExpr {
 			case EArrayDecl(elements):
 				lowerArrayDecl(elements, expr.ty, expr.span, lExpr, lType);
 			case EObjectDecl(_, fields):
-				lowerObjectDecl(fields, expr.ty, expr.span, lExpr, lType);
+				lowerObjectDecl(fields, expr.ty, expr.span, lExpr, lType, callbacks.view);
 			case EIf(cond, thenBranch, elseBranch):
 				if (elseBranch != null) {
 					lowerTernary(cond, thenBranch, elseBranch, expr.ty, expr.span, lExpr, lType);
@@ -1315,6 +1377,20 @@ class DartLowerExpr {
 			case EEnumParameter(inner, enumName, ctorName, paramIndex):
 				var isRes = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
 				var argName = (isRes && paramIndex == 0 && ctorName == "Err") ? "err0" : ("arg" + Std.string(paramIndex));
+				if (!isRes && callbacks.view != null && enumName != null && ctorName != null) {
+					var en = callbacks.view.getEnum(enumName);
+					if (en != null) {
+						for (ct in en.ctors) {
+							if (ct.name == ctorName && paramIndex >= 0 && paramIndex < ct.args.length) {
+								var rawArgName = ct.args[paramIndex].name;
+								if (rawArgName != null && rawArgName.length > 0 && rawArgName.charAt(0) != "_") {
+									argName = escapeDartIdent(rawArgName);
+								}
+								break;
+							}
+						}
+					}
+				}
 				CoreAst.mkExpr(EField(lExpr(inner), argName), lType(expr.ty), expr.span);
 			case _:
 				CoreAst.mkExpr(ELit(TLNull), lType(expr.ty), expr.span);
@@ -1333,6 +1409,16 @@ class DartLowerExpr {
 		?isSealedEnum:String->Bool,
 		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		if ((typeName == "haxe.io.Path" || typeName == "Path") && methodName == "withoutDirectory" && dArgs.length == 1) {
+			var normArg = CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "replaceAll"), [
+				CoreAst.mkExpr(ELit(TLString("\\")), CoreAst.stringType(), span),
+				CoreAst.mkExpr(ELit(TLString("/")), CoreAst.stringType(), span)
+			]), CoreAst.stringType(), span);
+			var parts = CoreAst.mkExpr(ECall(TCTMethod(normArg, "split"), [
+				CoreAst.mkExpr(ELit(TLString("/")), CoreAst.stringType(), span)
+			]), CoreAst.arrayType(CoreAst.stringType(), true), span);
+			return CoreAst.mkExpr(EField(parts, "last"), CoreAst.stringType(), span);
+		}
 		if ((typeName == "haxe.Log" || typeName == "Log") && methodName == "trace") {
 			var printArgs = dArgs.length > 0 ? [dArgs[0]] : dArgs;
 			return CoreAst.mkExpr(ECall(TCTFreeFunc("print", null), printArgs), CoreAst.voidType(), span);
@@ -1467,6 +1553,8 @@ class DartLowerExpr {
 					}
 				case "pop":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "removeLast"), dArgs), dTy, span);
+				case "shift":
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listShift"), [recv]), dTy, span);
 				case "slice":
 					if (dArgs.length >= 2) {
 						CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "listSlice"), [recv, dArgs[0], dArgs[1]]), dTy, span);
@@ -1545,6 +1633,8 @@ class DartLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "write"), dArgs), dTy, span);
 				case "addChar":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "writeCharCode"), dArgs), dTy, span);
+				case "get_length":
+					CoreAst.mkExpr(EField(recv, "length"), dTy, span);
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};
@@ -1571,6 +1661,10 @@ class DartLowerExpr {
 					}
 				case "exists":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "containsKey"), dArgs), CoreAst.boolType(), span);
+				case "remove":
+					var objNullTy = CoreAst.nullableType(TTyNamed("dart.core.Object", "Object", []));
+					var remCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "remove"), dArgs), objNullTy, span);
+					CoreAst.mkExpr(EBinary(TBNotEq, remCall, CoreAst.mkExpr(ELit(TLNull), objNullTy, span)), CoreAst.boolType(), span);
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};
@@ -1601,6 +1695,20 @@ class DartLowerExpr {
 					}
 				case "sub":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), dArgs), dTy, span);
+				case "blit":
+					if (dArgs.length >= 4) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[3]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "setRange"), [dArgs[0], endExpr, dArgs[1], dArgs[2]]), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "setRange"), dArgs), dTy, span);
+					}
+				case "fill":
+					if (dArgs.length >= 3) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "fillRange"), [dArgs[0], endExpr, dArgs[2]]), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "fillRange"), dArgs), dTy, span);
+					}
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};

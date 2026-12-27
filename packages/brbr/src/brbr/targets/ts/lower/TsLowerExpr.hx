@@ -330,10 +330,27 @@ class TsLowerExpr {
 				var prevRetIrType = TsLowerControlAndDecl.getActiveRetIrType();
 				TsLowerControlAndDecl.setActiveRetIrType(func.retTy);
 				var retTy = lowerType(func.retTy);
+				var defaultInitStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var di = 0;
+				while (di < func.args.length) {
+					var da = func.args[di];
+					if (da.isOptional == true && da.defaultExpr != null) {
+						var daTy = lowerType(da.ty);
+						var daIdent = CoreAst.mkExpr(EIdent(da.name), daTy, da.span);
+						var undefIdent = CoreAst.mkExpr(EIdent("undefined"), daTy, da.span);
+						var eqCond = CoreAst.mkExpr(EBinary(TBEq, daIdent, undefIdent), CoreAst.boolType(), da.span);
+						var assignDefault = SAssign(daIdent, null, lowerExpr(da.defaultExpr), da.span);
+						defaultInitStmts.push(SIf(eqCond, [assignDefault], null, da.span));
+					}
+					di = di + 1;
+				}
 				var body:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt> = if (func.body == null) {
-					TLBBlock([]);
+					TLBBlock(defaultInitStmts);
 				} else if (lowerBlockStmts != null) {
-					TLBBlock(lowerBlockStmts(func.body));
+					TLBBlock(defaultInitStmts.concat(lowerBlockStmts(func.body)));
+				} else if (defaultInitStmts.length > 0) {
+					defaultInitStmts.push(SReturn(lowerExpr(func.body), func.body.span));
+					TLBBlock(defaultInitStmts);
 				} else {
 					TLBExpr(lowerExpr(func.body));
 				};
@@ -817,8 +834,18 @@ class TsLowerExpr {
 		var lowered = lowerExpr(operand);
 		return switch (op) {
 			case UONeg:
-				var negExpr = CoreAst.mkExpr(EUnary(TUNeg, lowered), tsTy, span);
-				isFloat32(ty, floatRole) ? wrapFround(negExpr, tsTy, span) : negExpr;
+				switch (operand.kind) {
+					case EConst(ICInt(value)):
+						var raw = Std.string(value);
+						var negRaw = (raw.length > 0 && raw.charCodeAt(0) == 45) ? raw.substr(1) : "-" + raw;
+						var spec = intSpecForType(ty);
+						var lit = IntLitNormPass.normalizeIntLit(negRaw, spec.bits, spec.isSigned);
+						var litExpr = CoreAst.mkExpr(ELit(lit), tsTy, span);
+						isFloat32(ty, floatRole) ? wrapFround(litExpr, tsTy, span) : litExpr;
+					case _:
+						var negExpr = CoreAst.mkExpr(EUnary(TUNeg, lowered), tsTy, span);
+						isFloat32(ty, floatRole) ? wrapFround(negExpr, tsTy, span) : negExpr;
+				}
 			case UONot:
 				CoreAst.mkExpr(EUnary(TUNot, lowered), tsTy, span);
 			case UONegBits:
@@ -1369,6 +1396,20 @@ class TsLowerExpr {
 						return CoreAst.mkExpr(EField(recvExpr, propName), outTy, span);
 					}
 				}
+				// Rewrite haxe.Exception / Error get_message() -> .message
+				if (args.length == 0 && fieldName == "get_message") {
+					var isErr = switch (lowerType(target.ty)) {
+						case TTyNamed(_, "Error", _): true;
+						case _: switch (target.ty) {
+							case TClass(fullName, _):
+								fullName == "haxe.Exception" || fullName == "Exception" || StringTools.endsWith(fullName, "Exception");
+							case _: false;
+						};
+					};
+					if (isErr) {
+						return CoreAst.mkExpr(EField(recvExpr, "message"), outTy, span);
+					}
+				}
 				var stdInst = lowerInstanceStdCall(target.ty, recvExpr, fieldName, loweredArgs, outTy, span);
 				if (stdInst != null) {
 					return stdInst;
@@ -1698,6 +1739,134 @@ class TsLowerExpr {
 	/**
 	 * Lowers array literal declarations (`[a, b, c]`).
 	 */
+	static function stmtContainsLoop(s:TStmt<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (s) {
+			case SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _) | SWhile(_, _, _): true;
+			case SIf(_, thenBody, elseBody, _):
+				var found = false;
+				for (t in thenBody) {
+					if (stmtContainsLoop(t)) {
+						found = true;
+						break;
+					}
+				}
+				if (!found && elseBody != null) {
+					for (e in elseBody) {
+						if (stmtContainsLoop(e)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				found;
+			case SBlock(body, _):
+				var found = false;
+				for (b in body) {
+					if (stmtContainsLoop(b)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	static function collectTailExprToArray(
+		s:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		accIdent:String,
+		elemTy:TType<TsTyExt>
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		var accTy = CoreAst.arrayType(elemTy, false);
+		return switch (s) {
+			case SSwitch(subj, arms, defaultArm, sp):
+				var newArms = [];
+				for (arm in arms) {
+					var newBody = [];
+					for (i in 0...arm.body.length) {
+						newBody.push(i == arm.body.length - 1 ? collectTailExprToArray(arm.body[i], accIdent, elemTy) : arm.body[i]);
+					}
+					newArms.push({pattern: arm.pattern, guard: arm.guard, body: newBody});
+				}
+				var newDef:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+				if (defaultArm != null) {
+					var db = [];
+					for (i in 0...defaultArm.length) {
+						db.push(i == defaultArm.length - 1 ? collectTailExprToArray(defaultArm[i], accIdent, elemTy) : defaultArm[i]);
+					}
+					newDef = db;
+				}
+				SSwitch(subj, newArms, newDef, sp);
+			case SExpr(e, sp):
+				switch (e.kind) {
+					case EBlockExpr(bstmts, btail):
+						if (btail != null) {
+							var newB = bstmts.copy();
+							newB.push(SExpr(CoreAst.mkExpr(
+								ECall(TCTMethod(CoreAst.mkExpr(EIdent(accIdent), accTy, sp), "push"), [btail]),
+								CoreAst.voidType(),
+								btail.span
+							), btail.span));
+							SBlock(newB, sp);
+						} else if (bstmts.length > 0) {
+							var newB = [];
+							for (i in 0...bstmts.length) {
+								newB.push(i == bstmts.length - 1 ? collectTailExprToArray(bstmts[i], accIdent, elemTy) : bstmts[i]);
+							}
+							SBlock(newB, sp);
+						} else {
+							s;
+						}
+					case _:
+						var pushCall = CoreAst.mkExpr(
+							ECall(TCTMethod(CoreAst.mkExpr(EIdent(accIdent), accTy, sp), "push"), [e]),
+							CoreAst.voidType(),
+							sp
+						);
+						SExpr(pushCall, sp);
+				}
+			case SIf(cond, thenBody, elseBody, sp):
+				var nt = [];
+				for (i in 0...thenBody.length) {
+					nt.push(i == thenBody.length - 1 ? collectTailExprToArray(thenBody[i], accIdent, elemTy) : thenBody[i]);
+				}
+				var ne:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+				if (elseBody != null) {
+					var arr = [];
+					for (i in 0...elseBody.length) {
+						arr.push(i == elseBody.length - 1 ? collectTailExprToArray(elseBody[i], accIdent, elemTy) : elseBody[i]);
+					}
+					ne = arr;
+				}
+				SIf(cond, nt, ne, sp);
+			case SForIter(name, iter, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SForIter(name, iter, nb, sp);
+			case SForRange(name, start, end, inc, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SForRange(name, start, end, inc, nb, sp);
+			case SWhile(cond, body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SWhile(cond, nb, sp);
+			case SBlock(body, sp):
+				var nb = [];
+				for (i in 0...body.length) {
+					nb.push(i == body.length - 1 ? collectTailExprToArray(body[i], accIdent, elemTy) : body[i]);
+				}
+				SBlock(nb, sp);
+			case _: s;
+		};
+	}
+
 	public static function lowerArrayDecl(
 		elements:Array<IrExpr>,
 		arrTy:IrType,
@@ -1705,7 +1874,52 @@ class TsLowerExpr {
 		lowerExpr:IrExpr->TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		lowerType:IrType->TType<TsTyExt>
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
-		return CoreAst.mkExpr(EArrayLit(lowerExprList(elements, lowerExpr)), lowerType(arrTy), span);
+		var tTy = lowerType(arrTy);
+		var out = lowerExprList(elements, lowerExpr);
+		if (out.length == 1) {
+			var flatStmts:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var cur:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = out[0];
+			var collected:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+			var ok = true;
+			while (cur != null) {
+				switch (cur.kind) {
+					case EBlockExpr(stmts, tail):
+						for (st in stmts) collected.push(st);
+						cur = tail;
+					case _:
+						ok = false;
+						break;
+				}
+			}
+			if (ok && collected.length > 0) {
+				flatStmts = collected;
+			}
+			if (flatStmts != null) {
+				var hasLoop = false;
+				for (st in flatStmts) {
+					if (stmtContainsLoop(st)) {
+						hasLoop = true;
+						break;
+					}
+				}
+				if (hasLoop) {
+					var elemTy = switch (tTy) {
+						case TTyArray(et, _): et;
+						case _: out[0].ty;
+					};
+					var accName = "__comp";
+					var accTy = CoreAst.arrayType(elemTy, false);
+					var newStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [
+						SLocal(accName, accTy, TMConst, CoreAst.mkExpr(EArrayLit([]), accTy, span), span)
+					];
+					for (st in flatStmts) {
+						newStmts.push(stmtContainsLoop(st) ? collectTailExprToArray(st, accName, elemTy) : st);
+					}
+					return CoreAst.mkExpr(EBlockExpr(newStmts, CoreAst.mkExpr(EIdent(accName), accTy, span)), tTy, span);
+				}
+			}
+		}
+		return CoreAst.mkExpr(EArrayLit(out), tTy, span);
 	}
 
 	/**
@@ -1765,7 +1979,7 @@ class TsLowerExpr {
 				span
 			);
 		}
-		var undef = CoreAst.mkExpr(EIdent("undefined"), outTy, span);
+		var undef = CoreAst.mkExpr(EIdent("(undefined as never)"), outTy, span);
 		return CoreAst.mkExpr(ECond(lowerExpr(cond), lowerExpr(thenBranch), undef), outTy, span);
 	}
 
@@ -1951,7 +2165,7 @@ class TsLowerExpr {
 						CoreAst.mkExpr(ECall(TCTStaticMethod("Math", "trunc"), args), outTy, span);
 					}
 				case "parseFloat":
-					CoreAst.mkExpr(ECall(TCTFreeFunc("parseFloat", null), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseFloat", null), args), outTy, span);
 				case "isOfType":
 					if (args.length == 2) {
 						CoreAst.mkExpr(EExt(TEInstanceOf(args[0], args[1])), outTy, span);
@@ -2018,11 +2232,26 @@ class TsLowerExpr {
 		}
 		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
 			if (fieldName == "enumConstructor" && args.length == 1) {
-				return CoreAst.mkExpr(EField(args[0], "tag"), outTy, span);
+				var target = args[0];
+				var isNullArg = (switch (target.ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				}) || (switch (target.kind) {
+					case ECall(TCTFreeFunc("boringCreateEnum", _), _): true;
+					case _: false;
+				}) || (rawArgs.length == 1 && switch (rawArgs[0].ty) {
+					case TNull(_): true;
+					case TAbstract(afn, _, _) if (afn == "Null" || afn == "StdTypes.Null"): true;
+					case _: false;
+				});
+				if (isNullArg) {
+					target = CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, span);
+				}
+				return CoreAst.mkExpr(EField(target, "tag"), outTy, span);
 			}
 			if (fieldName == "createEnum" && args.length == 2) {
 				return CoreAst.mkExpr(
-					EExt(TEInlineObjectLit([{name: "tag", value: args[1], isShorthand: false}])),
+					ECall(TCTFreeFunc("boringCreateEnum", null), [args[0], args[1]]),
 					outTy,
 					span
 				);
@@ -2075,7 +2304,7 @@ class TsLowerExpr {
 			return switch (fieldName) {
 				case "log" | "println" | "print" | "trace":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "log"), args), outTy, span);
-				case "eprintln":
+				case "eprintln" | "error":
 					CoreAst.mkExpr(ECall(TCTStaticMethod("console", "error"), args), outTy, span);
 				case _:
 					null;
@@ -2143,7 +2372,13 @@ class TsLowerExpr {
 			return switch (fieldName) {
 				case "substr":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "substr"), args), outTy, span);
-				case "toLowerCase" | "toUpperCase" | "indexOf" | "lastIndexOf" | "split" | "charAt" | "charCodeAt" | "startsWith" | "endsWith" | "trim" | "replace":
+				case "charCodeAt":
+					if (args.length == 1) {
+						CoreAst.mkExpr(ECall(TCTFreeFunc("boringCharCodeAt", null), [recvExpr, args[0]]), outTy, span);
+					} else {
+						null;
+					}
+				case "toLowerCase" | "toUpperCase" | "indexOf" | "lastIndexOf" | "split" | "charAt" | "startsWith" | "endsWith" | "trim" | "replace":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 				case _:
 					null;
@@ -2238,6 +2473,13 @@ class TsLowerExpr {
 						var srcEnd = CoreAst.mkExpr(EBinary(TBAdd, args[2], args[3]), CoreAst.int32Type(), span);
 						var srcSlice = CoreAst.mkExpr(ECall(TCTMethod(args[1], "subarray"), [args[2], srcEnd]), outTy, span);
 						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "set"), [srcSlice, args[0]]), outTy, span);
+					} else {
+						null;
+					}
+				case "fill":
+					if (args.length == 3) {
+						var fillEnd = CoreAst.mkExpr(EBinary(TBAdd, args[0], args[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "fill"), [args[2], args[0], fillEnd]), outTy, span);
 					} else {
 						null;
 					}
@@ -2782,6 +3024,14 @@ class TsLowerExpr {
 					var en = view.getEnum(fullName);
 					if (en != null) {
 						return "compare" + localName;
+					}
+					var td = view.getTypedef(fullName);
+					if (td != null) {
+						switch (td.target) {
+							case TAnon(_, fields) if (fields.length > 0):
+								return "compare" + localName;
+							case _:
+						}
 					}
 				}
 				"compareSortedKeys";

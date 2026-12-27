@@ -251,7 +251,7 @@ class KotlinPrinterDecl {
 				if (usedNames.indexOf(f.name) >= 0) {
 					continue;
 				}
-				if (isComputedGetterField(f)) {
+				if (isComputedGetterField(f) || (s.ctor != null && isFieldAssignedInStmts(s.ctor.body, f.name))) {
 					bodyFields.push(f);
 				} else {
 					var kw = f.mutability == TMVar ? "var" : "val";
@@ -342,18 +342,72 @@ class KotlinPrinterDecl {
 			return;
 		}
 		w.writeln(header + " {");
+		var renameCauseField = false;
+		if (s.superType != null) {
+			var stName = KotlinPrinterType.printType(s.superType);
+			if (stName == "RuntimeException" || stName == "Exception" || stName == "Throwable") {
+				for (bf in bodyFields) {
+					if (bf.name == "cause" && !bf.isStatic) {
+						var bTy = KotlinPrinterType.printType(bf.ty);
+						if (bTy != "Throwable" && bTy != "Throwable?") {
+							renameCauseField = true;
+						}
+					}
+				}
+			}
+		}
 		w.withIndent(function() {
 			for (f in bodyFields) {
-				printField(w, f, false);
+				if (renameCauseField && f.name == "cause" && !f.isStatic) {
+					f = {
+						name: "cause_",
+						ty: f.ty,
+						visibility: f.visibility,
+						mutability: f.mutability,
+						isStatic: f.isStatic,
+						init: f.init,
+						span: f.span
+					};
+				}
+				var fTyStr = KotlinPrinterType.printType(f.ty);
+				var isPrimOrNull = fTyStr == "Int" || fTyStr == "Long" || fTyStr == "Short" || fTyStr == "Byte" || fTyStr == "Double" || fTyStr == "Float" || fTyStr == "Boolean" || fTyStr == "Char" || fTyStr == "Unit" || (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63);
+				if (f.init == null && !f.isStatic && f.mutability == TMVar && !isPrimOrNull && extractGetterFacadeName(f) == null && !isFieldAssignedInStmts(effectiveCtorBody, f.name)) {
+					var vis = printVisibility(f.visibility);
+					var prefix = vis.length > 0 ? vis + " " : "";
+					w.writeln(prefix + "lateinit var " + f.name + ": " + fTyStr);
+				} else {
+					printField(w, f, false);
+				}
 			}
 			if (hasCtorBody && effectiveCtorBody != null) {
+				var initStmts = effectiveCtorBody;
+				if (renameCauseField) {
+					var rewritten:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+					for (ist in effectiveCtorBody) {
+						switch (ist) {
+							case SAssign(lhs, op, rhs, sp):
+								switch (lhs.kind) {
+									case EField(recv, "cause"):
+										rewritten.push(SAssign(CoreAst.mkExpr(EField(recv, "cause_"), lhs.ty, lhs.span), op, rhs, sp));
+									case _:
+										rewritten.push(ist);
+								}
+							case _:
+								rewritten.push(ist);
+						}
+					}
+					initStmts = rewritten;
+				}
 				w.writeln("init {");
 				w.withIndent(function() {
-					KotlinPrinterStmt.printStmts(w, effectiveCtorBody);
+					KotlinPrinterStmt.printStmts(w, initStmts);
 				});
 				w.writeln("}");
 			}
 			for (m in s.methods) {
+				if (methodClashesWithField(m, bodyFields)) {
+					w.writeln("@JvmName(\"boring_" + m.name + "\")");
+				}
 				printFunc(w, m, false);
 			}
 			if (s.statics.length > 0 || s.staticMethods.length > 0) {
@@ -958,6 +1012,26 @@ class KotlinPrinterDecl {
 		return true;
 	}
 
+	static function isFieldAssignedInStmts(stmts:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>>, fieldName:String):Bool {
+		if (stmts == null) return false;
+		for (st in stmts) {
+			switch (st) {
+				case SAssign(lhs, _, _, _):
+					switch (lhs.kind) {
+						case EField(_, n) if (n == fieldName): return true;
+						case EIdent(n) if (n == fieldName): return true;
+						case _:
+					}
+				case SBlock(inner, _):
+					if (isFieldAssignedInStmts(inner, fieldName)) return true;
+				case SIf(_, t, e, _):
+					if (isFieldAssignedInStmts(t, fieldName) && isFieldAssignedInStmts(e, fieldName)) return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
 	static function printField(w:SourceWriter, field:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, allowConst:Bool, ?rawIntArrayFields:Map<String, Bool>):Void {
 		var vis = printVisibility(field.visibility);
 		var mods:Array<String> = [];
@@ -1104,8 +1178,6 @@ class KotlinPrinterDecl {
 					var isNullable = tyStr.length > 0 && tyStr.charCodeAt(tyStr.length - 1) == 63;
 					if (dStr == "null" && !isNullable) {
 						parts.push(p.name + ": " + tyStr + "? = null");
-					} else if (dStr != "null" && isNullable && (tyStr == "Boolean?" || tyStr == "Int?" || tyStr == "Long?" || tyStr == "Double?" || tyStr == "Float?")) {
-						parts.push(p.name + ": " + tyStr.substr(0, tyStr.length - 1) + " = " + dStr);
 					} else {
 						parts.push(p.name + ": " + tyStr + " = " + dStr);
 					}
@@ -1139,6 +1211,29 @@ class KotlinPrinterDecl {
 		return parts.join(", ");
 	}
 
+	static function methodClashesWithField(
+		fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):Bool {
+		if (fn.isOverride) return false;
+		var name = fn.name;
+		var isGetter = StringTools.startsWith(name, "get") && name.length > 3 && fn.params.length == 0;
+		var isSetter = StringTools.startsWith(name, "set") && name.length > 3 && fn.params.length == 1;
+		if (!isGetter && !isSetter) return false;
+		var rest = name.substr(3);
+		var c0 = rest.charCodeAt(0);
+		if (c0 == null || c0 < 65 || c0 > 90) return false;
+		var propName = rest.charAt(0).toLowerCase() + rest.substr(1);
+		for (f in fields) {
+			if (f.name == propName && f.mutability != TMConst) {
+				if (isGetter || f.mutability == TMVar) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	static function printCompanionObject(
 		w:SourceWriter,
 		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
@@ -1150,6 +1245,9 @@ class KotlinPrinterDecl {
 				printField(w, f, f.mutability == TMConst);
 			}
 			for (m in methods) {
+				if (methodClashesWithField(m, fields)) {
+					w.writeln("@JvmName(\"boring_" + m.name + "\")");
+				}
 				printFunc(w, m, false);
 			}
 		});
@@ -1322,6 +1420,9 @@ class KotlinPrinterDecl {
 						KotlinPrinterExpr.activeRawIntArrayFields = rawIntArrayFields;
 					}
 					for (m in methods) {
+						if (!isImplObj && methodClashesWithField(m, fields)) {
+							w.writeln("@JvmName(\"boring_" + m.name + "\")");
+						}
 						if (isImplObj) {
 							printFunc(w, escapeImplThisInFunc(m), false);
 						} else {

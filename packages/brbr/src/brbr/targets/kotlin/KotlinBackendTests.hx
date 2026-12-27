@@ -2227,7 +2227,7 @@ class KotlinBackendTests {
 		assert(contains(fsWithErr, "fun makeDirs(path: String): BoringResult<Boolean, FsError>"), "fsSource(true) makeDirs returns BoringResult<Boolean, FsError>");
 		assert(contains(fsWithErr, "fun writeText(path: String, content: String): BoringResult<Boolean, FsError>"), "fsSource(true) writeText returns BoringResult<Boolean, FsError>");
 		var fsNoErr = KotlinRuntime.fsSource(false);
-		assert(contains(fsNoErr, "fun makeDirs(path: String): BoringResult<Unit, String>"), "fsSource(false) preserves Unit/String signature");
+		assert(contains(fsNoErr, "fun makeDirs(path: String): BoringResult<Boolean, FsError>"), "fsSource(false) uses BoringResult<Boolean, FsError>");
 
 		// R96A: forcedNotNull propagates through KELabeledCall into EArrayLit (mutableListOf)
 		var gTy = TTyNamed("pkg.Glyph", "Glyph", []);

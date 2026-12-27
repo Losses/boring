@@ -90,9 +90,8 @@ class RustLowerType {
 				var argTyStrs:Array<String> = [];
 				for (a in args) {
 					var aTy = lowerType(a.ty, false);
-					var aDyn:Dynamic = a;
-					var isInoutArg = (Reflect.field(aDyn, "isInout") == true)
-						|| (Reflect.field(aDyn, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					var isInoutArg = (a.isInout == true)
+						|| (a.ownership == bir.IrTypes.OwnershipKind.OKInout);
 					if (isInoutArg) {
 						var alreadyMutRef = switch (aTy) {
 							case TTyExt(RTRef(true, _, _)): true;

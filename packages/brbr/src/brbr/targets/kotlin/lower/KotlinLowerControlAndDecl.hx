@@ -596,6 +596,7 @@ class KotlinLowerControlAndDecl {
 					case _:
 						var kLhs = ctx.lowerExpr(lhs);
 						var kRhs = ctx.lowerExpr(rhs);
+						kRhs = KotlinLowerExpr.coerceRecordLitToTargetType(kRhs, lhs.ty, kLhs.ty, ctx.lowerType, ctx.view);
 						var isNullLit = switch (kRhs.kind) {
 							case ELit(TLNull): true;
 							case _: false;

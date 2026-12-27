@@ -909,6 +909,22 @@ public final class BoringArray<Element>: Sequence, Collection {
     public func compactMap<U>(_ transform: (Element) -> U?) -> BoringArray<U> { return BoringArray<U>(items.compactMap(transform)) }
 }
 
+extension BoringArray where Element == Double {
+    public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
+}
+
+extension BoringArray where Element == Float {
+    public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
+}
+
+@inline(__always) public func boringArrayJoin(_ arr: [Double], _ sep: String) -> String {
+    return arr.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: sep)
+}
+
+@inline(__always) public func boringArrayJoin(_ arr: [Float], _ sep: String) -> String {
+    return arr.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: sep)
+}
+
 extension BoringArray where Element: Comparable {
     public func sorted() -> BoringArray<Element> { return BoringArray<Element>(items.sorted()) }
 }
@@ -1298,12 +1314,14 @@ extension BoringArray: CustomStringConvertible {
 @inline(__always)
 public func boringMathMin(_ a: Double, _ b: Double) -> Double {
     if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .minus ? a : b }
     return a < b ? a : b
 }
 
 @inline(__always)
 public func boringMathMax(_ a: Double, _ b: Double) -> Double {
     if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .plus ? a : b }
     return a > b ? a : b
 }
 

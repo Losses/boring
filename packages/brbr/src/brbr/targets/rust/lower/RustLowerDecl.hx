@@ -496,7 +496,7 @@ class RustLowerDecl {
 				var tfi = 0;
 				while (tfi < cls.fields.length) {
 					var cf = cls.fields[tfi];
-					if (!cf.isExtern && (thisIfaceMethods.length == 0 || thisIfaceMethods.indexOf(cf.name) >= 0)) {
+					if (!cf.isExtern && (thisIfaceMethods.indexOf(cf.name) >= 0 || (thisIfaceMethods.length == 0 && cf.name != "to_string" && cf.name != "toString"))) {
 						switch (cf.kind) {
 							case IFKMethod(func):
 								var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
@@ -507,7 +507,7 @@ class RustLowerDecl {
 					}
 					tfi = tfi + 1;
 				}
-				if (traitMethods.length > 0) {
+				if (traitMethods.length > 0 || thisIfaceMethods.length == 0) {
 					out.push(DExt(RDTraitImpl(ifaceShort, cls.name, typeParams, traitMethods)));
 				}
 			}
@@ -721,7 +721,19 @@ class RustLowerDecl {
 					staticMethods: [],
 					span: def.span
 				};
-				[DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(structDecl)))];
+				var tdAllOrd = ctx.isOrdType != null;
+				if (tdAllOrd) {
+					for (af in anonFields) {
+						if (!ctx.isOrdType(af.ty)) {
+							tdAllOrd = false;
+							break;
+						}
+					}
+				}
+				var tdDerives = tdAllOrd
+					? ["Clone", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash"]
+					: ["Clone", "Debug", "PartialEq"];
+				[DExt(RDAttr(RADerive(tdDerives), DClass(structDecl)))];
 			case _:
 				[DTypeAlias(def.name, vis, typeParams, ctx.lowerType(def.target), def.span)];
 		};

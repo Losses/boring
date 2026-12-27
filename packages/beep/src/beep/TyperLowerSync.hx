@@ -2458,9 +2458,21 @@ class TyperLowerSync {
 					return { val: parsedHex, raw64: null, ok: true };
 				}
 				var lowHexStr = digitsHex.length > 8 ? digitsHex.substr(digitsHex.length - 8) : digitsHex;
-				var lowHexVal = Std.parseInt("0x" + lowHexStr);
-				var low32 = lowHexVal != null ? (neg ? -lowHexVal : lowHexVal) : 0;
-				return { val: low32 | 0, raw64: canonicalHex, ok: true };
+				var lowHexVal = 0;
+				var li = 0;
+				while (li < lowHexStr.length) {
+					var lc = lowHexStr.charCodeAt(li);
+					var d = 0;
+					if (lc != null) {
+						if (lc >= 48 && lc <= 57) d = lc - 48;
+						else if (lc >= 65 && lc <= 70) d = lc - 55;
+						else if (lc >= 97 && lc <= 102) d = lc - 87;
+					}
+					lowHexVal = ((lowHexVal << 4) | d) | 0;
+					li = li + 1;
+				}
+				var low32 = neg ? -lowHexVal : lowHexVal;
+				return { val: low32 | 0, raw64: exceedsHex32 ? canonicalHex : null, ok: true };
 			} else if (pfx == "b" || pfx == "B") {
 				var bits = clean.substr(start + 2);
 				if (bits.length == 0) {

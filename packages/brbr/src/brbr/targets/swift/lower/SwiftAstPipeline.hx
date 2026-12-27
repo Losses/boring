@@ -502,7 +502,7 @@ class SwiftAstPipeline {
 			"  let needle = Array(sub.utf16)",
 			"  let maxStart = units.count - needle.count",
 			"  if maxStart < 0 { return -1 }",
-			"  var from = startIndex.map { min(maxStart, Int($0)) } ?? maxStart",
+			"  let from = startIndex.map { min(maxStart, Int($0)) } ?? maxStart",
 			"  if from < 0 { return -1 }",
 			"  if needle.isEmpty { return Int32(from) }",
 			"  var i = from",
@@ -542,6 +542,11 @@ class SwiftAstPipeline {
 			"",
 			"@inline(__always) public func boringCharAt(_ s: String, _ idx: Int32) -> String {",
 			"  return boringSubstr(s, idx, 1)",
+			"}",
+			"",
+			"@inline(__always) public func boringCharCodeAtOpt(_ s: String, _ idx: Int32) -> Int32? {",
+			"  let c = boringCharCodeAt(s, idx)",
+			"  return c < 0 ? nil : c",
 			"}",
 			"",
 			"@inline(__always) public func boringCharCodeAt(_ s: String, _ idx: Int32) -> Int32 {",
@@ -803,6 +808,8 @@ class SwiftAstPipeline {
 			"  }",
 			"  @inline(__always) public static func string(_ x: Double?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
 			"  @inline(__always) public static func string(_ x: Float?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
+			"  @inline(__always) public static func string<K, V>(_ x: Dictionary<K, V>) -> String { return \"{}\" }",
+			"  @inline(__always) public static func string<K, V>(_ x: Dictionary<K, V>?) -> String { guard x != nil else { return \"null\" }; return \"{}\" }",
 			"  @inline(__always) public static func string<T>(_ x: T) -> String { return String(describing: x) }",
 			"  @inline(__always) public static func string<T>(_ x: T?) -> String { guard let v = x else { return \"null\" }; return String(describing: v) }",
 			"  @inline(__always) public static func parseInt(_ s: String) -> Int32? {",
@@ -1051,9 +1058,9 @@ class SwiftAstPipeline {
 			"public enum Graphemes {",
 			"  public static func count(_ text: String) -> Int32 { return Int32(text.count) }",
 			"  public static func parts(_ text: String) -> [String] { return text.map { String($0) } }",
-			"  public static func at(_ text: String, _ index: Int32) -> String {",
+			"  public static func at(_ text: String, _ index: Int32) -> String? {",
 			"    let i = Int(index)",
-			"    if i < 0 || i >= text.count { return \"\" }",
+			"    if i < 0 || i >= text.count { return nil }",
 			"    return String(text[text.index(text.startIndex, offsetBy: i)])",
 			"  }",
 			"  public static func slice(_ text: String, _ from: Int32, _ to: Int32) -> String {",
@@ -1421,7 +1428,9 @@ class SwiftAstPipeline {
 										lines.push("@inline(__always) " + enumAccess + " func " + fnName + tParams + "(_ v: " + enumSig + ") -> " + argTyStr + " {");
 										lines.push("  switch v {");
 										lines.push("  case ." + ct.name + "(" + binds.join(", ") + "): return p");
-										lines.push("  default: fatalError(\"enum param mismatch\")");
+										if (en.ctors.length > 1) {
+											lines.push("  default: fatalError(\"enum param mismatch\")");
+										}
 										lines.push("  }");
 										lines.push("}");
 										ai = ai + 1;
@@ -2467,9 +2476,9 @@ class SwiftAstPipeline {
 				var mask = 0;
 				var i = 0;
 				while (i < args.length && i < 31) {
-					var a:Dynamic = args[i];
-					var isInoutArg = (Reflect.field(a, "isInout") == true)
-						|| (Reflect.field(a, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					var a = args[i];
+					var isInoutArg = (a.isInout == true)
+						|| (a.ownership == bir.IrTypes.OwnershipKind.OKInout);
 					if (isInoutArg) {
 						mask = mask | (1 << i);
 					}

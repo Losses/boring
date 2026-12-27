@@ -506,6 +506,7 @@ class RustAstPipeline {
 						case _:
 							var enDeclIdx = switch (inner.ty) {
 								case TEnum(efn, _): view.getEnum(efn);
+								case TNull(TEnum(efn, _)): view.getEnum(efn);
 								case _: null;
 							};
 							if (enDeclIdx != null && enDeclIdx.ctors.length > 0) {
@@ -764,9 +765,9 @@ class RustAstPipeline {
 				var mask = 0;
 				var ai = 0;
 				while (ai < args.length && ai < 31) {
-					var a:Dynamic = args[ai];
-					var isInoutArg = (Reflect.field(a, "isInout") == true)
-						|| (Reflect.field(a, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					var a = args[ai];
+					var isInoutArg = (a.isInout == true)
+						|| (a.ownership == bir.IrTypes.OwnershipKind.OKInout);
 					if (isInoutArg) {
 						mask = mask | (1 << ai);
 					}
@@ -1099,6 +1100,15 @@ class RustAstPipeline {
 				}
 			case TTypedef(_, _, params, target):
 				params.length == 0 && isOrdIrType(target, view, visiting);
+			case TAnon(_, anonFields):
+				var aOrd = anonFields.length > 0;
+				for (af in anonFields) {
+					if (!isOrdIrType(af.ty, view, visiting)) {
+						aOrd = false;
+						break;
+					}
+				}
+				aOrd;
 			case TClass(fullName, params):
 				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isOrdIrType(params[0], view, visiting);

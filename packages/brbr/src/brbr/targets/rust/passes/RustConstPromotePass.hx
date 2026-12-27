@@ -143,6 +143,7 @@ class RustConstPromotePass {
 		return switch (decl) {
 			case DExt(RDStaticLazyLock(name, ty, init, mode, _)):
 				if (mode == RSMImmutableLazy && isConstType(ty) && isConstExpr(init)) {
+					RustCallNormalizePass.lazyLockStatics.remove(name);
 					DExt(RDConstDecl(name, ty, init, TVPublic));
 				} else {
 					decl;

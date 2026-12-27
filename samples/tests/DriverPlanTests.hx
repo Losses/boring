@@ -161,8 +161,8 @@ class DriverPlanTests {
             "haxe:build|haxe|-cp,/project/gen-tests,-cp,src,-main,TestMain,-js,/project/gen/test-main.js|/project|"
                 + ";run|bun|/project/gen/test-main.js|/project|BORING_TEST_RESULTS=/project/results/haxe.jsonl",
             "ts:run|bun|test,/project/gen-tests|/project|BORING_TEST_RESULTS=/project/results/ts.jsonl",
-            "kotlin:build library jar|kotlinc|library.kt,-include-runtime,-d,/project/build/library.jar|/project|"
-                + ";build tests jar|kotlinc|-cp,/project/build/library.jar,test.kt,-d,/project/build/tests.jar|/project|"
+            "kotlin:build library jar|kotlinc|-J-Xmx4g,library.kt,-include-runtime,-d,/project/build/library.jar|/project|"
+                + ";build tests jar|kotlinc|-J-Xmx4g,-cp,/project/build/library.jar,test.kt,-d,/project/build/tests.jar|/project|"
                 + ";run|java|-cp,/project/build/library.jar:/project/build/tests.jar:/project/gen/resources,TestMainKt|/project|BORING_TEST_RESULTS=/project/results/kotlin.jsonl",
             "rust:build|cargo|test,--release,--no-run|/project/gen|"
                 + ";run|cargo|test,--release,--,--test-threads=1|/project/gen|BORING_TEST_RESULTS=/project/results/rust.jsonl",

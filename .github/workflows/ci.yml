@@ -112,7 +112,7 @@ jobs:
             if [ -n "$GCCLIB" ]; then
               LD_LIBRARY_PATH="$GCCLIB/lib:$BORING_SWIFT_LIBDISPATCH" ./.build/debug/BoringSwiftTests > /tmp/probe.jsonl 2>&1
               echo "probe rc=$? jsonl bytes=$(wc -c < /tmp/probe.jsonl)"
-              tail -c 400 /tmp/probe.jsonl
+              head -c 4000 /tmp/probe.jsonl
             fi
           ' || true
           echo '--- backtrace under gdb ---'
@@ -152,11 +152,17 @@ jobs:
       # The CI binary segfaults while the same tree passes locally, so the
       # binary itself and the (possibly truncated) jsonl are uploaded for a
       # byte-level local reproduction alongside a runner fingerprint.
+      - name: Ensure Swift crash artifacts are readable
+        if: failure()
+        run: |
+          ls -la out/test-results 2>&1 || true
+          chmod -R a+rX out/test-results 2>/dev/null || sudo chmod -R a+rX out/test-results 2>/dev/null || true
       - name: Upload Swift crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: linux-swift-crash
+          if-no-files-found: ignore
           path: |
             .build/x86_64-unknown-linux-gnu/debug/BoringSwiftTests
             out/test-results/swift.jsonl

@@ -352,7 +352,7 @@ class KotlinAstPipeline {
 
 	public static function isRuntimeShimType(name:String):Bool {
 		return switch (name) {
-			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
+			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "ProcessEnv" | "ProcessResult" | "Fs"
 				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
 				| "SortedSet" | "SortedSetBuilder" | "SortedTable" | "SortedMapTable" | "SortedMapTableBuilder"
 				| "SortedSetTable" | "SortedSetTableBuilder"
@@ -413,6 +413,15 @@ class KotlinAstPipeline {
 			var shortSym = shortNameOf(fullName);
 			if (shortSym == "Test") {
 				usedTestRuntime = true;
+				return;
+			}
+			if (shortSym == "IntRange") {
+				return;
+			}
+			if (shortSym == "Graphemes") {
+				if (mod.name != "runtime.Graphemes" && selfPkg != "runtime") {
+					addImport("runtime", "Graphemes");
+				}
 				return;
 			}
 			if (isRuntimeShimType(shortSym) && runtimePackage != null && runtimePackage != "") {

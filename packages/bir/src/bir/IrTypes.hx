@@ -145,7 +145,9 @@ typedef IrAnonField = {
 typedef IrFnArg = {
 	name:String,
 	ty:IrType,
-	isOptional:Bool
+	isOptional:Bool,
+	?isInout:Bool,
+	?ownership:OwnershipKind
 }
 
 /**

@@ -290,7 +290,13 @@ class KotlinPrinterExpr {
 				if (rawIdxRef != null) {
 					rawIdxRef + "[" + printExprRoot(index) + "]";
 				} else {
-					printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+					var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver, null);
+					var recvTyStr = KotlinPrinterType.printType(recv.ty);
+					if (recvTyStr.length > 0 && recvTyStr.charCodeAt(recvTyStr.length - 1) == 63) {
+						KotlinEmitOrigin.recordPending("!!", "Receiver", "MaybeAbsent", false);
+						recvStr = recvStr + "!!";
+					}
+					recvStr + "[" + printExprRoot(index) + "]";
 				}
 			case ECall(target, args):
 				var argStrs = printArgList(args);
@@ -727,7 +733,15 @@ class KotlinPrinterExpr {
 				innerStr + "!!";
 			case KEIsCheck(inner, target, negated):
 				var op = negated ? " !is " : " is ";
-				printExpr(inner, checkPrec, POTypeCheck, PSLeft, null) + op + KotlinPrinterType.printType(target);
+				var innerStr = printExpr(inner, checkPrec, POTypeCheck, PSLeft, null);
+				var widenForIs = switch (inner.kind) {
+					case EField(_, "instance") | EQualifiedIdent(_, "instance") | ECall(TCTNew(_, _), _): true;
+					case _: false;
+				};
+				if (widenForIs) {
+					innerStr = "(" + innerStr + " as Any)";
+				}
+				innerStr + op + KotlinPrinterType.printType(target);
 			case KEWhenExpr(subject, branches, elseExpr):
 				var hasFloatBranch = elseExpr != null && (isFloatExprTy(elseExpr.ty) || isNullableFloatTy(elseExpr.ty));
 				var hasF32Branch = elseExpr != null && switch (elseExpr.ty) {
@@ -804,7 +818,13 @@ class KotlinPrinterExpr {
 				if (rawGetRef != null) {
 					rawGetRef + "[" + printExprRoot(index) + "]";
 				} else {
-					printExpr(recv, postfixPrec, POPostfix, PSReceiver, null) + "[" + printExprRoot(index) + "]";
+					var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver, null);
+					var recvTyStr = KotlinPrinterType.printType(recv.ty);
+					if (recvTyStr.length > 0 && recvTyStr.charCodeAt(recvTyStr.length - 1) == 63) {
+						KotlinEmitOrigin.recordPending("!!", "Receiver", "MaybeAbsent", false);
+						recvStr = recvStr + "!!";
+					}
+					recvStr + "[" + printExprRoot(index) + "]";
 				}
 		};
 	}

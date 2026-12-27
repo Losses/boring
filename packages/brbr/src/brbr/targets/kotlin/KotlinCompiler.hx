@@ -244,7 +244,14 @@ class KotlinCompiler {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
 						if (shouldEmitClass(mod.name, cls, view, ctx, isResident)) {
-							if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName))) {
+							var hasNonInlineStatic = false;
+							for (st in cls.statics) {
+								if (!st.isInline && !st.isExtern) {
+									hasNonInlineStatic = true;
+									break;
+								}
+							}
+							if (!(PolicyQueries.isSyntheticImpl(cls.name) && !state.isReferencedImpl(cls.fullName) && !hasNonInlineStatic)) {
 								hasEmittableDecl = true;
 								if (hasTestMethods(cls)) {
 									hasTestsInMod = true;
@@ -273,9 +280,17 @@ class KotlinCompiler {
 
 			var content = "";
 			var coerceEvents:Array<KotlinEmitOrigin.KotlinCoerceEvent> = [];
-			if (!isShimMod && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
+			if (!isShimMod && !isTestResident && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
 				var emitted = KotlinAstPipeline.emitModuleWithOrigin(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
 				content = emitted.content;
+				if (mod.name == "runtime.Graphemes" && content.indexOf("val TABLE") < 0) {
+					var marker = "object Graphemes {";
+					var mi = content.indexOf(marker);
+					if (mi >= 0) {
+						var insertAt = mi + marker.length + 1;
+						content = content.substr(0, insertAt) + KotlinRuntime.GRAPHEME_TABLE_FIELD + content.substr(insertAt);
+					}
+				}
 				coerceEvents = emitted.coerceEvents;
 				if (content.indexOf("BoringResult") >= 0) {
 					state.markShimUsed("std.Result");
@@ -292,7 +307,7 @@ class KotlinCompiler {
 			records.push({
 				moduleName: mod.name,
 				content: content,
-				hasContent: !isShimMod && hasEmittableDecl && content.length > 0,
+				hasContent: !isShimMod && !isTestResident && hasEmittableDecl && content.length > 0,
 				isTest: hasTestsInMod || testModules.indexOf(mod.name) >= 0 || isTestSupportModule(mod.name),
 				isResident: isResident || isTestResident,
 				coerceEvents: coerceEvents
@@ -512,6 +527,16 @@ class KotlinCompiler {
 		}
 		if (state.isShimUsed("std.Fs")) {
 			state.markShimUsed("std.Result");
+			var hasEmittedFsError = false;
+			for (rec in records) {
+				if (rec.moduleName == "std.FsError" && rec.hasContent && !packageDeps.provides(rec.moduleName, ctx) && !(state.isOutOfScopeGuaranteedStd(rec.moduleName) && !state.isShimUsed(rec.moduleName))) {
+					hasEmittedFsError = true;
+					break;
+				}
+			}
+			if (!hasEmittedFsError && !packageDeps.provides("std.FsError", ctx)) {
+				sink.write("std/FsError.kt", HEADER + "package std\n\n" + StringTools.trim(KotlinRuntime.FS_ERROR_SOURCE) + "\n");
+			}
 		}
 		var hasFsError = false;
 		var fsErrorInTestRoot = false;

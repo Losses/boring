@@ -310,9 +310,8 @@ class SwiftLowerType {
 		var i = 0;
 		while (i < args.length) {
 			var a = args[i];
-			var aDyn:Dynamic = a;
-			var isInoutArg = (Reflect.field(aDyn, "isInout") == true)
-				|| (Reflect.field(aDyn, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+			var isInoutArg = (a.isInout == true)
+				|| (a.ownership == bir.IrTypes.OwnershipKind.OKInout);
 			var paramTy = lowerType(a.ty);
 			if (isInoutArg) {
 				paramTy = TTyExt(STInOut(paramTy));
