@@ -6,6 +6,7 @@ import brbr.targets.rust.RustImports;
 import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterDecl {
+	public static var emitBeepEnumImpl:Bool = false;
 	static var emptyStructs:Map<String, Bool> = new Map();
 	static var partialEqTypes:Map<String, Bool> = new Map();
 	static var partialEqTypesInitialized:Bool = false;
@@ -381,13 +382,24 @@ class RustPrinterDecl {
 			case DConst(field):
 				printConstOrStaticField(w, field);
 			case DTypeAlias(name, visibility, typeParams, target, _span):
+				var targetStr = RustPrinterType.printType(target);
+				var effTypeParams = typeParams;
+				if (typeParams.length > 0 && targetStr.indexOf("EnumRecord<") == 0) {
+					var kept:Array<TTypeParam<RustTyExt>> = [];
+					for (tp in typeParams) {
+						if (targetStr.indexOf("<" + tp.name + ">") >= 0 || targetStr.indexOf("<" + tp.name + ",") >= 0 || targetStr.indexOf(", " + tp.name + ">") >= 0 || targetStr.indexOf(", " + tp.name + ",") >= 0) {
+							kept.push(tp);
+						}
+					}
+					effTypeParams = kept;
+				}
 				w.writeln(
 					printVisibility(visibility)
 					+ "type "
 					+ name
-					+ RustPrinterType.printTypeParams(typeParams)
+					+ RustPrinterType.printTypeParams(effTypeParams)
 					+ " = "
-					+ RustPrinterType.printType(target)
+					+ targetStr
 					+ ";"
 				);
 			case DTestSuite(name, helpers, staticHelpers, cases, _span):
@@ -412,11 +424,24 @@ class RustPrinterDecl {
 		var effectiveTypeParams = fn.typeParams;
 		if (fn.typeParams.length > 0 && fn.body != null) {
 			var tpNeedsDisplay = new Map<String, Bool>();
+			var tpNeedsDebug = new Map<String, Bool>();
 			var tpNeedsClone = new Map<String, Bool>();
 			var paramElemTp = new Map<String, String>();
 			var paramDirectTp = new Map<String, String>();
 			var tpNames = new Map<String, Bool>();
 			for (tp in fn.typeParams) tpNames.set(tp.name, true);
+			var tpNameOfType = function(ty:Null<TType<RustTyExt>>):Null<String> {
+				if (ty == null) return null;
+				var inner = switch (ty) {
+					case TTyExt(RTRef(_, _, t)): t;
+					case t: t;
+				};
+				return switch (inner) {
+					case TTyParam(n) if (tpNames.exists(n)): n;
+					case TTyNamed(_, n, _) if (tpNames.exists(n)): n;
+					case _: null;
+				};
+			};
 			for (p in fn.params) {
 				var inner = switch (p.ty) {
 					case TTyExt(RTRef(_, _, t)): t;
@@ -444,6 +469,10 @@ class RustPrinterDecl {
 				if (e == null) return;
 				switch (e.kind) {
 					case ECall(TCTMethod(recv, "to_string"), []):
+						var recvTp = tpNameOfType(recv.ty);
+						if (recvTp != null) {
+							tpNeedsDisplay.set(recvTp, true);
+						}
 						switch (recv.kind) {
 							case EIdent(n) if (paramDirectTp.exists(n)):
 								tpNeedsDisplay.set(paramDirectTp.get(n), true);
@@ -454,11 +483,21 @@ class RustPrinterDecl {
 									case _:
 								}
 							case _:
+								scanExpr(recv);
 						}
 					case ECall(tgt, args):
 						switch (tgt) {
 							case TCTMethod(r, _): scanExpr(r);
 							case TCTClosure(c): scanExpr(c);
+							case TCTStaticMethod("EnumRecord", "get") if (args.length >= 2):
+								var recTp = tpNameOfType(args[0].ty);
+								if (recTp != null) {
+									tpNeedsDebug.set(recTp, true);
+								}
+								var keyTp = tpNameOfType(args[1].ty);
+								if (keyTp != null) {
+									tpNeedsDebug.set(keyTp, true);
+								}
 							case _:
 						}
 						for (a in args) scanExpr(a);
@@ -476,8 +515,32 @@ class RustPrinterDecl {
 					case EField(r, _): scanExpr(r);
 					case ECast(x, _, _): scanExpr(x);
 					case EArrayLit(es) | ETupleLit(es): for (x in es) scanExpr(x);
+					case ERecordLit(_, fields):
+						for (f in fields) scanExpr(f.value);
+					case ELambda(_, _, body):
+						switch (body) {
+							case TLBExpr(be): scanExpr(be);
+							case TLBBlock(bs): scanStmts(bs);
+						}
+					case EExt(REMatchArm(subj, arms)):
+						scanExpr(subj);
+						for (arm in arms) {
+							if (arm.guard != null) scanExpr(arm.guard);
+							scanExpr(arm.value);
+						}
+					case EExt(REStructEnumMatch(subj, arms)):
+						scanExpr(subj);
+						for (arm in arms) {
+							scanExpr(arm.value);
+						}
 					case EBlockExpr(ss, tl): scanStmts(ss); scanExpr(tl);
-					case EExt(REClone(x) | RERef(_, x) | REDeref(x) | REBoxNew(x) | RERcRefCellNew(x) | RETryOp(x)): scanExpr(x);
+					case EExt(REClone(x)):
+						var cloneTp = tpNameOfType(x.ty);
+						if (cloneTp != null) {
+							tpNeedsClone.set(cloneTp, true);
+						}
+						scanExpr(x);
+					case EExt(RERef(_, x) | REDeref(x) | REBoxNew(x) | RERcRefCellNew(x) | RETryOp(x)): scanExpr(x);
 					case EExt(REFormatMacro(_, args) | REVecMacro(args) | REPathCall(_, args)): for (x in args) scanExpr(x);
 					case EExt(REIfExpr(c, t, f)): scanExpr(c); scanExpr(t); scanExpr(f);
 					case _:
@@ -491,6 +554,13 @@ class RustPrinterDecl {
 						case SLocal(_, _, _, init, _): scanExpr(init);
 						case SAssign(t, _, v, _): scanExpr(t); scanExpr(v);
 						case SIf(c, tb, eb, _): scanExpr(c); scanStmts(tb); if (eb != null) scanStmts(eb);
+						case SSwitch(subj, cases, def, _):
+							scanExpr(subj);
+							for (cs in cases) {
+								if (cs.guard != null) scanExpr(cs.guard);
+								scanStmts(cs.body);
+							}
+							if (def != null) scanStmts(def);
 						case SForRange(_, st1, en, _, b, _): scanExpr(st1); scanExpr(en); scanStmts(b);
 						case SForIter(_, it, b, _): scanExpr(it); scanStmts(b);
 						case SWhile(c, b, _) | SDoWhile(b, c, _): scanExpr(c); scanStmts(b);
@@ -502,6 +572,7 @@ class RustPrinterDecl {
 			scanStmts(fn.body);
 			var anyAdded = false;
 			for (k in tpNeedsDisplay.keys()) anyAdded = true;
+			for (k in tpNeedsDebug.keys()) anyAdded = true;
 			for (k in tpNeedsClone.keys()) anyAdded = true;
 			if (anyAdded) {
 				effectiveTypeParams = [];
@@ -518,6 +589,19 @@ class RustPrinterDecl {
 						}
 						if (!hasDisp) {
 							nb.push(TTyNamed("", "std::fmt::Display", []));
+							changed = true;
+						}
+					}
+					if (tpNeedsDebug.exists(tp.name)) {
+						var hasDbg = false;
+						for (b in nb) {
+							switch (b) {
+								case TTyNamed(_, bn, _) if (bn == "Debug" || bn == "std::fmt::Debug"): hasDbg = true;
+								case _:
+							}
+						}
+						if (!hasDbg) {
+							nb.push(TTyNamed("", "std::fmt::Debug", []));
 							changed = true;
 						}
 					}
@@ -669,6 +753,7 @@ class RustPrinterDecl {
 			emptyStructs.set(sdecl.name, true);
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {}");
 		} else {
+			var allFieldTypes:Array<String> = [];
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {");
 			w.indent();
 			for (f in sdecl.fields) {
@@ -694,7 +779,27 @@ class RustPrinterDecl {
 							RustPrinterType.printType(f.ty);
 					}
 				};
+				allFieldTypes.push(fTyStr);
 				w.writeln(printVisibility(f.visibility) + RustImports.escapeFieldName(f.name) + ": " + fTyStr + ",");
+			}
+			var phantoms:Array<String> = [];
+			for (tp in sdecl.typeParams) {
+				var used = false;
+				for (ft in allFieldTypes) {
+					if (ft == tp.name || ft.indexOf("<" + tp.name + ">") >= 0 || ft.indexOf("<" + tp.name + ",") >= 0 || ft.indexOf(", " + tp.name + ">") >= 0 || ft.indexOf(", " + tp.name + ",") >= 0) {
+						used = true;
+						break;
+					}
+				}
+				if (!used) {
+					var pName = "_phantom_" + tp.name.toLowerCase();
+					phantoms.push(pName);
+					w.writeln("#[allow(dead_code)]");
+					w.writeln(visStr + pName + ": std::marker::PhantomData<" + tp.name + ">,");
+				}
+			}
+			if (phantoms.length > 0) {
+				RustPrinterExpr.structPhantomFields.set(sdecl.name, phantoms);
 			}
 			w.dedent();
 			w.writeln("}");
@@ -958,6 +1063,30 @@ class RustPrinterDecl {
 			w.writeln("}");
 			w.dedent();
 			w.writeln("}");
+			if (allUnit && emitBeepEnumImpl) {
+				w.newline();
+				w.writeln("impl crate::beep_builtins::Enum for " + edecl.name + " {");
+				w.indent();
+				w.writeln("fn cases() -> Vec<Self> {");
+				w.indent();
+				w.writeln("Self::__all_enums()");
+				w.dedent();
+				w.writeln("}");
+				w.writeln("fn from_name(s: &str) -> Option<Self> {");
+				w.indent();
+				w.writeln("match s.to_lowercase().as_str() {");
+				w.indent();
+				for (v in edecl.variants) {
+					w.writeln("\"" + v.name.toLowerCase() + "\" => Some(" + edecl.name + "::" + v.name + "),");
+				}
+				w.writeln("_ => None,");
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+			}
 		}
 	}
 
@@ -1014,7 +1143,7 @@ class RustPrinterDecl {
 	):Void {
 		var tpDecl = RustPrinterType.printTypeParams(typeParams);
 		var tpArgs = formatTypeParamNames(typeParams);
-		var addAsAny = typeParams.length == 0 && !isStdTrait(traitName);
+		var addAsAny = typeParams.length == 0 && traitName.indexOf("<") < 0 && !isStdTrait(traitName);
 		if (methods.length == 0 && !addAsAny) {
 			w.writeln("impl" + tpDecl + " " + traitName + " for " + typeName + tpArgs + " {}");
 			return;
@@ -1160,6 +1289,9 @@ class RustPrinterDecl {
 					+ ";"
 				);
 			case RDStaticLazyLock(name, ty, init, mode, harnessTestThreads):
+				if (name.toUpperCase() == name && name.toLowerCase() != name) {
+					RustPrinterExpr.lazyLockStaticMap.set(name.toLowerCase(), name);
+				}
 				if (harnessTestThreads != null) {
 					w.writeln("// rust-test-threads: " + harnessTestThreads);
 				}

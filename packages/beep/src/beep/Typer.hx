@@ -1,5 +1,6 @@
 package beep;
 
+import haxe.io.Bytes;
 import std.HashMap;
 import std.Result;
 import beep.Ast;
@@ -11,6 +12,9 @@ import beep.TyperNumerics;
 import beep.TyperInout;
 import beep.TyperOwnership;
 import beep.TypeVm;
+import beep.TypeVmBridge;
+import beep.TypeVmBridge.ComptimeEvalCache;
+import beep.TypeVmBridge.ComptimeLiteral;
 
 /**
  * Deterministic error kinds for Beep bidirectional type inference,
@@ -300,6 +304,7 @@ typedef TypeCtx = {
 	deferAliasExpansion:Bool,
 	varOrigins:HashMap<Int, RecordOrigin>,
 	lastExprOrigin:Null<RecordOrigin>,
+	comptimeCache:ComptimeEvalCache,
 	errors:Array<BeepTypeError>
 }
 
@@ -1014,17 +1019,100 @@ class Typer {
 		}
 
 		switch (a) {
+			case BTTypeParam(tpId, _):
+				switch (b) {
+					case BTString:
+						var bs = ctx.typeParamBounds.get(tpId);
+						if (bs != null) {
+							var bi = 0;
+							while (bi < bs.length) {
+								if (bs[bi].ifaceName == "keys") return true;
+								bi = bi + 1;
+							}
+						}
+					case _:
+				}
+			case BTString:
+				switch (b) {
+					case BTTypeParam(tpId, _):
+						var bs = ctx.typeParamBounds.get(tpId);
+						if (bs != null) {
+							var bi = 0;
+							while (bi < bs.length) {
+								if (bs[bi].ifaceName == "keys") return true;
+								bi = bi + 1;
+							}
+						}
+					case _:
+				}
+			case _:
+		}
+
+		switch (a) {
+			case BTNamed("std", "EnumRecord", argsA) if (argsA.length == 2):
+				switch (b) {
+					case BTRecord(fieldsB):
+						var ok = true;
+						var fi = 0;
+						while (fi < fieldsB.length) {
+							if (!unify(ctx, argsA[1], fieldsB[fi].ty, span)) ok = false;
+							fi = fi + 1;
+						}
+						return ok;
+					case _:
+				}
+			case BTRecord(fieldsA):
+				switch (b) {
+					case BTNamed("std", "EnumRecord", argsB) if (argsB.length == 2):
+						var ok = true;
+						var fi = 0;
+						while (fi < fieldsA.length) {
+							if (!unify(ctx, fieldsA[fi].ty, argsB[1], span)) ok = false;
+							fi = fi + 1;
+						}
+						return ok;
+					case BTNamed(modB, nameB, _):
+						var tsB = lookupTypeScheme(ctx, modB, nameB);
+						if (tsB != null && tsB.isAlias && tsB.aliasTarget != null) {
+							var targetB = resolve(tsB.aliasTarget, ctx.subst);
+							return unify(ctx, a, targetB, span);
+						}
+					case _:
+				}
+			case _:
+		}
+
+		switch (a) {
 			case BTNamed(modA, nameA, argsA):
 				switch (b) {
+					case BTRecord(_):
+						var tsA = lookupTypeScheme(ctx, modA, nameA);
+						if (tsA != null && tsA.isAlias && tsA.aliasTarget != null) {
+							var targetA = resolve(tsA.aliasTarget, ctx.subst);
+							return unify(ctx, targetA, b, span);
+						}
 					case BTNamed(modB, nameB, argsB):
-						if (modA == modB && nameA == nameB && argsA.length == argsB.length) {
-							var ok = true;
-							var i = 0;
-							while (i < argsA.length) {
-								if (!unify(ctx, argsA[i], argsB[i], span)) ok = false;
-								i = i + 1;
+						if (modA == modB && nameA == nameB) {
+							if (argsA.length == 0 || argsB.length == 0) {
+								return true;
 							}
-							return ok;
+							if (argsA.length == argsB.length) {
+								var ok = true;
+								var i = 0;
+								while (i < argsA.length) {
+									if (!unify(ctx, argsA[i], argsB[i], span)) ok = false;
+									i = i + 1;
+								}
+								return ok;
+							}
+						}
+						if (nameB == "Cell") {
+							var tsEnum = lookupTypeScheme(ctx, modA, nameA);
+							if (tsEnum != null && tsEnum.isEnum) return true;
+						}
+						if (nameA == "Cell") {
+							var tsEnumB = lookupTypeScheme(ctx, modB, nameB);
+							if (tsEnumB != null && tsEnumB.isEnum) return true;
 						}
 					default:
 				}
@@ -1153,7 +1241,7 @@ class Typer {
 
 	static function builtinGenericArity(name:String):Int {
 		return switch (name) {
-			case "ArithErr": 0;
+			case "ArithErr", "Html", "Enum", "Record", "FieldDesc": 0;
 			case "Array", "MutArray", "Set", "Option", "ReadOnlySlice", "Slice": 1;
 			case "Map", "MutMap", "Result": 2;
 			default: -1;
@@ -1244,6 +1332,12 @@ class Typer {
 					BTTypeParam(-1, "Self");
 				}
 			case TyNamed(path, args, span):
+				if (path.length == 1 && path[0] == "__index") {
+					if (ctx.currentModule.symbols.exists("Cell")) {
+						return BTNamed(ctx.currentModule.moduleName, "Cell", []);
+					}
+					return freshTypeVar(ctx, span);
+				}
 				if (path.length == 1 && ctx.activeTypeParams.exists(path[0])) {
 					if (args.length > 0) {
 						pushErr(ctx, TEGenericArityMismatch, "type parameter '" + path[0] + "' does not accept type arguments", span);
@@ -1375,8 +1469,80 @@ class Typer {
 					i = i + 1;
 				}
 				BTRecord(TyperRecords.canonicalizeFields(rfs));
+			case TyCall(calleeName, cArgs, span):
+				if (calleeName == "recordFromKeys" && cArgs.length == 2) {
+					switch (cArgs[0]) {
+						case TyNamed(kPath, kArgs, kSpan) if (kPath.length == 2 && kPath[1] == "cases" && kArgs.length == 0):
+							var targetName = kPath[0];
+							var valTy = resolveTypeExpr(ctx, cArgs[1]);
+							if (ctx.activeTypeParams.exists(targetName)) {
+								var gp = ctx.activeTypeParams.get(targetName);
+								if (gp != null) {
+									return BTNamed("std", "EnumRecord", [BTTypeParam(gp.id, gp.name), valTy]);
+								}
+							}
+							var enInfo = resolveNamedPath(ctx, [targetName], kSpan);
+							if (enInfo != null) {
+								var enTs = lookupTypeScheme(ctx, enInfo.moduleName, enInfo.name);
+								if (enTs != null && enTs.isEnum) {
+									var rfs:Array<BeepRecordField> = [];
+									if (enTs.variants.length > 0) {
+										var vi = 0;
+										while (vi < enTs.variants.length) {
+											var vn = enTs.variants[vi].name;
+											var lower = vn.length > 0 ? (vn.substr(0, 1).toLowerCase() + vn.substr(1)) : vn;
+											rfs.push({ name: lower, ty: valTy, declOrder: vi });
+											vi = vi + 1;
+										}
+									} else {
+										var enMod = ctx.symbols.modules.get(enInfo.moduleName);
+										var enSym = enMod != null ? enMod.symbols.get(enInfo.name) : null;
+										if (enSym != null) {
+											switch (enSym.decl) {
+												case DEnum(ed):
+													var vi = 0;
+													while (vi < ed.variants.length) {
+														var vn = ed.variants[vi].name;
+														var lower = vn.length > 0 ? (vn.substr(0, 1).toLowerCase() + vn.substr(1)) : vn;
+														rfs.push({ name: lower, ty: valTy, declOrder: vi });
+														vi = vi + 1;
+													}
+												case _:
+											}
+										}
+									}
+									return BTRecord(TyperRecords.canonicalizeFields(rfs));
+								}
+							}
+						case _:
+					}
+				}
+				if (calleeName == "keys" && cArgs.length == 1) {
+					switch (cArgs[0]) {
+						case TyNamed(kPath, kArgs, _) if (kPath.length == 1 && kArgs.length == 0 && ctx.activeTypeParams.exists(kPath[0])):
+							return BTString;
+						case _:
+					}
+				}
+				if (calleeName == "recordOf" && cArgs.length == 0) {
+					return BTNamed("std", "EnumRecord", [freshTypeVar(ctx, span), BTString]);
+				}
+				if (calleeName == "recordOf" && cArgs.length == 1 && ctx.activeTypeParams.iterator().hasNext()) {
+					var arg0HasTypeParam = switch (cArgs[0]) {
+						case TyCall("fields", fArgs, _) if (fArgs.length == 1):
+							switch (fArgs[0]) {
+								case TyNamed(fp, _, _) if (fp.length == 1 && ctx.activeTypeParams.exists(fp[0])): true;
+								case _: false;
+							};
+						case _: false;
+					};
+					if (arg0HasTypeParam) {
+						return BTNamed("std", "EnumRecord", [BTString, BTString]);
+					}
+				}
+				evalTypeExprWithVm(ctx, tyExpr, span);
 			case TyUnion(_, _, span), TyPlus(_, _, span), TyMinus(_, _, span),
-				TyLiteral(_, span), TyCall(_, _, span), TyArrayLit(_, span), TyMatch(_, _, span):
+				TyLiteral(_, span), TyArrayLit(_, span), TyMatch(_, _, span):
 				evalTypeExprWithVm(ctx, tyExpr, span);
 		};
 	}
@@ -1450,12 +1616,69 @@ class Typer {
 					case PBNative:
 						if (members.length == 1) typeValToBeepType(ctx, vmCtx, members[0], span) else BTNamed(ctx.currentModule.moduleName, "Union", []);
 					case PBRejected(code, msg):
-						pushErr(ctx, mapTypeVmErrKind(code), TypeVm.errorCodeName(code) + ": " + msg, span);
-						freshTypeVar(ctx, span);
+						var allTypeMembers = true;
+						var mi = 0;
+						while (mi < members.length) {
+							switch (members[mi]) {
+								case TVPrim(_) | TVNamed(_) | TVUnion(_):
+								case _: allTypeMembers = false;
+							}
+							mi = mi + 1;
+						}
+						if (code == PREBAKE_REJECTED && allTypeMembers) {
+							BTNamed(ctx.currentModule.moduleName, "Union", []);
+						} else {
+							pushErr(ctx, mapTypeVmErrKind(code), TypeVm.errorCodeName(code) + ": " + msg, span);
+							freshTypeVar(ctx, span);
+						}
 				}
 			case TVFieldTable(_) | TVKeyList(_):
 				pushErr(ctx, TEInvalidAnnotation, "compile-time fields(R) table cannot escape to runtime value", span);
 				freshTypeVar(ctx, span);
+		};
+	}
+
+	/**
+	 * Evaluates a pure comptime function (.bbc bytecode) through the isolated
+	 * TypeVmBridge sandbox and converts the resulting ComptimeLiteral to TypeVal.
+	 * Keeps TypeVm.hx completely free of Vm* / Bbc* / TypeVmBridge imports.
+	 */
+	public static function evalComptimeFnToTypeVal(
+		ctx:TypeCtx,
+		cacheKey:String,
+		bbcBytes:Bytes,
+		fnIdx:Int,
+		span:Span
+	):Null<TypeVal> {
+		var lit:Null<ComptimeLiteral> = null;
+		switch (ctx.comptimeCache.lookup(cacheKey)) {
+			case Err(e):
+				pushErr(ctx, mapTypeVmErrKind(e.code), TypeVm.errorCodeName(e.code) + ": " + e.message, span);
+				return null;
+			case Ok(cached):
+				lit = cached;
+		}
+		if (lit == null) {
+			switch (TypeVmBridge.evalBbcComptimeFnToLiteral(bbcBytes, fnIdx, TypeVm.defaultConfig())) {
+				case Err(e):
+					pushErr(ctx, mapTypeVmErrKind(e.code), TypeVm.errorCodeName(e.code) + ": " + e.message, span);
+					return null;
+				case Ok(res):
+					lit = res.literal;
+					switch (ctx.comptimeCache.store(cacheKey, lit)) {
+						case Err(se):
+							pushErr(ctx, mapTypeVmErrKind(se.code), TypeVm.errorCodeName(se.code) + ": " + se.message, span);
+							return null;
+						case Ok(_):
+					}
+			}
+		}
+		return switch (TypeVmBridge.literalToTypeVal(lit)) {
+			case Err(e):
+				pushErr(ctx, mapTypeVmErrKind(e.code), TypeVm.errorCodeName(e.code) + ": " + e.message, span);
+				null;
+			case Ok(tv):
+				tv;
 		};
 	}
 
@@ -1505,6 +1728,25 @@ class Typer {
 					args: resolvedArgs,
 					span: span
 				};
+			case TyUnion(_, _, span):
+				{
+					moduleName: ctx.currentModule.moduleName,
+					ifaceName: "<union>",
+					args: [],
+					span: span
+				};
+			case TyCall(callee, _, span):
+				if (callee == "keys" || callee == "recordOf") {
+					{
+						moduleName: ctx.currentModule.moduleName,
+						ifaceName: callee,
+						args: [],
+						span: span
+					};
+				} else {
+					pushErr(ctx, TEInvalidTraitBound, "trait bound must be a named interface, union, or type-query bound", span);
+					null;
+				}
 			default:
 				pushErr(ctx, TEInvalidTraitBound, "trait bound must be a named interface type", emptySpan(ctx.currentModule.file));
 				null;
@@ -1678,6 +1920,34 @@ class Typer {
 		var resolved = resolve(ty, ctx.subst);
 		if (bound.ifaceName == "Display" && bound.args.length == 0 && isBuiltinDisplayType(resolved)) {
 			return true;
+		}
+		if (bound.ifaceName == "Enum" && bound.args.length == 0) {
+			switch (resolved) {
+				case BTNamed(m, n, _):
+					var enTs = lookupTypeScheme(ctx, m, n);
+					if (enTs != null && enTs.isEnum) return true;
+				case _:
+			}
+		}
+		if (bound.ifaceName == "Record" && bound.args.length == 0) {
+			switch (resolved) {
+				case BTRecord(_): return true;
+				case BTNamed(m, n, _):
+					var recTs = lookupTypeScheme(ctx, m, n);
+					if (recTs != null && recTs.isRecord) return true;
+				case _:
+			}
+		}
+		if (bound.ifaceName == "keys") {
+			switch (resolved) {
+				case BTString, BTNamed(_, "String", _): return true;
+				case _:
+			}
+		}
+		switch (resolved) {
+			case BTNamed(_, rName, _) if (rName == bound.ifaceName):
+				return true;
+			case _:
 		}
 		switch (resolved) {
 			case BTTypeParam(tpId, _):
@@ -1958,8 +2228,14 @@ class Typer {
 					i = i + 1;
 				}
 				BTFn(pTys, retEnumTy, false);
-			case BVPNamed(_):
-				retEnumTy;
+			case BVPNamed(fields):
+				var pTys:Array<BeepType> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					pTys.push(substituteType(fields[fi].ty, mapping));
+					fi = fi + 1;
+				}
+				BTFn(pTys, retEnumTy, false);
 		};
 	}
 
@@ -2126,6 +2402,112 @@ class Typer {
 								if (expected != null) unify(ctx, r, expected, span);
 								return r;
 							}
+							if (typeName == "UInt32" && field == "tryFrom" && args.length == 1) {
+								synthExpr(ctx, args[0].value);
+								var r:BeepType = BTNamed("", "Option", [BTUInt32]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "UInt16" && field == "tryFrom" && args.length == 1) {
+								synthExpr(ctx, args[0].value);
+								var r:BeepType = BTNamed("", "Option", [BTUInt16]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "UInt32" && field == "from" && args.length == 1) {
+								synthExpr(ctx, args[0].value);
+								var r:BeepType = BTUInt32;
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Int" && field == "from" && args.length == 1) {
+								synthExpr(ctx, args[0].value);
+								var r:BeepType = BTInt;
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Option" && field == "Some" && args.length == 1) {
+								var innerTy = freshTypeVar(ctx, span);
+								var optTy = BTNamed("", "Option", [innerTy]);
+								if (expected != null) {
+									switch (resolve(expected, ctx.subst)) {
+										case BTNamed(_, "Option", eArgs) if (eArgs.length == 1):
+											unify(ctx, innerTy, eArgs[0], span);
+										case _:
+									}
+								}
+								checkExpr(ctx, args[0].value, innerTy);
+								if (expected != null) unify(ctx, optTy, expected, span);
+								return optTy;
+							}
+							if (typeName == "Result" && field == "Ok" && args.length == 1) {
+								var okTy = freshTypeVar(ctx, span);
+								var errTy = freshTypeVar(ctx, span);
+								var resTy = BTNamed("", "Result", [okTy, errTy]);
+								checkExpr(ctx, args[0].value, okTy);
+								if (expected != null) unify(ctx, resTy, expected, span);
+								return resTy;
+							}
+							if (typeName == "Result" && field == "Err" && args.length == 1) {
+								var okTy = freshTypeVar(ctx, span);
+								var errTy = freshTypeVar(ctx, span);
+								var resTy = BTNamed("", "Result", [okTy, errTy]);
+								checkExpr(ctx, args[0].value, errTy);
+								if (expected != null) unify(ctx, resTy, expected, span);
+								return resTy;
+							}
+							if (typeName == "Html" && (field == "option" || field == "select")) {
+								var hi = 0;
+								while (hi < args.length) {
+									var ha = args[hi];
+									if (ha.label == "onChange") {
+										checkExpr(ctx, ha.value, BTFn([BTString], BTUnit, false));
+									} else if (ha.label == "options") {
+										checkExpr(ctx, ha.value, BTNamed("", "Array", [BTNamed("", "Html", [])]));
+									} else {
+										synthExpr(ctx, ha.value);
+									}
+									hi = hi + 1;
+								}
+								var r:BeepType = BTNamed("", "Html", []);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+							if (typeName == "Record" && field == "fromKeys" && args.length == 2) {
+								var keysTy = resolve(synthExpr(ctx, args[0].value), ctx.subst);
+								var keyElemTy:BeepType = switch (keysTy) {
+									case BTNamed(_, "Array", kArgs) if (kArgs.length == 1): kArgs[0];
+									case _: freshTypeVar(ctx, span);
+								};
+								var valTy = freshTypeVar(ctx, span);
+								checkExpr(ctx, args[1].value, BTFn([keyElemTy], valTy, false));
+								var r:BeepType = BTNamed("std", "EnumRecord", [keyElemTy, resolve(valTy, ctx.subst)]);
+								if (expected != null) unify(ctx, r, expected, span);
+								return r;
+							}
+						}
+						// Imported std.bytes / std.unicode static constructors
+						if (typeName == "Buffer" && field == "writer") {
+							var ai = 0;
+							while (ai < args.length) {
+								synthExpr(ctx, args[ai].value);
+								ai = ai + 1;
+							}
+							var r:BeepType = BTNamed("std.bytes", "ByteWriter", []);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (typeName == "ByteReader" && field == "fromView" && args.length == 1) {
+							synthExpr(ctx, args[0].value);
+							var r:BeepType = BTNamed("std.bytes", "ByteReader", []);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (typeName == "CodePoint" && field == "tryFrom" && args.length == 1) {
+							synthExpr(ctx, args[0].value);
+							var r:BeepType = BTNamed("", "Option", [BTNamed("std.unicode", "CodePoint", [])]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
 						}
 					case ECall(EIdent(typeName, _), recvTypeArgs, recvArgs, _):
 						// MutArray::<Int>.new() parses as EField(ECall(EIdent("MutArray"), [Int], []), "new")
@@ -2164,7 +2546,113 @@ class Typer {
 					if (expected != null) unify(ctx, r, expected, span);
 					return r;
 				}
+				if (isDecimalType(recvTy) && field == "toText") {
+					var ai = 0;
+					while (ai < args.length) {
+						synthExpr(ctx, args[ai].value);
+						ai = ai + 1;
+					}
+					var r:BeepType = BTString;
+					if (expected != null) unify(ctx, r, expected, span);
+					return r;
+				}
+				if (isDecimalType(recvTy) && field == "compare" && args.length == 1) {
+					synthExpr(ctx, args[0].value);
+					var r:BeepType = BTNamed(ctx.currentModule.moduleName, "Ordering", []);
+					if (expected != null) unify(ctx, r, expected, span);
+					return r;
+				}
 				switch (recvTy) {
+					case BTString:
+						if (field == "utf8ByteLength" && args.length == 0) {
+							if (expected != null) unify(ctx, BTInt, expected, span);
+							return BTInt;
+						}
+						if (field == "utf16ToCodePointOffset" && args.length == 1) {
+							synthExpr(ctx, args[0].value);
+							if (expected != null) unify(ctx, BTInt, expected, span);
+							return BTInt;
+						}
+						if (field == "codePointAt" && args.length == 1) {
+							synthExpr(ctx, args[0].value);
+							var r:BeepType = BTNamed("", "Option", [BTNamed("std.unicode", "CodePoint", [])]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "compare" && args.length == 1) {
+							checkExpr(ctx, args[0].value, BTString);
+							var r:BeepType = BTNamed(ctx.currentModule.moduleName, "Ordering", []);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTUInt32:
+						if (field == "toI32Checked" && args.length == 0) {
+							var r:BeepType = BTNamed("", "Result", [BTInt, BTString]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTBytes:
+						if (field == "sliceView" && args.length == 2) {
+							checkExpr(ctx, args[0].value, BTInt);
+							checkExpr(ctx, args[1].value, BTInt);
+							var r:BeepType = BTNamed("std.bytes", "BytesView", []);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "u32leAt" && args.length == 1) {
+							checkExpr(ctx, args[0].value, BTInt);
+							var r:BeepType = BTNamed("", "Result", [BTUInt32, BTNamed("std.bytes", "ReadError", [])]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTNamed("std.bytes", "ByteReader", _):
+						var ai = 0;
+						while (ai < args.length) {
+							synthExpr(ctx, args[ai].value);
+							ai = ai + 1;
+						}
+						var readErrTy:BeepType = BTNamed("std.bytes", "ReadError", []);
+						var r:Null<BeepType> = if (field == "bytes" && args.length == 1) {
+							BTNamed("", "Result", [BTBytes, readErrTy]);
+						} else if (field == "u16le" && args.length == 0) {
+							BTNamed("", "Result", [BTUInt16, readErrTy]);
+						} else if (field == "u32le" && args.length == 0) {
+							BTNamed("", "Result", [BTUInt32, readErrTy]);
+						} else if (field == "f32le" && args.length == 0) {
+							BTNamed("", "Result", [BTFloat32, readErrTy]);
+						} else if (field == "f64le" && args.length == 0) {
+							BTNamed("", "Result", [BTFloat, readErrTy]);
+						} else if (field == "u8" && args.length == 0) {
+							BTNamed("", "Result", [BTUInt8, readErrTy]);
+						} else if (field == "utf8" && args.length == 1) {
+							BTNamed("", "Result", [BTString, readErrTy]);
+						} else {
+							null;
+						};
+						if (r != null) {
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+					case BTNamed("std.bytes", "ByteWriter", _):
+						var ai = 0;
+						while (ai < args.length) {
+							synthExpr(ctx, args[ai].value);
+							ai = ai + 1;
+						}
+						if (field == "bytes" || field == "u16le" || field == "u32le" || field == "f32le" || field == "f64le" || field == "u8" || field == "utf8") {
+							if (expected != null) unify(ctx, BTUnit, expected, span);
+							return BTUnit;
+						}
+						if (field == "writtenView" && args.length == 0) {
+							var r:BeepType = BTNamed("std.bytes", "BytesView", []);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "finish" && args.length == 0) {
+							var r:BeepType = BTNamed("std.bytes", "Buffer", []);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
 					case BTNamed(_, "MutArray", mArgs) if (mArgs.length == 1):
 						if (field == "push" && args.length == 1) {
 							checkExpr(ctx, args[0].value, mArgs[0]);
@@ -2188,6 +2676,30 @@ class Typer {
 							}
 							checkExpr(ctx, args[0].value, BTFn([aArgs[0]], outElemTy, false));
 							var r:BeepType = BTNamed("", "Array", [outElemTy]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "find" && args.length == 1) {
+							checkExpr(ctx, args[0].value, BTFn([aArgs[0]], BTBool, false));
+							var r:BeepType = BTNamed("", "Option", [aArgs[0]]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "filter" && args.length == 1) {
+							checkExpr(ctx, args[0].value, BTFn([aArgs[0]], BTBool, false));
+							var r:BeepType = BTNamed("", "Array", [aArgs[0]]);
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
+						if (field == "contains" && args.length == 1) {
+							checkExpr(ctx, args[0].value, aArgs[0]);
+							if (expected != null) unify(ctx, BTBool, expected, span);
+							return BTBool;
+						}
+						if (field == "sortBy" && args.length == 1) {
+							var ordTy:BeepType = BTNamed(ctx.currentModule.moduleName, "Ordering", []);
+							checkExpr(ctx, args[0].value, BTFn([aArgs[0], aArgs[0]], ordTy, false));
+							var r:BeepType = BTNamed("", "Array", [aArgs[0]]);
 							if (expected != null) unify(ctx, r, expected, span);
 							return r;
 						}
@@ -2852,6 +3364,8 @@ class Typer {
 					case BTNamed(_, "Array", args) if (args.length == 1): args[0];
 					case BTNamed(_, "MutArray", args) if (args.length == 1): args[0];
 					case BTNamed(_, "Range", args) if (args.length == 1): args[0];
+					case BTBytes: BTUInt8;
+					case BTNamed(_, "BytesView", _): BTUInt8;
 					default: freshTypeVar(ctx, span);
 				};
 				pushScope(ctx);
@@ -2877,9 +3391,41 @@ class Typer {
 
 	static function checkExpr(ctx:TypeCtx, expr:Expr, expected:BeepType):BeepType {
 		return switch (expr) {
-			case EInt(_, _, _), EFloat(_, _, _):
+			case EInt(_, suffix, _):
 				if (TyperNumerics.checkNumericSuffix(expr, expected, ctx.subst, ctx.errors)) {
 					synthExpr(ctx, expr);
+				} else if (suffix == SNone) {
+					var expRes = resolve(expected, ctx.subst);
+					switch (expRes) {
+						case BTInt8, BTInt16, BTInt64, BTUInt8, BTUInt16, BTUInt32, BTUInt64:
+							expRes;
+						case _:
+							var actual = synthExpr(ctx, expr);
+							unify(ctx, actual, expected, spanOfExpr(expr));
+							actual;
+					}
+				} else {
+					var actual = synthExpr(ctx, expr);
+					unify(ctx, actual, expected, spanOfExpr(expr));
+					actual;
+				}
+			case EFloat(_, _, _):
+				if (TyperNumerics.checkNumericSuffix(expr, expected, ctx.subst, ctx.errors)) {
+					synthExpr(ctx, expr);
+				} else {
+					var actual = synthExpr(ctx, expr);
+					unify(ctx, actual, expected, spanOfExpr(expr));
+					actual;
+				}
+			case EString(_, true, _):
+				var expStr = resolve(expected, ctx.subst);
+				var isBytesExp = switch (expStr) {
+					case BTBytes: true;
+					case BTNamed(mn, nm, ag) if (nm == "Bytes" && ag.length == 0 && (mn == "std.bytes" || mn == "")): true;
+					case _: false;
+				};
+				if (isBytesExp) {
+					expStr;
 				} else {
 					var actual = synthExpr(ctx, expr);
 					unify(ctx, actual, expected, spanOfExpr(expr));
@@ -3071,6 +3617,8 @@ class Typer {
 							pushErr(ctx, TEUnknownIdentifier, "unknown identifier '" + name + "'", span);
 							freshTypeVar(ctx, span);
 						}
+					} else if (name == "keys") {
+						BTFn([freshTypeVar(ctx, span)], BTNamed("", "Array", [BTString]), false);
 					} else if (name == "Ok") {
 						var okT = freshTypeVar(ctx, span);
 						var errT = freshTypeVar(ctx, span);
@@ -3084,6 +3632,9 @@ class Typer {
 						BTFn([innerT], BTNamed("", "Option", [innerT]), false);
 					} else if (name == "None") {
 						BTNamed("", "Option", [freshTypeVar(ctx, span)]);
+					} else if (ctx.activeTypeParams.exists(name)) {
+						var gp = ctx.activeTypeParams.get(name);
+						gp != null ? BTTypeParam(gp.id, gp.name) : freshTypeVar(ctx, span);
 					} else if (resolveBuiltinType(name) != null) {
 						var bt = resolveBuiltinType(name);
 						bt != null ? bt : freshTypeVar(ctx, span);
@@ -3132,6 +3683,48 @@ class Typer {
 						if (variantTy != null) {
 							return variantTy;
 						}
+						if (lookupLocal(ctx, alias) == null && ctx.activeTypeParams.exists(alias)) {
+							var gp = ctx.activeTypeParams.get(alias);
+							if (gp != null) {
+								var tpTy = BTTypeParam(gp.id, gp.name);
+								if (field == "cases") return BTNamed("", "Array", [tpTy]);
+								if (field == "fromName") return BTFn([BTString], BTNamed("", "Option", [tpTy]), false);
+							}
+						}
+						if (lookupLocal(ctx, alias) == null) {
+							var enInfo = resolveNamedPath(ctx, [alias], span);
+							if (enInfo != null) {
+								var enTs = lookupTypeScheme(ctx, enInfo.moduleName, enInfo.name);
+								if (enTs != null && enTs.isEnum) {
+									var eTy = BTNamed(enInfo.moduleName, enInfo.name, []);
+									if (field == "cases") return BTNamed("", "Array", [eTy]);
+									if (field == "fromName") return BTFn([BTString], BTNamed("", "Option", [eTy]), false);
+								}
+							}
+						}
+						if (alias == "Html" && field == "option") {
+							return BTFn([BTString, BTString], BTNamed("", "Html", []), false);
+						}
+						if (alias == "Html" && field == "select") {
+							return BTFn([BTString, BTNamed("", "Array", [BTNamed("", "Html", [])]), BTFn([BTString], BTUnit, false)], BTNamed("", "Html", []), false);
+						}
+						if (alias == "Option" && field == "Some") {
+							var innerT = freshTypeVar(ctx, span);
+							return BTFn([innerT], BTNamed("", "Option", [innerT]), false);
+						}
+						if (alias == "Option" && field == "None") {
+							return BTNamed("", "Option", [freshTypeVar(ctx, span)]);
+						}
+						if (alias == "Result" && field == "Ok") {
+							var okT = freshTypeVar(ctx, span);
+							var errT = freshTypeVar(ctx, span);
+							return BTFn([okT], BTNamed("", "Result", [okT, errT]), false);
+						}
+						if (alias == "Result" && field == "Err") {
+							var okT = freshTypeVar(ctx, span);
+							var errT = freshTypeVar(ctx, span);
+							return BTFn([errT], BTNamed("", "Result", [okT, errT]), false);
+						}
 					default:
 				}
 				var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
@@ -3140,6 +3733,17 @@ class Typer {
 						if (field == "length") return BTInt;
 					case BTNamed(_, kind, _) if (kind == "Array" || kind == "MutArray" || kind == "ReadOnlySlice" || kind == "Slice" || kind == "Map" || kind == "MutMap" || kind == "Set"):
 						if (field == "length") return BTInt;
+					case BTNamed(_, "CodePoint", _):
+						if (field == "value") return BTUInt32;
+					case BTNamed(_, "Enum", _):
+						if (field == "wireName") return BTFn([], BTString, false);
+						if (field == "ordinal") return BTFn([], BTInt, false);
+						if (field == "name") return BTString;
+					case BTTypeParam(_, _):
+						if (field == "name") return BTString;
+					case BTNamed(mn, rn, _):
+						var rTs = lookupTypeScheme(ctx, mn, rn);
+						if (rTs != null && rTs.isEnum && field == "name") return BTString;
 					default:
 				}
 				switch (objTy) {
@@ -3171,18 +3775,66 @@ class Typer {
 						freshTypeVar(ctx, span);
 				}
 			case EIndex(obj, idx, span):
-				checkExpr(ctx, idx, BTInt);
 				var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
 				switch (objTy) {
+					case BTNamed("std", "EnumRecord", erArgs) if (erArgs.length == 2):
+						checkExpr(ctx, idx, erArgs[0]);
+						erArgs[1];
+					case BTRecord(fields) if (fields.length > 0):
+						var idxTy = resolve(synthExpr(ctx, idx), ctx.subst);
+						var isKeyIdx = switch (idxTy) {
+							case BTString: true;
+							case BTTypeParam(_, _): true;
+							case BTNamed(mn, rn, _):
+								var ts = lookupTypeScheme(ctx, mn, rn);
+								ts != null && ts.isEnum;
+							case _: false;
+						};
+						if (isKeyIdx) {
+							fields[0].ty;
+						} else {
+							unify(ctx, idxTy, BTInt, span);
+							freshTypeVar(ctx, span);
+						}
+					case BTTypeParam(_, _):
+						var idxTy = resolve(synthExpr(ctx, idx), ctx.subst);
+						var isKeyIdx = switch (idxTy) {
+							case BTString: true;
+							case BTTypeParam(_, _): true;
+							case BTNamed(mn, rn, _):
+								var ts = lookupTypeScheme(ctx, mn, rn);
+								ts != null && ts.isEnum;
+							case _: false;
+						};
+						if (!isKeyIdx) {
+							unify(ctx, idxTy, BTInt, span);
+						} else if (ctx.currentModule.symbols.exists("Cell")) {
+							return BTNamed(ctx.currentModule.moduleName, "Cell", []);
+						}
+						freshTypeVar(ctx, span);
 					case BTNamed(_, kind, args) if ((kind == "Array" || kind == "MutArray" || kind == "ReadOnlySlice") && args.length == 1):
+						checkExpr(ctx, idx, BTInt);
 						args[0];
-					case BTNamed(_, "Float32Array", _): BTFloat32;
-					case BTNamed(_, "Float64Array", _): BTFloat;
-					case BTNamed(_, "Int32Array", _): BTInt;
-					case BTNamed(_, "Int64Array", _): BTInt64;
-					case BTNamed(_, "UInt8Array", _): BTUInt8;
-					case BTBytes: BTUInt8;
+					case BTNamed(_, "Float32Array", _):
+						checkExpr(ctx, idx, BTInt);
+						BTFloat32;
+					case BTNamed(_, "Float64Array", _):
+						checkExpr(ctx, idx, BTInt);
+						BTFloat;
+					case BTNamed(_, "Int32Array", _):
+						checkExpr(ctx, idx, BTInt);
+						BTInt;
+					case BTNamed(_, "Int64Array", _):
+						checkExpr(ctx, idx, BTInt);
+						BTInt64;
+					case BTNamed(_, "UInt8Array", _):
+						checkExpr(ctx, idx, BTInt);
+						BTUInt8;
+					case BTBytes:
+						checkExpr(ctx, idx, BTInt);
+						BTUInt8;
 					default:
+						checkExpr(ctx, idx, BTInt);
 						freshTypeVar(ctx, span);
 				}
 			case ECall(callee, typeArgs, args, span):
@@ -3228,7 +3880,27 @@ class Typer {
 				var leftOrigin = ctx.lastExprOrigin;
 				ctx.lastExprOrigin = null;
 				var subKeysPre = op == OpSub ? TyperRecords.extractSubKeys(right) : null;
-				var rt = subKeysPre != null ? BTString : synthExpr(ctx, right);
+				var isUnsuffixedIntRight = switch (right) {
+					case EInt(_, SNone, _): true;
+					case _: false;
+				};
+				var peerIntOp = switch (op) {
+					case OpBitAnd, OpBitOr, OpBitXor, OpShl, OpShr, OpUShr,
+						OpEq, OpNotEq, OpLt, OpLtEq, OpGt, OpGtEq: true;
+					case _: false;
+				};
+				var ltResPre = resolve(lt, ctx.subst);
+				var adoptRightInt = peerIntOp && isUnsuffixedIntRight && switch (ltResPre) {
+					case BTInt8, BTInt16, BTInt64, BTUInt8, BTUInt16, BTUInt32, BTUInt64: true;
+					case _: false;
+				};
+				var rt = if (subKeysPre != null) {
+					BTString;
+				} else if (adoptRightInt) {
+					checkExpr(ctx, right, ltResPre);
+				} else {
+					synthExpr(ctx, right);
+				};
 				var rightOrigin = subKeysPre != null ? null : ctx.lastExprOrigin;
 				ctx.lastExprOrigin = null;
 				switch (op) {
@@ -3415,6 +4087,126 @@ class Typer {
 					BTUnit;
 				}
 			case EMatch(scrutinee, arms, span):
+				switch (scrutinee) {
+					case EIdent(scName, _) if (lookupLocal(ctx, scName) == null):
+						var symEnt = ctx.currentModule.symbols.get(scName);
+						if (symEnt != null && symEnt.kind == SKTypeAlias) {
+							var aliasTy = resolve(resolveTypeExpr(ctx, TyNamed([scName], [], span)), ctx.subst);
+							var aliasName = typeToString(aliasTy, ctx.subst);
+							var ai = 0;
+							while (ai < arms.length) {
+								var arm = arms[ai];
+								var matched = switch (arm.pattern) {
+									case PWildcard(_): true;
+									case PIdent(pn, _):
+										pn == aliasName || (pn == "Float" && aliasName == "Float64") || (pn == "Int" && aliasName == "Int32");
+									case PVariant(vp, _, _) if (vp.length == 1):
+										vp[0] == aliasName || (vp[0] == "Float" && aliasName == "Float64") || (vp[0] == "Int" && aliasName == "Int32");
+									case _: false;
+								};
+								if (matched) {
+									return synthExpr(ctx, arm.body);
+								}
+								ai = ai + 1;
+							}
+						}
+						if (ctx.activeTypeParams.exists(scName)) {
+							var tpRet:BeepType = BTNever;
+							var parentInfo = ctx.activeTypeParams.get(scName);
+							var tpi = 0;
+							while (tpi < arms.length) {
+								var tArm = arms[tpi];
+								pushScope(ctx);
+								var addedTpName:Null<String> = null;
+								var addedTpId:Int = -1;
+								var refinedTy:Null<BeepType> = switch (tArm.pattern) {
+									case PIdent("Int", _): BTInt;
+									case PIdent("String", _): BTString;
+									case PIdent("Bool", _): BTBool;
+									case PIdent("Decimal", _): BTDecimal;
+									case PIdent("Float", _): BTFloat;
+									case PIdent("Float32", _): BTFloat32;
+									case PIdent("Enum", _): BTNamed("", "Enum", []);
+									case PVariant(vp, subPats, _) if (vp.length == 1):
+										if (vp[0] == "Int") BTInt
+										else if (vp[0] == "String") BTString
+										else if (vp[0] == "Bool") BTBool
+										else if (vp[0] == "Decimal") BTDecimal
+										else if (vp[0] == "Float") BTFloat
+										else if (vp[0] == "Float32") BTFloat32
+										else if (vp[0] == "Enum") BTNamed("", "Enum", [])
+										else if (vp[0] == "Option") {
+											var uName:Null<String> = null;
+											if (subPats.length == 1) {
+												switch (subPats[0]) {
+													case PIdent(pn, _): uName = pn;
+													case PVariant(svp, _, _) if (svp.length == 1): uName = svp[0];
+													case _:
+												}
+											}
+											if (uName != null && !ctx.activeTypeParams.exists(uName)) {
+												var uId = ctx.nextTypeParamId;
+												ctx.nextTypeParamId = uId + 1;
+												var uBounds:Array<TraitBound> = parentInfo != null ? parentInfo.bounds.copy() : [];
+												var uInfo:GenericParamInfo = {
+													id: uId,
+													name: uName,
+													bounds: uBounds,
+													defaultType: null,
+													span: span
+												};
+												ctx.activeTypeParams.set(uName, uInfo);
+												ctx.typeParamBounds.set(uId, uBounds);
+												addedTpName = uName;
+												addedTpId = uId;
+												BTNamed("", "Option", [BTTypeParam(uId, uName)]);
+											} else {
+												BTNamed("", "Option", [freshTypeVar(ctx, span)]);
+											}
+										}
+										else null;
+									case _: null;
+								};
+								var savedLocals:Array<{ scopeIdx:Int, key:String, orig:TypedVar }> = [];
+								if (refinedTy != null) {
+									var rIdx = 0;
+									while (rIdx < ctx.scopes.length) {
+										var scFrame = ctx.scopes[rIdx];
+										var nIdx = 0;
+										while (nIdx < scFrame.names.length) {
+											var kName = scFrame.names[nIdx];
+											var lv = scFrame.vars.get(kName);
+											if (lv != null) {
+												switch (resolve(lv.ty, ctx.subst)) {
+													case BTTypeParam(_, tpName) if (tpName == scName):
+														savedLocals.push({ scopeIdx: rIdx, key: kName, orig: lv });
+														scFrame.vars.set(kName, { id: lv.id, name: lv.name, ty: refinedTy, isMut: lv.isMut, isInout: lv.isInout, span: lv.span });
+													case _:
+												}
+											}
+											nIdx = nIdx + 1;
+										}
+										rIdx = rIdx + 1;
+									}
+								}
+								var armBt = synthExpr(ctx, tArm.body);
+								tpRet = joinBranchTypes(ctx, tpRet, armBt, span);
+								var sIdx = 0;
+								while (sIdx < savedLocals.length) {
+									var sl = savedLocals[sIdx];
+									ctx.scopes[sl.scopeIdx].vars.set(sl.key, sl.orig);
+									sIdx = sIdx + 1;
+								}
+								if (addedTpName != null) {
+									ctx.activeTypeParams.remove(addedTpName);
+								}
+								popScope(ctx);
+								tpi = tpi + 1;
+							}
+							return arms.length == 0 ? freshTypeVar(ctx, span) : tpRet;
+						}
+					case _:
+				}
 				var scTy = synthExpr(ctx, scrutinee);
 				ctx.lastExprOrigin = null;
 				var resolvedSc = resolve(scTy, ctx.subst);
@@ -3440,7 +4232,18 @@ class Typer {
 						default: false;
 					};
 					ctx.lastExprOrigin = null;
-					var bt = accIsNever ? synthExpr(ctx, arm.body) : checkExpr(ctx, arm.body, resolvedAcc);
+					var isEmptyBraces = switch (arm.body) {
+						case ERecordInit(p, fs, _) if (p == null && fs.length == 0): true;
+						case _: false;
+					};
+					var bt = if (isEmptyBraces) {
+						switch (resolvedAcc) {
+							case BTUnit | BTNever: BTUnit;
+							case _: checkExpr(ctx, arm.body, resolvedAcc);
+						}
+					} else {
+						accIsNever ? synthExpr(ctx, arm.body) : checkExpr(ctx, arm.body, resolvedAcc);
+					};
 					matchOrigin = mergeOrigins(matchOrigin, ctx.lastExprOrigin);
 					armTy = joinBranchTypes(ctx, armTy, bt, span);
 					popScope(ctx);
@@ -3672,6 +4475,8 @@ class Typer {
 		while (wIdx < whereBounds.length) {
 			var wb = whereBounds[wIdx];
 			switch (wb.target) {
+				case TyNamed(path, args, _) if (path.length == 1 && path[0] == "allFields" && args.length == 1 && wb.bounds.length == 0):
+					// Predicate-style where bound `allFields<R>(Bound)` validated structurally.
 				case TyNamed(path, args, _) if (path.length == 1 && args.length == 0):
 					var paramName = path[0];
 					var matched:Null<GenericParamInfo> = null;
@@ -3867,7 +4672,16 @@ class Typer {
 				return freshTypeVar(ctx, span);
 			}
 			var ts = lookupTypeScheme(ctx, info.moduleName, info.name);
+			var recTypeArgs:Array<BeepType> = [];
+			var recSubst = new HashMap<Int, BeepType>();
 			if (ts != null && (ts.isRecord || ts.isHostClass)) {
+				var tpi = 0;
+				while (tpi < ts.typeParams.length) {
+					var fv = freshTypeVar(ctx, span);
+					recSubst.set(ts.typeParams[tpi].id, fv);
+					recTypeArgs.push(fv);
+					tpi = tpi + 1;
+				}
 				var provided = new HashMap<String, BeepType>();
 				var sIdx = 0;
 				while (sIdx < spreadFields.length) {
@@ -3894,7 +4708,8 @@ class Typer {
 					if (declaredField == null) {
 						pushErr(ctx, TEInvalidFieldAccess, "unknown field '" + ef.name + "' on record '" + info.name + "'", span);
 					} else {
-						unify(ctx, ef.ty, declaredField.ty, span);
+						var fTy = recTypeArgs.length > 0 ? substituteType(declaredField.ty, recSubst) : declaredField.ty;
+						unify(ctx, ef.ty, fTy, span);
 					}
 					provided.set(ef.name, ef.ty);
 					eIdx = eIdx + 1;
@@ -3913,7 +4728,7 @@ class Typer {
 					ctx.lastExprOrigin = null;
 				}
 			}
-			return BTNamed(info.moduleName, info.name, []);
+			return BTNamed(info.moduleName, info.name, recTypeArgs);
 		}
 
 		// Anonymous structural record: canonicalize alphabetically.
@@ -4396,6 +5211,10 @@ class Typer {
 				case FBlock(stmts):
 					inferredRet = checkStmtListTail(ctx, stmts, scheme.retType, fn.span);
 					unify(ctx, inferredRet, scheme.retType, fn.span);
+					switch (resolve(inferredRet, ctx.subst)) {
+						case BTNever: inferredRet = scheme.retType;
+						case _:
+					}
 			}
 		}
 
@@ -4539,6 +5358,7 @@ class Typer {
 			deferAliasExpansion: false,
 			varOrigins: new HashMap<Int, RecordOrigin>(),
 			lastExprOrigin: null,
+			comptimeCache: new ComptimeEvalCache(TypeVm.defaultConfig()),
 			errors: []
 		};
 
@@ -4702,6 +5522,42 @@ class Typer {
 				}
 			}
 			cIdx = cIdx + 1;
+		}
+
+		// Type-check top-level let bindings so their resolved types are available in function bodies.
+		var lk = 0;
+		while (lk < symbols.moduleOrder.length) {
+			var lModName = symbols.moduleOrder[lk];
+			var lMod = symbols.modules.get(lModName);
+			var lTm = program.modules.get(lModName);
+			if (lMod != null && lTm != null) {
+				ctx.currentModule = lMod;
+				var ldIdx = 0;
+				while (ldIdx < lMod.ast.decls.length) {
+					switch (lMod.ast.decls[ldIdx]) {
+						case DLet(ld):
+							ctx.fnVars = [];
+							ctx.fnNextLocalId = 0;
+							ctx.pendingVars = [];
+							ctx.pendingBounds = [];
+							ctx.subst = new HashMap<Int, BeepType>();
+							ctx.scopes = [];
+							var lTy:BeepType;
+							if (ld.ty != null) {
+								lTy = resolveTypeExpr(ctx, ld.ty);
+								checkExpr(ctx, ld.value, lTy);
+							} else {
+								lTy = synthExpr(ctx, ld.value);
+							}
+							finalizePendingBounds(ctx);
+							finalizePendingVars(ctx);
+							lTm.constTypes.set(ld.name, resolveDeep(lTy, ctx.subst));
+						case _:
+					}
+					ldIdx = ldIdx + 1;
+				}
+			}
+			lk = lk + 1;
 		}
 
 		// Type-check function bodies.

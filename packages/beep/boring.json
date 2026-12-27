@@ -10,25 +10,21 @@
     "beep": {
       "types": [
         "beep.Main",
-        "beep.Vm",
         "beep.TypeVm"
       ]
     },
     "beep-ts": {
       "types": [
         "beep.Main",
-        "beep.Vm",
         "beep.TypeVm",
         "beep.ParserAssertTest",
         "beep.BbcAssertTest",
-        "beep.VmAssertTest",
         "beep.TypeVmAssertTest"
       ]
     },
     "beep-rust": {
       "types": [
         "beep.Main",
-        "beep.Vm",
         "beep.TypeVm",
         "std.FsException",
         "std.UStringException",

@@ -303,7 +303,11 @@ class TsPrinterExpr {
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			parts.push(f.name + ": " + printExprInner(f.value, writer));
+			if (f.name == "..") {
+				parts.push("..." + printExprInner(f.value, writer));
+			} else {
+				parts.push(f.name + ": " + printExprInner(f.value, writer));
+			}
 			i = i + 1;
 		}
 		return "{ " + parts.join(", ") + " }";

@@ -2729,7 +2729,15 @@ class Parser {
 			noStructLit = saved;
 			var _perr53:Null<ParseError> = errOf(condRes);
 			if (_perr53 != null) return Err(_perr53);
+			var thenTy:Null<TypeExpr> = null;
+			var elseTy:Null<TypeExpr> = null;
 			if (eatKind(TLBrace)) {
+				var thenStart = pos;
+				switch (parseTypeExpr()) {
+					case Ok(tt): thenTy = tt;
+					case Err(_):
+				}
+				pos = thenStart;
 				skipBalancedBraces();
 			}
 			while (eatKind(KElse)) {
@@ -2744,12 +2752,20 @@ class Parser {
 					noStructLit = saved2;
 					if (eatKind(TLBrace)) skipBalancedBraces();
 				} else if (eatKind(TLBrace)) {
+					var elseStart = pos;
+					switch (parseTypeExpr()) {
+						case Ok(et): elseTy = et;
+						case Err(_):
+					}
+					pos = elseStart;
 					skipBalancedBraces();
 					break;
 				} else {
 					break;
 				}
 			}
+			if (elseTy != null) return Ok(elseTy);
+			if (thenTy != null) return Ok(thenTy);
 			return Ok(TyLiteral("if", spanFrom(start, prev().span)));
 		}
 
@@ -2947,13 +2963,18 @@ class Parser {
 			if (_perr56 != null) return Err(_perr56);
 		}
 		// Optional type index `R[K]`
+		var hasTypeIndex = false;
 		while (!peek().lineBreakBefore && eatKind(TLBracket)) {
+			hasTypeIndex = true;
 			var bDepth = 1;
 			while (!isAtEnd() && bDepth > 0) {
 				if (eatKind(TLBracket)) bDepth++;
 				else if (eatKind(TRBracket)) bDepth--;
 				else advance();
 			}
+		}
+		if (hasTypeIndex) {
+			return Ok(TyNamed(["__index"], [TyNamed(path, args, spanFrom(start, prev().span))], spanFrom(start, prev().span)));
 		}
 		// Optional trailing `?` nullable shorthand
 		if (eatKind(TQuestion)) {
@@ -3177,6 +3198,7 @@ class Parser {
 			if (_pe155 != null) return Err(_pe155);
 		}
 		// Optional generic type parameters on type match arm: `Option<U> => ...`
+		var genericTypeArgs:Array<Pattern> = [];
 		if (kindEq(peek().kind, TLt)) {
 			var gDepth = 0;
 			while (!isAtEnd()) {
@@ -3192,7 +3214,13 @@ class Parser {
 					gDepth -= 3;
 					if (gDepth <= 0) break;
 				} else {
-					advance();
+					var gtTok = advance();
+					if (gDepth == 1) {
+						var gtName = getNameLike(gtTok);
+						if (gtName != null) {
+							genericTypeArgs.push(PIdent(gtName, gtTok.span));
+						}
+					}
 				}
 			}
 		}
@@ -3256,6 +3284,9 @@ class Parser {
 			var _perr64:Null<ParseError> = errOf(expectKind(TRBrace, "'}'"));
 			if (_perr64 != null) return Err(_perr64);
 			return Ok(PRecord(path, recPatFields, recPatHasRest, spanFrom(start, prev().span)));
+		}
+		if (genericTypeArgs.length > 0) {
+			return Ok(PVariant(path, genericTypeArgs, [], spanFrom(start, prev().span)));
 		}
 		if (path.length == 1) {
 			return Ok(PIdent(path[0], start));

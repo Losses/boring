@@ -325,17 +325,13 @@ class SwiftCompiler {
 		}
 
 		var splitTestHelpers = testOutput != null && testOutput != "";
-		var hasBeepProgForHelpers = SwiftAstPipeline.programHasBeepModules(view.program);
-		var hasNonBeepProgForHelpers = SwiftAstPipeline.programHasNonBeepModules(view.program);
-		if (!(hasBeepProgForHelpers && !hasNonBeepProgForHelpers)) {
-			var tastHelpers = splitTestHelpers
-				? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
-					return !isTestModuleFn(modName);
-				})
-				: SwiftAstPipeline.emitTastHelpers(view.program);
-			if (tastHelpers.length > 0) {
-				sink.write("TastHelpers.swift", tastHelpers + "\n");
-			}
+		var tastHelpers = splitTestHelpers
+			? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
+				return !isTestModuleFn(modName);
+			})
+			: SwiftAstPipeline.emitTastHelpers(view.program);
+		if (tastHelpers.length > 0) {
+			sink.write("TastHelpers.swift", tastHelpers + "\n");
 		}
 		if (splitTestHelpers) {
 			var testTastHelpers = SwiftAstPipeline.emitScopedTastHelpers(view.program, isTestModuleFn);
@@ -509,12 +505,15 @@ class SwiftCompiler {
 		var hasBeepProgram = SwiftAstPipeline.programHasBeepModules(view.program);
 		var hasNonBeepProgram = SwiftAstPipeline.programHasNonBeepModules(view.program);
 		var onlyBeepProgram = hasBeepProgram && !hasNonBeepProgram;
+		var hasReadError = SwiftAstPipeline.programHasEnum(view.program, "ReadError");
+		var hasOption = SwiftAstPipeline.programHasEnum(view.program, "Option");
+		var hasJsonError = SwiftAstPipeline.programHasEnum(view.program, "JsonError");
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
 			if (onlyBeepProgram) {
-				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true));
+				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError));
 			} else {
 				if (hasBeepProgram) {
-					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false));
+					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError));
 				}
 				var emittedStdUStringFault = emittedUStringFault;
 				if (!emittedUStringFault) {

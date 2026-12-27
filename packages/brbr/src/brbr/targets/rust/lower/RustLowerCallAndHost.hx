@@ -21,7 +21,8 @@ class RustLowerCallAndHost {
 		span:IrSpan,
 		lowerExpr:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		lowerType:IrType->TType<RustTyExt>,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		?freeFuncNames:Map<String, Bool>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var outTy = lowerType(retTy);
 		var loweredArgs = lowerExprList(args, lowerExpr);
@@ -53,6 +54,9 @@ class RustLowerCallAndHost {
 				}
 				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, RustImports.toSnakeCase(fieldName)), loweredArgs), outTy, span);
 			case ELocal(v):
+				if (freeFuncNames != null && freeFuncNames.exists(v.name)) {
+					return CoreAst.mkExpr(ECall(TCTFreeFunc(RustImports.toSnakeCase(v.name), null), loweredArgs), outTy, span);
+				}
 				var calleeExpr = CoreAst.mkExpr(EIdent(RustImports.toSnakeCase(v.name)), lowerType(v.ty), callee.span);
 				return lowerClosureCall(calleeExpr, loweredArgs, outTy, span);
 			case ETypeExpr(fullName):
@@ -249,6 +253,10 @@ class RustLowerCallAndHost {
 	):TCallTarget<RustStmtExt, RustExprExt, RustTyExt> {
 		var fullCallName = ownerFullName + "." + memberName;
 		var safeMember = memberName == "new" ? "new" : RustImports.toSnakeCase(memberName);
+		var topLevel = ownership.resolveTopLevelFunc(fullCallName);
+		if (topLevel != null) {
+			return TCTFreeFunc(RustImports.toSnakeCase(topLevel.fnName), null);
+		}
 		var owner = ownership.ownerOf(ownerFullName);
 		if (owner != null) {
 			return switch (owner) {

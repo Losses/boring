@@ -236,6 +236,9 @@ class KotlinImports {
 		if (isGuaranteedStdModule(module)) {
 			state.markShimUsed(module);
 		}
+		if (module == "std.decimal" || module == "std.json" || module == "std.bytes" || module == "std.unicode" || module == "std.time" || module == "std.typed") {
+			return;
+		}
 		var pack = packOf(module);
 		if (pack != selfPack) {
 			if (collidingNames.indexOf(resolvedName) >= 0) {
@@ -323,7 +326,9 @@ class KotlinImports {
 			var i = 0;
 			while (i < items.length) {
 				var imp = items[i];
-				if (imp.indexOf("haxe.ds.") != 0) {
+				if (imp.indexOf("haxe.ds.") != 0
+					&& imp != "std.decimal" && imp != "std.json" && imp != "std.bytes"
+					&& imp != "std.unicode" && imp != "std.time" && imp != "std.typed") {
 					lines.push("import " + imp);
 				}
 				i = i + 1;

@@ -215,14 +215,41 @@ class DartPrinterDecl {
 		for (sm in decl.staticMethods) {
 			printFunc(w, sm, true);
 		}
+		var tpNames = "";
+		if (decl.typeParams.length > 0) {
+			var tpnParts = new Array<String>();
+			for (tpItem in decl.typeParams) {
+				tpnParts.push(tpItem.name);
+			}
+			tpNames = "<" + joinStrings(tpnParts, ", ") + ">";
+		}
 		if (isSealedVariant && decl.fields.length == 0) {
 			w.writeln("@override");
-			w.writeln("bool operator ==(Object other) => other is " + decl.name + DartPrinterType.printTypeParams(decl.typeParams) + ";");
+			w.writeln("bool operator ==(Object other) => other is " + decl.name + tpNames + ";");
 			w.writeln("@override");
 			w.writeln("int get hashCode => runtimeType.hashCode;");
+		} else if (isSealedVariant && decl.fields.length > 0 && !hasEq && !hasHash) {
+			var eqChecks = new Array<String>();
+			var hashParts = new Array<String>();
+			hashParts.push("runtimeType");
+			for (f in decl.fields) {
+				if (!f.isStatic) {
+					eqChecks.push("other." + f.name + " == " + f.name);
+					hashParts.push(f.name);
+				}
+			}
+			if (eqChecks.length > 0) {
+				w.writeln("@override");
+				w.writeln("bool operator ==(Object other) => identical(this, other) || (other is " + decl.name + tpNames + " && " + joinStrings(eqChecks, " && ") + ");");
+				w.writeln("@override");
+				if (hashParts.length <= 20) {
+					w.writeln("int get hashCode => Object.hash(" + joinStrings(hashParts, ", ") + ");");
+				} else {
+					w.writeln("int get hashCode => Object.hashAll([" + joinStrings(hashParts, ", ") + "]);");
+				}
+			}
 		} else if (emitDataClassValueOps) {
-			var tp = DartPrinterType.printTypeParams(decl.typeParams);
-			var clsRef = decl.name + tp;
+			var clsRef = decl.name + tpNames;
 			w.writeln("@override");
 			w.writeln("bool operator ==(Object other) {");
 			w.indent();
@@ -309,15 +336,21 @@ class DartPrinterDecl {
 			w.dedent();
 			w.writeln("}");
 			for (variant in en.variants) {
+				var dartFieldName = function(rawName:String):String {
+					if (en.name == "Result" && variant.name == "Ok" && rawName == "_0") return "value";
+					if (en.name == "Result" && variant.name == "Err" && rawName == "_0") return "error";
+					if (en.name == "Option" && variant.name == "Some" && rawName == "_0") return "arg0";
+					return rawName;
+				};
 				w.newline();
 				w.writeln("final class " + variant.name + tp + " extends " + en.name + tp + " {");
 				w.indent();
 				for (field in variant.fields) {
-					w.writeln("final " + DartPrinterType.printType(field.ty) + " " + field.name + ";");
+					w.writeln("final " + DartPrinterType.printType(field.ty) + " " + dartFieldName(field.name) + ";");
 				}
 				var ctorParams = new Array<String>();
 				for (field in variant.fields) {
-					ctorParams.push("this." + field.name);
+					ctorParams.push("this." + dartFieldName(field.name));
 				}
 				w.writeln("const " + variant.name + "(" + joinStrings(ctorParams, ", ") + ");");
 				if (variant.fields.length == 0) {
@@ -325,6 +358,23 @@ class DartPrinterDecl {
 					w.writeln("bool operator ==(Object other) => other is " + variant.name + tp + ";");
 					w.writeln("@override");
 					w.writeln("int get hashCode => runtimeType.hashCode;");
+				} else {
+					var eqChecks = new Array<String>();
+					var hashParts = new Array<String>();
+					hashParts.push("runtimeType");
+					for (field in variant.fields) {
+						var fn = dartFieldName(field.name);
+						eqChecks.push("other." + fn + " == " + fn);
+						hashParts.push(fn);
+					}
+					w.writeln("@override");
+					w.writeln("bool operator ==(Object other) => identical(this, other) || (other is " + variant.name + tp + " && " + joinStrings(eqChecks, " && ") + ");");
+					w.writeln("@override");
+					if (hashParts.length <= 20) {
+						w.writeln("int get hashCode => Object.hash(" + joinStrings(hashParts, ", ") + ");");
+					} else {
+						w.writeln("int get hashCode => Object.hashAll([" + joinStrings(hashParts, ", ") + "]);");
+					}
 				}
 				w.dedent();
 				w.writeln("}");

@@ -79,7 +79,11 @@ class RustPrinterType {
 			} else {
 				var boundParts:Array<String> = [];
 				for (bound in param.bounds) {
-					boundParts.push(printType(bound));
+					var bStr = printType(bound);
+					if (bStr == "Cell" || bStr == "Union") {
+						bStr = "Clone + std::fmt::Debug";
+					}
+					boundParts.push(bStr);
 				}
 				parts.push(param.name + ": " + boundParts.join(" + "));
 			}

@@ -267,7 +267,7 @@ class TsLowerControlAndDecl {
 			DExt(TDExportModifier(false, DClass(structDecl)))
 		];
 		if (structDecl.isDataClass && isDataClassComparable(cls, ctx.view)) {
-			var cmpDecl = buildDataClassComparator(cls.name, cls.fields, ctx.view);
+			var cmpDecl = buildDataClassComparator(cls.name, cls.fields, ctx.view, cls.typeParams.length);
 			if (cmpDecl != null) {
 				out.push(cmpDecl);
 			}
@@ -370,12 +370,23 @@ class TsLowerControlAndDecl {
 	static function buildDataClassComparator(
 		className:String,
 		fields:Array<IrField>,
-		view:IrView
+		view:IrView,
+		typeParamCount:Int = 0
 	):Null<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> {
 		var lines:Array<String> = [];
 		var nanCounter = {n: 0};
 		var auxCounter = {n: 0};
-		lines.push("export function compare" + className + "(a: " + className + ", b: " + className + "): number {");
+		var typeRef = className;
+		if (typeParamCount > 0) {
+			var anyArgs:Array<String> = [];
+			var ti = 0;
+			while (ti < typeParamCount) {
+				anyArgs.push("any");
+				ti = ti + 1;
+			}
+			typeRef = className + "<" + anyArgs.join(", ") + ">";
+		}
+		lines.push("export function compare" + className + "(a: " + typeRef + ", b: " + typeRef + "): number {");
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
@@ -563,7 +574,7 @@ class TsLowerControlAndDecl {
 							isReadOnly: isFinal || isConst || f.isFinal
 						});
 					case IFKMethod(func):
-						methods.push(lowerFunc(f.name, func, fieldVisibility(f), false, false, ctx));
+						methods.push(lowerFunc(f.name, func, fieldVisibility(f), false, false, ctx, iface.typeParams));
 				}
 			}
 			fi = fi + 1;
@@ -1505,7 +1516,39 @@ class TsLowerControlAndDecl {
 						case EEnumIndex(inner): ctx.lowerExpr(inner);
 						case _: loweredSubj;
 					};
-					SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+					var optTy = switch (subj.kind) {
+						case EEnumIndex(inner): inner.ty;
+						case _: subj.ty;
+					};
+					var isOptTag = switch (optTy) {
+						case TEnum(en, _): en == "Option" || en == "std.Option";
+						case TNull(TEnum(en, _)): en == "Option" || en == "std.Option";
+						case _: false;
+					};
+					if (isOptTag) {
+						var someB:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+						var noneB:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+						for (tc in tagCases) {
+							if (tc.tag == "Some" || tc.tag == "0") someB = tc.body;
+							else if (tc.tag == "None" || tc.tag == "1") noneB = tc.body;
+						}
+						var optSpan = subj.span;
+						var someChk = CoreAst.mkExpr(EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), optSpan)), CoreAst.boolType(), optSpan);
+						if (someB != null && noneB != null) {
+							SIf(someChk, someB, noneB, optSpan);
+						} else if (someB != null) {
+							SIf(someChk, someB, defaultStmts, optSpan);
+						} else if (noneB != null) {
+							var noneChk = CoreAst.mkExpr(EBinary(TBEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), optSpan)), CoreAst.boolType(), optSpan);
+							SIf(noneChk, noneB, defaultStmts, optSpan);
+						} else if (defaultStmts != null) {
+							SBlock(defaultStmts, optSpan);
+						} else {
+							SBlock([], optSpan);
+						}
+					} else {
+						SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+					}
 				} else {
 					var arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
 					var ai = 0;
@@ -1651,9 +1694,13 @@ class TsLowerControlAndDecl {
 			TsLowerExpr.shadowInoutName(v.name);
 		}
 		if (loweredTy != null && loweredInit != null) {
-			if (containsAnyTypeParam(loweredTy)) {
+			var keepForEmptyArr = switch (init.kind) {
+				case EArrayDecl(elems) if (elems.length == 0): true;
+				case _: false;
+			};
+			if (containsAnyTypeParam(loweredTy) && !keepForEmptyArr) {
 				loweredTy = null;
-			} else switch (loweredTy) {
+			} else if (!containsAnyTypeParam(loweredTy)) switch (loweredTy) {
 				case TTyExt(TTUnknown):
 					switch (loweredInit.kind) {
 						case ECall(TCTFreeFunc("boringArgs", _), _):
@@ -1907,6 +1954,16 @@ class TsLowerControlAndDecl {
 				}
 				switch (innerCallee.kind) {
 					case EField(target, "iterator", false): target;
+					case EField(_, "keys" | "values", false): expr;
+					case _:
+						switch (expr.ty) {
+							case TClass("Iterator", _): expr;
+							case _: null;
+						}
+				}
+			case ELocal(_):
+				switch (expr.ty) {
+					case TClass("Iterator", _): expr;
 					case _: null;
 				}
 			case _: null;
@@ -2355,7 +2412,7 @@ class TsLowerControlAndDecl {
 							? TsLowerExpr.maybeWrapFround(tailExpr, retType, tailSpan)
 							: tailExpr;
 						body[lastIdx] = SReturn(retExpr, tailSpan);
-					default:
+					case _:
 				}
 			}
 		}

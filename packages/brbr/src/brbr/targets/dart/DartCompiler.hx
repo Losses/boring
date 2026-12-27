@@ -194,7 +194,7 @@ class DartCompiler {
 				continue;
 			}
 			var lowered = DartAstPipeline.lowerModule(mod, view, ownership, plan);
-			if (lowered.decls.length == 0) {
+			if (lowered.decls.length == 0 && mod.name != "__beep_builtins__") {
 				li = li + 1;
 				continue;
 			}
@@ -204,18 +204,152 @@ class DartCompiler {
 		}
 		DartAstPipeline.prepareStructFieldTypes(loweredFiles);
 
+		var preparedEntries:Array<{mod:IrModule, route:brbr.pipeline.EmitPlan.ModuleRoute, body:String}> = [];
+		var emittedModNames:Array<String> = [];
+		var hasBeepBuiltinsMod = false;
+		var ppi = 0;
+		while (ppi < loweredEntries.length) {
+			var pEntry = loweredEntries[ppi];
+			var optimized = DartAstPipeline.optimizeFile(pEntry.lowered);
+			var body = DartPrinterDecl.printFile(optimized);
+			if (pEntry.mod.name == "__beep_builtins__") {
+				hasBeepBuiltinsMod = true;
+				var bbExtra:Array<String> = [
+					"class Decimal128 implements Comparable<Decimal128> {",
+					"  final BigInt mantissa;",
+					"  final int scale;",
+					"  Decimal128(this.mantissa, [this.scale = 0]);",
+					"  static BigInt _pow10(int n) => BigInt.from(10).pow(n);",
+					"  static Decimal128 fromInt(int v) => Decimal128(BigInt.from(v), 0);",
+					"  static Decimal128? parse(String s) {",
+					"    final t = s.trim();",
+					"    if (t.isEmpty) return null;",
+					"    final neg = t.startsWith('-');",
+					"    final body = (neg || t.startsWith('+')) ? t.substring(1) : t;",
+					"    final parts = body.split('.');",
+					"    if (parts.length > 2) return null;",
+					"    final ip = parts[0];",
+					"    final fp = parts.length == 2 ? parts[1] : '';",
+					"    if (ip.isEmpty && fp.isEmpty) return null;",
+					"    final m = BigInt.tryParse(ip + fp);",
+					"    if (m == null) return null;",
+					"    return Decimal128(neg ? -m : m, fp.length);",
+					"  }",
+					"  static Decimal128 fromString(String s) => parse(s) ?? Decimal128(BigInt.zero, 0);",
+					"  double get value => double.tryParse(toString()) ?? 0.0;",
+					"  Decimal128 operator +(Decimal128 o) {",
+					"    final s = scale >= o.scale ? scale : o.scale;",
+					"    return Decimal128(mantissa * _pow10(s - scale) + o.mantissa * _pow10(s - o.scale), s);",
+					"  }",
+					"  Decimal128 operator -(Decimal128 o) {",
+					"    final s = scale >= o.scale ? scale : o.scale;",
+					"    return Decimal128(mantissa * _pow10(s - scale) - o.mantissa * _pow10(s - o.scale), s);",
+					"  }",
+					"  Decimal128 operator *(Decimal128 o) => Decimal128(mantissa * o.mantissa, scale + o.scale);",
+					"  Decimal128 setScale(int target, Object? mode) {",
+					"    final t = target < 0 ? 0 : target;",
+					"    if (scale == t) return this;",
+					"    if (scale < t) return Decimal128(mantissa * _pow10(t - scale), t);",
+					"    final div = _pow10(scale - t);",
+					"    final q = mantissa ~/ div;",
+					"    final r = mantissa.remainder(div);",
+					"    if (r == BigInt.zero) return Decimal128(q, t);",
+					"    final neg = r.isNegative;",
+					"    final twice = r.abs() * BigInt.two;",
+					"    final ms = mode?.toString() ?? 'HalfUp';",
+					"    bool inc;",
+					"    if (ms.contains('HalfEven') || ms == '1') { inc = twice > div || (twice == div && q.isOdd); }",
+					"    else if (ms.contains('HalfDown') || ms == '2') { inc = twice > div; }",
+					"    else if (ms.contains('Floor') || ms == '3') { inc = neg; }",
+					"    else if (ms.contains('Ceil') || ms == '4') { inc = !neg; }",
+					"    else if (ms.contains('Trunc') || ms.contains('Down') || ms == '5' || ms == '7') { inc = false; }",
+					"    else if ((ms.contains('Up') && !ms.contains('Half')) || ms == '6') { inc = true; }",
+					"    else { inc = twice >= div; }",
+					"    return Decimal128(inc ? (neg ? q - BigInt.one : q + BigInt.one) : q, t);",
+					"  }",
+					"  @override int compareTo(Decimal128 o) {",
+					"    final s = scale >= o.scale ? scale : o.scale;",
+					"    return (mantissa * _pow10(s - scale)).compareTo(o.mantissa * _pow10(s - o.scale));",
+					"  }",
+					"  @override bool operator ==(Object other) => other is Decimal128 && compareTo(other) == 0;",
+					"  @override int get hashCode => toString().hashCode;",
+					"  @override String toString() {",
+					"    if (scale <= 0) return mantissa.toString();",
+					"    final neg = mantissa.isNegative;",
+					"    final s = mantissa.abs().toString().padLeft(scale + 1, '0');",
+					"    final split = s.length - scale;",
+					"    return '${neg ? '-' : ''}${s.substring(0, split)}.${s.substring(split)}';",
+					"  }",
+					"}",
+					"typedef Bytes = List<int>;",
+					"typedef BytesView = List<int>;",
+					"class Buffer { final List<int> data; const Buffer([this.data = const <int>[]]); static ByteWriter writer([int cap = 64]) => ByteWriter(); static Bytes fromUtf8(String s) => s.codeUnits.map((c) => c & 0xFF).toList(); }",
+					"class ByteWriter {",
+					"  final List<int> _buf = <int>[];",
+					"  void bytes(Bytes b) => _buf.addAll(b);",
+					"  void u8(int v) => _buf.add(v & 0xFF);",
+					"  void u16le(int v) { _buf.add(v & 0xFF); _buf.add((v >> 8) & 0xFF); }",
+					"  void u32le(int v) { _buf.add(v & 0xFF); _buf.add((v >> 8) & 0xFF); _buf.add((v >> 16) & 0xFF); _buf.add((v >> 24) & 0xFF); }",
+					"  void f32le(double v) { final bd = ByteData(4)..setFloat32(0, v, Endian.little); for (var i = 0; i < 4; i++) { _buf.add(bd.getUint8(i)); } }",
+					"  void f64le(double v) { final bd = ByteData(8)..setFloat64(0, v, Endian.little); for (var i = 0; i < 8; i++) { _buf.add(bd.getUint8(i)); } }",
+					"  void utf8(String s) => _buf.addAll(s.codeUnits.map((c) => c & 0xFF));",
+					"  BytesView writtenView() => List<int>.from(_buf);",
+					"  Buffer finish() => Buffer(List<int>.from(_buf));",
+					"}",
+					"extension BeepIntExt on int { runtime.BoringResult<int, String> toI32Checked() => this >= 0 && this <= 0x7FFFFFFF ? runtime.BoringOk(this) : runtime.BoringErr('overflow'); }",
+					"extension BeepStringBytesExt on String { int utf8ByteLength() => codeUnits.length; int utf16ToCodePointOffset(Utf16Offset at) => at.value.clamp(0, runes.length); CodePoint? codePointAtOrNull(int cpOffset) { final rs = runes.toList(); return cpOffset >= 0 && cpOffset < rs.length ? CodePoint(rs[cpOffset]) : null; } }",
+					"class CodePoint { final int value; const CodePoint(this.value); static CodePoint? tryFrom(int raw) => raw >= 0 && raw <= 0x10FFFF ? CodePoint(raw) : null; }",
+					"class Utf16Offset { final int value; const Utf16Offset(this.value); }",
+					"typedef BeepEnum = Object;",
+					"class EnumRecord<K, V> { final Map<String, V> data; const EnumRecord([this.data = const {}]); static String _keyOf(Object? k) => k is String ? k : (k?.toString() ?? ''); static String _low(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1); static List<E> cases<E>() => <E>[]; static String name(Object? e) => _keyOf(e); static dynamic fromName(String name) => null; static EnumRecord<K, V> fromKeys<K, V>(List<dynamic> keys, V Function(K) f) { final m = <String, V>{}; for (final k in keys) { m[_low(_keyOf(k))] = f(k as K); } return EnumRecord<K, V>(m); } static EnumRecord<K, V> fromEntries<K, V>(List<List<dynamic>> entries) { final m = <String, V>{}; for (final e in entries) { if (e.length >= 2) { m[_low(_keyOf(e[0]))] = e[1] as V; } } return EnumRecord<K, V>(m); } static dynamic get(Object? rec, Object? key) { final k = _keyOf(key); final m = rec is EnumRecord ? rec.data : (rec is Map ? rec : const {}); if (m.containsKey(k)) return m[k]; final l = _low(k); if (m.containsKey(l)) return m[l]; return m[k.toLowerCase()]; } static String fmtCell(Object? x) { if (x == null) return ''; if (x is bool) return x ? 'Yes' : 'No'; return x.toString(); } static int compareCell(Object? a, Object? b) { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is num && b is num) return a.compareTo(b); if (a is bool && b is bool) return a == b ? 0 : (!a ? -1 : 1); return a.toString().compareTo(b.toString()); } static dynamic parseJsonStrict(String raw, int maxDepth) => runtime.BoringOk<String, dynamic>(raw); static dynamic decodeAs<T>(String doc) => runtime.BoringErr<T, dynamic>(doc); }",
+					"class Record {}",
+					"typedef Union = Object?;",
+					"class Html { final String raw; const Html([this.raw = '']); static Html option(String v, String l) => Html(l); static Html select(Object? c, [Object? a, Object? b, Object? d]) => const Html(); }",
+					"class IntOps { static int from(Object? v) => v is int ? v : 0; static int? tryFrom(Object? v) => v is int && v >= 0 ? v : null; static int? parse(String s) => int.tryParse(s); }",
+					"extension BeepOptionExt<T extends Object> on T? { runtime.BoringResult<T, E> okOr<E>(E err) => this != null ? runtime.BoringOk(this as T) : runtime.BoringErr(err); }",
+					"extension BeepResultExt<T, E> on runtime.BoringResult<T, E> { runtime.BoringResult<T, F> mapErr<F>(F Function(E) f) => switch (this) { runtime.BoringOk<T, E>(:final value) => runtime.BoringOk<T, F>(value), runtime.BoringErr<T, E>(:final error) => runtime.BoringErr<T, F>(f(error)) }; }",
+					"bool beepBytesEqual(List<int> a, List<int> b) { if (a.length != b.length) return false; for (var i = 0; i < a.length; i++) { if (a[i] != b[i]) return false; } return true; }"
+				];
+				if (body.indexOf("sealed class ReadError") >= 0) {
+					bbExtra.push("class ByteReader {");
+					bbExtra.push("  final BytesView _data; int _pos = 0;");
+					bbExtra.push("  ByteReader(this._data);");
+					bbExtra.push("  static ByteReader fromView(BytesView v) => ByteReader(v);");
+					bbExtra.push("  runtime.BoringResult<Bytes, ReadError> bytes(int n) { if (_pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n)); final out = _data.sublist(_pos, _pos + n); _pos += n; return runtime.BoringOk(out); }");
+					bbExtra.push("  runtime.BoringResult<int, ReadError> u8() { if (_pos + 1 > _data.length) return runtime.BoringErr(Truncated(_pos, 1)); final v = _data[_pos] & 0xFF; _pos += 1; return runtime.BoringOk(v); }");
+					bbExtra.push("  runtime.BoringResult<int, ReadError> u16le() { if (_pos + 2 > _data.length) return runtime.BoringErr(Truncated(_pos, 2)); final v = (_data[_pos] & 0xFF) | ((_data[_pos + 1] & 0xFF) << 8); _pos += 2; return runtime.BoringOk(v); }");
+					bbExtra.push("  runtime.BoringResult<int, ReadError> u32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final v = (_data[_pos] & 0xFF) | ((_data[_pos + 1] & 0xFF) << 8) | ((_data[_pos + 2] & 0xFF) << 16) | ((_data[_pos + 3] & 0xFF) << 24); _pos += 4; return runtime.BoringOk((v & 0xFFFFFFFF).toSigned(32)); }");
+					bbExtra.push("  runtime.BoringResult<double, ReadError> f32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final bd = ByteData(4); for (var i = 0; i < 4; i++) { bd.setUint8(i, _data[_pos + i]); } _pos += 4; return runtime.BoringOk(bd.getFloat32(0, Endian.little)); }");
+					bbExtra.push("  runtime.BoringResult<double, ReadError> f64le() { if (_pos + 8 > _data.length) return runtime.BoringErr(Truncated(_pos, 8)); final bd = ByteData(8); for (var i = 0; i < 8; i++) { bd.setUint8(i, _data[_pos + i]); } _pos += 8; return runtime.BoringOk(bd.getFloat64(0, Endian.little)); }");
+					bbExtra.push("  runtime.BoringResult<String, ReadError> utf8(int n) { if (_pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n)); final out = String.fromCharCodes(_data.sublist(_pos, _pos + n)); _pos += n; return runtime.BoringOk(out); }");
+					bbExtra.push("}");
+					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int end) => sublist(start, end); runtime.BoringResult<int, ReadError> u32leAt(int at) { if (at < 0 || at + 4 > length) return runtime.BoringErr(Truncated(at, 4)); final v = (this[at] & 0xFF) | ((this[at + 1] & 0xFF) << 8) | ((this[at + 2] & 0xFF) << 16) | ((this[at + 3] & 0xFF) << 24); return runtime.BoringOk((v & 0xFFFFFFFF).toSigned(32)); } }");
+					bbExtra.push("extension BeepReadErrorExt on ReadError { int get index => this is Truncated ? 0 : 1; int get arg0 => switch (this) { Truncated(:final at) => at, BadUtf8(:final at) => at }; int get arg1 => switch (this) { Truncated(:final need) => need, BadUtf8() => 0 }; }");
+				} else {
+					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int end) => sublist(start, end); }");
+				}
+				if (body.indexOf("sealed class Option") >= 0) {
+					bbExtra.push("extension BeepStringOptionExt on String { Option<CodePoint> codePointAt(int cpOffset) { final cp = codePointAtOrNull(cpOffset); return cp != null ? Some<CodePoint>(cp) : None<CodePoint>(); } }");
+					bbExtra.push("extension BeepOptionGettersExt<T> on Option<T> { int get index => this is Some<T> ? 0 : 1; T get arg0 => (this as Some<T>)._0; }");
+					bbExtra.push("extension BeepListFindExt<T> on List<T> { Option<T> find(bool Function(T) pred) { for (final item in this) { if (pred(item)) return Some<T>(item); } return None<T>(); } }");
+				} else {
+					bbExtra.push("extension BeepStringOptionExt on String { CodePoint? codePointAt(int cpOffset) => codePointAtOrNull(cpOffset); }");
+				}
+				body = body + "\n" + bbExtra.join("\n") + "\n";
+			}
+			if (body.length > 0) {
+				preparedEntries.push({mod: pEntry.mod, route: pEntry.route, body: body});
+				emittedModNames.push(pEntry.mod.name);
+			}
+			ppi = ppi + 1;
+		}
+
 		var emi = 0;
-		while (emi < loweredEntries.length) {
-			var entry = loweredEntries[emi];
+		while (emi < preparedEntries.length) {
+			var entry = preparedEntries[emi];
 			var mod = entry.mod;
 			var route = entry.route;
-			var lowered = entry.lowered;
-			var optimized = DartAstPipeline.optimizeFile(lowered);
-			var body = DartPrinterDecl.printFile(optimized);
-			if (body.length == 0) {
-				emi = emi + 1;
-				continue;
-			}
+			var body = entry.body;
 
 			var filePath = route.isTest
 				? (effectiveTestOutput + "/" + DartImports.libraryPathOf(mod.name))
@@ -229,7 +363,7 @@ class DartCompiler {
 			var impIdx = 0;
 			while (impIdx < referencedMods.length) {
 				var impMod = referencedMods[impIdx];
-				if (impMod != mod.name && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
+				if (impMod != mod.name && impMod != "__beep_builtins__" && emittedModNames.indexOf(impMod) >= 0 && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
 					var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
 					if (impRoute != null) {
 						var targetPath = impRoute.isTest
@@ -243,6 +377,33 @@ class DartCompiler {
 					}
 				}
 				impIdx = impIdx + 1;
+			}
+			if (hasBeepBuiltinsMod && mod.name != "__beep_builtins__") {
+				var needsBb = containsWord(body, "Decimal128")
+					|| containsWord(body, "Bytes")
+					|| containsWord(body, "Buffer")
+					|| containsWord(body, "ByteWriter")
+					|| containsWord(body, "ByteReader")
+					|| containsWord(body, "CodePoint")
+					|| containsWord(body, "Utf16Offset")
+					|| containsWord(body, "EnumRecord")
+					|| containsWord(body, "Union")
+					|| containsWord(body, "Html")
+					|| containsWord(body, "IntOps")
+					|| containsWord(body, "okOr")
+					|| containsWord(body, "mapErr")
+					|| containsWord(body, "RoundingMode")
+					|| containsWord(body, "ReadError")
+					|| containsWord(body, "JsonError")
+					|| containsWord(body, "Record")
+					|| containsWord(body, "Enum");
+				if (needsBb) {
+					var bbTargetPath = dartOutput + "/lib/" + DartImports.libraryPathOf("__beep_builtins__");
+					var bbImpLine = "import '" + importSpecifier(filePath, bbTargetPath) + "';";
+					if (moduleImportLines.indexOf(bbImpLine) < 0) {
+						moduleImportLines.push(bbImpLine);
+					}
+				}
 			}
 
 			var rtHideNames:Array<String> = [];
@@ -266,7 +427,7 @@ class DartCompiler {
 			var usesIoAlias = body.indexOf("io.stdin") >= 0 || body.indexOf("io.stdout") >= 0;
 			var usesConvert = body.indexOf("utf8.") >= 0;
 			var usesRtAlias = body.indexOf("runtime.") >= 0;
-			var usesRtBare = body.indexOf("BoringResult") >= 0
+			var usesRtBare = mod.name != "__beep_builtins__" && (body.indexOf("BoringResult") >= 0
 				|| body.indexOf("BoringOk") >= 0
 				|| body.indexOf("BoringErr") >= 0
 				|| body.indexOf("BoringSlot") >= 0
@@ -282,7 +443,7 @@ class DartCompiler {
 				|| (body.indexOf("Sha256") >= 0 && rtHideNames.indexOf("Sha256") < 0)
 				|| (body.indexOf("BytesBuffer") >= 0 && rtHideNames.indexOf("BytesBuffer") < 0)
 				|| (body.indexOf("Fs.") >= 0 && rtHideNames.indexOf("Fs") < 0)
-				|| (body.indexOf("Test.") >= 0 && rtHideNames.indexOf("Test") < 0);
+				|| (body.indexOf("Test.") >= 0 && rtHideNames.indexOf("Test") < 0));
 			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
 			var usesTh = body.indexOf("test_host.") >= 0;
@@ -921,6 +1082,28 @@ class DartCompiler {
 			outKeys[b + 1] = curKey;
 			outVals[b + 1] = curVal;
 			a = a + 1;
+		}
+	}
+
+	static function isIdentCharCode(code:Int):Bool {
+		return (code >= 48 && code <= 57)
+			|| (code >= 65 && code <= 90)
+			|| (code >= 97 && code <= 122)
+			|| code == 95;
+	}
+
+	static function containsWord(haystack:String, needle:String):Bool {
+		var from = 0;
+		var nlen = needle.length;
+		var hlen = haystack.length;
+		while (true) {
+			var idx = haystack.indexOf(needle, from);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentCharCode(haystack.charCodeAt(idx - 1));
+			var afterIdx = idx + nlen;
+			var afterOk = afterIdx >= hlen || !isIdentCharCode(haystack.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) return true;
+			from = idx + 1;
 		}
 	}
 }

@@ -128,11 +128,16 @@ class TyperLowerSync {
 	var knownEnumDecls:HashMap<String, EnumDecl>;
 	var knownEnumModNames:HashMap<String, String>;
 	var knownRecordFields:HashMap<String, HashMap<String, IrType>>;
+	var knownRecordTypeParams:HashMap<String, Array<IrTypeParamInfo>>;
 	var knownFnTypes:HashMap<String, IrType>;
+	var knownConstInits:HashMap<String, Expr>;
+	var knownConstTypes:HashMap<String, IrType>;
 	var referencedBuiltins:Array<String>;
 	var referencedBuiltinEnums:Array<String>;
 	var referencedInterfaces:Array<String>;
+	var interfacesWithSelfParam:HashMap<String, Bool>;
 	var activeTypeParams:HashMap<String, IrTypeParamInfo>;
+	var unsignedVarIds:HashMap<Int, Bool>;
 
 	function new(symbols:SymbolTable, typed:TypedProgram) {
 		this.symbols = symbols;
@@ -159,11 +164,16 @@ class TyperLowerSync {
 		this.knownEnumDecls = new HashMap<String, EnumDecl>();
 		this.knownEnumModNames = new HashMap<String, String>();
 		this.knownRecordFields = new HashMap<String, HashMap<String, IrType>>();
+		this.knownRecordTypeParams = new HashMap<String, Array<IrTypeParamInfo>>();
 		this.knownFnTypes = new HashMap<String, IrType>();
+		this.knownConstInits = new HashMap<String, Expr>();
+		this.knownConstTypes = new HashMap<String, IrType>();
 		this.referencedBuiltins = [];
 		this.referencedBuiltinEnums = [];
 		this.referencedInterfaces = [];
+		this.interfacesWithSelfParam = new HashMap<String, Bool>();
 		this.activeTypeParams = new HashMap<String, IrTypeParamInfo>();
+		this.unsignedVarIds = new HashMap<Int, Bool>();
 	}
 
 	function recordBuiltinIfNeeded(fullName:String):Void {
@@ -176,6 +186,20 @@ class TyperLowerSync {
 			|| fullName == "std.Map"
 			|| fullName == "std.Bytes"
 			|| fullName == "std.Decimal128"
+			|| fullName == "std.IntOps"
+			|| fullName == "std.EnumRecord"
+			|| fullName == "std.unicode.CodePoint"
+			|| fullName == "std.unicode.Utf16Offset"
+			|| fullName == "std.bytes.Bytes"
+			|| fullName == "std.bytes.BytesView"
+			|| fullName == "std.bytes.Buffer"
+			|| fullName == "std.bytes.ByteReader"
+			|| fullName == "std.bytes.ByteWriter"
+			|| fullName == "Html"
+			|| fullName == "Record"
+			|| fullName == "Union"
+			|| fullName == "std.Html"
+			|| fullName == "std.Record"
 			|| fullName == "std.time.Duration"
 			|| fullName == "std.typed.Float32Array"
 			|| fullName == "std.typed.Int32Array"
@@ -191,7 +215,7 @@ class TyperLowerSync {
 				i = i + 1;
 			}
 			referencedBuiltins.push(fullName);
-		} else if (fullName == "Result" || fullName == "Option") {
+		} else if (fullName == "Result" || fullName == "Option" || fullName == "std.RoundingMode" || fullName == "std.bytes.ReadError" || fullName == "std.json.JsonError") {
 			var j = 0;
 			while (j < referencedBuiltinEnums.length) {
 				if (referencedBuiltinEnums[j] == fullName) return;
@@ -422,12 +446,21 @@ class TyperLowerSync {
 								fArgs.push({ name: p.name, ty: pTy, isOptional: p.defaultExpr != null });
 								pi = pi + 1;
 							}
-							var rTy = typedFn != null ? lowerBeepType(typedFn.inferredRet) : lowerOptTypeExpr(fn.retType);
+							var rTy = if (typedFn != null) {
+								switch (typedFn.inferredRet) {
+									case BTNever: lowerBeepType(typedFn.scheme.retType);
+									case _: lowerBeepType(typedFn.inferredRet);
+								}
+							} else {
+								lowerOptTypeExpr(fn.retType);
+							};
 							knownFnTypes.set(modName + "." + fn.name, TFn(fArgs, rTy));
 						case DConst(c):
 							var cTy = typedMod != null ? typedMod.constTypes.get(c.name) : null;
 							var irTy = cTy != null ? lowerBeepType(cTy) : lowerOptTypeExpr(c.ty);
 							knownFnTypes.set(modName + "." + c.name, irTy);
+							knownConstInits.set(modName + "." + c.name, c.value);
+							knownConstTypes.set(modName + "." + c.name, irTy);
 						case DLet(ld):
 							knownFnTypes.set(modName + "." + ld.name, lowerOptTypeExpr(ld.ty));
 						default:
@@ -461,6 +494,53 @@ class TyperLowerSync {
 				declOrder: 1,
 				span: sp
 			});
+		} else if (name == "std.bytes.ReadError") {
+			ctors.push({
+				name: "Truncated",
+				index: 0,
+				args: [
+					{ id: 1, name: "at", ty: TInt(32), isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp, ownership: OKOwned },
+					{ id: 2, name: "need", ty: TInt(32), isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp, ownership: OKOwned }
+				],
+				ty: TEnum("std.bytes.ReadError", []),
+				declOrder: 0,
+				span: sp
+			});
+			ctors.push({
+				name: "BadUtf8",
+				index: 1,
+				args: [
+					{ id: 3, name: "at", ty: TInt(32), isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp, ownership: OKOwned }
+				],
+				ty: TEnum("std.bytes.ReadError", []),
+				declOrder: 1,
+				span: sp
+			});
+		} else if (name == "std.json.JsonError") {
+			ctors.push({
+				name: "Invalid",
+				index: 0,
+				args: [
+					{ id: 1, name: "message", ty: TString, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp, ownership: OKOwned }
+				],
+				ty: TEnum("std.json.JsonError", []),
+				declOrder: 0,
+				span: sp
+			});
+		} else if (name == "std.RoundingMode") {
+			var modes = ["HalfUp", "HalfEven", "HalfDown", "Floor", "Ceil", "Trunc", "Up", "Down"];
+			var mi = 0;
+			while (mi < modes.length) {
+				ctors.push({
+					name: modes[mi],
+					index: mi,
+					args: [],
+					ty: TEnum("std.RoundingMode", []),
+					declOrder: mi,
+					span: sp
+				});
+				mi = mi + 1;
+			}
 		} else {
 			ctors.push({
 				name: "Some",
@@ -479,18 +559,20 @@ class TyperLowerSync {
 				span: sp
 			});
 		}
+		var shortName = shortNameOfModule(name);
+		var pack:Array<String> = packOfModule(name);
 		return {
 			typeId: tid,
 			fullName: name,
-			pack: [],
-			name: name,
+			pack: pack,
+			name: shortName,
 			meta: [{ name: "extern", params: [] }],
 			metaFlags: DeclMetaFlags.EXTERN,
 			reprRole: RREnum,
 			capFlags: CapFlags.CAP_EXTERN,
 			typeParams: name == "Result"
 				? [{ name: "T", ownerId: tid, constraints: [] }, { name: "E", ownerId: tid, constraints: [] }]
-				: [{ name: "T", ownerId: tid, constraints: [] }],
+				: ((name == "std.RoundingMode" || name == "std.bytes.ReadError" || name == "std.json.JsonError") ? [] : [{ name: "T", ownerId: tid, constraints: [] }]),
 			ctors: ctors,
 			declOrder: declOrder,
 			span: sp
@@ -701,6 +783,26 @@ class TyperLowerSync {
 					var irTy = cTy != null ? lowerBeepType(cTy) : lowerOptTypeExpr(c.ty);
 					resetFnState(symMod.moduleName + "::const::" + c.name);
 					var initExpr = lowerExpr(c.value);
+					initExpr = lowerEnumRecordObjectDecl(initExpr, irTy, c.value.span);
+					var isBytesTy = switch (irTy) {
+						case TClass("std.Bytes", _) | TClass("std.bytes.Bytes", _): true;
+						case _: false;
+					};
+					if (isBytesTy) {
+						switch (initExpr.kind) {
+							case EConst(ICString(s)):
+								recordBuiltinIfNeeded("std.bytes.Buffer");
+								initExpr = makeExpr(
+									ECall(
+										makeExpr(EField(makeExpr(ETypeExpr("std.bytes.Buffer"), TClass("std.bytes.Buffer", []), c.span), "fromUtf8", true), TFn([{ name: "s", ty: TString, isOptional: false }], irTy), c.span),
+										[makeExpr(EConst(ICString(s)), TString, c.span)]
+									),
+									irTy,
+									c.span
+								);
+							case _:
+						}
+					}
 					topStatics.push({
 						name: c.name,
 						meta: [],
@@ -721,6 +823,7 @@ class TyperLowerSync {
 					var irTy = lowerOptTypeExpr(ld.ty);
 					resetFnState(symMod.moduleName + "::let::" + ld.name);
 					var initExpr = lowerExpr(ld.value);
+					initExpr = lowerEnumRecordObjectDecl(initExpr, irTy, ld.value.span);
 					topStatics.push({
 						name: ld.name,
 						meta: [],
@@ -832,7 +935,15 @@ class TyperLowerSync {
 			var constraints:Array<IrType> = [];
 			var bi = 0;
 			while (bi < p.bounds.length) {
-				constraints.push(lowerTypeExpr(p.bounds[bi]));
+				var ct = lowerTypeExpr(p.bounds[bi]);
+				var isMetaBound = switch (ct) {
+					case TClass("Record" | "std.Record" | "keys", _): true;
+					case TString: true;
+					case _: false;
+				};
+				if (!isMetaBound) {
+					constraints.push(ct);
+				}
 				bi = bi + 1;
 			}
 			var info:IrTypeParamInfo = {
@@ -872,16 +983,19 @@ class TyperLowerSync {
 		var metaEntries:Array<IrMetaEntry> = [{ name: "beep.impl", params: [targetName] }];
 		if (imp.iface != null) {
 			var ifaceIr = lowerTypeExpr(imp.iface);
+			var targetTy = TClass(fullTypeName(modName, targetName), []);
 			switch (ifaceIr) {
 				case TClass(fn, args):
 					ifaceFull = fn;
 					recordInterfaceIfNeeded(fn);
-					ifaces.push(TInterface(fn, args));
+					var finalArgs = (args.length == 0 && (interfacesWithSelfParam.exists(fn) || ifaceDeclHasUntypedSelf(fn))) ? [targetTy] : args;
+					ifaces.push(TInterface(fn, finalArgs));
 					metaEntries.push({ name: "beep.impl_iface", params: [fn] });
 				case TInterface(fn, args):
 					ifaceFull = fn;
 					recordInterfaceIfNeeded(fn);
-					ifaces.push(TInterface(fn, args));
+					var finalArgs = (args.length == 0 && (interfacesWithSelfParam.exists(fn) || ifaceDeclHasUntypedSelf(fn))) ? [targetTy] : args;
+					ifaces.push(TInterface(fn, finalArgs));
 					metaEntries.push({ name: "beep.impl_iface", params: [fn] });
 				default:
 			}
@@ -902,7 +1016,7 @@ class TyperLowerSync {
 				if (typedFn == null) {
 					typedFn = typedMod.fns.get(m.name);
 				}
-				fields.push(lowerFnField(modName, m, typedFn, false, fields.length));
+				fields.push(lowerFnField(modName, m, typedFn, false, fields.length, TClass(fullTypeName(modName, targetName), [])));
 			}
 			mi = mi + 1;
 		}
@@ -941,6 +1055,9 @@ class TyperLowerSync {
 		var savedTps = activeTypeParams;
 		clearActiveTypeParams();
 		var irTypeParams = lowerTypeParams(rec.typeParams, tid);
+		if (irTypeParams.length > 0) {
+			knownRecordTypeParams.set(fullTypeName(modName, rec.name), irTypeParams);
+		}
 		var own = recordOwnership(modName, rec.name);
 		var hasCow = own != null ? own.containsCowContainer : false;
 		if (hasCow) {
@@ -994,7 +1111,7 @@ class TyperLowerSync {
 				if (typedFn == null) {
 					typedFn = typedMod.fns.get(m.name);
 				}
-				fields.push(lowerFnField(modName, m, typedFn, false, fields.length));
+				fields.push(lowerFnField(modName, m, typedFn, false, fields.length, TClass(fullTypeName(modName, targetName), [])));
 			}
 			mi = mi + 1;
 		}
@@ -1193,6 +1310,38 @@ class TyperLowerSync {
 		};
 	}
 
+	function ifaceDeclHasUntypedSelf(fullName:String):Bool {
+		var mIdx = 0;
+		while (mIdx < symbols.modules.length) {
+			var symMod = symbols.modules[mIdx];
+			var di = 0;
+			while (di < symMod.ast.decls.length) {
+				switch (symMod.ast.decls[di]) {
+					case DInterface(iface):
+						if (fullTypeName(symMod.moduleName, iface.name) == fullName) {
+							var mi = 0;
+							while (mi < iface.methods.length) {
+								var m = iface.methods[mi];
+								var pi = 0;
+								while (pi < m.params.length) {
+									if (m.params[pi].name == "self" && m.params[pi].ty == null) {
+										return true;
+									}
+									pi = pi + 1;
+								}
+								mi = mi + 1;
+							}
+							return false;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mIdx = mIdx + 1;
+		}
+		return false;
+	}
+
 	function lowerInterfaceDecl(
 		modName:String,
 		modPack:Array<String>,
@@ -1205,6 +1354,27 @@ class TyperLowerSync {
 		var savedTps = activeTypeParams;
 		clearActiveTypeParams();
 		var irTypeParams = lowerTypeParams(iface.typeParams, tid);
+		var hasUntypedSelf = false;
+		var smi = 0;
+		while (smi < iface.methods.length && !hasUntypedSelf) {
+			var sm = iface.methods[smi];
+			var spi = 0;
+			while (spi < sm.params.length) {
+				if (sm.params[spi].name == "self" && sm.params[spi].ty == null) {
+					hasUntypedSelf = true;
+					break;
+				}
+				spi = spi + 1;
+			}
+			smi = smi + 1;
+		}
+		var selfParamInfo:Null<IrTypeParamInfo> = null;
+		if (hasUntypedSelf) {
+			var selfName = "Target";
+			selfParamInfo = { name: selfName, ownerId: tid, constraints: [] };
+			irTypeParams.push(selfParamInfo);
+			interfacesWithSelfParam.set(fullTypeName(modName, iface.name), true);
+		}
 		var mFlags = DeclMetaFlags.INTERFACE;
 		if (iface.vis == VPrivate) {
 			mFlags = mFlags | DeclMetaFlags.PRIVATE;
@@ -1219,7 +1389,7 @@ class TyperLowerSync {
 			var localId = 1;
 			while (pi < m.params.length) {
 				var p = m.params[pi];
-				var pTy = lowerOptTypeExpr(p.ty);
+				var pTy = (p.name == "self" && p.ty == null && selfParamInfo != null) ? TParam(selfParamInfo) : lowerOptTypeExpr(p.ty);
 				argVars.push({
 					id: localId,
 					name: p.name,
@@ -1299,6 +1469,21 @@ class TyperLowerSync {
 		clearActiveTypeParams();
 		var irTypeParams = lowerTypeParams(ta.typeParams, tid);
 		var targetTy = ts != null && ts.aliasTarget != null ? lowerBeepType(ts.aliasTarget) : lowerTypeExpr(ta.target);
+		var fq = fullTypeName(modName, ta.name);
+		switch (targetTy) {
+			case TAnon(_, anonFields):
+				var fmap = new HashMap<String, IrType>();
+				var afi = 0;
+				while (afi < anonFields.length) {
+					fmap.set(anonFields[afi].name, anonFields[afi].ty);
+					afi = afi + 1;
+				}
+				knownRecordFields.set(fq, fmap);
+				if (irTypeParams.length > 0) {
+					knownRecordTypeParams.set(fq, irTypeParams);
+				}
+			case _:
+		}
 		var mFlags = DeclMetaFlags.NONE;
 		if (ta.vis == VPrivate) {
 			mFlags = mFlags | DeclMetaFlags.PRIVATE;
@@ -1449,14 +1634,58 @@ class TyperLowerSync {
 		}
 	}
 
+	function wrapTailReturn(expr:IrExpr):IrExpr {
+		return switch (expr.kind) {
+			case EReturn(_):
+				expr;
+			case EBlock(stmts) if (stmts.length > 0):
+				var next:Array<IrExpr> = [];
+				var i = 0;
+				while (i < stmts.length) {
+					next.push(i == stmts.length - 1 ? wrapTailReturn(stmts[i]) : stmts[i]);
+					i = i + 1;
+				}
+				{ kind: EBlock(next), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
+			case EIf(cond, thenE, elseE) if (elseE != null):
+				{ kind: EIf(cond, wrapTailReturn(thenE), wrapTailReturn(elseE)), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
+			case ESwitch(subj, cases, def, isEx):
+				var nextCases:Array<IrSwitchCase> = [];
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					nextCases.push({ values: c.values, body: wrapTailReturn(c.body), span: c.span });
+					ci = ci + 1;
+				}
+				var nextDef:Null<IrExpr> = def != null ? wrapTailReturn(def) : null;
+				{ kind: ESwitch(subj, nextCases, nextDef, isEx), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
+			case _:
+				{ kind: EReturn(expr), ty: TVoid, span: expr.span, floatRole: FRNone, useMode: UMRead };
+		};
+	}
+
 	function lowerFnField(
 		modName:String,
 		fn:FnDecl,
 		typedFn:Null<TypedFn>,
 		isStatic:Bool,
-		declOrder:Int
+		declOrder:Int,
+		?selfTy:IrType
 	):IrField {
 		resetFnState(modName + "." + fn.name);
+		var savedTps = activeTypeParams;
+		if (fn.typeParams.length > 0) {
+			var nextTps = new HashMap<String, IrTypeParamInfo>();
+			var existingKeys = activeTypeParams.keys();
+			var eki = 0;
+			while (eki < existingKeys.length) {
+				var ek = existingKeys[eki];
+				var ev = activeTypeParams.get(ek);
+				if (ev != null) nextTps.set(ek, ev);
+				eki = eki + 1;
+			}
+			activeTypeParams = nextTps;
+			lowerTypeParams(fn.typeParams, nextTypeId);
+		}
 		pushScope();
 
 		var argVars:Array<IrVar> = [];
@@ -1467,6 +1696,9 @@ class TyperLowerSync {
 			var pTy:IrType = lowerOptTypeExpr(p.ty);
 			if (typedFn != null && pi < typedFn.scheme.params.length) {
 				pTy = lowerBeepType(typedFn.scheme.params[pi].ty);
+			}
+			if (p.name == "self" && selfTy != null && switch (pTy) { case TVoid: true; case _: false; }) {
+				pTy = selfTy;
 			}
 			var v = allocVar(p.name, pTy, p.isMut || p.isInout, p.isInout, p.span);
 			argVars.push(v);
@@ -1480,7 +1712,10 @@ class TyperLowerSync {
 
 		var retTy:IrType = lowerOptTypeExpr(fn.retType);
 		if (typedFn != null) {
-			retTy = lowerBeepType(typedFn.inferredRet);
+			retTy = switch (typedFn.inferredRet) {
+				case BTNever: lowerBeepType(typedFn.scheme.retType);
+				case _: lowerBeepType(typedFn.inferredRet);
+			};
 		}
 		currentFnRetTy = retTy;
 
@@ -1507,6 +1742,9 @@ class TyperLowerSync {
 						while (di < deferCleanup.length) {
 							out.push(deferCleanup[di]);
 							di = di + 1;
+						}
+						if (!isVoidType(retTy) && out.length > 0 && deferCleanup.length == 0) {
+							out[out.length - 1] = wrapTailReturn(out[out.length - 1]);
 						}
 					}
 					bodyExpr = makeExpr(EBlock(out), retTy, fn.span);
@@ -1544,6 +1782,7 @@ class TyperLowerSync {
 		}
 
 		popScope();
+		activeTypeParams = savedTps;
 
 		var irFunc:IrFunc = {
 			args: argVars,
@@ -1767,6 +2006,21 @@ class TyperLowerSync {
 			if (ctorName == "Some") return 0;
 			if (ctorName == "None") return 1;
 		}
+		if (enumFull == "std.bytes.ReadError" || shortNameOfModule(enumFull) == "ReadError") {
+			if (ctorName == "Truncated") return 0;
+			if (ctorName == "BadUtf8") return 1;
+		}
+		if (enumFull == "std.json.JsonError" || shortNameOfModule(enumFull) == "JsonError") {
+			if (ctorName == "Invalid") return 0;
+		}
+		if (enumFull == "std.RoundingMode" || shortNameOfModule(enumFull) == "RoundingMode") {
+			var modes = ["HalfUp", "HalfEven", "HalfDown", "Floor", "Ceil", "Trunc", "Up", "Down"];
+			var mi = 0;
+			while (mi < modes.length) {
+				if (modes[mi] == ctorName) return mi;
+				mi = mi + 1;
+			}
+		}
 		return -1;
 	}
 
@@ -1818,6 +2072,13 @@ class TyperLowerSync {
 				i = i + 1;
 			}
 		}
+		if (enumFull == "std.bytes.ReadError" || shortNameOfModule(enumFull) == "ReadError") {
+			if (ctorName == "Truncated" && (paramIdx == 0 || paramIdx == 1)) return TInt(32);
+			if (ctorName == "BadUtf8" && paramIdx == 0) return TInt(32);
+		}
+		if (enumFull == "std.json.JsonError" || shortNameOfModule(enumFull) == "JsonError") {
+			if (ctorName == "Invalid" && paramIdx == 0) return TString;
+		}
 		if (paramIdx < scrutArgs.length) return scrutArgs[paramIdx];
 		return TVoid;
 	}
@@ -1828,6 +2089,100 @@ class TyperLowerSync {
 		}
 		return switch (objTy) {
 			case TClass(fullName, _):
+				if (fullName == "std.Decimal128" || fullName == "Decimal128" || fullName == "Decimal") {
+					if (fieldName == "fromInt") return TFn([{ name: "v", ty: TInt(32), isOptional: false }], TClass("std.Decimal128", []));
+					if (fieldName == "fromString") return TFn([{ name: "s", ty: TString, isOptional: false }], TEnum("Option", [TClass("std.Decimal128", [])]));
+					if (fieldName == "setScale") return TFn([{ name: "scale", ty: TInt(32), isOptional: false }, { name: "mode", ty: TEnum("std.RoundingMode", []), isOptional: false }], TClass("std.Decimal128", []));
+					if (fieldName == "toText") return TFn([{ name: "scale", ty: TInt(32), isOptional: false }], TString);
+					if (fieldName == "compare") return TFn([{ name: "other", ty: TClass("std.Decimal128", []), isOptional: false }], TInt(32));
+				}
+				if (fullName == "std.IntOps") {
+					if (fieldName == "parse") {
+						recordBuiltinIfNeeded("Option");
+						return TFn([{ name: "s", ty: TString, isOptional: false }], TEnum("Option", [TInt(32)]));
+					}
+					if (fieldName == "tryFrom") {
+						recordBuiltinIfNeeded("Option");
+						return TFn([{ name: "v", ty: TInt(32), isOptional: false }], TEnum("Option", [TInt(32)]));
+					}
+					if (fieldName == "from") {
+						return TFn([{ name: "v", ty: TInt(32), isOptional: false }], TInt(32));
+					}
+				}
+				if (fullName == "std.bytes.Buffer") {
+					if (fieldName == "writer") {
+						recordBuiltinIfNeeded("std.bytes.ByteWriter");
+						return TFn([{ name: "cap", ty: TInt(32), isOptional: false }], TClass("std.bytes.ByteWriter", []));
+					}
+					if (fieldName == "fromUtf8") {
+						recordBuiltinIfNeeded("std.Bytes");
+						return TFn([{ name: "s", ty: TString, isOptional: false }], TClass("std.Bytes", []));
+					}
+				}
+				if (fullName == "std.bytes.ByteWriter") {
+					if (fieldName == "writtenView") {
+						recordBuiltinIfNeeded("std.bytes.BytesView");
+						return TFn([], TClass("std.bytes.BytesView", []));
+					}
+					if (fieldName == "finish") {
+						recordBuiltinIfNeeded("std.bytes.Buffer");
+						return TFn([], TClass("std.bytes.Buffer", []));
+					}
+					return TFn([{ name: "v", ty: TVoid, isOptional: false }], TVoid);
+				}
+				if (fullName == "std.bytes.ByteReader") {
+					if (fieldName == "fromView") {
+						return TFn([{ name: "v", ty: TClass("std.bytes.BytesView", []), isOptional: false }], TClass("std.bytes.ByteReader", []));
+					}
+					if (fieldName == "bytes") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([{ name: "n", ty: TInt(32), isOptional: false }], TEnum("Result", [TClass("std.Bytes", []), TEnum("std.bytes.ReadError", [])]));
+					}
+					if (fieldName == "u8") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([], TEnum("Result", [TInt(8), TEnum("std.bytes.ReadError", [])]));
+					}
+					if (fieldName == "u16le") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([], TEnum("Result", [TInt(16), TEnum("std.bytes.ReadError", [])]));
+					}
+					if (fieldName == "u32le") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([], TEnum("Result", [TInt(32), TEnum("std.bytes.ReadError", [])]));
+					}
+					if (fieldName == "f32le" || fieldName == "f64le") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([], TEnum("Result", [TFloat(FRAccumulator), TEnum("std.bytes.ReadError", [])]));
+					}
+					if (fieldName == "utf8") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([{ name: "n", ty: TInt(32), isOptional: false }], TEnum("Result", [TString, TEnum("std.bytes.ReadError", [])]));
+					}
+				}
+				if (fullName == "std.Bytes" || fullName == "std.bytes.Bytes" || fullName == "std.bytes.BytesView") {
+					if (fieldName == "sliceView") {
+						recordBuiltinIfNeeded("std.bytes.BytesView");
+						return TFn([{ name: "start", ty: TInt(32), isOptional: false }, { name: "end", ty: TInt(32), isOptional: false }], TClass("std.bytes.BytesView", []));
+					}
+					if (fieldName == "u32leAt") {
+						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("std.bytes.ReadError");
+						return TFn([{ name: "at", ty: TInt(32), isOptional: false }], TEnum("Result", [TInt(32), TEnum("std.bytes.ReadError", [])]));
+					}
+				}
+				if (fullName == "std.unicode.CodePoint") {
+					if (fieldName == "value") return TInt(32);
+					if (fieldName == "tryFrom") {
+						recordBuiltinIfNeeded("Option");
+						return TFn([{ name: "raw", ty: TInt(32), isOptional: false }], TEnum("Option", [TClass("std.unicode.CodePoint", [])]));
+					}
+				}
 				var fmap = knownRecordFields.get(fullName);
 				if (fmap != null) {
 					var ft = fmap.get(fieldName);
@@ -1836,6 +2191,21 @@ class TyperLowerSync {
 				var mt = knownFnTypes.get(fullName + "." + fieldName);
 				if (mt != null) return mt;
 				TVoid;
+			case TInt(_):
+				if (fieldName == "toI32Checked") {
+					recordBuiltinIfNeeded("Result");
+					return TFn([], TEnum("Result", [TInt(32), TString]));
+				}
+				TVoid;
+			case TString:
+				if (fieldName == "utf8ByteLength") return TFn([], TInt(32));
+				if (fieldName == "utf16ToCodePointOffset") return TFn([{ name: "at", ty: TClass("std.unicode.Utf16Offset", []), isOptional: false }], TInt(32));
+				if (fieldName == "codePointAt") {
+					recordBuiltinIfNeeded("Option");
+					recordBuiltinIfNeeded("std.unicode.CodePoint");
+					return TFn([{ name: "cpOffset", ty: TInt(32), isOptional: false }], TEnum("Option", [TClass("std.unicode.CodePoint", [])]));
+				}
+				TVoid;
 			case TAnon(_, fields):
 				var i = 0;
 				while (i < fields.length) {
@@ -1843,6 +2213,16 @@ class TyperLowerSync {
 					i = i + 1;
 				}
 				TVoid;
+			case TEnum(enFull, enArgs):
+				if ((enFull == "Option" || enFull == "std.Option") && fieldName == "okOr") {
+					var okTy:IrType = enArgs.length > 0 ? enArgs[0] : TVoid;
+					TFn([{ name: "err", ty: TVoid, isOptional: false }], TEnum("Result", [okTy, TVoid]));
+				} else if ((enFull == "Result" || enFull == "std.Result") && fieldName == "mapErr") {
+					var okTy:IrType = enArgs.length > 0 ? enArgs[0] : TVoid;
+					TFn([{ name: "f", ty: TVoid, isOptional: false }], TEnum("Result", [okTy, TVoid]));
+				} else {
+					TVoid;
+				}
 			default:
 				TVoid;
 		};
@@ -1853,7 +2233,7 @@ class TyperLowerSync {
 			case TClass(fullName, args) if (args.length > 0):
 				if (fullName == "Array" || fullName == "MutArray" || fullName == "Set") {
 					args[0];
-				} else if ((fullName == "Map" || fullName == "MutMap" || fullName == "std.Map") && args.length >= 2) {
+				} else if ((fullName == "Map" || fullName == "MutMap" || fullName == "std.Map" || fullName == "std.EnumRecord" || fullName == "EnumRecord") && args.length >= 2) {
 					args[1];
 				} else if (fullName == "std.typed.Float32Array" || fullName == "Float32Array") {
 					TFloat(FRValue);
@@ -1867,6 +2247,14 @@ class TyperLowerSync {
 					TFloat(FRValue);
 				} else if (fullName == "std.typed.Int32Array" || fullName == "Int32Array") {
 					TInt(32);
+				} else if (fullName == "std.bytes.Bytes" || fullName == "Bytes" || fullName == "std.bytes.BytesView" || fullName == "BytesView") {
+					TInt(8);
+				} else {
+					TVoid;
+				}
+			case TAbstract(fullName, _, _):
+				if (fullName == "std.bytes.Bytes" || fullName == "Bytes" || fullName == "std.bytes.BytesView" || fullName == "BytesView") {
+					TInt(8);
 				} else {
 					TVoid;
 				}
@@ -1982,7 +2370,9 @@ class TyperLowerSync {
 						var tagExpr = makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName] }, rawTag), TInt(32), pSpan);
 						cond = makeExpr(EBinOp(BOEq, tagExpr, makeExpr(EConst(ICInt(idx)), TInt(32), pSpan)), TBool, pSpan);
 					}
-					var canEmitEnumParam = knownEnumDecls.exists(enumFull) || (enumFull == "Result" || enumFull == "Option");
+					var isBuiltinEnum = enumFull == "Result" || enumFull == "Option" || enumFull == "std.bytes.ReadError" || enumFull == "std.json.JsonError" || enumFull == "std.RoundingMode";
+					if (isBuiltinEnum) recordBuiltinIfNeeded(enumFull);
+					var canEmitEnumParam = knownEnumDecls.exists(enumFull) || isBuiltinEnum;
 					var pi = 0;
 					while (pi < posPats.length) {
 						var pTy = resolveEnumPayloadType(enumFull, ctorName, pi, valExpr.ty);
@@ -2063,7 +2453,7 @@ class TyperLowerSync {
 				}
 				var parsedHex = Std.parseInt((neg ? "-" : "") + "0x" + digitsHex);
 				var canonicalHex = (neg ? "-0x" : "0x") + digitsHex.toLowerCase();
-				var exceedsHex32 = digitsHex.length > 8 || (digitsHex.length == 8 && digitsHex.charAt(0) >= "8" && !(neg && canonicalHex == "-0x80000000"));
+				var exceedsHex32 = digitsHex.length > 8;
 				if (parsedHex != null && !exceedsHex32) {
 					return { val: parsedHex, raw64: null, ok: true };
 				}
@@ -2179,6 +2569,7 @@ class TyperLowerSync {
 			case SLet(pat, ty, init, elseBlock, span):
 				var initExpr = lowerExpr(init);
 				var vTy = ty != null ? lowerTypeExpr(ty) : initExpr.ty;
+				initExpr = lowerEnumRecordObjectDecl(initExpr, vTy, init.span);
 				if (elseBlock != null) {
 					var tmp = allocVar("__let_" + Std.string(nextVarId), vTy, false, false, span);
 					var bindings:Array<IrExpr> = [];
@@ -2226,6 +2617,9 @@ class TyperLowerSync {
 				var initExpr = lowerExpr(init);
 				var vTy = ty != null ? lowerTypeExpr(ty) : initExpr.ty;
 				var v = allocVar(name, vTy, true, false, span);
+				if (isUnsignedTypeExpr(ty)) {
+					unsignedVarIds.set(v.id, true);
+				}
 				makeExpr(EVar(v, initExpr), TVoid, span);
 			case SAssign(target, op, value, span):
 				var lt = lowerExpr(target);
@@ -2335,6 +2729,23 @@ class TyperLowerSync {
 		};
 	}
 
+	function isUnsignedTypeExpr(ty:Null<TypeExpr>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TyNamed(path, _, _):
+				var base = path.length > 0 ? path[path.length - 1] : "";
+				base == "UInt8" || base == "UInt16" || base == "UInt32" || base == "UInt64";
+			case _: false;
+		};
+	}
+
+	function isUnsignedIrExpr(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case ELocal(v): unsignedVarIds.exists(v.id);
+			case _: false;
+		};
+	}
+
 	function lowerBinOp(op:BinOp):Null<IrBinOp> {
 		return switch (op) {
 			case OpAdd: BOAdd;
@@ -2439,8 +2850,38 @@ class TyperLowerSync {
 				var v = lookupVar(name);
 				if (v != null) {
 					makeExpr(ELocal(v), v.ty, span);
+				} else if (name.length > 1 && name.charAt(0) == ".") {
+					var variant = name.substring(1, name.length);
+					recordBuiltinIfNeeded("std.RoundingMode");
+					makeExpr(EField(makeExpr(ETypeExpr("std.RoundingMode"), TEnum("std.RoundingMode", []), span), variant, true), TEnum("std.RoundingMode", []), span);
 				} else {
 					var topFull = fullTypeName(currentModName, capClassName(currentModName));
+					var constInit = knownConstInits.get(currentModName + "." + name);
+					var constTy = knownConstTypes.get(currentModName + "." + name);
+					if (constInit != null && constTy != null) {
+						var ci = lowerExpr(constInit);
+						ci = lowerEnumRecordObjectDecl(ci, constTy, span);
+						var isBytesConst = switch (constTy) {
+							case TClass("std.Bytes", _) | TClass("std.bytes.Bytes", _): true;
+							case _: false;
+						};
+						if (isBytesConst) {
+							switch (ci.kind) {
+								case EConst(ICString(s)):
+									recordBuiltinIfNeeded("std.bytes.Buffer");
+									ci = makeExpr(
+										ECall(
+											makeExpr(EField(makeExpr(ETypeExpr("std.bytes.Buffer"), TClass("std.bytes.Buffer", []), span), "fromUtf8", true), TFn([{ name: "s", ty: TString, isOptional: false }], constTy), span),
+											[makeExpr(EConst(ICString(s)), TString, span)]
+										),
+										constTy,
+										span
+									);
+								case _:
+							}
+						}
+						return ci;
+					}
 					var fnTy = knownFnTypes.get(currentModName + "." + name);
 					if (fnTy != null) {
 						makeExpr(EField(makeExpr(ETypeExpr(topFull), TClass(topFull, []), span), name, true), fnTy, span);
@@ -2455,6 +2896,65 @@ class TyperLowerSync {
 						} else if (name == "Result" || name == "Option") {
 							recordBuiltinIfNeeded(name);
 							makeExpr(ETypeExpr(name), TEnum(name, []), span);
+						} else if (name == "Ok" || name == "Err") {
+							recordBuiltinIfNeeded("Result");
+							var resTy:IrType = switch (currentFnRetTy) {
+								case TEnum(ef, ea) if (ef == "Result" || ef == "std.Result"): TEnum(ef, ea);
+								case _: TEnum("Result", []);
+							};
+							makeExpr(EField(makeExpr(ETypeExpr("Result"), resTy, span), name, true), resTy, span);
+						} else if (name == "Some" || name == "None") {
+							recordBuiltinIfNeeded("Option");
+							makeExpr(EField(makeExpr(ETypeExpr("Option"), TEnum("Option", []), span), name, true), TEnum("Option", []), span);
+						} else if (name == "Decimal" || name == "Decimal128") {
+							recordBuiltinIfNeeded("std.Decimal128");
+							makeExpr(ETypeExpr("std.Decimal128"), TClass("std.Decimal128", []), span);
+						} else if (name == "MutArray" || name == "Array") {
+							recordBuiltinIfNeeded("Array");
+							makeExpr(ETypeExpr("Array"), TClass("Array", []), span);
+						} else if (name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64" || name == "UInt8" || name == "UInt16" || name == "UInt32" || name == "UInt64") {
+							recordBuiltinIfNeeded("std.IntOps");
+							makeExpr(ETypeExpr("std.IntOps"), TClass("std.IntOps", []), span);
+						} else if (name == "Html") {
+							recordBuiltinIfNeeded("Html");
+							makeExpr(ETypeExpr("Html"), TClass("Html", []), span);
+						} else if (name == "Record") {
+							recordBuiltinIfNeeded("Record");
+							makeExpr(ETypeExpr("Record"), TClass("Record", []), span);
+						} else if (name == "Buffer" || name == "ByteWriter" || name == "ByteReader" || name == "Bytes" || name == "BytesView") {
+							recordBuiltinIfNeeded("std.bytes." + name);
+							makeExpr(ETypeExpr("std.bytes." + name), TClass("std.bytes." + name, []), span);
+						} else if (name == "CodePoint" || name == "Utf16Offset") {
+							recordBuiltinIfNeeded("std.unicode." + name);
+							makeExpr(ETypeExpr("std.unicode." + name), TClass("std.unicode." + name, []), span);
+						} else if (name == "ReadError") {
+							recordBuiltinIfNeeded("std.bytes.ReadError");
+							makeExpr(ETypeExpr("std.bytes.ReadError"), TEnum("std.bytes.ReadError", []), span);
+						} else if (name == "JsonError") {
+							recordBuiltinIfNeeded("std.json.JsonError");
+							makeExpr(ETypeExpr("std.json.JsonError"), TEnum("std.json.JsonError", []), span);
+						} else if (name == "parseJsonStrict") {
+							recordBuiltinIfNeeded("std.json.JsonError");
+							recordBuiltinIfNeeded("Result");
+							var resTy:IrType = IrType.TEnum("Result", [IrType.TString, IrType.TEnum("std.json.JsonError", [])]);
+							var fnTy:IrType = IrType.TFn([
+								{ name: "raw", ty: IrType.TString, isOptional: false },
+								{ name: "maxDepth", ty: IrType.TInt(32), isOptional: false }
+							], resTy);
+							makeExpr(EField(makeExpr(ETypeExpr("std.EnumRecord"), IrType.TClass("std.EnumRecord", []), span), "parseJsonStrict", true), fnTy, span);
+						} else if (name == "decodeAs") {
+							recordBuiltinIfNeeded("std.json.JsonError");
+							recordBuiltinIfNeeded("Result");
+							var resTy:IrType = IrType.TEnum("Result", [IrType.TClass("Union", []), IrType.TEnum("std.json.JsonError", [])]);
+							var fnTy:IrType = IrType.TFn([{ name: "doc", ty: IrType.TString, isOptional: false }], resTy);
+							makeExpr(EField(makeExpr(ETypeExpr("std.EnumRecord"), IrType.TClass("std.EnumRecord", []), span), "decodeAs", true), fnTy, span);
+						} else if (name == "E") {
+							recordBuiltinIfNeeded("std.EnumRecord");
+							makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+						} else if (activeTypeParams.get(name) != null) {
+							makeExpr(EConst(ICString(name)), TString, span);
+						} else if (name == "T" || name == "K" || name == "V" || name == "U" || name == "R" || name == "X") {
+							makeExpr(EConst(ICString(name)), TString, span);
 						} else {
 							makeExpr(EField(makeExpr(ETypeExpr(topFull), TClass(topFull, []), span), name, true), TVoid, span);
 						}
@@ -2464,7 +2964,104 @@ class TyperLowerSync {
 				var topFull = fullTypeName(currentModName, capClassName(currentModName));
 				makeExpr(EConst(name == "self" ? ICThis : ICSuper), TClass(topFull, []), span);
 			case EField(obj, field, span):
+				switch (obj) {
+					case EIdent(enName, _) if (field == "cases" || field == "fromName"):
+						var tpInfo = activeTypeParams.get(enName);
+						var resolvedEn = knownTypeNames.get(enName);
+						var elemTy:Null<IrType> = if (tpInfo != null) {
+							TParam(tpInfo);
+						} else if (resolvedEn != null && knownEnumNames.exists(resolvedEn)) {
+							TEnum(resolvedEn, []);
+						} else {
+							null;
+						};
+						if (elemTy != null) {
+							recordBuiltinIfNeeded("std.EnumRecord");
+							var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+							if (field == "cases") {
+								recordBuiltinIfNeeded("Array");
+								return makeExpr(
+									ECall(makeExpr(EField(erType, "cases", true), TClass("std.EnumRecord", []), span), []),
+									TClass("Array", [elemTy]),
+									span
+								);
+							} else {
+								return makeExpr(
+									EField(erType, "fromName", true),
+									TFn([{ name: "name", ty: TString, isOptional: false }], TEnum("Option", [elemTy])),
+									span
+								);
+							}
+						}
+					case _:
+				}
 				var lo = lowerExpr(obj);
+				switch (lo.kind) {
+					case ETypeExpr(tn) if (field == "cases" && (tn == "std.EnumRecord" || knownEnumNames.exists(tn))):
+						recordBuiltinIfNeeded("Array");
+						recordBuiltinIfNeeded("std.EnumRecord");
+						var casesElemTy:IrType = switch (lo.ty) {
+							case TParam(tp): TParam(tp);
+							case TEnum(en, ps): TEnum(en, ps);
+							case _:
+								var resolvedEn = knownTypeNames.get(tn);
+								if (resolvedEn != null && knownEnumNames.exists(resolvedEn)) {
+									TEnum(resolvedEn, []);
+								} else if (activeTypeParams.exists(tn)) {
+									TParam(activeTypeParams.get(tn));
+								} else {
+									TClass("std.EnumRecord", []);
+								}
+						};
+						var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+						return makeExpr(
+							ECall(makeExpr(EField(erType, "cases", true), TClass("std.EnumRecord", []), span), []),
+							TClass("Array", [casesElemTy]),
+							span
+						);
+					case ETypeExpr(tn) if (field == "fromName" && (tn == "std.EnumRecord" || knownEnumNames.exists(tn))):
+						recordBuiltinIfNeeded("std.EnumRecord");
+						var enumElemTy:IrType = switch (lo.ty) {
+							case TParam(tp): TParam(tp);
+							case TEnum(en, ps): TEnum(en, ps);
+							case _:
+								var resolvedEn = knownTypeNames.get(tn);
+								if (resolvedEn != null && knownEnumNames.exists(resolvedEn)) {
+									TEnum(resolvedEn, []);
+								} else if (activeTypeParams.exists(tn)) {
+									TParam(activeTypeParams.get(tn));
+								} else {
+									TClass("std.EnumRecord", []);
+								}
+						};
+						var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+						return makeExpr(
+							EField(erType, "fromName", true),
+							TFn([{ name: "name", ty: TString, isOptional: false }], TEnum("Option", [enumElemTy])),
+							span
+						);
+					case ETypeExpr("Record") if (field == "fromKeys"):
+						recordBuiltinIfNeeded("std.EnumRecord");
+						var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+						return makeExpr(EField(erType, "fromKeys", true), TClass("std.EnumRecord", []), span);
+					case _:
+				}
+				if (field == "name") {
+					var isEnumVal = switch (lo.ty) {
+						case TClass("std.EnumRecord", _): true;
+						case TParam(tp) if (tp.name == "E"): true;
+						case _: false;
+					};
+					if (isEnumVal) {
+						recordBuiltinIfNeeded("std.EnumRecord");
+						var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+						return makeExpr(
+							ECall(makeExpr(EField(erType, "name", true), TClass("std.EnumRecord", []), span), [lo]),
+							TString,
+							span
+						);
+					}
+				}
 				var fTy = resolveFieldType(lo.ty, field);
 				if (isVoidType(fTy)) {
 					switch (lo.ty) {
@@ -2475,37 +3072,233 @@ class TyperLowerSync {
 						default:
 					}
 				}
-				makeExpr(EField(lo, field, false), fTy, span);
+				var isStaticField = switch (lo.kind) {
+					case ETypeExpr(_): true;
+					case _: false;
+				};
+				makeExpr(EField(lo, field, isStaticField), fTy, span);
 			case EIndex(obj, index, span):
 				var lo = lowerExpr(obj);
 				var li = lowerExpr(index);
 				var elemTy = resolveIndexType(lo.ty);
-				makeExpr(EArray(lo, li), elemTy, span);
-			case ECall(callee, _, args, span):
-				var lc = lowerExpr(callee);
-				var la:Array<IrExpr> = [];
-				var i = 0;
-				while (i < args.length) {
-					var arg = args[i];
-					var ae = lowerExpr(arg.value);
-					if (arg.isInout) {
-						ae = {
-							kind: ae.kind,
-							ty: ae.ty,
-							span: ae.span,
-							floatRole: ae.floatRole,
-							useMode: UMMutBorrow
-						};
-					}
-					la.push(ae);
-					i = i + 1;
-				}
-				var callRetTy:IrType = switch (lc.ty) {
-					case TFn(_, r): r;
-					case TEnum(enFull, enArgs): TEnum(enFull, enArgs);
-					default: TVoid;
+				var isGenericRec = switch (lo.ty) {
+					case TParam(_): true;
+					case _: false;
 				};
-				makeExpr(ECall(lc, la), callRetTy, span);
+				var isEnumRec = isEnumRecordType(lo.ty) || isGenericRec;
+				if (isEnumRec) {
+					recordBuiltinIfNeeded("std.EnumRecord");
+					if (isGenericRec) {
+						recordBuiltinIfNeeded("Union");
+					}
+					var retElemTy = isGenericRec ? TClass("Union", []) : elemTy;
+					makeExpr(
+						ECall(
+							makeExpr(EField(makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span), "get", true), TClass("std.EnumRecord", []), span),
+							[lo, li]
+						),
+						retElemTy,
+						span
+					);
+				} else {
+					var recFields = lookupKnownRecordFields(lo.ty);
+					var idxEn = resolveEnumFullName(li.ty);
+					var idxEnDecl = idxEn != null ? knownEnumDecls.get(idxEn) : null;
+					var canSwitchRecord = false;
+					if (recFields != null && idxEnDecl != null && idxEnDecl.variants.length > 0) {
+						canSwitchRecord = true;
+						var vi = 0;
+						while (vi < idxEnDecl.variants.length) {
+							var vn = idxEnDecl.variants[vi].name;
+							var fl = vn.length > 0 ? vn.charAt(0).toLowerCase() + vn.substring(1) : vn;
+							if (!recFields.exists(fl) && !recFields.exists(vn)) {
+								canSwitchRecord = false;
+								break;
+							}
+							vi = vi + 1;
+						}
+					}
+					if (canSwitchRecord) {
+						var cases:Array<IrSwitchCase> = [];
+						var resTy:IrType = TVoid;
+						var vi = 0;
+						while (vi < idxEnDecl.variants.length) {
+							var vn = idxEnDecl.variants[vi].name;
+							var fl = vn.length > 0 ? vn.charAt(0).toLowerCase() + vn.substring(1) : vn;
+							var fieldName = recFields.exists(fl) ? fl : vn;
+							var fTy = recFields.get(fieldName);
+							if (fTy != null && isVoidType(resTy)) {
+								resTy = fTy;
+							}
+							cases.push({
+								values: [makeExpr(EConst(ICString(vn)), TString, span)],
+								body: makeExpr(EField(lo, fieldName, false), fTy != null ? fTy : elemTy, span),
+								span: toIrSpan(span)
+							});
+							vi = vi + 1;
+						}
+						if (isVoidType(resTy)) {
+							resTy = elemTy;
+						}
+						makeExpr(ESwitch(li, cases, null, true), resTy, span);
+					} else {
+						makeExpr(EArray(lo, li), elemTy, span);
+					}
+				}
+			case ECall(callee, _, args, span):
+				var freezeTarget:Null<Expr> = null;
+				switch (callee) {
+					case EField(target, "freeze", _) if (args.length == 0):
+						freezeTarget = target;
+					case _:
+				}
+				var mutArrElemTy:Null<IrType> = null;
+				switch (callee) {
+					case EField(EIdent("MutArray", _), "new", _) if (args.length == 0):
+						mutArrElemTy = TVoid;
+					case EField(ECall(EIdent("MutArray", _), ta, innerArgs, _), "new", _) if (args.length == 0 && innerArgs.length == 0):
+						mutArrElemTy = ta.length > 0 ? lowerTypeExpr(ta[0]) : TVoid;
+					case _:
+				}
+				var isKeysCall = switch (callee) {
+					case EIdent("keys", _) if (args.length == 1): true;
+					case _: false;
+				};
+				var tparamToStringRecv:Null<Expr> = switch (callee) {
+					case EField(target, "toString", _) if (args.length == 0): target;
+					case _: null;
+				};
+				if (tparamToStringRecv != null) {
+					var rt = lowerExpr(tparamToStringRecv);
+					var isTp = switch (rt.ty) {
+						case TParam(_): true;
+						case _: false;
+					};
+					if (isTp) {
+						recordBuiltinIfNeeded("std.EnumRecord");
+						return makeExpr(
+							ECall(
+								makeExpr(EField(makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span), "fmtCell", true), TFn([{ name: "x", ty: rt.ty, isOptional: false }], TString), span),
+								[rt]
+							),
+							TString,
+							span
+						);
+					}
+				}
+				if (freezeTarget != null) {
+					var ft = lowerExpr(freezeTarget);
+					switch (ft.ty) {
+						case TClass("Array", _) | TClass("MutArray", _):
+							ft;
+						case _:
+							makeExpr(ECall(makeExpr(EField(ft, "freeze", false), TVoid, span), []), ft.ty, span);
+					}
+				} else if (mutArrElemTy != null) {
+					recordBuiltinIfNeeded("Array");
+					makeExpr(EArrayDecl([]), TClass("Array", [mutArrElemTy]), span);
+				} else if (isKeysCall) {
+					recordBuiltinIfNeeded("Array");
+					recordBuiltinIfNeeded("std.EnumRecord");
+					var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+					var keysFn = makeExpr(EField(erType, "cases", true), TFn([], TClass("Array", [TString])), span);
+					makeExpr(ECall(keysFn, []), TClass("Array", [TString]), span);
+				} else {
+					var lc = lowerExpr(callee);
+					var expectedClosureArg0:Null<Array<IrType>> = switch (lc.kind) {
+						case EField(recv, "mapErr", false):
+							switch (recv.ty) {
+								case TEnum(_, [_, errTy]): [errTy];
+								case _: null;
+							}
+						case EField(recv, "find" | "map" | "filter" | "forEach" | "any" | "all", false):
+							switch (recv.ty) {
+								case TClass("Array", [elemTy]) | TClass("MutArray", [elemTy]): [elemTy];
+								case _: null;
+							}
+						case EField(recv, "sortBy", false):
+							switch (recv.ty) {
+								case TClass("Array", [elemTy]) | TClass("MutArray", [elemTy]): [elemTy, elemTy];
+								case _: null;
+							}
+						case _: null;
+					};
+					var la:Array<IrExpr> = [];
+					var i = 0;
+					while (i < args.length) {
+						var arg = args[i];
+						var ae = if (i == 0 && expectedClosureArg0 != null) {
+							switch (arg.value) {
+								case EClosure(params, retTy, false, body, cSpan):
+									lowerClosure(params, retTy, body, cSpan, expectedClosureArg0);
+								case _:
+									lowerExpr(arg.value);
+							}
+						} else {
+							lowerExpr(arg.value);
+						};
+						if (arg.isInout) {
+							ae = {
+								kind: ae.kind,
+								ty: ae.ty,
+								span: ae.span,
+								floatRole: ae.floatRole,
+								useMode: UMMutBorrow
+							};
+						}
+						la.push(ae);
+						i = i + 1;
+					}
+					var callRetTy:IrType = switch (lc.ty) {
+						case TFn(_, r): r;
+						case TEnum(enFull, enArgs): TEnum(enFull, enArgs);
+						case _: TVoid;
+					};
+					// Refine Result<T, TVoid> returned by Option.okOr(err) and Result.mapErr(f)
+					switch (lc.kind) {
+						case EField(_, "okOr", false) if (la.length == 1):
+							switch (callRetTy) {
+								case TEnum(rName, [okTy, TVoid]):
+									callRetTy = TEnum(rName, [okTy, la[0].ty]);
+								case _:
+							}
+						case EField(_, "mapErr", false) if (la.length == 1):
+							switch (callRetTy) {
+								case TEnum(rName, [okTy, TVoid]):
+									var newErrTy:IrType = switch (la[0].ty) {
+										case TFn(_, r): r;
+										case TEnum(enFull, enArgs): TEnum(enFull, enArgs);
+										case _: TVoid;
+									};
+									if (newErrTy != TVoid) {
+										callRetTy = TEnum(rName, [okTy, newErrTy]);
+									}
+								case _:
+							}
+						case EField(recv, "map", false) if (la.length == 1):
+							switch (recv.ty) {
+								case TClass("Array", _) | TClass("MutArray", _):
+									var mappedTy:IrType = switch (la[0].ty) {
+										case TFn(_, r): r;
+										case _: TVoid;
+									};
+									if (!isVoidType(mappedTy) && (isVoidType(callRetTy) || switch (callRetTy) { case TClass("Array", [t]): isVoidType(t); case _: false; })) {
+										callRetTy = TClass("Array", [mappedTy]);
+									}
+								case _:
+							}
+						case EField(recv, "filter" | "sortBy", false) if (la.length == 1):
+							switch (recv.ty) {
+								case TClass("Array", _) | TClass("MutArray", _):
+									if (isVoidType(callRetTy)) {
+										callRetTy = recv.ty;
+									}
+								case _:
+							}
+						case _:
+					}
+					makeExpr(ECall(lc, la), callRetTy, span);
+				}
 			case EUnary(op, operand, span):
 				var lo = lowerExpr(operand);
 				var uop:IrUnOp = switch (op) {
@@ -2609,6 +3402,9 @@ class TyperLowerSync {
 						var ll = lowerExpr(left);
 						var lr = lowerExpr(right);
 						var bop = lowerBinOp(op);
+						if (op == OpShr && isUnsignedIrExpr(ll)) {
+							bop = BOUShr;
+						}
 						if (bop == null) {
 							addError(LSLoweringError, "unsupported binary operator in sync lowering", span);
 							makeExpr(EConst(ICNull), TVoid, span);
@@ -2617,7 +3413,25 @@ class TyperLowerSync {
 								case OpEq, OpNotEq, OpLt, OpLtEq, OpGt, OpGtEq, OpAnd, OpOr: TBool;
 								default: !isVoidType(ll.ty) ? ll.ty : lr.ty;
 							};
-							var binExpr = makeExpr(EBinOp(bop, ll, lr), resTy, span);
+							var isRelOnTp = (op == OpLt || op == OpLtEq || op == OpGt || op == OpGtEq) && (switch (ll.ty) { case TParam(_): true; case _: false; } || switch (lr.ty) { case TParam(_): true; case _: false; });
+							var binExpr = if (isRelOnTp) {
+								recordBuiltinIfNeeded("std.EnumRecord");
+								var cmpCall = makeExpr(
+									ECall(
+										makeExpr(EField(makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span), "compareCell", true), TFn([{ name: "a", ty: ll.ty, isOptional: false }, { name: "b", ty: lr.ty, isOptional: false }], TInt(32)), span),
+										[ll, lr]
+									),
+									TInt(32),
+									span
+								);
+								makeExpr(EBinOp(bop, cmpCall, makeExpr(EConst(ICInt(0)), TInt(32), span)), TBool, span);
+							} else if ((op == OpEq || op == OpNotEq) && (switch [ll.ty, lr.ty] { case [TString, TParam(_)]: true; case _: false; })) {
+								makeExpr(EBinOp(bop, ll, makeExpr(ECast(lr, TString, CKDowncast), TString, span)), resTy, span);
+							} else if ((op == OpEq || op == OpNotEq) && (switch [ll.ty, lr.ty] { case [TParam(_), TString]: true; case _: false; })) {
+								makeExpr(EBinOp(bop, makeExpr(ECast(ll, TString, CKDowncast), TString, span), lr), resTy, span);
+							} else {
+								makeExpr(EBinOp(bop, ll, lr), resTy, span);
+							};
 							if (TyperEffects.isPanicArithBinOp(op)) {
 								makeExpr(EMeta({ name: "beep.panic_arith", params: [] }, binExpr), resTy, span);
 							} else {
@@ -2636,13 +3450,25 @@ class TyperLowerSync {
 					span
 				);
 				var errSeq:Array<IrExpr> = collectDefersDownTo(0);
-				errSeq.push(makeExpr(EReturn(tmpRef), TVoid, span));
+				if (target.isOption) {
+					var noneVal = makeExpr(
+						EField(makeExpr(ETypeExpr(target.enumFull), TEnum(target.enumFull, []), span), "None", true),
+						currentFnRetTy,
+						span
+					);
+					errSeq.push(makeExpr(EReturn(noneVal), TVoid, span));
+				} else {
+					errSeq.push(makeExpr(EReturn(tmpRef), TVoid, span));
+				}
 				var okVal = makeExpr(EEnumParameter(tmpRef, target.enumFull, target.okCtor, 0), target.okTy, span);
 				makeExpr(EBlock([
 					makeExpr(EVar(tmp, lo), TVoid, span),
 					makeExpr(EMeta({ name: "beep.propagate", params: [target.enumFull] }, makeExpr(EIf(errCond, makeExpr(EBlock(errSeq), TVoid, span), okVal), target.okTy, span)), target.okTy, span)
 				]), target.okTy, span);
 			case EBlock(stmts, tail, span):
+				if (stmts.length == 0 && tail == null) {
+					return makeExpr(EConst(ICNull), TVoid, span);
+				}
 				pushScope();
 				var out:Array<IrExpr> = [];
 				var i = 0;
@@ -2742,7 +3568,7 @@ class TyperLowerSync {
 				var tmpScrut:Null<IrVar> = null;
 				var scrutRef:IrExpr = ls;
 				var needsScrutTmp = switch (ls.kind) {
-					case ELocal(_): false;
+					case ELocal(_), ETypeExpr(_): false;
 					default: true;
 				};
 				if (needsScrutTmp) {
@@ -2773,6 +3599,37 @@ class TyperLowerSync {
 					resultTy = joinIrTypes(resultTy, rawBody.ty);
 					var guardExpr:Null<IrExpr> = arm.guard != null ? lowerExpr(arm.guard) : null;
 					popScope();
+					if (armBindings.length > 0) {
+						var usedBindings:Array<IrExpr> = [];
+						var bi = armBindings.length - 1;
+						while (bi >= 0) {
+							var bExpr = armBindings[bi];
+							var keepBinding = true;
+							switch (bExpr.kind) {
+								case EVar(bv, init):
+									if (init != null && isPureScrutExpr(init)) {
+										var isUsed = exprReferencesVar(rawBody, bv.id)
+											|| (guardExpr != null && exprReferencesVar(guardExpr, bv.id))
+											|| exprListReferencesVar(usedBindings, bv.id);
+										if (!isUsed) {
+											keepBinding = false;
+										}
+									}
+								case EConst(_) | ELocal(_) | EArray(_, _) | EBinOp(_, _, _) | EUnOp(_, _, _)
+									| EField(_, _, _) | ETypeExpr(_) | ECall(_, _) | ENew(_, _, _)
+									| EFunction(_) | EBlock(_) | EIf(_, _, _) | ERangeFor(_, _, _, _)
+									| EWhile(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EReturn(_)
+									| EBreak | EContinue | EThrow(_) | ECast(_, _, _) | EArrayDecl(_)
+									| EObjectDecl(_, _) | EMeta(_, _) | EEnumIndex(_)
+									| EEnumParameter(_, _, _, _):
+							}
+							if (keepBinding) {
+								usedBindings.unshift(bExpr);
+							}
+							bi = bi - 1;
+						}
+						armBindings = usedBindings;
+					}
 					if (guardExpr != null) {
 						canUseSwitch = false;
 					}
@@ -2797,10 +3654,14 @@ class TyperLowerSync {
 						case PVariant(path, posPats, namedPats, _):
 							var tagName = path.length > 0 ? path[path.length - 1] : "";
 							switchVal = makeExpr(EConst(ICString(tagName)), TString, arm.span);
+							var scrutEnSw = resolveEnumFullName(scrutRef.ty);
 							if (seenTags.exists(tagName) || hasNestedPatternCond(posPats, namedPats)) {
 								canUseSwitch = false;
 							} else {
 								seenTags.set(tagName, true);
+								if (scrutEnSw == "std.bytes.ReadError") {
+									canUseSwitch = false;
+								}
 							}
 						case PTuple(_, _), PRecord(_, _, _, _), POr(_, _, _):
 							canUseSwitch = false;
@@ -2851,7 +3712,30 @@ class TyperLowerSync {
 					if (cases.length == 0 && defBody != null) {
 						defBody;
 					} else {
-						makeExpr(ESwitch(scrutRef, cases, defBody, defBody != null), resultTy, span);
+						var isEx = defBody != null;
+						if (!isEx) {
+							var scrutEn = resolveEnumFullName(scrutRef.ty);
+							if (scrutEn == "std.bytes.ReadError" && seenTags.exists("Truncated") && seenTags.exists("BadUtf8")) {
+								isEx = true;
+							} else if (scrutEn == "std.json.JsonError" && seenTags.exists("Invalid")) {
+								isEx = true;
+							} else if (scrutEn != null) {
+								var ed = knownEnumDecls.get(scrutEn);
+								if (ed != null && ed.variants.length > 0) {
+									var allCov = true;
+									var vi = 0;
+									while (vi < ed.variants.length) {
+										if (!seenTags.exists(ed.variants[vi].name)) {
+											allCov = false;
+											break;
+										}
+										vi = vi + 1;
+									}
+									isEx = allCov;
+								}
+							}
+						}
+						makeExpr(ESwitch(scrutRef, cases, defBody, isEx), resultTy, span);
 					}
 				} else {
 					var chain:Null<IrExpr> = null;
@@ -2922,7 +3806,28 @@ class TyperLowerSync {
 							} else {
 								innerExpr;
 							};
-							chain = if (la.cond != null) {
+							var scrutEnChain = resolveEnumFullName(scrutRef.ty);
+							var isExhaustiveChain = false;
+							if (scrutEnChain == "std.bytes.ReadError" && seenTags.exists("Truncated") && seenTags.exists("BadUtf8")) {
+								isExhaustiveChain = true;
+							} else if (scrutEnChain == "std.json.JsonError" && seenTags.exists("Invalid")) {
+								isExhaustiveChain = true;
+							} else if (scrutEnChain != null) {
+								var edChain = knownEnumDecls.get(scrutEnChain);
+								if (edChain != null && edChain.variants.length > 0) {
+									var allCovChain = true;
+									var viChain = 0;
+									while (viChain < edChain.variants.length) {
+										if (!seenTags.exists(edChain.variants[viChain].name)) {
+											allCovChain = false;
+											break;
+										}
+										viChain = viChain + 1;
+									}
+									isExhaustiveChain = allCovChain;
+								}
+							}
+							chain = if (la.cond != null && !(chain == null && isExhaustiveChain)) {
 								makeExpr(EIf(la.cond, withBindings, chain), resultTy, la.span);
 							} else {
 								withBindings;
@@ -2933,16 +3838,76 @@ class TyperLowerSync {
 					chain != null ? chain : makeExpr(EBlock([ls]), resultTy, span);
 				};
 				if (tmpScrut != null) {
-					makeExpr(EBlock([makeExpr(EVar(tmpScrut, ls), TVoid, span), matchExpr]), resultTy, span);
+					var scrutUsed = exprReferencesVar(matchExpr, tmpScrut.id);
+					if (!scrutUsed) {
+						if (isPureScrutExpr(ls)) {
+							matchExpr;
+						} else {
+							makeExpr(EBlock([ls, matchExpr]), resultTy, span);
+						}
+					} else {
+						makeExpr(EBlock([makeExpr(EVar(tmpScrut, ls), TVoid, span), matchExpr]), resultTy, span);
+					}
 				} else {
 					matchExpr;
 				}
 			case ERecordInit(path, fields, span):
+				if ((path == null || path.length == 0) && fields.length == 0) {
+					return makeExpr(EConst(ICNull), TVoid, span);
+				}
 				var objFields:Array<IrObjectField> = [];
 				var anonFields:Array<IrAnonField> = [];
+				var explicitNames = new HashMap<String, Bool>();
 				var fi = 0;
 				while (fi < fields.length) {
+					if (fields[fi].name != "..") {
+						explicitNames.set(fields[fi].name, true);
+					}
+					fi = fi + 1;
+				}
+				fi = 0;
+				var outIdx = 0;
+				while (fi < fields.length) {
 					var f = fields[fi];
+					if (f.name == "..") {
+						var baseExpr = lowerExpr(f.value);
+						var baseFields:Array<String> = [];
+						var seenBf = new HashMap<String, Bool>();
+						collectRecordFieldNames(baseExpr.ty, baseFields, seenBf);
+						var targetFields:Array<String> = [];
+						if (path != null && path.length > 0) {
+							var fqTarget = path.join(".");
+							var resolvedTarget = knownTypeNames.get(fqTarget);
+							var tKey = resolvedTarget != null ? resolvedTarget : fqTarget;
+							var tSeen = new HashMap<String, Bool>();
+							collectRecordFieldNames(TClass(tKey, []), targetFields, tSeen);
+						}
+						var copyNames = targetFields.length > 0 ? targetFields : baseFields;
+						var bi = 0;
+						while (bi < copyNames.length) {
+							var fn = copyNames[bi];
+							if (!explicitNames.exists(fn)) {
+								var ft = resolveFieldType(baseExpr.ty, fn);
+								objFields.push({
+									name: fn,
+									expr: makeExpr(EField(baseExpr, fn, false), ft, f.span),
+									span: toIrSpan(f.span)
+								});
+								anonFields.push({
+									name: fn,
+									ty: ft,
+									isOptional: false,
+									isFinal: true,
+									declOrder: outIdx,
+									originTag: path != null ? RONamed : ROAnonymous
+								});
+								outIdx = outIdx + 1;
+							}
+							bi = bi + 1;
+						}
+						fi = fi + 1;
+						continue;
+					}
 					var fv = lowerExpr(f.value);
 					objFields.push({
 						name: f.name,
@@ -2954,9 +3919,10 @@ class TyperLowerSync {
 						ty: fv.ty,
 						isOptional: false,
 						isFinal: true,
-						declOrder: fi,
+						declOrder: outIdx,
 						originTag: path != null ? RONamed : ROAnonymous
 					});
+					outIdx = outIdx + 1;
 					fi = fi + 1;
 				}
 				var tid = nextAnonId;
@@ -2964,7 +3930,90 @@ class TyperLowerSync {
 				var ty:IrType = if (path != null && path.length > 0) {
 					var fq = path.join(".");
 					var resolved = knownTypeNames.get(fq);
-					TClass(resolved != null ? resolved : fq, []);
+					var rFull = resolved != null ? resolved : fq;
+					var tps = knownRecordTypeParams.get(rFull);
+					var targs:Array<IrType> = [];
+					if (tps != null && tps.length > 0) {
+						var rFields = knownRecordFields.get(rFull);
+						var tpi = 0;
+						while (tpi < tps.length) {
+							var tpName = tps[tpi].name;
+							var inferred:Null<IrType> = null;
+							// Match directly from field values whose declared field type is `TParam(tpName)`.
+							if (rFields != null) {
+								var ofi = 0;
+								while (ofi < objFields.length && inferred == null) {
+									var of = objFields[ofi];
+									var declFty = rFields.get(of.name);
+									if (declFty != null) {
+										switch (declFty) {
+											case TParam(info) if (info.name == tpName):
+												inferred = of.expr.ty;
+											case _:
+										}
+									}
+									ofi = ofi + 1;
+								}
+							}
+							// Match `Array<X>` local/param in current scope for generic record type param `R`.
+							if (inferred == null && (tpName == "R" || tpName == "T")) {
+								var si = scopes.length - 1;
+								while (si >= 0 && inferred == null) {
+									var sc = scopes[si];
+									var ni = 0;
+									while (ni < sc.names.length && inferred == null) {
+										var sv = sc.vars.get(sc.names[ni]);
+										if (sv != null) {
+											switch (sv.ty) {
+												case TClass("Array", [elemTy]) if (!isVoidType(elemTy)):
+													inferred = elemTy;
+												case _:
+											}
+										}
+										ni = ni + 1;
+									}
+									si = si - 1;
+								}
+							}
+							targs.push(inferred != null ? inferred : TClass("Union", []));
+							tpi = tpi + 1;
+						}
+						// Adapt contravariant function fields (e.g. `format: fn(Cell) -> String` given `fn(Tier) -> String`).
+						if (rFields != null) {
+							var ofi2 = 0;
+							while (ofi2 < objFields.length) {
+								var of2 = objFields[ofi2];
+								var declFty2 = rFields.get(of2.name);
+								if (declFty2 != null) {
+									switch [declFty2, of2.expr.ty] {
+										case [TFn([dArg], dRet), TFn([vArg], vRet)] if (dArg != vArg):
+											var pVar = allocVar("__ov_arg_" + Std.string(nextVarId), dArg.ty, false, false, span);
+											var castArg = makeExpr(ECast(makeExpr(ELocal(pVar), dArg.ty, span), vArg.ty, CKDowncast), vArg.ty, span);
+											var bodyCall = makeExpr(ECall(of2.expr, [castArg]), vRet, span);
+											var wrapFn = makeExpr(
+												EFunction({
+													args: [pVar],
+													retTy: dRet,
+													body: makeExpr(EReturn(bodyCall), TVoid, span),
+													span: toIrSpan(span),
+													resultEscape: REValueResult
+												}),
+												TFn([dArg], dRet),
+												span
+											);
+											objFields[ofi2] = {
+												name: of2.name,
+												expr: wrapFn,
+												span: of2.span
+											};
+										case _:
+									}
+								}
+								ofi2 = ofi2 + 1;
+							}
+						}
+					}
+					TClass(rFull, targs);
 				} else {
 					TAnon(tid, anonFields);
 				};
@@ -3122,7 +4171,7 @@ class TyperLowerSync {
 		return null;
 	}
 
-	function lowerClosure(params:Array<Param>, retTy:Null<TypeExpr>, body:FnBody, span:Span):IrExpr {
+	function lowerClosure(params:Array<Param>, retTy:Null<TypeExpr>, body:FnBody, span:Span, ?expectedParamTypes:Array<IrType>):IrExpr {
 		var savedDefers = activeDefers;
 		var savedEntries = allDeferEntries;
 		var savedLoopDepths = loopScopeDepths;
@@ -3135,7 +4184,13 @@ class TyperLowerSync {
 		var i = 0;
 		while (i < params.length) {
 			var p = params[i];
-			var pt = lowerOptTypeExpr(p.ty);
+			var pt = if (p.ty != null) {
+				lowerTypeExpr(p.ty);
+			} else if (expectedParamTypes != null && i < expectedParamTypes.length) {
+				expectedParamTypes[i];
+			} else {
+				TVoid;
+			};
 			var v = allocVar(p.name, pt, p.isMut || p.isInout, p.isInout, p.span);
 			argVars.push(v);
 			fnArgs.push({
@@ -3154,9 +4209,32 @@ class TyperLowerSync {
 					out.push(lowerStmt(stmts[si]));
 					si = si + 1;
 				}
+				if (isVoidType(rTy) && out.length > 0) {
+					rTy = out[out.length - 1].ty;
+				}
+				if (!isVoidType(rTy) && out.length > 0) {
+					var lastIdx = out.length - 1;
+					var lastE = out[lastIdx];
+					switch (lastE.kind) {
+						case EReturn(_) | EThrow(_) | EVar(_, _):
+						case _:
+							out[lastIdx] = makeExpr(EReturn(lastE), TVoid, span);
+					}
+				}
 				makeExpr(EBlock(out), rTy, span);
 			case FExpr(e):
-				lowerExpr(e);
+				var le = lowerExpr(e);
+				if (isVoidType(rTy)) {
+					rTy = le.ty;
+				}
+				if (!isVoidType(rTy)) {
+					switch (le.kind) {
+						case EReturn(_) | EThrow(_): le;
+						case _: makeExpr(EReturn(le), TVoid, span);
+					}
+				} else {
+					le;
+				}
 		};
 		var hasClosureDefers = allDeferEntries.length > 0;
 		var closureEntries = allDeferEntries;
@@ -3175,6 +4253,172 @@ class TyperLowerSync {
 			closureFunc.deferStack = { entries: closureEntries };
 		}
 		return makeExpr(EFunction(closureFunc), TFn(fnArgs, rTy), span);
+	}
+
+	function isEnumRecordType(ty:IrType):Bool {
+		return switch (ty) {
+			case TClass(tn, _) if (
+				tn == "std.EnumRecord"
+				|| tn == "EnumRecord"
+				|| tn == "Labels"
+				|| tn == "PartialLabels"
+				|| StringTools.endsWith(tn, ".Labels")
+				|| StringTools.endsWith(tn, ".PartialLabels")
+			): true;
+			case _: false;
+		};
+	}
+
+	function substIrTypeParams(ty:IrType, tps:Array<IrTypeParamInfo>, args:Array<IrType>):IrType {
+		return switch (ty) {
+			case TParam(info):
+				var i = 0;
+				while (i < tps.length && i < args.length) {
+					if (tps[i].name == info.name && tps[i].ownerId == info.ownerId) {
+						return args[i];
+					}
+					i = i + 1;
+				}
+				ty;
+			case TClass(fullName, targs) if (targs.length > 0):
+				var next:Array<IrType> = [];
+				for (a in targs) next.push(substIrTypeParams(a, tps, args));
+				TClass(fullName, next);
+			case TEnum(fullName, targs) if (targs.length > 0):
+				var next:Array<IrType> = [];
+				for (a in targs) next.push(substIrTypeParams(a, tps, args));
+				TEnum(fullName, next);
+			case TAbstract(fullName, targs, underlying) if (targs.length > 0):
+				var next:Array<IrType> = [];
+				for (a in targs) next.push(substIrTypeParams(a, tps, args));
+				TAbstract(fullName, next, substIrTypeParams(underlying, tps, args));
+			case TNull(inner):
+				TNull(substIrTypeParams(inner, tps, args));
+			case TFn(fnArgs, ret):
+				var nextArgs:Array<IrFnArg> = [];
+				for (fa in fnArgs) {
+					nextArgs.push({ name: fa.name, ty: substIrTypeParams(fa.ty, tps, args), isOptional: fa.isOptional });
+				}
+				TFn(nextArgs, substIrTypeParams(ret, tps, args));
+			case TAnon(tid, anonFields):
+				var nextFields:Array<IrAnonField> = [];
+				for (af in anonFields) {
+					nextFields.push({ name: af.name, ty: substIrTypeParams(af.ty, tps, args), isOptional: af.isOptional });
+				}
+				TAnon(tid, nextFields);
+			case _:
+				ty;
+		};
+	}
+
+	function lookupKnownRecordFields(ty:IrType):Null<HashMap<String, IrType>> {
+		return switch (ty) {
+			case TClass(tn, args):
+				var direct = knownRecordFields.get(tn);
+				var key = tn;
+				if (direct == null) {
+					var resolved = knownTypeNames.get(tn);
+					if (resolved != null) {
+						direct = knownRecordFields.get(resolved);
+						key = resolved;
+					}
+				}
+				if (direct != null && args.length > 0) {
+					var tps = knownRecordTypeParams.get(key);
+					if (tps != null && tps.length > 0) {
+						var substMap = new HashMap<String, IrType>();
+						for (k in direct.keys()) {
+							var ft = direct.get(k);
+							substMap.set(k, ft != null ? substIrTypeParams(ft, tps, args) : ft);
+						}
+						substMap;
+					} else {
+						direct;
+					}
+				} else {
+					direct;
+				}
+			case _: null;
+		};
+	}
+
+	function lowerEnumRecordObjectDecl(expr:IrExpr, targetTy:IrType, span:Span):IrExpr {
+		return switch (expr.kind) {
+			case EObjectDecl(tid, fields):
+				if (isEnumRecordType(targetTy)) {
+					recordBuiltinIfNeeded("Array");
+					recordBuiltinIfNeeded("std.EnumRecord");
+					recordBuiltinIfNeeded("Union");
+					var siblingOptTy:Null<IrType> = null;
+					var si = 0;
+					while (si < fields.length) {
+						switch (fields[si].expr.ty) {
+							case TEnum("Option", [innerTy]) if (!isVoidType(innerTy)):
+								siblingOptTy = TEnum("Option", [innerTy]);
+								break;
+							case _:
+						}
+						switch (fields[si].expr.kind) {
+							case ECall(callee, callArgs) if (callArgs.length == 1 && !isVoidType(callArgs[0].ty)):
+								switch (callee.kind) {
+									case EField(t, "Some", true):
+										switch (t.ty) {
+											case TEnum("Option", _):
+												siblingOptTy = TEnum("Option", [callArgs[0].ty]);
+												break;
+											case _:
+										}
+									case _:
+								}
+							case _:
+						}
+						si = si + 1;
+					}
+					var entries:Array<IrExpr> = [];
+					var i = 0;
+					while (i < fields.length) {
+						var f = fields[i];
+						var keyExpr = makeExpr(EConst(ICString(f.name)), TString, span);
+						var valExpr = f.expr;
+						if (siblingOptTy != null) {
+							switch (valExpr.kind) {
+								case EField(_, "None", true):
+									switch (valExpr.ty) {
+										case TEnum("Option", []):
+											valExpr = { kind: valExpr.kind, ty: siblingOptTy, span: valExpr.span, floatRole: valExpr.floatRole, useMode: valExpr.useMode };
+										case _:
+									}
+								case _:
+							}
+						}
+						var pair = makeExpr(EArrayDecl([keyExpr, valExpr]), TClass("Array", [TClass("Union", [])]), span);
+						entries.push(pair);
+						i = i + 1;
+					}
+					var entriesArr = makeExpr(EArrayDecl(entries), TClass("Array", [TClass("Array", [TClass("Union", [])])]), span);
+					var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
+					var fromEntriesFn = makeExpr(EField(erType, "fromEntries", true), TFn([{ name: "entries", ty: entriesArr.ty, isOptional: false }], targetTy), span);
+					makeExpr(ECall(fromEntriesFn, [entriesArr]), targetTy, span);
+				} else {
+					var fmap = lookupKnownRecordFields(targetTy);
+					if (fmap != null) {
+						var newFields:Array<IrObjectField> = [];
+						var i = 0;
+						while (i < fields.length) {
+							var f = fields[i];
+							var fTy = fmap.get(f.name);
+							var valExpr = fTy != null ? lowerEnumRecordObjectDecl(f.expr, fTy, span) : f.expr;
+							newFields.push({ name: f.name, expr: valExpr, span: f.span });
+							i = i + 1;
+						}
+						makeExpr(EObjectDecl(tid, newFields), targetTy, span);
+					} else {
+						expr;
+					}
+				}
+			case _:
+				expr;
+		};
 	}
 
 	function lowerOptTypeExpr(ty:Null<TypeExpr>):IrType {
@@ -3207,7 +4451,7 @@ class TyperLowerSync {
 					case "UInt64": TInt(64);
 					case "Float32", "F32": TFloat(FRValue);
 					case "Float", "Float64", "F64": TFloat(FRAccumulator);
-					case "String": TString;
+					case "String", "keys": TString;
 					case "Char": TInt(32);
 					default:
 						if (path.length == 1 && args.length == 0) {
@@ -3217,11 +4461,23 @@ class TyperLowerSync {
 							}
 						}
 						var full = path.join(".");
+						if (full == "Bytes") full = "std.Bytes";
+						if (full == "BytesView") full = "std.bytes.BytesView";
+						if (full == "Buffer") full = "std.bytes.Buffer";
+						if (full == "ByteReader") full = "std.bytes.ByteReader";
+						if (full == "ByteWriter") full = "std.bytes.ByteWriter";
+						if (full == "ReadError") full = "std.bytes.ReadError";
+						if (full == "CodePoint") full = "std.unicode.CodePoint";
+						if (full == "Utf16Offset") full = "std.unicode.Utf16Offset";
+						if (full == "JsonError") full = "std.json.JsonError";
+						if (full == "Decimal") full = "std.Decimal128";
+						if (full == "Html" || full == "Record" || full == "std.EnumRecord") recordBuiltinIfNeeded(full);
 						var resolved = knownTypeNames.get(full);
 						if (resolved != null) {
 							full = resolved;
 						}
-						if (knownEnumNames.exists(full)) {
+						if (full == "Result" || full == "Option" || full == "std.RoundingMode" || full == "std.bytes.ReadError" || full == "std.json.JsonError" || knownEnumNames.exists(full)) {
+							recordBuiltinIfNeeded(full);
 							TEnum(full, la);
 						} else {
 							recordBuiltinIfNeeded(full);
@@ -3255,6 +4511,9 @@ class TyperLowerSync {
 					default: "Dyn";
 				}, []);
 			case TyRecord(fields, _):
+				if (fields.length == 0) {
+					return TVoid;
+				}
 				var af:Array<IrAnonField> = [];
 				var i = 0;
 				while (i < fields.length) {
@@ -3369,6 +4628,9 @@ class TyperLowerSync {
 					lIr;
 				}
 			case TyCall(name, args, _):
+				if (name == "keys") {
+					return TString;
+				}
 				var argTys:Array<IrType> = [];
 				var i = 0;
 				while (i < args.length) {
@@ -3411,7 +4673,9 @@ class TyperLowerSync {
 			case BTBytes:
 				recordBuiltinIfNeeded("std.Bytes");
 				TClass("std.Bytes", []);
-			case BTTypeParam(id, name): TParam({ name: name, ownerId: id, constraints: [] });
+			case BTTypeParam(id, name):
+				var active = activeTypeParams.get(name);
+				active != null ? TParam(active) : TParam({ name: name, ownerId: id, constraints: [] });
 			case BTVar(_): TTypeRef(TVoid);
 			case BTNamed(modName, name, args):
 				var la:Array<IrType> = [];
@@ -3421,11 +4685,19 @@ class TyperLowerSync {
 					i = i + 1;
 				}
 				var full = modName.length > 0 ? modName + "." + name : name;
+				if (name == "keys") {
+					return TString;
+				}
+				if (name == "Union") {
+					recordBuiltinIfNeeded("Union");
+					return TClass("Union", []);
+				}
 				var resolved = knownTypeNames.get(full);
 				if (resolved != null) {
 					full = resolved;
 				}
-				if (knownEnumNames.exists(full)) {
+				if (full == "Result" || full == "Option" || full == "std.RoundingMode" || full == "std.bytes.ReadError" || full == "std.json.JsonError" || knownEnumNames.exists(full)) {
+					recordBuiltinIfNeeded(full);
 					TEnum(full, la);
 				} else {
 					recordBuiltinIfNeeded(full);
@@ -3481,6 +4753,118 @@ class TyperLowerSync {
 				var tid = nextAnonId;
 				nextAnonId = nextAnonId + 1;
 				TAnon(tid, af);
+		};
+	}
+
+	static function isPureScrutExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:
+				true;
+			case EMeta(_, inner):
+				isPureScrutExpr(inner);
+			case ECast(inner, _, _):
+				isPureScrutExpr(inner);
+			case EArray(_)
+				| EBinOp(_, _, _)
+				| EUnOp(_, _, _)
+				| EField(_, _, _)
+				| ECall(_, _)
+				| ENew(_, _, _)
+				| EFunction(_)
+				| EVar(_, _)
+				| EBlock(_)
+				| EIf(_, _, _)
+				| ERangeFor(_, _, _, _)
+				| EWhile(_, _, _)
+				| ESwitch(_, _, _, _)
+				| ETry(_, _)
+				| EReturn(_)
+				| EThrow(_)
+				| EArrayDecl(_)
+				| EObjectDecl(_, _)
+				| EEnumIndex(_)
+				| EEnumParameter(_, _, _, _):
+				false;
+		};
+	}
+
+	static function exprListReferencesVar(list:Array<IrExpr>, varId:Int):Bool {
+		var i = 0;
+		while (i < list.length) {
+			if (exprReferencesVar(list[i], varId)) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function exprReferencesVar(e:IrExpr, varId:Int):Bool {
+		return switch (e.kind) {
+			case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
+				false;
+			case ELocal(v):
+				v.id == varId;
+			case EArray(t, idx):
+				exprReferencesVar(t, varId) || exprReferencesVar(idx, varId);
+			case EBinOp(_, l, r):
+				exprReferencesVar(l, varId) || exprReferencesVar(r, varId);
+			case EUnOp(_, _, o):
+				exprReferencesVar(o, varId);
+			case EField(t, _, _):
+				exprReferencesVar(t, varId);
+			case ECall(c, args):
+				exprReferencesVar(c, varId) || exprListReferencesVar(args, varId);
+			case ENew(_, _, args):
+				exprListReferencesVar(args, varId);
+			case EFunction(fn):
+				fn.body != null && exprReferencesVar(fn.body, varId);
+			case EVar(_, init):
+				init != null && exprReferencesVar(init, varId);
+			case EBlock(stmts):
+				exprListReferencesVar(stmts, varId);
+			case EIf(cond, tb, eb):
+				exprReferencesVar(cond, varId) || exprReferencesVar(tb, varId) || (eb != null && exprReferencesVar(eb, varId));
+			case ERangeFor(_, s, en, body):
+				exprReferencesVar(s, varId) || exprReferencesVar(en, varId) || exprReferencesVar(body, varId);
+			case EWhile(cond, body, _):
+				exprReferencesVar(cond, varId) || exprReferencesVar(body, varId);
+			case ESwitch(subj, cases, def, _):
+				if (exprReferencesVar(subj, varId)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					if (exprListReferencesVar(c.values, varId) || exprReferencesVar(c.body, varId)) return true;
+					ci = ci + 1;
+				}
+				def != null && exprReferencesVar(def, varId);
+			case ETry(body, catches):
+				if (exprReferencesVar(body, varId)) return true;
+				var ki = 0;
+				while (ki < catches.length) {
+					if (exprReferencesVar(catches[ki].body, varId)) return true;
+					ki = ki + 1;
+				}
+				false;
+			case EReturn(v):
+				v != null && exprReferencesVar(v, varId);
+			case EThrow(v):
+				exprReferencesVar(v, varId);
+			case ECast(inner, _, _):
+				exprReferencesVar(inner, varId);
+			case EArrayDecl(els):
+				exprListReferencesVar(els, varId);
+			case EObjectDecl(_, fields):
+				var fi = 0;
+				while (fi < fields.length) {
+					if (exprReferencesVar(fields[fi].expr, varId)) return true;
+					fi = fi + 1;
+				}
+				false;
+			case EMeta(_, inner):
+				exprReferencesVar(inner, varId);
+			case EEnumIndex(inner):
+				exprReferencesVar(inner, varId);
+			case EEnumParameter(inner, _, _, _):
+				exprReferencesVar(inner, varId);
 		};
 	}
 }

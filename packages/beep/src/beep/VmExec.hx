@@ -1040,7 +1040,8 @@ class VmExec {
 		slots:VmL1Slots,
 		fnIdx:Int,
 		pc:Int,
-		op:Int
+		op:Int,
+		?heap:Null<VmSlabHeap>
 	):Result<Bool, VmExecError> {
 		if (slots.top < 2) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "binop requires 2 operands", fnIdx, pc, op));
@@ -1111,6 +1112,54 @@ class VmExec {
 				slots.f64[lIdx] = 0.0;
 				return Ok(true);
 			}
+		}
+		if (lTag == VmMemory.TAG_HEAP_REF && rTag == VmMemory.TAG_HEAP_REF) {
+			if (bKind == BbcWriter.BINOP_EQ || bKind == BbcWriter.BINOP_NE) {
+				var eq = lLo == rLo;
+				if (!eq && heap != null) {
+					var lt = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
+					var rt = switch (heap.getObjTag(rLo)) { case Ok(t): t; case Err(_): -1; };
+					if (lt == rt && (lt == VmSlabHeap.OBJ_BYTES || lt == VmSlabHeap.OBJ_STRING)) {
+						var ll = switch (heap.readPayloadI32LE(lLo, 0)) { case Ok(n): n; case Err(_): -1; };
+						var rl = switch (heap.readPayloadI32LE(rLo, 0)) { case Ok(n): n; case Err(_): -1; };
+						if (ll >= 0 && ll == rl) {
+							var lb = heap.readPayloadBytes(lLo, 4, ll);
+							var rb = heap.readPayloadBytes(rLo, 4, rl);
+							switch (lb) {
+								case Ok(ba):
+									switch (rb) {
+										case Ok(bb):
+											eq = true;
+											var bi = 0;
+											while (bi < ll) {
+												if (ba.get(bi) != bb.get(bi)) {
+													eq = false;
+													break;
+												}
+												bi = bi + 1;
+											}
+										case Err(_):
+									}
+								case Err(_):
+							}
+						}
+					}
+				}
+				slots.tags[lIdx] = VmMemory.TAG_BOOL;
+				slots.lo[lIdx] = (bKind == BbcWriter.BINOP_EQ ? eq : !eq) ? 1 : 0;
+				slots.hi[lIdx] = 0;
+				slots.f64[lIdx] = 0.0;
+				return Ok(true);
+			}
+		}
+		if ((bKind == BbcWriter.BINOP_EQ || bKind == BbcWriter.BINOP_NE)
+			&& (((lTag == VmMemory.TAG_OPTION_NONE || lTag == VmMemory.TAG_OPTION_SOME) && rTag == VmMemory.TAG_HEAP_REF)
+				|| (lTag == VmMemory.TAG_HEAP_REF && (rTag == VmMemory.TAG_OPTION_NONE || rTag == VmMemory.TAG_OPTION_SOME)))) {
+			slots.tags[lIdx] = VmMemory.TAG_BOOL;
+			slots.lo[lIdx] = bKind == BbcWriter.BINOP_NE ? 1 : 0;
+			slots.hi[lIdx] = 0;
+			slots.f64[lIdx] = 0.0;
+			return Ok(true);
 		}
 		return Err(makeErr(
 			VM_EXEC_TYPE_ERROR,
@@ -1895,7 +1944,7 @@ class VmExec {
 				if (slots.top - curStackBase < 2) {
 					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "binop requires 2 operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 				}
-				switch (execBinop(a0, slots, curFn.fnIdx, pc, op)) {
+				switch (execBinop(a0, slots, curFn.fnIdx, pc, op, heap)) {
 					case Err(e):
 						var rf = recoverFaultFrame(e, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
 						if (rf != null) {

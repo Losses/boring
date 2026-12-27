@@ -4,7 +4,7 @@ import haxe.io.Bytes;
 import haxe.io.FPHelper;
 import std.Result;
 import beep.VmExecAgg.VmAggError;
-import beep.VmExecAgg.VmSavedSlot;
+import beep.VmExecCtrl.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSandbox.SipHash24;
 import beep.VmSandbox.SipHashKey;
@@ -694,6 +694,14 @@ class VmExecAgg2 {
 			case Err(e): return Err(e);
 			case Ok(v): v;
 		};
+		if (recv.tag == VmMemory.TAG_OPTION_SOME && elemIdx == 0) {
+			return switch (slots.pushRaw(recv.hi, recv.lo, 0, recv.f64)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					Err(makeErr("STACK_OVERFLOW", e.message));
+				case Ok(_): Ok(true);
+			};
+		}
 		if (recv.tag != VmMemory.TAG_HEAP_REF) {
 			releaseSaved(recv, slices, heap);
 			return Err(makeErr("TYPE_ERROR", "tuple_get requires tuple HeapRef"));
@@ -707,37 +715,47 @@ class VmExecAgg2 {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(t): t;
 		};
-		if (objTag != VmSlabHeap.OBJ_RECORD) {
-			releaseSaved(recv, slices, heap);
-			return Err(makeErr("TYPE_ERROR", "tuple_get requires tuple object, got tag " + objTag));
-		}
-		var count = switch (heap.getMeta16(recv.lo)) {
-			case Err(e):
+		var outVal:VmSavedSlot;
+		if (objTag == VmSlabHeap.OBJ_VARIANT) {
+			outVal = switch (readEnumPayload(recv.lo, elemIdx, heap)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					return Err(e);
+				case Ok(v): v;
+			};
+		} else {
+			if (objTag != VmSlabHeap.OBJ_RECORD) {
 				releaseSaved(recv, slices, heap);
-				return Err(makeErr("HEAP_ERROR", e.message));
-			case Ok(m): m;
-		};
-		var aggKind = switch (heap.readPayloadI32LE(recv.lo, count * 4 + 4)) {
-			case Err(e):
+				return Err(makeErr("TYPE_ERROR", "tuple_get requires tuple object, got tag " + objTag));
+			}
+			var count = switch (heap.getMeta16(recv.lo)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					return Err(makeErr("HEAP_ERROR", e.message));
+				case Ok(m): m;
+			};
+			var aggKind = switch (heap.readPayloadI32LE(recv.lo, count * 4 + 4)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					return Err(makeErr("HEAP_ERROR", e.message));
+				case Ok(k): k;
+			};
+			if (aggKind != AGG_KIND_TUPLE) {
 				releaseSaved(recv, slices, heap);
-				return Err(makeErr("HEAP_ERROR", e.message));
-			case Ok(k): k;
-		};
-		if (aggKind != AGG_KIND_TUPLE) {
-			releaseSaved(recv, slices, heap);
-			return Err(makeErr("TYPE_ERROR", "tuple_get requires tuple object, got aggKind " + aggKind));
-		}
-		if (elemIdx < 0 || elemIdx >= count) {
-			releaseSaved(recv, slices, heap);
-			return Err(makeErr("VM_INDEX_OOB", "tuple_get index out of bounds: " + elemIdx + " (len=" + count + ")"));
-		}
-		var entriesBase = count * 4 + TUPLE_META_BYTES;
-		var outVal = switch (readValAt(heap, recv.lo, entriesBase + elemIdx * TUPLE_ENTRY_BYTES + 4)) {
-			case Err(e):
+				return Err(makeErr("TYPE_ERROR", "tuple_get requires tuple object, got aggKind " + aggKind));
+			}
+			if (elemIdx < 0 || elemIdx >= count) {
 				releaseSaved(recv, slices, heap);
-				return Err(e);
-			case Ok(v): v;
-		};
+				return Err(makeErr("VM_INDEX_OOB", "tuple_get index out of bounds: " + elemIdx + " (len=" + count + ")"));
+			}
+			var entriesBase = count * 4 + TUPLE_META_BYTES;
+			outVal = switch (readValAt(heap, recv.lo, entriesBase + elemIdx * TUPLE_ENTRY_BYTES + 4)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					return Err(e);
+				case Ok(v): v;
+			};
+		}
 		var retained = switch (retainSaved(outVal, slices, heap)) {
 			case Err(e):
 				releaseSaved(recv, slices, heap);

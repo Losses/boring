@@ -41,7 +41,7 @@ class PipelineExpandPass {
 	public static function isSupportedOp(name:String):Bool {
 		return switch (name) {
 			case "map" | "filter" | "forEach" | "any" | "all" | "firstOrNull"
-				| "sumOf" | "sumOfFloat" | "sumOfInt" | "mapNotNull" | "flatMap" | "associate" | "sortedBy" | "groupBy":
+				| "sumOf" | "sumOfFloat" | "sumOfInt" | "mapNotNull" | "flatMap" | "associate" | "sortedBy" | "sortBy" | "groupBy":
 				true;
 			case _:
 				false;
@@ -137,6 +137,15 @@ class PipelineExpandPass {
 			return switch (mapped.kind) {
 				case ECall(callee, args) if (args.length == 1):
 					switch (ExprNorm.stripWrap(callee).kind) {
+						case EField(target, opName, false) if (opName == "sortBy"):
+							var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
+							var cmpLambda = extractTwoArgLambda(args[0]);
+							if (elemTy == null || cmpLambda == null || cmpLambda.body == null) {
+								mapped;
+							} else {
+								expandedCount = expandedCount + 1;
+								expandSortBy(mapped.ty, target, elemTy, args[0], mapped.span);
+							}
 						case EField(target, opName, false) if (isSupportedOp(opName)):
 							var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
 							var lambda = extractSingleArgLambda(args[0]);
@@ -416,7 +425,7 @@ class PipelineExpandPass {
 		body = unwrapSingleReturnBody(body);
 		return switch (opName) {
 			case "map":
-				expandMap(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
+				expandMap(callExpr.ty, arrayExpr, elemTy, paramVar, body, lambda.retTy, span);
 			case "filter":
 				expandFilter(callExpr.ty, arrayExpr, elemTy, paramVar, body, span);
 			case "forEach":
@@ -444,26 +453,36 @@ class PipelineExpandPass {
 		};
 	}
 
-	function expandMap(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
-		var src = freshVar("_pipe_src", arr.ty, false, span);
-		var out = freshVar("_pipe_out", resTy, false, span);
-		var idx = freshVar("_pipe_i", TInt(32), false, span);
+	function expandMap(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, lambdaRetTy:IrType, span:IrSpan):IrExpr {
+		var inferredBodyTy = inferBodyReturnTy(body);
+		var mapElemTy = inferredBodyTy != null ? inferredBodyTy : body.ty;
+		if (isUnknownOrDynTy(mapElemTy) || mapElemTy.match(TVoid)) {
+			if (!isUnknownOrDynTy(lambdaRetTy) && !lambdaRetTy.match(TVoid)) {
+				mapElemTy = lambdaRetTy;
+			}
+		}
+		var actualResTy = (isUnknownOrDynTy(resTy) || resTy.match(TVoid)) ? TClass("Array", [mapElemTy]) : resTy;
+		var used = collectUsedPipeNames(body);
+		var src = freshPipeVar("_pipe_src", used, arr.ty, false, span);
+		var out = freshPipeVar("_pipe_out", used, actualResTy, false, span);
+		var idx = freshPipeVar("_pipe_i", used, TInt(32), false, span);
 		var mappedBody = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
 		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mappedBody], TVoid, span);
 		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), pushStmt, span);
 		return mkBlock([
 			mkVarDecl(src, arr, span),
-			mkVarDecl(out, mkExpr(EArrayDecl([]), resTy, span), span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), actualResTy, span), span),
 			loop,
 			mkLocal(out, span)
-		], resTy, span);
+		], actualResTy, span);
 	}
 
 	function expandFilter(resTy:IrType, arr:IrExpr, elemTy:IrType, p:IrVar, body:IrExpr, span:IrSpan):IrExpr {
-		var src = freshVar("_pipe_src", arr.ty, false, span);
-		var out = freshVar("_pipe_out", resTy, false, span);
-		var idx = freshVar("_pipe_i", TInt(32), false, span);
-		var item = freshVar("_pipe_item", elemTy, false, span);
+		var used = collectUsedPipeNames(body);
+		var src = freshPipeVar("_pipe_src", used, arr.ty, false, span);
+		var out = freshPipeVar("_pipe_out", used, resTy, false, span);
+		var idx = freshPipeVar("_pipe_i", used, TInt(32), false, span);
+		var item = freshPipeVar("_pipe_item", used, elemTy, false, span);
 		var cond = substituteLocal(body, p.id, mkLocal(item, span));
 		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkLocal(item, span)], TVoid, span);
 		var loopBody = mkBlock([
@@ -885,9 +904,97 @@ class PipelineExpandPass {
 		return mkExpr(EMeta({name: ":mapInit", params: []}, newExpr), resTy, span);
 	}
 
+	function expandSortBy(resTy:IrType, arr:IrExpr, elemTy:IrType, cmpExpr:IrExpr, span:IrSpan):IrExpr {
+		var actualResTy = (isUnknownOrDynTy(resTy) || resTy.match(TVoid)) ? arr.ty : resTy;
+		var src = freshVar("_pipe_src", arr.ty, false, span);
+		var out = freshVar("_pipe_sorted", actualResTy, false, span);
+		var cmp = freshVar("_pipe_cmp", cmpExpr.ty, false, span);
+		var idx = freshVar("_pipe_i", TInt(32), false, span);
+		var sortIdx = freshVar("_pipe_si", TInt(32), false, span);
+		var jdx = freshVar("_pipe_j", TInt(32), true, span);
+		var curItem = freshVar("_pipe_cur", elemTy, false, span);
+		// Stable insertion sort using the user's 2-arg comparator closure.
+		var copyLoop = mkRangeFor(
+			idx,
+			mkInt(0, span),
+			mkField(mkLocal(src, span), "length", TInt(32), span),
+			mkMethodCall(mkLocal(out, span), "push", [mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span)], TVoid, span),
+			span
+		);
+		var shiftBody = mkBlock([
+			mkAssign(
+				mkArrayRead(mkLocal(out, span), mkExpr(EBinOp(BOAdd, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), elemTy, span),
+				mkArrayRead(mkLocal(out, span), mkLocal(jdx, span), elemTy, span),
+				span
+			),
+			mkAssign(mkLocal(jdx, span), mkExpr(EBinOp(BOSub, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), span)
+		], TVoid, span);
+		var cmpRetTy:IrType = switch (cmpExpr.ty) {
+			case TFn(_, rt): rt;
+			case _: TInt(32);
+		};
+		var orderingEnumName:Null<String> = switch (cmpRetTy) {
+			case TEnum(enName, _) if (enName == "Ordering" || StringTools.endsWith(enName, ".Ordering")): enName;
+			case _: null;
+		};
+		var cmpCall = mkExpr(
+			ECall(
+				mkLocal(cmp, span),
+				[mkArrayRead(mkLocal(out, span), mkLocal(jdx, span), elemTy, span), mkLocal(curItem, span)]
+			),
+			orderingEnumName != null ? cmpRetTy : TInt(32),
+			span
+		);
+		var isGreaterExpr = if (orderingEnumName != null) {
+			var greaterRef = mkExpr(
+				EField(mkExpr(ETypeExpr(orderingEnumName), cmpRetTy, span), "Greater", true),
+				cmpRetTy,
+				span
+			);
+			mkExpr(EBinOp(BOEq, cmpCall, greaterRef), TBool, span);
+		} else {
+			mkExpr(EBinOp(BOGt, cmpCall, mkInt(0, span)), TBool, span);
+		};
+		var whileCond = mkExpr(
+			EBinOp(
+				BOBoolAnd,
+				mkExpr(EBinOp(BOGtEq, mkLocal(jdx, span), mkInt(0, span)), TBool, span),
+				isGreaterExpr
+			),
+			TBool,
+			span
+		);
+		var sortBody = mkBlock([
+			mkVarDecl(curItem, mkArrayRead(mkLocal(out, span), mkLocal(sortIdx, span), elemTy, span), span),
+			mkVarDecl(jdx, mkExpr(EBinOp(BOSub, mkLocal(sortIdx, span), mkInt(1, span)), TInt(32), span), span),
+			mkExpr(EWhile(whileCond, shiftBody, false), TVoid, span),
+			mkAssign(
+				mkArrayRead(mkLocal(out, span), mkExpr(EBinOp(BOAdd, mkLocal(jdx, span), mkInt(1, span)), TInt(32), span), elemTy, span),
+				mkLocal(curItem, span),
+				span
+			)
+		], TVoid, span);
+		var sortLoop = mkRangeFor(sortIdx, mkInt(1, span), mkField(mkLocal(out, span), "length", TInt(32), span), sortBody, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(cmp, cmpExpr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), actualResTy, span), span),
+			copyLoop,
+			sortLoop,
+			mkLocal(out, span)
+		], actualResTy, span);
+	}
+
 	static function extractSingleArgLambda(arg:IrExpr):Null<IrFunc> {
 		return switch (ExprNorm.stripWrap(arg).kind) {
 			case EFunction(func) if (func.args.length == 1 && func.body != null): func;
+			case _: null;
+		};
+	}
+
+	static function extractTwoArgLambda(arg:IrExpr):Null<IrFunc> {
+		return switch (ExprNorm.stripWrap(arg).kind) {
+			case EFunction(func) if (func.args.length == 2 && func.body != null): func;
 			case _: null;
 		};
 	}
@@ -900,6 +1007,33 @@ class PipelineExpandPass {
 			};
 		}
 		return walk(e);
+	}
+
+	static function collectUsedPipeNames(e:IrExpr):Map<String, Bool> {
+		var used = new Map<String, Bool>();
+		function walk(node:IrExpr):IrExpr {
+			switch (node.kind) {
+				case EVar(v, _) if (StringTools.startsWith(v.name, "_pipe_")):
+					used.set(v.name, true);
+				case ERangeFor(iv, _, _, _) if (StringTools.startsWith(iv.name, "_pipe_")):
+					used.set(iv.name, true);
+				case _:
+			}
+			return ExprNorm.mapChildren(node, walk);
+		}
+		walk(e);
+		return used;
+	}
+
+	function freshPipeVar(base:String, used:Map<String, Bool>, ty:IrType, isMutable:Bool, span:IrSpan):IrVar {
+		var chosen = base;
+		var suffix = 1;
+		while (used.exists(chosen)) {
+			chosen = base + "_" + Std.string(suffix);
+			suffix = suffix + 1;
+		}
+		used.set(chosen, true);
+		return freshVar(chosen, ty, isMutable, span);
 	}
 
 	function freshVar(name:String, ty:IrType, isMutable:Bool, span:IrSpan):IrVar {

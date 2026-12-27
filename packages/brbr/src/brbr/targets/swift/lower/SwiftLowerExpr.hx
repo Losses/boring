@@ -807,6 +807,14 @@ class SwiftLowerExpr {
 					}
 				}
 				var resolvedOwner = resolveTypeName(ownerFullName, ownership);
+				if (resolvedOwner == "Option" && fieldName == "None") {
+					switch (fieldTy) {
+						case TEnum("Option", [innerTy]) if (innerTy != TVoid):
+							var innerStr = brbr.targets.swift.ast.SwiftPrinterType.printType(lowerType(innerTy));
+							resolvedOwner = "Option<" + innerStr + ">";
+						case _:
+					}
+				}
 				return CoreAst.mkExpr(
 					EQualifiedIdent(resolvedOwner, SwiftNameEscape.escape(fieldName)),
 					outTy,

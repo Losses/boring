@@ -174,7 +174,12 @@ class SwiftPrinterExpr {
 			case EField(recv, name):
 				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "." + name;
 			case EIndex(recv, index):
-				printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "[" + printRootExpr(index) + "]";
+				var idxRes = printExpr(recv, selfPrec, selfOp, PSReceiver, null) + "[" + printRootExpr(index) + "]";
+				var isSwiftI8 = e.ty != null && (switch (e.ty) {
+					case TTyScalar(TSInt8): true;
+					case _: false;
+				});
+				isSwiftI8 ? "Int8(bitPattern: " + idxRes + ")" : idxRes;
 			case ECall(target, args):
 				printCallTarget(target) + "(" + joinArgs(args) + ")";
 			case EUnary(op, operand):

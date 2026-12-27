@@ -265,6 +265,8 @@ class TsLowerType {
 				TTyNamed(fullName, "SortedSetTable", lowerTypeList(params));
 			case "std.SortedSetBuilder", "runtime.SortedSetTableBuilder" if (params.length == 1):
 				TTyNamed(fullName, "SortedSetTableBuilder", lowerTypeList(params));
+			case "Record" if (params.length == 0):
+				TTyNamed("Record", "object", []);
 			case _:
 				TTyNamed(fullName, shortNameOf(fullName), lowerTypeList(params));
 		};
@@ -292,6 +294,9 @@ class TsLowerType {
 		}
 		if (fullName == "Map" && params.length == 2) {
 			return TTyNamed("Map", "Map", lowerTypeList(params));
+		}
+		if (fullName == "Record" && params.length == 0) {
+			return TTyNamed("Record", "Record", [CoreAst.stringType(), TTyExt(TTUnknown)]);
 		}
 		return TTyNamed(fullName, shortNameOf(fullName), lowerTypeList(params));
 	}

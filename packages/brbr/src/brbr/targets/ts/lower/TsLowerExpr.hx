@@ -201,10 +201,29 @@ class TsLowerExpr {
 			case ECast(inner, targetTy, castKind):
 				lowerCast(inner, targetTy, castKind, expr.span, lowerExpr, lowerType);
 			case ECall(callee, args):
-				lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
+				var isOptSome = args.length == 1 && switch (callee.kind) {
+					case EField(t, "Some", true):
+						switch (t.kind) {
+							case ETypeExpr("Option" | "std.Option"): true;
+							case _: false;
+						};
+					case _: false;
+				};
+				if (isOptSome) {
+					lowerExpr(args[0]);
+				} else {
+					lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
+				}
 			case ENew(classFullName, typeParams, args):
 				lowerNew(classFullName, typeParams, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case EField(target, fieldName, isStatic):
+				if (isStatic && fieldName == "None") {
+					switch (target.kind) {
+						case ETypeExpr("Option" | "std.Option"):
+							return CoreAst.mkExpr(EIdent("null"), lowerType(expr.ty), expr.span);
+						case _:
+					}
+				}
 				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case EArray(target, index):
 				lowerArray(target, index, expr.ty, expr.span, lowerExpr, lowerType);
@@ -218,11 +237,20 @@ class TsLowerExpr {
 				lowerExpr(inner);
 			case EEnumIndex(target):
 				var lowered = lowerExpr(target);
+				var isOptTarget = switch (target.ty) {
+					case TEnum("Option" | "std.Option", _): true;
+					case _: false;
+				};
 				if (isResultType(target.ty)) {
 					var okField = CoreAst.mkExpr(EField(lowered, "ok"), CoreAst.boolType(), expr.span);
 					var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), expr.span);
 					var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span);
 					CoreAst.mkExpr(ECond(okField, zero, one), lowerType(expr.ty), expr.span);
+				} else if (isOptTarget) {
+					var isNull = CoreAst.mkExpr(EExt(TERelNullEq(lowered, false)), CoreAst.boolType(), expr.span);
+					var someLit = CoreAst.mkExpr(ELit(TLString("Some")), CoreAst.stringType(), expr.span);
+					var noneLit = CoreAst.mkExpr(ELit(TLString("None")), CoreAst.stringType(), expr.span);
+					CoreAst.mkExpr(ECond(isNull, noneLit, someLit), CoreAst.stringType(), expr.span);
 				} else {
 					CoreAst.mkExpr(EField(lowered, "tag"), lowerType(expr.ty), expr.span);
 				}
@@ -234,6 +262,8 @@ class TsLowerExpr {
 					var narrowTy = TTyExt(TTRecordType([{name: resField, ty: lowerType(expr.ty), isOptional: false, isReadOnly: true}]));
 					var castExpr = CoreAst.mkExpr(ECast(lowered, narrowTy, TCDowncast), narrowTy, expr.span);
 					CoreAst.mkExpr(EField(castExpr, resField), lowerType(expr.ty), expr.span);
+				} else if (enumFullName == "Option" || enumFullName == "std.Option") {
+					CoreAst.mkExpr(EExt(TENonNullAssert(lowered)), lowerType(expr.ty), expr.span);
 				} else {
 					var fieldName = resolveEnumFieldName(view, enumFullName, ctorName, paramIndex);
 					if (ctorName != "" && fieldName != null) {
@@ -481,6 +511,11 @@ class TsLowerExpr {
 		view:Null<IrView>
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		var outTy = lowerType(ty);
+		var isVoidOut = switch (outTy) {
+			case TTyScalar(TSVoid): true;
+			case TTyExt(TTRecordType(fs)) if (fs.length == 0): true;
+			case _: false;
+		};
 		var isEnumIndexSubj = switch (subject.kind) {
 			case EEnumIndex(_): true;
 			case _: false;
@@ -499,6 +534,20 @@ class TsLowerExpr {
 					case _: break;
 				}
 			}
+			var pushRet = function(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>, e:TExpr<TsStmtExt, TsExprExt, TsTyExt>, sp:IrSpan):Void {
+				if (isVoidOut) {
+					switch (e.kind) {
+						case ERecordLit(_, fs) if (fs.length == 0):
+							stmts.push(SReturn(null, sp));
+						case EExt(TEInlineObjectLit(fs)) if (fs.length == 0):
+							stmts.push(SReturn(null, sp));
+						case _:
+							stmts.push(SReturn(e, sp));
+					}
+				} else {
+					stmts.push(SReturn(e, sp));
+				}
+			};
 			var stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 			switch (cur.kind) {
 				case EBlock(items) if (items.length > 0):
@@ -523,13 +572,13 @@ class TsLowerExpr {
 						case EBlockExpr(innerStmts, tail):
 							for (ins in innerStmts) stmts.push(ins);
 							if (tail != null) {
-								stmts.push(SReturn(tail, last.span));
+								pushRet(stmts, tail, last.span);
 							}
 						case _:
-							stmts.push(SReturn(lastLowered, last.span));
+							pushRet(stmts, lastLowered, last.span);
 					}
 				case _:
-					stmts.push(SReturn(lowerExpr(cur), cur.span));
+					pushRet(stmts, lowerExpr(cur), cur.span);
 			}
 			return stmts;
 		};
@@ -599,6 +648,61 @@ class TsLowerExpr {
 			};
 			return CoreAst.mkExpr(EBlockExpr([resStmt], null), outTy, span);
 		}
+		var isOptionSwitch = isOptionType(checkedEnumTy);
+		if (!isOptionSwitch && cases.length > 0 && cases.length <= 2) {
+			var sawSomeOrNone = false;
+			var allSomeOrNone = true;
+			for (oc in cases) {
+				if (oc.values.length == 0) continue;
+				for (ov in oc.values) {
+					switch (ov.kind) {
+						case EConst(ICString("Some")) | EConst(ICString("None")): sawSomeOrNone = true;
+						case _: allSomeOrNone = false;
+					}
+				}
+			}
+			isOptionSwitch = sawSomeOrNone && allSomeOrNone;
+		}
+		if (isOptionSwitch) {
+			var someBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			var noneBody:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+			for (oc in cases) {
+				var obs = makeRetBody(oc.body);
+				if (oc.values.length == 0) {
+					defaultStmts = obs;
+				} else {
+					for (ov in oc.values) {
+						var oiv = switch (ov.kind) {
+							case EEnumIndex(ev): ev;
+							case _: ov;
+						};
+						switch (oiv.kind) {
+							case EConst(ICString("Some")) | EConst(ICInt(0)): someBody = obs;
+							case EConst(ICString("None")) | EConst(ICInt(1)): noneBody = obs;
+							case _: defaultStmts = obs;
+						}
+					}
+				}
+			}
+			var optSubj = switch (subject.kind) {
+				case EEnumIndex(inner): lowerExpr(inner);
+				case _: loweredSubj;
+			};
+			var someCheck = CoreAst.mkExpr(EBinary(TBNotEq, optSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)), CoreAst.boolType(), span);
+			var optStmt:TStmt<TsStmtExt, TsExprExt, TsTyExt> = if (someBody != null && noneBody != null) {
+				SIf(someCheck, someBody, noneBody, span);
+			} else if (someBody != null) {
+				SIf(someCheck, someBody, defaultStmts, span);
+			} else if (noneBody != null) {
+				var isNoneCheck = CoreAst.mkExpr(EBinary(TBEq, optSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)), CoreAst.boolType(), span);
+				SIf(isNoneCheck, noneBody, defaultStmts, span);
+			} else if (defaultStmts != null) {
+				SBlock(defaultStmts, span);
+			} else {
+				SBlock([], span);
+			};
+			return CoreAst.mkExpr(EBlockExpr([optStmt], null), outTy, span);
+		}
 		var ci = 0;
 		while (ci < cases.length) {
 			var c = cases[ci];
@@ -648,7 +752,15 @@ class TsLowerExpr {
 			}
 			ci = ci + 1;
 		}
-		var sw = SSwitch(loweredSubj, arms, defaultStmts, span);
+		var isTaggedEnumSubj = !isEnumIndexSubj && switch (checkedEnumTy) {
+			case TEnum(_, _): true;
+			case TNull(TEnum(_, _)): true;
+			case _: false;
+		};
+		var swSubj = isTaggedEnumSubj
+			? CoreAst.mkExpr(EField(loweredSubj, "tag"), CoreAst.stringType(), span)
+			: loweredSubj;
+		var sw = SSwitch(swSubj, arms, defaultStmts, span);
 		return CoreAst.mkExpr(EBlockExpr([sw], null), outTy, span);
 	}
 
@@ -817,6 +929,19 @@ class TsLowerExpr {
 			var uR = tryLowerUStringAtAsInt(rhs, lowerExpr, span);
 			if (uR != null) rExpr = uR else rExpr = rewriteUStringAtAsInt(rExpr, span);
 		}
+		var decMethod:Null<String> = null;
+		if (isDecimal128IrType(lhs.ty) && (isDecimal128IrType(rhs.ty) || isDecimal128IrType(ty))) {
+			decMethod = switch (op) {
+				case BOAdd: "add";
+				case BOSub: "sub";
+				case BOMul: "mul";
+				case BODiv: "div";
+				case _: null;
+			};
+		}
+		if (decMethod != null) {
+			return CoreAst.mkExpr(ECall(TCTMethod(lExpr, decMethod), [rExpr]), tsTy, span);
+		}
 		return switch (op) {
 			case BOEq:
 				switch (rhs.kind) {
@@ -827,7 +952,11 @@ class TsLowerExpr {
 							case EConst(ICNull):
 								CoreAst.mkExpr(EExt(TERelNullEq(rExpr, false)), tsTy, span);
 							case _:
-								CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
+								if (isBytesType(lhs.ty) && isBytesType(rhs.ty)) {
+									CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", "equal"), [lExpr, rExpr]), tsTy, span);
+								} else {
+									CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
+								}
 						}
 				}
 			case BONotEq:
@@ -839,7 +968,12 @@ class TsLowerExpr {
 							case EConst(ICNull):
 								CoreAst.mkExpr(EExt(TERelNullEq(rExpr, true)), tsTy, span);
 							case _:
-								CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, true)), tsTy, span);
+								if (isBytesType(lhs.ty) && isBytesType(rhs.ty)) {
+									var eqCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", "equal"), [lExpr, rExpr]), tsTy, span);
+									CoreAst.mkExpr(EUnary(TUNot, eqCall), tsTy, span);
+								} else {
+									CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, true)), tsTy, span);
+								}
 						}
 				}
 			case BOAdd | BOSub | BOMul | BODiv | BOMod:
@@ -1092,6 +1226,46 @@ class TsLowerExpr {
 			return CoreAst.mkExpr(EIdent("undefined"), outTy, span);
 		}
 		var loweredArgs = lowerExprList(args, lowerExpr);
+		// Target-ABI thin bindings required by TS native Option<T> = T | null | undefined representation
+		// and Result<T, E> = { ok: true; value: T } | { ok: false; error: E } discriminated-union layout.
+		switch (callee.kind) {
+			case EField(recvIr, "codePointAt", false) if (loweredArgs.length == 1):
+				var recvTs = lowerExpr(recvIr);
+				var tmpName = "_cp_raw";
+				var tmpRef = CoreAst.mkExpr(EIdent(tmpName), TTyExt(TTUnknown), span);
+				var callDom = CoreAst.mkExpr(ECall(TCTMethod(recvTs, "codePointAt"), [loweredArgs[0]]), TTyExt(TTUnknown), span);
+				var isUndef = CoreAst.mkExpr(EExt(TERelNullEq(tmpRef, false)), CoreAst.boolType(), span);
+				var undefExpr = CoreAst.mkExpr(EIdent("undefined"), outTy, span);
+				var cpWrap = CoreAst.mkExpr(ECall(TCTStaticMethod("CodePoint", "tryFrom"), [tmpRef]), outTy, span);
+				return CoreAst.mkExpr(EBlockExpr([SLocal(tmpName, null, TMConst, callDom, span)], CoreAst.mkExpr(ECond(isUndef, undefExpr, cpWrap), outTy, span)), outTy, span);
+			case EField(recvIr, "okOr", false) if (loweredArgs.length == 1):
+				var recvTs = lowerExpr(recvIr);
+				var tmpName = "_opt_ok";
+				var tmpRef = CoreAst.mkExpr(EIdent(tmpName), recvTs.ty, span);
+				var okObj = CoreAst.mkExpr(EExt(TEInlineObjectLit([
+					{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), span), isShorthand: false},
+					{name: "value", value: CoreAst.mkExpr(EExt(TENonNullAssert(tmpRef)), recvTs.ty, span), isShorthand: false}
+				])), outTy, span);
+				var errObj = CoreAst.mkExpr(EExt(TEInlineObjectLit([
+					{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), span), isShorthand: false},
+					{name: "error", value: loweredArgs[0], isShorthand: false}
+				])), outTy, span);
+				var cond = CoreAst.mkExpr(EExt(TERelNullEq(tmpRef, true)), CoreAst.boolType(), span);
+				return CoreAst.mkExpr(EBlockExpr([SLocal(tmpName, null, TMConst, recvTs, span)], CoreAst.mkExpr(ECond(cond, okObj, errObj), outTy, span)), outTy, span);
+			case EField(recvIr, "mapErr", false) if (loweredArgs.length == 1):
+				var recvTs = lowerExpr(recvIr);
+				var tmpName = "_res_me";
+				var tmpRef = CoreAst.mkExpr(EIdent(tmpName), recvTs.ty, span);
+				var okField = CoreAst.mkExpr(EField(tmpRef, "ok"), CoreAst.boolType(), span);
+				var errField = CoreAst.mkExpr(EField(tmpRef, "error"), TTyExt(TTUnknown), span);
+				var mappedErr = CoreAst.mkExpr(ECall(TCTClosure(loweredArgs[0]), [errField]), TTyExt(TTUnknown), span);
+				var errObj = CoreAst.mkExpr(EExt(TEInlineObjectLit([
+					{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), span), isShorthand: false},
+					{name: "error", value: mappedErr, isShorthand: false}
+				])), outTy, span);
+				return CoreAst.mkExpr(EBlockExpr([SLocal(tmpName, null, TMConst, recvTs, span)], CoreAst.mkExpr(ECond(okField, tmpRef, errObj), outTy, span)), outTy, span);
+			case _:
+		}
 		switch (callee.ty) {
 			case TFn(fnParams, _):
 				var ai = 0;
@@ -2073,6 +2247,18 @@ class TsLowerExpr {
 					} else {
 						null;
 					}
+				case "getFloat" | "getDouble":
+					if (args.length == 1) {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", fieldName), [recvExpr, args[0]]), outTy, span);
+					} else {
+						null;
+					}
+				case "setFloat" | "setDouble":
+					if (args.length == 2) {
+						CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", fieldName), [recvExpr, args[0], args[1]]), outTy, span);
+					} else {
+						null;
+					}
 				case "compare" | "toString":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 				case _:
@@ -2535,6 +2721,15 @@ class TsLowerExpr {
 					|| fullName == "haxe.ds.HashMap"
 					|| fullName == "HashMap"
 					|| fullName == "std.HashMap";
+			case _: false;
+		};
+	}
+
+	static function isOptionType(ty:IrType):Bool {
+		return switch (ty) {
+			case TNull(inner): isOptionType(inner);
+			case TTypedef(_, _, _, target): isOptionType(target);
+			case TEnum(fullName, _): fullName == "Option" || fullName == "std.Option";
 			case _: false;
 		};
 	}
@@ -3041,5 +3236,12 @@ class TsLowerExpr {
 		}
 		var resIdent = CoreAst.mkExpr(EIdent(resName), outTy, span);
 		return CoreAst.mkExpr(EBlockExpr(preStmts, resIdent), outTy, span);
+	}
+
+	static function isDecimal128IrType(ty:IrType):Bool {
+		return switch (ty) {
+			case TClass(fullName, _): fullName == "std.Decimal128" || fullName == "Decimal128" || fullName == "Decimal";
+			case _: false;
+		};
 	}
 }

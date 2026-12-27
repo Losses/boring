@@ -1,7 +1,7 @@
 # Beep 1.0 Implementation Plan (Exhaustive Atomic Work-Unit Edition)
 
 > **Status**: Normative implementation plan (single unified language; zero multi-stage roadmap splits, zero versioned deferrals).
-> **Companion Specs**: [`index.md`](index.md), [`language-spec.md`](language-spec.md), [`bbc-binary.md`](bbc-binary.md), [`vm-memory.md`](vm-memory.md).
+> **Companion Specs**: [`index.md`](index.md), [`language-spec.md`](language-spec.md), [`bbc-binary.md`](bbc-binary.md), [`vm-memory.md`](vm-memory.md), [`lowering-boundary.md`](lowering-boundary.md).
 > **Implementation Language**: **Boring** (`std.Result<T, E>`, `haxe.crypto.Sha256`, `std.Fs`, `haxe.io.Bytes` / `BytesInput`, `std.HashMap`, strict `Intercept.hx` compliance; zero `throw`, `try`, or `catch` for recoverable errors; `.unwrap()` and `.expect("...")` permanently banned).
 
 ---
@@ -877,6 +877,8 @@ Every Work Unit below is organized by **Subsystem Track** (strict topological de
 ---
 
 ### Track G: `brbr` 5-Target Native Lowering & Actual Execution Gates (`WU-44` – `WU-48`)
+
+All five target backends must follow [`lowering-boundary.md`](lowering-boundary.md) (Layer 1 frontend lowering vs Layer 2 shared BIR passes vs Layer 3 thin target emitters, Rule of Two, and mandatory revert rule).
 
 #### `WU-44`: `brbr/targets/ts/` Lowering + `tsc --strict` & Node Execution Gate
 - **Depends on**: `WU-04`, `WU-18`

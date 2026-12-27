@@ -11,14 +11,15 @@ class DartPrinterType {
 			case TTyFloat(_, _):
 				"double";
 			case TTyNamed(_, localName, typeArgs):
+				var resolvedName = (localName == "Enum" && typeArgs.length == 0) ? "BeepEnum" : localName;
 				if (typeArgs.length == 0) {
-					localName;
+					resolvedName;
 				} else {
 					var renderedArgs = new Array<String>();
 					for (arg in typeArgs) {
 						renderedArgs.push(printType(arg));
 					}
-					localName + "<" + joinStrings(renderedArgs, ", ") + ">";
+					resolvedName + "<" + joinStrings(renderedArgs, ", ") + ">";
 				}
 			case TTyParam(name):
 				name;

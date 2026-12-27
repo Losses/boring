@@ -478,6 +478,8 @@ export const StringTools = {
   }
 };
 
+export type Bytes = Uint8Array | string;
+
 export const Bytes = {
   alloc(length: number): Uint8Array {
     return new Uint8Array(length);
@@ -502,6 +504,29 @@ export const Bytes = {
   },
   getString(b: Uint8Array, pos: number, len: number): string {
     return new TextDecoder().decode(b.subarray(pos, pos + len));
+  },
+  getFloat(b: Uint8Array, pos: number): number {
+    return new DataView(b.buffer, b.byteOffset, b.byteLength).getFloat32(pos, true);
+  },
+  setFloat(b: Uint8Array, pos: number, v: number): void {
+    new DataView(b.buffer, b.byteOffset, b.byteLength).setFloat32(pos, v, true);
+  },
+  getDouble(b: Uint8Array, pos: number): number {
+    return new DataView(b.buffer, b.byteOffset, b.byteLength).getFloat64(pos, true);
+  },
+  setDouble(b: Uint8Array, pos: number, v: number): void {
+    new DataView(b.buffer, b.byteOffset, b.byteLength).setFloat64(pos, v, true);
+  },
+  equal(a: Bytes | null | undefined, b: Bytes | null | undefined): boolean {
+    if (a === b) return true;
+    if (a === null || a === undefined || b === null || b === undefined) return false;
+    const ab = typeof a === "string" ? new TextEncoder().encode(a) : a;
+    const bb = typeof b === "string" ? new TextEncoder().encode(b) : b;
+    if (ab.length !== bb.length) return false;
+    for (let i = 0; i < ab.length; i++) {
+      if (ab[i] !== bb[i]) return false;
+    }
+    return true;
   }
 };
 

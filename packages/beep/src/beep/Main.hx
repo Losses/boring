@@ -149,9 +149,10 @@ class Main {
 		var withSmap:Null<BbcEmitResult> = null;
 		var stripped:Null<BbcEmitResult> = null;
 		var usedBir = false;
+		var birErrMsg:String = "";
 
-		if (!hasAsyncDecls(mod) && !hasTypeLevelCalls(mod) && mod.imports.length == 0) {
-			var modName = deriveModuleName(path);
+		if (!hasAsyncDecls(mod) && mod.imports.length == 0) {
+			var modName = (mod.name != null && mod.name.length > 0) ? mod.name.join(".") : deriveModuleName(path);
 			var inputs:Array<ModuleInput> = [{
 				file: path,
 				packageName: modName,
@@ -173,21 +174,32 @@ class Main {
 													withSmap = wOut;
 													stripped = sOut;
 													usedBir = true;
-												case Err(_):
+												case Err(se):
+													birErrMsg = "BirToBbc(stripped): " + se.message;
 											}
-										case Err(_):
+										case Err(we):
+											birErrMsg = "BirToBbc(withSmap): " + we.message;
 									}
-								case Err(_):
+								case Err(le):
+									birErrMsg = "TyperLowerSync: " + le.message;
 							}
-						case Err(_):
+						case Err(te):
+							birErrMsg = "Typer: " + (te.length > 0 ? te[0].message : "type error");
 					}
-				case Err(_):
+				case Err(syme):
+					birErrMsg = "TyperSymbols: " + (syme.length > 0 ? syme[0].message : "symbol error");
+			}
+		} else {
+			if (hasAsyncDecls(mod)) {
+				birErrMsg = "async declarations not supported in sync single-file mode";
+			} else if (mod.imports.length > 0) {
+				birErrMsg = "external imports not loaded in single-file mode";
 			}
 		}
 
-		if (withSmap == null || stripped == null) {
-			withSmap = BbcWriter.emitDefault(mod, true);
-			stripped = BbcWriter.emitDefault(mod, false);
+		if (!usedBir || withSmap == null || stripped == null) {
+			Console.log("FAIL " + path + " [parse-only]: " + (birErrMsg.length > 0 ? birErrMsg : "did not lower to BIR"));
+			return false;
 		}
 		var withSmapNN:BbcEmitResult = withSmap;
 		var strippedNN:BbcEmitResult = stripped;
@@ -449,6 +461,20 @@ class Main {
 		if (endsWith(base, ".beep")) {
 			base = base.substring(0, base.length - 5);
 		}
-		return base.length > 0 ? base : "mod";
+		if (base.length == 0) return "mod";
+		var out = "";
+		var i = 0;
+		while (i < base.length) {
+			var ch = base.charAt(i);
+			var c = base.charCodeAt(i);
+			var isAlphaNum = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95;
+			out = out + (isAlphaNum ? ch : "_");
+			i = i + 1;
+		}
+		var first = out.charCodeAt(0);
+		if (first >= 48 && first <= 57) {
+			out = "tw_" + out;
+		}
+		return out;
 	}
 }

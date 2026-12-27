@@ -502,6 +502,10 @@ class KotlinLowerExpr {
 				}
 				CoreAst.mkExpr(EBinary(TBDiv, dL, dR), kTy, span);
 			case BOEq | BONotEq:
+				if (!isNullLitExpr(lExpr) && !isNullLitExpr(rExpr) && isBytesIrType(lhs.ty) && isBytesIrType(rhs.ty)) {
+					var eqCall = CoreAst.mkExpr(ECall(TCTMethod(lExpr, "contentEquals"), [rExpr]), kTy, span);
+					return op == BONotEq ? CoreAst.mkExpr(EUnary(TUNot, eqCall), kTy, span) : eqCall;
+				}
 				var qL = qualifyBareEnumCtor(lhs, rhs.ty, lExpr, view);
 				var qR = qualifyBareEnumCtor(rhs, lhs.ty, rExpr, view);
 				if (isFloatIrType(lhs.ty) && isIntIrType(rhs.ty)) {
@@ -1777,7 +1781,22 @@ class KotlinLowerExpr {
 			case EUnOp(op, isPostfix, operand):
 				lowerUnOp(op, isPostfix, operand, expr.ty, expr.span, lExpr, lType);
 			case EBinOp(op, lhs, rhs):
-				lowerBinOp(op, lhs, rhs, expr.ty, expr.span, lExpr, lType, view);
+				var resBin = lowerBinOp(op, lhs, rhs, expr.ty, expr.span, lExpr, lType, view);
+				if (op == BOEq || op == BONotEq) {
+					var lShort = switch (lhs.ty) { case TInt(16): true; case _: false; };
+					var lByte = switch (lhs.ty) { case TInt(8): true; case _: false; };
+					var rIntLit = switch (rhs.kind) { case EConst(ICInt(_)): true; case _: false; };
+					if ((lShort || lByte) && rIntLit) {
+						var convName = lShort ? "toShort" : "toByte";
+						switch (resBin.kind) {
+							case EBinary(kOp, kL, kR):
+								var rConv = CoreAst.mkExpr(ECall(TCTMethod(kR, convName), []), lType(lhs.ty), rhs.span);
+								resBin = CoreAst.mkExpr(EBinary(kOp, kL, rConv), lType(expr.ty), expr.span);
+							case _:
+						}
+					}
+				}
+				resBin;
 			case ECast(inner, targetTy, castKind):
 				lowerCast(inner, targetTy, castKind, expr.span, lExpr, lType);
 			case ECall(callee, args):
@@ -1822,6 +1841,11 @@ class KotlinLowerExpr {
 					);
 					var fieldExpr = CoreAst.mkExpr(EField(castVariant, fieldName), CoreAst.namedType("Any?", "Any?", []), expr.span);
 					CoreAst.mkExpr(ECast(fieldExpr, resTy, TCDowncast), resTy, expr.span);
+				} else if (enumName == "Option" || enumName == "std.Option") {
+					var resTy = lType(expr.ty);
+					var variantTy = CoreAst.namedType("Option.Some", "Option.Some", [resTy]);
+					var castVariant = CoreAst.mkExpr(ECast(lExpr(inner), variantTy, TCDowncast), variantTy, expr.span);
+					CoreAst.mkExpr(ECall(TCTMethod(castVariant, "component1"), []), resTy, expr.span);
 				} else {
 					var recvExpr = lExpr(inner);
 					var enDef = view != null ? view.getEnum(enumName) : null;
@@ -2646,6 +2670,15 @@ class KotlinLowerExpr {
 					}
 					fi = fi + 1;
 				}
+			}
+		}
+		if (resolvedOwner == "EnumRecord" && methodName == "get") {
+			var isAnyOrUnion = switch (kTy) {
+				case TTyNamed("Union", _) | TTyNullable(TTyNamed("Union", _)) | TTyNamed("Any", _) | TTyNullable(TTyNamed("Any", _)): true;
+				case _: false;
+			};
+			if (isAnyOrUnion) {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, "get<Any?>"), kArgs), callRetTy, span);
 			}
 		}
 		return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, KotlinNameEscape.escape(methodName)), kArgs), callRetTy, span);

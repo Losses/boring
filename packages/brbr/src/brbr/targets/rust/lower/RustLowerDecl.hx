@@ -469,12 +469,25 @@ class RustLowerDecl {
 		var ti = 0;
 		while (ti < cls.interfaces.length) {
 			var ifaceTy = cls.interfaces[ti];
-			var ifaceFull = switch (ifaceTy) {
-				case TInterface(fullName, _): fullName;
-				case TClass(fullName, _): fullName;
-				case _: "";
-			};
+			var ifaceFull = "";
+			var ifaceArgs:Array<IrType> = [];
+			switch (ifaceTy) {
+				case TInterface(fullName, args):
+					ifaceFull = fullName;
+					ifaceArgs = args;
+				case TClass(fullName, args):
+					ifaceFull = fullName;
+					ifaceArgs = args;
+				case _:
+			}
 			var ifaceShort = ifaceFull.length > 0 ? RustLowerType.shortNameOf(ifaceFull) : "";
+			if (ifaceShort.length > 0 && ifaceArgs.length > 0) {
+				var argStrs:Array<String> = [];
+				for (a in ifaceArgs) {
+					argStrs.push(brbr.targets.rust.ast.RustPrinterType.printType(ctx.lowerType(a)));
+				}
+				ifaceShort = ifaceShort + "<" + argStrs.join(", ") + ">";
+			}
 			var thisIfaceMethods:Array<String> = (ctx.getInterfaceMethodNames != null && ifaceFull.length > 0)
 				? ctx.getInterfaceMethodNames(ifaceFull)
 				: [];
@@ -1511,7 +1524,8 @@ class RustLowerDecl {
 					case IFKVar(_, _):
 						out.push(lowerStaticVarDecl(null, sf, ctx));
 					case IFKMethod(func):
-						out.push(DFunc(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, [], ctx)));
+						var fnTps = collectFuncTypeParams(func, [], ctx);
+						out.push(DFunc(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, fnTps, ctx, sf.meta)));
 				}
 			}
 			i = i + 1;

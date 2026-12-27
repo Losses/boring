@@ -228,6 +228,7 @@ class RustAstPipeline {
 		var localThisIds = new Map<Int, Bool>();
 		var localClosureInoutMasks = new Map<Int, Int>();
 		var topLevelInoutMasks = collectTopLevelInoutMasks(view);
+		var topLevelFreeFuncNames = collectTopLevelFreeFuncNames(view);
 		var controlCb:RustControlCallbacks = {
 			lowerExpr: function(e:IrExpr):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 				return lowerExprFn(e);
@@ -381,7 +382,7 @@ class RustAstPipeline {
 							if (sendableWrite != null) {
 								sendableWrite;
 							} else {
-								var loweredCall = RustLowerCallAndHost.lowerCall(callee, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
+								var loweredCall = RustLowerCallAndHost.lowerCall(callee, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership, topLevelFreeFuncNames);
 								var inoutMask = resolveCallInoutMask(callee, view, localClosureInoutMasks, topLevelInoutMasks);
 								if (inoutMask != 0) {
 									loweredCall = applyInoutCallMask(loweredCall, inoutMask);
@@ -503,11 +504,36 @@ class RustAstPipeline {
 								e.span
 							);
 						case _:
-							CoreAst.mkExpr(
-								ECall(TCTStaticMethod("std::mem", "discriminant"), [CoreAst.mkExpr(EExt(RERef(false, loweredInner)), innerTy, inner.span)]),
-								lowerTypeFn(e.ty),
-								e.span
-							);
+							var enDeclIdx = switch (inner.ty) {
+								case TEnum(efn, _): view.getEnum(efn);
+								case _: null;
+							};
+							if (enDeclIdx != null && enDeclIdx.ctors.length > 0) {
+								var shortEn = RustLowerType.shortNameOf(enDeclIdx.fullName);
+								var sArms = [];
+								var ci = 0;
+								for (ct in enDeclIdx.ctors) {
+									var fBindings:Array<{name:String, bind:String}> = [];
+									for (a in ct.args) {
+										fBindings.push({name: RustImports.toSnakeCase(a.name), bind: "_"});
+									}
+									sArms.push({
+										enumName: shortEn,
+										variantName: ct.name,
+										fields: fBindings,
+										isWildcard: false,
+										value: CoreAst.mkExpr(ELit(TLInt(Std.string(ci), 32, true)), CoreAst.int32Type(), e.span)
+									});
+									ci = ci + 1;
+								}
+								CoreAst.mkExpr(EExt(REStructEnumMatch(loweredInner, sArms)), CoreAst.int32Type(), e.span);
+							} else {
+								CoreAst.mkExpr(
+									ECall(TCTStaticMethod("std::mem", "discriminant"), [CoreAst.mkExpr(EExt(RERef(false, loweredInner)), innerTy, inner.span)]),
+									lowerTypeFn(e.ty),
+									e.span
+								);
+							}
 					}
 				case EEnumParameter(inner, enumFullName, ctorName, paramIndex):
 					var enDecl = view.getEnum(enumFullName);
@@ -783,6 +809,34 @@ class RustAstPipeline {
 										if (!out.exists(sn)) out.set(sn, m);
 									}
 								case _:
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return out;
+	}
+
+	static function collectTopLevelFreeFuncNames(view:IrView):Map<String, Bool> {
+		var out = new Map<String, Bool>();
+		if (view == null || view.program == null) return out;
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.classKind == CKTopLevel) {
+							for (f in cls.fields) {
+								switch (f.kind) {
+									case IFKMethod(_): out.set(f.name, true);
+									case _:
+								}
+							}
+							for (sf in cls.statics) {
+								switch (sf.kind) {
+									case IFKMethod(_): out.set(sf.name, true);
+									case _:
+								}
 							}
 						}
 					case _:

@@ -4201,6 +4201,7 @@ class Typer implements TypeHierarchy {
 				var te = inferExpr(tupleLiteral[ei], null);
 				var boxTy = Ty.TyClass("Array", [te.ty]);
 				var boxVar = this.scope.allocVar("_sw" + ei, boxTy, true, FloatRole.FRNone, tupleLiteral[ei].span);
+				boxVar.name = "_sw" + ei + "_" + boxVar.id;
 				this.scope.defineLocal(boxVar);
 				var boxRef = mkExpr(TypedExprKind.TLocal(boxVar), boxTy, tupleLiteral[ei].span);
 				var boxEmpty = mkExpr(TypedExprKind.TArrayDecl([]), boxTy, tupleLiteral[ei].span);
@@ -4222,6 +4223,7 @@ class Typer implements TypeHierarchy {
 			var ts = inferExpr(subject, null);
 			var boxTy = Ty.TyClass("Array", [ts.ty]);
 			var boxVar = this.scope.allocVar("_sw", boxTy, true, FloatRole.FRNone, subject.span);
+			boxVar.name = "_sw_" + boxVar.id;
 			this.scope.defineLocal(boxVar);
 			var boxRef = mkExpr(TypedExprKind.TLocal(boxVar), boxTy, subject.span);
 			var boxEmpty = mkExpr(TypedExprKind.TArrayDecl([]), boxTy, subject.span);

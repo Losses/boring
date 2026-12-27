@@ -90,6 +90,7 @@ typedef TypeVmContext = {
 	records:HashMap<String, RecordDecl>,
 	aliasModule:HashMap<String, String>,
 	recordModule:HashMap<String, String>,
+	enumCases:HashMap<String, Array<String>>,
 	currentModule:String,
 	visibilityContext:String,
 	memo:HashMap<String, TypeVal>,
@@ -275,6 +276,7 @@ class TypeVm {
 			records: new HashMap<String, RecordDecl>(),
 			aliasModule: new HashMap<String, String>(),
 			recordModule: new HashMap<String, String>(),
+			enumCases: new HashMap<String, Array<String>>(),
 			currentModule: modName,
 			visibilityContext: modName,
 			memo: new HashMap<String, TypeVal>(),
@@ -307,7 +309,18 @@ class TypeVm {
 					ctx.records.set(r.name, r);
 					ctx.recordModule.set(r.name, modName);
 					noop();
-				case DFn(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+				case DEnum(e):
+					var caseNames:Array<String> = [];
+					var vi = 0;
+					while (vi < e.variants.length) {
+						var vn = e.variants[vi].name;
+						var lower = vn.length > 0 ? (vn.substr(0, 1).toLowerCase() + vn.substr(1)) : vn;
+						caseNames.push(lower);
+						vi = vi + 1;
+					}
+					ctx.enumCases.set(e.name, caseNames);
+					noop();
+				case DFn(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
 				noop();
 			}
 			i = i + 1;
@@ -1028,6 +1041,10 @@ class TypeVm {
 		if (name == "Never") return Ok(TVNever);
 		if (name == "_" && args.length == 0) return Ok(TVNamed("_"));
 		if (args.length == 0) {
+			if (path.length == 2 && path[1] == "cases" && ctx.enumCases.exists(path[0])) {
+				var cs = ctx.enumCases.get(path[0]);
+				if (cs != null) return Ok(TVKeyList(cs));
+			}
 			var bound = lookupEnv(env, name);
 			if (bound != null) return Ok(bound);
 			if (isPrimitiveName(name)) return Ok(TVPrim(name));

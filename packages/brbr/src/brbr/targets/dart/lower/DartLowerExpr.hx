@@ -311,6 +311,13 @@ class DartLowerExpr {
 				var arithExpr = CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 				isBeepF32Type(ty) ? wrapNarrowF32(arithExpr, span) : arithExpr;
 			case BOEq | BONotEq | BOAnd | BOOr | BOXor:
+				var lhsIsNull = switch (lhs.kind) { case EConst(ICNull): true; case _: false; };
+				var rhsIsNull = switch (rhs.kind) { case EConst(ICNull): true; case _: false; };
+				var isNullCmp = lhsIsNull || rhsIsNull;
+				if (!isNullCmp && (op == BOEq || op == BONotEq) && isBytesIrType(lhs.ty) && isBytesIrType(rhs.ty)) {
+					var eqCall = CoreAst.mkExpr(ECall(TCTFreeFunc("beepBytesEqual", null), [lExpr, rExpr]), dTy, span);
+					return op == BONotEq ? CoreAst.mkExpr(EUnary(TUNot, eqCall), dTy, span) : eqCall;
+				}
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 		};
 	}
@@ -1002,7 +1009,23 @@ class DartLowerExpr {
 					if (isSealed) {
 						for (ec in enumDecl.ctors) {
 							if (ec.name == fieldName && ec.args.length == 0) {
-								return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(fieldName), []), []), dTy, span);
+								var ctorTyArgs:Array<TType<DartTyExt>> = [];
+								switch (ty) {
+									case TEnum(_, innerArgs) if (innerArgs.length > 0 && enumDecl.typeParams.length == innerArgs.length):
+										var allConcrete = true;
+										for (ia in innerArgs) {
+											switch (ia) {
+												case TVoid:
+													allConcrete = false;
+												case _:
+											}
+										}
+										if (allConcrete) {
+											for (ia in innerArgs) ctorTyArgs.push(lowerType(ia));
+										}
+									case _:
+								}
+								return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(fieldName), ctorTyArgs), []), dTy, span);
 							}
 						}
 					}
@@ -1289,8 +1312,9 @@ class DartLowerExpr {
 				} else {
 					CoreAst.mkExpr(EField(lExpr(inner), "index"), CoreAst.int32Type(), expr.span);
 				}
-			case EEnumParameter(inner, _, _, paramIndex):
-				var argName = "arg" + Std.string(paramIndex);
+			case EEnumParameter(inner, enumName, ctorName, paramIndex):
+				var isRes = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
+				var argName = (isRes && paramIndex == 0 && ctorName == "Err") ? "err0" : ("arg" + Std.string(paramIndex));
 				CoreAst.mkExpr(EField(lExpr(inner), argName), lType(expr.ty), expr.span);
 			case _:
 				CoreAst.mkExpr(ELit(TLNull), lType(expr.ty), expr.span);

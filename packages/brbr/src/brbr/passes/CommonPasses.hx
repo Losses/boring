@@ -41,9 +41,13 @@ class CommonPasses {
 			},
 			{name: "default-arg", run: DefaultArgPass.run},
 			{name: "pipeline-expand", run: PipelineExpandPass.run},
+			{name: "result-propagate", run: ResultPropagatePass.run},
 			{name: "readonly-array-iter", run: ReadOnlyArrayIterPass.run},
 			{name: "constant-fold", run: ConstantFoldPass.run},
 			{name: "dead-local", run: DeadLocalPass.run},
+			{name: "enum-switch-norm", run: EnumSwitchNormPass.run},
+			{name: "tail-return-norm", run: TailReturnNormPass.run},
+			{name: "top-level-qual", run: TopLevelQualPass.run},
 			{name: "test-collector", run: TestCollectorPass.run}
 		];
 	}

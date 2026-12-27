@@ -133,7 +133,7 @@ class KotlinPrinterDecl {
 				printField(w, field, true);
 			case DTypeAlias(name, vis, typeParams, target, _):
 				var vStr = printVisibility(vis);
-				var tpStr = printTypeParamsHeader(typeParams);
+				var tpStr = printTypeParamsUse(typeParams);
 				var prefix = vStr.length > 0 ? vStr + " " : "";
 				w.writeln(prefix + "typealias " + name + tpStr + " = " + KotlinPrinterType.printType(target));
 			case DTestSuite(name, helpers, staticHelpers, cases, _):
@@ -399,7 +399,10 @@ class KotlinPrinterDecl {
 		var vis = e.visibility == TVPrivate ? "internal" : printVisibility(e.visibility);
 		var prefix = vis.length > 0 ? vis + " " : "";
 		if (e.isSealed) {
-			var header = prefix + "sealed class " + e.name + printTypeParamsHeader(e.typeParams);
+			var tpHeader = (e.name == "Option" && e.typeParams.length == 1 && e.typeParams[0].bounds.length == 0)
+				? "<out " + e.typeParams[0].name + ">"
+				: printTypeParamsHeader(e.typeParams);
+			var header = prefix + "sealed class " + e.name + tpHeader;
 			var whereStr = printWhereClause(e.typeParams);
 			if (whereStr.length > 0) {
 				header += " " + whereStr;
@@ -1199,19 +1202,23 @@ class KotlinPrinterDecl {
 			case KDDataClass(decl):
 				printStructDecl(w, decl, true);
 			case KDSealedInterface(name, typeParams, members):
-				var header = "sealed interface " + name + printTypeParamsHeader(typeParams);
+				var tpHeader = (name == "Option" && typeParams.length == 1 && typeParams[0].bounds.length == 0)
+					? "<out " + typeParams[0].name + ">"
+					: printTypeParamsHeader(typeParams);
+				var header = "sealed interface " + name + tpHeader;
 				var whereStr = printWhereClause(typeParams);
 				if (whereStr.length > 0) {
 					header += " " + whereStr;
 				}
 				w.writeln(header + " {");
 				w.withIndent(function() {
-					var variantEntries:Array<{vName:String, typeParamCount:Int, index:Int}> = [];
+					var variantEntries:Array<{vName:String, typeParamCount:Int, index:Int, isObject:Bool}> = [];
 					var vi = 0;
 					for (m in members) {
 						switch (m) {
 							case DClass(s):
-								variantEntries.push({vName: s.name, typeParamCount: s.typeParams.length, index: vi});
+								var isObj = !s.isDataClass && s.fields.length == 0 && s.methods.length == 0 && s.ctor == null && s.statics.length == 0 && s.staticMethods.length == 0;
+								variantEntries.push({vName: s.name, typeParamCount: s.typeParams.length, index: vi, isObject: isObj});
 								vi = vi + 1;
 							case _:
 						}
@@ -1222,8 +1229,12 @@ class KotlinPrinterDecl {
 							w.writeln("get() = when (this) {");
 							w.withIndent(function() {
 								for (ve in variantEntries) {
-									var tpStar = ve.typeParamCount > 0 ? "<" + repeatStar(ve.typeParamCount) + ">" : "";
-									w.writeln("is " + ve.vName + tpStar + " -> " + Std.string(ve.index));
+									if (ve.isObject) {
+										w.writeln(ve.vName + " -> " + Std.string(ve.index));
+									} else {
+										var tpStar = ve.typeParamCount > 0 ? "<" + repeatStar(ve.typeParamCount) + ">" : "";
+										w.writeln("is " + ve.vName + tpStar + " -> " + Std.string(ve.index));
+									}
 								}
 							});
 							w.writeln("}");
@@ -1234,7 +1245,29 @@ class KotlinPrinterDecl {
 							case DClass(s) if (!s.isDataClass && s.fields.length == 0 && s.methods.length == 0 && s.ctor == null && s.statics.length == 0 && s.staticMethods.length == 0):
 								var supers:Array<String> = [];
 								for (iface in s.interfaces) {
-									supers.push(KotlinPrinterType.printType(iface));
+									var printed = switch (iface) {
+										case TTyNamed(_, localName, typeArgs) if (typeParams.length > 0 && typeArgs.length > 0):
+											var erasedArgs:Array<String> = [];
+											for (ta in typeArgs) {
+												switch (ta) {
+													case TTyParam(pname):
+														var isEnclosed = false;
+														for (tp in typeParams) {
+															if (tp.name == pname) {
+																isEnclosed = true;
+																break;
+															}
+														}
+														erasedArgs.push(isEnclosed ? "Nothing" : KotlinPrinterType.printType(ta));
+													case _:
+														erasedArgs.push(KotlinPrinterType.printType(ta));
+												}
+											}
+											localName + "<" + erasedArgs.join(", ") + ">";
+										case _:
+											KotlinPrinterType.printType(iface);
+									};
+									supers.push(printed);
 								}
 								var superStr = supers.length > 0 ? " : " + supers.join(", ") : "";
 								w.writeln("data object " + s.name + superStr);
@@ -1245,7 +1278,10 @@ class KotlinPrinterDecl {
 				});
 				w.writeln("}");
 			case KDSealedClass(name, typeParams, members):
-				var header = "sealed class " + name + printTypeParamsHeader(typeParams);
+				var tpHeader = (name == "Option" && typeParams.length == 1 && typeParams[0].bounds.length == 0)
+					? "<out " + typeParams[0].name + ">"
+					: printTypeParamsHeader(typeParams);
+				var header = "sealed class " + name + tpHeader;
 				var whereStr = printWhereClause(typeParams);
 				if (whereStr.length > 0) {
 					header += " " + whereStr;

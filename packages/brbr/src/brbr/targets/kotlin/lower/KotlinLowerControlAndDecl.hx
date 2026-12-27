@@ -106,11 +106,17 @@ class KotlinLowerControlAndDecl {
 		}
 		var i = 0;
 		while (i < mod.decls.length) {
-			var lowered = lowerTypeDecl(mod.decls[i], effectiveCtx);
-			var j = 0;
-			while (j < lowered.length) {
-				decls.push(lowered[j]);
-				j = j + 1;
+			var skipBeepBuiltinOption = mod.name == "__beep_builtins__" && switch (mod.decls[i]) {
+				case IDEnum(en) if (en.fullName == "Option"): true;
+				case _: false;
+			};
+			if (!skipBeepBuiltinOption) {
+				var lowered = lowerTypeDecl(mod.decls[i], effectiveCtx);
+				var j = 0;
+				while (j < lowered.length) {
+					decls.push(lowered[j]);
+					j = j + 1;
+				}
 			}
 			i = i + 1;
 		}

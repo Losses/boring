@@ -649,7 +649,11 @@ class KotlinAstPipeline {
 
 		var ii = 0;
 		while (ii < mod.imports.length) {
-			recordFullName(mod.imports[ii]);
+			var impMod = mod.imports[ii];
+			if (impMod != "std.decimal" && impMod != "std.json" && impMod != "std.bytes"
+				&& impMod != "std.unicode" && impMod != "std.time" && impMod != "std.typed") {
+				recordFullName(impMod);
+			}
 			ii = ii + 1;
 		}
 		var di = 0;

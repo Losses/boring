@@ -12,7 +12,14 @@ import beep.BbcReader;
 import beep.BbcWriter;
 import beep.Lexer;
 import beep.Parser;
-import beep.Vm;
+import beep.VmExec;
+import beep.VmExecCtrl;
+import beep.VmLower;
+import beep.VmMemory;
+import beep.VmMemory.VmL1Slots;
+import beep.VmMemory.VmPagedMemory;
+import beep.VmSandbox.VmSandboxMeter;
+import beep.VmSlabHeap;
 
 /**
  * Positive and negative assertion suite for Beep .bbc binary writer/reader (pure Boring).
@@ -1006,19 +1013,61 @@ class BbcAssertTest {
 						var gotF32 = readU32LE(f32Code, 1);
 						assertTrue(gotF32 == expF32, "f32Pos exact IEEE-754 binary32 LE bytes match");
 					}
-					// Verify VM executes f64Zero, f64Neg, f64Pi, f32Pos, f32Neg, decTest, i64Test
+					// Verify VmExec executes f64Zero, f64Neg, f64Pi, f32Pos, f32Neg
 					var checkF64 = function(fnName:String, expected:Float) {
-						var vr = Vm.runFunction(rtEmit.bytes, fnName, [], null);
-						switch (vr) {
-							case Ok(val):
-								var gotF:Null<Float> = switch (val) {
-									case VF64(f): f;
-									case VUnit | VBool(_) | VI32(_) | VI64(_, _) | VString(_) | VRecord(_, _) | VArray(_) | VFn(_) | VResultOk(_) | VResultErr(_) | VArenaHandle(_, _): null;
-								};
-								assertTrue(gotF != null && gotF == expected, "VM " + fnName + " == " + expected + " (got " + Vm.valueToString(val) + ")");
+						var fnIdx = -1;
+						var fi2 = 0;
+						while (fi2 < dm.functions.length) {
+							if (dm.functions[fi2].name == fnName) {
+								fnIdx = fi2;
+								break;
+							}
+							fi2 = fi2 + 1;
+						}
+						if (fnIdx < 0) {
+							failures = failures + 1;
+							Console.log("FAIL VM " + fnName + ": function not found");
+							return;
+						}
+						var flatRes = VmLower.lowerModule(dm, VmLower.DEFAULT_MAX_COMPILED_BYTES);
+						var cfgRes = VmMemory.validateConfig(VmMemory.defaultConfig());
+						var meterRes = VmSandboxMeter.create(VmSandboxMeter.defaultConfig());
+						switch (flatRes) {
 							case Err(e):
 								failures = failures + 1;
-								Console.log("FAIL VM " + fnName + ": " + e.message);
+								Console.log("FAIL VM " + fnName + " lower: " + e.message);
+							case Ok(flatMod):
+								switch (cfgRes) {
+									case Err(e):
+										failures = failures + 1;
+										Console.log("FAIL VM " + fnName + " cfg: " + e.message);
+									case Ok(cfg):
+										switch (meterRes) {
+											case Err(e):
+												failures = failures + 1;
+												Console.log("FAIL VM " + fnName + " meter: " + e.message);
+											case Ok(meter):
+												var mem = new VmPagedMemory(cfg);
+												var heap = new VmSlabHeap(mem);
+												switch (VmExec.execModule(flatMod, fnIdx, cfg, meter, heap)) {
+													case Err(e):
+														failures = failures + 1;
+														Console.log("FAIL VM " + fnName + ": " + e.message);
+													case Ok(res):
+														var top = VmExecCtrl.popSaved(res.slots);
+														var gotF:Null<Float> = if (top == null) {
+															null;
+														} else if (top.tag == VmMemory.TAG_F64) {
+															top.f64;
+														} else if (top.tag == VmMemory.TAG_F32) {
+															FPHelper.i32ToFloat(top.lo);
+														} else {
+															null;
+														};
+														assertTrue(gotF != null && gotF == expected, "VM " + fnName + " == " + expected + " (got " + (gotF != null ? Std.string(gotF) : "non-float") + ")");
+												}
+										}
+								}
 						}
 					};
 					checkF64("f64Zero", 0.0);

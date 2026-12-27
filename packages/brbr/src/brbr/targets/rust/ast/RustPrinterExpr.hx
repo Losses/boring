@@ -47,6 +47,7 @@ class RustPrinterExpr {
 		return printRootExpr(expr);
 	}
 	public static var narrowedOptionNames:Map<String, Bool> = new Map();
+	public static var optionEnumRecordLocals:Map<String, Bool> = new Map();
 
 	public static function collectNarrowedOptionBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
 		switch (pat) {
@@ -73,6 +74,8 @@ class RustPrinterExpr {
 		}
 	}
 	public static var i32CharCodeLocals:Map<String, Bool> = new Map();
+	public static var lazyLockStaticMap:Map<String, String> = new Map();
+	public static var structPhantomFields:Map<String, Array<String>> = new Map();
 	public static var structFieldTypes:Map<String, Map<String, TType<RustTyExt>>> = new Map();
 	public static var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
 
@@ -313,7 +316,12 @@ class RustPrinterExpr {
 			case ELit(lit):
 				printLit(lit);
 			case EIdent(name):
-				name;
+				var staticAlias = lazyLockStaticMap.get(name);
+				if (staticAlias != null && name != staticAlias) {
+					"(*" + staticAlias + ").clone()";
+				} else {
+					name;
+				}
 			case EQualifiedIdent(qualifier, name):
 				if (qualifier == "Math" && name == "NaN") {
 					"f64::NAN";
@@ -346,8 +354,9 @@ class RustPrinterExpr {
 					case _: recv;
 				};
 				var isArrLen = name == "length" && effRecv.ty != null && (switch (effRecv.ty) {
-					case TTyArray(_, _) | TTyNullable(TTyArray(_, _)): true;
-					case TTyExt(RTRef(_, _, TTyArray(_, _) | TTyNullable(TTyArray(_, _)))): true;
+					case TTyArray(_, _) | TTyNullable(TTyArray(_, _)) | TTyScalar(TSBytes) | TTyExt(RTSlice(_, _)): true;
+					case TTyNamed("BytesView" | "std.bytes.BytesView" | "Bytes" | "std.Bytes" | "Vec", _, _): true;
+					case TTyExt(RTRef(_, _, TTyArray(_, _) | TTyNullable(TTyArray(_, _)) | TTyScalar(TSBytes) | TTyExt(RTSlice(_, _)) | TTyNamed("BytesView" | "std.bytes.BytesView" | "Bytes" | "std.Bytes" | "Vec", _, _))): true;
 					case _: false;
 				});
 				inLValue = prevLV || isDirectPlaceExpr(effRecv);
@@ -371,7 +380,7 @@ class RustPrinterExpr {
 								? smName + ".with(|__s| __s.borrow().len()) as i32"
 								: smName + ".lock().unwrap_or_else(|e| e.into_inner()).len() as i32";
 						case _:
-							printExpr(effRecv, PSReceiver, POPostfix, null) + ".len() as i32";
+							"(" + printExpr(effRecv, PSReceiver, POPostfix, null) + ".len() as i32)";
 					}
 				} else {
 					switch (effRecv.kind) {
@@ -434,12 +443,24 @@ class RustPrinterExpr {
 				inLValue = false;
 				var idxStr = printRootExpr(index);
 				var idxBase = recvStr + "[" + idxStr + "]";
+				var isI8Elem = !prevLV && expr.ty != null && (switch (expr.ty) {
+					case TTyScalar(TSInt8): true;
+					case _: false;
+				});
 				inLValue = prevLV;
-				idxBase + cloneSuffix;
+				isI8Elem ? "(" + idxBase + " as i8)" : (idxBase + cloneSuffix);
 			case ECall(target, args):
+				var isResultMapErr = switch (target) {
+					case TCTMethod(_, "map_err" | "mapErr"): true;
+					case _: false;
+				};
 				var argStrs:Array<String> = [];
 				for (arg in args) {
-					argStrs.push(printExpr(arg, PSArg, null, null));
+					var effArg = isResultMapErr ? switch (arg.kind) {
+						case EExt(RERcRefCellNew(inner)): inner;
+						case _: arg;
+					} : arg;
+					argStrs.push(printExpr(effArg, PSArg, null, null));
 				}
 				var joined = argStrs.join(", ");
 				switch (target) {
@@ -564,6 +585,17 @@ class RustPrinterExpr {
 							case _: false;
 						}) {
 							recvStr;
+						} else if (name == "contains" && args.length == 1 && recv.ty != null && switch (recv.ty) {
+							case TTyArray(_, _): true;
+							case TTyExt(RTRef(_, _, TTyArray(_, _))): true;
+							case _: false;
+						}) {
+							var a0 = args[0];
+							var isRef = switch (a0.kind) {
+								case EExt(RERef(_, _)): true;
+								case _: false;
+							};
+							recvStr + ".contains(" + (isRef ? argStrs[0] : "&(" + argStrs[0] + ")") + ")";
 						} else if (name == "set" && args.length == 2 && recv.ty != null && switch (recv.ty) {
 							case TTyArray(TTyScalar(TSUInt8), false): true;
 							case TTyExt(RTRef(_, _, TTyArray(TTyScalar(TSUInt8), false))): true;
@@ -699,7 +731,32 @@ class RustPrinterExpr {
 							}
 						}
 					case TCTStaticMethod(typeName, name):
-						if (typeName == "String" && name == "from_char_code") {
+						if (typeName == "Html" && name == "select" && args.length == 4) {
+							"Html::select_opt(" + joined + ")";
+						} else if (typeName == "EnumRecord" && name == "get" && args.length == 2 && args[0].ty != null && switch (args[0].ty) {
+							case TTyParam(_): true;
+							case TTyExt(RTRef(_, _, TTyParam(_))): true;
+							case _: false;
+						}) {
+							"EnumRecord::get_row(" + argStrs[0] + ", &(" + argStrs[1] + "))";
+						} else if (typeName == "EnumRecord" && name == "from_entries" && args.length == 1) {
+							var pairStrs:Array<String> = [];
+							var converted = switch (args[0].kind) {
+								case EExt(REVecMacro(rows)):
+									var ok = true;
+									for (row in rows) {
+										switch (row.kind) {
+											case EExt(REVecMacro(elems)) if (elems.length == 2):
+												pairStrs.push("(" + printRootExpr(elems[0]) + ", " + printRootExpr(elems[1]) + ")");
+											case _:
+												ok = false;
+										}
+									}
+									ok;
+								case _: false;
+							};
+							converted ? "EnumRecord::from_entries(vec![" + pairStrs.join(", ") + "])" : "EnumRecord::from_entries(" + joined + ")";
+						} else if (typeName == "String" && name == "from_char_code") {
 							"crate::boring_rt::str_from_char_code(" + joined + ")";
 						} else if (typeName == "StringTools" && name == "hex") {
 							"crate::boring_rt::string_tools_hex(" + joined + ")";
@@ -906,6 +963,14 @@ class RustPrinterExpr {
 							for (i in 0...args.length) {
 								var s = argStrs[i];
 								switch (args[i].kind) {
+									case ECall(TCTFreeFunc("Some", _), [innerSome]):
+										switch (innerSome.kind) {
+											case EIdent(id) if (optionEnumRecordLocals.exists(id)):
+												id;
+											case EExt(REClone({kind: EIdent(id)})) if (optionEnumRecordLocals.exists(id)):
+												id;
+											case _: s;
+										}
 									case EExt(REClone({kind: EIdent(id)})) if (StringTools.startsWith(id, "__arg") && !borrowedImmutParams.exists(id) && !borrowedStrParams.exists(id)):
 										id;
 									case _: s;
@@ -1113,7 +1178,15 @@ class RustPrinterExpr {
 					}
 				}
 				if (op == TBUShr) {
-					"((((" + leftStr + ") as u64) >> ((" + rightStr + ") & 63)) as i32)";
+					var is32 = switch (left.ty) {
+						case TTyScalar(TSInt32) | TTyScalar(TSUInt32): true;
+						case _: false;
+					};
+					if (is32) {
+						"((((" + leftStr + ") as u32) >> ((" + rightStr + ") & 31)) as i32)";
+					} else {
+						"((((" + leftStr + ") as u64) >> ((" + rightStr + ") & 63)) as i32)";
+					}
 				} else {
 					leftStr + " " + printBinOp(op) + " " + rightStr;
 				}
@@ -1185,6 +1258,8 @@ class RustPrinterExpr {
 					"match (" + printRootExpr(inner) + ").borrow().__as_any().downcast_ref::<" + targetTyStr + ">() { Option::Some(__v) => __v.clone(), Option::None => panic!(\"invalid downcast\") }";
 				} else if (!isPrimitiveTarget && innerTyStr != "" && innerTyStr == targetTyStr) {
 					printRootExpr(inner);
+				} else if (!isPrimitiveTarget && (innerTyStr == "String" || innerTyStr == "Cell" || innerTyStr == "Union")) {
+					"match EnumRecord::from_name::<" + targetTyStr + ">(" + printRootExpr(inner) + ".clone()) { Option::Some(__v) => __v, Option::None => panic!(\"invalid enum cast\") }";
 				} else {
 					printExpr(inner, PSLeft, POCast, null) + " as " + targetTyStr;
 				}
@@ -1478,6 +1553,9 @@ class RustPrinterExpr {
 			case REIfExpr(cond, thenExpr, elseExpr):
 				printIfExpr(cond, thenExpr, elseExpr);
 			case REStructLit(typeName, fields, spread):
+				if (typeName == "Option::Some" && fields.length == 1 && spread == null) {
+					return "Option::Some(" + printRootExpr(fields[0].value) + ")";
+				}
 				var fieldStrs:Array<String> = [for (f in fields) printRootExpr(f.value)];
 				var parts:Array<String> = [];
 				var hoistOrder:Array<Int> = [];
@@ -1619,6 +1697,12 @@ class RustPrinterExpr {
 					parts.push(RustImports.escapeFieldName(f.name) + ": " + vStr);
 					fi = fi + 1;
 				}
+				var pFields = structPhantomFields.get(typeName);
+				if (pFields != null) {
+					for (pf in pFields) {
+						parts.push(pf + ": std::marker::PhantomData");
+					}
+				}
 				if (spread != null) {
 					parts.push(".." + printRootExpr(spread));
 				}
@@ -1714,6 +1798,9 @@ class RustPrinterExpr {
 							return "{ " + bindLines.join(" ") + " let __ac_rest = " + restStr + "; let mut __ac_out = Vec::with_capacity(" + elems.length + " + __ac_rest.len()); " + pushLines.join(" ") + " " + extendExpr + " __ac_out }";
 						case _:
 					}
+				}
+				if (segments.length == 2 && segments[0] == "Html" && segments[1] == "select" && parts.length == 4) {
+					return "Html::select_opt(" + parts.join(", ") + ")";
 				}
 				segments.join("::") + "(" + parts.join(", ") + ")";
 			case REUnsafe(body):
@@ -2172,12 +2259,30 @@ class RustPrinterExpr {
 				return w.finish();
 			}
 		}
+		var addedOptLocals:Array<String> = [];
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(lName, _, _, init, _) if (init != null && switch (init.kind) {
+					case ECall(TCTStaticMethod("EnumRecord", "from_name"), _): true;
+					case EExt(REPathCall(segs, _)) if (segs.length >= 2 && segs[segs.length - 2] == "EnumRecord" && segs[segs.length - 1] == "from_name"): true;
+					case _: false;
+				}):
+					if (!optionEnumRecordLocals.exists(lName)) {
+						optionEnumRecordLocals.set(lName, true);
+						addedOptLocals.push(lName);
+					}
+				case _:
+			}
+		}
 		var w = new SourceWriter("    ");
 		w.writeln("{");
 		w.indent();
 		RustPrinterStmt.printStmts(w, stmts);
 		if (tail != null) {
 			w.writeln(printRootExpr(tail));
+		}
+		for (lName in addedOptLocals) {
+			optionEnumRecordLocals.remove(lName);
 		}
 		w.dedent();
 		w.write("}");

@@ -199,7 +199,10 @@ class SwiftPrinterDecl {
 		}
 		var i = 0;
 		while (i < decl.interfaces.length) {
-			inherit.push(printInheritanceType(decl.interfaces[i]));
+			var ifaceName = printInheritanceType(decl.interfaces[i]);
+			var lt = ifaceName.indexOf("<");
+			if (lt >= 0) ifaceName = ifaceName.substr(0, lt);
+			inherit.push(ifaceName);
 			i = i + 1;
 		}
 		if (inherit.length > 0) {
@@ -288,7 +291,11 @@ class SwiftPrinterDecl {
 					while (cpi < uninitFields.length) {
 						var cf = uninitFields[cpi];
 						var cfName = SwiftNameEscape.escape(cf.name);
-						ctorParams.push(cfName + ": " + SwiftPrinterType.printType(cf.ty));
+						var escPrefix = switch (cf.ty) {
+							case TTyFn(_, _): "@escaping ";
+							case _: "";
+						};
+						ctorParams.push(cfName + ": " + escPrefix + SwiftPrinterType.printType(cf.ty));
 						cpi = cpi + 1;
 					}
 					var initAccess = resolveAccess(decl.visibility, overrideAccess);
@@ -348,6 +355,15 @@ class SwiftPrinterDecl {
 		}
 		w.writeln(" {");
 		w.withIndent(function() {
+			var protoTpNames = new Map<String, Bool>();
+			if (decl.typeParams != null) {
+				var tpi = 0;
+				while (tpi < decl.typeParams.length) {
+					protoTpNames.set(decl.typeParams[tpi].name, true);
+					w.writeln("associatedtype " + decl.typeParams[tpi].name);
+					tpi = tpi + 1;
+				}
+			}
 			var fi = 0;
 			while (fi < decl.fields.length) {
 				var f = decl.fields[fi];
@@ -360,7 +376,7 @@ class SwiftPrinterDecl {
 			}
 			var mi = 0;
 			while (mi < decl.methods.length) {
-				printProtocolMethod(w, decl.methods[mi]);
+				printProtocolMethod(w, decl.methods[mi], protoTpNames);
 				mi = mi + 1;
 			}
 		});
@@ -382,7 +398,10 @@ class SwiftPrinterDecl {
 			w.write("indirect ");
 		}
 		w.write("enum ");
-		w.write(decl.name);
+		var enumShortName = decl.name;
+		var enumDot = enumShortName.lastIndexOf(".");
+		if (enumDot >= 0) enumShortName = enumShortName.substr(enumDot + 1);
+		w.write(enumShortName);
 		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
 		var isParameterless = decl.typeParams.length == 0
 			&& !(decl.isIndirect || forceIndirect == true)
@@ -615,14 +634,19 @@ class SwiftPrinterDecl {
 
 	static function printProtocolMethod(
 		w:SourceWriter,
-		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+		fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		?excludeTypeParams:Map<String, Bool>
 	):Void {
 		if (fn.isStatic) {
 			w.write("static ");
 		}
 		w.write("func ");
 		w.write(fn.name);
-		w.write(SwiftPrinterType.printTypeParams(fn.typeParams));
+		var methodTps = fn.typeParams;
+		if (excludeTypeParams != null && methodTps != null && methodTps.length > 0) {
+			methodTps = methodTps.filter(function(tp) return !excludeTypeParams.exists(tp.name));
+		}
+		w.write(SwiftPrinterType.printTypeParams(methodTps));
 		w.write("(");
 		w.write(formatParams(fn.params));
 		w.write(")");

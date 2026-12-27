@@ -1280,7 +1280,8 @@ class DartLowerControlAndDecl {
 											var fName = if (isResultEnum) {
 												ctorIdx == 1 ? "error" : "value";
 											} else if (ctorInfo != null && paramIdx < ctorInfo.fields.length) {
-												ctorInfo.fields[paramIdx];
+												var rawF = ctorInfo.fields[paramIdx];
+												if (ctorInfo.name == "Some" && rawF == "_0") "arg0" else rawF;
 											} else {
 												"arg" + Std.string(paramIdx);
 											};
@@ -1630,7 +1631,24 @@ class DartLowerControlAndDecl {
 						isReadOnly: isFinalField || isConstField
 					});
 				case IFKMethod(func):
-					methods.push(lowerMethod(f, func, false, ctx));
+					var m = lowerMethod(f, func, false, ctx);
+					if (iface.typeParams.length > 0 && m.typeParams.length > 0) {
+						var filteredTps = [];
+						for (mtp in m.typeParams) {
+							var isIfaceTp = false;
+							for (itp in iface.typeParams) {
+								if (itp.name == mtp.name) {
+									isIfaceTp = true;
+									break;
+								}
+							}
+							if (!isIfaceTp) {
+								filteredTps.push(mtp);
+							}
+						}
+						m.typeParams = filteredTps;
+					}
+					methods.push(m);
 			}
 			fi = fi + 1;
 		}

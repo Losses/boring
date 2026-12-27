@@ -3,6 +3,7 @@ package beep;
 import std.HashMap;
 import std.Result;
 import beep.Ast.ConstDecl;
+import beep.Ast.EnumVariant;
 import beep.Ast.Expr;
 import beep.Ast.FieldDecl;
 import beep.Ast.FieldInit;
@@ -13,6 +14,7 @@ import beep.Ast.MapEntry;
 import beep.Ast.MatchArm;
 import beep.Ast.ModuleDecl;
 import beep.Ast.NamedOrPosArg;
+import beep.Ast.Param;
 import beep.Ast.Pattern;
 import beep.Ast.RecordDecl;
 import beep.Ast.Span;
@@ -374,6 +376,143 @@ class TyperSymbols {
 			fields: fieldsMap,
 			fieldNames: fieldNames
 		});
+	}
+
+	static function mkBuiltinRecord(name:String, fields:Array<FieldDecl>, sp:Span):TopDecl {
+		return DExtern({
+			inner: DRecord({
+				vis: VPublic,
+				attrs: [],
+				name: name,
+				typeParams: [],
+				fields: fields,
+				methods: [],
+				span: sp
+			}),
+			span: sp
+		});
+	}
+
+	static function mkBuiltinEnum(name:String, variants:Array<EnumVariant>, sp:Span):TopDecl {
+		return DExtern({
+			inner: DEnum({
+				vis: VPublic,
+				attrs: [],
+				isOpen: false,
+				name: name,
+				typeParams: [],
+				variants: variants,
+				methods: [],
+				span: sp
+			}),
+			span: sp
+		});
+	}
+
+	static function mkBuiltinFn(name:String, params:Array<Param>, retTy:TypeExpr, sp:Span):TopDecl {
+		return mkBuiltinFnGeneric(name, [], params, retTy, sp);
+	}
+
+	static function mkBuiltinFnGeneric(name:String, typeParams:Array<beep.Ast.TypeParam>, params:Array<Param>, retTy:TypeExpr, sp:Span):TopDecl {
+		return DExtern({
+			inner: DFn({
+				vis: VPublic,
+				attrs: [],
+				effect: null,
+				isFlow: false,
+				isExtern: true,
+				name: name,
+				typeParams: typeParams,
+				params: params,
+				retType: retTy,
+				fromParam: null,
+				whereBounds: [],
+				body: null,
+				span: sp
+			}),
+			span: sp
+		});
+	}
+
+	static function maybeSynthesizeBuiltinModule(
+		modName:String,
+		table:SymbolTable,
+		packageNames:Array<String>,
+		packageDeps:HashMap<String, Array<String>>,
+		errors:Array<SymbolError>
+	):Bool {
+		if (table.modules.exists(modName)) return true;
+		var sp = emptySpan("<builtin:" + modName + ">");
+		var decls:Array<TopDecl> = [];
+		if (modName == "std.decimal") {
+			decls.push(mkBuiltinRecord("Decimal", [], sp));
+		} else if (modName == "std.json") {
+			decls.push(mkBuiltinEnum("JsonError", [
+				{ attrs: [], name: "InvalidJson", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 0, span: sp },
+				{ attrs: [], name: "TypeMismatch", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 1, span: sp },
+				{ attrs: [], name: "DepthExceeded", payload: PVUnit, declOrder: 2, span: sp }
+			], sp));
+			decls.push(mkBuiltinFn("parseJsonStrict", [
+				{ attrs: [], isInout: false, name: "raw", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
+				{ attrs: [], isInout: false, name: "maxDepth", ty: TyNamed(["Int"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Result"], [TyNamed(["String"], [], sp), TyNamed(["JsonError"], [], sp)], sp), sp));
+			decls.push(mkBuiltinFnGeneric("decodeAs", [
+				{ name: "T", bounds: [], defaultType: null, span: sp }
+			], [
+				{ attrs: [], isInout: false, name: "doc", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Result"], [TyNamed(["T"], [], sp), TyNamed(["JsonError"], [], sp)], sp), sp));
+		} else if (modName == "std.bytes") {
+			decls.push(mkBuiltinRecord("Bytes", [], sp));
+			decls.push(mkBuiltinRecord("BytesView", [], sp));
+			decls.push(mkBuiltinRecord("Buffer", [], sp));
+			decls.push(mkBuiltinRecord("ByteReader", [], sp));
+			decls.push(mkBuiltinRecord("ByteWriter", [], sp));
+			decls.push(mkBuiltinEnum("ReadError", [
+				{ attrs: [], name: "Truncated", payload: PVTuple([TyNamed(["Int"], [], sp), TyNamed(["Int"], [], sp)]), declOrder: 0, span: sp },
+				{ attrs: [], name: "BadUtf8", payload: PVTuple([TyNamed(["Int"], [], sp)]), declOrder: 1, span: sp }
+			], sp));
+		} else if (modName == "std.unicode") {
+			decls.push(mkBuiltinRecord("CodePoint", [
+				{ vis: VPublic, attrs: [], name: "value", ty: TyNamed(["UInt32"], [], sp), defaultExpr: null, declOrder: 0, span: sp }
+			], sp));
+			decls.push(mkBuiltinRecord("Utf16Offset", [], sp));
+		} else {
+			return false;
+		}
+		var ast:ModuleDecl = {
+			name: modName.split("."),
+			imports: [],
+			decls: decls,
+			span: sp
+		};
+		var modTable:ModuleTable = {
+			file: sp.file,
+			moduleName: modName,
+			packageName: "std",
+			ast: ast,
+			symbols: new HashMap<String, SymbolEntry>(),
+			symbolOrder: [],
+			records: new HashMap<String, RecordSymbol>(),
+			imports: [],
+			importedSymbols: new HashMap<String, SymbolEntry>(),
+			importAliases: new HashMap<String, String>()
+		};
+		table.files.set(sp.file, modName);
+		table.modules.set(modName, modTable);
+		table.moduleOrder.push(modName);
+		if (!table.packages.exists("std")) {
+			table.packages.set("std", []);
+			packageNames.push("std");
+			packageDeps.set("std", []);
+		}
+		var pkgMods = table.packages.get("std");
+		if (pkgMods != null) pkgMods.push(modName);
+		var j = 0;
+		while (j < decls.length) {
+			registerDecl(modTable, decls[j], true, table.consts, errors);
+			j = j + 1;
+		}
+		return true;
 	}
 
 	static function resolveImports(
@@ -1081,6 +1220,24 @@ class TyperSymbols {
 				j = j + 1;
 			}
 			i = i + 1;
+		}
+
+		// Synthesize built-in stdlib modules on demand when imported.
+		var bm = 0;
+		var baseOrder = table.moduleOrder.copy();
+		while (bm < baseOrder.length) {
+			var bmMod = table.modules.get(baseOrder[bm]);
+			if (bmMod != null) {
+				var bi = 0;
+				while (bi < bmMod.ast.imports.length) {
+					var targetName = bmMod.ast.imports[bi].path.join(".");
+					if (!table.modules.exists(targetName)) {
+						maybeSynthesizeBuiltinModule(targetName, table, packageNames, packageDeps, errors);
+					}
+					bi = bi + 1;
+				}
+			}
+			bm = bm + 1;
 		}
 
 		sortStrings(table.moduleOrder);

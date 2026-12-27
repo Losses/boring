@@ -4,6 +4,7 @@ import haxe.io.FPHelper;
 import std.Result;
 import beep.VmArena.VmArenaHandle;
 import beep.VmArena.VmArenaTable;
+import beep.VmExecCtrl.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
@@ -11,13 +12,6 @@ import beep.VmSlabHeap;
 typedef VmAggError = {
 	kind:String,
 	message:String
-}
-
-typedef VmSavedSlot = {
-	tag:Int,
-	lo:Int,
-	hi:Int,
-	f64:Float
 }
 
 typedef VmClassField = {
@@ -452,6 +446,19 @@ class VmExecAgg {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(t): t;
 		};
+		if (objTag == VmSlabHeap.OBJ_ARRAY) {
+			var arrLen = switch (heap.getMeta16(recv.lo)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					return Err(makeErr("HEAP_ERROR", e.message));
+				case Ok(n): n;
+			};
+			releaseSaved(recv, slices, heap);
+			return switch (pushSaved(slots, { tag: VmMemory.TAG_I32, lo: arrLen, hi: 0, f64: 0.0 })) {
+				case Err(e): Err(e);
+				case Ok(_): Ok(true);
+			};
+		}
 		if (objTag != VmSlabHeap.OBJ_RECORD) {
 			releaseSaved(recv, slices, heap);
 			return Err(makeErr("TYPE_ERROR", "field_get on L2 requires OBJ_RECORD, got tag " + objTag));

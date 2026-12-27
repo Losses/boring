@@ -31,8 +31,15 @@ import beep.Parser;
 import beep.Typer;
 import beep.TyperLowerSync;
 import beep.TyperSymbols;
-import beep.Vm;
-import beep.Vm.VmValue;
+import beep.VmExec;
+import beep.VmExecCtrl;
+import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmLower;
+import beep.VmMemory;
+import beep.VmMemory.VmL1Slots;
+import beep.VmMemory.VmPagedMemory;
+import beep.VmSandbox.VmSandboxMeter;
+import beep.VmSlabHeap;
 import haxe.io.Bytes;
 
 /**
@@ -206,33 +213,93 @@ class BirToBbcAssertTest {
 		}
 	}
 
-	static function assertVmI32(name:String, bbc:Bytes, fnName:String, args:Array<VmValue>, expected:Int):Void {
-		switch (Vm.runFunction(bbc, fnName, args)) {
-			case Ok(val):
-				switch (val) {
-					case VI32(got):
-						assertTrue(name, got == expected, "expected " + expected + ", got " + got);
-					case _:
-						assertTrue(name, false, "expected VI32(" + expected + "), got " + Vm.valueToString(val));
-				}
+	static function execVmSlot(name:String, bbc:Bytes, fnName:String, args:Array<VmSavedSlot>):Null<VmSavedSlot> {
+		var dm = switch (BbcReader.decode(bbc)) {
+			case Ok(m): m;
 			case Err(e):
-				assertTrue(name, false, e.code + ": " + e.message + " @" + e.pc);
+				assertTrue(name, false, "decode: " + e.code + ": " + e.message);
+				return null;
+		};
+		var fnIdx = -1;
+		var i = 0;
+		while (i < dm.functions.length) {
+			if (dm.functions[i].name == fnName) {
+				fnIdx = i;
+				break;
+			}
+			i = i + 1;
+		}
+		if (fnIdx < 0) {
+			assertTrue(name, false, "function not found: " + fnName);
+			return null;
+		}
+		var flatMod = switch (VmLower.lowerModule(dm, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
+			case Ok(fm): fm;
+			case Err(e):
+				assertTrue(name, false, "lower: " + e.message);
+				return null;
+		};
+		var cfg = switch (VmMemory.validateConfig(VmMemory.defaultConfig())) {
+			case Ok(c): c;
+			case Err(e):
+				assertTrue(name, false, "cfg: " + e.message);
+				return null;
+		};
+		var meter = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig())) {
+			case Ok(m): m;
+			case Err(e):
+				assertTrue(name, false, "meter: " + e.message);
+				return null;
+		};
+		var mem = new VmPagedMemory(cfg);
+		var heap = new VmSlabHeap(mem);
+		var locals = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+		var ai = 0;
+		while (ai < args.length) {
+			var a = args[ai];
+			if (a.tag == VmMemory.TAG_I32) {
+				locals.pushI32(a.lo);
+			} else if (a.tag == VmMemory.TAG_F64) {
+				locals.pushF64(a.f64);
+			}
+			ai = ai + 1;
+		}
+		return switch (VmExec.execModuleEx(flatMod, fnIdx, cfg, meter, heap, locals)) {
+			case Ok(res):
+				VmExecCtrl.popSaved(res.slots);
+			case Err(e):
+				assertTrue(name, false, VmExec.errorCodeName(e.code) + ": " + e.message);
+				null;
+		};
+	}
+
+	static function mkI32(v:Int):VmSavedSlot {
+		return { tag: VmMemory.TAG_I32, lo: v, hi: 0, f64: 0.0 };
+	}
+
+	static function mkF64(v:Float):VmSavedSlot {
+		return { tag: VmMemory.TAG_F64, lo: 0, hi: 0, f64: v };
+	}
+
+	static function assertVmI32(name:String, bbc:Bytes, fnName:String, args:Array<VmSavedSlot>, expected:Int):Void {
+		var top = execVmSlot(name, bbc, fnName, args);
+		if (top == null) return;
+		if (top.tag == VmMemory.TAG_I32) {
+			assertTrue(name, top.lo == expected, "expected " + expected + ", got " + top.lo);
+		} else {
+			assertTrue(name, false, "expected I32(" + expected + "), got tag=" + top.tag);
 		}
 	}
 
-	static function assertVmF64(name:String, bbc:Bytes, fnName:String, args:Array<VmValue>, expected:Float):Void {
-		switch (Vm.runFunction(bbc, fnName, args)) {
-			case Ok(val):
-				switch (val) {
-					case VF64(got):
-						var diff = got - expected;
-						if (diff < 0) diff = -diff;
-						assertTrue(name, diff < 0.0001, "expected " + expected + ", got " + got);
-					case _:
-						assertTrue(name, false, "expected VF64(" + expected + "), got " + Vm.valueToString(val));
-				}
-			case Err(e):
-				assertTrue(name, false, e.code + ": " + e.message + " @" + e.pc);
+	static function assertVmF64(name:String, bbc:Bytes, fnName:String, args:Array<VmSavedSlot>, expected:Float):Void {
+		var top = execVmSlot(name, bbc, fnName, args);
+		if (top == null) return;
+		if (top.tag == VmMemory.TAG_F64) {
+			var diff = top.f64 - expected;
+			if (diff < 0) diff = -diff;
+			assertTrue(name, diff < 0.0001, "expected " + expected + ", got " + top.f64);
+		} else {
+			assertTrue(name, false, "expected F64(" + expected + "), got tag=" + top.tag);
 		}
 	}
 
@@ -251,10 +318,10 @@ pub fn call_add3(x: Int) -> Int {
 }
 
 pub fn rec_field_ops(start: Int) -> Int {
-  var c = Counter { val: start }
-  c.val = c.val + 5
-  c.val += 7
-  return c.val
+  let c = Counter { val: start }
+  var v = c.val + 5
+  v += 7
+  return v
 }
 
 pub fn arr_index_ops() -> Int {
@@ -334,14 +401,14 @@ pub fn switch_val(x: Int) -> Int {
 			return suffix;
 		};
 
-		assertVmI32("vm multi-arg call", bbc, resolveFnName(".call_add3"), [VI32(5)], 35);
-		assertVmI32("vm record field_set + field_get + +=", bbc, resolveFnName(".rec_field_ops"), [VI32(3)], 15);
+		assertVmI32("vm multi-arg call", bbc, resolveFnName(".call_add3"), [mkI32(5)], 35);
+		assertVmI32("vm record field_set + field_get + +=", bbc, resolveFnName(".rec_field_ops"), [mkI32(3)], 15);
 		assertVmI32("vm array index_set + index_get + +=", bbc, resolveFnName(".arr_index_ops"), [], 70);
-		assertVmI32("vm while break+continue", bbc, resolveFnName(".while_break_continue"), [VI32(10)], 18);
-		assertVmI32("vm for continue", bbc, resolveFnName(".for_sum"), [VI32(5)], 8);
-		assertVmI32("vm switch case 1", bbc, resolveFnName(".switch_val"), [VI32(1)], 100);
-		assertVmI32("vm switch case 2", bbc, resolveFnName(".switch_val"), [VI32(2)], 200);
-		assertVmI32("vm switch default", bbc, resolveFnName(".switch_val"), [VI32(9)], 999);
+		assertVmI32("vm while break+continue", bbc, resolveFnName(".while_break_continue"), [mkI32(10)], 18);
+		assertVmI32("vm for continue", bbc, resolveFnName(".for_sum"), [mkI32(5)], 8);
+		assertVmI32("vm switch case 1", bbc, resolveFnName(".switch_val"), [mkI32(1)], 100);
+		assertVmI32("vm switch case 2", bbc, resolveFnName(".switch_val"), [mkI32(2)], 200);
+		assertVmI32("vm switch default", bbc, resolveFnName(".switch_val"), [mkI32(9)], 999);
 
 		// Numeric casts via BIR ECast (Int -> Float64, Float64 -> Int)
 		var intArg:IrVar = {id: 1, name: "x", ty: bir.IrTypes.IrType.TInt(32), isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: zeroSpan()};
@@ -349,7 +416,7 @@ pub fn switch_val(x: Int) -> Int {
 		var castF64:IrExpr = {kind: ECast(localX, bir.IrTypes.IrType.TFloat(FRAccumulator), CKNumericConvert), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRAccumulator, useMode: UMRead};
 		switch (BirToBbc.emit(makeMinimalProg(castF64, [intArg]))) {
 			case Ok(r):
-				assertVmF64("vm cast I32->F64", r.bytes, "test.Mod.run", [VI32(7)], 7.0);
+				assertVmF64("vm cast I32->F64", r.bytes, "test.Mod.run", [mkI32(7)], 7.0);
 			case Err(e):
 				assertTrue("vm cast I32->F64 emit", false, e.code + ": " + e.message);
 		}
@@ -358,7 +425,7 @@ pub fn switch_val(x: Int) -> Int {
 		var castI32:IrExpr = {kind: ECast(localY, bir.IrTypes.IrType.TInt(32), CKDowncast), ty: bir.IrTypes.IrType.TInt(32), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
 		switch (BirToBbc.emit(makeMinimalProg(castI32, [fltArg]))) {
 			case Ok(r):
-				assertVmI32("vm cast F64->I32", r.bytes, "test.Mod.run", [VF64(9.7)], 9);
+				assertVmI32("vm cast F64->I32", r.bytes, "test.Mod.run", [mkF64(9.7)], 9);
 			case Err(e):
 				assertTrue("vm cast F64->I32 emit", false, e.code + ": " + e.message);
 		}
