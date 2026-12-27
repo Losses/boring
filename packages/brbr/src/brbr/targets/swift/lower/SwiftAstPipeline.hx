@@ -315,16 +315,21 @@ class SwiftAstPipeline {
 						lowerTypeNonNull(e.ty),
 						e.span
 					);
-				case ECall(callee, _):
+				case ECall(callee, args):
 					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
 						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
 					} else {
-						var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
-						var key = callKey(callee);
-						if (key != null && containsStr(throwingNames, key)) {
-							SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
+						var interopExpr = lowerInteropCall(callee, args, e.ty, e.span, view, ownership, lowerExprFn, lowerTypeNullable);
+						if (interopExpr != null) {
+							interopExpr;
 						} else {
-							callExpr;
+							var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
+							var key = callKey(callee);
+							if (key != null && containsStr(throwingNames, key)) {
+								SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
+							} else {
+								callExpr;
+							}
 						}
 					}
 				case EMeta(_, inner):
@@ -346,6 +351,204 @@ class SwiftAstPipeline {
 	 * string/array helpers, String Error conformance, and inline enum
 	 * index/parameter helpers for every enum declared in `prog`.
 	 */
+
+	static function extractMetaStringParam(meta:Array<bir.IrAst.IrMetaEntry>, name:String):Array<String> {
+		var out:Array<String> = [];
+		var i = 0;
+		while (i < meta.length) {
+			var m = meta[i];
+			if (m.name == name) {
+				var j = 0;
+				while (j < m.params.length) {
+					out.push(m.params[j]);
+					j = j + 1;
+				}
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function unwrapIrNull(ty:Null<IrType>):Null<IrType> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TNull(inner): unwrapIrNull(inner);
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				unwrapIrNull(params[0]);
+			case _: ty;
+		};
+	}
+
+	static function lowerInteropCall(
+		callee:IrExpr,
+		args:Array<IrExpr>,
+		retTy:IrType,
+		span:bir.IrAst.IrSpan,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		lowerExprFn:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		lowerTypeNullable:Null<IrType>->TType<SwiftTyExt>
+	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var opaqueMethod:Null<String> = switch (callee.kind) {
+			case EField(target, fieldName, true):
+				var owner = switch (target.kind) {
+					case ETypeExpr(fn): fn;
+					case _: null;
+				};
+				(owner == "swift.Opaque" || owner == "Opaque") ? fieldName : null;
+			case ETypeExpr(fullName):
+				if (StringTools.startsWith(fullName, "swift.Opaque.")) fullName.substr("swift.Opaque.".length);
+				else if (StringTools.startsWith(fullName, "Opaque.")) fullName.substr("Opaque.".length);
+				else null;
+			case _: null;
+		};
+		if (opaqueMethod != null && args.length == 1) {
+			if (opaqueMethod == "passUnretained") {
+				var outTy = lowerTypeNullable(retTy);
+				var arg0 = lowerExprFn(args[0]);
+				var unmanagedCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged", "passUnretained"), [arg0]), outTy, span);
+				return CoreAst.mkExpr(ECall(TCTMethod(unmanagedCall, "toOpaque"), []), outTy, span);
+			}
+			if (opaqueMethod == "takeUnretained") {
+				var outTy = lowerTypeNullable(retTy);
+				var arg0 = lowerExprFn(args[0]);
+				var innerIr = unwrapIrNull(retTy);
+				var targetName:Null<String> = null;
+				if (innerIr != null) {
+					switch (innerIr) {
+						case TAbstract(absName, _, _):
+							var absDecl = view.getAbstract(absName);
+							if (absDecl != null) {
+								var nt = extractMetaStringParam(absDecl.meta, ":swiftNativeType");
+								if (nt.length == 1 && nt[0].length > 0) targetName = nt[0];
+							}
+						case _:
+					}
+				}
+				if (targetName == null) {
+					var unwrapped = switch (outTy) {
+						case TTyNullable(inner): inner;
+						case _: outTy;
+					};
+					targetName = SwiftPrinterType.printType(unwrapped);
+				}
+				var fromOp = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged<" + targetName + ">", "fromOpaque"), [arg0]), outTy, span);
+				return CoreAst.mkExpr(ECall(TCTMethod(fromOp, "takeUnretainedValue"), []), outTy, span);
+			}
+		}
+
+		switch (callee.kind) {
+			case EField(target, fieldName, true):
+				var ownerName = switch (target.kind) {
+					case ETypeExpr(fn): fn;
+					case _: null;
+				};
+				if (ownerName == null) return null;
+				var cls = view.getClass(ownerName);
+				if (cls == null || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) return null;
+				var field:Null<IrField> = null;
+				var si = 0;
+				while (si < cls.statics.length) {
+					if (cls.statics[si].name == fieldName) {
+						field = cls.statics[si];
+						break;
+					}
+					si = si + 1;
+				}
+				if (field == null) return null;
+				var isTopLevel = IrView.hasMeta(field.meta, ":topLevel");
+				var swiftNames = extractMetaStringParam(field.meta, ":swiftName");
+				var hasSwiftName = isTopLevel && swiftNames.length == 1 && swiftNames[0].length > 0;
+				var paramArgs = switch (field.ty) {
+					case TFn(pTys, _): pTys;
+					case _: [];
+				};
+				var bridges:Array<Null<{value:String, bound:String, argExpr:String, nativeTy:String}>> = [];
+				var anyBridge = false;
+				var pi = 0;
+				while (pi < args.length && pi < paramArgs.length) {
+					var pIr = unwrapIrNull(paramArgs[pi].ty);
+					var bEntry:Null<{value:String, bound:String, argExpr:String, nativeTy:String}> = null;
+					if (pIr != null) {
+						switch (pIr) {
+							case TAbstract(absName, _, _):
+								var absDecl = view.getAbstract(absName);
+								if (absDecl != null) {
+									var bp = extractMetaStringParam(absDecl.meta, ":swiftBridge");
+									if (bp.length == 4 && StringTools.contains(bp[2], "withUnsafePointer(to: $0)")) {
+										var nt = extractMetaStringParam(absDecl.meta, ":swiftNativeType");
+										var nativeName = (nt.length == 1 && nt[0].length > 0) ? nt[0] : "Any";
+										var bName = "_b" + pi;
+										bEntry = {
+											value: bp[1],
+											bound: bName,
+											argExpr: StringTools.replace(bp[3], "$1", bName),
+											nativeTy: nativeName
+										};
+										anyBridge = true;
+									}
+								}
+							case _:
+						}
+					}
+					bridges.push(bEntry);
+					pi = pi + 1;
+				}
+				if (!hasSwiftName && !anyBridge) return null;
+				var outTy = lowerTypeNullable(retTy);
+				var anyTy:TType<SwiftTyExt> = TTyNamed("", "Any", []);
+				var loweredArgs:Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+				var ai = 0;
+				while (ai < args.length) {
+					var b = ai < bridges.length ? bridges[ai] : null;
+					if (b != null) {
+						loweredArgs.push(CoreAst.mkExpr(EIdent(b.argExpr), TTyNamed("", b.nativeTy, []), args[ai].span));
+					} else {
+						loweredArgs.push(lowerExprFn(args[ai]));
+					}
+					ai = ai + 1;
+				}
+				var fnName = hasSwiftName ? swiftNames[0] : fieldName;
+				var callTarget = isTopLevel
+					? TCTFreeFunc(SwiftNameEscape.escape(fnName), null)
+					: TCTStaticMethod(SymbolOwnershipTable.shortNameOf(ownerName), SwiftNameEscape.escape(fnName));
+				var curExpr = CoreAst.mkExpr(ECall(callTarget, loweredArgs), outTy, span);
+				var bi = bridges.length - 1;
+				while (bi >= 0) {
+					var b = bridges[bi];
+					if (b != null) {
+						var closureParam:TParam<SwiftTyExt> = {
+							name: b.bound,
+							label: null,
+							ty: TTyNamed("", b.nativeTy, []),
+							isOptional: false,
+							isMutable: false,
+							isInout: false,
+							defaultExpr: null,
+							span: span
+						};
+						var closure = CoreAst.mkExpr(
+							EExt(SESwiftClosure([closureParam], null, false, [SReturn(curExpr, span)])),
+							outTy,
+							span
+						);
+						curExpr = CoreAst.mkExpr(
+							EExt(SELabeledCall(TCTFreeFunc("withUnsafePointer", null), [
+								{label: "to", value: CoreAst.mkExpr(EIdent(b.value), anyTy, span)},
+								{label: null, value: closure}
+							])),
+							outTy,
+							span
+						);
+					}
+					bi = bi - 1;
+				}
+				return curExpr;
+			case _:
+				return null;
+		}
+	}
+
 	public static function emitTastHelpers(prog:IrProgram, ?includeModule:String->Bool):String {
 		var swiftResultTy = (programHasBeepModules(prog) && !programHasNonBeepModules(prog)) ? "Swift.Result" : "Result";
 		var lines:Array<String> = [
@@ -1095,14 +1298,34 @@ class SwiftAstPipeline {
 			"  }",
 			"  public static func run(_ command: String, _ args: [String], _ cwd: String, _ env: [ProcessEnv]) -> ProcessResult {",
 			"    let proc = Foundation.Process()",
-			"    proc.executableURL = URL(fileURLWithPath: \"/usr/bin/env\")",
-			"    proc.arguments = [command] + args",
-			"    if !cwd.isEmpty { proc.currentDirectoryURL = URL(fileURLWithPath: cwd) }",
+			"    let fm = FileManager.default",
+			"    var envMap = ProcessInfo.processInfo.environment",
 			"    if !env.isEmpty {",
-			"      var envMap = ProcessInfo.processInfo.environment",
 			"      for entry in env { envMap[entry.name] = entry.value }",
 			"      proc.environment = envMap",
 			"    }",
+			"    var executable = command",
+			"    if !executable.contains(\"/\") && !executable.contains(\"\\\\\") {",
+			"      let pathVal = envMap[\"PATH\"] ?? envMap.first(where: { $0.key.lowercased() == \"path\" })?.value ?? \"\"",
+			"      let separator: Character = pathVal.contains(\";\") ? \";\" : \":\"",
+			"      var names = [command]",
+			"      #if os(Windows)",
+			"      let pathExt = envMap[\"PATHEXT\"] ?? envMap.first(where: { $0.key.lowercased() == \"pathext\" })?.value ?? \".COM;.EXE;.BAT;.CMD\"",
+			"      for ext in pathExt.split(separator: \";\") where !ext.isEmpty {",
+			"        names.append(command + ext.lowercased())",
+			"        names.append(command + ext.uppercased())",
+			"      }",
+			"      #endif",
+			"      search: for directory in pathVal.split(separator: separator) {",
+			"        for name in names {",
+			"          let candidate = URL(fileURLWithPath: String(directory), isDirectory: true).appendingPathComponent(name).path",
+			"          if fm.isExecutableFile(atPath: candidate) { executable = candidate; break search }",
+			"        }",
+			"      }",
+			"    }",
+			"    proc.executableURL = URL(fileURLWithPath: executable)",
+			"    proc.arguments = args",
+			"    if !cwd.isEmpty { proc.currentDirectoryURL = URL(fileURLWithPath: cwd) }",
 			"    let outPipe = Pipe(); let errPipe = Pipe()",
 			"    proc.standardOutput = outPipe; proc.standardError = errPipe",
 			"    do {",

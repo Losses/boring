@@ -255,11 +255,16 @@ class SwiftPrinterExpr {
 	):String {
 		return switch (ext) {
 			case SELabeledCall(callee, args):
+				var hasTrailing = args.length > 0 && args[args.length - 1].label == null && switch (args[args.length - 1].value.kind) {
+					case EExt(SESwiftClosure(_, _, _, _)): true;
+					case _: false;
+				};
+				var limit = hasTrailing ? args.length - 1 : args.length;
 				var buf = new StringBuf();
 				buf.add(printCallTarget(callee));
 				buf.add("(");
 				var i = 0;
-				while (i < args.length) {
+				while (i < limit) {
 					if (i > 0) {
 						buf.add(", ");
 					}
@@ -272,6 +277,10 @@ class SwiftPrinterExpr {
 					i = i + 1;
 				}
 				buf.add(")");
+				if (hasTrailing) {
+					buf.add(" ");
+					buf.add(printRootExpr(args[args.length - 1].value));
+				}
 				buf.toString();
 			case SETryExpr(kind, inner):
 				var kw = switch (kind) {

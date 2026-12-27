@@ -438,6 +438,9 @@ class SwiftInterop {
 				var callName:Null<String> = switch (unwrapped.kind) {
 					case EField(_, fieldName, _): fieldName;
 					case ELocal(v): v.name;
+					case ETypeExpr(fullName):
+						var dot = fullName.lastIndexOf(".");
+						dot >= 0 ? fullName.substr(dot + 1) : fullName;
 					case _: null;
 				};
 				if (callName != null) {
