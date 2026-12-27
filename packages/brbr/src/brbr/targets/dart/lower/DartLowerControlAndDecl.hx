@@ -1627,6 +1627,7 @@ class DartLowerControlAndDecl {
 				}
 			case _:
 		}
+		bodyStmts = wrapBoringThrownErrIfNeeded(bodyStmts, retTy, span);
 		return CoreAst.mkExpr(
 			ELambda(params, retTy, TLBBlock(bodyStmts)),
 			ctx.lowerType(exprTy),
@@ -1835,30 +1836,8 @@ class DartLowerControlAndDecl {
 			}
 			retTy = alignReturnedInoutFnType(retTy, body);
 		}
-		if (body != null && stmtsUseBoringThrownErr(body)) {
-			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
-				case TTyResult(_, e):
-					e;
-				case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
-					args[1];
-				case _: null;
-			};
-			if (errTy != null) {
-				var exIdent = CoreAst.mkExpr(EIdent("__boring_ex"), CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []), f.span);
-				var payload = CoreAst.mkExpr(EField(exIdent, "payload"), errTy, f.span);
-				var castPayload = CoreAst.mkExpr(ECast(payload, errTy, TCDowncast), errTy, f.span);
-				var retErr = CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), [castPayload]), retTy, f.span);
-				body = [
-					STryCatch(
-						body,
-						"__boring_ex",
-						CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []),
-						[SReturn(retErr, f.span)],
-						null,
-						f.span
-					)
-				];
-			}
+		if (body != null) {
+			body = wrapBoringThrownErrIfNeeded(body, retTy, f.span);
 		}
 		return {
 			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : f.name,
@@ -2380,6 +2359,36 @@ class DartLowerControlAndDecl {
 		}
 	}
 
+	static function wrapBoringThrownErrIfNeeded(
+		body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		retTy:TType<DartTyExt>,
+		span:Null<IrSpan>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		if (!stmtsUseBoringThrownErr(body)) return body;
+		var errTy:Null<TType<DartTyExt>> = switch (retTy) {
+			case TTyResult(_, e):
+				e;
+			case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
+				args[1];
+			case _: null;
+		};
+		if (errTy == null) return body;
+		var exIdent = CoreAst.mkExpr(EIdent("__boring_ex"), CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []), span);
+		var payload = CoreAst.mkExpr(EField(exIdent, "payload"), errTy, span);
+		var castPayload = CoreAst.mkExpr(ECast(payload, errTy, TCDowncast), errTy, span);
+		var retErr = CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), [castPayload]), retTy, span);
+		return [
+			STryCatch(
+				body,
+				"__boring_ex",
+				CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []),
+				[SReturn(retErr, span)],
+				null,
+				span
+			)
+		];
+	}
+
 	static function exprUsesBoringThrownErr(e:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
 		if (e == null) return false;
 		return switch (e.kind) {
@@ -2414,11 +2423,9 @@ class DartLowerControlAndDecl {
 			case EField(recv, _): exprUsesBoringThrownErr(recv);
 			case EIndex(recv, idx): exprUsesBoringThrownErr(recv) || exprUsesBoringThrownErr(idx);
 			case ECond(c, t, el): exprUsesBoringThrownErr(c) || exprUsesBoringThrownErr(t) || exprUsesBoringThrownErr(el);
-			case ELambda(_, _, lbody):
-				switch (lbody) {
-					case TLBBlock(stmts): stmtsUseBoringThrownErr(stmts);
-					case TLBExpr(inner): exprUsesBoringThrownErr(inner);
-				}
+			case ELambda(_, _, _):
+				// A closure owns its own BoringThrownErr catch boundary when returning BoringResult.
+				false;
 			case EExt(ext):
 				switch (ext) {
 					case DENullAssert(inner) | DEIsCheck(inner, _, _) | DEConditionalAccess(inner, _) | DEConstLit(inner):

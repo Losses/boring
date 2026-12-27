@@ -12,6 +12,19 @@ if [ -n "$SWIFT_BIN_DIR" ] && [ -d "$SWIFT_BIN_DIR" ]; then
 fi
 export HOME="${HOME:-/home/losses}"
 
+run_swift_bin() {
+  local bin="$1"
+  if [ -n "${BORING_SWIFT_DYNAMIC_LINKER:-}" ] && [ -x "${BORING_SWIFT_DYNAMIC_LINKER}" ]; then
+    local glibc_lib
+    glibc_lib="$(dirname "${BORING_SWIFT_DYNAMIC_LINKER}")"
+    "${BORING_SWIFT_DYNAMIC_LINKER}" --library-path "${glibc_lib}${BORING_SWIFT_LIBDISPATCH:+:${BORING_SWIFT_LIBDISPATCH}}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin"
+  elif [ -n "${BORING_SWIFT_LIBDISPATCH:-}" ]; then
+    LD_LIBRARY_PATH="${BORING_SWIFT_LIBDISPATCH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin"
+  else
+    "$bin"
+  fi
+}
+
 TMPDIR="$(mktemp -d /tmp/verify-beep-swift-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
@@ -134,7 +147,7 @@ print("swift runtime assertions: ALL PASSED")
 EOF
 
 swiftc "${SWIFT_FILES[@]}" "$TMPDIR/emit/main.swift" -o "$TMPDIR/beep_wu47_runner"
-"$TMPDIR/beep_wu47_runner"
+run_swift_bin "$TMPDIR/beep_wu47_runner"
 
 mapfile -t MIXED_SWIFT_FILES < <(find "$TMPDIR/emit-mixed" -name '*.swift' | sort)
 cat > "$TMPDIR/emit-mixed/main.swift" << 'EOF'
@@ -149,7 +162,7 @@ if Core.touchPage(p) != 65536 { fatalError("mixed Page mismatch") }
 print("mixed beep+hx swift runtime assertions: ALL PASSED")
 EOF
 swiftc "${MIXED_SWIFT_FILES[@]}" "$TMPDIR/emit-mixed/main.swift" -o "$TMPDIR/beep_wu47_mixed_runner"
-"$TMPDIR/beep_wu47_mixed_runner"
+run_swift_bin "$TMPDIR/beep_wu47_mixed_runner"
 
 echo "=== [4/4] Real .beep -> TyperLowerSync -> brbr swift -> swiftc -> binary (2 programs) ==="
 "$HAXE_BIN" \
@@ -252,7 +265,7 @@ print("BeepMathE2E swift binary: PASSED")
 EOF
 mapfile -t E2E1_FILES < <(find "$TMPDIR/e2e/out1" -name '*.swift' | sort)
 swiftc "${E2E1_FILES[@]}" -o "$TMPDIR/e2e/math_bin"
-"$TMPDIR/e2e/math_bin"
+run_swift_bin "$TMPDIR/e2e/math_bin"
 
 cat > "$TMPDIR/e2e/out2/main.swift" << 'EOF'
 if maxInt(10, 42) != 42 { fatalError("maxInt(10, 42) mismatch") }
@@ -262,6 +275,6 @@ print("BeepLogicE2E swift binary: PASSED")
 EOF
 mapfile -t E2E2_FILES < <(find "$TMPDIR/e2e/out2" -name '*.swift' | sort)
 swiftc "${E2E2_FILES[@]}" -o "$TMPDIR/e2e/logic_bin"
-"$TMPDIR/e2e/logic_bin"
+run_swift_bin "$TMPDIR/e2e/logic_bin"
 
 echo "=== VERIFY BEEP SWIFT OK ==="
