@@ -132,14 +132,14 @@ class KotlinLowerControlAndDecl {
 							case DClass(cs) if (cs.name == implName):
 								for (sm in cs.staticMethods) {
 									var takesThis = sm.params.length > 0 && (sm.params[0].name == "this" || sm.params[0].name == "`this`");
-									if (!takesThis && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
+									if (!takesThis && sm.name != "_new" && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
 										compMethods.push(sm);
 									}
 								}
 							case DExt(KDObjectDecl(objName, _, objMethods)) if (objName == implName):
 								for (sm in objMethods) {
 									var takesThis = sm.params.length > 0 && (sm.params[0].name == "this" || sm.params[0].name == "`this`");
-									if (!takesThis && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
+									if (!takesThis && sm.name != "_new" && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
 										compMethods.push(sm);
 									}
 								}
@@ -153,6 +153,7 @@ class KotlinLowerControlAndDecl {
 			}
 			vdi = vdi + 1;
 		}
+		wrapValueClassDecls(decls, ctx.view);
 		KotlinLowerExpr.setBeepFloatRoleMode(prevBeepF32);
 		return {
 			moduleName: mod.name,
@@ -2929,6 +2930,323 @@ class KotlinLowerControlAndDecl {
 					span: span
 				});
 				return DExt(KDObjectDecl(escName, fields, methods));
+		}
+	}
+
+	static function valueClassInfo(ty:TType<KotlinTyExt>, view:Null<IrView>, localValueClasses:Map<String, TType<KotlinTyExt>>):Null<{shortName:String, fullName:String, underlying:TType<KotlinTyExt>}> {
+		return switch (ty) {
+			case TTyNamed(fullName, shortName, _):
+				if (view != null) {
+					var absDecl = view.getAbstract(fullName);
+					if (absDecl != null && KotlinLowerType.isValueTypeAbstract(absDecl)) {
+						var under = localValueClasses.exists(shortName) ? localValueClasses.get(shortName) : null;
+						return {shortName: shortName, fullName: fullName, underlying: under != null ? under : ty};
+					}
+				}
+				if (localValueClasses.exists(shortName)) {
+					return {shortName: shortName, fullName: fullName, underlying: localValueClasses.get(shortName)};
+				}
+				null;
+			case _: null;
+		};
+	}
+
+	static function isSameValueClass(ty:TType<KotlinTyExt>, fullName:String, shortName:String):Bool {
+		return switch (ty) {
+			case TTyNamed(fn, sn, _): fn == fullName || sn == shortName;
+			case TTyScalar(TSNever) | TTyScalar(TSUnit) | TTyScalar(TSVoid): true;
+			case TTyNullable(_): true;
+			case _: false;
+		};
+	}
+
+	static function isThisIdentName(n:String):Bool {
+		return n == "this" || n == "`this`";
+	}
+
+	static function isInlinedValueCtorBlock(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		tail:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		info:{shortName:String, fullName:String, underlying:TType<KotlinTyExt>}
+	):Bool {
+		if (stmts.length == 0 || tail == null) return false;
+		var hasRawThisLocal = false;
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, ty, _, _, _) if (isThisIdentName(n)):
+					if (ty != null && !isSameValueClass(ty, info.fullName, info.shortName)) {
+						hasRawThisLocal = true;
+					}
+				case _:
+			}
+		}
+		if (!hasRawThisLocal) return false;
+		return switch (tail.kind) {
+			case EIdent(n) if (isThisIdentName(n)): true;
+			case _: false;
+		};
+	}
+
+	static function unwrapValueClassExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var ty = expr.ty;
+		switch (expr.kind) {
+			case EIdent(n) if (varTypes.exists(n)):
+				ty = varTypes.get(n);
+			case _:
+		}
+		var info = valueClassInfo(ty, view, localValueClasses);
+		if (info == null) {
+			return expr;
+		}
+		return switch (expr.kind) {
+			case EField(_, "value"): expr;
+			case _: CoreAst.mkExpr(EField(expr, "value"), info.underlying, expr.span);
+		};
+	}
+
+	static function wrapIfValueClassMismatch(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		expectedTy:TType<KotlinTyExt>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var info = valueClassInfo(expectedTy, view, localValueClasses);
+		if (info == null) {
+			return expr;
+		}
+		switch (expr.kind) {
+			case ELit(TLNull): return expr;
+			case ECall(TCTFreeFunc(fn, _), _) if (fn == info.shortName): return expr;
+			case EBlockExpr(stmts, tail) if (isInlinedValueCtorBlock(stmts, tail, info)):
+				return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), expectedTy, expr.span);
+			case EIdent(n) if (varTypes.exists(n)):
+				var vt = varTypes.get(n);
+				if (!isSameValueClass(vt, info.fullName, info.shortName)) {
+					return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), expectedTy, expr.span);
+				}
+				return expr;
+			case _:
+		}
+		if (isSameValueClass(expr.ty, info.fullName, info.shortName)) {
+			return expr;
+		}
+		return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), expectedTy, expr.span);
+	}
+
+	static function isNumericValueOp(op:TBinOp):Bool {
+		return switch (op) {
+			case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBLt | TBLtEq | TBGt | TBGtEq: true;
+			case _: false;
+		};
+	}
+
+	static function rewriteValueClassExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var nextKind = switch (expr.kind) {
+			case EUnary(op, inner):
+				var ri = rewriteValueClassExpr(inner, varTypes, view, localValueClasses);
+				if (op == TUNeg || op == TUPlus) {
+					ri = unwrapValueClassExpr(ri, varTypes, view, localValueClasses);
+				}
+				EUnary(op, ri);
+			case EBinary(op, left, right):
+				var rl = rewriteValueClassExpr(left, varTypes, view, localValueClasses);
+				var rr = rewriteValueClassExpr(right, varTypes, view, localValueClasses);
+				if (isNumericValueOp(op)) {
+					rl = unwrapValueClassExpr(rl, varTypes, view, localValueClasses);
+					rr = unwrapValueClassExpr(rr, varTypes, view, localValueClasses);
+				}
+				EBinary(op, rl, rr);
+			case ECall(target, args):
+				var nextTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(rewriteValueClassExpr(recv, varTypes, view, localValueClasses), m);
+					case TCTClosure(callee): TCTClosure(rewriteValueClassExpr(callee, varTypes, view, localValueClasses));
+					case _: target;
+				};
+				ECall(nextTarget, [for (a in args) rewriteValueClassExpr(a, varTypes, view, localValueClasses)]);
+			case EField(recv, name):
+				EField(rewriteValueClassExpr(recv, varTypes, view, localValueClasses), name);
+			case EIndex(recv, idx):
+				EIndex(rewriteValueClassExpr(recv, varTypes, view, localValueClasses), rewriteValueClassExpr(idx, varTypes, view, localValueClasses));
+			case ECond(c, t, e):
+				ECond(rewriteValueClassExpr(c, varTypes, view, localValueClasses), rewriteValueClassExpr(t, varTypes, view, localValueClasses), rewriteValueClassExpr(e, varTypes, view, localValueClasses));
+			case EBlockExpr(stmts, tail):
+				var blockVars = new Map<String, TType<KotlinTyExt>>();
+				for (k in varTypes.keys()) blockVars.set(k, varTypes.get(k));
+				var nextStmts = [for (st in stmts) rewriteValueClassStmt(st, null, blockVars, view, localValueClasses)];
+				var nextTail = tail != null ? rewriteValueClassExpr(tail, blockVars, view, localValueClasses) : null;
+				EBlockExpr(nextStmts, nextTail);
+			case _:
+				expr.kind;
+		};
+		return {kind: nextKind, ty: expr.ty, span: expr.span};
+	}
+
+	static function rewriteValueClassStmt(
+		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		retTy:Null<TType<KotlinTyExt>>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (stmt) {
+			case SReturn(val, sp):
+				if (val == null) stmt else {
+					var rv = rewriteValueClassExpr(val, varTypes, view, localValueClasses);
+					if (retTy != null) rv = wrapIfValueClassMismatch(rv, retTy, varTypes, view, localValueClasses);
+					SReturn(rv, sp);
+				}
+			case SLocal(name, ty, mut, init, sp):
+				var nextInit = if (init == null) null else {
+					var ri = rewriteValueClassExpr(init, varTypes, view, localValueClasses);
+					if (ty != null) ri = wrapIfValueClassMismatch(ri, ty, varTypes, view, localValueClasses);
+					ri;
+				};
+				if (ty != null) varTypes.set(name, ty);
+				SLocal(name, ty, mut, nextInit, sp);
+			case SAssign(lhs, op, rhs, sp):
+				SAssign(rewriteValueClassExpr(lhs, varTypes, view, localValueClasses), op, rewriteValueClassExpr(rhs, varTypes, view, localValueClasses), sp);
+			case SExpr(e, sp):
+				SExpr(rewriteValueClassExpr(e, varTypes, view, localValueClasses), sp);
+			case SBlock(stmts, sp):
+				SBlock([for (st in stmts) rewriteValueClassStmt(st, retTy, varTypes, view, localValueClasses)], sp);
+			case SIf(cond, tBody, eBody, sp):
+				SIf(
+					rewriteValueClassExpr(cond, varTypes, view, localValueClasses),
+					[for (st in tBody) rewriteValueClassStmt(st, retTy, varTypes, view, localValueClasses)],
+					eBody != null ? [for (st in eBody) rewriteValueClassStmt(st, retTy, varTypes, view, localValueClasses)] : null,
+					sp
+				);
+			case SWhile(cond, body, sp):
+				SWhile(
+					rewriteValueClassExpr(cond, varTypes, view, localValueClasses),
+					[for (st in body) rewriteValueClassStmt(st, retTy, varTypes, view, localValueClasses)],
+					sp
+				);
+			case SForIter(n, it, body, sp):
+				SForIter(
+					n,
+					rewriteValueClassExpr(it, varTypes, view, localValueClasses),
+					[for (st in body) rewriteValueClassStmt(st, retTy, varTypes, view, localValueClasses)],
+					sp
+				);
+			case SForRange(n, st, en, inc, body, sp):
+				SForRange(
+					n,
+					rewriteValueClassExpr(st, varTypes, view, localValueClasses),
+					rewriteValueClassExpr(en, varTypes, view, localValueClasses),
+					inc,
+					[for (b in body) rewriteValueClassStmt(b, retTy, varTypes, view, localValueClasses)],
+					sp
+				);
+			case _:
+				stmt;
+		};
+	}
+
+	static function rewriteValueClassFunc(
+		fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (fn.body == null) return fn;
+		var varTypes = new Map<String, TType<KotlinTyExt>>();
+		for (p in fn.params) {
+			varTypes.set(p.name, p.ty);
+		}
+		var targetRetTy = fn.retType;
+		var nextBody = [for (st in fn.body) rewriteValueClassStmt(st, targetRetTy, varTypes, view, localValueClasses)];
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: nextBody,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function rewriteValueClassField(
+		f:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (f.init == null) return f;
+		var varTypes = new Map<String, TType<KotlinTyExt>>();
+		var ri = rewriteValueClassExpr(f.init, varTypes, view, localValueClasses);
+		ri = wrapIfValueClassMismatch(ri, f.ty, varTypes, view, localValueClasses);
+		return {
+			name: f.name,
+			ty: f.ty,
+			visibility: f.visibility,
+			mutability: f.mutability,
+			isStatic: f.isStatic,
+			init: ri,
+			span: f.span
+		};
+	}
+
+	static function wrapValueClassDecls(
+		decls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		view:Null<IrView>
+	):Void {
+		var localValueClasses = new Map<String, TType<KotlinTyExt>>();
+		for (d in decls) {
+			switch (d) {
+				case DExt(KDValueClass(vcName, _, _, vcUnder, _)):
+					localValueClasses.set(vcName, vcUnder);
+				case _:
+			}
+		}
+		var i = 0;
+		while (i < decls.length) {
+			decls[i] = switch (decls[i]) {
+				case DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, compMethods)):
+					DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, [for (m in compMethods) rewriteValueClassFunc(m, view, localValueClasses)]));
+				case DExt(KDObjectDecl(objName, objFields, objMethods)):
+					DExt(KDObjectDecl(
+						objName,
+						[for (f in objFields) rewriteValueClassField(f, view, localValueClasses)],
+						[for (m in objMethods) rewriteValueClassFunc(m, view, localValueClasses)]
+					));
+				case DClass(cs):
+					DClass({
+						fullName: cs.fullName,
+						name: cs.name,
+						visibility: cs.visibility,
+						isValueType: cs.isValueType,
+						isDataClass: cs.isDataClass,
+						isFinal: cs.isFinal,
+						typeParams: cs.typeParams,
+						superType: cs.superType,
+						interfaces: cs.interfaces,
+						ctor: cs.ctor != null ? rewriteValueClassFunc(cs.ctor, view, localValueClasses) : null,
+						fields: [for (f in cs.fields) rewriteValueClassField(f, view, localValueClasses)],
+						methods: [for (m in cs.methods) rewriteValueClassFunc(m, view, localValueClasses)],
+						statics: [for (f in cs.statics) rewriteValueClassField(f, view, localValueClasses)],
+						staticMethods: [for (m in cs.staticMethods) rewriteValueClassFunc(m, view, localValueClasses)],
+						span: cs.span
+					});
+				case DFunc(fn):
+					DFunc(rewriteValueClassFunc(fn, view, localValueClasses));
+				case other:
+					other;
+			};
+			i = i + 1;
 		}
 	}
 }

@@ -18,6 +18,7 @@ import brbr.targets.ts.ast.TsExt.TsTyExt;
 import brbr.targets.ts.ast.TsPrinterDecl;
 import brbr.targets.ts.lower.TsLowerControlAndDecl.TsLowerCtx;
 import brbr.targets.ts.ExternBindings;
+import brbr.targets.ts.TsTestBinding;
 import brbr.targets.ts.passes.TsAstPasses;
 import haxe.ds.StringMap;
 
@@ -652,7 +653,7 @@ class TsAstPipeline {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
-						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
+						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls)) {
 							var refName = ExternBindings.referenceName(cls);
 							out.push({
 								fullName: cls.fullName,
@@ -2190,7 +2191,7 @@ class TsAstPipeline {
 				while (di < mod.decls.length) {
 					switch (mod.decls[di]) {
 						case IDClass(cls):
-							if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
+							if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls)) {
 								var refName = ExternBindings.referenceName(cls);
 								if (refName != cls.name && !renames.exists(cls.name)) {
 									renames.set(cls.name, refName);

@@ -522,7 +522,7 @@ class TsCompiler {
 			sink.write("package.json", renderPackageJson(ctx, emittedPaths, emittedRuntimePath));
 		} else if (emittedPaths.length > 0) {
 			var manifestPaths = emittedPaths.copy();
-			manifestPaths.sort(Reflect.compare);
+			manifestPaths.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
 			sink.write("_GeneratedFiles.txt", manifestPaths.join("\n") + "\n");
 		}
 	}
