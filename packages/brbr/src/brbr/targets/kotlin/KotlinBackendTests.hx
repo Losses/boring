@@ -838,7 +838,7 @@ class KotlinBackendTests {
 		var code = res.sink.get("app/ColUtil.kt");
 		assert(code != null, "ColUtil.kt emitted");
 		var c = code != null ? code : "";
-		assert(contains(c, "arr.add(0, 42)"), "Array.insert lowers to MutableList.add(pos, item)");
+		assert(contains(c, "__ins_l.add(__ins_i, 42)"), "Array.insert lowers to clamped MutableList.add(pos, item)");
 		assert(contains(c, "mapBuilder(::compareStrings)"), "mapBuilder wraps compareStrings as function ref");
 	}
 
@@ -1745,7 +1745,7 @@ class KotlinBackendTests {
 			assert(contains(kt, "HashMap<String, Int>"), "StringMap<Int> maps to HashMap<String, Int>: " + kt);
 			assert(!contains(kt, "StringMap<Int>"), "no raw StringMap<Int> emitted: " + kt);
 			assert(contains(kt, "else -> \"other\""), "wildcard null switch arm emits else ->: " + kt);
-			assert(contains(kt, "s.substring(6, 6 + 6)"), "substr(6, 6) lowers to substring(6, 6 + 6): " + kt);
+			assert(contains(kt, "boring.runtime.FPHelper.substr(s, 6, 6)"), "substr(6, 6) lowers to FPHelper.substr(s, 6, 6): " + kt);
 			assert(contains(kt, "throw RuntimeException(\"boom\")"), "throw String wraps in RuntimeException: " + kt);
 			assert(contains(kt, "catch (e_ex: Throwable)"), "catch String lowers to catch Throwable: " + kt);
 			assert(contains(kt, "x * 2") && !contains(kt, "-> Unit"), "lambda unwraps return instead of emitting Unit: " + kt);
@@ -2114,7 +2114,7 @@ class KotlinBackendTests {
 			assert(!contains(kt, "Engine(m!!)") && !contains(kt, "Engine(m ?: "), "non-data class does not force-unwrap or elvis-coerce nullable ctor arg");
 			assert(!contains(kt, "d ?: \"\"") && !contains(kt, "d!!"), "data class does not coerce runtime nullable arg to empty string or !!");
 			assert(contains(kt, "if (__opt_arg_1 == null)"), "data class branches on nullability of defaulted arg");
-			assert(contains(kt, "startsWith(\"0x\", true)") && contains(kt, "toIntOrNull(16)"), "Std.parseInt handles 0x hex strings");
+			assert(contains(kt, "boring.runtime.FPHelper.parseInt("), "Std.parseInt lowers to FPHelper.parseInt");
 		}
 	}
 

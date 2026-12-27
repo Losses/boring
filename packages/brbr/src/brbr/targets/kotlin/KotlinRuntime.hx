@@ -252,6 +252,133 @@ object FPHelper {
         val mantissa = if (digits.length == 1) digits else digits.substring(0, 1) + \".\" + digits.substring(1)
         return (if (negative) \"-\" else \"\") + mantissa + \"e\" + (if (exponent >= 0) \"+\" else \"\") + exponent
     }
+
+    private fun isHaxeWs(c: Char): Boolean = c == ' ' || c == '\\t' || c == '\\n' || c == '\\r' || c == '\\u000b' || c == '\\u000c'
+
+    fun parseInt(raw: String): Int? {
+        var i = 0
+        while (i < raw.length && isHaxeWs(raw[i])) i++
+        if (i >= raw.length) return null
+        var neg = false
+        if (raw[i] == '-') { neg = true; i++ }
+        else if (raw[i] == '+') { i++ }
+        if (i >= raw.length) return null
+        val isHex = i + 1 < raw.length && raw[i] == '0' && (raw[i + 1] == 'x' || raw[i + 1] == 'X')
+        if (isHex) {
+            i += 2
+            if (i >= raw.length) return null
+            var acc = 0L
+            var hasDigit = false
+            while (i < raw.length) {
+                val c = raw[i]
+                val d = when {
+                    c in '0'..'9' -> c - '0'
+                    c in 'a'..'f' -> c - 'a' + 10
+                    c in 'A'..'F' -> c - 'A' + 10
+                    else -> break
+                }
+                hasDigit = true
+                acc = acc * 16L + d.toLong()
+                if (acc > 0x80000000L) return null
+                i++
+            }
+            if (!hasDigit) return null
+            while (i < raw.length && isHaxeWs(raw[i])) i++
+            if (i != raw.length) return null
+            if (neg) {
+                if (acc == 0x80000000L) return Int.MIN_VALUE
+                return (-acc).toInt()
+            } else {
+                if (acc > Int.MAX_VALUE.toLong()) return null
+                return acc.toInt()
+            }
+        }
+        var acc = 0L
+        var hasDigit = false
+        while (i < raw.length && raw[i] in '0'..'9') {
+            hasDigit = true
+            acc = acc * 10L + (raw[i] - '0').toLong()
+            if (acc > 0x80000000L) return null
+            i++
+        }
+        if (!hasDigit) return null
+        while (i < raw.length && isHaxeWs(raw[i])) i++
+        if (i != raw.length) return null
+        if (neg) {
+            if (acc == 0x80000000L) return Int.MIN_VALUE
+            return (-acc).toInt()
+        } else {
+            if (acc > Int.MAX_VALUE.toLong()) return null
+            return acc.toInt()
+        }
+    }
+
+    fun parseFloat(raw: String): Double {
+        var i = 0
+        while (i < raw.length && isHaxeWs(raw[i])) i++
+        var j = raw.length
+        while (j > i && isHaxeWs(raw[j - 1])) j--
+        if (i >= j) return Double.NaN
+        val s = raw.substring(i, j)
+        val n = s.length
+        var p = 0
+        if (s[p] == '+' || s[p] == '-') p++
+        var digits = 0
+        while (p < n && s[p] in '0'..'9') { digits++; p++ }
+        if (p < n && s[p] == '.') {
+            p++
+            while (p < n && s[p] in '0'..'9') { digits++; p++ }
+        }
+        if (digits == 0) return Double.NaN
+        if (p < n && (s[p] == 'e' || s[p] == 'E')) {
+            p++
+            if (p < n && (s[p] == '+' || s[p] == '-')) p++
+            var expDigits = 0
+            while (p < n && s[p] in '0'..'9') { expDigits++; p++ }
+            if (expDigits == 0) return Double.NaN
+        }
+        if (p != n) return Double.NaN
+        return s.toDoubleOrNull() ?: Double.NaN
+    }
+
+    fun parseFloat32(raw: String): Float {
+        val d = parseFloat(raw)
+        return d.toFloat()
+    }
+
+    fun charCodeAt(s: String, index: Int): Int? {
+        if (index < 0 || index >= s.length) return null
+        return s[index].code
+    }
+
+    fun fastCodeAt(s: String, index: Int): Int {
+        if (index < 0 || index >= s.length) return -1
+        return s[index].code
+    }
+
+    fun substr(s: String, pos: Int, len: Int? = null): String {
+        val n = s.length
+        var p = if (pos < 0) n + pos else pos
+        if (p < 0) p = 0
+        if (p >= n) return \"\"
+        if (len == null) return s.substring(p)
+        if (len <= 0) return \"\"
+        val end = (p + len).coerceAtMost(n)
+        return s.substring(p, end)
+    }
+
+    fun substring(s: String, startIndex: Int, endIndex: Int? = null): String {
+        val n = s.length
+        var a = if (startIndex < 0) 0 else if (startIndex > n) n else startIndex
+        if (endIndex == null) return s.substring(a)
+        var b = if (endIndex < 0) 0 else if (endIndex > n) n else endIndex
+        if (a > b) {
+            val tmp = a
+            a = b
+            b = tmp
+        }
+        return s.substring(a, b)
+    }
 }
 
 ", "__REAL__", real), "__I32TOFLOAT__", i32ToFloatBody);
@@ -372,7 +499,10 @@ object Fs {
         return try {
             val file = File(path)
             if (!file.exists()) {
-                return BoringResult.Ok(true)
+                return BoringResult.Err(FsError.NotFound(\"deleteTree\", path, \"Path not found: \" + path))
+            }
+            if (!file.isDirectory) {
+                return BoringResult.Err(FsError.NotDirectory(\"deleteTree\", path, \"Not a directory: \" + path))
             }
             if (!file.deleteRecursively()) {
                 return BoringResult.Err(FsError.Other(\"deleteTree\", path, \"Failed to delete tree: \" + path))
@@ -456,6 +586,74 @@ object Fs {
             BoringResult.Ok(true)
         } catch (e: Exception) {
             BoringResult.Err(fsErr(\"makeDirs\", path, e))
+        }
+    }
+    fun appendText(path: String, content: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            file.parentFile?.mkdirs()
+            file.appendText(content, Charsets.UTF_8)
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"appendText\", path, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"appendText\", path, e))
+        }
+    }
+    fun deleteFile(path: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            if (!file.exists()) {
+                return BoringResult.Err(FsError.NotFound(\"deleteFile\", path, \"File does not exist\"))
+            }
+            if (file.isDirectory) {
+                return BoringResult.Err(FsError.IsDirectory(\"deleteFile\", path, \"Is a directory\"))
+            }
+            if (!file.delete()) {
+                return BoringResult.Err(FsError.Other(\"deleteFile\", path, \"Failed to delete file: \" + path))
+            }
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteFile\", path, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"deleteFile\", path, e))
+        }
+    }
+    fun deleteTree(path: String): BoringResult<Boolean, FsError> {
+        return try {
+            val file = File(path)
+            if (!file.exists()) {
+                return BoringResult.Err(FsError.NotFound(\"deleteTree\", path, \"Path not found: \" + path))
+            }
+            if (!file.isDirectory) {
+                return BoringResult.Err(FsError.NotDirectory(\"deleteTree\", path, \"Not a directory: \" + path))
+            }
+            if (!file.deleteRecursively()) {
+                return BoringResult.Err(FsError.Other(\"deleteTree\", path, \"Failed to delete tree: \" + path))
+            }
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteTree\", path, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"deleteTree\", path, e))
+        }
+    }
+    fun rename(src: String, dst: String): BoringResult<Boolean, FsError> {
+        return try {
+            val from = File(src)
+            if (!from.exists()) {
+                return BoringResult.Err(FsError.NotFound(\"rename\", src, \"File does not exist\"))
+            }
+            val to = File(dst)
+            to.parentFile?.mkdirs()
+            if (!from.renameTo(to)) {
+                return BoringResult.Err(FsError.Other(\"rename\", src, \"Failed to rename to: \" + dst))
+            }
+            BoringResult.Ok(true)
+        } catch (e: SecurityException) {
+            BoringResult.Err(FsError.PermissionDenied(\"rename\", src, e.message ?: \"Permission denied\"))
+        } catch (e: Exception) {
+            BoringResult.Err(fsErr(\"rename\", src, e))
         }
     }
 }
@@ -764,6 +962,13 @@ ${expectErrMethod}    fun equals(expected: Boolean?, actual: Boolean?, message: 
         }
     }
 
+    fun equals(expected: ByteArray?, actual: ByteArray?, message: String? = null) {
+        val same = if (expected == null || actual == null) expected === actual else expected.contentEquals(actual)
+        if (!same) {
+            TestCore.reportFailure(message ?: "", expected?.contentToString() ?: "null", actual?.contentToString() ?: "null")
+        }
+    }
+
     fun equals(expected: Any?, actual: Any?, message: String? = null) {
         if (expected != actual) {
             TestCore.reportFailure(message ?: "", expected?.toString() ?: "null", actual?.toString() ?: "null")
@@ -987,6 +1192,7 @@ private fun <K> defaultSortedCompare(a: K, b: K): Int {
     if (b == null) return 1
     if (a is Int && b is Int) return if (a < b) -1 else if (a > b) 1 else 0
     if (a is String && b is String) return a.compareTo(b)
+    if (a is List<*> && b is List<*>) return SortedTable.compareLists(a, b)
     if (a is Comparable<*> && b is Comparable<*>) {
         return try {
             (a as Comparable<Any?>).compareTo(b)
@@ -1094,7 +1300,7 @@ class SortedMapTable<K, V>(
         if (fastKind == 3.toByte() && key is Int) return if (singleIntKey == key) 0 else -1
         if (fastKind == 4.toByte() && key is String) return if (keysList[0] == key) 0 else -1
         if (fastKind == 1.toByte() && key is Int) {
-            val arr = intKeys!!
+            val arr = intKeys ?: return -1
             var lo = 0
             var hi = sz - 1
             while (lo <= hi) {
@@ -1107,7 +1313,7 @@ class SortedMapTable<K, V>(
             return -1
         }
         if (fastKind == 2.toByte() && key is String) {
-            val arr = strKeys!!
+            val arr = strKeys ?: return -1
             var lo = 0
             var hi = sz - 1
             while (lo <= hi) {
@@ -1356,7 +1562,7 @@ class SortedSetTable<K>(
         if (fastKind == 3.toByte() && key is Int) return singleIntKey == key
         if (fastKind == 4.toByte() && key is String) return items[0] == key
         if (fastKind == 1.toByte() && key is Int) {
-            val arr = intKeys!!
+            val arr = intKeys ?: return false
             if (sz == 1) return arr[0] == key
             var lo = 0
             var hi = sz - 1
@@ -1370,7 +1576,7 @@ class SortedSetTable<K>(
             return false
         }
         if (fastKind == 2.toByte() && key is String) {
-            val arr = strKeys!!
+            val arr = strKeys ?: return false
             var lo = 0
             var hi = sz - 1
             while (lo <= hi) {
@@ -1506,6 +1712,20 @@ object SortedSet {
 object SortedTable {
     fun compareInts(a: Int, b: Int): Int = a.compareTo(b)
     fun compareStrings(a: String, b: String): Int = a.compareTo(b)
+    fun compareLists(a: List<Any?>, b: List<Any?>): Int {
+        val n = minOf(a.size, b.size)
+        for (i in 0 until n) {
+            val c = defaultSortedCompare(a[i], b[i])
+            if (c != 0) return c
+        }
+        return a.size.compareTo(b.size)
+    }
+    fun compareNullable(a: Any?, b: Any?): Int {
+        if (a == null && b == null) return 0
+        if (a == null) return -1
+        if (b == null) return 1
+        return defaultSortedCompare(a, b)
+    }
     fun <K, V> mapBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedMapTableBuilder<K, V> = SortedMapTableBuilder(compare)
     fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K> = SortedSetTableBuilder(compare)
 }

@@ -695,6 +695,20 @@ class PipelineExpandPass {
 		var innerElemTy = ExprNorm.arrayElementType(subTy, symtab);
 		var elemReadTy = innerElemTy != null ? innerElemTy : TError;
 		var subInit = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		switch (subInit.kind) {
+			case EReturn(v) if (v != null):
+				subInit = v;
+			case EBlock(stmts) if (stmts.length > 0):
+				var last = stmts[stmts.length - 1];
+				switch (last.kind) {
+					case EReturn(v) if (v != null):
+						var nextStmts = stmts.copy();
+						nextStmts[nextStmts.length - 1] = v;
+						subInit = {kind: EBlock(nextStmts), ty: subInit.ty, span: subInit.span, floatRole: subInit.floatRole, useMode: subInit.useMode};
+					case _:
+				}
+			case _:
+		}
 		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mkArrayRead(mkLocal(sub, span), mkLocal(innerIdx, span), elemReadTy, span)], TVoid, span);
 		var innerLoop = mkRangeFor(innerIdx, mkInt(0, span), mkField(mkLocal(sub, span), "length", TInt(32), span), pushStmt, span);
 		var outerBody = mkBlock([

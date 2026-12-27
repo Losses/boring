@@ -291,7 +291,19 @@ class KotlinLowerControlAndDecl {
 				var escF = KotlinNameEscape.escape(sf.name);
 				var aField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("a"), selfTy, sf.span), escF), ctx.lowerType(sf.ty), sf.span);
 				var bField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("b"), selfTy, sf.span), escF), ctx.lowerType(sf.ty), sf.span);
-				var cmpExpr = CoreAst.mkExpr(ECall(TCTMethod(aField, "compareTo"), [bField]), CoreAst.int32Type(), sf.span);
+				var cmpExpr = switch (unwrapIrTypeForOrd(sf.ty)) {
+					case TEnum(_, _):
+						var aOrd = CoreAst.mkExpr(EField(aField, "ordinal"), CoreAst.int32Type(), sf.span);
+						var bOrd = CoreAst.mkExpr(EField(bField, "ordinal"), CoreAst.int32Type(), sf.span);
+						CoreAst.mkExpr(ECall(TCTMethod(aOrd, "compareTo"), [bOrd]), CoreAst.int32Type(), sf.span);
+					case TClass("Array", _)
+						| TAbstract("haxe.ds.ReadOnlyArray" | "ReadOnlyArray" | "std.ReadOnlyArray", _, _):
+						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.SortedTable.compareLists", null), [aField, bField]), CoreAst.int32Type(), sf.span);
+					case TNull(_):
+						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.SortedTable.compareNullable", null), [aField, bField]), CoreAst.int32Type(), sf.span);
+					case _:
+						CoreAst.mkExpr(ECall(TCTMethod(aField, "compareTo"), [bField]), CoreAst.int32Type(), sf.span);
+				};
 				var cVarName = "c" + Std.string(sfi);
 				cmpBody.push(SLocal(cVarName, CoreAst.int32Type(), TMFinal, cmpExpr, sf.span));
 				var cIdent = CoreAst.mkExpr(EIdent(cVarName), CoreAst.int32Type(), sf.span);
@@ -573,7 +585,7 @@ class KotlinLowerControlAndDecl {
 				SBlock([], expr.span);
 			case EBinOp(BOAssign, lhs, rhs):
 				switch (lhs.kind) {
-					case EArray(arrExpr, idxExpr) if (isNullableElemArrayType(arrExpr.ty)):
+					case EArray(arrExpr, idxExpr) if (arrayGrowDefault(arrExpr.ty, ctx.lowerType, lhs.span) != null):
 						var loweredArr = ctx.lowerExpr(arrExpr);
 						var loweredIdx = ctx.lowerExpr(idxExpr);
 						var loweredRhs = ctx.lowerExpr(rhs);
@@ -581,8 +593,9 @@ class KotlinLowerControlAndDecl {
 						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
 						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
 						var cond = CoreAst.mkExpr(EBinary(TBLtEq, arrSize, idxIdent), CoreAst.boolType(), lhs.span);
-						var addNull = CoreAst.mkExpr(
-							ECall(TCTMethod(arrIdent, "add"), [CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(CoreAst.unitType()), lhs.span)]),
+						var defaultElem = arrayGrowDefault(arrExpr.ty, ctx.lowerType, lhs.span);
+						var addDefault = CoreAst.mkExpr(
+							ECall(TCTMethod(arrIdent, "add"), [defaultElem]),
 							CoreAst.boolType(),
 							lhs.span
 						);
@@ -590,8 +603,25 @@ class KotlinLowerControlAndDecl {
 						SBlock([
 							SLocal("_arr", ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
 							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
-							SWhile(cond, [SExpr(addNull, lhs.span)], lhs.span),
+							SWhile(cond, [SExpr(addDefault, lhs.span)], lhs.span),
 							SAssign(elemSet, null, loweredRhs, expr.span)
+						], expr.span);
+					case EArray(arrExpr, idxExpr):
+						var loweredArr = ctx.lowerExpr(arrExpr);
+						var loweredIdx = ctx.lowerExpr(idxExpr);
+						var loweredRhs = KotlinLowerExpr.coerceRecordLitToTargetType(ctx.lowerExpr(rhs), lhs.ty, ctx.lowerType(lhs.ty), ctx.lowerType, ctx.view);
+						var arrIdent = CoreAst.mkExpr(EIdent("_arr"), ctx.lowerType(arrExpr.ty), lhs.span);
+						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
+						var valIdent = CoreAst.mkExpr(EIdent("_val"), ctx.lowerType(lhs.ty), rhs.span);
+						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
+						var isAppend = CoreAst.mkExpr(EBinary(TBEq, idxIdent, arrSize), CoreAst.boolType(), lhs.span);
+						var addCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "add"), [valIdent]), CoreAst.boolType(), lhs.span);
+						var elemSet = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), ctx.lowerType(lhs.ty), lhs.span);
+						SBlock([
+							SLocal("_arr", ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
+							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
+							SLocal("_val", ctx.lowerType(lhs.ty), TMFinal, loweredRhs, rhs.span),
+							SIf(isAppend, [SExpr(addCall, lhs.span)], [SAssign(elemSet, null, valIdent, expr.span)], expr.span)
 						], expr.span);
 					case _:
 						var kLhs = ctx.lowerExpr(lhs);
@@ -1743,28 +1773,45 @@ class KotlinLowerControlAndDecl {
 		return true;
 	}
 
+	static function unwrapIrTypeForOrd(ty:IrType):IrType {
+		var cur = ty;
+		while (true) {
+			switch (cur) {
+				case TTypeRef(target): cur = target;
+				case TTypedef(_, _, _, target): cur = target;
+				case _: return cur;
+			}
+		}
+	}
+
 	static function isIrTypeOrderable(ty:Null<IrType>, view:Null<IrView>, visiting:Array<String>):Bool {
 		if (ty == null) {
 			return false;
 		}
-		return switch (ty) {
+		return switch (unwrapIrTypeForOrd(ty)) {
 			case TInt(_) | TBool | TString:
 				true;
 			case TFloat(_):
 				false;
-			case TAbstract(fullName, _, underlying):
+			case TAbstract(fullName, params, underlying):
 				switch (fullName) {
 					case "Int" | "StdTypes.Int" | "Int8" | "std.Int8" | "Int16" | "std.Int16" | "Int32" | "std.Int32"
 						| "Int64" | "std.Int64" | "haxe.Int64" | "UInt" | "StdTypes.UInt" | "UInt8" | "std.UInt8"
 						| "UInt16" | "std.UInt16" | "UInt32" | "std.UInt32" | "UInt64" | "std.UInt64" | "Bool" | "Char" | "std.Char":
 						true;
+					case "haxe.ds.ReadOnlyArray" | "ReadOnlyArray" | "std.ReadOnlyArray":
+						params.length == 1 && isIrTypeOrderable(params[0], view, visiting);
 					case "Float" | "Float32" | "Float64" | "Single":
 						false;
 					case _:
 						isIrTypeOrderable(underlying, view, visiting);
 				}
-			case TClass("Array", _):
-				false;
+			case TClass("Array", params):
+				params.length == 1 && isIrTypeOrderable(params[0], view, visiting);
+			case TEnum(_, _):
+				true;
+			case TNull(inner):
+				isIrTypeOrderable(inner, view, visiting);
 			case TClass(fullName, _):
 				if (view == null) {
 					false;
@@ -1797,6 +1844,37 @@ class KotlinLowerControlAndDecl {
 				isIrTypeOrderable(target, view, visiting);
 			case _:
 				false;
+		};
+	}
+
+	static function arrayGrowDefault(ty:Null<IrType>, lowerType:IrType -> TType<KotlinTyExt>, span:IrSpan):Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		if (ty == null) {
+			return null;
+		}
+		return switch (ty) {
+			case TClass("Array", params) | TClass("MutableList", params) if (params.length == 1):
+				if (isNullableIrType(params[0])) {
+					CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(CoreAst.unitType()), span);
+				} else {
+					switch (params[0]) {
+						case TInt(_) | TClass("Int", _):
+							CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+						case TFloat(_) | TClass("Float", _):
+							var ft = lowerType(params[0]);
+							var bits = switch (ft) { case TTyNamed(_, _) | _: 64; };
+							CoreAst.mkExpr(ELit(TLFloat("0.0", bits)), ft, span);
+						case TBool | TClass("Bool", _):
+							CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), span);
+						case TString | TClass("String", _):
+							CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), span);
+						case _:
+							null;
+					}
+				}
+			case TTypeRef(target) | TTypedef(_, _, _, target):
+				arrayGrowDefault(target, lowerType, span);
+			case _:
+				null;
 		};
 	}
 

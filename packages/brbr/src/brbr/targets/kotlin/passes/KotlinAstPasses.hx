@@ -190,6 +190,8 @@ class KotlinAstPasses {
 		for (sm in s.staticMethods) {
 			nextStaticMethods.push(optimizeFunc(sm));
 		}
+		var nextCtor = s.ctor == null ? null : optimizeFunc(s.ctor);
+		var widenedFields = widenNullableCtorFields(nextCtor, nextFields, nextMethods);
 		return {
 			fullName: s.fullName,
 			name: s.name,
@@ -200,9 +202,9 @@ class KotlinAstPasses {
 			typeParams: s.typeParams,
 			superType: s.superType,
 			interfaces: s.interfaces,
-			ctor: s.ctor == null ? null : optimizeFunc(s.ctor),
-			fields: nextFields,
-			methods: nextMethods,
+			ctor: widenedFields.ctor,
+			fields: widenedFields.fields,
+			methods: widenedFields.methods,
 			statics: nextStatics,
 			staticMethods: nextStaticMethods,
 			span: s.span
@@ -234,13 +236,18 @@ class KotlinAstPasses {
 	private static function optimizeFunc(
 		fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
 	):TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var nextBody = fn.body == null ? null : optimizeBody(fn.body);
+		if (nextBody != null) {
+			nextBody = propagateCoalescedParams(nextBody, fn.params);
+		}
+		var widenedRet = widenSafeReturnCall(fn.params, fn.retType, nextBody);
 		return {
 			name: fn.name,
 			visibility: fn.visibility,
 			typeParams: fn.typeParams,
 			params: fn.params,
-			retType: fn.retType,
-			body: fn.body == null ? null : optimizeBody(fn.body),
+			retType: widenedRet.retType,
+			body: widenedRet.body,
 			isStatic: fn.isStatic,
 			isAsync: fn.isAsync,
 			isOverride: fn.isOverride,
@@ -1303,6 +1310,14 @@ class KotlinAstPasses {
 
 	// ---- Pass 4: Smart-cast narrowing & null-initialized local dereference ----
 
+	private static function isNonNullConstLit(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLNull): false;
+			case ELit(_): true;
+			case _: false;
+		};
+	}
+
 	private static function extractNullCheckVar(
 		cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		wantNotNull:Bool
@@ -1315,6 +1330,16 @@ class KotlinAstPasses {
 					case [ELit(TLNull), EIdent(name)]: name;
 					case _: null;
 				}
+			case EBinary(TBEq, left, right) if (wantNotNull):
+				switch [left.kind, right.kind] {
+					case [EIdent(name), _] if (isNonNullConstLit(right)): name;
+					case [_, EIdent(name)] if (isNonNullConstLit(left)): name;
+					case _: null;
+				}
+			case EBinary(TBBoolOr, left, right) if (wantNotNull):
+				var lName = extractNullCheckVar(left, true);
+				var rName = extractNullCheckVar(right, true);
+				(lName != null && lName == rName) ? lName : null;
 			case _: null;
 		};
 	}
@@ -1850,5 +1875,273 @@ class KotlinAstPasses {
 						CoreAst.mkExpr(EExt(KEArrayGet(narrowNullSafetyExpr(recv, narrowed, nullInits, forcedNotNull), narrowNullSafetyExpr(index, narrowed, nullInits, forcedNotNull))), expr.ty, expr.span);
 				}
 		};
+	}
+
+	private static function unwrapNotNullExpr(
+		e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (e.kind) {
+			case EExt(KENotNull(inner)): unwrapNotNullExpr(inner);
+			case _: e;
+		};
+	}
+
+	private static function propagateCoalescedParams(
+		body:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		params:Array<TParam<KotlinTyExt>>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		if (body.length < 2 || params.length == 0) return body;
+		var paramSet = new haxe.ds.StringMap<Bool>();
+		for (p in params) {
+			if (!isKotlinNonNullTy(p.ty)) paramSet.set(p.name, true);
+		}
+		if (!paramSet.keys().hasNext()) return body;
+		var resolved = new haxe.ds.StringMap<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (st in body) {
+			switch (st) {
+				case SLocal(lName, lTy, lMut, lInit, lSpan) if (lInit != null):
+					var core = unwrapNotNullExpr(lInit);
+					switch (core.kind) {
+						case EExt(KEElvis(left, right)):
+							var newRight = switch (right.kind) {
+								case EIdent(rn) if (resolved.exists(rn)): resolved.get(rn);
+								case _: right;
+							};
+							var changed = newRight != right;
+							var newInit = changed
+								? CoreAst.mkExpr(EExt(KEElvis(left, newRight)), isKotlinNonNullTy(newRight.ty) ? newRight.ty : core.ty, core.span)
+								: lInit;
+							out.push(SLocal(lName, lTy, lMut, newInit, lSpan));
+							switch (left.kind) {
+								case EIdent(ln) if (paramSet.exists(ln) && !resolved.exists(ln) && isKotlinNonNullTy(lTy)):
+									resolved.set(ln, CoreAst.mkExpr(EIdent(lName), lTy, lSpan));
+								case _:
+							}
+						case _:
+							out.push(st);
+					}
+				case SAssign(lhs, null, rhs, aSpan):
+					var core = unwrapNotNullExpr(rhs);
+					switch (core.kind) {
+						case EExt(KEElvis(left, right)):
+							var newRight = switch (right.kind) {
+								case EIdent(rn) if (resolved.exists(rn)): resolved.get(rn);
+								case _: right;
+							};
+							var changed = newRight != right;
+							var newRhs = changed
+								? CoreAst.mkExpr(EExt(KEElvis(left, newRight)), isKotlinNonNullTy(newRight.ty) ? newRight.ty : core.ty, core.span)
+								: rhs;
+							out.push(SAssign(lhs, null, newRhs, aSpan));
+							switch (left.kind) {
+								case EIdent(ln) if (paramSet.exists(ln) && !resolved.exists(ln)):
+									switch (lhs.kind) {
+										case EField({kind: EIdent("this")}, _) if (isKotlinNonNullTy(lhs.ty)):
+											resolved.set(ln, lhs);
+										case _:
+									}
+								case _:
+							}
+						case _:
+							out.push(st);
+					}
+				case _:
+					out.push(st);
+			}
+		}
+		return out;
+	}
+
+	private static function widenSafeReturnCall(
+		params:Array<TParam<KotlinTyExt>>,
+		retType:TType<KotlinTyExt>,
+		body:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>>
+	):{retType:TType<KotlinTyExt>, body:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>>} {
+		if (body == null || body.length == 0 || params.length == 0) {
+			return {retType: retType, body: body};
+		}
+		var nullableParams = new haxe.ds.StringMap<Bool>();
+		for (p in params) {
+			if (!isKotlinNonNullTy(p.ty)) nullableParams.set(p.name, true);
+		}
+		if (!nullableParams.keys().hasNext()) {
+			return {retType: retType, body: body};
+		}
+		var isStringRet = switch (retType) {
+			case TTyScalar(TSString) | TTyNullable(TTyScalar(TSString)): true;
+			case _: false;
+		};
+		var nextRet = retType;
+		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (st in body) {
+			switch (st) {
+				case SReturn(val, rSpan) if (val != null):
+					var rewritten = val;
+					switch (val.kind) {
+						case ECall(TCTMethod({kind: EExt(KENotNull(recv))}, mName), args):
+							var isNullableParam = switch (recv.kind) {
+								case EIdent(rn): nullableParams.exists(rn);
+								case _: false;
+							};
+							if (isNullableParam && (!isKotlinNonNullTy(retType) || (isStringRet && mName == "toString"))) {
+								if (isKotlinNonNullTy(nextRet)) {
+									nextRet = CoreAst.nullableType(nextRet);
+								}
+								var nullLit = CoreAst.mkExpr(ELit(TLNull), nextRet, rSpan);
+								var cond = CoreAst.mkExpr(EBinary(TBEq, recv, CoreAst.mkExpr(ELit(TLNull), recv.ty, recv.span)), CoreAst.boolType(), rSpan);
+								var safeCall = CoreAst.mkExpr(ECall(TCTMethod(recv, mName), args), val.ty, val.span);
+								rewritten = CoreAst.mkExpr(ECond(cond, nullLit, safeCall), nextRet, val.span);
+							}
+						case EBinary(TBAdd, {kind: ECall(TCTMethod({kind: EExt(KENotNull(recv))}, "toString"), [])}, rhs) if (isStringRet):
+							var isNullableParam = switch (recv.kind) {
+								case EIdent(rn): nullableParams.exists(rn);
+								case _: false;
+							};
+							if (isNullableParam) {
+								if (isKotlinNonNullTy(nextRet)) {
+									nextRet = CoreAst.nullableType(nextRet);
+								}
+								var nullLit = CoreAst.mkExpr(ELit(TLNull), nextRet, rSpan);
+								var cond = CoreAst.mkExpr(EBinary(TBEq, recv, CoreAst.mkExpr(ELit(TLNull), recv.ty, recv.span)), CoreAst.boolType(), rSpan);
+								var lhsCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "toString"), []), CoreAst.stringType(), val.span);
+								var concat = CoreAst.mkExpr(EBinary(TBAdd, lhsCall, rhs), CoreAst.stringType(), val.span);
+								rewritten = CoreAst.mkExpr(ECond(cond, nullLit, concat), nextRet, val.span);
+							}
+						case _:
+					}
+					out.push(SReturn(rewritten, rSpan));
+				case _:
+					out.push(st);
+			}
+		}
+		return {retType: nextRet, body: out};
+	}
+
+	private static function widenNullableCtorFields(
+		ctor:Null<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		methods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):{
+		ctor:Null<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		methods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	} {
+		if (ctor == null || ctor.body == null || ctor.params.length == 0) {
+			return {ctor: ctor, fields: fields, methods: methods};
+		}
+		var nullableParams = new haxe.ds.StringMap<Bool>();
+		for (p in ctor.params) {
+			if (!isKotlinNonNullTy(p.ty)) nullableParams.set(p.name, true);
+		}
+		if (!nullableParams.keys().hasNext()) {
+			return {ctor: ctor, fields: fields, methods: methods};
+		}
+		var widened = new haxe.ds.StringMap<Bool>();
+		var nextCtorBody = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (st in ctor.body) {
+			switch (st) {
+				case SAssign(lhs, null, {kind: EExt(KENotNull(inner))}, aSpan):
+					var fName:Null<String> = switch (lhs.kind) {
+						case EField({kind: EIdent("this")}, n): n;
+						case _: null;
+					};
+					var pName:Null<String> = switch (inner.kind) {
+						case EIdent(n): n;
+						case _: null;
+					};
+					if (fName != null && pName != null && nullableParams.exists(pName)) {
+						widened.set(fName, true);
+						var widenedLhs = isKotlinNonNullTy(lhs.ty)
+							? CoreAst.mkExpr(lhs.kind, CoreAst.nullableType(lhs.ty), lhs.span)
+							: lhs;
+						nextCtorBody.push(SAssign(widenedLhs, null, inner, aSpan));
+					} else {
+						nextCtorBody.push(st);
+					}
+				case _:
+					nextCtorBody.push(st);
+			}
+		}
+		if (!widened.keys().hasNext()) {
+			return {ctor: ctor, fields: fields, methods: methods};
+		}
+		var nextFields = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (f in fields) {
+			if (widened.exists(f.name) && isKotlinNonNullTy(f.ty)) {
+				nextFields.push({
+					name: f.name,
+					ty: CoreAst.nullableType(f.ty),
+					visibility: f.visibility,
+					mutability: f.mutability,
+					isStatic: f.isStatic,
+					init: f.init,
+					span: f.span
+				});
+			} else {
+				nextFields.push(f);
+			}
+		}
+		var nextMethods = new Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (m in methods) {
+			var nextRet = m.retType;
+			var nextBody = m.body;
+			if (nextBody != null) {
+				var outB = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				for (st in nextBody) {
+					switch (st) {
+						case SReturn(val, rSpan) if (val != null):
+							switch (val.kind) {
+								case ECall(TCTMethod(recv, mName), args):
+									var isWidenedRecv = switch (recv.kind) {
+										case EField({kind: EIdent("this")}, fn): widened.exists(fn);
+										case _: false;
+									};
+									if (isWidenedRecv) {
+										if (isKotlinNonNullTy(nextRet)) {
+											nextRet = CoreAst.nullableType(nextRet);
+										}
+										var nullLit = CoreAst.mkExpr(ELit(TLNull), nextRet, rSpan);
+										var cond = CoreAst.mkExpr(EBinary(TBEq, recv, CoreAst.mkExpr(ELit(TLNull), recv.ty, recv.span)), CoreAst.boolType(), rSpan);
+										var call = CoreAst.mkExpr(ECall(TCTMethod(recv, mName), args), val.ty, val.span);
+										outB.push(SReturn(CoreAst.mkExpr(ECond(cond, nullLit, call), nextRet, val.span), rSpan));
+									} else {
+										outB.push(st);
+									}
+								case _:
+									outB.push(st);
+							}
+						case _:
+							outB.push(st);
+					}
+				}
+				nextBody = outB;
+			}
+			nextMethods.push({
+				name: m.name,
+				visibility: m.visibility,
+				typeParams: m.typeParams,
+				params: m.params,
+				retType: nextRet,
+				body: nextBody,
+				isStatic: m.isStatic,
+				isAsync: m.isAsync,
+				isOverride: m.isOverride,
+				span: m.span
+			});
+		}
+		var nextCtor:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			name: ctor.name,
+			visibility: ctor.visibility,
+			typeParams: ctor.typeParams,
+			params: ctor.params,
+			retType: ctor.retType,
+			body: nextCtorBody,
+			isStatic: ctor.isStatic,
+			isAsync: ctor.isAsync,
+			isOverride: ctor.isOverride,
+			span: ctor.span
+		};
+		return {ctor: nextCtor, fields: nextFields, methods: nextMethods};
 	}
 }
