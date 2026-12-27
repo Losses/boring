@@ -16,24 +16,29 @@ import beep.TyperSymbols;
 
 /**
  * CLI driver for Beep verification (pure Boring):
- * Lexer.tokenize -> Parser.parse -> (TyperSymbols -> Typer -> TyperLowerSync -> BirToBbc
- * for pure-sync self-contained modules, BbcWriter.emitDefault fallback for async/external)
- * -> BbcReader.read round-trip.
+ * Default mode (strict sync): Lexer.tokenize -> Parser.parse -> TyperSymbols
+ * -> Typer -> TyperLowerSync -> BirToBbc -> BbcReader.read round-trip.
+ * Explicit `--parse-only` mode: Lexer.tokenize -> Parser.parse
+ * -> BbcWriter.emitDefault -> BbcReader.read round-trip.
  */
 class Main {
 	public static function main():Void {
 		var args = Process.args();
-		if (args.length == 0) {
-			Console.log("Usage: beep <file-or-dir> [...]");
-			Process.exit(2);
-			return;
-		}
-
+		var parseOnly = false;
 		var files:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
-			collectBeepFiles(args[i], files);
+			if (args[i] == "--parse-only") {
+				parseOnly = true;
+			} else {
+				collectBeepFiles(args[i], files);
+			}
 			i = i + 1;
+		}
+		if (args.length == 0) {
+			Console.log("Usage: beep [--parse-only] <file-or-dir> [...]");
+			Process.exit(2);
+			return;
 		}
 		sortStrings(files);
 
@@ -48,7 +53,7 @@ class Main {
 		i = 0;
 		while (i < files.length) {
 			var path = files[i];
-			if (processFile(path)) {
+			if (processFile(path, parseOnly)) {
 				passed = passed + 1;
 			} else {
 				failed = failed + 1;
@@ -109,7 +114,7 @@ class Main {
 		}
 	}
 
-	static function processFile(path:String):Bool {
+	static function processFile(path:String, parseOnly:Bool):Bool {
 		var src = "";
 		switch (Fs.readText(path)) {
 			case Ok(text): src = text;
@@ -143,15 +148,17 @@ class Main {
 		}
 		if (mod == null) return false;
 
-		// Route pure-sync self-contained modules through TyperSymbols -> Typer -> TyperLowerSync -> BirToBbc.
-		// Fall back to BbcWriter.emitDefault for modules with async syntax (flow/spawn/join/cancel)
-		// or external imports not loaded in single-file parse mode.
+		// Explicit `--parse-only` mode: validate Lexer -> Parser -> BbcWriter -> BbcReader round-trip.
+		// Default mode: strictly require TyperSymbols -> Typer -> TyperLowerSync -> BirToBbc.
 		var withSmap:Null<BbcEmitResult> = null;
 		var stripped:Null<BbcEmitResult> = null;
 		var usedBir = false;
 		var birErrMsg:String = "";
 
-		if (!hasAsyncDecls(mod) && mod.imports.length == 0) {
+		if (parseOnly) {
+			withSmap = BbcWriter.emitDefault(mod, true);
+			stripped = BbcWriter.emitDefault(mod, false);
+		} else if (!hasAsyncDecls(mod) && mod.imports.length == 0) {
 			var modName = (mod.name != null && mod.name.length > 0) ? mod.name.join(".") : deriveModuleName(path);
 			var inputs:Array<ModuleInput> = [{
 				file: path,
@@ -197,7 +204,7 @@ class Main {
 			}
 		}
 
-		if (!usedBir || withSmap == null || stripped == null) {
+		if ((!parseOnly && !usedBir) || withSmap == null || stripped == null) {
 			Console.log("FAIL " + path + " [parse-only]: " + (birErrMsg.length > 0 ? birErrMsg : "did not lower to BIR"));
 			return false;
 		}
@@ -248,7 +255,7 @@ class Main {
 
 		var sig8 = modWith.signatureHash.substr(0, 8);
 		var body8 = modWith.bodyHash.substr(0, 8);
-		var route = usedBir ? "bir" : "ast";
+		var route = parseOnly ? "parse-only" : "bir";
 		Console.log("PASS " + path + " [" + route + "]: decls=" + modWith.decls.length + " fns=" + modWith.functions.length + " bytes=" + withSmapNN.bytes.length + " sig=" + sig8 + " body=" + body8);
 		return true;
 	}

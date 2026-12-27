@@ -581,6 +581,9 @@ class KotlinCompiler {
 				}
 				roi = roi + 1;
 			}
+			var resPkg = ctx.definedValue("runtime-import");
+			if (resPkg == null || resPkg == "") resPkg = "boring.runtime";
+			var resFqn = resPkg + ".BoringResult";
 			var bbKt:Array<String> = [
 				HEADER,
 				"",
@@ -665,8 +668,8 @@ class KotlinCompiler {
 				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); if (rec is EnumRecord<*, *>) { val m = rec.data; return (m[k] ?: m[k.replaceFirstChar { it.lowercase() }] ?: m[k.lowercase()]) as V }; if (rec is Map<*, *>) { return (rec[k] ?: rec[k.replaceFirstChar { it.lowercase() }] ?: rec[k.lowercase()]) as V }; if (rec != null) { val cls = rec.javaClass; val low = k.replaceFirstChar { it.lowercase() }; for (fn in listOf(k, low)) { val f = cls.declaredFields.firstOrNull { it.name == fn }; if (f != null) { f.isAccessible = true; return f.get(rec) as V } } }; return null as V }",
 				"        fun fmtCell(x: Any?): String = when (x) { null -> \"\"; is Boolean -> if (x) \"Yes\" else \"No\"; is Option.None -> \"\"; is Option.Some<*> -> fmtCell(x.value); else -> x.toString() }",
 				"        fun compareCell(a: Any?, b: Any?): Int { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is Number && b is Number) return a.toDouble().compareTo(b.toDouble()); if (a is Boolean && b is Boolean) return a.compareTo(b); return a.toString().compareTo(b.toString()) }",
-				state.isShimUsed("std.Result") ? "        fun parseJsonStrict(raw: String, maxDepth: Int): boring.runtime.BoringResult<String, JsonError> = boring.runtime.BoringResult.Ok(raw)" : "",
-				state.isShimUsed("std.Result") ? "        @Suppress(\"UNCHECKED_CAST\") fun <T> decodeAs(doc: String): boring.runtime.BoringResult<T, JsonError> = boring.runtime.BoringResult.Err(JsonError.InvalidJson(doc))" : "",
+				state.isShimUsed("std.Result") ? "        fun parseJsonStrict(raw: String, maxDepth: Int): " + resFqn + "<String, JsonError> = " + resFqn + ".Ok(raw)" : "",
+				state.isShimUsed("std.Result") ? "        @Suppress(\"UNCHECKED_CAST\") fun <T> decodeAs(doc: String): " + resFqn + "<T, JsonError> = " + resFqn + ".Err(JsonError.InvalidJson(doc))" : "",
 				hasRootOption ? "" : "        @Suppress(\"UNCHECKED_CAST\") fun <E> fromName(name: String): Option<E> = Option.None",
 				"        fun <K, V> fromKeys(keys: List<K>, f: (K) -> V): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (k in keys) { val ks = keyOf(k); m[ks.replaceFirstChar { it.lowercase() }] = f(k) }; return EnumRecord(m) }",
 				"        @Suppress(\"UNCHECKED_CAST\") fun <K, V> fromEntries(entries: List<List<Any?>>): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (e in entries) { if (e.size >= 2) { val ks = keyOf(e[0]); m[ks.replaceFirstChar { it.lowercase() }] = e[1] as V } }; return EnumRecord(m) }",
@@ -680,18 +683,18 @@ class KotlinCompiler {
 			if (state.isShimUsed("std.Result")) {
 				bbKt.push("class ByteReader(private val data: BytesView, private var pos: Int = 0) {");
 				bbKt.push("    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v) }");
-				bbKt.push("    fun bytes(n: Int): boring.runtime.BoringResult<Bytes, ReadError> { if (pos + n > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return boring.runtime.BoringResult.Ok(out) }");
-				bbKt.push("    fun u8(): boring.runtime.BoringResult<Byte, ReadError> { if (pos + 1 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 1)); val v = data[pos]; pos += 1; return boring.runtime.BoringResult.Ok(v) }");
-				bbKt.push("    fun u16le(): boring.runtime.BoringResult<Short, ReadError> { if (pos + 2 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toShort(); pos += 2; return boring.runtime.BoringResult.Ok(v) }");
-				bbKt.push("    fun u32le(): boring.runtime.BoringResult<Int, ReadError> { if (pos + 4 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24); pos += 4; return boring.runtime.BoringResult.Ok(v) }");
-				bbKt.push("    fun f32le(): boring.runtime.BoringResult<Double, ReadError> = when (val r = u32le()) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(java.lang.Float.intBitsToFloat(r.value).toDouble()); is boring.runtime.BoringResult.Err -> r }");
-				bbKt.push("    fun f64le(): boring.runtime.BoringResult<Double, ReadError> { if (pos + 8 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFF) or ((data[pos + 1].toLong() and 0xFF) shl 8) or ((data[pos + 2].toLong() and 0xFF) shl 16) or ((data[pos + 3].toLong() and 0xFF) shl 24); val hi = (data[pos + 4].toLong() and 0xFF) or ((data[pos + 5].toLong() and 0xFF) shl 8) or ((data[pos + 6].toLong() and 0xFF) shl 16) or ((data[pos + 7].toLong() and 0xFF) shl 24); pos += 8; return boring.runtime.BoringResult.Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }");
-				bbKt.push("    fun utf8(n: Int): boring.runtime.BoringResult<String, ReadError> { if (pos + n > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, n)); val s = String(data, pos, n, Charsets.UTF_8); pos += n; return boring.runtime.BoringResult.Ok(s) }");
+				bbKt.push("    fun bytes(n: Int): " + resFqn + "<Bytes, ReadError> { if (pos + n > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return " + resFqn + ".Ok(out) }");
+				bbKt.push("    fun u8(): " + resFqn + "<Byte, ReadError> { if (pos + 1 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 1)); val v = data[pos]; pos += 1; return " + resFqn + ".Ok(v) }");
+				bbKt.push("    fun u16le(): " + resFqn + "<Short, ReadError> { if (pos + 2 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toShort(); pos += 2; return " + resFqn + ".Ok(v) }");
+				bbKt.push("    fun u32le(): " + resFqn + "<Int, ReadError> { if (pos + 4 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24); pos += 4; return " + resFqn + ".Ok(v) }");
+				bbKt.push("    fun f32le(): " + resFqn + "<Double, ReadError> = when (val r = u32le()) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(java.lang.Float.intBitsToFloat(r.value).toDouble()); is " + resFqn + ".Err -> r }");
+				bbKt.push("    fun f64le(): " + resFqn + "<Double, ReadError> { if (pos + 8 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFF) or ((data[pos + 1].toLong() and 0xFF) shl 8) or ((data[pos + 2].toLong() and 0xFF) shl 16) or ((data[pos + 3].toLong() and 0xFF) shl 24); val hi = (data[pos + 4].toLong() and 0xFF) or ((data[pos + 5].toLong() and 0xFF) shl 8) or ((data[pos + 6].toLong() and 0xFF) shl 16) or ((data[pos + 7].toLong() and 0xFF) shl 24); pos += 8; return " + resFqn + ".Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }");
+				bbKt.push("    fun utf8(n: Int): " + resFqn + "<String, ReadError> { if (pos + n > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val s = String(data, pos, n, Charsets.UTF_8); pos += n; return " + resFqn + ".Ok(s) }");
 				bbKt.push("}");
-				bbKt.push("fun ByteArray.u32leAt(at: Int): boring.runtime.BoringResult<Int, ReadError> { if (at < 0 || at + 4 > this.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(at, 4)); return boring.runtime.BoringResult.Ok((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)) }");
-				bbKt.push("fun Int.toI32Checked(): boring.runtime.BoringResult<Int, String> = if (this >= 0) boring.runtime.BoringResult.Ok(this) else boring.runtime.BoringResult.Err(\"overflow\")");
-				bbKt.push("fun <T : Any, E> T?.okOr(err: E): boring.runtime.BoringResult<T, E> = if (this != null) boring.runtime.BoringResult.Ok(this) else boring.runtime.BoringResult.Err(err)");
-				bbKt.push("fun <T, E, F> boring.runtime.BoringResult<T, E>.mapErr(f: (E) -> F): boring.runtime.BoringResult<T, F> = when (this) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(this.value); is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(f(this.error)) }");
+				bbKt.push("fun ByteArray.u32leAt(at: Int): " + resFqn + "<Int, ReadError> { if (at < 0 || at + 4 > this.size) return " + resFqn + ".Err(ReadError.Truncated(at, 4)); return " + resFqn + ".Ok((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)) }");
+				bbKt.push("fun Int.toI32Checked(): " + resFqn + "<Int, String> = if (this >= 0) " + resFqn + ".Ok(this) else " + resFqn + ".Err(\"overflow\")");
+				bbKt.push("fun <T : Any, E> T?.okOr(err: E): " + resFqn + "<T, E> = if (this != null) " + resFqn + ".Ok(this) else " + resFqn + ".Err(err)");
+				bbKt.push("fun <T, E, F> " + resFqn + "<T, E>.mapErr(f: (E) -> F): " + resFqn + "<T, F> = when (this) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(this.value); is " + resFqn + ".Err -> " + resFqn + ".Err(f(this.error)) }");
 			}
 			sink.write("BeepBuiltins.kt", bbKt.join("\n") + "\n");
 			if (hasRootOption) {

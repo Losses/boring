@@ -194,7 +194,7 @@ class KotlinLowerType {
 			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
 			case "std.ReadOnlyInt32View", "ReadOnlyInt32View":
-				TTyNamed(fullName, "java.nio.IntBuffer", []);
+				CoreAst.arrayType(CoreAst.int32Type(), true);
 			case "std.BytesView", "BytesView":
 				TTyNamed(fullName, "java.nio.ByteBuffer", []);
 			case "haxe.io.Bytes":
@@ -281,7 +281,7 @@ class KotlinLowerType {
 			case "std.ReadOnlySlice", "ReadOnlySlice" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0]), true);
 			case "std.ReadOnlyInt32View", "ReadOnlyInt32View":
-				TTyNamed(fullName, "java.nio.IntBuffer", []);
+				CoreAst.arrayType(CoreAst.int32Type(), true);
 			case "std.BytesView", "BytesView":
 				TTyNamed(fullName, "java.nio.ByteBuffer", []);
 			case "haxe.ds.Map", "Map" if (params.length == 2):

@@ -125,7 +125,14 @@ run_beep_test "TyperInoutAssertTest" "TyperInoutAssertTest" "./beep-ts/beep/Type
 run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/beep/TyperOwnershipAssertTest.ts"
 run_beep_test "TyperLowerSyncAssertTest" "TyperLowerSyncAssertTest" "./beep-ts/beep/TyperLowerSyncAssertTest.ts"
 run_beep_test "BirToBbcAssertTest" "BirToBbcAssertTest" "./beep-ts/beep/BirToBbcAssertTest.ts"
-run_beep_test "Main" "Main" "./beep-ts/beep/Main.ts" "packages/beep/trywrites"
+run_beep_test "SyncTrywriteBatch1Test" "SyncTrywriteBatch1Test" "./beep-ts/beep/SyncTrywriteBatch1Test.ts"
+run_beep_test "MainParseOnly" "Main" "./beep-ts/beep/Main.ts" "--parse-only" "packages/beep/trywrites"
+echo "--- beep Main negative (missing dir) ---"
+if bun "$TMPDIR/run_beep_MainParseOnly.ts" "$TMPDIR/does-not-exist" >/dev/null 2>&1; then
+  echo "FAIL Main negative test: expected non-zero exit"
+  exit 1
+fi
+echo "PASS Main negative test: exited non-zero on missing dir"
 
 echo "=== [4/5] Verifying Beep -> TS lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-ts.sh"

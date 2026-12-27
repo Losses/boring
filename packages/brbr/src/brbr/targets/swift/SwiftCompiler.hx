@@ -324,12 +324,17 @@ class SwiftCompiler {
 			ri = ri + 1;
 		}
 
+		var hasBeepProgram = SwiftAstPipeline.programHasBeepModules(view.program);
+		var hasNonBeepProgram = SwiftAstPipeline.programHasNonBeepModules(view.program);
+		var onlyBeepProgram = hasBeepProgram && !hasNonBeepProgram;
 		var splitTestHelpers = testOutput != null && testOutput != "";
-		var tastHelpers = splitTestHelpers
-			? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
-				return !isTestModuleFn(modName);
-			})
-			: SwiftAstPipeline.emitTastHelpers(view.program);
+		var tastHelpers = onlyBeepProgram
+			? ""
+			: (splitTestHelpers
+				? SwiftAstPipeline.emitTastHelpers(view.program, function(modName:String):Bool {
+					return !isTestModuleFn(modName);
+				})
+				: SwiftAstPipeline.emitTastHelpers(view.program));
 		if (tastHelpers.length > 0) {
 			sink.write("TastHelpers.swift", tastHelpers + "\n");
 		}

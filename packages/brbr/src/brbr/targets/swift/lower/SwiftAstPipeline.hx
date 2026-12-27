@@ -2324,6 +2324,9 @@ class SwiftAstPipeline {
 			lines.push("@_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }");
 			lines.push("@inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }");
 			lines.push("@_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }");
+			lines.push("public protocol BoringSortedComparable {");
+			lines.push("  func boringCompareTo(_ other: Any) -> Int32");
+			lines.push("}");
 			lines.push("public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {");
 			lines.push("  if let x = a as? Int32, let y = b as? Int32 { return x < y ? -1 : (x > y ? 1 : 0) }");
 			lines.push("  if let x = a as? Int64, let y = b as? Int64 { return x < y ? -1 : (x > y ? 1 : 0) }");

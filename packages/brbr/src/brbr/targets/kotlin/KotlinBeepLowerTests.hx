@@ -100,7 +100,7 @@ class KotlinBeepLowerTests {
 			assert(contains(coreKt, "Double.POSITIVE_INFINITY"), "DKFloats normalizes Infinity");
 			assert(contains(coreKt, "Double.NEGATIVE_INFINITY"), "DKFloats normalizes -Infinity");
 			assert(contains(coreKt, "fun callInheritedInout("), "emits inherited inout caller");
-			assert(contains(coreKt, "java.nio.IntBuffer"), "ReadOnlyInt32View lowers to java.nio.IntBuffer");
+			assert(contains(coreKt, "iv: List<Int>"), "ReadOnlyInt32View lowers to List<Int>");
 			assert(contains(coreKt, "java.nio.ByteBuffer"), "BytesView lowers to java.nio.ByteBuffer");
 			assert(contains(coreKt, "BoringResult<Int, String>"), "Result lowers to BoringResult");
 			assert(contains(coreKt, "x: Array<Int>"), "inout param lowers to Array<Int>");
