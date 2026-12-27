@@ -400,23 +400,42 @@ class DartCompiler {
 									case _:
 								}
 							}
+							var extEntries = brbr.targets.dart.passes.DartExtensionPass.analyzeModule(impModDecl);
+							for (ee in extEntries) {
+								if (ee.promoted && impNames.indexOf(ee.field.name) < 0) {
+									impNames.push(ee.field.name);
+								}
+							}
 						}
+						var impPrefix = DartImports.importPrefixOf(impMod);
+						var usedPrefixed = body.indexOf(impPrefix + ".") >= 0;
 						var isImpUsed = impNames.length == 0;
 						for (iname in impNames) {
 							if (containsWord(body, iname)) {
-								isImpUsed = true;
-								break;
+								if (!usedPrefixed || body.indexOf(impPrefix + "." + iname) < 0) {
+									isImpUsed = true;
+									break;
+								}
 							}
 						}
-						if (isImpUsed) {
+						if (usedPrefixed || isImpUsed) {
 							var targetPath = impRoute.isTest
 								? (effectiveTestOutput + "/" + DartImports.libraryPathOf(impMod))
 								: (dartOutput + "/lib/" + DartImports.libraryPathOf(impMod));
-							var impLine = "import '" + importSpecifier(filePath, targetPath) + "';";
-							if (moduleImportLines.indexOf(impLine) < 0) {
-								moduleImportLines.push(impLine);
+							var impSpec = importSpecifier(filePath, targetPath);
+							if (usedPrefixed) {
+								var prefLine = "import '" + impSpec + "' as " + impPrefix + ";";
+								if (moduleImportLines.indexOf(prefLine) < 0) {
+									moduleImportLines.push(prefLine);
+								}
 							}
-							collectModuleTopLevelNames(impMod, view, importedDeclNames);
+							if (isImpUsed) {
+								var impLine = "import '" + impSpec + "';";
+								if (moduleImportLines.indexOf(impLine) < 0) {
+									moduleImportLines.push(impLine);
+								}
+								collectModuleTopLevelNames(impMod, view, importedDeclNames);
+							}
 						}
 					}
 				}

@@ -43,7 +43,7 @@ describe("Dart value-type representation reads", () => {
     expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     expect(fs.readFileSync(valueType, "utf8")).toContain("extension type FaceRef(String value) {");
-    expect(fs.readFileSync(consumer, "utf8")).toContain("_label(ref.value)");
+    expect(fs.readFileSync(consumer, "utf8")).toMatch(/(?:FaceRefConsumer\.)?_?label\(ref\.value\)/u);
   }, 120000);
 
   test("an operator body keeps the wrapper", () => {

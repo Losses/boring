@@ -1345,6 +1345,23 @@ class KotlinPrinterDecl {
 		switch (ext) {
 			case KDDataClass(decl):
 				printStructDecl(w, decl, true);
+			case KDValueClass(name, typeParams, fieldName, underlying, companionMethods):
+				w.writeln("@JvmInline");
+				if (companionMethods.length == 0) {
+					w.writeln("value class " + name + printTypeParamsHeader(typeParams) + "(val " + fieldName + ": " + KotlinPrinterType.printType(underlying) + ")");
+				} else {
+					w.writeln("value class " + name + printTypeParamsHeader(typeParams) + "(val " + fieldName + ": " + KotlinPrinterType.printType(underlying) + ") {");
+					w.withIndent(function() {
+						w.writeln("companion object {");
+						w.withIndent(function() {
+							for (m in companionMethods) {
+								printFunc(w, m, false);
+							}
+						});
+						w.writeln("}");
+					});
+					w.writeln("}");
+				}
 			case KDSealedInterface(name, typeParams, members):
 				var tpHeader = (name == "Option" && typeParams.length == 1 && typeParams[0].bounds.length == 0)
 					? "<out " + typeParams[0].name + ">"

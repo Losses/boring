@@ -758,6 +758,15 @@ class DartPrinterDecl {
 				}
 				w.dedent();
 				w.writeln("}");
+			case DDExtensionType(name, typeParams, fieldName, underlying, methods):
+				var tpStr = DartPrinterType.printTypeParams(typeParams);
+				w.writeln("extension type " + name + tpStr + "(" + DartPrinterType.printType(underlying) + " " + fieldName + ") {");
+				w.indent();
+				for (m in methods) {
+					printFunc(w, m, true);
+				}
+				w.dedent();
+				w.writeln("}");
 		}
 	}
 

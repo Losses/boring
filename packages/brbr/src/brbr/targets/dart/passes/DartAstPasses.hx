@@ -263,6 +263,12 @@ class DartAstPasses {
 					outMethods.push(transformFunc(m));
 				}
 				DDMixinDecl(name, outMethods);
+			case DDExtensionType(name, typeParams, fieldName, underlying, methods):
+				var outMethods = new Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (m in methods) {
+					outMethods.push(transformFunc(m));
+				}
+				DDExtensionType(name, typeParams, fieldName, underlying, outMethods);
 		};
 	}
 
@@ -583,6 +589,17 @@ class DartAstPasses {
 				EField(transformExpr(recv, scope, promoted), name);
 			case EIndex(recv, index):
 				EIndex(transformExpr(recv, scope, promoted), transformExpr(index, scope, promoted));
+			case EBlockExpr(stmts, tail) if (stmts.length == 1 && tail != null):
+				switch ([stmts[0], tail.kind]) {
+					case [SLocal(lName, _, _, init, _), EIdent(rName)] if (lName == "this_" && rName == "this_" && init != null):
+						EField(transformExpr(init, scope, promoted), "value");
+					case _:
+						var saved = scope.length;
+						var outStmts = transformBlock(stmts, scope, promoted);
+						var outTail = transformExpr(tail, scope, promoted);
+						scope.resize(saved);
+						EBlockExpr(outStmts, outTail);
+				}
 			case ECall(target, args):
 				var outTarget = switch (target) {
 					case TCTFreeFunc(name, moduleName):
@@ -1130,7 +1147,7 @@ class DartAstPasses {
 						for (m in v.methods) if (m.body != null && stmtsRefIdent(m.body, targetName)) return true;
 						for (sm in v.staticMethods) if (sm.body != null && stmtsRefIdent(sm.body, targetName)) return true;
 					}
-				case DExt(DDExtensionDecl(_, _, methods)) | DExt(DDMixinDecl(_, methods)):
+				case DExt(DDExtensionDecl(_, _, methods)) | DExt(DDMixinDecl(_, methods)) | DExt(DDExtensionType(_, _, _, _, methods)):
 					for (m in methods) if (m.body != null && stmtsRefIdent(m.body, targetName)) return true;
 				case DEnum(_) | DTypeAlias(_, _, _, _, _):
 			}

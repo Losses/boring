@@ -75,6 +75,8 @@ class KotlinSmartCast {
 				DExt(switch (ext) {
 					case KDDataClass(s):
 						KDDataClass(processStruct(s, env));
+					case KDValueClass(name, typeParams, fieldName, underlying, companionMethods):
+						KDValueClass(name, typeParams, fieldName, underlying, [for (m in companionMethods) processFunc(m, env)]);
 					case KDSealedInterface(n, tp, members):
 						KDSealedInterface(n, tp, [for (m in members) processDecl(m, env)]);
 					case KDSealedClass(n, tp, members):

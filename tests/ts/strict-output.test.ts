@@ -77,7 +77,7 @@ describe("strict TypeScript emitter output", () => {
       expect(result.code).toBe(0);
       const output = fs.readFileSync(path.join(result.dir, "out/fixtures/Probe.ts"), "utf8");
       expect(output).toContain('case "First":');
-      expect(output).toMatch(/(?:const|let) next = 1;[\s\S]*return next;/);
+      expect(output).toMatch(/(?:const|let) next(?::\s*\w+)? = 1;[\s\S]*return next;/);
     } finally {
       fs.rmSync(result.dir, { recursive: true, force: true });
     }

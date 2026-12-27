@@ -120,6 +120,39 @@ class KotlinLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		// Populate KDValueClass companion object methods from matching <Name>_Impl_ class.
+		var vdi = 0;
+		while (vdi < decls.length) {
+			switch (decls[vdi]) {
+				case DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, _)):
+					var implName = vcName + "_Impl_";
+					var compMethods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+					for (other in decls) {
+						switch (other) {
+							case DClass(cs) if (cs.name == implName):
+								for (sm in cs.staticMethods) {
+									var takesThis = sm.params.length > 0 && (sm.params[0].name == "this" || sm.params[0].name == "`this`");
+									if (!takesThis && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
+										compMethods.push(sm);
+									}
+								}
+							case DExt(KDObjectDecl(objName, _, objMethods)) if (objName == implName):
+								for (sm in objMethods) {
+									var takesThis = sm.params.length > 0 && (sm.params[0].name == "this" || sm.params[0].name == "`this`");
+									if (!takesThis && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
+										compMethods.push(sm);
+									}
+								}
+							case _:
+						}
+					}
+					if (compMethods.length > 0) {
+						decls[vdi] = DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, compMethods));
+					}
+				case _:
+			}
+			vdi = vdi + 1;
+		}
 		KotlinLowerExpr.setBeepFloatRoleMode(prevBeepF32);
 		return {
 			moduleName: mod.name,
@@ -537,6 +570,9 @@ class KotlinLowerControlAndDecl {
 		}
 		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
+		if (KotlinLowerType.isValueTypeAbstract(abs)) {
+			return [DExt(KDValueClass(KotlinNameEscape.escape(abs.name), typeParams, "value", ctx.lowerType(abs.underlying), []))];
+		}
 		return [DTypeAlias(KotlinNameEscape.escape(abs.name), vis, typeParams, ctx.lowerType(abs.underlying), abs.span)];
 	}
 

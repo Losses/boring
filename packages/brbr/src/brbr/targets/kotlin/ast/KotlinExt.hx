@@ -10,6 +10,7 @@ enum KotlinTyExt {
 
 enum KotlinDeclExt {
 	KDDataClass(decl:TStructDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>);
+	KDValueClass(name:String, typeParams:Array<TTypeParam<KotlinTyExt>>, fieldName:String, underlying:TType<KotlinTyExt>, companionMethods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>);
 	KDSealedInterface(name:String, typeParams:Array<TTypeParam<KotlinTyExt>>, members:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>);
 	KDSealedClass(name:String, typeParams:Array<TTypeParam<KotlinTyExt>>, members:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>);
 	KDCompanionObject(fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>, methods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>);

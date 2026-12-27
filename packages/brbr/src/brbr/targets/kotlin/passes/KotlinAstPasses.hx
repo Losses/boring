@@ -130,6 +130,12 @@ class KotlinAstPasses {
 		return switch (ext) {
 			case KDDataClass(s):
 				KDDataClass(optimizeStruct(s));
+			case KDValueClass(name, typeParams, fieldName, underlying, companionMethods):
+				var nextMethods = new Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				for (m in companionMethods) {
+					nextMethods.push(optimizeFunc(m));
+				}
+				KDValueClass(name, typeParams, fieldName, underlying, nextMethods);
 			case KDSealedInterface(name, typeParams, members):
 				var nextMembers = new Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 				for (m in members) {

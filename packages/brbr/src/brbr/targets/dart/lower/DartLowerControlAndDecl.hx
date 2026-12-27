@@ -102,7 +102,7 @@ class DartLowerControlAndDecl {
 				decls.push(lowerDataTable(st.table));
 			}
 		}
-		decls = brbr.targets.dart.passes.DartExtensionPass.applyToModuleDecls(mod, decls);
+		decls = brbr.targets.dart.passes.DartExtensionPass.applyToModuleDecls(mod, decls, ctx.view);
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -1708,6 +1708,9 @@ class DartLowerControlAndDecl {
 		}
 		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
+		if (DartLowerType.isValueTypeAbstract(abs)) {
+			return [DExt(DDExtensionType(abs.name, typeParams, "value", ctx.lowerType(abs.underlying), []))];
+		}
 		return [DTypeAlias(abs.name, vis, typeParams, ctx.lowerType(abs.underlying), abs.span)];
 	}
 

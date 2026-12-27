@@ -147,7 +147,8 @@ class DartExtensionPass {
 	 */
 	public static function applyToModuleDecls(
 		mod:IrModule,
-		decls:Array<TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>
+		decls:Array<TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>,
+		?view:IrView
 	):Array<TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>> {
 		var plan = analyzeModule(mod);
 		if (plan.length == 0) {
@@ -184,7 +185,25 @@ class DartExtensionPass {
 							var gKey = pe.receiverKey;
 							if (!groupMethods.exists(gKey)) {
 								groupOrder.push(gKey);
-								groupOnType.set(gKey, m.params[0].ty);
+								var receiverMod:Null<String> = null;
+								if (view != null) {
+									var re = view.getType(pe.receiverKey);
+									if (re != null) receiverMod = re.moduleName;
+								}
+								if (receiverMod == null && pe.receiverKey.indexOf(".") >= 0) {
+									receiverMod = pe.receiverKey;
+								}
+								var onTy = m.params[0].ty;
+								if (receiverMod != null && receiverMod != mod.name) {
+									var rPrefix = brbr.targets.dart.DartImports.importPrefixOf(receiverMod);
+									onTy = switch (onTy) {
+										case TTyNamed(mName, nm, targs) if (nm.indexOf(".") < 0):
+											TTyNamed(mName, rPrefix + "." + nm, targs);
+										case _:
+											onTy;
+									};
+								}
+								groupOnType.set(gKey, onTy);
 								var modShort = shortName(mod.name);
 								groupExtName.set(gKey, modShort + pe.receiverShort + "Extension");
 								groupMethods.set(gKey, []);
