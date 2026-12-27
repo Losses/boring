@@ -868,19 +868,29 @@ export const Fs = {
 export const Env = {
   get(key: string): string | null {
     const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
-    const val = g.process?.env?.[key];
-    return val === undefined ? null : val;
+    if (g.process?.env !== undefined) {
+      const val = g.process.env[key];
+      return val === undefined ? null : val;
+    }
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(key) ?? null;
+    }
+    return null;
   },
   set(key: string, value: string): void {
     const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
     if (g.process?.env !== undefined) {
       g.process.env[key] = value;
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value);
     }
   },
   remove(key: string): void {
     const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
     if (g.process?.env !== undefined) {
       delete g.process.env[key];
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(key);
     }
   }
 };

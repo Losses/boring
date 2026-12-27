@@ -370,6 +370,16 @@ class DartCompiler {
 			var impIdx = 0;
 			while (impIdx < referencedMods.length) {
 				var impMod = referencedMods[impIdx];
+				var pkgSpec = impMod != mod.name ? packageDeps.specifier(impMod) : null;
+				if (pkgSpec != null) {
+					var pkgImpLine = "import '" + pkgSpec + "';";
+					if (moduleImportLines.indexOf(pkgImpLine) < 0) {
+						moduleImportLines.push(pkgImpLine);
+					}
+					collectModuleTopLevelNames(impMod, view, importedDeclNames);
+					impIdx = impIdx + 1;
+					continue;
+				}
 				if (impMod != mod.name && impMod != "__beep_builtins__" && emittedModNames.indexOf(impMod) >= 0 && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
 					var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
 					if (impRoute != null) {

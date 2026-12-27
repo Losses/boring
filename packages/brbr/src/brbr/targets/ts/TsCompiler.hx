@@ -86,6 +86,10 @@ class TsCompiler {
 		TsPrinterDecl.clearMetaDefaults();
 		var emitDir = ctx != null ? runtimeEmitDir(ctx) : ".";
 		var runtimeRelPath = emitDir != null ? emitPath(emitDir, "runtime.ts") : "runtime.ts";
+		var pkgDeps = new PackageDependencies();
+		if (ctx != null) {
+			pkgDeps.load(ctx);
+		}
 		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan, runtimeRelPath);
 		var optimized = TsAstPipeline.optimizeProgram(lowered);
 		var emittedPaths:Array<String> = [];
@@ -96,6 +100,35 @@ class TsCompiler {
 		var i = 0;
 		while (i < optimized.files.length) {
 			var file = optimized.files[i];
+			if (pkgDeps.packageOf(file.moduleName) != null) {
+				i = i + 1;
+				continue;
+			}
+			if (pkgDeps.count() > 0) {
+				var fromDir = ModulePathResolver.dirname(file.outputPath);
+				var rii = 0;
+				while (rii < file.imports.length) {
+					var imp = file.imports[rii];
+					var cp = imp.canonicalPath;
+					if (StringTools.startsWith(cp, "./") || StringTools.startsWith(cp, "../")) {
+						var resolved = ModulePathResolver.normalizePath((fromDir != "" ? fromDir + "/" : "") + cp);
+						if (StringTools.endsWith(resolved, ".ts")) {
+							resolved = resolved.substr(0, resolved.length - 3);
+						}
+						var modKey = resolved.split("/").join(".");
+						var pkgSpec = pkgDeps.specifier(modKey);
+						if (pkgSpec != null) {
+							file.imports[rii] = {
+								kind: imp.kind,
+								canonicalPath: pkgSpec,
+								sortKey: pkgSpec,
+								isTestOnly: imp.isTestOnly
+							};
+						}
+					}
+					rii = rii + 1;
+				}
+			}
 			var rendered = TsPrinterDecl.printFile(file);
 			sink.write(file.outputPath, rendered);
 			emittedPaths.push(file.outputPath);

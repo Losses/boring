@@ -1045,14 +1045,14 @@ class RustPrinterDecl {
 				w.dedent();
 				w.writeln("}");
 				w.newline();
-				w.writeln("pub fn __create_enum(name: String) -> Self {");
+				w.writeln("pub fn __create_enum(name: String) -> Option<Self> {");
 				w.indent();
 				w.writeln("match name.as_str() {");
 				w.indent();
 				for (v in edecl.variants) {
-					w.writeln("\"" + v.name + "\" => " + edecl.name + "::" + v.name + ",");
+					w.writeln("\"" + v.name + "\" => Some(" + edecl.name + "::" + v.name + "),");
 				}
-				w.writeln("_ => panic!(\"unknown enum constructor: {}\", name),");
+				w.writeln("_ => None,");
 				w.dedent();
 				w.writeln("}");
 				w.dedent();

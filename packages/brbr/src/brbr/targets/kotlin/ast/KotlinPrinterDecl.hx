@@ -410,6 +410,41 @@ class KotlinPrinterDecl {
 				}
 				printFunc(w, m, false);
 			}
+			if (!isDataClass && s.superType == null && s.ctor != null && s.ctor.params.length > 0 && s.ctor.params.length == bodyFields.length && s.typeParams.length == 0) {
+				var hasCopyMethod = false;
+				for (m in s.methods) {
+					if (m.name == "copy") {
+						hasCopyMethod = true;
+						break;
+					}
+				}
+				var allImmutableMatched = !hasCopyMethod;
+				if (allImmutableMatched) {
+					for (p in s.ctor.params) {
+						var found:Null<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = null;
+						for (bf in bodyFields) {
+							if (bf.name == p.name && !bf.isStatic && !isComputedGetterField(bf) && bf.mutability != TMVar) {
+								found = bf;
+								break;
+							}
+						}
+						if (found == null) {
+							allImmutableMatched = false;
+							break;
+						}
+					}
+				}
+				if (allImmutableMatched) {
+					var copyParams:Array<String> = [];
+					var copyArgs:Array<String> = [];
+					for (p in s.ctor.params) {
+						var pTy = KotlinPrinterType.printType(p.ty);
+						copyParams.push(p.name + ": " + pTy + " = this." + p.name);
+						copyArgs.push(p.name);
+					}
+					w.writeln("fun copy(" + copyParams.join(", ") + "): " + s.name + " = " + s.name + "(" + copyArgs.join(", ") + ")");
+				}
+			}
 			if (s.statics.length > 0 || s.staticMethods.length > 0) {
 				printCompanionObject(w, s.statics, s.staticMethods);
 			}

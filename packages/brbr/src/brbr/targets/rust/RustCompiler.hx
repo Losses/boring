@@ -184,12 +184,14 @@ class RustCompiler {
 
 		// Populate sibling `use crate::...::*;` imports and print each module file.
 		sanitizeTransitiveDerives(tastProg.files);
+		var pkgDeps = new PackageDependencies();
+		pkgDeps.load(ctx);
 		RustPrinterDecl.computePartialEqTypes(tastProg.files);
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;
 		while (fi < tastProg.files.length) {
 			var f = tastProg.files[fi];
-			if (f.moduleName == "__extern__") {
+			if (f.moduleName == "__extern__" || pkgDeps.crateOf(f.moduleName) != null) {
 				fi = fi + 1;
 				continue;
 			}
@@ -208,14 +210,37 @@ class RustCompiler {
 				sortStrings(deps);
 				for (dep in deps) {
 					if (dep != f.moduleName && modNames.indexOf(dep) >= 0) {
-						var rustDepPath = "crate::" + RustImports.moduleToRustPath(dep);
+						var depCrate = pkgDeps.crateOf(dep);
+						var rustDepPath = (depCrate != null ? depCrate : "crate") + "::" + RustImports.moduleToRustPath(dep);
 						if (!hasImportPath(f.imports, rustDepPath)) {
-							f.imports.push({
-								kind: TIKWildcard(null),
-								canonicalPath: rustDepPath,
-								isTestOnly: false,
-								sortKey: rustDepPath
-							});
+							if (depCrate != null) {
+								var depMod = findModuleByName(sortedMods, dep);
+								var namedItems:Array<TImportItem> = [];
+								if (depMod != null) {
+									for (d in depMod.decls) {
+										switch (d) {
+											case IDClass(c): namedItems.push({name: c.name, alias: null});
+											case IDEnum(e): namedItems.push({name: e.name, alias: null});
+											case IDAbstract(a): namedItems.push({name: a.name, alias: null});
+											case IDTypedef(t): namedItems.push({name: t.name, alias: null});
+											case _:
+										}
+									}
+								}
+								f.imports.push({
+									kind: namedItems.length > 0 ? TIKNamed(namedItems) : TIKWildcard(null),
+									canonicalPath: rustDepPath,
+									isTestOnly: false,
+									sortKey: rustDepPath
+								});
+							} else {
+								f.imports.push({
+									kind: TIKWildcard(null),
+									canonicalPath: rustDepPath,
+									isTestOnly: false,
+									sortKey: rustDepPath
+								});
+							}
 						}
 					}
 				}

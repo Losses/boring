@@ -1245,7 +1245,8 @@ class RustCallNormalizePass {
 				return true;
 			case ECall(TCTFreeFunc("Some", _), _):
 				return true;
-			case ECall(TCTStaticMethod("Option", _), _):
+			case ECall(TCTStaticMethod("Option", _), _)
+				| ECall(TCTStaticMethod("Type", "create_enum"), _):
 				return true;
 			case ELit(TLBool(_) | TLInt(_, _, _) | TLFloat(_, _) | TLString(_) | TLChar(_)):
 				return false;
