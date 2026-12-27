@@ -63,7 +63,7 @@ test("the three C interop mechanisms emit their declared shapes", async () => {
   // 3. C enum spellings: a CF_ENUM member and an initializer-shaped seam.
   expect(support).toContain("CTFontUIFontType.system");
   expect(support).toContain("CFStringBuiltInEncodings.UTF8.rawValue");
-  expect(support).toContain("Int(Int32(units.count))");
+  expect(support).toContain("Int(boringStrLen(units))");
 
   // 1 (scope): the declared import stays on the files whose declarations asked
   // for it; a module that names no platform symbol carries no line.

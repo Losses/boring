@@ -35,6 +35,8 @@ import brbr.targets.swift.ast.SwiftExt;
  */
 class SwiftLowerType {
 	public static var activeBeepFloatRoleMode:Bool = false;
+	public static var activeTestImportModule:String = "";
+	public static var activeLibraryModuleCheck:Null<String->Bool> = null;
 
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;
@@ -237,8 +239,18 @@ class SwiftLowerType {
 		}
 		if (view != null) {
 			var absDecl = view.getAbstract(fullName);
-			if (absDecl != null && isValueTypeAbstract(absDecl)) {
-				return TTyNamed(fullName, resolveLocalName(fullName), lowerTypeList(params));
+			if (absDecl != null) {
+				var mi = 0;
+				while (mi < absDecl.meta.length) {
+					var m = absDecl.meta[mi];
+					if (m.name == ":swiftNativeType" && m.params.length == 1 && m.params[0].length > 0) {
+						return TTyNamed(fullName, m.params[0], lowerTypeList(params));
+					}
+					mi = mi + 1;
+				}
+				if (isValueTypeAbstract(absDecl)) {
+					return TTyNamed(fullName, resolveLocalName(fullName), lowerTypeList(params));
+				}
 			}
 		}
 		return switch (fullName) {
@@ -355,14 +367,21 @@ class SwiftLowerType {
 
 	function resolveLocalName(fullName:String):String {
 		var shortName = shortNameOf(fullName);
+		var resolved = shortName;
 		if (ownership != null) {
-			return switch (ownership.shouldEmitExtern(fullName, shortName, TTSwift)) {
+			resolved = switch (ownership.shouldEmitExtern(fullName, shortName, TTSwift)) {
 				case EEDEmit(symbolName): symbolName;
 				case EEDSkipOwned(_): shortName;
 				case EEDEmitQualified(qualifiedName, _): qualifiedName;
 			};
 		}
-		return shortName;
+		if (activeTestImportModule.length > 0 && activeLibraryModuleCheck != null && resolved.indexOf(".") < 0) {
+			var modName = moduleOf(fullName);
+			if (modName.length > 0 && activeLibraryModuleCheck(modName)) {
+				return activeTestImportModule + "." + resolved;
+			}
+		}
+		return resolved;
 	}
 
 	function moduleOf(fullName:String):String {

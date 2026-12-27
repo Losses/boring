@@ -23,6 +23,7 @@ const typecheckInputs = [
   "fsfnd/FsFoundationOps.swift",
   "std/FsException.swift",
   "std/FsError.swift",
+  "TastHelpers.swift",
   "Runtime.swift",
 ];
 
@@ -55,10 +56,12 @@ test("a fallible std.Fs host edge imports Foundation and typechecks", async () =
   expect(source, "Foundation import arm").toMatch(
     /#if canImport\(Foundation\)\nimport Foundation\n#endif/,
   );
-  // Guard the fixture's own reach: if the classifier stops naming these
-  // symbols the test would pass for the wrong reason.
-  expect(source, "failure classifier reads NSError").toContain("as NSError");
-  expect(source, "rename helper constructs NSPOSIXErrorDomain").toContain("NSPOSIXErrorDomain");
+  // Guard the fixture's own reach: the std.Fs failure classifier lives in
+  // TastHelpers.swift; if it stops naming these symbols the test would pass
+  // for the wrong reason.
+  const helpers = await Bun.file(`${generated}/TastHelpers.swift`).text();
+  expect(helpers, "failure classifier reads NSError").toContain("as NSError");
+  expect(helpers, "rename helper constructs NSPOSIXErrorDomain").toContain("NSPOSIXErrorDomain");
 
   const typecheck = Bun.spawnSync(
     ["swiftc", "-typecheck", ...typecheckInputs.map((f) => `${generated}/${f}`)],
