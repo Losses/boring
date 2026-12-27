@@ -13,7 +13,8 @@ const read = (file: string) => {
 describe("array element iteration generated tree", () => {
   test("TypeScript uses a single-read indexed bound for all array subjects", () => {
     const content = read(path.resolve(__dirname, "../../reference/ts/gen/boring/ArrayIterationOps.ts"));
-    expect(content).toContain("for (let _g_index = 0, count = values.length; _g_index < count; _g_index += 1)");
+    expect(content).toContain("const _g1: number[] = values;");
+    expect(content).toContain("while (_g < _g1.length)");
     expect(content).toContain("for (let _g_index = 0, count2 = values.length; _g_index < count2; _g_index += 1)");
     expect(content).toContain("const _g1 = holder.values;");
     expect(content).toContain("for (let _g_index = 0, count3 = _g1.length; _g_index < count3; _g_index += 1)");

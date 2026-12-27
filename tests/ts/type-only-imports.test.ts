@@ -81,17 +81,18 @@ function facesOf(source: string): Map<string, Faces> {
 /** Named import bindings of one module, with the inline type marker split out. */
 function importStatements(source: string): ImportStatement[] {
   const out: ImportStatement[] = [];
-  for(const match of source.matchAll(/^import \{([^}]*)\} from "([^"]+)";$/gm)) {
+  for(const match of source.matchAll(/^import (type )?\{([^}]*)\} from "([^"]+)";$/gm)) {
+    const stmtTypeOnly = match[1] !== undefined;
     const specifiers: Specifier[] = [];
-    for(const raw of match[1]!.split(",")) {
+    for(const raw of match[2]!.split(",")) {
       const trimmed = raw.trim();
       if(trimmed === "") continue;
-      const typeOnly = trimmed.startsWith("type ");
-      const binding = typeOnly ? trimmed.slice("type ".length).trim() : trimmed;
+      const inlineTypeOnly = trimmed.startsWith("type ");
+      const binding = inlineTypeOnly ? trimmed.slice("type ".length).trim() : trimmed;
       const name = binding.split(/\s+as\s+/)[0]!.trim();
-      specifiers.push({ name, typeOnly });
+      specifiers.push({ name, typeOnly: stmtTypeOnly || inlineTypeOnly });
     }
-    out.push({ specifiers, module: match[2]! });
+    out.push({ specifiers, module: match[3]! });
   }
   return out;
 }
@@ -108,12 +109,13 @@ function targetFile(importing: string, module: string): string | null {
 describe("type-only import forms in the generated tree", () => {
   test("an interface target binds with the inline type modifier", () => {
     const source = readFileSync(join(GEN, "driver/CommandStep.ts"), "utf8");
-    expect(source).toContain('import { type EnvVar } from "./EnvVar.ts";');
+    expect(source).toContain('import type { EnvVar } from "./EnvVar.ts";');
   });
 
   test("a name read at runtime keeps the plain binding beside a type binding", () => {
     const source = readFileSync(join(GEN, "registry/Main.ts"), "utf8");
-    expect(source).toContain('import { Core, type InputRecord } from "./Core.ts";');
+    expect(source).toContain('import { Core } from "./Core.ts";');
+    expect(source).toContain('import type { InputRecord, OutputFile, RegistryConfig } from "./Core.ts";');
   });
 
   test("each specifier face matches the target declaration face", () => {

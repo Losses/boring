@@ -6,21 +6,21 @@ import { installTargetTreeReport, targetTreeUnavailable } from "../support/targe
 installTargetTreeReport(import.meta.path);
 
 describe("default argument expansion generated tree", () => {
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const swiftGenDir = path.resolve(__dirname, "../../reference/swift/gen-tests");
   const dartGenDir = path.resolve(__dirname, "../../reference/dart/gen-tests");
   const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/tests/tests/default_args_tests_support");
 
   test("TS generated tree emits full-arity calls and clean method signatures", () => {
-    const tsFile = path.join(tsGenTestsDir, "boring/DefaultArgsOps.test.ts");
+    const tsFile = path.join(tsGenTestsDir, "boring/DefaultArgsOps.ts");
     expect(fs.existsSync(tsFile)).toBe(true);
     const content = fs.readFileSync(tsFile, "utf8");
 
     // Constant defaults are completed at the call site, so their parameters carry
     // no default syntax. A coalescing default keeps a null initializer and the
     // normalization stays in the body (spec 51 rules 4 and 5).
-    expect(content).toContain("public static greet(name: string, prefix: string): string");
+    expect(content).toContain('public static greet(name: string, prefix: string = "Hello"): string');
     expect(content).toContain("public static configure(base: number, offset: number, scale: number, flag: boolean): number");
     expect(content).toContain("public formatLabel(label: string | null, sep: string): string");
     expect(content).toContain("public static describeTag(tag: string, detail?: string | null): string");

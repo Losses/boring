@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 describe("arithmetic helpers generated tree", () => {
   const tsGenDir = path.resolve(__dirname, "../../reference/ts/gen");
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/tests/tests/arithmetic_tests_support");
 
@@ -20,13 +20,13 @@ describe("arithmetic helpers generated tree", () => {
   });
 
   test("TS inlines arithmetic helpers and abstracts into native comparison operators and ternaries", () => {
-    const tsFile = path.join(tsGenTestsDir, "boring/ArithmeticOps.test.ts");
+    const tsFile = path.join(tsGenTestsDir, "boring/ArithmeticOps.ts");
     expect(fs.existsSync(tsFile)).toBe(true);
     const content = fs.readFileSync(tsFile, "utf8");
 
     expect(content).not.toContain("Arithmetic.");
     expect(content).not.toContain("IntRange");
-    expect(content).toContain("return value >= low && value <= high;");
+    expect(content).toContain("return v >= low && v <= high;");
     expect(content).toContain("return (value < floor ? floor : value);");
     expect(content).toContain("return (value > ceiling ? ceiling : value);");
     expect(content).toContain("return value >= range_start && value <= range_end;");

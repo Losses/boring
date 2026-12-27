@@ -14,9 +14,9 @@ function read(relativePath: string): string {
 describe("top-level and extension function lowering", () => {
   test("TypeScript extracts file functions and keeps the receiver first", () => {
     const fileLevel = read("reference/ts/gen/boring/FileLevelOps.ts");
-    const fileConsumer = read("reference/ts/gen-tests/boring/FileLevelConsumer.test.ts");
+    const fileConsumer = read("reference/ts/gen/boring/FileLevelConsumer.ts");
     const extensions = read("reference/ts/gen/boring/ExtensionOps.ts");
-    const extensionConsumer = read("reference/ts/gen-tests/boring/ExtensionConsumer.test.ts");
+    const extensionConsumer = read("reference/ts/gen/boring/ExtensionConsumer.ts");
 
     expect(fileLevel).toContain("export function publicValue(value: number): number");
     expect(fileLevel).toContain("function privateValue(value: number): number");

@@ -45,7 +45,7 @@ describe("data tables TypeScript generation and behavior", () => {
     // table per loop iteration (quadratic blowup, see fix/ts-typed-array-access).
     const source = readFileSync(join(GEN_TESTS_DIR, "PayloadTextTable.ts"), "utf8");
     expect(source.includes("Array.from(TEXT_UNITS)")).toBe(false);
-    expect(source.includes("while (index < TEXT_UNITS.length)")).toBe(true);
+    expect(source.includes("while (index < PayloadTextTable.TEXT_UNITS.length)")).toBe(true);
     expect(source.includes("TEXT_UNITS[index]!")).toBe(true);
   });
 

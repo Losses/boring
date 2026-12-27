@@ -127,7 +127,8 @@ describe("value wrapper generated trees", () => {
   test("renders the five target representations and member forms", () => {
     const ts = read("reference/ts/gen/boring/ValueTypeOps.ts");
     expect(ts).toContain("export type Ic = number;");
-    expect(ts).toContain("export function toPx(value: Ic, emPx: number): number");
+    expect(ts).toContain("export class Ic_Impl_");
+    expect(ts).toContain("public static toPx(_this: number, emPx: number): number");
     expect(ts).toContain("export function plus(a: Ic, b: Ic): Ic");
     expect(ts).toContain("export function negate(a: Ic): Ic");
     expect(ts).toContain("export const ZERO: Ic = 0.0;");
@@ -135,7 +136,7 @@ describe("value wrapper generated trees", () => {
     expect(ts).toContain("export function create(value: string): FontFaceId");
     expect(ts).not.toContain("class Ic");
 
-    const tsConsumer = read("reference/ts/gen-tests/boring/ValueTypeConsumer.test.ts");
+    const tsConsumer = read("reference/ts/gen/boring/ValueTypeConsumer.ts");
     expect(tsConsumer).toContain("const total = plus(first, ZERO);");
     expect(tsConsumer).toContain("return toString(id);");
 

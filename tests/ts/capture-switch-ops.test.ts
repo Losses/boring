@@ -11,7 +11,7 @@ describe("capture switch generated trees", () => {
     const file = target === "dart"
       ? "reference/dart/gen-tests/boring/capture_switch_ops.dart"
       : target === "ts"
-        ? "reference/ts/gen-tests/boring/CaptureSwitchOps.test.ts"
+        ? "reference/ts/gen/boring/CaptureSwitchOps.ts"
         : `reference/${target}/gen-tests/boring/CaptureSwitchOps.${extension}`;
     return fs.readFileSync(path.resolve(__dirname, `../../${file}`), "utf8");
   };

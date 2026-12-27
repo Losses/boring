@@ -6,12 +6,12 @@ import { installTargetTreeReport, targetTreeUnavailable } from "../support/targe
 installTargetTreeReport(import.meta.path);
 
 describe("string buffer generated tree", () => {
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/tests/tests/string_buf_tests_support");
 
   test("TS lowers StringBuf to primitive strings with inline pairing checks", () => {
-    const tsFile = path.join(tsGenTestsDir, "boring/StringBufOps.test.ts");
+    const tsFile = path.join(tsGenTestsDir, "boring/StringBufOps.ts");
     expect(fs.existsSync(tsFile)).toBe(true);
     const content = fs.readFileSync(tsFile, "utf8");
 

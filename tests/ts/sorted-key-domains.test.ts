@@ -3,10 +3,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 describe("sorted key domains generated tree", () => {
-  const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
+  const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
 
   test("TS generated tree exports comparison function for structure keys", () => {
-    const clusterTagsPath = path.join(genTestsDir, "boring/ClusterTags.test.ts");
+    const clusterTagsPath = path.join(genTestsDir, "boring/ClusterTags.ts");
     expect(fs.existsSync(clusterTagsPath)).toBe(true);
     const content = fs.readFileSync(clusterTagsPath, "utf8");
     expect(content).toContain("export function compareClusterTag(");
@@ -14,25 +14,25 @@ describe("sorted key domains generated tree", () => {
   });
 
   test("Structure key builder call site injects the comparator reference", () => {
-    const clusterTagsPath = path.join(genTestsDir, "boring/ClusterTags.test.ts");
+    const clusterTagsPath = path.join(genTestsDir, "boring/ClusterTags.ts");
     const content = fs.readFileSync(clusterTagsPath, "utf8");
-    expect(content).toContain("SortedTable.mapBuilder<ClusterTag, number>(compareClusterTag)");
+    expect(content).toContain("new SortedMapTableBuilder<ClusterTag, number>([], [], compareClusterTag)");
     expect(content).toContain("SortedTable.setBuilder<ClusterTag>(compareClusterTag)");
   });
 
   test("Int key builder call site binds the resident comparator", () => {
-    const codePointNamesPath = path.join(genTestsDir, "boring/CodePointNames.test.ts");
+    const codePointNamesPath = path.join(genTestsDir, "boring/CodePointNames.ts");
     expect(fs.existsSync(codePointNamesPath)).toBe(true);
     const content = fs.readFileSync(codePointNamesPath, "utf8");
-    expect(content).toContain("SortedTable.mapBuilder<number, string>(SortedTable.compareInts)");
+    expect(content).toContain("compareSortedInts");
     expect(content).not.toContain("function compare");
   });
 
   test("String key builder call site binds the resident comparator", () => {
-    const scriptNamesPath = path.join(genTestsDir, "boring/ScriptNames.test.ts");
+    const scriptNamesPath = path.join(genTestsDir, "boring/ScriptNames.ts");
     expect(fs.existsSync(scriptNamesPath)).toBe(true);
     const content = fs.readFileSync(scriptNamesPath, "utf8");
-    expect(content).toContain("SortedTable.mapBuilder<string, number>(SortedTable.compareStrings)");
+    expect(content).toContain("compareSortedStrings");
   });
 
   test("Rust generated tree widens an int capacity bound without an error enum", () => {

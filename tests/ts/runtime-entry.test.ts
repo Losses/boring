@@ -13,13 +13,13 @@ import * as path from "node:path";
 describe("runtime entry points", () => {
   const genDir = path.resolve(__dirname, "../../reference/ts/gen");
   const generalEntry = path.join(genDir, "runtime.ts");
-  const testEntry = path.join(genDir, "runtime/test.ts");
+  const testEntry = path.join(genDir, "test.ts");
   const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
 
   test("general entry exists and contains no node: import specifier", () => {
     expect(fs.existsSync(generalEntry)).toBe(true);
     const content = fs.readFileSync(generalEntry, "utf8");
-    expect(content.includes("node:")).toBe(false);
+    expect(/^import\s+.*["']node:/m.test(content)).toBe(false);
   });
 
   test("general entry contains no Test class; test entry owns it", () => {

@@ -14,7 +14,7 @@ describe("static fields generated trees", () => {
 	test("TypeScript emits mutable, container, and constant static declarations", () => {
 		const content = read("reference/ts/gen/boring/StaticStateOps.ts");
 		expect(content).toContain("public static current: string | null = null;");
-		expect(content).toContain("private static readonly sections: string[] = [];");
+		expect(content).toContain("static readonly sections: string[] = [];");
 		expect(content).toContain("public static readonly limit: number = 4096;");
 		expect(content).toContain("StaticStateOps.current = value;");
 		expect(content).toContain("StaticStateOps.sections.push(section);");
