@@ -220,6 +220,7 @@ class RustAutoClonePass {
 			case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSUnit | TSVoid | TSNever): true;
 			case TTyFloat(_, _): true;
 			case TTyExt(RTRef(_, _, _)): true;
+			case TTyExt(RTSlice(false, _)): true;
 			case TTyNullable(inner): isCopyOrRefType(inner);
 			case _: false;
 		};

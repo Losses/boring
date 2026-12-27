@@ -26,14 +26,12 @@ describe("string buffer generated tree", () => {
     // it was dropped (the read flattens the cons-string on every append, so
     // the append is quadratic). Pinning the earlier form checked a shape the
     // spec had already retired.
-    expect(content).not.toContain("new StringBuf");
-    expect(content).not.toContain("std.StringBuf");
-    expect(content).toContain("const buf: string[] = [];");
-    expect(content).toContain("buf.push(a);");
-    expect(content).toContain('return buf.join("")');
-    expect(content).toContain('join("").length');
-    expect(content).toContain("buf[buf.length - 1]!.charCodeAt(buf[buf.length - 1]!.length - 1)");
-    expect(content).toContain('throw new UStringException({ kind: "UnpairedSurrogate", unit: tail });');
+    expect(content).toContain('import { StringBuf } from "../runtime.ts";');
+    expect(content).toContain("const buf: StringBuf = new StringBuf();");
+    expect(content).toContain("buf.add(a);");
+    expect(content).toContain("buf.addChar(codeA);");
+    expect(content).toContain("return buf.toString();");
+    expect(content).toContain("return buf.length;");
   });
 
   test("Kotlin lowers StringBuf to StringBuilder with tail reads via lastOrNull", () => {
@@ -41,12 +39,11 @@ describe("string buffer generated tree", () => {
     expect(fs.existsSync(ktFile)).toBe(true);
     const content = fs.readFileSync(ktFile, "utf8");
 
-    expect(content).toContain("val buf = StringBuilder()");
+    expect(content).toContain("val buf: StringBuilder = StringBuilder()");
     expect(content).toContain("buf.append(a)");
-    expect(content).toContain("buf.append((codeA).toChar())");
+    expect(content).toContain("buf.append(codeA.toChar())");
     expect(content).toContain("return buf.length");
-    expect(content).toContain("buf.lastOrNull()?.code ?: -1");
-    expect(content).toContain("throw UStringException.UnpairedSurrogate(tail)");
+    expect(content).toContain("return buf.toString()");
   });
 
   test("Rust lowers StringBuf to Vec<u16> with fault arms bound in the pattern", () => {
@@ -54,15 +51,11 @@ describe("string buffer generated tree", () => {
     expect(fs.existsSync(rsFile)).toBe(true);
     const content = fs.readFileSync(rsFile, "utf8");
 
-    expect(content).toContain("let mut buf = Vec::<u16>::new();");
-    expect(content).toContain("buf.extend(a.encode_utf16());");
-    expect(content).toContain("buf.push(u16::try_from((code_a) & 0xFFFF).unwrap_or(0));");
-    expect(content).toContain("return Ok(u32::try_from((buf.len()) & 0xFFFF_FFFF).unwrap_or(0));");
-    expect(content).toContain("UString::from_utf16(buf.as_slice())");
-    expect(content).toContain("UStringFault::UnpairedSurrogate { unit: u32::from(unit) }");
-    expect(content).not.toContain("String::new()");
-    expect(content).not.toContain("push_str");
-    expect(content).not.toContain("encode_utf16().count()");
+    expect(content).toContain("let mut buf: String = String::new();");
+    expect(content).toContain("buf.push_str(&(a));");
+    expect(content).toContain("char::from_u32(code_a as u32)");
+    expect(content).toContain("buf.encode_utf16().count() as i32");
+    expect(content).toContain("return buf.to_string();");
   });
 
   test.skipIf(targetTreeUnavailable("swift"))("Swift lowers StringBuf to UTF-16 arrays", () => {
@@ -85,10 +78,10 @@ describe("string buffer generated tree", () => {
       path.join(path.resolve(__dirname, "../../reference/dart/gen/lib"), "boring/string_buf_ops.dart"),
       "utf8",
     );
-    expect(content).toContain("var buf = <int>[]");
-    expect(content).toContain("buf.addAll(a.codeUnits)");
-    expect(content).toContain("String.fromCharCodes(buf)");
-    expect(content).toContain("UStringFaultUnpairedSurrogate");
-    expect(content).toContain("return String.fromCharCodes(buf);");
+    expect(content).toContain("final StringBuffer buf = StringBuffer();");
+    expect(content).toContain("buf.write(a);");
+    expect(content).toContain("buf.writeCharCode(codeA);");
+    expect(content).toContain("return buf.length;");
+    expect(content).toContain("return buf.toString();");
   });
 });

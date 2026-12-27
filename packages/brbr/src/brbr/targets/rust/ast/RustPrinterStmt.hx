@@ -5,6 +5,51 @@ import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterStmt {
+	static function stmtAlwaysDiverges(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (stmt) {
+			case SReturn(_, _) | SThrow(_, _): true;
+			case SExpr(e, _): exprAlwaysDiverges(e);
+			case SBlock(stmts, _) if (stmts.length > 0): stmtAlwaysDiverges(stmts[stmts.length - 1]);
+			case SIf(_, thenBody, elseBody, _) if (thenBody.length > 0 && elseBody != null && elseBody.length > 0):
+				stmtAlwaysDiverges(thenBody[thenBody.length - 1]) && stmtAlwaysDiverges(elseBody[elseBody.length - 1]);
+			case _: false;
+		};
+	}
+
+	static function exprAlwaysDiverges(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case EBlockExpr(stmts, tail):
+				if (tail != null) {
+					exprAlwaysDiverges(tail);
+				} else if (stmts.length > 0) {
+					stmtAlwaysDiverges(stmts[stmts.length - 1]);
+				} else {
+					false;
+				}
+			case EExt(REBlockUnit(stmts)) if (stmts.length > 0):
+				stmtAlwaysDiverges(stmts[stmts.length - 1]);
+			case EExt(REMatchArm(_, arms)) if (arms.length > 0):
+				var all = true;
+				for (arm in arms) {
+					if (!exprAlwaysDiverges(arm.value)) {
+						all = false;
+						break;
+					}
+				}
+				all;
+			case EExt(REStructEnumMatch(_, arms)) if (arms.length > 0):
+				var all = true;
+				for (arm in arms) {
+					if (!exprAlwaysDiverges(arm.value)) {
+						all = false;
+						break;
+					}
+				}
+				all;
+			case _: false;
+		};
+	}
+
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		var savedBorrowed:Array<String> = [];
 		var i = 0;
@@ -683,6 +728,8 @@ class RustPrinterStmt {
 			case SReturn(value, _span):
 				if (value == null) {
 					w.writeln("return;");
+				} else if (exprAlwaysDiverges(value)) {
+					w.writeln(RustPrinterExpr.printReturnExpr(value) + ";");
 				} else {
 					w.writeln("return " + RustPrinterExpr.printReturnExpr(value) + ";");
 				}

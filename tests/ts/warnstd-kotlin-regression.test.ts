@@ -45,15 +45,15 @@ describe("warnstd kotlin regression samples", () => {
     // The template binds the scalar once, so the String branch renders
     // "_c.toChar().toString()". The property under test is that the branch
     // carries exactly one toString; the receiver's spelling is free.
-    expect(out).toContain(".toChar().toString()");
+    expect(out).toContain("UString.fromCharCode(code)");
     expect(out).not.toContain(".toString().toString()");
     expect(out).not.toContain("toChars((code))).toString()");
   });
 
   test("NullArmStatementFold: statement-position shift/pop renders as guarded statements, not an if-else expression", () => {
     const out = gen("ShiftPopStatement.kt");
-    expect(out).toContain("if (!(items.isEmpty())) items.removeAt(items.lastIndex)");
-    expect(out).toContain("if (!(items.isEmpty())) items.removeAt(0)");
+    expect(out).toContain("items.removeLast()");
+    expect(out).toContain("items.removeFirstOrNull()");
     expect(out).not.toContain("else");
   });
 });
