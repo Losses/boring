@@ -2459,6 +2459,7 @@ class RustPrinterExpr {
 		};
 		return switch (inner) {
 			case TTyArray(TTyArray(_, _), _): "crate::boring_rt::fmt_slice2(&(" + exprStr + "))";
+			case TTyArray(TTyNullable(_), _): "crate::boring_rt::fmt_opt_elem_slice(&(" + exprStr + "))";
 			case TTyArray(_, _): "crate::boring_rt::fmt_slice(&(" + exprStr + "))";
 			case TTyNullable(TTyArray(_, _)): "crate::boring_rt::fmt_opt_slice(&(" + exprStr + "))";
 			case TTyNullable(_): "crate::boring_rt::fmt_opt(&(" + exprStr + "))";

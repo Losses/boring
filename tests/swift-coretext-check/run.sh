@@ -58,7 +58,7 @@ for shape in \
   'withUnsafeBufferPointer {' \
   'CTFontUIFontType.system' \
   'CFStringBuiltInEncodings.UTF8.rawValue' \
-  'Int(Int32(units.count))'; do
+  'Int(boringStrLen(units))'; do
   if ! grep -q "$shape" "$support"; then
     echo "--- missing generated shape: $shape" >&2
     exit 1
