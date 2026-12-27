@@ -105,6 +105,52 @@ class RustCompiler {
 		if (ctx.hasErrors() || ctx.hasFatal) {
 			return;
 		}
+		var isSharedStatic = function(_cls:IrClassDecl, f:IrField):Bool {
+			return f.isStatic && !f.isFinal && !f.isExtern;
+		};
+		var checkHarnessSetting = ctx.definedValue("rust-test-threads");
+		for (m in view.program.modules) {
+			if (m.name == "__extern__" || SymbolOwnershipTable.isRuntimeProvidedStdModule(m.name)) {
+				continue;
+			}
+			for (d in m.decls) {
+				switch (d) {
+					case IDClass(cls):
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn):
+									if (fn.body != null) {
+										RustStaticCompound.audit(fn.body, view.symtab, ctx, isSharedStatic);
+									}
+								case IFKVar(_, _):
+									if (checkHarnessSetting != null && !sf.isExtern) {
+										var isHandleStatic = switch (sf.ty) {
+											case TClass(tName, _):
+												var sc = view.symtab.findClass(tName);
+												sc != null && sc.reprRole != RRDataClass && sc.reprRole != RRValueType && sc.reprRole != RRInterface;
+											case _: false;
+										};
+										var mode = RustStaticRealization.modeOf(isHandleStatic, false, true, false);
+										RustStaticRealization.checkHarness(mode, cls.fullName + "." + sf.name, ctx, sf.span);
+									}
+							}
+						}
+						for (inf in cls.fields) {
+							switch (inf.kind) {
+								case IFKMethod(fn):
+									if (fn.body != null) {
+										RustStaticCompound.audit(fn.body, view.symtab, ctx, isSharedStatic);
+									}
+								case IFKVar(_, _):
+							}
+						}
+					case _:
+				}
+			}
+		}
+		if (ctx.hasErrors() || ctx.hasFatal) {
+			return;
+		}
 		var testModules:Array<String> = [];
 		for (ct in collectedTests) {
 			addUnique(testModules, ct.moduleName);
@@ -733,6 +779,18 @@ class RustCompiler {
 			if (!skipShimOverwrite) {
 				sink.write(pf.outputPath, pf.content);
 			}
+		}
+		var unitsDump = ctx.definedValue("compilation_units_dump");
+		if (unitsDump != null && unitsDump != "") {
+			var testOut = ctx.definedValue("rust-test-output");
+			var unitLines:Array<String> = [];
+			for (m in sortedMods) {
+				var isTestMod = testModules.indexOf(m.name) >= 0;
+				var unitKind = (isTestMod && testOut != null && testOut != "") ? "tests" : "main";
+				unitLines.push(m.name + "\t" + unitKind);
+			}
+			var relDump = brbr.targets.kotlin.KotlinCompiler.computeRelativePath(ctx.target.outDir != null ? ctx.target.outDir : "", unitsDump);
+			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
 		}
 	}
 

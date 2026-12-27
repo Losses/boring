@@ -682,11 +682,17 @@ class RustPrinterDecl {
 						nextBorrowedOptStr.set(p.name, true);
 					case TTyExt(RTRef(true, _, _)):
 						nextBorrowedMut.set(p.name, true);
+						if (p.name == "this" || p.name == "self") {
+							nextBorrowedMut.set("self", true);
+						}
 					case _:
 				}
 			}
 			RustPrinterExpr.borrowedImmutParams = nextBorrowed;
 			RustPrinterExpr.inImmutSelfMethod = sig.indexOf("(&self)") >= 0 || sig.indexOf("(&self,") >= 0;
+			if (sig.indexOf("(&mut self)") >= 0 || sig.indexOf("(&mut self,") >= 0) {
+				nextBorrowedMut.set("self", true);
+			}
 			RustPrinterExpr.borrowedStrParams = nextBorrowedStr;
 			RustPrinterExpr.borrowedOptStrParams = nextBorrowedOptStr;
 			RustPrinterExpr.borrowedMutParams = nextBorrowedMut;
@@ -889,19 +895,7 @@ class RustPrinterDecl {
 			}
 			RustPrinterExpr.currentStructName = prevStruct;
 		}
-		var hasToString = false;
-		for (m in sdecl.methods) {
-			if ((m.name == "to_string" || m.name == "toString") && (m.params.length == 0 || (m.params.length == 1 && m.params[0].name == "self"))) {
-				var returnsString = switch (m.retType) {
-					case TTyScalar(TSString): true;
-					case _: false;
-				};
-				if (returnsString) {
-					hasToString = true;
-					break;
-				}
-			}
-		}
+		var hasToString = structHasToString(sdecl);
 		if (hasToString && sdecl.typeParams.length == 0) {
 			w.newline();
 			w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
@@ -919,9 +913,15 @@ class RustPrinterDecl {
 	static function structHasToString(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		for (m in sdecl.methods) {
 			if ((m.name == "to_string" || m.name == "toString") && (m.params.length == 0 || (m.params.length == 1 && m.params[0].name == "self"))) {
-				switch (m.retType) {
-					case TTyScalar(TSString): return true;
-					case _:
+				var selfIsMut = m.params.length == 1 && (m.params[0].isMutable || switch (m.params[0].ty) {
+					case TTyExt(RTRef(true, _, _)): true;
+					case _: false;
+				});
+				if (!selfIsMut) {
+					switch (m.retType) {
+						case TTyScalar(TSString): return true;
+						case _:
+					}
 				}
 			}
 		}

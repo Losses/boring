@@ -2723,6 +2723,26 @@ impl<K: Clone + std::fmt::Display, V: Clone + std::fmt::Display> SortedMapTable<
     }
 }
 
+pub fn fmt_sorted_map_slice<K: std::fmt::Display, V: std::fmt::Display>(m: &SortedMapTable<K, Vec<V>>) -> String {
+    let keys = m.keys_slice();
+    let values = m.values_slice();
+    let mut out = String::from("{");
+    let mut i = 0usize;
+    while i < keys.len() {
+        if i > 0 { out.push_str(", "); }
+        let mut vs = String::from("[");
+        for (j, v) in values[i].iter().enumerate() {
+            if j > 0 { vs.push_str(", "); }
+            vs.push_str(&v.to_string());
+        }
+        vs.push(\']\');
+        out.push_str(&format!("{}={}", keys[i], vs));
+        i += 1;
+    }
+    out.push(\'}\');
+    out
+}
+
 impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
     pub fn content_equals(&self, other: SortedMapTable<K, V>) -> bool {
         let lk = self.keys_slice();

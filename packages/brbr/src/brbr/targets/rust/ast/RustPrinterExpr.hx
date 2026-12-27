@@ -584,8 +584,10 @@ class RustPrinterExpr {
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) {
 							case TTyNullable(_) | TTyArray(_, _): true;
 							case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
+							case TTyNamed(_, rn, ta) if ((rn == "SortedMapTable" || StringTools.endsWith(rn, "::SortedMapTable")) && ta.length == 2 && switch (ta[1]) { case TTyArray(_, _): true; case _: false; }): true;
 							case TTyExt(RTRef(_, _, TTyNullable(_) | TTyArray(_, _))): true;
 							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, ta))) if ((rn == "SortedMapTable" || StringTools.endsWith(rn, "::SortedMapTable")) && ta.length == 2 && switch (ta[1]) { case TTyArray(_, _): true; case _: false; }): true;
 							case _: false;
 						})) {
 							printBoringFmt(recv.ty, recvStr);
@@ -734,7 +736,7 @@ class RustPrinterExpr {
 									newArgs[1] = "&(" + newArgs[1] + ")";
 								}
 							}
-							recvStr + "." + name + "(" + newArgs.join(", ") + ")";
+							emitMethodCallWithHoist(recv, recvStr, name, newArgs);
 						} else if (name == "push" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyScalar(TSString): true; case _: false; }) {
 							var a0 = args[0];
 							var isIntArg = argStrs[0].indexOf("str_char_code_at(") >= 0 || switch (a0.kind) {
@@ -784,12 +786,21 @@ class RustPrinterExpr {
 						} else if (name == "exists" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyNamed(mod, rn, _) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case TTyExt(RTRef(_, _, TTyNamed(mod, rn, _))) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case _: false; }) {
 							recvStr + ".contains_key(&(" + argStrs[0] + "))";
 						} else {
-							var recvRoot = switch (recv.kind) {
+							var recvBase = recv;
+							while (recvBase != null) {
+								var nextBase = switch (recvBase.kind) {
+									case EField(inner, _): inner;
+									case EExt(RERef(_, inner)): inner;
+									case EExt(REDeref(inner)): inner;
+									case _: null;
+								};
+								if (nextBase == null) break;
+								recvBase = nextBase;
+							}
+							var recvRoot = recvBase != null ? (switch (recvBase.kind) {
 								case EIdent(id): id;
-								case EExt(RERef(_, {kind: EIdent(id)})): id;
-								case EExt(REDeref({kind: EIdent(id)})): id;
 								case _: null;
-							};
+							}) : null;
 							if (recvRoot != null && !inLValue) {
 								var hoistStmts:Array<String> = [];
 								var newArgs:Array<String> = [];
@@ -798,7 +809,10 @@ class RustPrinterExpr {
 									var isSelfCallArg = aStr.indexOf(recvRoot + ".") >= 0 && aStr.indexOf("(") >= 0;
 									if (isSelfCallArg) {
 										var tmpName = "__arg_hoist_" + ai;
-										if (StringTools.startsWith(aStr, "&mut ")) {
+										if (borrowedMutParams.exists("self") && aStr.indexOf("(&mut self)") >= 0) {
+							aStr = StringTools.replace(aStr, "(&mut self)", "(self)");
+						}
+						if (StringTools.startsWith(aStr, "&mut ")) {
 											hoistStmts.push("let mut " + tmpName + " = " + aStr.substr(5) + ";");
 											newArgs.push("&mut " + tmpName);
 										} else if (StringTools.startsWith(aStr, "&")) {
@@ -1158,7 +1172,7 @@ class RustPrinterExpr {
 							} else if (typeName == "Process" && name == "args" && args.length == 0) {
 								qual + "::args().into_iter().map(|__s| __s.to_utf8_lossy()).collect::<Vec<String>>()";
 							} else {
-								qual + "::" + mappedName + "(" + joined + ")";
+								argStrs.length >= 2 ? hoistConflictingStaticCallArgs(qual + "::" + mappedName, argStrs) : qual + "::" + mappedName + "(" + joined + ")";
 							}
 						}
 					case TCTClosure(callee):
@@ -1541,6 +1555,13 @@ class RustPrinterExpr {
 	static function printExprExt(ext:RustExprExt, ?exprTy:TType<RustTyExt>):String {
 		return switch (ext) {
 			case RERef(isMut, inner):
+				if (isMut) {
+					switch (inner.kind) {
+						case EIdent(id) if (borrowedMutParams.exists(id)):
+							return id;
+						case _:
+					}
+				}
 				if (!isMut) {
 					switch (inner.kind) {
 						case ELit(TLString(v)):
@@ -2451,6 +2472,108 @@ class RustPrinterExpr {
 		};
 	}
 
+	static function emitMethodCallWithHoist(
+		recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		recvStr:String,
+		name:String,
+		argStrs:Array<String>
+	):String {
+		if (!inLValue) {
+			var recvBase = recv;
+			while (recvBase != null) {
+				var nextBase = switch (recvBase.kind) {
+					case EField(inner, _): inner;
+					case EExt(RERef(_, inner)): inner;
+					case EExt(REDeref(inner)): inner;
+					case _: null;
+				};
+				if (nextBase == null) break;
+				recvBase = nextBase;
+			}
+			var recvRoot = recvBase != null ? (switch (recvBase.kind) {
+				case EIdent(id): id;
+				case _: null;
+			}) : null;
+			if (recvRoot != null) {
+				var hoistStmts:Array<String> = [];
+				var outArgs:Array<String> = [];
+				for (ai in 0...argStrs.length) {
+					var aStr = argStrs[ai];
+					var conflictsRecv = (aStr.indexOf(recvRoot + ".") >= 0 && aStr.indexOf("(") >= 0)
+						|| aStr.indexOf("&mut " + recvRoot) >= 0
+						|| aStr.indexOf("(" + recvRoot + ")") >= 0
+						|| aStr.indexOf("(" + recvRoot + ",") >= 0
+						|| aStr.indexOf(", " + recvRoot + ")") >= 0;
+					if (conflictsRecv) {
+						var tmpName = "__arg_hoist_" + ai;
+						if (StringTools.startsWith(aStr, "&mut ")) {
+							hoistStmts.push("let mut " + tmpName + " = " + aStr.substr(5) + ";");
+							outArgs.push("&mut " + tmpName);
+						} else if (StringTools.startsWith(aStr, "&(") && StringTools.endsWith(aStr, ")")) {
+							hoistStmts.push("let " + tmpName + " = " + aStr.substr(2, aStr.length - 3) + ";");
+							outArgs.push("&" + tmpName);
+						} else if (StringTools.startsWith(aStr, "&")) {
+							hoistStmts.push("let " + tmpName + " = " + aStr.substr(1) + ";");
+							outArgs.push("&" + tmpName);
+						} else {
+							hoistStmts.push("let " + tmpName + " = " + aStr + ";");
+							outArgs.push(tmpName);
+						}
+					} else {
+						outArgs.push(aStr);
+					}
+				}
+				if (hoistStmts.length > 0) {
+					return "{ " + hoistStmts.join(" ") + " " + recvStr + "." + name + "(" + outArgs.join(", ") + ") }";
+				}
+			}
+		}
+		return recvStr + "." + name + "(" + argStrs.join(", ") + ")";
+	}
+
+	static function hoistConflictingStaticCallArgs(callee:String, argStrs:Array<String>):String {
+		if (argStrs.length < 2) {
+			return callee + "(" + argStrs.join(", ") + ")";
+		}
+		var hoists:Array<String> = [];
+		var outArgs = argStrs.copy();
+		for (i in 0...argStrs.length) {
+			var a = argStrs[i];
+			if (!StringTools.startsWith(a, "&") || StringTools.startsWith(a, "&mut ")) {
+				continue;
+			}
+			var inner = a.substr(1);
+			var dotIdx = inner.indexOf(".");
+			var root = dotIdx >= 0 ? inner.substr(0, dotIdx) : inner;
+			if (root.length == 0 || root.indexOf("(") >= 0 || root.indexOf(" ") >= 0) {
+				continue;
+			}
+			var hasConflict = false;
+			for (j in 0...argStrs.length) {
+				if (j == i) continue;
+				var b = argStrs[j];
+				if (b == "&mut " + root || StringTools.startsWith(b, "&mut " + root + ".")
+					|| (b.indexOf(root + ".") >= 0 && b.indexOf("(") >= 0)) {
+					hasConflict = true;
+					break;
+				}
+			}
+			if (hasConflict) {
+				var tmp = "__arg_hoist_" + i;
+				if (inner.indexOf("(") >= 0) {
+					hoists.push("let " + tmp + " = " + inner + ";");
+				} else {
+					hoists.push("let " + tmp + " = (" + inner + ").clone();");
+				}
+				outArgs[i] = "&" + tmp;
+			}
+		}
+		if (hoists.length > 0) {
+			return "{ " + hoists.join(" ") + " " + callee + "(" + outArgs.join(", ") + ") }";
+		}
+		return callee + "(" + argStrs.join(", ") + ")";
+	}
+
 	static function printBoringFmt(ty:Null<TType<RustTyExt>>, exprStr:String):String {
 		if (ty == null) return "format!(\"{:?}\", " + exprStr + ")";
 		var inner = switch (ty) {
@@ -2465,6 +2588,8 @@ class RustPrinterExpr {
 			case TTyNullable(_): "crate::boring_rt::fmt_opt(&(" + exprStr + "))";
 			case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "Map" || StringTools.endsWith(rn, "::HashMap")):
 				"crate::boring_rt::fmt_map(&(" + exprStr + "))";
+			case TTyNamed(_, rn, ta) if ((rn == "SortedMapTable" || StringTools.endsWith(rn, "::SortedMapTable")) && ta.length == 2 && switch (ta[1]) { case TTyArray(_, _): true; case _: false; }):
+				"crate::runtime::sorted_table::fmt_sorted_map_slice(&(" + exprStr + "))";
 			case _: "format!(\"{:?}\", " + exprStr + ")";
 		};
 	}
