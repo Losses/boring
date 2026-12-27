@@ -1861,7 +1861,10 @@ class KotlinLowerControlAndDecl {
 							CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
 						case TFloat(_) | TClass("Float", _):
 							var ft = lowerType(params[0]);
-							var bits = switch (ft) { case TTyNamed(_, _) | _: 64; };
+							var bits = switch (ft) {
+								case TTyFloat(b, _): b;
+								case _: 64;
+							};
 							CoreAst.mkExpr(ELit(TLFloat("0.0", bits)), ft, span);
 						case TBool | TClass("Bool", _):
 							CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), span);

@@ -153,11 +153,13 @@ class KotlinLowerExpr {
 		span:IrSpan
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var alreadyF32 = switch (expr.kind) {
+			case ELit(TLNull): true;
 			case ELit(TLFloat(_, 32)): true;
 			case ECall(TCTMethod(_, "toFloat"), args) if (args.length == 0): true;
 			case _:
 				switch (expr.ty) {
 					case TTyFloat(32, _): true;
+					case TTyNullable(TTyFloat(32, _)): true;
 					case _: false;
 				};
 		};

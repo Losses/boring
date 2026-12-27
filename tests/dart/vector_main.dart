@@ -9,6 +9,8 @@ import 'dart:typed_data';
 import '../../reference/dart/gen/lib/boring/float_width.dart' as float_width;
 import '../../reference/dart/gen/lib/boring/glyph_metrics.dart' as glyph_metrics;
 import '../../reference/dart/gen/lib/boring/vector_codec.dart' as vector_codec;
+import '../../reference/dart/gen/lib/boring/vector_error.dart' as vector_error;
+import '../../reference/dart/gen/lib/runtime.dart' as runtime;
 
 var failures = 0;
 
@@ -51,19 +53,19 @@ bool recordsEqual(List<glyph_metrics.GlyphMetrics> a, List<glyph_metrics.GlyphMe
 
 List<glyph_metrics.GlyphMetrics> expectedRecords() {
   return [
-    glyph_metrics.GlyphMetrics(65, 0.5, glyph_metrics.BoundsEm(0.03125, -0.21875, 0.46875, 0.03125)),
-    glyph_metrics.GlyphMetrics(19969, 1.0, glyph_metrics.BoundsEm(0.03125, -0.875, 0.96875, 0.03125)),
-    glyph_metrics.GlyphMetrics(65292, 0.5, glyph_metrics.BoundsEm(0.03125, -0.21875, 0.46875, 0.03125)),
-    glyph_metrics.GlyphMetrics(65311, 0.75, glyph_metrics.BoundsEm(0.0625, -0.15625, 0.6875, 0.0625)),
+    glyph_metrics.GlyphMetrics(codePoint: 65, advanceEm: 0.5, bounds: glyph_metrics.BoundsEm(xMin: 0.03125, yMin: -0.21875, xMax: 0.46875, yMax: 0.03125)),
+    glyph_metrics.GlyphMetrics(codePoint: 19969, advanceEm: 1.0, bounds: glyph_metrics.BoundsEm(xMin: 0.03125, yMin: -0.875, xMax: 0.96875, yMax: 0.03125)),
+    glyph_metrics.GlyphMetrics(codePoint: 65292, advanceEm: 0.5, bounds: glyph_metrics.BoundsEm(xMin: 0.03125, yMin: -0.21875, xMax: 0.46875, yMax: 0.03125)),
+    glyph_metrics.GlyphMetrics(codePoint: 65311, advanceEm: 0.75, bounds: glyph_metrics.BoundsEm(xMin: 0.0625, yMin: -0.15625, xMax: 0.6875, yMax: 0.0625)),
   ];
 }
 
 void main() {
   final records = expectedRecords();
   final widths = <float_width.FloatWidth>[
-    float_width.FloatWidth.f64,
-    float_width.FloatWidth.f32,
-    float_width.FloatWidth.f16,
+    float_width.FloatWidth.F64,
+    float_width.FloatWidth.F32,
+    float_width.FloatWidth.F16,
   ];
   final paths = <String>[
     'tests/vectors/roundtrip.bin',
@@ -74,17 +76,15 @@ void main() {
     final committed = readBytes(paths[i]);
     check(committed.length > 0, '${paths[i]} loads');
 
-    var decoded = <glyph_metrics.GlyphMetrics>[];
-    var rejected = false;
-    try {
-      decoded = vector_codec.decode(committed);
-    } catch (error) {
-      rejected = true;
-    }
-    check(!rejected && recordsEqual(decoded, records), '${paths[i]} decodes to the shared records');
+    final res = vector_codec.VectorCodec.decode(committed);
+    final decoded = switch (res) {
+      runtime.BoringOk(value: final v) => v,
+      runtime.BoringErr<List<glyph_metrics.GlyphMetrics>, vector_error.VectorError>() => null,
+    };
+    check(decoded != null && recordsEqual(decoded, records), '${paths[i]} decodes to the shared records');
 
-    if (!rejected) {
-      final reencoded = vector_codec.encode(records, widths[i]);
+    if (decoded != null) {
+      final reencoded = vector_codec.VectorCodec.encode(records, widths[i]);
       check(bytesEqual(reencoded, committed), 're-encoding ${paths[i]} reproduces the committed bytes');
     }
   }
@@ -93,13 +93,8 @@ void main() {
   // a layout (binary spec 05).
   final badMagic = readBytes('tests/vectors/roundtrip.bin');
   badMagic[3] = 0x34;
-  var badMagicRejected = false;
-  try {
-    vector_codec.decode(badMagic);
-  } catch (error) {
-    badMagicRejected = true;
-  }
-  check(badMagicRejected, 'an unknown magic rejects the block');
+  final badMagicRes = vector_codec.VectorCodec.decode(badMagic);
+  check(badMagicRes is runtime.BoringErr, 'an unknown magic rejects the block');
 
   if (failures > 0) {
     print('$failures check(s) failed');
