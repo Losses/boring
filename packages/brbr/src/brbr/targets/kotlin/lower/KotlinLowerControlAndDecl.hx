@@ -40,6 +40,7 @@ typedef KotlinLowerCtx = {
 	lowerExpr:IrExpr->TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 	ownership:Null<SymbolOwnershipTable>,
 	?isSealedEnum:String->Bool,
+	?isPrivateType:String->Bool,
 	?view:IrView
 }
 
@@ -64,16 +65,29 @@ class KotlinLowerControlAndDecl {
 		ctx:KotlinLowerCtx
 	):TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var effectiveCtx = ctx;
-		if (ctx.isSealedEnum == null) {
-			var sealedNames = collectSealedEnums(mod);
+		if (ctx.isSealedEnum == null || ctx.isPrivateType == null) {
+			var sealedNames = ctx.isSealedEnum == null ? collectSealedEnums(mod) : [];
+			var privateNames = ctx.isPrivateType == null ? collectPrivateTypeNames(mod) : [];
+			var prevSealed = ctx.isSealedEnum;
+			var prevPrivate = ctx.isPrivateType;
 			effectiveCtx = {
 				lowerType: ctx.lowerType,
 				lowerExpr: ctx.lowerExpr,
 				ownership: ctx.ownership,
-				isSealedEnum: function(fullName:String):Bool {
+				isSealedEnum: prevSealed != null ? prevSealed : function(fullName:String):Bool {
 					var idx = 0;
 					while (idx < sealedNames.length) {
 						if (sealedNames[idx] == fullName) {
+							return true;
+						}
+						idx = idx + 1;
+					}
+					return false;
+				},
+				isPrivateType: prevPrivate != null ? prevPrivate : function(fullName:String):Bool {
+					var idx = 0;
+					while (idx < privateNames.length) {
+						if (privateNames[idx] == fullName) {
 							return true;
 						}
 						idx = idx + 1;
@@ -302,7 +316,7 @@ class KotlinLowerControlAndDecl {
 			cmpBody.push(SReturn(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), cls.span), cls.span));
 			extraDecls.push(DFunc({
 				name: cmpName,
-				visibility: TVPublic,
+				visibility: vis,
 				typeParams: [],
 				params: [
 					{name: "a", label: null, ty: selfTy, isMutable: false, isOptional: false, isInout: false, span: cls.span},
@@ -1326,9 +1340,13 @@ class KotlinLowerControlAndDecl {
 			|| (f.name == "hashCode" && func.args.length == 0)
 			|| (f.name == "equals" && func.args.length == 1)
 		);
+		var methodVis:TVisibility = (forcePublic || f.isPublic || f.isOverride || forceOverride || isAnyOverride || IrView.hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal;
+		if (methodVis == TVPublic && signatureUsesPrivateType(params, retTy, ctx.isPrivateType)) {
+			methodVis = TVInternal;
+		}
 		return {
 			name: KotlinNameEscape.escape(f.name),
-			visibility: (forcePublic || f.isPublic || f.isOverride || forceOverride || isAnyOverride || IrView.hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal,
+			visibility: methodVis,
 			typeParams: typeParams,
 			params: params,
 			retType: retTy,
@@ -1493,6 +1511,102 @@ class KotlinLowerControlAndDecl {
 			i = i + 1;
 		}
 		return out;
+	}
+
+	static function collectPrivateTypeNames(mod:IrModule):Array<String> {
+		var out = new Array<String>();
+		var i = 0;
+		while (i < mod.decls.length) {
+			switch (mod.decls[i]) {
+				case IDClass(cls):
+					if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(cls.fullName);
+						out.push(cls.name);
+					}
+				case IDInterface(iface):
+					if (IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(iface.fullName);
+						out.push(iface.name);
+					}
+				case IDEnum(en):
+					if (IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(en.fullName);
+						out.push(en.name);
+					}
+				case IDTypedef(def):
+					if (IrTypeUtil.hasFlag(def.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(def.fullName);
+						out.push(def.name);
+					}
+				case IDAbstract(abs):
+					if (IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(abs.fullName);
+						out.push(abs.name);
+					}
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function isPrivateTypeName(fullName:String, isPrivateType:Null<String->Bool>):Bool {
+		if (isPrivateType == null || fullName == null || fullName == "") return false;
+		if (isPrivateType(fullName)) return true;
+		var shortIdx = fullName.lastIndexOf(".");
+		if (shortIdx >= 0 && isPrivateType(fullName.substr(shortIdx + 1))) return true;
+		return false;
+	}
+
+	static function typeUsesPrivateType(ty:TType<KotlinTyExt>, isPrivateType:Null<String->Bool>):Bool {
+		if (ty == null || isPrivateType == null) return false;
+		return switch (ty) {
+			case TTyNamed(fullName, _, args):
+				if (isPrivateTypeName(fullName, isPrivateType)) return true;
+				var found = false;
+				var i = 0;
+				while (i < args.length) {
+					if (typeUsesPrivateType(args[i], isPrivateType)) { found = true; break; }
+					i = i + 1;
+				}
+				found;
+			case TTyNullable(inner) | TTyArray(inner, _):
+				typeUsesPrivateType(inner, isPrivateType);
+			case TTyTuple(elems):
+				var found = false;
+				var i = 0;
+				while (i < elems.length) {
+					if (typeUsesPrivateType(elems[i], isPrivateType)) { found = true; break; }
+					i = i + 1;
+				}
+				found;
+			case TTyFn(params, ret):
+				var found = typeUsesPrivateType(ret, isPrivateType);
+				var i = 0;
+				while (!found && i < params.length) {
+					if (typeUsesPrivateType(params[i].ty, isPrivateType)) found = true;
+					i = i + 1;
+				}
+				found;
+			case TTyResult(ok, err):
+				typeUsesPrivateType(ok, isPrivateType) || typeUsesPrivateType(err, isPrivateType);
+			case _:
+				false;
+		};
+	}
+
+	static function signatureUsesPrivateType(
+		params:Array<TParam<KotlinTyExt>>,
+		ret:TType<KotlinTyExt>,
+		isPrivateType:Null<String->Bool>
+	):Bool {
+		if (isPrivateType == null) return false;
+		if (typeUsesPrivateType(ret, isPrivateType)) return true;
+		var i = 0;
+		while (i < params.length) {
+			if (typeUsesPrivateType(params[i].ty, isPrivateType)) return true;
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function isSealedEnumSubject(ty:IrType, ctx:KotlinLowerCtx):Bool {

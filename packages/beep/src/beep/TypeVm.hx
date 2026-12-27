@@ -1041,9 +1041,21 @@ class TypeVm {
 		if (name == "Never") return Ok(TVNever);
 		if (name == "_" && args.length == 0) return Ok(TVNamed("_"));
 		if (args.length == 0) {
-			if (path.length == 2 && path[1] == "cases" && ctx.enumCases.exists(path[0])) {
-				var cs = ctx.enumCases.get(path[0]);
-				if (cs != null) return Ok(TVKeyList(cs));
+			if (path.length == 2 && path[1] == "cases") {
+				var enumName = path[0];
+				if (!ctx.enumCases.exists(enumName)) {
+					var boundEnum = lookupEnv(env, enumName);
+					if (boundEnum != null) {
+						switch (boundEnum) {
+							case TVNamed(bn): enumName = bn;
+							case _:
+						}
+					}
+				}
+				if (ctx.enumCases.exists(enumName)) {
+					var cs = ctx.enumCases.get(enumName);
+					if (cs != null) return Ok(TVKeyList(cs));
+				}
 			}
 			var bound = lookupEnv(env, name);
 			if (bound != null) return Ok(bound);

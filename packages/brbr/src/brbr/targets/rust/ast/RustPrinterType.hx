@@ -79,7 +79,16 @@ class RustPrinterType {
 			} else {
 				var boundParts:Array<String> = [];
 				for (bound in param.bounds) {
-					var bStr = printType(bound);
+					var unwrapped = switch (bound) {
+						case TTyExt(RTRcRefCell(inner)): inner;
+						case TTyExt(RTArcMutex(inner)): inner;
+						case TTyExt(RTBox(inner)): inner;
+						case _: bound;
+					};
+					var bStr = printType(unwrapped);
+					if (StringTools.startsWith(bStr, "dyn ")) {
+						bStr = bStr.substr(4);
+					}
 					if (bStr == "Cell" || bStr == "Union") {
 						bStr = "Clone + std::fmt::Debug";
 					}

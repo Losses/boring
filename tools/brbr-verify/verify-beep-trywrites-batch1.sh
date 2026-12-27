@@ -12,6 +12,52 @@ fi
 
 mkdir -p "$TMPDIR/bir" "$TMPDIR/gen"
 
+FIXNUM_DIR="${FIXNUM_DIR:-}"
+if [ -z "$FIXNUM_DIR" ]; then
+  FIXNUM_DIR="$(find "${HOME:-/home/losses}/.pub-cache/hosted/pub.dev" -maxdepth 1 -type d -name 'fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
+fi
+
+write_dart_package_config() {
+  local pkg_dir="$1"
+  local pkg_name="$2"
+  if [ -n "$FIXNUM_DIR" ] && [ -f "$FIXNUM_DIR/lib/fixnum.dart" ]; then
+    mkdir -p "$pkg_dir/.dart_tool"
+    cat > "$pkg_dir/.dart_tool/package_config.json" << EOF
+{
+  "configVersion": 2,
+  "packages": [
+    {
+      "name": "fixnum",
+      "rootUri": "file://$FIXNUM_DIR",
+      "packageUri": "lib/",
+      "languageVersion": "3.1"
+    },
+    {
+      "name": "$pkg_name",
+      "rootUri": "../",
+      "packageUri": "lib/",
+      "languageVersion": "3.3"
+    }
+  ],
+  "generated": "2026-01-01T00:00:00.000000Z",
+  "generator": "verify-beep-trywrites-batch1",
+  "generatorVersion": "1.0.0"
+}
+EOF
+  fi
+}
+
+dart_run_parity() {
+  local out
+  out="$(dart run "$1" 2>&1)"
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out" | grep -m1 'Error:' || printf '%s\n' "$out" | tail -n1
+  else
+    printf '%s\n' "$out" | tail -n1
+  fi
+}
+
 TSC="$REPO_ROOT/node_modules/.bin/tsc"
 if [ ! -x "$TSC" ]; then
   TSC="tsc"
@@ -186,6 +232,8 @@ class Tw_36_third_party_adapter {
 }
 EOF
     fi
+    pkg_name="$(sed -n 's/^name: *//p' "$dt_out/pubspec.yaml" | head -n1)"
+    write_dart_package_config "$dt_out" "${pkg_name:-tw_app}"
     if dart analyze "$dt_out" >"$TMPDIR/dt_${stem}.log" 2>&1; then
       echo "PASS dart   $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
@@ -382,7 +430,7 @@ void main() {
   print('neg=${fmt(neg)};pos=${fmt(pos)};hu=${fmt(hu)};he1=$he1;he2=$he2;fl=$fl;ce=$ce;dn=$dn;up=$up');
 }
 EOF
-  DT_30="$(dart run "$TMPDIR/gen/dart/30-dual-target-core/parity_30.dart" 2>&1 | tail -n1)"
+  DT_30="$(dart_run_parity "$TMPDIR/gen/dart/30-dual-target-core/parity_30.dart")"
 
   check_parity_6 "30-dual-target-core" "$EXP_30" "$VM_30" "$TS_30" "$KT_30" "$RS_30" "$SW_30" "$DT_30"
 fi
@@ -448,7 +496,7 @@ void main() {
   print('[${buildGlyphOffsets(5).join(',')}]');
 }
 EOF
-  DT_31="$(dart run "$TMPDIR/gen/dart/31-cow-gc-hotloop/parity_31.dart" 2>&1 | tail -n1)"
+  DT_31="$(dart_run_parity "$TMPDIR/gen/dart/31-cow-gc-hotloop/parity_31.dart")"
 
   check_parity_6 "31-cow-gc-hotloop" "$EXP_31" "$VM_31" "$TS_31" "$KT_31" "$RS_31" "$SW_31" "$DT_31"
 fi
@@ -570,7 +618,7 @@ void main() {
   print('ok=$ok;bad=$bad;sum=$sum;empty=$empty');
 }
 EOF
-  DT_32="$(dart run "$TMPDIR/gen/dart/32-result-escape-lowering/parity_32.dart" 2>&1 | tail -n1)"
+  DT_32="$(dart_run_parity "$TMPDIR/gen/dart/32-result-escape-lowering/parity_32.dart")"
 
   check_parity_6 "32-result-escape-lowering" "$EXP_32" "$VM_32" "$TS_32" "$KT_32" "$RS_32" "$SW_32" "$DT_32"
 fi
@@ -615,7 +663,7 @@ mod parity_36_mod {
     #[test]
     fn run_parity_36() {
         let adapter = Impl_MoneyWire_Codec_0 {};
-        let out = adapter.encode(MoneyWire { inner: Money { amount: Decimal128::from_string("9.99"), currency: "USD".to_string() } });
+        let out = adapter.encode(&MoneyWire { inner: Money { amount: Decimal128::from_string("9.99"), currency: "USD".to_string() } });
         println!("PARITY_OUT:len={};b0={}", out.len(), out[0]);
     }
 }
@@ -649,7 +697,7 @@ void main() {
   print('len=${out.length};b0=${out[0]}');
 }
 EOF
-  DT_36="$(dart run "$TMPDIR/gen/dart/36-third-party-adapter/parity_36.dart" 2>&1 | tail -n1)"
+  DT_36="$(dart_run_parity "$TMPDIR/gen/dart/36-third-party-adapter/parity_36.dart")"
 
   check_parity_6 "36-third-party-adapter" "$EXP_36" "$VM_36" "$TS_36" "$KT_36" "$RS_36" "$SW_36" "$DT_36"
 fi
@@ -819,7 +867,7 @@ void main() {
   print('trunc=$trunc;crc=$crc;rt=$rt');
 }
 EOF
-  DT_27="$(dart run "$TMPDIR/gen/dart/27-binary-table/parity_27.dart" 2>&1 | tail -n1)"
+  DT_27="$(dart_run_parity "$TMPDIR/gen/dart/27-binary-table/parity_27.dart")"
 
   check_parity_6 "27-binary-table" "$EXP_27" "$VM_27" "$TS_27" "$KT_27" "$RS_27" "$SW_27" "$DT_27"
 fi
@@ -945,7 +993,7 @@ void main() {
   print('lblA=$lblA;lblP=$lblP;lblR=$lblR;zhA=$zhA;prioJ=$prioJ');
 }
 EOF
-  DT_23="$(dart run "$TMPDIR/gen/dart/23-enum-dropdown/parity_23.dart" 2>&1 | tail -n1)"
+  DT_23="$(dart_run_parity "$TMPDIR/gen/dart/23-enum-dropdown/parity_23.dart")"
 
   check_parity_6 "23-enum-dropdown" "$EXP_23" "$VM_23" "$TS_23" "$KT_23" "$RS_23" "$SW_23" "$DT_23"
 fi
@@ -1036,7 +1084,7 @@ void main() {
   print('tier=$t;htmlTableTag=${(tbl.head.isEmpty && tbl2.body.isEmpty) ? 7 : -1}');
 }
 EOF
-  DT_25="$(dart run "$TMPDIR/gen/dart/25-generic-grid/parity_25.dart" 2>&1 | tail -n1)"
+  DT_25="$(dart_run_parity "$TMPDIR/gen/dart/25-generic-grid/parity_25.dart")"
 
   check_parity_6 "25-generic-grid" "$EXP_25" "$VM_25" "$TS_25" "$KT_25" "$RS_25" "$SW_25" "$DT_25"
 fi

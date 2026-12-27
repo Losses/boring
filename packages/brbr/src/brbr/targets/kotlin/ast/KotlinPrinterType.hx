@@ -12,6 +12,9 @@ class KotlinPrinterType {
 			case TTyFloat(bits, _):
 				if (bits == 32) "Float" else "Double";
 			case TTyNamed(_, localName, typeArgs):
+				if ((localName == "Iso" || localName == "std.Iso" || localName == "beep.Iso") && typeArgs.length == 1) {
+					return printType(typeArgs[0]);
+				}
 				var resolvedName = (localName == "Enum" && typeArgs.length == 0) ? "BeepEnum" : localName;
 				if (typeArgs.length == 0) {
 					resolvedName;

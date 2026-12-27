@@ -1347,6 +1347,10 @@ class DartLowerExpr {
 			var valuesExpr = CoreAst.mkExpr(EField(dArgs[0], "values"), CoreAst.arrayType(dTy, true), span);
 			return CoreAst.mkExpr(ECall(TCTMethod(valuesExpr, "byName"), [dArgs[1]]), dTy, span);
 		}
+		if ((typeName == "Int32Array" || typeName == "std.typed.Int32Array" || typeName == "Float32Array" || typeName == "std.typed.Float32Array") && methodName == "of") {
+			var elemTy = (typeName == "Float32Array" || typeName == "std.typed.Float32Array") ? CoreAst.floatType(64, FRAccumulator) : CoreAst.int32Type();
+			return CoreAst.mkExpr(EArrayLit(dArgs), CoreAst.arrayType(elemTy, true), span);
+		}
 		if (typeName == "Result" || typeName == "std.Result") {
 			return switch (methodName) {
 				case "Ok" | "ok":
@@ -1440,7 +1444,9 @@ class DartLowerExpr {
 				case _:
 			}
 		}
-		return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, escapeDartIdent(methodName)), dArgs), dTy, span);
+		var isBuiltinNewOwner = resolvedOwner == "Set" || resolvedOwner == "Map" || resolvedOwner == "MutMap" || resolvedOwner == "Array" || resolvedOwner == "MutArray" || resolvedOwner == "SortedMap" || resolvedOwner == "SortedSet";
+		var escapedMethod = (methodName == "new" && !isBuiltinNewOwner) ? "new_" : escapeDartIdent(methodName);
+		return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, escapedMethod), dArgs), dTy, span);
 	}
 
 	static function lowerInstanceCall(
@@ -1558,7 +1564,25 @@ class DartLowerExpr {
 			return switch (methodName) {
 				case "get":
 					if (dArgs.length > 0) {
-						CoreAst.mkExpr(EIndex(recv, dArgs[0]), dTy, span);
+						var idxExpr = CoreAst.mkExpr(EIndex(recv, dArgs[0]), dTy, span);
+						var optValTy:Null<TType<DartTyExt>> = switch (dTy) {
+							case TTyNamed(_, "Option", [vt]): vt;
+							case TTyNullable(TTyNamed(_, "Option", [vt])): vt;
+							case _: null;
+						};
+						if (optValTy != null) {
+							var tmpName = "_mv";
+							var tmpRef = CoreAst.mkExpr(EIdent(tmpName), TTyNullable(optValTy), span);
+							var nonNull = CoreAst.mkExpr(EBinary(TBNotEq, tmpRef, CoreAst.mkExpr(ELit(TLNull), TTyNullable(optValTy), span)), CoreAst.boolType(), span);
+							var someCall = CoreAst.mkExpr(ECall(TCTNew("Some", [optValTy]), [tmpRef]), dTy, span);
+							var noneCall = CoreAst.mkExpr(ECall(TCTNew("None", [optValTy]), []), dTy, span);
+							CoreAst.mkExpr(EBlockExpr([
+								SLocal(tmpName, TTyNullable(optValTy), TMFinal, idxExpr, span),
+								SIf(nonNull, [SReturn(someCall, span)], null, span)
+							], noneCall), dTy, span);
+						} else {
+							idxExpr;
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "get"), dArgs), dTy, span);
 					}

@@ -60,7 +60,8 @@ class TyperTraits {
 		return ifaceName == "Eq"
 			|| ifaceName == "Hash"
 			|| ifaceName == "Display"
-			|| ifaceName == "Debug";
+			|| ifaceName == "Debug"
+			|| ifaceName == "Codec";
 	}
 
 	public static function hasStructuralDeriveAttr(attrs:Array<Attr>):Bool {
@@ -96,12 +97,12 @@ class TyperTraits {
 			if (!isCanonicalStructuralTrait(ifaceName)) {
 				errors.push({
 					kind: TEInvalidStructuralDerive,
-					message: "@structuralDerive only supports canonical structural traits (Eq, Hash, Display, Debug), got '" + ifaceName + "'",
+					message: "@structuralDerive only supports canonical structural traits (Eq, Hash, Display, Debug, Codec), got '" + ifaceName + "'",
 					span: span
 				});
 				return false;
 			}
-			if (!samePackage(implModule, ifaceModule)) {
+			if (!samePackage(implModule, ifaceModule) && !(ifaceModule == "" && isCanonicalStructuralTrait(ifaceName))) {
 				errors.push({
 					kind: TEOrphanImpl,
 					message: "@structuralDerive for '" + ifaceModule + "." + ifaceName + "' must be declared in the trait's defining package",

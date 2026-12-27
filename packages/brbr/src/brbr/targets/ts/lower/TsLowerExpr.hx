@@ -259,9 +259,14 @@ class TsLowerExpr {
 				if (enumFullName == "std.Result.Result" || enumFullName == "std.Result" || enumFullName == "Result") {
 					var isErr = ctorName == "Err" || (ctorName == "" && paramIndex == 1);
 					var resField = isErr ? "error" : "value";
-					var narrowTy = TTyExt(TTRecordType([{name: resField, ty: lowerType(expr.ty), isOptional: false, isReadOnly: true}]));
+					var paramTy = switch (target.ty) {
+						case TEnum(_, rArgs) if (rArgs.length >= 2): lowerType(rArgs[isErr ? 1 : 0]);
+						case TAbstract(_, rArgs, _) if (rArgs.length >= 2): lowerType(rArgs[isErr ? 1 : 0]);
+						case _: lowerType(expr.ty);
+					};
+					var narrowTy = TTyExt(TTRecordType([{name: resField, ty: paramTy, isOptional: false, isReadOnly: true}]));
 					var castExpr = CoreAst.mkExpr(ECast(lowered, narrowTy, TCDowncast), narrowTy, expr.span);
-					CoreAst.mkExpr(EField(castExpr, resField), lowerType(expr.ty), expr.span);
+					CoreAst.mkExpr(EField(castExpr, resField), paramTy, expr.span);
 				} else if (enumFullName == "Option" || enumFullName == "std.Option") {
 					CoreAst.mkExpr(EExt(TENonNullAssert(lowered)), lowerType(expr.ty), expr.span);
 				} else {
@@ -484,6 +489,20 @@ class TsLowerExpr {
 		if (targetTy == null) {
 			return null;
 		}
+		targetTy = switch (enumIdxExpr.kind) {
+			case EEnumIndex(inner):
+				switch (inner.kind) {
+					case EEnumParameter(resTarget, enumFullName, ctorName, paramIndex) if (enumFullName == "std.Result.Result" || enumFullName == "std.Result" || enumFullName == "Result"):
+						var isErr = ctorName == "Err" || (ctorName == "" && paramIndex == 1);
+						switch (resTarget.ty) {
+							case TEnum(_, rArgs) if (rArgs.length >= 2): rArgs[isErr ? 1 : 0];
+							case TAbstract(_, rArgs, _) if (rArgs.length >= 2): rArgs[isErr ? 1 : 0];
+							case _: targetTy;
+						}
+					case _: targetTy;
+				}
+			case _: targetTy;
+		};
 		var idxVal:Null<Int> = switch (intExpr.kind) {
 			case EConst(ICInt(i)): i;
 			case EMeta(_, inner):

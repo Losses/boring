@@ -389,7 +389,7 @@ class KotlinPrinterDecl {
 				w.writeln(kw + " " + f.name + ": " + KotlinPrinterType.printType(f.ty));
 			}
 			for (m in i.methods) {
-				printFunc(w, m, false);
+				printFunc(w, m, false, true);
 			}
 		});
 		w.writeln("}");
@@ -990,8 +990,8 @@ class KotlinPrinterDecl {
 		w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + initPart);
 	}
 
-	static function printFunc(w:SourceWriter, fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, forcePrivate:Bool):Void {
-		var vis = forcePrivate ? "private" : printVisibility(fn.visibility);
+	static function printFunc(w:SourceWriter, fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, forcePrivate:Bool, inInterface:Bool = false):Void {
+		var vis = (inInterface) ? "" : (forcePrivate ? "private" : printVisibility(fn.visibility));
 		var mods:Array<String> = [];
 		if (vis.length > 0) {
 			mods.push(vis);

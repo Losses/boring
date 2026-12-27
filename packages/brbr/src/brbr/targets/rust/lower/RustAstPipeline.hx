@@ -1104,7 +1104,7 @@ class RustAstPipeline {
 					isOrdIrType(params[0], view, visiting);
 				} else if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
 					false;
-				} else if (fullName == "String" || fullName == "std.String" || fullName == "std.UString" || fullName == "UString") {
+				} else if (fullName == "String" || fullName == "std.String" || fullName == "std.UString" || fullName == "UString" || fullName == "Decimal128" || fullName == "std.Decimal128" || fullName == "beep.Decimal128" || fullName == "std.decimal.Decimal128" || fullName == "CodePoint" || fullName == "std.unicode.CodePoint" || fullName == "Utf16Offset" || fullName == "std.unicode.Utf16Offset") {
 					true;
 				} else {
 					var cls = view.getClass(fullName);
@@ -1188,7 +1188,7 @@ class RustAstPipeline {
 					isOrdIrType(params[0], view, visiting);
 				} else if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
 					false;
-				} else if (fullName == "String" || fullName == "std.String" || fullName == "std.UString" || fullName == "UString") {
+				} else if (fullName == "String" || fullName == "std.String" || fullName == "std.UString" || fullName == "UString" || fullName == "Decimal128" || fullName == "std.Decimal128" || fullName == "beep.Decimal128" || fullName == "std.decimal.Decimal128" || fullName == "CodePoint" || fullName == "std.unicode.CodePoint" || fullName == "Utf16Offset" || fullName == "std.unicode.Utf16Offset") {
 					true;
 				} else {
 					var cls = view.getClass(fullName);

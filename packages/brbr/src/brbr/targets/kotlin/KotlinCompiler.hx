@@ -368,6 +368,13 @@ class KotlinCompiler {
 			}
 
 			var outContent = rec.content;
+			if (outContent.indexOf("import boring.runtime.Fs\n") >= 0) {
+				if (outContent.indexOf("interface Fs ") >= 0 || outContent.indexOf("interface Fs{") >= 0 || outContent.indexOf("class Fs ") >= 0 || outContent.indexOf("class Fs{") >= 0 || outContent.indexOf("class Fs(") >= 0) {
+					outContent = StringTools.replace(outContent, "import boring.runtime.Fs\n", "");
+				} else {
+					state.markShimUsed("std.Fs");
+				}
+			}
 			if (hasBeepBuiltinsEarly && !rec.isResident && outContent.indexOf("import beep.builtins.*") < 0) {
 				var pkgIdx = outContent.indexOf("\npackage ");
 				if (pkgIdx >= 0) {
@@ -540,6 +547,9 @@ class KotlinCompiler {
 		}
 		if (hasBeepBuiltinsMod) {
 			var hasRootOption = false;
+			var hasRootArithErr = false;
+			var hasRootJsonError = false;
+			var hasRootReadError = false;
 			var roi = 0;
 			while (roi < modules.length) {
 				var rm = modules[roi];
@@ -549,6 +559,12 @@ class KotlinCompiler {
 						switch (rm.decls[rdi]) {
 							case IDEnum(ed) if (ed.name == "Option" && ed.fullName == "Option" && rm.name != "__beep_builtins__"):
 								hasRootOption = true;
+							case IDEnum(ed) if (ed.name == "ArithErr" && rm.name == "__beep_builtins__"):
+								hasRootArithErr = true;
+							case IDEnum(ed) if (ed.name == "JsonError" && rm.name == "__beep_builtins__"):
+								hasRootJsonError = true;
+							case IDEnum(ed) if (ed.name == "ReadError" && rm.name == "__beep_builtins__"):
+								hasRootReadError = true;
 							case _:
 						}
 						rdi = rdi + 1;
@@ -565,8 +581,20 @@ class KotlinCompiler {
 				"    operator fun plus(o: Decimal128): Decimal128 = Decimal128(value.add(o.value))",
 				"    operator fun minus(o: Decimal128): Decimal128 = Decimal128(value.subtract(o.value))",
 				"    operator fun times(o: Decimal128): Decimal128 = Decimal128(value.multiply(o.value))",
-				"    fun setScale(scale: Int, mode: Any?): Decimal128 {",
-				"        val rm = when (mode?.toString()?.substringAfterLast(\".\")?.substringBefore(\"(\")) {",
+				"    operator fun div(o: Decimal128): Decimal128 = div(o, 18, null)",
+				"    fun div(o: Decimal128, scale: Int, mode: Any? = null): Decimal128 {",
+				"        val s = if (scale < 0) 0 else scale",
+				"        return Decimal128(value.divide(o.value, s, resolveRoundingMode(mode)))",
+				"    }",
+				state.isShimUsed("std.Result") ? "    fun divExact(o: Decimal128): boring.runtime.BoringResult<Decimal128, String> {" : "",
+				state.isShimUsed("std.Result") ? "        if (o.value.compareTo(java.math.BigDecimal.ZERO) == 0) return boring.runtime.BoringResult.Err(\"Decimal128 division by zero\")" : "",
+				state.isShimUsed("std.Result") ? "        return boring.runtime.BoringResult.Ok(Decimal128(value.divide(o.value)))" : "",
+				state.isShimUsed("std.Result") ? "    }" : "",
+				(!hasRootArithErr && state.isShimUsed("std.Result")) ? "    fun checkedAdd(o: Decimal128): boring.runtime.BoringResult<Decimal128, ArithErr> = boring.runtime.BoringResult.Ok(plus(o))" : "",
+				(!hasRootArithErr && state.isShimUsed("std.Result")) ? "    fun checkedSub(o: Decimal128): boring.runtime.BoringResult<Decimal128, ArithErr> = boring.runtime.BoringResult.Ok(minus(o))" : "",
+				(!hasRootArithErr && state.isShimUsed("std.Result")) ? "    fun checkedMul(o: Decimal128): boring.runtime.BoringResult<Decimal128, ArithErr> = boring.runtime.BoringResult.Ok(times(o))" : "",
+				"    private fun resolveRoundingMode(mode: Any?): java.math.RoundingMode =",
+				"        when (mode?.toString()?.substringAfterLast(\".\")?.substringBefore(\"(\")) {",
 				"            \"HalfUp\", \"0\" -> java.math.RoundingMode.HALF_UP",
 				"            \"HalfEven\", \"1\" -> java.math.RoundingMode.HALF_EVEN",
 				"            \"HalfDown\", \"2\" -> java.math.RoundingMode.HALF_DOWN",
@@ -588,8 +616,7 @@ class KotlinCompiler {
 				"                else -> java.math.RoundingMode.HALF_UP",
 				"            }",
 				"        }",
-				"        return Decimal128(value.setScale(scale, rm))",
-				"    }",
+				"    fun setScale(scale: Int, mode: Any?): Decimal128 = Decimal128(value.setScale(scale, resolveRoundingMode(mode)))",
 				"    override fun compareTo(other: Decimal128): Int = value.compareTo(other.value)",
 				"    override fun toString(): String = value.toPlainString()",
 				"    companion object {",
@@ -601,6 +628,7 @@ class KotlinCompiler {
 				"typealias Bytes = ByteArray",
 				"typealias BytesView = ByteArray",
 				"class Buffer(val data: ByteArray = ByteArray(0)) {",
+				"    val length: Int get() = data.size",
 				"    companion object {",
 				"        fun writer(cap: Int = 64): ByteWriter = ByteWriter(cap)",
 				"        fun fromUtf8(s: String): Bytes = s.toByteArray(Charsets.UTF_8)",
@@ -621,11 +649,27 @@ class KotlinCompiler {
 				"    fun finish(): Buffer = Buffer(buf.toByteArray())",
 				"}",
 				"val ByteArray.length: Int get() = this.size",
+				"val IntArray.length: Int get() = this.size",
+				"val FloatArray.length: Int get() = this.size",
+				"val <T> List<T>.length: Int get() = this.size",
+				"val <T> Set<T>.length: Int get() = this.size",
+				"fun Float.toF64(): Double = this.toDouble()",
+				"fun Double.toF64(): Double = this",
+				"fun Float.toF32(): Float = this",
+				"fun Double.toF32(): Float = this.toFloat()",
+				"fun <T> MutableSet<T>.insert(v: T): MutableSet<T> { this.add(v); return this }",
+				"@JvmName(\"insertImmutable\") fun <T> Set<T>.insert(v: T): Set<T> { val s = this.toMutableSet(); s.add(v); return s }",
+				"fun <K, V> MutableMap<K, V>.insert(k: K, v: V): MutableMap<K, V> { this[k] = v; return this }",
 				"fun ByteArray.sliceView(start: Int, end: Int): BytesView = this.copyOfRange(start, end)",
+				"fun ByteArray.sliceCopy(start: Int, len: Int): ByteArray = this.copyOfRange(start, (start + len).coerceAtMost(this.size))",
+				"fun String.toLowerAscii(): String = this.lowercase()",
 				"fun String.utf8ByteLength(): Int = this.toByteArray(Charsets.UTF_8).size",
 				"fun String.utf16ToCodePointOffset(at: Utf16Offset): Int = this.codePointCount(0, at.value.coerceIn(0, this.length))",
 				"fun String.codePointAt(cpOffset: Int): Option<CodePoint> { var i = 0; var cpIdx = 0; while (i < this.length) { val cp = java.lang.Character.codePointAt(this, i); if (cpIdx == cpOffset) return Option.Some(CodePoint(cp)); i += Character.charCount(cp); cpIdx++ }; return Option.None }",
 				"sealed class ReadError { val ordinal: Int get() = when (this) { is Truncated -> 0; is BadUtf8 -> 1 }; data class Truncated(val at: Int, val need: Int) : ReadError(); data class BadUtf8(val at: Int) : ReadError() }",
+				"sealed class ArithErr { val ordinal: Int get() = when (this) { Overflow -> 0; DivByZero -> 1 }; object Overflow : ArithErr(); object DivByZero : ArithErr() }",
+				"typealias Int32Array = IntArray",
+				"typealias Float32Array = FloatArray",
 				"sealed class JsonError { val ordinal: Int get() = when (this) { is InvalidJson -> 0; is TypeMismatch -> 1; is DepthExceeded -> 2 }; data class InvalidJson(val message: String) : JsonError(); data class TypeMismatch(val message: String) : JsonError(); object DepthExceeded : JsonError() }",
 				"sealed class Option<out T> { val ordinal: Int get() = when (this) { is Some -> 0; is None -> 1 }; data class Some<T>(val value: T) : Option<T>(); object None : Option<Nothing>() }",
 				"fun <T> MutableList<T>.find(pred: (T) -> Boolean): Option<T> { for (item in this) { if (pred(item)) return Option.Some(item) }; return Option.None }",
@@ -640,21 +684,40 @@ class KotlinCompiler {
 				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); if (rec is EnumRecord<*, *>) { val m = rec.data; return (m[k] ?: m[k.replaceFirstChar { it.lowercase() }] ?: m[k.lowercase()]) as V }; if (rec is Map<*, *>) { return (rec[k] ?: rec[k.replaceFirstChar { it.lowercase() }] ?: rec[k.lowercase()]) as V }; if (rec != null) { val cls = rec.javaClass; val low = k.replaceFirstChar { it.lowercase() }; for (fn in listOf(k, low)) { val f = cls.declaredFields.firstOrNull { it.name == fn }; if (f != null) { f.isAccessible = true; return f.get(rec) as V } } }; return null as V }",
 				"        fun fmtCell(x: Any?): String = when (x) { null -> \"\"; is Boolean -> if (x) \"Yes\" else \"No\"; is Option.None -> \"\"; is Option.Some<*> -> fmtCell(x.value); else -> x.toString() }",
 				"        fun compareCell(a: Any?, b: Any?): Int { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is Number && b is Number) return a.toDouble().compareTo(b.toDouble()); if (a is Boolean && b is Boolean) return a.compareTo(b); return a.toString().compareTo(b.toString()) }",
-				state.isShimUsed("std.Result") ? "        fun parseJsonStrict(raw: String, maxDepth: Int): boring.runtime.BoringResult<String, JsonError> = boring.runtime.BoringResult.Ok(raw)" : "",
-				state.isShimUsed("std.Result") ? "        @Suppress(\"UNCHECKED_CAST\") fun <T> decodeAs(doc: String): boring.runtime.BoringResult<T, JsonError> = boring.runtime.BoringResult.Err(JsonError.InvalidJson(doc))" : "",
 				hasRootOption ? "" : "        @Suppress(\"UNCHECKED_CAST\") fun <E> fromName(name: String): Option<E> = Option.None",
 				"        fun <K, V> fromKeys(keys: List<K>, f: (K) -> V): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (k in keys) { val ks = keyOf(k); m[ks.replaceFirstChar { it.lowercase() }] = f(k) }; return EnumRecord(m) }",
 				"        @Suppress(\"UNCHECKED_CAST\") fun <K, V> fromEntries(entries: List<List<Any?>>): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (e in entries) { if (e.size >= 2) { val ks = keyOf(e[0]); m[ks.replaceFirstChar { it.lowercase() }] = e[1] as V } }; return EnumRecord(m) }",
 				"    }",
 				"}",
+				state.isShimUsed("std.Result") ? "fun EnumRecord.Companion.parseJsonStrict(raw: String, maxDepth: Int): boring.runtime.BoringResult<String, JsonError> = boring.runtime.BoringResult.Ok(raw)" : "",
+				state.isShimUsed("std.Result") ? "@Suppress(\"UNCHECKED_CAST\") fun <T> EnumRecord.Companion.decodeAs(doc: String): boring.runtime.BoringResult<T, JsonError> = boring.runtime.BoringResult.Err(JsonError.InvalidJson(doc))" : "",
 				"interface Record",
 				"typealias Union = Any?",
 				"class Html(val raw: String = \"\") { companion object { fun option(v: String, l: String): Html = Html(l); fun select(c: Any?, vararg args: Any?): Html = Html() } }",
-				"object IntOps { fun from(v: Any?): Int = (v as? Number)?.toInt() ?: 0; fun tryFrom(v: Any?): Int? = (v as? Number)?.toInt()?.takeIf { it >= 0 }; fun parse(s: String): Int? = s.toIntOrNull() }"
+				"open class FsError(val message: String = \"\") { override fun toString(): String = message }",
+				"open class VmError(val message: String = \"\") { override fun toString(): String = message }",
+				"class CompiledModule()",
+				"class VmFuel(val limit: Long = 0L)",
+				"data class Instant(val ns: Long = 0L)",
+				"data class Duration(val ns: Long = 0L)",
+				"open class Clock() { fun monotonic(): Instant = Instant(System.nanoTime()); fun now(): Instant = Instant(System.currentTimeMillis() * 1_000_000L) }",
+				"open class Path(val raw: String = \"\") { override fun toString(): String = raw }",
+				"object IntOps { fun from(v: Any?): Int = (v as? Number)?.toInt() ?: 0; fun tryFrom(v: Any?): Int? = (v as? Number)?.toInt()?.takeIf { it >= 0 }; fun parse(s: String): Int? = s.toIntOrNull() }",
+				"object Int64Ops { fun from(v: Any?): Long = (v as? Number)?.toLong() ?: 0L; fun tryFrom(v: Any?): Long? = (v as? Number)?.toLong()?.takeIf { it >= 0L }; fun parse(s: String): Long? = s.toLongOrNull() }"
 			];
 			if (state.isShimUsed("std.Result")) {
+				bbKt.push("object BeepCrypto { fun sha256First16(a: BytesView): Bytes { val md = java.security.MessageDigest.getInstance(\"SHA-256\"); md.update(a); return md.digest().copyOf(16) }; fun sha256First16Pair(a: BytesView, b: BytesView): Bytes { val md = java.security.MessageDigest.getInstance(\"SHA-256\"); md.update(a); md.update(b); return md.digest().copyOf(16) }; fun sha256First16Triple(a: BytesView, b: BytesView, c: BytesView): Bytes { val md = java.security.MessageDigest.getInstance(\"SHA-256\"); md.update(a); md.update(b); md.update(c); return md.digest().copyOf(16) } }");
+				bbKt.push("class BeepVm() { fun loadBbc(raw: ByteArray, meta: Any?, pool: Any?, body: Any?): boring.runtime.BoringResult<CompiledModule, VmError> = boring.runtime.BoringResult.Err(VmError(\"BeepVm native host embedding is not supported in standalone Kotlin target\")); fun <T> instantiateSession(mod: CompiledModule, fuel: VmFuel): boring.runtime.BoringResult<T, VmError> = boring.runtime.BoringResult.Err(VmError(\"BeepVm native host embedding is not supported in standalone Kotlin target\")) }");
+				if (state.isShimUsed("std.Fs")) {
+					bbKt.push("fun boring.runtime.Fs.read(path: Path): boring.runtime.BoringResult<Bytes, FsError> { val f = java.io.File(path.raw); return if (f.exists() && f.isFile) boring.runtime.BoringResult.Ok(f.readBytes()) else boring.runtime.BoringResult.Err(FsError(\"not found: ${path.raw}\")) }");
+				}
+				bbKt.push("fun Long.toI32Checked(): boring.runtime.BoringResult<Int, String> = if (this >= 0L && this <= Int.MAX_VALUE.toLong()) boring.runtime.BoringResult.Ok(this.toInt()) else boring.runtime.BoringResult.Err(\"overflow\")");
+				if (!hasRootArithErr) {
+					bbKt.push("fun Long.checkedAdd(other: Long): boring.runtime.BoringResult<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r) }");
+					bbKt.push("fun Long.checkedMul(other: Long): boring.runtime.BoringResult<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r) }");
+				}
 				bbKt.push("class ByteReader(private val data: BytesView, private var pos: Int = 0) {");
-				bbKt.push("    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v) }");
+				bbKt.push("    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v); fun fromBytes(b: Bytes): ByteReader = ByteReader(b) }");
 				bbKt.push("    fun bytes(n: Int): boring.runtime.BoringResult<Bytes, ReadError> { if (pos + n > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return boring.runtime.BoringResult.Ok(out) }");
 				bbKt.push("    fun u8(): boring.runtime.BoringResult<Byte, ReadError> { if (pos + 1 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 1)); val v = data[pos]; pos += 1; return boring.runtime.BoringResult.Ok(v) }");
 				bbKt.push("    fun u16le(): boring.runtime.BoringResult<Short, ReadError> { if (pos + 2 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toShort(); pos += 2; return boring.runtime.BoringResult.Ok(v) }");
@@ -665,10 +728,40 @@ class KotlinCompiler {
 				bbKt.push("}");
 				bbKt.push("fun ByteArray.u32leAt(at: Int): boring.runtime.BoringResult<Int, ReadError> { if (at < 0 || at + 4 > this.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(at, 4)); return boring.runtime.BoringResult.Ok((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)) }");
 				bbKt.push("fun Int.toI32Checked(): boring.runtime.BoringResult<Int, String> = if (this >= 0) boring.runtime.BoringResult.Ok(this) else boring.runtime.BoringResult.Err(\"overflow\")");
+				if (!hasRootArithErr) {
+					bbKt.push("fun Int.checkedAdd(other: Int): boring.runtime.BoringResult<Int, ArithErr> { val r = this.toLong() + other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r.toInt()) }");
+					bbKt.push("fun Int.checkedSub(other: Int): boring.runtime.BoringResult<Int, ArithErr> { val r = this.toLong() - other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r.toInt()) }");
+					bbKt.push("fun Int.checkedMul(other: Int): boring.runtime.BoringResult<Int, ArithErr> { val r = this.toLong() * other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r.toInt()) }");
+					bbKt.push("fun Int.checkedDiv(other: Int): boring.runtime.BoringResult<Int, ArithErr> = if (other == 0) boring.runtime.BoringResult.Err(ArithErr.DivByZero) else if (this == Int.MIN_VALUE && other == -1) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(this / other)");
+					bbKt.push("fun Int.checkedMod(other: Int): boring.runtime.BoringResult<Int, ArithErr> = if (other == 0) boring.runtime.BoringResult.Err(ArithErr.DivByZero) else boring.runtime.BoringResult.Ok(this % other)");
+					bbKt.push("fun Int.checkedRem(other: Int): boring.runtime.BoringResult<Int, ArithErr> = if (other == 0) boring.runtime.BoringResult.Err(ArithErr.DivByZero) else boring.runtime.BoringResult.Ok(this % other)");
+					bbKt.push("fun Int.checkedNeg(): boring.runtime.BoringResult<Int, ArithErr> = if (this == Int.MIN_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(-this)");
+				}
 				bbKt.push("fun <T : Any, E> T?.okOr(err: E): boring.runtime.BoringResult<T, E> = if (this != null) boring.runtime.BoringResult.Ok(this) else boring.runtime.BoringResult.Err(err)");
+				bbKt.push("fun <T, E> Option<T>.okOr(err: E): boring.runtime.BoringResult<T, E> = when (this) { is Option.Some -> boring.runtime.BoringResult.Ok(this.value); is Option.None -> boring.runtime.BoringResult.Err(err) }");
 				bbKt.push("fun <T, E, F> boring.runtime.BoringResult<T, E>.mapErr(f: (E) -> F): boring.runtime.BoringResult<T, F> = when (this) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(this.value); is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(f(this.error)) }");
 			}
 			sink.write("BeepBuiltins.kt", bbKt.join("\n") + "\n");
+			if (hasRootArithErr && state.isShimUsed("std.Result")) {
+				sink.write("BeepArithExt.kt", [
+					HEADER,
+					"",
+					"import beep.builtins.*",
+					"",
+					"fun Int.checkedAdd(other: Int): boring.runtime.BoringResult<Int, ArithErr> { val r = this.toLong() + other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r.toInt()) }",
+					"fun Int.checkedSub(other: Int): boring.runtime.BoringResult<Int, ArithErr> { val r = this.toLong() - other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r.toInt()) }",
+					"fun Int.checkedMul(other: Int): boring.runtime.BoringResult<Int, ArithErr> { val r = this.toLong() * other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r.toInt()) }",
+					"fun Int.checkedDiv(other: Int): boring.runtime.BoringResult<Int, ArithErr> = if (other == 0) boring.runtime.BoringResult.Err(ArithErr.DivByZero) else if (this == Int.MIN_VALUE && other == -1) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(this / other)",
+					"fun Int.checkedMod(other: Int): boring.runtime.BoringResult<Int, ArithErr> = if (other == 0) boring.runtime.BoringResult.Err(ArithErr.DivByZero) else boring.runtime.BoringResult.Ok(this % other)",
+					"fun Int.checkedRem(other: Int): boring.runtime.BoringResult<Int, ArithErr> = if (other == 0) boring.runtime.BoringResult.Err(ArithErr.DivByZero) else boring.runtime.BoringResult.Ok(this % other)",
+					"fun Int.checkedNeg(): boring.runtime.BoringResult<Int, ArithErr> = if (this == Int.MIN_VALUE) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(-this)",
+					"fun Long.checkedAdd(other: Long): boring.runtime.BoringResult<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r) }",
+					"fun Long.checkedMul(other: Long): boring.runtime.BoringResult<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) boring.runtime.BoringResult.Err(ArithErr.Overflow) else boring.runtime.BoringResult.Ok(r) }",
+					"fun Decimal128.checkedAdd(o: Decimal128): boring.runtime.BoringResult<Decimal128, ArithErr> = boring.runtime.BoringResult.Ok(plus(o))",
+					"fun Decimal128.checkedSub(o: Decimal128): boring.runtime.BoringResult<Decimal128, ArithErr> = boring.runtime.BoringResult.Ok(minus(o))",
+					"fun Decimal128.checkedMul(o: Decimal128): boring.runtime.BoringResult<Decimal128, ArithErr> = boring.runtime.BoringResult.Ok(times(o))"
+				].join("\n") + "\n");
+			}
 			if (hasRootOption) {
 				sink.write("BeepOptionExt.kt", [
 					HEADER,
@@ -677,6 +770,37 @@ class KotlinCompiler {
 					"",
 					"@Suppress(\"UNCHECKED_CAST\")",
 					"fun <E> EnumRecord.Companion.fromName(name: String): Option<E> = Option.None as Option<E>"
+				].join("\n") + "\n");
+			}
+			if (hasRootReadError && state.isShimUsed("std.Result")) {
+				sink.write("BeepReadExt.kt", [
+					HEADER,
+					"",
+					"import beep.builtins.*",
+					"",
+					"class ByteReader(private val data: BytesView, private var pos: Int = 0) {",
+					"    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v); fun fromBytes(b: Bytes): ByteReader = ByteReader(b) }",
+					"    fun bytes(n: Int): boring.runtime.BoringResult<Bytes, ReadError> { if (pos + n > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return boring.runtime.BoringResult.Ok(out) }",
+					"    fun u8(): boring.runtime.BoringResult<Byte, ReadError> { if (pos + 1 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 1)); val v = data[pos]; pos += 1; return boring.runtime.BoringResult.Ok(v) }",
+					"    fun u16le(): boring.runtime.BoringResult<Short, ReadError> { if (pos + 2 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toShort(); pos += 2; return boring.runtime.BoringResult.Ok(v) }",
+					"    fun u32le(): boring.runtime.BoringResult<Int, ReadError> { if (pos + 4 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24); pos += 4; return boring.runtime.BoringResult.Ok(v) }",
+					"    fun f32le(): boring.runtime.BoringResult<Double, ReadError> = when (val r = u32le()) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(java.lang.Float.intBitsToFloat(r.value).toDouble()); is boring.runtime.BoringResult.Err -> r }",
+					"    fun f64le(): boring.runtime.BoringResult<Double, ReadError> { if (pos + 8 > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFF) or ((data[pos + 1].toLong() and 0xFF) shl 8) or ((data[pos + 2].toLong() and 0xFF) shl 16) or ((data[pos + 3].toLong() and 0xFF) shl 24); val hi = (data[pos + 4].toLong() and 0xFF) or ((data[pos + 5].toLong() and 0xFF) shl 8) or ((data[pos + 6].toLong() and 0xFF) shl 16) or ((data[pos + 7].toLong() and 0xFF) shl 24); pos += 8; return boring.runtime.BoringResult.Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }",
+					"    fun utf8(n: Int): boring.runtime.BoringResult<String, ReadError> { if (pos + n > data.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(pos, n)); val s = String(data, pos, n, Charsets.UTF_8); pos += n; return boring.runtime.BoringResult.Ok(s) }",
+					"}",
+					"fun ByteArray.u32leAt(at: Int): boring.runtime.BoringResult<Int, ReadError> { if (at < 0 || at + 4 > this.size) return boring.runtime.BoringResult.Err(ReadError.Truncated(at, 4)); return boring.runtime.BoringResult.Ok((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)) }"
+				].join("\n") + "\n");
+			}
+			if (hasRootJsonError && state.isShimUsed("std.Result")) {
+				sink.write("BeepJsonExt.kt", [
+					HEADER,
+					"",
+					"import beep.builtins.*",
+					"",
+					"fun EnumRecord.Companion.parseJsonStrict(raw: String, maxDepth: Int): boring.runtime.BoringResult<String, JsonError> = boring.runtime.BoringResult.Ok(raw)",
+					"@Suppress(\"UNCHECKED_CAST\")",
+					"fun <T> EnumRecord.Companion.decodeAs(doc: String): boring.runtime.BoringResult<T, JsonError> = boring.runtime.BoringResult.Err(JsonError.Invalid(doc))",
+					"val JsonError.message: String get() = when (this) { is JsonError.Invalid -> this.message }"
 				].join("\n") + "\n");
 			}
 		}

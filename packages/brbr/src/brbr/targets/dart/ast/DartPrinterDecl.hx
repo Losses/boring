@@ -330,9 +330,38 @@ class DartPrinterDecl {
 	static function printEnumDecl(w:SourceWriter, en:TEnumDecl<DartTyExt>):Void {
 		if (en.isSealed) {
 			var tp = DartPrinterType.printTypeParams(en.typeParams);
+			var maxArgs = 0;
+			for (variant in en.variants) {
+				if (variant.fields.length > maxArgs) {
+					maxArgs = variant.fields.length;
+				}
+			}
 			w.writeln("sealed class " + en.name + tp + " {");
 			w.indent();
 			w.writeln("const " + en.name + "();");
+			if (en.name != "Result" && en.name != "Option" && en.name != "ReadError" && en.variants.length > 0) {
+				var idxArms = new Array<String>();
+				var vi = 0;
+				for (variant in en.variants) {
+					idxArms.push(variant.name + tp + "() => " + Std.string(vi));
+					vi = vi + 1;
+				}
+				w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+				var ai = 0;
+				while (ai < maxArgs) {
+					var argArms = new Array<String>();
+					for (variant in en.variants) {
+						if (ai < variant.fields.length) {
+							var fname = variant.fields[ai].name;
+							argArms.push(variant.name + tp + "(" + fname + ": final _v) => _v");
+						} else {
+							argArms.push(variant.name + tp + "() => null");
+						}
+					}
+					w.writeln("dynamic get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
+					ai = ai + 1;
+				}
+			}
 			w.dedent();
 			w.writeln("}");
 			for (variant in en.variants) {
@@ -456,7 +485,7 @@ class DartPrinterDecl {
 		}
 		switch (field.mutability) {
 			case TMConst:
-				var isConstSafe = field.init != null && switch (field.init.kind) {
+				var isConstSafe = field.init != null && DartPrinterType.printType(field.ty) != "fixnum.Int64" && switch (field.init.kind) {
 					case ELit(_): true;
 					case _: false;
 				};
@@ -474,7 +503,14 @@ class DartPrinterDecl {
 		mods.push(fName);
 		var decl = joinStrings(mods, " ");
 		if (field.init != null) {
-			w.writeln(decl + " = " + DartPrinterExpr.printExpr(field.init) + ";");
+			var initText = DartPrinterExpr.printExpr(field.init);
+			if (DartPrinterType.printType(field.ty) == "fixnum.Int64" && switch (field.init.kind) {
+				case ELit(TLInt(_, _)): true;
+				case _: false;
+			}) {
+				initText = "fixnum.Int64(" + initText + ")";
+			}
+			w.writeln(decl + " = " + initText + ";");
 		} else {
 			w.writeln(decl + ";");
 		}
@@ -672,9 +708,38 @@ class DartPrinterDecl {
 		switch (ext) {
 			case DDSealedClass(name, typeParams, variants):
 				var tp = DartPrinterType.printTypeParams(typeParams);
+				var maxArgs = 0;
+				for (variant in variants) {
+					if (variant.fields.length > maxArgs) {
+						maxArgs = variant.fields.length;
+					}
+				}
 				w.writeln("sealed class " + name + tp + " {");
 				w.indent();
 				w.writeln("const " + name + "();");
+				if (name != "Result" && name != "Option" && name != "ReadError" && variants.length > 0) {
+					var idxArms = new Array<String>();
+					var vi = 0;
+					for (variant in variants) {
+						idxArms.push(variant.name + tp + "() => " + Std.string(vi));
+						vi = vi + 1;
+					}
+					w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+					var ai = 0;
+					while (ai < maxArgs) {
+						var argArms = new Array<String>();
+						for (variant in variants) {
+							if (ai < variant.fields.length) {
+								var fname = variant.fields[ai].name;
+								argArms.push(variant.name + tp + "(" + fname + ": final _v) => _v");
+							} else {
+								argArms.push(variant.name + tp + "() => null");
+							}
+						}
+						w.writeln("dynamic get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
+						ai = ai + 1;
+					}
+				}
 				w.dedent();
 				w.writeln("}");
 				for (variant in variants) {

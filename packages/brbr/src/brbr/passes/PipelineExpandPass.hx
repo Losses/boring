@@ -40,7 +40,7 @@ class PipelineExpandPass {
 
 	public static function isSupportedOp(name:String):Bool {
 		return switch (name) {
-			case "map" | "filter" | "forEach" | "any" | "all" | "firstOrNull"
+			case "map" | "mapWithIndex" | "filter" | "forEach" | "any" | "all" | "firstOrNull"
 				| "sumOf" | "sumOfFloat" | "sumOfInt" | "mapNotNull" | "flatMap" | "associate" | "sortedBy" | "sortBy" | "groupBy":
 				true;
 			case _:
@@ -111,16 +111,34 @@ class PipelineExpandPass {
 			case IFKVar(_, _):
 			case IFKMethod(func):
 				if (func.body != null) {
-					func.body = expandExpr(func.body, symtab);
+					func.body = expandExpr(func.body, symtab, func.retTy);
 					field.kind = IFKMethod(func);
 				}
 		}
 		return field;
 	}
 
-	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
+	public function expandExpr(e:IrExpr, symtab:IrSymtab, ?expectedRetTy:IrType):IrExpr {
 		function rewrite(node:IrExpr):IrExpr {
 			switch (node.kind) {
+				case EReturn(retExpr) if (retExpr != null && expectedRetTy != null && !isUnknownOrDynTy(expectedRetTy) && !expectedRetTy.match(TVoid)):
+					var innerRet = ExprNorm.stripWrap(retExpr);
+					switch (innerRet.kind) {
+						case ECall(callee, args) if (args.length == 1):
+							switch (ExprNorm.stripWrap(callee).kind) {
+								case EField(target, opName, false) if (opName == "mapWithIndex"):
+									var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
+									var mapLambda = extractTwoArgLambda(args[0]);
+									if (elemTy != null && mapLambda != null && mapLambda.body != null) {
+										var body = unwrapSingleReturnBody(mapLambda.body);
+										expandedCount = expandedCount + 1;
+										var expanded = expandMapWithIndex(expectedRetTy, rewrite(target), elemTy, mapLambda.args[0], mapLambda.args[1], rewrite(body), mapLambda.retTy, innerRet.span);
+										return { kind: EReturn(expanded), ty: node.ty, span: node.span, floatRole: node.floatRole, useMode: node.useMode };
+									}
+								case _:
+							}
+						case _:
+					}
 				case ECall(callee, args) if (args.length == 1):
 					switch (ExprNorm.stripWrap(callee).kind) {
 						case EField(target, outerOp, false) if (isFusableOuterOp(outerOp)):
@@ -145,6 +163,16 @@ class PipelineExpandPass {
 							} else {
 								expandedCount = expandedCount + 1;
 								expandSortBy(mapped.ty, target, elemTy, args[0], mapped.span);
+							}
+						case EField(target, opName, false) if (opName == "mapWithIndex"):
+							var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
+							var mapLambda = extractTwoArgLambda(args[0]);
+							if (elemTy == null || mapLambda == null || mapLambda.body == null) {
+								mapped;
+							} else {
+								var body = unwrapSingleReturnBody(mapLambda.body);
+								expandedCount = expandedCount + 1;
+								expandMapWithIndex(mapped.ty, target, elemTy, mapLambda.args[0], mapLambda.args[1], body, mapLambda.retTy, mapped.span);
 							}
 						case EField(target, opName, false) if (isSupportedOp(opName)):
 							var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
@@ -467,6 +495,31 @@ class PipelineExpandPass {
 		var out = freshPipeVar("_pipe_out", used, actualResTy, false, span);
 		var idx = freshPipeVar("_pipe_i", used, TInt(32), false, span);
 		var mappedBody = substituteLocal(body, p.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mappedBody], TVoid, span);
+		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), pushStmt, span);
+		return mkBlock([
+			mkVarDecl(src, arr, span),
+			mkVarDecl(out, mkExpr(EArrayDecl([]), actualResTy, span), span),
+			loop,
+			mkLocal(out, span)
+		], actualResTy, span);
+	}
+
+	function expandMapWithIndex(resTy:IrType, arr:IrExpr, elemTy:IrType, pElem:IrVar, pIdx:IrVar, body:IrExpr, lambdaRetTy:IrType, span:IrSpan):IrExpr {
+		var inferredBodyTy = inferBodyReturnTy(body);
+		var mapElemTy = inferredBodyTy != null ? inferredBodyTy : body.ty;
+		if (isUnknownOrDynTy(mapElemTy) || mapElemTy.match(TVoid)) {
+			if (!isUnknownOrDynTy(lambdaRetTy) && !lambdaRetTy.match(TVoid)) {
+				mapElemTy = lambdaRetTy;
+			}
+		}
+		var actualResTy = (isUnknownOrDynTy(resTy) || resTy.match(TVoid)) ? TClass("Array", [mapElemTy]) : resTy;
+		var used = collectUsedPipeNames(body);
+		var src = freshPipeVar("_pipe_src", used, arr.ty, false, span);
+		var out = freshPipeVar("_pipe_out", used, actualResTy, false, span);
+		var idx = freshPipeVar("_pipe_i", used, TInt(32), false, span);
+		var withElem = substituteLocal(body, pElem.id, mkArrayRead(mkLocal(src, span), mkLocal(idx, span), elemTy, span));
+		var mappedBody = substituteLocal(withElem, pIdx.id, mkLocal(idx, span));
 		var pushStmt = mkMethodCall(mkLocal(out, span), "push", [mappedBody], TVoid, span);
 		var loop = mkRangeFor(idx, mkInt(0, span), mkField(mkLocal(src, span), "length", TInt(32), span), pushStmt, span);
 		return mkBlock([

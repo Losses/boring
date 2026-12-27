@@ -144,8 +144,33 @@ class TsPrinterExpr {
 			case EBinary(op, left, right):
 				var pop = PrecedenceTable.binOpToPrecOp(op);
 				var parent = PrecedenceTable.lookup(TTTypeScript, pop);
-				var leftText = printExprWithParent(left, parent, pop, PSLeft, null, writer);
-				var rightText = printExprWithParent(right, parent, pop, PSRight, null, writer);
+				var isBigIntExpr = (e:TExpr<TsStmtExt, TsExprExt, TsTyExt>) -> e.ty != null && switch (e.ty) {
+					case TTyScalar(TSInt64): true;
+					case _: false;
+				};
+				var coerceBigIntLit = (e:TExpr<TsStmtExt, TsExprExt, TsTyExt>) -> switch (e.kind) {
+					case ELit(TLInt(v, bits, signed)) if (bits != 64):
+						CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), CoreAst.int64Type(), e.span);
+					case EUnary(uop, inner):
+						switch (inner.kind) {
+							case ELit(TLInt(v, bits, signed)) if (bits != 64):
+								CoreAst.mkExpr(EUnary(uop, CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), CoreAst.int64Type(), inner.span)), CoreAst.int64Type(), e.span);
+							case _: e;
+						}
+					case _: e;
+				};
+				var effLeft = left;
+				var effRight = right;
+				if (isBigIntExpr(left) && !isBigIntExpr(right)) {
+					effRight = coerceBigIntLit(right);
+				} else if (isBigIntExpr(right) && !isBigIntExpr(left)) {
+					effLeft = coerceBigIntLit(left);
+				} else if (isBigIntExpr(expr)) {
+					effLeft = coerceBigIntLit(left);
+					effRight = coerceBigIntLit(right);
+				}
+				var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
+				var rightText = printExprWithParent(effRight, parent, pop, PSRight, null, writer);
 				leftText + " " + binOpText(op) + " " + rightText;
 			case EArrayLit(elems):
 				"[" + joinExprs(elems, writer) + "]";
@@ -279,7 +304,12 @@ class TsPrinterExpr {
 					name + "(" + argsText + ")";
 				}
 			case TCTMethod(recv, name):
-				printExprWithParent(recv, postParent, POPostfix, PSReceiver, null, writer)
+				var recvText = printExprWithParent(recv, postParent, POPostfix, PSReceiver, null, writer);
+				var needsLitParens = switch (recv.kind) {
+					case ELit(TLInt(_, bits, _)): bits != 64;
+					case _: false;
+				};
+				(needsLitParens ? "(" + recvText + ")" : recvText)
 					+ "." + name + "(" + argsText + ")";
 			case TCTStaticMethod(typeName, name):
 				typeName + "." + name + "(" + argsText + ")";

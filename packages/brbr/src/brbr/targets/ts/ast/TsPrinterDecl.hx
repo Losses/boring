@@ -239,7 +239,15 @@ class TsPrinterDecl {
 		var visKw = field.visibility == TVPublic ? "public " : "";
 		var staticKw = (isStatic || field.isStatic) ? "static " : "";
 		var roKw = (field.mutability == TMConst || field.mutability == TMFinal) ? "readonly " : "";
-		var initText = field.init != null ? " = " + TsPrinterExpr.printExpr(field.init, writer) : "";
+		var initText = if (field.init != null) {
+			var isBigIntTy = switch (field.ty) { case TTyScalar(TSInt64): true; case _: false; };
+			var coercedInit = if (isBigIntTy) switch (field.init.kind) {
+				case ELit(TLInt(v, bits, signed)) if (bits != 64):
+					CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), field.init.ty, field.init.span);
+				case _: field.init;
+			} else field.init;
+			" = " + TsPrinterExpr.printExpr(coercedInit, writer);
+		} else "";
 		writer.writeln(visKw + staticKw + roKw + field.name + ": " + TsPrinterType.printType(field.ty) + initText + ";");
 	}
 
@@ -378,7 +386,15 @@ class TsPrinterDecl {
 		writer:SourceWriter
 	):Void {
 		var kw = field.mutability == TMVar ? "let" : "const";
-		var initText = field.init != null ? " = " + TsPrinterExpr.printExpr(field.init, writer) : "";
+		var initText = if (field.init != null) {
+			var isBigIntTy = switch (field.ty) { case TTyScalar(TSInt64): true; case _: false; };
+			var coercedInit = if (isBigIntTy) switch (field.init.kind) {
+				case ELit(TLInt(v, bits, signed)) if (bits != 64):
+					CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), field.init.ty, field.init.span);
+				case _: field.init;
+			} else field.init;
+			" = " + TsPrinterExpr.printExpr(coercedInit, writer);
+		} else "";
 		writer.writeln(exportPrefix + kw + " " + field.name + ": " + TsPrinterType.printType(field.ty) + initText + ";");
 	}
 

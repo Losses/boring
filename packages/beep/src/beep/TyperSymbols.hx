@@ -21,6 +21,7 @@ import beep.Ast.Span;
 import beep.Ast.Stmt;
 import beep.Ast.StringPart;
 import beep.Ast.TopDecl;
+import beep.Ast.TypeExpr;
 import beep.Ast.Visibility;
 
 /**
@@ -446,6 +447,73 @@ class TyperSymbols {
 		var decls:Array<TopDecl> = [];
 		if (modName == "std.decimal") {
 			decls.push(mkBuiltinRecord("Decimal", [], sp));
+			decls.push(mkBuiltinRecord("Dec", [], sp));
+			decls.push(mkBuiltinEnum("RoundingMode", [
+				{ attrs: [], name: "HalfUp", payload: PVUnit, declOrder: 0, span: sp },
+				{ attrs: [], name: "HalfEven", payload: PVUnit, declOrder: 1, span: sp },
+				{ attrs: [], name: "Down", payload: PVUnit, declOrder: 2, span: sp },
+				{ attrs: [], name: "Up", payload: PVUnit, declOrder: 3, span: sp },
+				{ attrs: [], name: "Floor", payload: PVUnit, declOrder: 4, span: sp },
+				{ attrs: [], name: "Ceiling", payload: PVUnit, declOrder: 5, span: sp }
+			], sp));
+		} else if (modName == "std.arith") {
+			decls.push(mkBuiltinEnum("ArithErr", [
+				{ attrs: [], name: "Overflow", payload: PVUnit, declOrder: 0, span: sp },
+				{ attrs: [], name: "DivByZero", payload: PVUnit, declOrder: 1, span: sp }
+			], sp));
+		} else if (modName == "std.typed") {
+			decls.push(mkBuiltinRecord("Float32Array", [], sp));
+			decls.push(mkBuiltinRecord("Int32Array", [], sp));
+			decls.push(mkBuiltinRecord("UInt8Array", [], sp));
+			decls.push(mkBuiltinRecord("Float64Array", [], sp));
+		} else if (modName == "std.text") {
+			decls.push(mkBuiltinFn("split", [
+				{ attrs: [], isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
+				{ attrs: [], isInout: false, name: "sep", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Array"], [TyNamed(["String"], [], sp)], sp), sp));
+			decls.push(mkBuiltinFn("isEmpty", [
+				{ attrs: [], isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Bool"], [], sp), sp));
+			decls.push(mkBuiltinFn("stripPrefix", [
+				{ attrs: [], isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
+				{ attrs: [], isInout: false, name: "prefix", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Option"], [TyNamed(["String"], [], sp)], sp), sp));
+		} else if (modName == "std.sys") {
+			decls.push(mkBuiltinRecord("Fs", [], sp));
+			decls.push(mkBuiltinEnum("FsError", [
+				{ attrs: [], name: "NotFound", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 0, span: sp },
+				{ attrs: [], name: "Io", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 1, span: sp }
+			], sp));
+			decls.push(mkBuiltinRecord("Clock", [], sp));
+			decls.push(mkBuiltinRecord("Path", [], sp));
+			decls.push(mkBuiltinRecord("Instant", [
+				{ vis: VPublic, attrs: [], name: "ns", ty: TyNamed(["Int64"], [], sp), defaultExpr: null, declOrder: 0, span: sp }
+			], sp));
+			decls.push(mkBuiltinRecord("Duration", [
+				{ vis: VPublic, attrs: [], name: "ns", ty: TyNamed(["Int64"], [], sp), defaultExpr: null, declOrder: 0, span: sp }
+			], sp));
+		} else if (modName == "std.crypto") {
+			maybeSynthesizeBuiltinModule("std.bytes", table, packageNames, packageDeps, errors);
+			decls.push(mkBuiltinFn("sha256First16", [
+				{ attrs: [], isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Bytes"], [], sp), sp));
+			decls.push(mkBuiltinFn("sha256First16Pair", [
+				{ attrs: [], isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
+				{ attrs: [], isInout: false, name: "b", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Bytes"], [], sp), sp));
+			decls.push(mkBuiltinFn("sha256First16Triple", [
+				{ attrs: [], isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
+				{ attrs: [], isInout: false, name: "b", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
+				{ attrs: [], isInout: false, name: "c", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
+			], TyNamed(["Bytes"], [], sp), sp));
+		} else if (modName == "beep.vm") {
+			decls.push(mkBuiltinRecord("BeepVm", [], sp));
+			decls.push(mkBuiltinRecord("CompiledModule", [], sp));
+			decls.push(mkBuiltinRecord("VmFuel", [], sp));
+			decls.push(mkBuiltinEnum("VmError", [
+				{ attrs: [], name: "Trap", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 0, span: sp },
+				{ attrs: [], name: "OutOfFuel", payload: PVUnit, declOrder: 1, span: sp }
+			], sp));
 		} else if (modName == "std.json") {
 			decls.push(mkBuiltinEnum("JsonError", [
 				{ attrs: [], name: "InvalidJson", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 0, span: sp },
@@ -479,9 +547,22 @@ class TyperSymbols {
 		} else {
 			return false;
 		}
+		var imports:Array<ImportDecl> = [];
+		if (modName == "std.crypto") {
+			imports.push({
+				vis: VPrivate,
+				path: ["std", "bytes"],
+				symbols: [
+					{ name: "Bytes", alias: null, span: sp },
+					{ name: "BytesView", alias: null, span: sp }
+				],
+				alias: null,
+				span: sp
+			});
+		}
 		var ast:ModuleDecl = {
 			name: modName.split("."),
-			imports: [],
+			imports: imports,
 			decls: decls,
 			span: sp
 		};

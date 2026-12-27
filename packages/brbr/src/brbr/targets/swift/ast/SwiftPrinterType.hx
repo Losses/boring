@@ -52,7 +52,17 @@ class SwiftPrinterType {
 			out.add(p.name);
 			if (p.bounds.length > 0) {
 				out.add(": ");
-				out.add(joinTypes(p.bounds, " & "));
+				var boundStrs:Array<String> = [];
+				var bi = 0;
+				while (bi < p.bounds.length) {
+					var bs = switch (p.bounds[bi]) {
+						case TTyExt(STExistential(protocolName)): protocolName;
+						case _: printType(p.bounds[bi]);
+					};
+					boundStrs.push(bs);
+					bi = bi + 1;
+				}
+				out.add(boundStrs.join(" & "));
 			}
 			i = i + 1;
 		}

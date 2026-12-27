@@ -648,7 +648,9 @@ class VmExec {
 		slots:VmL1Slots,
 		fnIdx:Int,
 		pc:Int,
-		op:Int
+		op:Int,
+		?heap:Null<VmSlabHeap>,
+		?meter:Null<VmSandboxMeter>
 	):Result<Bool, VmExecError> {
 		if (slots.top < 1) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "unop requires 1 operand", fnIdx, pc, op));
@@ -680,6 +682,29 @@ class VmExec {
 			} else if (tag == VmMemory.TAG_F64) {
 				slots.f64[idx] = -f64;
 				return Ok(true);
+			} else if (tag == VmMemory.TAG_HEAP_REF && heap != null) {
+				var oTag = switch (heap.getObjTag(lo)) { case Ok(t): t; case Err(_): -1; };
+				if (oTag == VmSlabHeap.OBJ_DECIMAL128) {
+					var raw = switch (readLengthPrefixed(heap, lo)) {
+						case Err(e): return Err(e);
+						case Ok(b): b;
+					};
+					var dv = switch (VmDecimal.parseBytes(raw)) {
+						case Err(msg): return Err(makeErr(VM_EXEC_PANIC, "invalid Decimal128 payload: " + msg, fnIdx, pc, op));
+						case Ok(v): v;
+					};
+					var negBytes = VmDecimal.toBytes(VmDecimal.neg(dv));
+					var newRef = switch (allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_DECIMAL128, negBytes, fnIdx, pc, op)) {
+						case Err(e): return Err(e);
+						case Ok(r): r;
+					};
+					heap.decRef(lo);
+					slots.lo[idx] = newRef;
+					slots.hi[idx] = 0;
+					slots.f64[idx] = 0.0;
+					return Ok(true);
+				}
+				return Err(makeErr(VM_EXEC_TYPE_ERROR, "unop neg requires numeric operand", fnIdx, pc, op));
 			} else {
 				return Err(makeErr(VM_EXEC_TYPE_ERROR, "unop neg requires numeric operand", fnIdx, pc, op));
 			}
@@ -1041,7 +1066,8 @@ class VmExec {
 		fnIdx:Int,
 		pc:Int,
 		op:Int,
-		?heap:Null<VmSlabHeap>
+		?heap:Null<VmSlabHeap>,
+		?meter:Null<VmSandboxMeter>
 	):Result<Bool, VmExecError> {
 		if (slots.top < 2) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "binop requires 2 operands", fnIdx, pc, op));
@@ -1114,6 +1140,140 @@ class VmExec {
 			}
 		}
 		if (lTag == VmMemory.TAG_HEAP_REF && rTag == VmMemory.TAG_HEAP_REF) {
+			if (heap != null) {
+				var ltDec = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
+				var rtDec = switch (heap.getObjTag(rLo)) { case Ok(t): t; case Err(_): -1; };
+				if (ltDec == VmSlabHeap.OBJ_DECIMAL128 && rtDec == VmSlabHeap.OBJ_DECIMAL128) {
+					var lRaw = switch (readLengthPrefixed(heap, lLo)) {
+						case Err(e):
+							heap.decRef(lLo);
+							heap.decRef(rLo);
+							return Err(e);
+						case Ok(b): b;
+					};
+					var rRaw = switch (readLengthPrefixed(heap, rLo)) {
+						case Err(e):
+							heap.decRef(lLo);
+							heap.decRef(rLo);
+							return Err(e);
+						case Ok(b): b;
+					};
+					var lDec = switch (VmDecimal.parseBytes(lRaw)) {
+						case Err(msg):
+							heap.decRef(lLo);
+							heap.decRef(rLo);
+							return Err(makeErr(VM_EXEC_PANIC, "invalid lhs Decimal128: " + msg, fnIdx, pc, op));
+						case Ok(v): v;
+					};
+					var rDec = switch (VmDecimal.parseBytes(rRaw)) {
+						case Err(msg):
+							heap.decRef(lLo);
+							heap.decRef(rLo);
+							return Err(makeErr(VM_EXEC_PANIC, "invalid rhs Decimal128: " + msg, fnIdx, pc, op));
+						case Ok(v): v;
+					};
+					if (bKind == BbcWriter.BINOP_EQ || bKind == BbcWriter.BINOP_NE
+						|| bKind == BbcWriter.BINOP_LT || bKind == BbcWriter.BINOP_LE
+						|| bKind == BbcWriter.BINOP_GT || bKind == BbcWriter.BINOP_GE
+						|| bKind == BbcWriter.BINOP_SPACESHIP) {
+						var c = VmDecimal.cmp(lDec, rDec);
+						heap.decRef(lLo);
+						heap.decRef(rLo);
+						if (bKind == BbcWriter.BINOP_SPACESHIP) {
+							slots.tags[lIdx] = VmMemory.TAG_I32;
+							slots.lo[lIdx] = c;
+						} else {
+							var bRes = if (bKind == BbcWriter.BINOP_EQ) c == 0
+								else if (bKind == BbcWriter.BINOP_NE) c != 0
+								else if (bKind == BbcWriter.BINOP_LT) c < 0
+								else if (bKind == BbcWriter.BINOP_LE) c <= 0
+								else if (bKind == BbcWriter.BINOP_GT) c > 0
+								else c >= 0;
+							slots.tags[lIdx] = VmMemory.TAG_BOOL;
+							slots.lo[lIdx] = bRes ? 1 : 0;
+						}
+						slots.hi[lIdx] = 0;
+						slots.f64[lIdx] = 0.0;
+						return Ok(true);
+					}
+					var arithRes = if (bKind == BbcWriter.BINOP_ADD) {
+						VmDecimal.add(lDec, rDec);
+					} else if (bKind == BbcWriter.BINOP_SUB) {
+						VmDecimal.sub(lDec, rDec);
+					} else if (bKind == BbcWriter.BINOP_MUL) {
+						VmDecimal.mul(lDec, rDec);
+					} else if (bKind == BbcWriter.BINOP_DIV) {
+						VmDecimal.div(lDec, rDec);
+					} else if (bKind == BbcWriter.BINOP_REM) {
+						VmDecimal.rem(lDec, rDec);
+					} else {
+						Err("unsupported Decimal128 binop kind: " + bKind);
+					};
+					var outDec = switch (arithRes) {
+						case Err(msg):
+							heap.decRef(lLo);
+							heap.decRef(rLo);
+							return Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
+						case Ok(v): v;
+					};
+					var outBytes = VmDecimal.toBytes(outDec);
+					var newRef = switch (allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_DECIMAL128, outBytes, fnIdx, pc, op)) {
+						case Err(e):
+							heap.decRef(lLo);
+							heap.decRef(rLo);
+							return Err(e);
+						case Ok(r): r;
+					};
+					heap.decRef(lLo);
+					heap.decRef(rLo);
+					slots.tags[lIdx] = VmMemory.TAG_HEAP_REF;
+					slots.lo[lIdx] = newRef;
+					slots.hi[lIdx] = 0;
+					slots.f64[lIdx] = 0.0;
+					return Ok(true);
+				}
+			}
+			if (bKind == BbcWriter.BINOP_ADD && heap != null) {
+				var ltAdd = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
+				var rtAdd = switch (heap.getObjTag(rLo)) { case Ok(t): t; case Err(_): -1; };
+				if ((ltAdd == VmSlabHeap.OBJ_BYTES || ltAdd == VmSlabHeap.OBJ_STRING)
+					&& (rtAdd == VmSlabHeap.OBJ_BYTES || rtAdd == VmSlabHeap.OBJ_STRING)) {
+					var llAdd = switch (heap.readPayloadI32LE(lLo, 0)) { case Ok(n): n; case Err(_): -1; };
+					var rlAdd = switch (heap.readPayloadI32LE(rLo, 0)) { case Ok(n): n; case Err(_): -1; };
+					if (llAdd >= 0 && rlAdd >= 0) {
+						var lBytesAdd = llAdd > 0 ? heap.readPayloadBytes(lLo, 4, llAdd) : Ok(Bytes.alloc(0));
+						var rBytesAdd = rlAdd > 0 ? heap.readPayloadBytes(rLo, 4, rlAdd) : Ok(Bytes.alloc(0));
+						switch (lBytesAdd) {
+							case Ok(ba):
+								switch (rBytesAdd) {
+									case Ok(bb):
+										var outStrBytes = Bytes.alloc(llAdd + rlAdd);
+										if (llAdd > 0) outStrBytes.blit(0, ba, 0, llAdd);
+										if (rlAdd > 0) outStrBytes.blit(llAdd, bb, 0, rlAdd);
+										var outTag = (ltAdd == VmSlabHeap.OBJ_STRING || rtAdd == VmSlabHeap.OBJ_STRING)
+											? VmSlabHeap.OBJ_STRING
+											: VmSlabHeap.OBJ_BYTES;
+										var newStrRef = switch (allocLengthPrefixed(heap, meter, outTag, outStrBytes, fnIdx, pc, op)) {
+											case Err(e):
+												heap.decRef(lLo);
+												heap.decRef(rLo);
+												return Err(e);
+											case Ok(r): r;
+										};
+										heap.decRef(lLo);
+										heap.decRef(rLo);
+										slots.tags[lIdx] = VmMemory.TAG_HEAP_REF;
+										slots.lo[lIdx] = newStrRef;
+										slots.hi[lIdx] = 0;
+										slots.f64[lIdx] = 0.0;
+										return Ok(true);
+									case Err(_):
+								}
+							case Err(_):
+						}
+					}
+				}
+			}
 			if (bKind == BbcWriter.BINOP_EQ || bKind == BbcWriter.BINOP_NE) {
 				var eq = lLo == rLo;
 				if (!eq && heap != null) {
@@ -1895,7 +2055,7 @@ class VmExec {
 				} else {
 					return unwindAndFail(makeErr(VM_EXEC_CONST_ERROR, "invalid const_decimal128 tag: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 				}
-				var refRes = allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_BYTES, payload, curFn.fnIdx, pc, op);
+				var refRes = allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_DECIMAL128, payload, curFn.fnIdx, pc, op);
 				var hRef = switch (refRes) {
 					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					case Ok(r): r;
@@ -1936,7 +2096,7 @@ class VmExec {
 				if (slots.top - curStackBase < 1) {
 					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "unop requires 1 operand", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 				}
-				switch (execUnop(a0, slots, curFn.fnIdx, pc, op)) {
+				switch (execUnop(a0, slots, curFn.fnIdx, pc, op, heap, meter)) {
 					case Err(e): return unwindAndFail(e, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					case Ok(_):
 				}
@@ -1944,7 +2104,7 @@ class VmExec {
 				if (slots.top - curStackBase < 2) {
 					return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "binop requires 2 operands", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 				}
-				switch (execBinop(a0, slots, curFn.fnIdx, pc, op, heap)) {
+				switch (execBinop(a0, slots, curFn.fnIdx, pc, op, heap, meter)) {
 					case Err(e):
 						var rf = recoverFaultFrame(e, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
 						if (rf != null) {

@@ -215,6 +215,12 @@ class BirToBbc {
 	var enumCtorTagByName:HashMap<String, Int>;
 	var nextFnPreIdx:Int;
 	var nextTempVarId:Int;
+	var ifaceTypeIdxByName:HashMap<String, Int>;
+	var nextIfaceTypeIdx:Int;
+	var concreteTypeIdxByName:HashMap<String, Int>;
+	var nextConcreteTypeIdx:Int;
+	var ifaceMethodIdxByKey:HashMap<String, Int>;
+	var ifaceNextMethodIdxByName:HashMap<String, Int>;
 	var loopStack:Array<BbLoopCtx>;
 	var emitErr:Null<BirToBbcError>;
 
@@ -256,8 +262,43 @@ class BirToBbc {
 		this.enumCtorTagByName = new HashMap<String, Int>();
 		this.nextFnPreIdx = 0;
 		this.nextTempVarId = -100000;
+		this.ifaceTypeIdxByName = new HashMap<String, Int>();
+		this.nextIfaceTypeIdx = 0;
+		this.concreteTypeIdxByName = new HashMap<String, Int>();
+		this.nextConcreteTypeIdx = 0;
+		this.ifaceMethodIdxByKey = new HashMap<String, Int>();
+		this.ifaceNextMethodIdxByName = new HashMap<String, Int>();
 		this.loopStack = [];
 		this.emitErr = null;
+	}
+
+	function internIfaceTypeIdx(name:String):Int {
+		var existing = ifaceTypeIdxByName.get(name);
+		if (existing != null) return existing;
+		var id = nextIfaceTypeIdx;
+		nextIfaceTypeIdx = nextIfaceTypeIdx + 1;
+		ifaceTypeIdxByName.set(name, id);
+		return id;
+	}
+
+	function internConcreteTypeIdx(name:String):Int {
+		var existing = concreteTypeIdxByName.get(name);
+		if (existing != null) return existing;
+		var id = nextConcreteTypeIdx;
+		nextConcreteTypeIdx = nextConcreteTypeIdx + 1;
+		concreteTypeIdxByName.set(name, id);
+		return id;
+	}
+
+	function internIfaceMethodIdx(ifaceName:String, methodName:String):Int {
+		var key = ifaceName + "." + methodName;
+		var existing = ifaceMethodIdxByKey.get(key);
+		if (existing != null) return existing;
+		var nextId = ifaceNextMethodIdxByName.get(ifaceName);
+		var id = nextId != null ? nextId : 0;
+		ifaceNextMethodIdxByName.set(ifaceName, id + 1);
+		ifaceMethodIdxByKey.set(key, id);
+		return id;
 	}
 
 	function allocTempVarId():Int {
@@ -544,6 +585,7 @@ class BirToBbc {
 	}
 
 	function emitInterfaceDecl(iface:IrClassDecl):Void {
+		internIfaceTypeIdx(iface.fullName);
 		var dIdx = metaDecls.length;
 		metaDecls.push({
 			declOrder: iface.declOrder >= 0 ? iface.declOrder : dIdx,
@@ -559,6 +601,7 @@ class BirToBbc {
 			var f = iface.fields[fi];
 			switch (f.kind) {
 				case IFKMethod(fn):
+					internIfaceMethodIdx(iface.fullName, f.name);
 					addSig(BbcWriter.SIG_FN, iface.fullName + "." + f.name, formatFnSig(fn));
 				case IFKVar(_, _):
 					addSig(BbcWriter.SIG_FIELD, iface.fullName + "." + f.name, formatIrType(f.ty));
@@ -948,6 +991,25 @@ class BirToBbc {
 				loopStack[loopStack.length - 1].continuePatchOffsets.push(cPos);
 			case ECast(inner, targetTy, castKind):
 				lowerExpr(inner, code, allocSlot, loopDepth);
+				var targetIfaceName:Null<String> = switch (targetTy) {
+					case TInterface(n, _): n;
+					case _: null;
+				};
+				var innerIfaceName:Null<String> = switch (inner.ty) {
+					case TInterface(n, _): n;
+					case _: null;
+				};
+				if (targetIfaceName != null && innerIfaceName != targetIfaceName) {
+					var tiName:String = targetIfaceName;
+					var ifaceIdx = internIfaceTypeIdx(tiName);
+					var cName = formatIrType(inner.ty);
+					var concreteIdx = internConcreteTypeIdx(cName);
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, concreteIdx);
+					cbByte(code, BbcWriter.OP_DYN_BOX);
+					cbU32LE(code, ifaceIdx);
+					return;
+				}
 				var cTag = resolveCastKindTag(castKind, targetTy, expr.span);
 				if (cTag < 0 || emitErr != null) return;
 				cbByte(code, BbcWriter.OP_CAST_NUMERIC);
@@ -1368,6 +1430,8 @@ class BirToBbc {
 			|| name == "sliceView"
 			|| name == "u32leAt"
 			|| name == "fromView"
+			|| name == "fromBytes"
+			|| name == "of"
 			|| name == "toI32Checked"
 			|| name == "utf16ToCodePointOffset"
 			|| name == "codePointAt"
@@ -1379,6 +1443,7 @@ class BirToBbc {
 			|| name == "toF32"
 			|| name == "unwrapOr"
 			|| name == "map"
+			|| name == "mapWithIndex"
 			|| name == "andThen"
 			|| name == "fromName"
 			|| name == "cases"
@@ -1396,12 +1461,66 @@ class BirToBbc {
 			|| name == "parseJsonStrict"
 			|| name == "decodeAs"
 			|| name == "keys"
-			|| name == "fromUtf8";
+			|| name == "fromUtf8"
+			|| name == "checkedAdd"
+			|| name == "checkedSub"
+			|| name == "checkedMul"
+			|| name == "checkedDiv"
+			|| name == "checkedRem"
+			|| name == "checkedNeg"
+			|| name == "checkedAbs"
+			|| name == "divExact"
+			|| name == "div"
+			|| name == "add"
+			|| name == "sub"
+			|| name == "mul"
+			|| name == "rem"
+			|| name == "insert"
+			|| name == "get"
+			|| name == "set"
+			|| name == "remove"
+			|| name == "append"
+			|| name == "advanceOf"
+			|| name == "recordLine"
+			|| name == "toLowerAscii"
+			|| name == "toLowerCase"
+			|| name == "trim"
+			|| name == "read"
+			|| name == "monotonic"
+			|| name == "now"
+			|| name == "loadBbc"
+			|| name == "instantiateSession"
+			|| name == "meta"
+			|| name == "id"
+			|| name == "shutdown"
+			|| name == "handleEvent"
+			|| name == "postJson"
+			|| name == "encodeJson"
+			|| name == "sliceCopy"
+			|| name == "lookupOrder"
+			|| name == "toSearchText"
+			|| name == "toF64"
+			|| name == "join"
+			|| name == "fields"
+			|| name == "sha256First16"
+			|| name == "sha256First16Pair"
+			|| name == "sha256First16Triple"
+			|| name == "splitText"
+			|| name == "isEmpty"
+			|| name == "stripPrefix"
+			|| name == "loadOrReload"
+			|| name == "dispatchJson"
+			|| name == "new";
 	}
 
 	function lowerCall(callee:IrExpr, args:Array<IrExpr>, span:IrSpan, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
 		// Handle builtin Result/Option/Enum/Collection constructors before general OP_CALL lowering
 		switch (callee.kind) {
+			case ETypeExpr(fullName) if (fullName == "Array" || fullName == "MutArray"):
+				cbByte(code, BbcWriter.OP_ARRAY_NEW);
+				cbByte(code, (fullName == "MutArray") ? BbcWriter.COLL_MUT_ARRAY : BbcWriter.COLL_ARRAY);
+				cbU32LE(code, 0);
+				return;
 			case EField(recv, fieldName, _):
 				var recvName = resolveReceiverTypeName(recv);
 				var qualName = recvName != null ? (recvName + "." + fieldName) : fieldName;
@@ -1452,6 +1571,34 @@ class BirToBbc {
 					cbU32LE(code, 0);
 					return;
 				}
+				if (fieldName == "new" && args.length == 1 && (recvName == "MutArray" || recvName == "Array") && !fnIndexByName.exists(qualName)) {
+					cbByte(code, BbcWriter.OP_ARRAY_NEW);
+					cbByte(code, (recvName == "MutArray") ? BbcWriter.COLL_MUT_ARRAY : BbcWriter.COLL_ARRAY);
+					cbU32LE(code, 0);
+					return;
+				}
+				var isArrayOfRecv = recvName == "Int32Array" || recvName == "Float32Array" || recvName == "Array" || recvName == "std.typed.Int32Array" || recvName == "std.typed.Float32Array" || switch (recv.kind) {
+					case EField(_, rf, _): rf == "Int32Array" || rf == "Float32Array" || rf == "Array";
+					case _: false;
+				};
+				if (fieldName == "of" && isArrayOfRecv && !fnIndexByName.exists(qualName)) {
+					var oai = 0;
+					while (oai < args.length) {
+						lowerExpr(args[oai], code, allocSlot, loopDepth);
+						oai = oai + 1;
+					}
+					cbByte(code, BbcWriter.OP_ARRAY_NEW);
+					cbByte(code, BbcWriter.COLL_ARRAY);
+					cbU32LE(code, args.length);
+					return;
+				}
+				if (fieldName == "length" && args.length == 0 && !fnIndexByName.exists(qualName)) {
+					lowerExpr(recv, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_FIELD_GET);
+					cbU32LE(code, internPool("length"));
+					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, "length"));
+					return;
+				}
 				if ((isStdlibHostMethod(fieldName) || isExtraHostFn(fieldName, qualName)) && !fnIndexByName.exists(qualName)) {
 					var hostId = internPool(qualName);
 					lowerExpr(recv, code, allocSlot, loopDepth);
@@ -1466,6 +1613,25 @@ class BirToBbc {
 					cbByte(code, BbcWriter.CALL_HOST);
 					cbU32LE(code, args.length + 1);
 					cbU32LE(code, hostId);
+					return;
+				}
+				var recvIfaceName:Null<String> = switch (recv.ty) {
+					case TInterface(n, _): n;
+					case _: null;
+				};
+				if (recvIfaceName != null && !fnIndexByName.exists(qualName)) {
+					var riName:String = recvIfaceName;
+					var ifaceIdx = internIfaceTypeIdx(riName);
+					var methodIdx = internIfaceMethodIdx(riName, fieldName);
+					var iai = 0;
+					while (iai < args.length) {
+						lowerExpr(args[iai], code, allocSlot, loopDepth);
+						iai = iai + 1;
+					}
+					lowerExpr(recv, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_INTERFACE_CALL);
+					cbU32LE(code, ifaceIdx);
+					cbU32LE(code, methodIdx);
 					return;
 				}
 			case _:

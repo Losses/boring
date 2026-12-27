@@ -1102,6 +1102,15 @@ class UString {
 }
 
 class Fs {
+  static BoringResult<List<int>, String> read(Object? path) {
+    final p = path?.toString() ?? '';
+    try {
+      return BoringOk<List<int>, String>(File(p).readAsBytesSync());
+    } catch (e) {
+      return BoringErr<List<int>, String>(e.toString());
+    }
+  }
+
   static BoringResult<bool, String> makeDirs(String path) {
     try {
       Directory(path).createSync(recursive: true);

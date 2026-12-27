@@ -537,6 +537,7 @@ export const Sha256 = {
 };
 
 interface _NodeFsLike {
+  readFileSync(p: string): Uint8Array;
   readFileSync(p: string, enc: string): string;
   writeFileSync(p: string, data: string, enc: string): void;
   readdirSync(p: string): string[];
@@ -577,6 +578,15 @@ function _fsErr(operation: string, path: string, ex: unknown): _FsErr {
 }
 
 export const Fs = {
+  read(path: string | { toString(): string }): BoringResult<Uint8Array, _FsErr> {
+    const p = typeof path === "string" ? path : path.toString();
+    try {
+      const buf = _getNodeFs().readFileSync(p);
+      return { ok: true, value: new Uint8Array(buf) };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("read", p, ex) };
+    }
+  },
   readText(path: string): BoringResult<string, _FsErr> {
     try {
       return { ok: true, value: _getNodeFs().readFileSync(path, "utf8") };
@@ -635,6 +645,7 @@ export const Fs = {
     }
   }
 };
+export type Fs = typeof Fs;
 
 export const Env = {
   get(key: string): string | null {

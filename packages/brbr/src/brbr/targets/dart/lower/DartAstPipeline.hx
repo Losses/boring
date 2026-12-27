@@ -233,21 +233,39 @@ class DartAstPipeline {
 							case SIf(cond, tb, eb, sp) if (!isVoid && tb.length > 0):
 								var newTb = tb.copy();
 								var newEb = eb != null ? eb.copy() : null;
-								var changed = false;
-								switch (newTb[newTb.length - 1]) {
-									case SExpr(tLast, tSp):
-										newTb[newTb.length - 1] = SReturn(tLast, tSp);
-										changed = true;
-									case _:
-								}
-								if (newEb != null && newEb.length > 0) {
-									switch (newEb[newEb.length - 1]) {
-										case SExpr(eLast, eSp):
-											newEb[newEb.length - 1] = SReturn(eLast, eSp);
-											changed = true;
+								function returnifyBranch(branch:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
+									if (branch.length == 0) return false;
+									var idx = branch.length - 1;
+									return switch (branch[idx]) {
+										case SExpr(bLast, bSp):
+											branch[idx] = SReturn(bLast, bSp);
+											true;
+										case SIf(iCond, iTb, iEb, iSp):
+											var cTb = iTb.copy();
+											var cEb = iEb != null ? iEb.copy() : null;
+											var ch1 = returnifyBranch(cTb);
+											var ch2 = cEb != null ? returnifyBranch(cEb) : false;
+											if (ch1 || ch2) {
+												branch[idx] = SIf(iCond, cTb, cEb, iSp);
+												true;
+											} else {
+												false;
+											}
+										case SBlock(inner, bSp):
+											var ci = inner.copy();
+											if (returnifyBranch(ci)) {
+												branch[idx] = SBlock(ci, bSp);
+												true;
+											} else {
+												false;
+											}
 										case _:
-									}
+											false;
+									};
 								}
+								var ch1 = returnifyBranch(newTb);
+								var ch2 = newEb != null ? returnifyBranch(newEb) : false;
+								var changed = ch1 || ch2;
 								if (changed) {
 									loweredStmts[loweredStmts.length - 1] = SIf(cond, newTb, newEb, sp);
 								}

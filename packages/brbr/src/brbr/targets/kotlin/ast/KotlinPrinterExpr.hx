@@ -306,13 +306,43 @@ class KotlinPrinterExpr {
 								case ELambda(lParams, _, lBody) if (lParams.length == 0):
 									recvStr + sep + name + " " + printLambda(lParams, lBody);
 								case _:
-									recvStr + sep + name + "(" + argStrs + ")";
+									var baseCall = recvStr + sep + name + "(" + argStrs + ")";
+									var isMapGetOption = name == "get" && (switch (e.ty) {
+										case TTyNamed("Option" | "std.Option", _): true;
+										case _: false;
+									}) && (switch (recv.ty) {
+										case TTyNamed("Map" | "MutMap" | "HashMap" | "MutableMap" | "LinkedHashMap" | "std.Map", _): true;
+										case TTyNullable(TTyNamed("Map" | "MutMap" | "HashMap" | "MutableMap" | "LinkedHashMap" | "std.Map", _)): true;
+										case _: false;
+									});
+									isMapGetOption ? ("(" + baseCall + "?.let { Option.Some(it) } ?: Option.None)") : baseCall;
 							}
 						} else {
 							recvStr + sep + name + "(" + argStrs + ")";
 						}
 					case TCTStaticMethod(typeName, name):
-						typeName + "." + name + "(" + argStrs + ")";
+						if (typeName == "Int32Array" && name == "of") {
+							"intArrayOf(" + argStrs + ")";
+						} else if (typeName == "Float32Array" && name == "of") {
+							"floatArrayOf(" + argStrs + ")";
+						} else if (typeName == "Set" && name == "new" && args.length == 0) {
+							"mutableSetOf()";
+						} else if (typeName == "Map" && name == "new" && args.length == 0) {
+							"mutableMapOf()";
+						} else if (typeName == "EnumRecord" && name == "decodeAs") {
+							var taStr = if (e.ty != null) {
+								switch (e.ty) {
+									case TTyResult(t0, _): "<" + KotlinPrinterType.printType(t0) + ">";
+									case TTyNamed(_, _, [t0, _]): "<" + KotlinPrinterType.printType(t0) + ">";
+									case _: "<Any?>";
+								}
+							} else {
+								"<Any?>";
+							};
+							typeName + "." + name + taStr + "(" + argStrs + ")";
+						} else {
+							typeName + "." + name + "(" + argStrs + ")";
+						}
 					case TCTClosure(callee):
 						printExpr(callee, postfixPrec, POPostfix, PSCallee, null) + "(" + argStrs + ")";
 					case TCTNew(typeName, typeArgs):

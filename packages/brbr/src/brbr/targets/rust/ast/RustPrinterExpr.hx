@@ -76,6 +76,7 @@ class RustPrinterExpr {
 	public static var i32CharCodeLocals:Map<String, Bool> = new Map();
 	public static var lazyLockStaticMap:Map<String, String> = new Map();
 	public static var structPhantomFields:Map<String, Array<String>> = new Map();
+	public static var structFieldOrder:Map<String, Array<String>> = new Map();
 	public static var structFieldTypes:Map<String, Map<String, TType<RustTyExt>>> = new Map();
 	public static var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
 
@@ -348,19 +349,35 @@ class RustPrinterExpr {
 					qIsStr ? qualifier + "::" + name + ".to_string()" : qualifier + "::" + name;
 				}
 			case EField(recv, name):
+				if (name == "message" && recv.ty != null && switch (recv.ty) {
+					case TTyNamed(_, "JsonError", _) | TTyNamed("std.json.JsonError", _, _): true;
+					case TTyExt(RTRef(_, _, TTyNamed(_, "JsonError", _) | TTyNamed("std.json.JsonError", _, _))): true;
+					case _: false;
+				}) {
+					return printRootExpr(recv) + ".to_string()";
+				}
 				var prevLV = inLValue;
 				var effRecv = switch (recv.kind) {
 					case EExt(REClone(clonedInner)) if (isDirectPlaceExpr(clonedInner) && !hasBoxedSelfField(clonedInner)): clonedInner;
 					case _: recv;
 				};
-				var isArrLen = name == "length" && effRecv.ty != null && (switch (effRecv.ty) {
-					case TTyArray(_, _) | TTyNullable(TTyArray(_, _)) | TTyScalar(TSBytes) | TTyExt(RTSlice(_, _)): true;
-					case TTyNamed("BytesView" | "std.bytes.BytesView" | "Bytes" | "std.Bytes" | "Vec", _, _): true;
-					case TTyExt(RTRef(_, _, TTyArray(_, _) | TTyNullable(TTyArray(_, _)) | TTyScalar(TSBytes) | TTyExt(RTSlice(_, _)) | TTyNamed("BytesView" | "std.bytes.BytesView" | "Bytes" | "std.Bytes" | "Vec", _, _))): true;
+				var isArrLen = name == "length" && (switch (effRecv.kind) {
+					case ECall(TCTStaticMethod("Int32Array" | "std.typed.Int32Array" | "Float32Array" | "std.typed.Float32Array", "of"), _): true;
+					case _: effRecv.ty != null && (switch (effRecv.ty) {
+						case TTyArray(_, _) | TTyNullable(TTyArray(_, _)) | TTyScalar(TSBytes) | TTyExt(RTSlice(_, _)): true;
+						case TTyNamed("BytesView" | "std.bytes.BytesView" | "Bytes" | "std.Bytes" | "Vec" | "Set" | "std.Set" | "BTreeSet" | "Int32Array" | "std.typed.Int32Array" | "Float32Array" | "std.typed.Float32Array", _, _): true;
+						case TTyExt(RTRef(_, _, TTyArray(_, _) | TTyNullable(TTyArray(_, _)) | TTyScalar(TSBytes) | TTyExt(RTSlice(_, _)) | TTyNamed("BytesView" | "std.bytes.BytesView" | "Bytes" | "std.Bytes" | "Vec" | "Set" | "std.Set" | "BTreeSet" | "Int32Array" | "std.typed.Int32Array" | "Float32Array" | "std.typed.Float32Array", _, _))): true;
+						case _: false;
+					});
+				});
+				var isBufLen = name == "length" && effRecv.ty != null && (switch (effRecv.ty) {
+					case TTyNamed("Buffer" | "extern.Buffer", _, _): true;
+					case TTyNamed("Iso", _, [TTyNamed("Buffer" | "extern.Buffer", _, _)]): true;
+					case TTyExt(RTRef(_, _, TTyNamed("Buffer" | "extern.Buffer", _, _))): true;
 					case _: false;
 				});
 				inLValue = prevLV || isDirectPlaceExpr(effRecv);
-				if (!prevLV && !isArrLen) {
+				if (!prevLV && !isArrLen && !isBufLen) {
 					switch (effRecv.kind) {
 						case EExt(REStaticMutexGet(smName)):
 							var escName = RustImports.escapeFieldName(name);
@@ -373,7 +390,9 @@ class RustPrinterExpr {
 						case _:
 					}
 				}
-				var fieldBase = if (isArrLen) {
+				var fieldBase = if (isBufLen) {
+					"(" + printExpr(effRecv, PSReceiver, POPostfix, null) + ".data.len() as i32)";
+				} else if (isArrLen) {
 					switch (effRecv.kind) {
 						case EExt(REStaticMutexGet(smName)):
 							brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)
@@ -454,6 +473,23 @@ class RustPrinterExpr {
 					case TCTMethod(_, "map_err" | "mapErr"): true;
 					case _: false;
 				};
+				var wrapCheckedOpt = isResultMapErr && switch (target) {
+					case TCTMethod(mrecv, _): switch (mrecv.kind) {
+						case ECall(TCTMethod(cr, mn), _):
+							var isDec = cr.ty != null && switch (cr.ty) {
+								case TTyNamed("Decimal128" | "std.Decimal128" | "std.arith.Decimal128" | "Dec", _, _): true;
+								case TTyExt(RTRef(_, _, TTyNamed("Decimal128" | "std.Decimal128" | "std.arith.Decimal128" | "Dec", _, _))): true;
+								case _: false;
+							};
+							!isDec && (mn == "checked_add" || mn == "checked_sub" || mn == "checked_mul"
+								|| mn == "checked_div" || mn == "checked_rem" || mn == "checked_mod"
+								|| mn == "checked_neg" || mn == "checkedAdd" || mn == "checkedSub"
+								|| mn == "checkedMul" || mn == "checkedDiv" || mn == "checkedRem"
+								|| mn == "checkedMod" || mn == "checkedNeg");
+						case _: false;
+					};
+					case _: false;
+				};
 				var argStrs:Array<String> = [];
 				for (arg in args) {
 					var effArg = isResultMapErr ? switch (arg.kind) {
@@ -499,6 +535,9 @@ class RustPrinterExpr {
 								printExpr(effRecv, PSReceiver, POPostfix, null);
 						};
 						inLValue = prevLV;
+						if (wrapCheckedOpt) {
+							recvStr = recvStr + ".ok_or(ArithErr::Overflow)";
+						}
 						recv = effRecv;
 						if (name == "is_some" && args.length == 0 && i32CharCodeLocals.exists(recvStr)) {
 							return "(" + recvStr + " >= 0)";
@@ -557,6 +596,14 @@ class RustPrinterExpr {
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
+						} else if (name == "to_f64" && args.length == 0) {
+							"((" + recvStr + ") as f64)";
+						} else if (name == "to_f32" && args.length == 0) {
+							"((" + recvStr + ") as f32)";
+						} else if (name == "to_lower_case" && args.length == 0) {
+							recvStr + ".to_lowercase()";
+						} else if ((name == "starts_with" || name == "ends_with") && args.length == 1 && !StringTools.startsWith(argStrs[0], "&") && !(StringTools.startsWith(argStrs[0], "\"") && StringTools.endsWith(argStrs[0], "\""))) {
+							recvStr + "." + name + "(&(" + argStrs[0] + "))";
 						} else if (name == "as_str" && args.length == 0 && StringTools.startsWith(recvStr, "\"") && StringTools.endsWith(recvStr, "\".to_string()")) {
 							recvStr.substr(0, recvStr.length - ".to_string()".length);
 						} else if (name == "as_str" && args.length == 0 && (switch (recv.kind) {
@@ -585,9 +632,21 @@ class RustPrinterExpr {
 							case _: false;
 						}) {
 							recvStr;
+						} else if (name == "map" && args.length == 1 && recv.ty != null && recvStr.indexOf(".split(") < 0 && switch (recv.ty) {
+							case TTyArray(_, _): true;
+							case TTyExt(RTRef(_, _, TTyArray(_, _))): true;
+							case _: false;
+						}) {
+							var isRefVec = switch (recv.ty) {
+								case TTyExt(RTRef(_, _, TTyArray(_, _))): true;
+								case _: false;
+							};
+							recvStr + (isRefVec ? ".iter().cloned().map(" : ".into_iter().map(") + argStrs[0] + ").collect()";
 						} else if (name == "contains" && args.length == 1 && recv.ty != null && switch (recv.ty) {
 							case TTyArray(_, _): true;
 							case TTyExt(RTRef(_, _, TTyArray(_, _))): true;
+							case TTyNamed(_, rn, _) if (rn == "Set" || rn == "BTreeSet" || rn == "HashSet"): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "Set" || rn == "BTreeSet" || rn == "HashSet"): true;
 							case _: false;
 						}) {
 							var a0 = args[0];
@@ -608,15 +667,15 @@ class RustPrinterExpr {
 							case _: false;
 						}) {
 							recvStr + ".insert(" + argStrs[0] + ", " + argStrs[1] + ")";
-						} else if ((name == "get" || name == "has" || name == "put" || name == "set" || name == "delete" || name == "contains_key") && args.length >= 1 && recv.ty != null && switch (recv.ty) {
-							case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap"): true;
-							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap"): true;
+						} else if ((name == "get" || name == "has" || name == "put" || name == "set" || name == "delete" || name == "remove" || name == "contains_key") && args.length >= 1 && recv.ty != null && switch (recv.ty) {
+							case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")): true;
 							case _: false;
 						}) {
 							var a0 = args[0];
 							var isSortedTable = switch (recv.ty) {
-								case TTyNamed(_, rn, _) if (rn != "HashMap"): true;
-								case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn != "HashMap"): true;
+								case TTyNamed(_, rn, _) if (rn != "HashMap" && !StringTools.endsWith(rn, "::HashMap")): true;
+								case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn != "HashMap" && !StringTools.endsWith(rn, "::HashMap")): true;
 								case _: false;
 							};
 							var isRef = switch (a0.kind) {
@@ -731,7 +790,9 @@ class RustPrinterExpr {
 							}
 						}
 					case TCTStaticMethod(typeName, name):
-						if (typeName == "Html" && name == "select" && args.length == 4) {
+						if ((typeName == "Int32Array" || typeName == "Float32Array" || typeName == "Vec<i32>" || typeName == "Vec<f32>") && name == "of") {
+							"vec![" + joined + "]";
+						} else if (typeName == "Html" && name == "select" && args.length == 4) {
 							"Html::select_opt(" + joined + ")";
 						} else if (typeName == "EnumRecord" && name == "get" && args.length == 2 && args[0].ty != null && switch (args[0].ty) {
 							case TTyParam(_): true;
@@ -991,7 +1052,18 @@ class RustPrinterExpr {
 							case "Fs": "crate::runtime::fs::Fs";
 							case _: typeName;
 						};
-						if (typeArgs.length == 0) {
+						var fOrder = structFieldOrder.get(typeName);
+						var hasBL = fOrder != null && fOrder.length > 0 && fOrder[fOrder.length - 1] == "borrow_lock";
+						if (fOrder != null && typeArgs.length == 0 && argStrs.length > 0 && (argStrs.length == fOrder.length || (hasBL && argStrs.length == fOrder.length - 1))) {
+							var fieldAssigns:Array<String> = [];
+							for (fi in 0...argStrs.length) {
+								fieldAssigns.push(fOrder[fi] + ": " + argStrs[fi]);
+							}
+							if (hasBL && argStrs.length == fOrder.length - 1) {
+								fieldAssigns.push("borrow_lock: crate::boring_rt::BorrowLock::new()");
+							}
+							typeName + " { " + fieldAssigns.join(", ") + " }";
+						} else if (typeArgs.length == 0) {
 							qualNew + "::new(" + joined + ")";
 						} else {
 							var tArgs:Array<String> = [];
@@ -1421,7 +1493,12 @@ class RustPrinterExpr {
 			case RETryOp(inner):
 				printExpr(inner, PSReceiver, POPostfix, null) + "?";
 			case RERcRefCellNew(inner):
-				"std::rc::Rc::new(std::cell::RefCell::new(" + printRootExpr(inner) + "))";
+				var innerStr = printRootExpr(inner);
+				if (innerStr == "unreachable!()" || StringTools.startsWith(innerStr, "panic!(")) {
+					innerStr;
+				} else {
+					"std::rc::Rc::new(std::cell::RefCell::new(" + innerStr + "))";
+				}
 			case REBorrowCall(recv, isMut):
 				var method = isMut ? ".borrow_mut()" : ".borrow()";
 				printExpr(recv, PSReceiver, POPostfix, null) + method;
@@ -1539,7 +1616,9 @@ class RustPrinterExpr {
 						printCondExpr(subject);
 				};
 				var parts:Array<String> = [];
+				var hasStrLitArm = false;
 				for (arm in arms) {
+					if (patternIsStringLit(arm.pat)) hasStrLitArm = true;
 					var patStr = printPattern(arm.pat);
 					var binds:Array<String> = [];
 					collectPatternBindings(arm.pat, binds);
@@ -1549,7 +1628,10 @@ class RustPrinterExpr {
 					restoreBorrowedParams(saved);
 					parts.push(patStr + guardStr + " => " + valStr);
 				}
-				"match " + subjStr + " { " + parts.join(", ") + " }";
+				var finalSubjStr = (hasStrLitArm && isStringType(subject.ty) && !StringTools.endsWith(subjStr, ".as_str()"))
+					? (subjStr + ".as_str()")
+					: subjStr;
+				"match " + finalSubjStr + " { " + parts.join(", ") + " }";
 			case REIfExpr(cond, thenExpr, elseExpr):
 				printIfExpr(cond, thenExpr, elseExpr);
 			case REStructLit(typeName, fields, spread):
@@ -1697,7 +1779,7 @@ class RustPrinterExpr {
 					parts.push(RustImports.escapeFieldName(f.name) + ": " + vStr);
 					fi = fi + 1;
 				}
-				var pFields = structPhantomFields.get(typeName);
+				var pFields = structPhantomFields.get(typeName == "Self" ? currentStructName : typeName);
 				if (pFields != null) {
 					for (pf in pFields) {
 						parts.push(pf + ": std::marker::PhantomData");
@@ -1995,6 +2077,25 @@ class RustPrinterExpr {
 					: "{ let __v = " + printRootExpr(value) + "; *(" + name + ".lock().unwrap_or_else(|e| e.into_inner())) = __v; }";
 			case REBlockUnit(stmts):
 				printInlineBlock(stmts);
+		};
+	}
+
+	public static function patternIsStringLit(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (pat) {
+			case PLit(expr):
+				switch (expr.kind) {
+					case ELit(TLString(_)): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	public static function isStringType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): true;
+			case _: false;
 		};
 	}
 

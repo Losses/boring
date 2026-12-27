@@ -421,7 +421,7 @@ class TsLowerControlAndDecl {
 		var aux = auxCounter != null ? auxCounter : nanCounter;
 		return switch (ty) {
 			case TInt(_):
-				["if (" + aF + " !== " + bF + ") return " + aF + " - " + bF + ";"];
+				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 			case TBool:
 				["if (" + aF + " !== " + bF + ") return " + aF + " ? 1 : -1;"];
 			case TFloat(_):
@@ -2161,6 +2161,36 @@ class TsLowerControlAndDecl {
 				case EEnumIndex(inner): ctx.lowerExpr(inner);
 				case _: loweredSubject;
 			};
+			var optTy = switch (subject.kind) {
+				case EEnumIndex(inner): inner.ty;
+				case _: subject.ty;
+			};
+			var isOptTag = switch (optTy) {
+				case TEnum(en, _): en == "Option" || en == "std.Option";
+				case TNull(TEnum(en, _)): en == "Option" || en == "std.Option";
+				case _: false;
+			};
+			if (isOptTag) {
+				var someB:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+				var noneB:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
+				for (tc in tagCases) {
+					if (tc.tag == "Some" || tc.tag == "0") someB = tc.body;
+					else if (tc.tag == "None" || tc.tag == "1") noneB = tc.body;
+				}
+				var someChk = CoreAst.mkExpr(EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)), CoreAst.boolType(), span);
+				if (someB != null && noneB != null) {
+					return SIf(someChk, someB, noneB, span);
+				} else if (someB != null) {
+					return SIf(someChk, someB, defaultStmts, span);
+				} else if (noneB != null) {
+					var noneChk = CoreAst.mkExpr(EBinary(TBEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)), CoreAst.boolType(), span);
+					return SIf(noneChk, noneB, defaultStmts, span);
+				} else if (defaultStmts != null) {
+					return SBlock(defaultStmts, span);
+				} else {
+					return SBlock([], span);
+				}
+			}
 			var isNullEnum = switch (subject.kind) {
 				case EEnumIndex(inner):
 					switch (inner.ty) {
@@ -2443,10 +2473,19 @@ class TsLowerControlAndDecl {
 			pi = pi + 1;
 		}
 		collectTypeParamNames(retType, known, inferredNames);
+		var boundsByName = new Map<String, Array<TType<TsTyExt>>>();
+		var bpi = 0;
+		while (bpi < func.args.length) {
+			collectIrTypeParamBounds(func.args[bpi].ty, ctx, boundsByName);
+			bpi = bpi + 1;
+		}
+		collectIrTypeParamBounds(func.retTy, ctx, boundsByName);
 		var typeParams:Array<TTypeParam<TsTyExt>> = [];
 		var ti = 0;
 		while (ti < inferredNames.length) {
-			typeParams.push({name: inferredNames[ti], bounds: []});
+			var tName = inferredNames[ti];
+			var b = boundsByName.get(tName);
+			typeParams.push({name: tName, bounds: b != null ? b : []});
 			ti = ti + 1;
 		}
 		return {
@@ -2461,6 +2500,41 @@ class TsLowerControlAndDecl {
 			isOverride: isOverride,
 			span: func.span
 		};
+	}
+
+	static function collectIrTypeParamBounds(
+		ty:IrType,
+		ctx:TsLowerCtx,
+		boundsByName:Map<String, Array<TType<TsTyExt>>>
+	):Void {
+		switch (ty) {
+			case TParam(info):
+				if (info.constraints.length > 0 && !boundsByName.exists(info.name)) {
+					var bs:Array<TType<TsTyExt>> = [];
+					var ci = 0;
+					while (ci < info.constraints.length) {
+						bs.push(ctx.lowerType(info.constraints[ci]));
+						ci = ci + 1;
+					}
+					boundsByName.set(info.name, bs);
+				}
+			case TNull(inner):
+				collectIrTypeParamBounds(inner, ctx, boundsByName);
+			case TClass(_, args) | TInterface(_, args) | TEnum(_, args) | TAbstract(_, args, _):
+				var i = 0;
+				while (i < args.length) {
+					collectIrTypeParamBounds(args[i], ctx, boundsByName);
+					i = i + 1;
+				}
+			case TFn(params, ret):
+				var i = 0;
+				while (i < params.length) {
+					collectIrTypeParamBounds(params[i].ty, ctx, boundsByName);
+					i = i + 1;
+				}
+				collectIrTypeParamBounds(ret, ctx, boundsByName);
+			case _:
+		}
 	}
 
 	static function collectTypeParamNames(ty:TType<TsTyExt>, known:Array<String>, out:Array<String>):Void {

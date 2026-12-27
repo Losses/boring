@@ -368,8 +368,8 @@ class VmExecAgg2 {
 				case Err(e): return Err(makeErr("HEAP_ERROR", e.message));
 				case Ok(t): t;
 			};
-			if (objTag != VmSlabHeap.OBJ_STRING && objTag != VmSlabHeap.OBJ_BYTES) {
-				return Err(makeErr("TYPE_ERROR", "map key HeapRef must be OBJ_STRING or OBJ_BYTES, got tag " + objTag));
+			if (objTag != VmSlabHeap.OBJ_STRING && objTag != VmSlabHeap.OBJ_BYTES && objTag != VmSlabHeap.OBJ_DECIMAL128) {
+				return Err(makeErr("TYPE_ERROR", "map key HeapRef must be OBJ_STRING, OBJ_BYTES, or OBJ_DECIMAL128, got tag " + objTag));
 			}
 			var dataLen = switch (heap.readPayloadI32LE(keyVal.lo, 0)) {
 				case Err(e): return Err(makeErr("HEAP_ERROR", e.message));
@@ -382,6 +382,21 @@ class VmExecAgg2 {
 				case Err(e): return Err(makeErr("HEAP_ERROR", e.message));
 				case Ok(b): b;
 			};
+			if (objTag == VmSlabHeap.OBJ_DECIMAL128) {
+				var decRes = VmDecimal.parseBytes(raw);
+				var canonBytes = switch (decRes) {
+					case Ok(dv): Bytes.ofString(VmDecimal.canonicalKeyString(dv));
+					case Err(_): raw;
+				};
+				var cLen = canonBytes.length;
+				var out = Bytes.alloc(5 + cLen);
+				out.set(0, 0x0B);
+				writeI32LE(out, 1, cLen);
+				if (cLen > 0) {
+					out.blit(5, canonBytes, 0, cLen);
+				}
+				return Ok(out);
+			}
 			var out = Bytes.alloc(5 + dataLen);
 			out.set(0, objTag == VmSlabHeap.OBJ_STRING ? 0x07 : 0x08);
 			writeI32LE(out, 1, dataLen);

@@ -1830,7 +1830,7 @@ class DartLowerControlAndDecl {
 			}
 		}
 		return {
-			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : f.name,
+			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : (f.name == "new" ? "new_" : f.name),
 			visibility: f.isPublic ? TVPublic : TVPrivate,
 			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx, func.body),
@@ -3227,13 +3227,13 @@ class DartLowerControlAndDecl {
 	}
 
 	public static function dartMemberName(field:IrField):String {
-		var base = field.name == "hashCode" ? "hashCodeValue" : field.name;
+		var base = field.name == "hashCode" ? "hashCodeValue" : (field.name == "new" ? "new_" : field.name);
 		var isAccessor = StringTools.startsWith(field.name, "get_") || StringTools.startsWith(field.name, "set_");
 		return field.isPublic || isAccessor || hasBirMeta(field.meta, "allow") ? escapeDartIdent(base) : "_" + base;
 	}
 
 	public static function dartInterfaceMemberName(field:IrField):String {
-		var base = field.name == "hashCode" ? "hashCodeValue" : field.name;
+		var base = field.name == "hashCode" ? "hashCodeValue" : (field.name == "new" ? "new_" : field.name);
 		return escapeDartIdent(base);
 	}
 

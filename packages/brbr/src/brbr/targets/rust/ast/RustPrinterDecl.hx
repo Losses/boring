@@ -689,7 +689,8 @@ class RustPrinterDecl {
 			RustPrinterExpr.refLocals = new Map<String, Bool>();
 			RustPrinterExpr.i32CharCodeLocals = new Map<String, Bool>();
 			w.write(sig + " ");
-			RustPrinterStmt.printBlock(w, body);
+			var effectiveBody = sig.indexOf(" -> ") >= 0 ? promoteTailExprToReturn(body) : body;
+			RustPrinterStmt.printBlock(w, effectiveBody);
 			RustPrinterExpr.borrowedImmutParams = prevBorrowed;
 			RustPrinterExpr.inImmutSelfMethod = prevInImmutSelf;
 			RustPrinterExpr.borrowedStrParams = prevBorrowedStr;
@@ -699,6 +700,94 @@ class RustPrinterDecl {
 			RustPrinterExpr.i32CharCodeLocals = prevCharCodes;
 			w.newline();
 		}
+	}
+
+	static function promoteTailExprToReturn(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (stmts.length == 0) return stmts;
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		out[lastIdx] = switch (out[lastIdx]) {
+			case SBlock(inner, sp):
+				SBlock(promoteTailExprToReturn(inner), sp);
+			case SSwitch(subj, arms, def, sp):
+				var newArms = [];
+				for (a in arms) {
+					newArms.push({pattern: a.pattern, guard: a.guard, body: promoteTailExprToReturn(a.body)});
+				}
+				var newDef = def == null ? null : promoteTailExprToReturn(def);
+				SSwitch(subj, newArms, newDef, sp);
+			case SExpr({kind: EExt(REStructEnumMatch(subj, arms)), ty: eTy, span: eSp}, sp):
+				var newArms = [];
+				for (a in arms) {
+					newArms.push({
+						enumName: a.enumName,
+						variantName: a.variantName,
+						fields: a.fields,
+						isWildcard: a.isWildcard,
+						value: promoteTailExprInExpr(a.value)
+					});
+				}
+				SExpr(CoreAst.mkExpr(EExt(REStructEnumMatch(subj, newArms)), eTy, eSp), sp);
+			case SExpr({kind: EExt(REMatchArm(subj, arms)), ty: eTy, span: eSp}, sp):
+				var newArms = [];
+				for (a in arms) {
+					newArms.push({
+						pat: a.pat,
+						guard: a.guard,
+						value: promoteTailExprInExpr(a.value)
+					});
+				}
+				SExpr(CoreAst.mkExpr(EExt(REMatchArm(subj, newArms)), eTy, eSp), sp);
+			case SExpr({kind: EExt(REBlockUnit(inner)), ty: eTy, span: eSp}, sp):
+				SExpr(CoreAst.mkExpr(EExt(REBlockUnit(promoteTailExprToReturn(inner))), eTy, eSp), sp);
+			case SExpr(e, sp):
+				var isUnit = e.ty != null && switch (e.ty) {
+					case TTyScalar(TSUnit | TSVoid): true;
+					case _: false;
+				};
+				if (isUnit) out[lastIdx] else SReturn(e, sp);
+			case other: other;
+		};
+		return out;
+	}
+
+	static function promoteTailExprInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EExt(REBlockUnit(inner)):
+				CoreAst.mkExpr(EExt(REBlockUnit(promoteTailExprToReturn(inner))), e.ty, e.span);
+			case EBlockExpr(inner, null):
+				CoreAst.mkExpr(EBlockExpr(promoteTailExprToReturn(inner), null), e.ty, e.span);
+			case EBlockExpr(inner, tail):
+				var isUnit = tail.ty != null && switch (tail.ty) {
+					case TTyScalar(TSUnit | TSVoid): true;
+					case _: false;
+				};
+				if (isUnit) e else CoreAst.mkExpr(EBlockExpr(inner.concat([SReturn(tail, tail.span)]), null), e.ty, e.span);
+			case EExt(REStructEnumMatch(subj, arms)):
+				var newArms = [];
+				for (a in arms) {
+					newArms.push({
+						enumName: a.enumName,
+						variantName: a.variantName,
+						fields: a.fields,
+						isWildcard: a.isWildcard,
+						value: promoteTailExprInExpr(a.value)
+					});
+				}
+				CoreAst.mkExpr(EExt(REStructEnumMatch(subj, newArms)), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				var newArms = [];
+				for (a in arms) {
+					newArms.push({
+						pat: a.pat,
+						guard: a.guard,
+						value: promoteTailExprInExpr(a.value)
+					});
+				}
+				CoreAst.mkExpr(EExt(REMatchArm(subj, newArms)), e.ty, e.span);
+			case _:
+				e;
+		};
 	}
 
 	static function printImport(w:SourceWriter, imp:TImport):Void {
@@ -754,12 +843,14 @@ class RustPrinterDecl {
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {}");
 		} else {
 			var allFieldTypes:Array<String> = [];
+			var fieldOrder:Array<String> = [];
 			w.writeln(visStr + "struct " + sdecl.name + tpStr + " {");
 			w.indent();
 			for (f in sdecl.fields) {
 				if (f.name == "borrow_lock") {
 					hasBorrowLock = true;
 				}
+				fieldOrder.push(RustImports.escapeFieldName(f.name));
 				var bKey = sdecl.name + "." + f.name;
 				var isCycleBoxed = RustPrinterExpr.boxedSelfFields.indexOf(bKey) >= 0;
 				var fTyStr = if (isCycleBoxed && !isAlreadyBoxedType(f.ty)) {
@@ -801,6 +892,7 @@ class RustPrinterDecl {
 			if (phantoms.length > 0) {
 				RustPrinterExpr.structPhantomFields.set(sdecl.name, phantoms);
 			}
+			RustPrinterExpr.structFieldOrder.set(sdecl.name, fieldOrder);
 			w.dedent();
 			w.writeln("}");
 		}
@@ -944,7 +1036,7 @@ class RustPrinterDecl {
 		w.writeln(visStr + "trait " + idecl.name + tpStr + superStr + " {");
 		w.indent();
 		if (addAsAny) {
-			w.writeln("fn __as_any(&self) -> &dyn std::any::Any;");
+			w.writeln("fn __as_any(&self) -> &dyn std::any::Any where Self: 'static;");
 		}
 		var i = 0;
 		while (i < idecl.methods.length) {
@@ -1143,7 +1235,7 @@ class RustPrinterDecl {
 	):Void {
 		var tpDecl = RustPrinterType.printTypeParams(typeParams);
 		var tpArgs = formatTypeParamNames(typeParams);
-		var addAsAny = typeParams.length == 0 && traitName.indexOf("<") < 0 && !isStdTrait(traitName);
+		var addAsAny = traitName.indexOf("<") < 0 && !isStdTrait(traitName);
 		if (methods.length == 0 && !addAsAny) {
 			w.writeln("impl" + tpDecl + " " + traitName + " for " + typeName + tpArgs + " {}");
 			return;
@@ -1151,7 +1243,7 @@ class RustPrinterDecl {
 		w.writeln("impl" + tpDecl + " " + traitName + " for " + typeName + tpArgs + " {");
 		w.indent();
 		if (addAsAny) {
-			w.writeln("fn __as_any(&self) -> &dyn std::any::Any { self }");
+			w.writeln("fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }");
 		}
 		var i = 0;
 		while (i < methods.length) {

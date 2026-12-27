@@ -208,6 +208,9 @@ class KotlinImports {
 			return;
 		}
 		if (module == "Fs" || module == "std.Fs") {
+			if (collidingNames.indexOf("Fs") >= 0) {
+				return;
+			}
 			var runtimePackage = requireRuntimeImportName("module std.Fs");
 			state.markShimUsed("std.Fs");
 			require(runtimePackage + ".Fs");

@@ -196,6 +196,9 @@ class SwiftPrinterDecl {
 				sfi = sfi + 1;
 			}
 			inherit.push("BoringSortedComparable");
+			if (addRefEquatable) {
+				inherit.push("Hashable");
+			}
 		}
 		var i = 0;
 		while (i < decl.interfaces.length) {
@@ -215,6 +218,13 @@ class SwiftPrinterDecl {
 				var eqAccess = decl.visibility == TVPublic ? "public " : "";
 				if (addSortedComparable) {
 					w.writeln(eqAccess + "static func == (lhs: " + decl.name + ", rhs: " + decl.name + ") -> Bool { return lhs === rhs || lhs.boringCompareTo(rhs) == 0 }");
+					w.writeln(eqAccess + "func hash(into hasher: inout Hasher) {");
+					w.withIndent(function() {
+						for (hf in sortedCompareFields) {
+							w.writeln("hasher.combine(String(describing: self." + hf + "))");
+						}
+					});
+					w.writeln("}");
 				} else {
 					w.writeln(eqAccess + "static func == (lhs: " + decl.name + ", rhs: " + decl.name + ") -> Bool { return lhs === rhs }");
 				}
@@ -314,6 +324,34 @@ class SwiftPrinterDecl {
 						}
 					});
 					w.writeln("}");
+					var hasStaticNew = false;
+					for (smChk in decl.staticMethods) {
+						if (smChk.name == "new") {
+							hasStaticNew = true;
+							break;
+						}
+					}
+					if (hasStaticNew) {
+						var unlabParams:Array<String> = [];
+						for (cp in ctorParams) {
+							unlabParams.push("_ " + cp);
+						}
+						if (initAccess.length > 0) {
+							w.write(initAccess);
+							w.write(" ");
+						}
+						w.writeln("init(" + unlabParams.join(", ") + ") {");
+						w.withIndent(function() {
+							var cai2 = 0;
+							while (cai2 < uninitFields.length) {
+								var af2 = uninitFields[cai2];
+								var afName2 = SwiftNameEscape.escape(af2.name);
+								w.writeln("self." + afName2 + " = " + afName2);
+								cai2 = cai2 + 1;
+							}
+						});
+						w.writeln("}");
+					}
 				}
 			}
 			var sm = 0;

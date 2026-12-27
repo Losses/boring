@@ -343,24 +343,25 @@ class SwiftCompiler {
 			}
 		}
 
+		if ((anyFsHostEdge || SwiftAstPipeline.hasModule(view.program, "std.FsError") || SwiftAstPipeline.programHasBeepModules(view.program)) && !emittedFsError) {
+			sink.write("std/FsError.swift", [
+				GENERATED_HEADER,
+				"",
+				"public enum FsError: Equatable {",
+				"    case notFound(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case permissionDenied(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case notDirectory(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case alreadyExists(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case invalidInput(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case isDirectory(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"    case unavailable(operation: [UInt16], path: [UInt16])",
+				"    case other(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
+				"}",
+				"public typealias extern__FsError = FsError",
+				""
+			].join("\n"));
+		}
 		if (anyFsHostEdge) {
-			if (!emittedFsError) {
-				sink.write("std/FsError.swift", [
-					GENERATED_HEADER,
-					"",
-					"public enum FsError: Equatable {",
-					"    case notFound(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"    case permissionDenied(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"    case notDirectory(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"    case alreadyExists(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"    case invalidInput(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"    case isDirectory(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"    case unavailable(operation: [UInt16], path: [UInt16])",
-					"    case other(operation: [UInt16], path: [UInt16], nativeDetail: [UInt16])",
-					"}",
-					""
-				].join("\n"));
-			}
 			if (!emittedFsException) {
 				var fsDescribeCases = emittedFsError
 					? [
@@ -508,12 +509,15 @@ class SwiftCompiler {
 		var hasReadError = SwiftAstPipeline.programHasEnum(view.program, "ReadError");
 		var hasOption = SwiftAstPipeline.programHasEnum(view.program, "Option");
 		var hasJsonError = SwiftAstPipeline.programHasEnum(view.program, "JsonError");
+		var hasArithErr = SwiftAstPipeline.programHasEnum(view.program, "ArithErr");
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
 			if (onlyBeepProgram) {
-				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError));
+				var hasFsType = SwiftAstPipeline.hasDeclaredShortType(view.program, "Fs") || tastHelpers.indexOf("enum Fs ") >= 0 || tastHelpers.indexOf("struct Fs ") >= 0 || tastHelpers.indexOf("class Fs ") >= 0;
+				var includeFs = !hasFsType;
+				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError, hasArithErr, includeFs, hasFsType));
 			} else {
 				if (hasBeepProgram) {
-					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError));
+					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError, hasArithErr));
 				}
 				var emittedStdUStringFault = emittedUStringFault;
 				if (!emittedUStringFault) {

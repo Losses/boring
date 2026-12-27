@@ -66,7 +66,15 @@ class SwiftPrinterStmt {
 						}
 					}
 					w.write(" = ");
-					w.write(SwiftPrinterExpr.printRootExpr(initExpr));
+					var rhsStr = SwiftPrinterExpr.printRootExpr(initExpr);
+					var tyStr = ty != null ? SwiftPrinterType.printType(ty) : "";
+					if (tyStr.indexOf("Option<") == 0 && switch (initExpr.kind) {
+						case ECall(TCTMethod(_, "get"), _): true;
+						case _: false;
+					}) {
+						rhsStr = "({ () -> " + tyStr + " in if let __opt = " + rhsStr + " { return .Some(__opt) }; return .None }())";
+					}
+					w.write(rhsStr);
 				}
 				w.newline();
 			case SAssign(target, op, value, _):
@@ -231,16 +239,19 @@ class SwiftPrinterStmt {
 				});
 				w.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
+				var isI64 = (start.ty != null && SwiftPrinterType.printType(start.ty) == "Int64")
+					|| (end.ty != null && SwiftPrinterType.printType(end.ty) == "Int64");
+				var loopTyStr = isI64 ? ": Int64 in " : ": Int32 in ";
 				w.write("for ");
 				w.write(itemName);
 				if (inclusive) {
-					w.write(": Int32 in stride(from: ");
+					w.write(loopTyStr + "stride(from: ");
 					w.write(SwiftPrinterExpr.printRootExpr(start));
 					w.write(", through: ");
 					w.write(SwiftPrinterExpr.printRootExpr(end));
 					w.writeln(", by: 1) {");
 				} else {
-					w.write(": Int32 in boringRange(");
+					w.write(loopTyStr + "boringRange(");
 					w.write(SwiftPrinterExpr.printRootExpr(start));
 					w.write(", ");
 					w.write(SwiftPrinterExpr.printRootExpr(end));

@@ -138,6 +138,8 @@ class RustCallNormalizePass {
 						structFields.set(edecl.name + "::" + v.name, vfMap);
 					}
 				}
+			case DFunc(fn):
+				staticSigs.set("::" + fn.name, sigOfParams(fn.params));
 			case DExt(RDAttr(_, inner)):
 				collectDecl(inner, staticSigs, methodSigs);
 			case DExt(RDImplBlock(typeName, _, methods, _)):
@@ -2629,6 +2631,8 @@ class RustCallNormalizePass {
 								null;
 							}
 						}
+					case TCTFreeFunc(fn, _):
+						staticSigs.get("::" + fn);
 					case _: null;
 				};
 				var normArgs = normalizeArgs(rArgs, sig, sp);

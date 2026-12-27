@@ -40,7 +40,20 @@ class DartPrinterStmt {
 						ty != null ? DartPrinterType.printType(ty) + " " : "var ";
 				};
 				if (init != null) {
-					w.writeln(declPrefix + name + " = " + DartPrinterExpr.printExpr(init) + ";");
+					var initText = DartPrinterExpr.printExpr(init);
+					var isIntLit = switch (init.kind) {
+						case ELit(TLInt(_, _)): true;
+						case EUnary(TUNeg | TUPlus, operand):
+							switch (operand.kind) {
+								case ELit(TLInt(_, _)): true;
+								case _: false;
+							}
+						case _: false;
+					};
+					if (ty != null && DartPrinterType.printType(ty) == "fixnum.Int64" && (isIntLit || StringTools.startsWith(initText, "IntOps.from("))) {
+						initText = "fixnum.Int64(" + initText + ")";
+					}
+					w.writeln(declPrefix + name + " = " + initText + ";");
 				} else {
 					w.writeln(declPrefix + name + ";");
 				}

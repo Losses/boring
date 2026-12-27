@@ -100,6 +100,7 @@ class VmSlabHeap {
 	public static inline var OBJ_VARIANT:Int = 7;
 	public static inline var OBJ_LARGE:Int = 8;
 	public static inline var OBJ_DYN:Int = 9;
+	public static inline var OBJ_DECIMAL128:Int = 10;
 
 	// Header flags (u8 at header byte 5)
 	public static inline var FLAG_HAS_CHILD_REFS:Int = 1;

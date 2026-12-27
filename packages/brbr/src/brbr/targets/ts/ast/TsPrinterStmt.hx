@@ -50,7 +50,23 @@ class TsPrinterStmt {
 					};
 					var bangText = needsBang ? "!" : "";
 					var tyText = ty != null ? ": " + TsPrinterType.printType(ty) : "";
-					var initText = init != null ? " = " + TsPrinterExpr.printExpr(init, writer) : "";
+					var initText = if (init != null) {
+						var isBigIntTy = ty != null && switch (ty) { case TTyScalar(TSInt64): true; case _: false; };
+						var coercedInit = if (isBigIntTy) switch (init.kind) {
+							case ELit(TLInt(v, bits, signed)) if (bits != 64):
+								CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), init.ty, init.span);
+							case EUnary(TUNeg, inner):
+								switch (inner.kind) {
+									case ELit(TLInt(v, bits, signed)) if (bits != 64):
+										CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), inner.ty, inner.span)), init.ty, init.span);
+									case _: init;
+								}
+							case ECall(TCTStaticMethod("IntOps", "from"), _):
+								CoreAst.mkExpr(ECall(TCTFreeFunc("BigInt", null), [init]), ty, init.span);
+							case _: init;
+						} else init;
+						" = " + TsPrinterExpr.printExpr(coercedInit, writer);
+					} else "";
 					writer.writeln(kw + " " + name + bangText + tyText + initText + ";");
 				}
 			case SAssign(target, op, value, sp):

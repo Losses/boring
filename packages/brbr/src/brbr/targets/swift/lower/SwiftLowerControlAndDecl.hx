@@ -37,7 +37,8 @@ typedef SwiftLowerCtx = {
 	lowerType:IrType->TType<SwiftTyExt>,
 	lowerExpr:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 	ownership:Null<SymbolOwnershipTable>,
-	?isRecursiveEnum:String->Bool
+	?isRecursiveEnum:String->Bool,
+	?isPrivateType:String->Bool
 }
 
 /**
@@ -53,14 +54,20 @@ class SwiftLowerControlAndDecl {
 		ctx:SwiftLowerCtx
 	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var effectiveCtx = ctx;
-		if (ctx.isRecursiveEnum == null) {
-			var recursiveNames = collectRecursiveEnums(mod);
+		if (ctx.isRecursiveEnum == null || ctx.isPrivateType == null) {
+			var recursiveNames = ctx.isRecursiveEnum == null ? collectRecursiveEnums(mod) : [];
+			var privateNames = ctx.isPrivateType == null ? collectPrivateTypeNames(mod) : [];
+			var prevIsRecursive = ctx.isRecursiveEnum;
+			var prevIsPrivate = ctx.isPrivateType;
 			effectiveCtx = {
 				lowerType: ctx.lowerType,
 				lowerExpr: ctx.lowerExpr,
 				ownership: ctx.ownership,
-				isRecursiveEnum: function(fullName:String):Bool {
+				isRecursiveEnum: prevIsRecursive != null ? prevIsRecursive : function(fullName:String):Bool {
 					return containsString(recursiveNames, fullName);
+				},
+				isPrivateType: prevIsPrivate != null ? prevIsPrivate : function(fullName:String):Bool {
+					return containsString(privateNames, fullName);
 				}
 			};
 		}
@@ -997,9 +1004,13 @@ class SwiftLowerControlAndDecl {
 			loweredParams,
 			loweredRet
 		);
+		var methodVis:TVisibility = (f.isPublic || hasMeta(f.meta, ":test") || hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal;
+		if (methodVis == TVPublic && signatureUsesPrivateType(loweredParams, loweredRet, ctx.isPrivateType)) {
+			methodVis = TVInternal;
+		}
 		return {
 			name: f.name,
-			visibility: (f.isPublic || hasMeta(f.meta, ":test") || hasMeta(f.meta, ":allow")) ? TVPublic : TVInternal,
+			visibility: methodVis,
 			typeParams: methodTypeParams,
 			params: loweredParams,
 			retType: loweredRet,
@@ -1009,6 +1020,73 @@ class SwiftLowerControlAndDecl {
 			isOverride: f.isOverride,
 			span: f.span
 		};
+	}
+
+	static function isPrivateTypeName(fullName:String, isPrivateType:Null<String->Bool>):Bool {
+		if (isPrivateType == null || fullName == null || fullName == "") return false;
+		if (isPrivateType(fullName)) return true;
+		var shortIdx = fullName.lastIndexOf(".");
+		if (shortIdx >= 0 && isPrivateType(fullName.substr(shortIdx + 1))) return true;
+		return false;
+	}
+
+	static function typeUsesPrivateType(ty:TType<SwiftTyExt>, isPrivateType:Null<String->Bool>):Bool {
+		if (ty == null || isPrivateType == null) return false;
+		return switch (ty) {
+			case TTyNamed(fullName, _, args):
+				if (isPrivateTypeName(fullName, isPrivateType)) return true;
+				var found = false;
+				var i = 0;
+				while (i < args.length) {
+					if (typeUsesPrivateType(args[i], isPrivateType)) { found = true; break; }
+					i = i + 1;
+				}
+				found;
+			case TTyNullable(inner) | TTyArray(inner, _):
+				typeUsesPrivateType(inner, isPrivateType);
+			case TTyTuple(elems):
+				var found = false;
+				var i = 0;
+				while (i < elems.length) {
+					if (typeUsesPrivateType(elems[i], isPrivateType)) { found = true; break; }
+					i = i + 1;
+				}
+				found;
+			case TTyFn(params, ret):
+				var found = typeUsesPrivateType(ret, isPrivateType);
+				var i = 0;
+				while (!found && i < params.length) {
+					if (typeUsesPrivateType(params[i].ty, isPrivateType)) found = true;
+					i = i + 1;
+				}
+				found;
+			case TTyResult(ok, err):
+				typeUsesPrivateType(ok, isPrivateType) || typeUsesPrivateType(err, isPrivateType);
+			case TTyExt(ext):
+				switch (ext) {
+					case STExistential(name):
+						isPrivateTypeName(name, isPrivateType);
+					case STImplicitUnwrap(inner) | STInOut(inner) | STEscaping(inner) | STArraySlice(inner):
+						typeUsesPrivateType(inner, isPrivateType);
+				}
+			case _:
+				false;
+		};
+	}
+
+	static function signatureUsesPrivateType(
+		params:Array<TParam<SwiftTyExt>>,
+		ret:TType<SwiftTyExt>,
+		isPrivateType:Null<String->Bool>
+	):Bool {
+		if (isPrivateType == null) return false;
+		if (typeUsesPrivateType(ret, isPrivateType)) return true;
+		var i = 0;
+		while (i < params.length) {
+			if (typeUsesPrivateType(params[i].ty, isPrivateType)) return true;
+			i = i + 1;
+		}
+		return false;
 	}
 
 	static function lowerParams(args:Array<IrVar>, ctx:SwiftLowerCtx):Array<TParam<SwiftTyExt>> {
@@ -1152,6 +1230,42 @@ class SwiftLowerControlAndDecl {
 			return fullName.substr(idx + 1);
 		}
 		return fullName;
+	}
+
+	static function collectPrivateTypeNames(mod:IrModule):Array<String> {
+		var out = new Array<String>();
+		var i = 0;
+		while (i < mod.decls.length) {
+			switch (mod.decls[i]) {
+				case IDClass(cls):
+					if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(cls.fullName);
+						out.push(cls.name);
+					}
+				case IDInterface(iface):
+					if (IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(iface.fullName);
+						out.push(iface.name);
+					}
+				case IDEnum(en):
+					if (IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(en.fullName);
+						out.push(en.name);
+					}
+				case IDTypedef(def):
+					if (IrTypeUtil.hasFlag(def.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(def.fullName);
+						out.push(def.name);
+					}
+				case IDAbstract(abs):
+					if (IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE)) {
+						out.push(abs.fullName);
+						out.push(abs.name);
+					}
+			}
+			i = i + 1;
+		}
+		return out;
 	}
 
 	static function collectRecursiveEnums(mod:IrModule):Array<String> {

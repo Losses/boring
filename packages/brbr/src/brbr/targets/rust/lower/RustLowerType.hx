@@ -356,7 +356,15 @@ class RustLowerType {
 			case "std.SortedSetBuilder", "runtime.SortedSetTableBuilder" if (params.length == 1):
 				TTyNamed(fullName, "SortedSetTableBuilder", [lowerType(params[0], false)]);
 			case _:
-				var named:TType<RustTyExt> = TTyNamed(fullName, shortNameOf(fullName), lowerTypeList(params, false));
+				var argTys = lowerTypeList(params, false);
+				if (view != null) {
+					var cls = view.getClass(fullName);
+					if (cls != null && (cls.metaFlags & bir.IrTypes.DeclMetaFlags.INTERFACE) != 0) {
+						var dynTy:TType<RustTyExt> = TTyNamed(fullName, "dyn " + shortNameOf(fullName), argTys);
+						return TTyExt(RTRcRefCell(dynTy));
+					}
+				}
+				var named:TType<RustTyExt> = TTyNamed(fullName, shortNameOf(fullName), argTys);
 				if (isPlainClassHandle(fullName)) {
 					TTyExt(RTRcRefCell(named));
 				} else {

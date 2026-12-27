@@ -259,7 +259,12 @@ class RustPrinterStmt {
 				var kw = switch (mutability) {
 					case TMConst: "const ";
 					case TMVar: "let mut ";
-					case TMLet | TMFinal: "let ";
+					case TMLet | TMFinal:
+						if (ty != null && switch (ty) {
+							case TTyNamed(_, "ByteReader", _): true;
+							case TTyNamed(fn, _, _) if (StringTools.endsWith(fn, "ByteReader")): true;
+							case _: false;
+						}) "let mut " else "let ";
 				};
 				var isCharCodeAt = init != null && switch (init.kind) {
 					case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _)): true;
@@ -274,7 +279,7 @@ class RustPrinterStmt {
 				} else if (ty != null && init != null && switch (ty) { case TTyScalar(TSUnit | TSVoid): true; case _: false; }) {
 					var initIsUnit = init.ty == null || switch (init.ty) { case TTyScalar(TSUnit | TSVoid): true; case _: false; };
 					var initLooksNonUnit = switch (init.kind) {
-						case EExt(REStructLit(_, _, _)): true;
+						case EExt(REStructLit(_, _, _)) | EArrayLit(_): true;
 						case _: !initIsUnit;
 					};
 					initLooksNonUnit ? null : ty;
@@ -358,6 +363,13 @@ class RustPrinterStmt {
 				var valStr = RustPrinterExpr.printRootExpr(value);
 				if (op == null && StringTools.startsWith(valStr, "match " + lhsStr + " { Option::Some(")) {
 					valStr = "Some(" + valStr + ")";
+				}
+				if (op == null && StringTools.startsWith(valStr, lhsStr + ".insert(") && target.ty != null && switch (target.ty) {
+					case TTyNamed(_, rn, _) if (rn == "Set" || rn == "BTreeSet" || rn == "HashSet" || rn == "Map" || rn == "HashMap" || rn == "BTreeMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BTreeSet") || StringTools.endsWith(rn, "::HashSet")): true;
+					case _: false;
+				}) {
+					w.writeln(valStr + ";");
+					return;
 				}
 				if (op == TBAdd && target.ty != null && switch (target.ty) { case TTyScalar(TSString): true; case _: false; }) {
 					var viewCallExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (value.kind) {
@@ -563,7 +575,15 @@ class RustPrinterStmt {
 						case _:
 					}
 				}
-				w.writeln("match " + RustPrinterExpr.printCondExpr(subject) + " {");
+				var smSubjStr = RustPrinterExpr.printCondExpr(subject);
+				var smHasStrLit = false;
+				for (arm in arms) {
+					if (RustPrinterExpr.patternIsStringLit(arm.pattern)) smHasStrLit = true;
+				}
+				if (smHasStrLit && RustPrinterExpr.isStringType(subject.ty) && !StringTools.endsWith(smSubjStr, ".as_str()")) {
+					smSubjStr = smSubjStr + ".as_str()";
+				}
+				w.writeln("match " + smSubjStr + " {");
 				w.indent();
 				for (arm in arms) {
 					var binds:Array<String> = [];

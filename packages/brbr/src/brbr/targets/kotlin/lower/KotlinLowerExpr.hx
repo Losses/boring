@@ -1830,7 +1830,7 @@ class KotlinLowerExpr {
 				}
 			case EEnumParameter(inner, enumName, ctorName, paramIndex):
 				if (enumName == "BoringResult" || enumName == "std.Result" || enumName == "Result" || enumName == "bir.IrTypes.BirResult") {
-					var isErr = ctorName == "Err" || ctorName == "err";
+					var isErr = ctorName == "Err" || ctorName == "err" || (ctorName == "" && paramIndex == 1);
 					var variantName = isErr ? "BoringResult.Err" : "BoringResult.Ok";
 					var fieldName = isErr ? "error" : "value";
 					var resTy = lType(expr.ty);
@@ -2810,8 +2810,33 @@ class KotlinLowerExpr {
 					}
 				case "join":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "joinToString"), kArgs), kTy, span);
-				case "contains" | "remove" | "filter" | "map":
+				case "contains" | "remove" | "filter":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, methodName), kArgs), kTy, span);
+				case "map":
+					var mapArgs = kArgs;
+					if (mapArgs.length == 1) {
+						switch (mapArgs[0].kind) {
+							case EIdent(fnName):
+								var pName = "__x";
+								var elemTy = switch (recv.ty) {
+									case TTyArray(et, _): et;
+									case _: kTy;
+								};
+								var callExpr = CoreAst.mkExpr(
+									ECall(TCTFreeFunc(fnName, null), [CoreAst.mkExpr(EIdent(pName), elemTy, span)]),
+									kTy,
+									span
+								);
+								mapArgs = [CoreAst.mkExpr(
+									ELambda([{name: pName, label: pName, ty: elemTy, isOptional: false, isMutable: false, isInout: false, span: span}], kTy, TLBExpr(callExpr)),
+									kTy,
+									span
+								)];
+							case _:
+						}
+					}
+					var mappedExpr = CoreAst.mkExpr(ECall(TCTMethod(recv, "map"), mapArgs), kTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(mappedExpr, "toMutableList"), []), kTy, span);
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 			};
@@ -2931,6 +2956,12 @@ class KotlinLowerExpr {
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 			};
+		}
+		if (methodName == "toLowerCase" && kArgs.length == 0) {
+			return CoreAst.mkExpr(ECall(TCTMethod(recv, "lowercase"), []), kTy, span);
+		}
+		if (methodName == "toUpperCase" && kArgs.length == 0) {
+			return CoreAst.mkExpr(ECall(TCTMethod(recv, "uppercase"), []), kTy, span);
 		}
 		return CoreAst.mkExpr(ECall(TCTMethod(recv, KotlinNameEscape.escape(methodName)), kArgs), kTy, span);
 	}

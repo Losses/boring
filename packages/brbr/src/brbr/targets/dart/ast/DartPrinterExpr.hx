@@ -187,7 +187,19 @@ class DartPrinterExpr {
 			case TCTFreeFunc(name, moduleName):
 				moduleName != null && moduleName != "" ? moduleName + "." + name : name;
 			case TCTMethod(recv, name):
-				printExpr(recv, postfixPrec, POPostfix, PSReceiver) + "." + name;
+				var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver);
+				var isInt64Lit = switch (recv.kind) {
+					case ELit(TLInt(_, bits, _)):
+						bits == 64 || (recv.ty != null && DartPrinterType.printType(recv.ty) == "fixnum.Int64");
+					case _: false;
+				};
+				var isCheckedOp = name == "checkedAdd" || name == "checkedSub" || name == "checkedMul"
+					|| name == "checkedDiv" || name == "checkedMod" || name == "checkedRem" || name == "checkedNeg";
+				if (isInt64Lit && isCheckedOp) {
+					"fixnum.Int64(" + recvStr + ")." + name;
+				} else {
+					recvStr + "." + name;
+				}
 			case TCTStaticMethod(typeName, name):
 				typeName + "." + name;
 			case TCTClosure(callee):
