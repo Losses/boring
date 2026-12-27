@@ -26,6 +26,7 @@ class RustCallNormalizePass {
 	static var mutSelfMethods:Map<String, Bool> = new Map();
 	static var currentStructName:Null<String> = null;
 	static var localTypes:Map<String, TType<RustTyExt>> = new Map();
+	static var coalescedParamDefaults:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
 	static var narrowedLocals:Map<String, Bool> = new Map();
 
 	public static function run(
@@ -458,6 +459,36 @@ class RustCallNormalizePass {
 		};
 	}
 
+	static function copyMapExpr(m:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
+		for (k in m.keys()) out.set(k, m.get(k));
+		return out;
+	}
+
+	static function recordCoalescedParamDefault(e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case EExt(REMatchArm(subj, arms)) if (arms.length == 2 && arms[0].guard == null && arms[1].guard == null):
+				var pName:Null<String> = switch (subj.kind) {
+					case EIdent(n): n;
+					case EExt(REClone({kind: EIdent(n)})): n;
+					case _: null;
+				};
+				if (pName == null || !localTypes.exists(pName)) return;
+				var isOpt = switch (unwrapRefType(localTypes.get(pName)).inner) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				if (!isOpt) return;
+				switch ([arms[0].pat, arms[0].value.kind, arms[1].pat]) {
+					case [PEnum(_, "Some", [PBind(bn, _)]), EIdent(vn), PWildcard | PEnum(_, "None", [])] if (bn == vn):
+						coalescedParamDefaults.set(pName, arms[1].value);
+					case _:
+				}
+			case _:
+		}
+	}
+
 	static function copyMapBool(m:Map<String, Bool>):Map<String, Bool> {
 		var out = new Map<String, Bool>();
 		for (k in m.keys()) out.set(k, m.get(k));
@@ -487,8 +518,10 @@ class RustCallNormalizePass {
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var prevNarrowed = narrowedLocals;
 		var prevLocalTypes = localTypes;
+		var prevCoalesced = coalescedParamDefaults;
 		narrowedLocals = copyMapBool(narrowedLocals);
 		localTypes = copyMapTy(localTypes);
+		coalescedParamDefaults = copyMapExpr(coalescedParamDefaults);
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (s in stmts) {
 			// Handle `if a.is_none() || b.is_none() { return/continue/break/throw; }`
@@ -558,6 +591,7 @@ class RustCallNormalizePass {
 		}
 		narrowedLocals = prevNarrowed;
 		localTypes = prevLocalTypes;
+		coalescedParamDefaults = prevCoalesced;
 		return out;
 	}
 
@@ -577,6 +611,7 @@ class RustCallNormalizePass {
 						case _: effTy = TTyNullable(effTy);
 					}
 				}
+				recordCoalescedParamDefault(rInit);
 				if (rInit != null && effTy != null) {
 					switch (effTy) {
 						case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString) | TTyExt(RTRcRefCell(_)):
@@ -900,6 +935,8 @@ class RustCallNormalizePass {
 						case TTyNullable(optInner):
 							if (!isAlreadyOptionExpr(rv)) {
 								switch (rv.kind) {
+									case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], ccArgs)):
+										rv = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_char_code_at_opt"], ccArgs)), currentRetTy, rv.span);
 									case ECond(_, _, _) | EExt(REIfExpr(_, _, _)) | EExt(REMatchArm(_, _)) | EExt(REStructEnumMatch(_, _)):
 										rv = coerceValueToTarget(rv, currentRetTy);
 									case _:
@@ -1220,11 +1257,18 @@ class RustCallNormalizePass {
 			case EExt(REClone(_)): expr;
 			case _: CoreAst.mkExpr(EExt(REClone(expr)), TTyNullable(innerTy), sp);
 		};
-		var panicExpr = CoreAst.mkExpr(
-			EExt(REPathCall(["panic!"], [CoreAst.mkExpr(ELit(TLString("unexpected None")), TTyScalar(TSString), sp)])),
-			innerTy,
-			sp
-		);
+		var panicExpr = switch (innerTy) {
+			case TTyScalar(TSString):
+				CoreAst.mkExpr(EExt(REPathCall(["String", "new"], [])), innerTy, sp);
+			case TTyFloat(_, _):
+				CoreAst.mkExpr(ELit(TLFloat("0.0", 64)), innerTy, sp);
+			case _:
+				CoreAst.mkExpr(
+					EExt(REPathCall(["panic!"], [CoreAst.mkExpr(ELit(TLString("unexpected None")), TTyScalar(TSString), sp)])),
+					innerTy,
+					sp
+				);
+		};
 		return CoreAst.mkExpr(EExt(REMatchArm(clonedSubj, [
 			{pat: PEnum("Option", "Some", [PBind("__opt_val", false)]), guard: null, value: CoreAst.mkExpr(EIdent("__opt_val"), innerTy, sp)},
 			{pat: PWildcard, guard: null, value: panicExpr}
@@ -2463,8 +2507,8 @@ class RustCallNormalizePass {
 								case TTyNamed(_, rn, [_, valTy]) if (rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")):
 									rArgs[1] = coerceValueToTarget(rArgs[1], valTy);
 								case TTyArray(_, _):
-									var usizeTy:TType<RustTyExt> = TTyNamed(null, "usize", []);
-									rArgs[0] = CoreAst.mkExpr(ECast(rArgs[0], usizeTy, TCNumeric), usizeTy, rArgs[0].span);
+									var mutRecv = CoreAst.mkExpr(EExt(RERef(true, recv)), recvTy, recv.span);
+									return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_insert"], [mutRecv, rArgs[0], rArgs[1]])), e.ty, sp);
 								case _:
 							}
 						}
@@ -3370,6 +3414,7 @@ class RustCallNormalizePass {
 										}
 								}
 							}
+							recordCoalescedParamDefault(fv);
 							rf.push({name: f.name, value: fv});
 						}
 						REStructLit(n, rf, spread == null ? null : rewriteExpr(spread, staticSigs, methodSigs));
@@ -3402,6 +3447,15 @@ class RustCallNormalizePass {
 						REStructEnumMatch(rSubj, ra);
 					case REMatchArm(subj, arms):
 						if (arms.length == 2 && arms[0].guard == null && arms[1].guard == null) {
+							switch ([arms[0].pat, arms[1].pat, arms[1].value.kind]) {
+								case [PEnum(_, "Some", _), PWildcard | PEnum(_, "None", []), EIdent(fbName)] if (coalescedParamDefaults.exists(fbName)):
+									var defExpr = coalescedParamDefaults.get(fbName);
+									var someDef = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [defExpr]), arms[1].value.ty, arms[1].value.span);
+									var orCall = CoreAst.mkExpr(ECall(TCTMethod(arms[1].value, "or"), [someDef]), arms[1].value.ty, arms[1].value.span);
+									var newArms = [arms[0], {pat: arms[1].pat, guard: arms[1].guard, value: orCall}];
+									arms = newArms;
+								case _:
+							}
 							var subjIdent = switch (subj.kind) {
 								case EIdent(n): n;
 								case EExt(REClone(inner)):

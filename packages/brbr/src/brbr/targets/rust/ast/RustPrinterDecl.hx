@@ -891,7 +891,7 @@ class RustPrinterDecl {
 		}
 		var hasToString = false;
 		for (m in sdecl.methods) {
-			if (m.name == "to_string" && m.params.length == 0) {
+			if ((m.name == "to_string" || m.name == "toString") && (m.params.length == 0 || (m.params.length == 1 && m.params[0].name == "self"))) {
 				var returnsString = switch (m.retType) {
 					case TTyScalar(TSString): true;
 					case _: false;
@@ -918,7 +918,7 @@ class RustPrinterDecl {
 
 	static function structHasToString(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		for (m in sdecl.methods) {
-			if (m.name == "to_string" && m.params.length == 0) {
+			if ((m.name == "to_string" || m.name == "toString") && (m.params.length == 0 || (m.params.length == 1 && m.params[0].name == "self"))) {
 				switch (m.retType) {
 					case TTyScalar(TSString): return true;
 					case _:
@@ -1065,7 +1065,63 @@ class RustPrinterDecl {
 			w.indent();
 			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
 			w.indent();
-			w.writeln("f.write_str(self.__enum_constructor_str())");
+			if (allUnit) {
+				w.writeln("f.write_str(self.__enum_constructor_str())");
+			} else {
+				w.writeln("match self {");
+				w.indent();
+				for (v in edecl.variants) {
+					if (v.fields.length == 0) {
+						w.writeln(edecl.name + "::" + v.name + " => f.write_str(\"" + v.name + "\"),");
+					} else {
+						var bindParts:Array<String> = [];
+						var fmtParts:Array<String> = [];
+						var argParts:Array<String> = [];
+						for (f in v.fields) {
+							var escName = RustImports.escapeFieldName(f.name);
+							bindParts.push(escName);
+							fmtParts.push(f.name + "={}");
+							var fTyUn = f.ty;
+							var isArr2 = switch (fTyUn) {
+								case TTyArray(TTyArray(_, _), _): true;
+								case _: false;
+							};
+							var isArr = !isArr2 && (switch (fTyUn) {
+								case TTyArray(_, _) | TTyScalar(TSBytes): true;
+								case _: false;
+							});
+							var isOptArr = switch (fTyUn) {
+								case TTyNullable(TTyArray(_, _)): true;
+								case _: false;
+							};
+							var isOpt = !isOptArr && (switch (fTyUn) {
+								case TTyNullable(_): true;
+								case _: false;
+							});
+							var isFloat64 = switch (fTyUn) {
+								case TTyFloat(64, _): true;
+								case _: false;
+							};
+							if (isArr2) {
+								argParts.push("crate::boring_rt::fmt_slice2(" + escName + ")");
+							} else if (isArr) {
+								argParts.push("crate::boring_rt::fmt_slice(" + escName + ")");
+							} else if (isOptArr) {
+								argParts.push("crate::boring_rt::fmt_opt_slice(" + escName + ")");
+							} else if (isOpt) {
+								argParts.push("crate::boring_rt::fmt_opt(" + escName + ")");
+							} else if (isFloat64) {
+								argParts.push("crate::boring_rt::fmt_float(*" + escName + ")");
+							} else {
+								argParts.push(escName);
+							}
+						}
+						w.writeln(edecl.name + "::" + v.name + " { " + bindParts.join(", ") + " } => write!(f, \"" + v.name + "(" + fmtParts.join(", ") + ")\", " + argParts.join(", ") + "),");
+					}
+				}
+				w.dedent();
+				w.writeln("}");
+			}
 			w.dedent();
 			w.writeln("}");
 			w.dedent();

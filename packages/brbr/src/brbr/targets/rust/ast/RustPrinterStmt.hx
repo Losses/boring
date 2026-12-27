@@ -412,6 +412,13 @@ class RustPrinterStmt {
 
 			case SAssign(target, op, value, _span):
 				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
+				var isWrapIntAssign = (op == TBAdd || op == TBSub || op == TBMul) && target.ty != null && (switch (target.ty) {
+					case TTyScalar(TSInt32 | TSInt64): true;
+					case _: false;
+				}) && value.ty != null && (switch (value.ty) {
+					case TTyScalar(TSInt32 | TSInt64): true;
+					case _: false;
+				});
 				var lhsStr = RustPrinterExpr.printLValueExpr(target);
 				var valStr = RustPrinterExpr.printRootExpr(value);
 				if (op == null && StringTools.startsWith(valStr, "match " + lhsStr + " { Option::Some(")) {
@@ -463,6 +470,10 @@ class RustPrinterStmt {
 							};
 							w.writeln("{");
 							w.indent();
+							var rci1 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val, _ => panic!(\"unexpected None\") }");
+							if (rci1 > 0) recvStr = recvStr.substr(0, rci1) + ".as_mut()" + recvStr.substr(rci1 + 8);
+							var rci2 = recvStr.indexOf(".clone() { Some(v) => v, None => unreachable!() }");
+							if (rci2 > 0) recvStr = recvStr.substr(0, rci2) + ".as_mut()" + recvStr.substr(rci2 + 8);
 							w.writeln("let __assign_idx = " + idxStr + ";");
 							var effValExpr = value;
 							switch ([elemTy, value.kind]) {
@@ -538,7 +549,13 @@ class RustPrinterStmt {
 					case _:
 				}
 				if (!hoistedIdx) {
+					if (isWrapIntAssign) {
+					var wty = switch (target.ty) { case TTyScalar(TSInt64): "i64"; case _: "i32"; };
+					var wfn = op == TBAdd ? "wrapping_add" : (op == TBSub ? "wrapping_sub" : "wrapping_mul");
+					w.writeln(lhsStr + " = " + wty + "::" + wfn + "(" + lhsStr + ", " + valStr + ");");
+				} else {
 					w.writeln(lhsStr + " " + opStr + " " + valStr + ";");
+				}
 				}
 
 			case SExpr(expr, _span):
@@ -755,8 +772,24 @@ class RustPrinterStmt {
 				w.writeln("continue;");
 
 			case SBlock(stmts, _span):
-				printBlock(w, stmts);
-				w.newline();
+				var printedMutBase = false;
+				if (stmts.length == 2) {
+					switch ([stmts[0], stmts[1]]) {
+						case [SLocal(bName, _, TMVar, {kind: EExt(REClone({kind: EIndex(arrExpr, idxExpr)}))}, _), SAssign({kind: EIndex({kind: EIdent(aName)}, _)}, _, _, _)] if (bName == aName):
+							w.writeln("{");
+							w.indent();
+							w.writeln("let " + bName + " = &mut " + RustPrinterExpr.printRootExpr(arrExpr) + "[" + RustPrinterExpr.printRootExpr(idxExpr) + " as usize];");
+							printStmt(w, stmts[1]);
+							w.dedent();
+							w.writeln("}");
+							printedMutBase = true;
+						case _:
+					}
+				}
+				if (!printedMutBase) {
+					printBlock(w, stmts);
+					w.newline();
+				}
 
 			case SComment(text):
 				w.writeln("// " + text);
@@ -1341,7 +1374,7 @@ class RustPrinterStmt {
 				}
 			case EExt(REPathCall(segs, args)):
 				var isSafeStrRt = segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && switch (segs[2]) {
-					case "str_substring" | "str_substring_view" | "str_char_at" | "str_char_at_view" | "str_char_code_at"
+					case "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split" | "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt"
 						| "str_last_index_of" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
 						| "string_tools_trim" | "string_tools_ltrim" | "string_tools_replace": true;
 					case _: false;
@@ -1759,7 +1792,7 @@ class RustPrinterStmt {
 				}
 			case EExt(REPathCall(segs, args)):
 				var isSafeStrRt = segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && switch (segs[2]) {
-					case "str_substring" | "str_substring_view" | "str_char_at" | "str_char_at_view" | "str_char_code_at"
+					case "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split" | "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt"
 						| "str_last_index_of" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
 						| "string_tools_trim" | "string_tools_ltrim" | "string_tools_replace": true;
 					case _: false;

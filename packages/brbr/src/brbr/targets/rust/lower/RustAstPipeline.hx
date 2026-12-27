@@ -494,7 +494,7 @@ class RustAstPipeline {
 								CoreAst.int32Type(),
 								e.span
 							);
-						case TTyNullable(_):
+						case TTyNullable(_) if (!(switch (inner.ty) { case TNull(TEnum(_, _)): true; case _: false; })):
 							CoreAst.mkExpr(
 								EExt(REMatchArm(loweredInner, [
 									{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), e.span)},

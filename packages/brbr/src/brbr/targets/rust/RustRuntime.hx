@@ -2482,7 +2482,18 @@ impl<K> Clone for SortedCompare<K> {
 }
 
 #[inline]
-fn sorted_table_ord_compare<K: Ord>(a: &K, b: &K) -> i32 {
+fn sorted_table_ord_compare<K: Ord + \'static>(a: &K, b: &K) -> i32 {
+    if std::any::TypeId::of::<K>() == std::any::TypeId::of::<String>() {
+        let a_any: &dyn std::any::Any = a;
+        let b_any: &dyn std::any::Any = b;
+        if let (Some(sa), Some(sb)) = (a_any.downcast_ref::<String>(), b_any.downcast_ref::<String>()) {
+            return match sa.encode_utf16().cmp(sb.encode_utf16()) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
+        }
+    }
     match a.cmp(b) {
         std::cmp::Ordering::Less => -1,
         std::cmp::Ordering::Equal => 0,
@@ -2687,14 +2698,14 @@ impl<V: Clone> SortedMapTable<String, V> {
 
     #[inline]
     fn locate_str(&self, key: &str) -> i32 {
-        match self.keys_slice().binary_search_by(|k| k.as_str().cmp(key)) {
+        match self.keys_slice().binary_search_by(|k| k.encode_utf16().cmp(key.encode_utf16())) {
             Ok(i) => i32::try_from(i).unwrap_or(-1),
             Err(_) => -1,
         }
     }
 }
 
-impl<K: Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> SortedMapTable<K, V> {
+impl<K: Clone + std::fmt::Display, V: Clone + std::fmt::Display> SortedMapTable<K, V> {
     pub fn to_string(&self) -> UString {
         let keys = self.keys_slice();
         let values = self.values_slice();
@@ -2704,7 +2715,7 @@ impl<K: Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> SortedMapTable<K, V
             if i > 0 {
                 out += ", ";
             }
-            out += format!("{:?}={:?}", &keys[i], &values[i]).as_str();
+            out += format!("{}={}", &keys[i], &values[i]).as_str();
             i += 1;
         }
         out += "}";
@@ -3041,11 +3052,11 @@ impl<K: Clone> SortedSetTable<K> {
 impl SortedSetTable<String> {
     #[inline]
     pub fn has_str(&self, key: &str) -> bool {
-        self.keys_slice().binary_search_by(|k| k.as_str().cmp(key)).is_ok()
+        self.keys_slice().binary_search_by(|k| k.encode_utf16().cmp(key.encode_utf16())).is_ok()
     }
 }
 
-impl<K: Clone + std::fmt::Debug> SortedSetTable<K> {
+impl<K: Clone + std::fmt::Display> SortedSetTable<K> {
     pub fn to_string(&self) -> UString {
         let keys = self.keys_slice();
         let mut out = UString::from("[");
@@ -3054,7 +3065,7 @@ impl<K: Clone + std::fmt::Debug> SortedSetTable<K> {
             if i > 0 {
                 out += ", ";
             }
-            out += format!("{:?}", &keys[i]).as_str();
+            out += format!("{}", &keys[i]).as_str();
             i += 1;
         }
         out += "]";

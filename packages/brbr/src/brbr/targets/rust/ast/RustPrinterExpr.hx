@@ -546,6 +546,14 @@ class RustPrinterExpr {
 						};
 						inLValue = prevLV;
 						recv = effRecv;
+						if (name == "push" || name == "pop" || name == "insert" || name == "remove" || name == "clear"
+							|| name == "splice" || name == "put" || name == "set" || name == "add" || name == "delete"
+							|| name == "push_str" || name == "extend" || name == "resize_with") {
+							var ci1 = recvStr.indexOf(".clone() { Some(v) => v, None => unreachable!() }");
+							if (ci1 > 0) recvStr = recvStr.substr(0, ci1) + ".as_mut()" + recvStr.substr(ci1 + 8);
+							var ci2 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val, _ => panic!(\"unexpected None\") }");
+							if (ci2 > 0) recvStr = recvStr.substr(0, ci2) + ".as_mut()" + recvStr.substr(ci2 + 8);
+						}
 						if (name == "is_some" && args.length == 0 && i32CharCodeLocals.exists(recvStr)) {
 							return "(" + recvStr + " >= 0)";
 						}
@@ -571,6 +579,8 @@ class RustPrinterExpr {
 							&& (switch (args[0].ty) { case TTyFloat(_, _): true; case _: false; });
 						if (isIntLitRecvFloatArg) {
 							"(" + recvStr + " as f64)." + name + "(" + argStrs[0] + ")";
+						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyFloat(64, _): true; case _: false; })) {
+							"crate::boring_rt::fmt_float(" + recvStr + ")";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) {
 							case TTyNullable(_) | TTyArray(_, _): true;
 							case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
@@ -578,7 +588,7 @@ class RustPrinterExpr {
 							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
 							case _: false;
 						})) {
-							"format!(\"{:?}\", " + recvStr + ")";
+							printBoringFmt(recv.ty, recvStr);
 						} else if (name == "push" && args.length == 1 && recv.ty != null && (switch (recv.ty) {
 							case TTyScalar(TSString) | TTyExt(RTRef(_, _, TTyScalar(TSString))): true;
 							case _: false;
@@ -1400,6 +1410,20 @@ class RustPrinterExpr {
 					} else {
 						"((((" + leftStr + ") as u64) >> ((" + rightStr + ") & 63)) as i32)";
 					}
+				} else if ((op == TBAdd || op == TBSub || op == TBMul) && left.ty != null && right.ty != null && (switch (left.ty) {
+					case TTyScalar(TSInt32 | TSInt64): true;
+					case _: false;
+				}) && (switch (right.ty) {
+					case TTyScalar(TSInt32 | TSInt64): true;
+					case _: false;
+				})) {
+					var wty = switch (left.ty) { case TTyScalar(TSInt64): "i64"; case _: "i32"; };
+					var wfn = op == TBAdd ? "wrapping_add" : (op == TBSub ? "wrapping_sub" : "wrapping_mul");
+					if (leftStr.indexOf(".borrow_mut()") >= 0 && rightStr.indexOf(".borrow_mut()") >= 0) {
+						"{ let __a = " + leftStr + "; let __b = " + rightStr + "; " + wty + "::" + wfn + "(__a, __b) }";
+					} else {
+						wty + "::" + wfn + "(" + leftStr + ", " + rightStr + ")";
+					}
 				} else {
 					leftStr + " " + printBinOp(op) + " " + rightStr;
 				}
@@ -1735,7 +1759,7 @@ class RustPrinterExpr {
 						case _: false;
 					};
 					if (needsDebug) {
-						parts.push("format!(\"{:?}\", " + printRootExpr(a) + ")");
+						parts.push(printBoringFmt(a.ty, printRootExpr(a)));
 					} else {
 						var fmtArgStr = switch (a.kind) {
 							case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
@@ -2037,7 +2061,7 @@ class RustPrinterExpr {
 					&& segments[1] == "boring_rt"
 					&& switch (segments[2]) {
 						case "bytes_of_string" | "parse_int" | "parse_float"
-							| "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_substring" | "str_substring_view"
+							| "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt" | "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split"
 							| "str_last_index_of": true;
 						case _: false;
 					};
@@ -2267,6 +2291,7 @@ class RustPrinterExpr {
 					var armValStr = printRootExpr(arm.value);
 					if (arm.enumName != "" && armValStr.indexOf(arm.enumName + "::First { value: __p, .. } => __p, _ => unreachable!()") >= 0 && arm.variantName == "Second") {
 						patStr = arm.enumName + "::First { value: payload, .. } | " + patStr;
+						armValStr = ~/match [^;]+First \{ value: __p, \.\. \} => __p, _ => unreachable!\(\) \};\s*/.replace(armValStr, "");
 					}
 					if (isUnitMatch) {
 						var stripped = StringTools.trim(armValStr);
@@ -2409,6 +2434,23 @@ class RustPrinterExpr {
 				escapeRustChar(codePoint);
 			case TLNull:
 				"None";
+		};
+	}
+
+	static function printBoringFmt(ty:Null<TType<RustTyExt>>, exprStr:String):String {
+		if (ty == null) return "format!(\"{:?}\", " + exprStr + ")";
+		var inner = switch (ty) {
+			case TTyExt(RTRef(_, _, t)): t;
+			case t: t;
+		};
+		return switch (inner) {
+			case TTyArray(TTyArray(_, _), _): "crate::boring_rt::fmt_slice2(&(" + exprStr + "))";
+			case TTyArray(_, _): "crate::boring_rt::fmt_slice(&(" + exprStr + "))";
+			case TTyNullable(TTyArray(_, _)): "crate::boring_rt::fmt_opt_slice(&(" + exprStr + "))";
+			case TTyNullable(_): "crate::boring_rt::fmt_opt(&(" + exprStr + "))";
+			case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "Map" || StringTools.endsWith(rn, "::HashMap")):
+				"crate::boring_rt::fmt_map(&(" + exprStr + "))";
+			case _: "format!(\"{:?}\", " + exprStr + ")";
 		};
 	}
 
