@@ -26,6 +26,7 @@ import brbr.targets.rust.passes.RustImmutableRcPass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
 import brbr.targets.rust.passes.RustSharedCellPass;
+import brbr.targets.rust.passes.RustSharedLocalPass;
 import brbr.targets.rust.passes.RustVecOptPass;
 
 /**
@@ -161,6 +162,7 @@ class RustAstPipeline {
 		p = RustConstPromotePass.run(p);
 		p = RustSharedCellPass.run(p);
 		p = RustImmutableRcPass.run(p);
+		p = RustSharedLocalPass.run(p);
 		return p;
 	}
 

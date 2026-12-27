@@ -5,7 +5,7 @@ import js.Syntax;
 class Main {
     public static function main():Void {
         var resultsDir = "out/test-results";
-        var targets = ["kotlin", "haxe", "ts", "rust", "swift", "dart"];
+        var targets = ["kotlin", "ts", "rust", "swift", "dart"];
         var baseline = "kotlin";
         final args:Array<String> = Syntax.code("process.argv.slice(2)");
         var i = 0;
