@@ -622,6 +622,17 @@ class KotlinPrinterDecl {
 				case _:
 			}
 		}
+		if (StringTools.startsWith(tyStr, "List<")) {
+			switch (init.kind) {
+				case EArrayLit(_):
+					var roTy = switch (init.ty) {
+						case TTyArray(et, _): TTyArray(et, true);
+						case other: other;
+					};
+					return KotlinPrinterExpr.printExprRoot({ kind: init.kind, ty: roTy, span: init.span });
+				case _:
+			}
+		}
 		return KotlinPrinterExpr.printExprRoot(init);
 	}
 
