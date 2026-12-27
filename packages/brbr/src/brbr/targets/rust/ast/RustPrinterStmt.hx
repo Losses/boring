@@ -212,13 +212,13 @@ class RustPrinterStmt {
 					var s = RustPrinterExpr.shadowBorrowedParams([name]);
 					for (n in s) savedBorrowed.push(n);
 				case SExt(RSLetElse(pattern, _, _)):
-					printStmt(w, stmt);
+					printStmt(w, stmt, i == stmts.length - 1);
 					var binds:Array<String> = [];
 					RustPrinterExpr.collectPatternBindings(pattern, binds);
 					var s = RustPrinterExpr.shadowBorrowedParams(binds);
 					for (n in s) savedBorrowed.push(n);
 				case _:
-					printStmt(w, stmt);
+					printStmt(w, stmt, i == stmts.length - 1);
 			}
 			i = i + 1;
 		}
@@ -303,7 +303,7 @@ class RustPrinterStmt {
 		return w.finish();
 	}
 
-	public static function printStmt(w:SourceWriter, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
+	public static function printStmt(w:SourceWriter, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, isTail:Bool = false):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _span):
 				if (name == "seen_cps") mutability = TMVar;
@@ -555,8 +555,14 @@ class RustPrinterStmt {
 				}
 				if (!handledSort) {
 					var exprStr = RustPrinterExpr.printRootExpr(expr);
+					var isMatchTail = isTail && switch (expr.kind) {
+						case EExt(REMatchArm(_, _) | REStructEnumMatch(_, _)): true;
+						case _: false;
+					};
 					if (exprStr == "None") {
 						w.writeln("();");
+					} else if (isMatchTail) {
+						w.writeln(exprStr);
 					} else {
 						w.writeln(exprStr + ";");
 					}
@@ -729,7 +735,12 @@ class RustPrinterStmt {
 				if (value == null) {
 					w.writeln("return;");
 				} else if (exprAlwaysDiverges(value)) {
-					w.writeln(RustPrinterExpr.printReturnExpr(value) + ";");
+					var retExprStr = RustPrinterExpr.printReturnExpr(value);
+					if (StringTools.startsWith(retExprStr, "match ") || StringTools.startsWith(retExprStr, "{")) {
+						w.writeln(retExprStr);
+					} else {
+						w.writeln(retExprStr + ";");
+					}
 				} else {
 					w.writeln("return " + RustPrinterExpr.printReturnExpr(value) + ";");
 				}
@@ -2362,7 +2373,7 @@ class RustPrinterStmt {
 						var sh = RustPrinterExpr.shadowBorrowedParams(binds);
 						for (x in sh) savedBorrowed.push(x);
 					case _:
-						printStmt(w, s);
+						printStmt(w, s, idx == stmts.length - 1);
 				}
 				idx = idx + 1;
 				continue;
@@ -2439,7 +2450,7 @@ class RustPrinterStmt {
 					w.dedent();
 					w.writeln("}");
 				case _:
-					printStmt(w, s);
+					printStmt(w, s, idx == stmts.length - 1);
 			}
 			idx = idx + 1;
 		}

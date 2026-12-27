@@ -1021,7 +1021,19 @@ class RustPrinterExpr {
 								case _:
 									argStrs[0];
 							};
-							"(" + ecArg + ").__enum_constructor()";
+							var isOptEnumArg = switch (args[0].kind) {
+								case ECall(TCTStaticMethod("Type", "create_enum"), _): true;
+								case EExt(REClone({kind: ECall(TCTStaticMethod("Type", "create_enum"), _)})): true;
+								case _: args[0].ty != null && switch (args[0].ty) {
+									case TTyNullable(_): true;
+									case _: false;
+								};
+							};
+							if (isOptEnumArg) {
+								"match " + ecArg + " { Some(__e) => __e.__enum_constructor(), None => panic!(\"Type.enumConstructor called on None\") }";
+							} else {
+								"(" + ecArg + ").__enum_constructor()";
+							}
 						} else if (typeName == "Type" && name == "all_enums" && args.length == 1) {
 							argStrs[0] + "::__all_enums()";
 						} else if (typeName == "Type" && name == "create_enum" && args.length == 2) {
@@ -2520,10 +2532,23 @@ class RustPrinterExpr {
 		if (stmts.length == 0) {
 			return "{}";
 		}
+		var lastTail:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (stmts[stmts.length - 1]) {
+			case SExpr(lastE, _):
+				switch (lastE.kind) {
+					case EExt(REMatchArm(_, _) | REStructEnumMatch(_, _)): lastE;
+					case _: null;
+				}
+			case _: null;
+		};
 		var w = new SourceWriter("    ");
 		w.writeln("{");
 		w.indent();
-		RustPrinterStmt.printStmts(w, stmts);
+		if (lastTail != null) {
+			RustPrinterStmt.printStmts(w, stmts.slice(0, stmts.length - 1));
+			w.writeln(printRootExpr(lastTail));
+		} else {
+			RustPrinterStmt.printStmts(w, stmts);
+		}
 		w.dedent();
 		w.write("}");
 		return w.finish();
@@ -2580,6 +2605,7 @@ class RustPrinterExpr {
 						case EIdent(_): lastE;
 						case EBlockExpr([SLocal("__prev", _, _, _, _), SAssign(_, _, _, _)], {kind: EIdent("__prev")}): null;
 						case EBlockExpr(_, _): lastE;
+						case EExt(REMatchArm(_, _) | REStructEnumMatch(_, _)): lastE;
 						case ECall(TCTMethod(_, "build"), _): lastE;
 						case _: null;
 					}
