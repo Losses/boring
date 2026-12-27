@@ -234,6 +234,7 @@ class KotlinLowerControlAndDecl {
 			fi = fi + 1;
 		}
 		var statics = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		var topLevelConsts = new Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var staticMethods = new Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var si = 0;
 		while (si < cls.statics.length) {
@@ -241,7 +242,15 @@ class KotlinLowerControlAndDecl {
 			if (!sf.isExtern) {
 				switch (sf.kind) {
 					case IFKVar(isFinalStatic, isConstStatic):
-						statics.push(lowerField(sf, isFinalStatic, isConstStatic, true, ctx));
+						if (IrView.hasMeta(sf.meta, ":topLevel") && (isFinalStatic || isConstStatic || sf.isFinal)) {
+							var tlFld = lowerField(sf, isFinalStatic, isConstStatic, false, ctx);
+							if (!sf.isPublic) {
+								tlFld.visibility = TVPrivate;
+							}
+							topLevelConsts.push(DConst(tlFld));
+						} else {
+							statics.push(lowerField(sf, isFinalStatic, isConstStatic, true, ctx));
+						}
 					case IFKMethod(func):
 						var isPubStaticAccessor = isPublicPropertyAccessor(cls.statics, sf.name);
 						staticMethods.push(lowerMethod(sf, func, true, ctx, null, isPubStaticAccessor));
@@ -260,8 +269,15 @@ class KotlinLowerControlAndDecl {
 		if (isDataClass && ctor != null && ctor.body != null) {
 			ctor.body = extractDataClassDefaultsAndFilterAssigns(ctor.body, fields, storedIrFields);
 		}
+		if (ctor == null && superType == null && interfaces.length == 0 && fields.length == 0 && methods.length == 0 && statics.length == 0 && staticMethods.length == 0 && topLevelConsts.length > 0) {
+			return topLevelConsts;
+		}
 		if (ctor == null && superType == null && interfaces.length == 0 && fields.length == 0 && methods.length == 0 && (statics.length > 0 || staticMethods.length > 0)) {
-			return [DExt(KDObjectDecl(KotlinNameEscape.escape(cls.name), statics, staticMethods))];
+			var objDecls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [DExt(KDObjectDecl(KotlinNameEscape.escape(cls.name), statics, staticMethods))];
+			for (tl in topLevelConsts) {
+				objDecls.push(tl);
+			}
+			return objDecls;
 		}
 		var extraDecls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 		var escapedClsName = KotlinNameEscape.escape(KotlinLowerType.resolvePrivateTypeName(cls.fullName, cls.name));

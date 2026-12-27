@@ -6,6 +6,7 @@ import bir.IrQueries;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
 import brbr.passes.TestCollectorPass.CollectedTest;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitPlan.EmitPlanBuilder;
@@ -90,7 +91,8 @@ class TsCompiler {
 		if (ctx != null) {
 			pkgDeps.load(ctx);
 		}
-		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan, runtimeRelPath);
+		var externBindings = new ExternBindings();
+		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan, runtimeRelPath, externBindings);
 		var optimized = TsAstPipeline.optimizeProgram(lowered);
 		var emittedPaths:Array<String> = [];
 		var needsRuntime = false;
@@ -130,6 +132,21 @@ class TsCompiler {
 				}
 			}
 			var rendered = TsPrinterDecl.printFile(file);
+			var irMod = view.getModule(file.moduleName);
+			var modAssets = irMod != null ? AssetExtractor.forModule(irMod) : [];
+			if (modAssets.length > 0) {
+				var outDirOfMod = ModulePathResolver.dirname(file.outputPath);
+				var helper = 'import { readFileSync as _readAsset } from "node:fs";\n'
+					+ 'import { dirname as _assetDirname, join as _assetJoin } from "node:path";\n'
+					+ 'import { fileURLToPath as _fileURLToPath } from "node:url";\n'
+					+ 'function fsAsset(name: string): string { return _readAsset(_assetJoin(_assetDirname(_fileURLToPath(import.meta.url)), name), "utf8"); }\n\n';
+				rendered = helper + rendered;
+				for (asset in modAssets) {
+					var assetOut = outDirOfMod != "" ? outDirOfMod + "/" + asset.fileName : asset.fileName;
+					sink.write(assetOut, asset.content);
+					rendered = AssetExtractor.replaceLiteral(rendered, asset.content, 'fsAsset("' + asset.fileName + '")');
+				}
+			}
 			sink.write(file.outputPath, rendered);
 			emittedPaths.push(file.outputPath);
 			var ii = 0;
@@ -150,6 +167,22 @@ class TsCompiler {
 				ii = ii + 1;
 			}
 			i = i + 1;
+		}
+		if (ctx != null) {
+			var extMods = externBindings.modules();
+			var emi = 0;
+			while (emi < extMods.length) {
+				var extMod = extMods[emi];
+				var extText = externBindings.render(extMod, view, ctx);
+				if (extText.length > 0) {
+					var extRoute = EmitPlanBuilder.routeFor(plan, extMod);
+					var extOutPath = extRoute != null ? extRoute.outputRelPath : modulePath(extMod);
+					var existing = sink.contains(extOutPath) ? sink.get(extOutPath) : "";
+					var trimmed = existing != null ? StringTools.trim(existing) : "";
+					sink.write(extOutPath, trimmed.length == 0 ? extText + "\n" : existing + "\n" + extText + "\n");
+				}
+				emi = emi + 1;
+			}
 		}
 		if (needsFsError && !sink.contains(modulePath("std.FsError"))) {
 			var fsErrorBody =

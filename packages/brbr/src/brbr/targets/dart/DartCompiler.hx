@@ -6,6 +6,7 @@ import bir.IrAst.IrFunc;
 import bir.IrModule.IrModule;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitPlan.EmitPlanBuilder;
@@ -179,6 +180,7 @@ class DartCompiler {
 		var anyRuntime = false;
 		var anyRuntimeTest = false;
 		var anyPlatformHost = false;
+		var emittedAssets:Array<String> = [];
 		var anyProcessArgs = false;
 		var anyFixnum = false;
 		var testEntries:Array<DartTestMainEntry> = [];
@@ -558,6 +560,19 @@ class DartCompiler {
 			}
 
 			var importsBlock = importLines.join("\n");
+			var modAssets = AssetExtractor.forModule(mod);
+			if (modAssets.length > 0) {
+				if (importLines.indexOf("import 'dart:io';") < 0) {
+					importLines.unshift("import 'dart:io';");
+					importsBlock = importLines.join("\n");
+				}
+				for (asset in modAssets) {
+					var assetRel = "assets/" + asset.fileName;
+					sink.write(assetRel, asset.content);
+					emittedAssets.push(assetRel);
+					body = AssetExtractor.replaceLiteral(body, asset.content, 'File("' + assetRel + '").readAsStringSync()');
+				}
+			}
 			var content = HEADER + "\n" + (importsBlock.length > 0 ? importsBlock + "\n\n" : "") + body;
 			sink.write(route.outputRelPath, content);
 
@@ -624,6 +639,10 @@ class DartCompiler {
 			}
 		}
 
+		if (emittedAssets.length > 0) {
+			var quotedAssets = [for (a in emittedAssets) '"' + a + '"'];
+			sink.write("assets-manifest.json", "[" + quotedAssets.join(", ") + "]\n");
+		}
 		if (anyPlatformHost) {
 			sink.write(phPath, DartRuntime.PLATFORM_HOST_SOURCE);
 		}

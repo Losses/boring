@@ -17,6 +17,7 @@ import brbr.targets.ts.ast.TsExt.TsStmtExt;
 import brbr.targets.ts.ast.TsExt.TsTyExt;
 import brbr.targets.ts.ast.TsPrinterDecl;
 import brbr.targets.ts.lower.TsLowerControlAndDecl.TsLowerCtx;
+import brbr.targets.ts.ExternBindings;
 import brbr.targets.ts.passes.TsAstPasses;
 import haxe.ds.StringMap;
 
@@ -25,7 +26,8 @@ private typedef ExportedSymbol = {
 	shortName:String,
 	moduleName:String,
 	pkgName:String,
-	isValue:Bool
+	isValue:Bool,
+	?isExtern:Bool
 }
 
 private typedef StaticMethodOwner = {
@@ -60,7 +62,8 @@ private typedef ImportCollectCtx = {
 	runtimeSpec:String,
 	testSpec:String,
 	refs:Array<CollectedImportRef>,
-	refMap:StringMap<CollectedImportRef>
+	refMap:StringMap<CollectedImportRef>,
+	externBindings:Null<ExternBindings>
 }
 
 /**
@@ -231,7 +234,8 @@ class TsAstPipeline {
 		view:IrView,
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
-		?runtimeRelPath:String = "runtime.ts"
+		?runtimeRelPath:String = "runtime.ts",
+		?externBindings:ExternBindings
 	):TProgram<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var files:Array<TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> = [];
 		var modules = view.program.modules;
@@ -250,13 +254,15 @@ class TsAstPipeline {
 		}
 		var staticOwners = collectStaticMethodOwners(files);
 		var ifaceImpls = buildInterfaceImplMap(view);
+		activeExternRenames = buildExternNativeRenames(view);
 		var fi = 0;
 		while (fi < files.length) {
 			var rewritten = rewriteInterfaceInstanceOfFile(files[fi], ifaceImpls);
 			var qualified = qualifyStaticCallsInFile(rewritten, staticOwners, symbols);
-			files[fi] = attachImportsWithIndex(qualified, symbols, plan, runtimeRelPath);
+			files[fi] = attachImportsWithIndex(qualified, symbols, plan, runtimeRelPath, externBindings);
 			fi = fi + 1;
 		}
+		activeExternRenames = null;
 		return {
 			target: TTTypeScript,
 			files: files,
@@ -412,7 +418,8 @@ class TsAstPipeline {
 		file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>,
 		symbols:SymbolIndex,
 		plan:EmitPlan,
-		runtimeRelPath:String
+		runtimeRelPath:String,
+		?externBindings:ExternBindings
 	):TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> {
 		var localDecls = new StringMap<Bool>();
 		var i = 0;
@@ -458,7 +465,8 @@ class TsAstPipeline {
 			runtimeSpec: runtimeSpec,
 			testSpec: testSpec,
 			refs: refs,
-			refMap: refMap
+			refMap: refMap,
+			externBindings: externBindings
 		};
 
 		var di = 0;
@@ -644,7 +652,17 @@ class TsAstPipeline {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
-						if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
+						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
+							var refName = ExternBindings.referenceName(cls);
+							out.push({
+								fullName: cls.fullName,
+								shortName: refName,
+								moduleName: mod.name,
+								pkgName: modPkg,
+								isValue: true,
+								isExtern: true
+							});
+						} else {
 							if (cls.classKind == CKTopLevel) {
 								var si = 0;
 								while (si < cls.statics.length) {
@@ -818,6 +836,9 @@ class TsAstPipeline {
 					? ModulePathResolver.relativeImport(ictx.fromRoute, aTargetRoute)
 					: ModulePathResolver.relativeFromTo(ictx.fromDir, aTargetRoute.canonicalAbsPath);
 				addRef(ictx, asym.moduleName, aSpec, asym.shortName, true, aliasEntry.alias);
+				if (asym.isExtern == true && ictx.externBindings != null) {
+					ictx.externBindings.note(asym.moduleName, asym.shortName);
+				}
 				return;
 			}
 		}
@@ -833,6 +854,9 @@ class TsAstPipeline {
 			? ModulePathResolver.relativeImport(ictx.fromRoute, targetRoute)
 			: ModulePathResolver.relativeFromTo(ictx.fromDir, targetRoute.canonicalAbsPath);
 		addRef(ictx, sym.moduleName, spec, sym.shortName, true);
+		if (sym.isExtern == true && ictx.externBindings != null) {
+			ictx.externBindings.note(sym.moduleName, sym.shortName);
+		}
 	}
 
 	static function collectDeclRefs(
@@ -1769,8 +1793,13 @@ class TsAstPipeline {
 			case ELit(_):
 				expr.kind;
 			case EIdent(name):
-				var owner = resolveStaticOwner(name, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
-				owner != null ? EQualifiedIdent(owner.className, name) : expr.kind;
+				var extRename = activeExternRenames != null ? activeExternRenames.get(name) : null;
+				if (extRename != null && !localDecls.exists(name) && !scope.exists(name)) {
+					EIdent(extRename);
+				} else {
+					var owner = resolveStaticOwner(name, selfModule, selfPkg, localDecls, scope, staticOwners, symbols);
+					owner != null ? EQualifiedIdent(owner.className, name) : expr.kind;
+				}
 			case EQualifiedIdent(_, _):
 				expr.kind;
 			case EField(recv, name):
@@ -1788,7 +1817,11 @@ class TsAstPipeline {
 					case TCTMethod(recv, mName):
 						TCTMethod(qualifyExpr(recv, selfModule, selfPkg, localDecls, scope, staticOwners, symbols), mName);
 					case TCTStaticMethod(typeName, mName):
+						var extRename = activeExternRenames != null ? activeExternRenames.get(typeName) : null;
 						var implName = typeName + "_Impl_";
+						if (extRename != null && !localDecls.exists(typeName) && !scope.exists(typeName)) {
+							TCTStaticMethod(extRename, mName);
+						} else
 						if (!localDecls.exists(typeName) && symbols.byShortName.exists(implName)) {
 							var typeSym = findSymbolByShortName(symbols, typeName, selfModule);
 							if (typeSym != null && !typeSym.isValue) {
@@ -2142,5 +2175,34 @@ class TsAstPipeline {
 			case _: expr.kind;
 		};
 		return {kind: kind, ty: expr.ty, span: expr.span};
+	}
+
+	static var activeExternRenames:Null<StringMap<String>> = null;
+
+	static function buildExternNativeRenames(view:IrView):StringMap<String> {
+		var renames = new StringMap<String>();
+		var modules = view.program.modules;
+		var mi = 0;
+		while (mi < modules.length) {
+			var mod = modules[mi];
+			if (mod.name != "__extern__" && mod.name != "runtime.Graphemes") {
+				var di = 0;
+				while (di < mod.decls.length) {
+					switch (mod.decls[di]) {
+						case IDClass(cls):
+							if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
+								var refName = ExternBindings.referenceName(cls);
+								if (refName != cls.name && !renames.exists(cls.name)) {
+									renames.set(cls.name, refName);
+								}
+							}
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		return renames;
 	}
 }

@@ -1298,7 +1298,15 @@ class DartLowerExpr {
 					lowerInstanceCall(target.ty, recv, fieldName, dArgs, dTy, span);
 				}
 			case ETypeExpr(fullName):
-				if (StringTools.startsWith(fullName, "runtime.SortedTable.")) {
+				if (fullName == "std.Process.args" || fullName == "Process.args") {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "processArgs"), dArgs), dTy, span);
+				} else if (fullName == "std.Env.get" || fullName == "Env.get") {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "envGet"), dArgs), dTy, span);
+				} else if (fullName == "std.Env.set" || fullName == "Env.set") {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "envSet"), dArgs), dTy, span);
+				} else if (fullName == "std.Env.remove" || fullName == "Env.remove") {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "envRemove"), dArgs), dTy, span);
+				} else if (StringTools.startsWith(fullName, "runtime.SortedTable.")) {
 					var fn = fullName.substr("runtime.SortedTable.".length);
 					CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", fn), dArgs), dTy, span);
 				} else if (StringTools.startsWith(fullName, "SortedTable.")) {

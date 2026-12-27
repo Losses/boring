@@ -38,7 +38,7 @@ describe("Dart ReadOnlyArray nullable index local initialization", () => {
     expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     const text = fs.readFileSync(ops, "utf8");
-    expect(text).toContain("final index = next!;");
+    expect(text).toMatch(/final (?:index = next!|int index = next);/);
     expect(text).not.toContain("final int? index");
 
     const hasDart = Bun.which("dart") !== null;

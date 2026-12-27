@@ -540,7 +540,26 @@ class KotlinAstPipeline {
 					visitExpr(rhs);
 				case EUnOp(_, _, op):
 					visitExpr(op);
-				case EField(target, _, _):
+				case EField(target, fieldName, isStatic):
+					if (isStatic) {
+						switch (target.kind) {
+							case ETypeExpr(fullName):
+								var tCls = view.getClass(fullName);
+								if (tCls != null) {
+									for (sf in tCls.statics) {
+										if (sf.name == fieldName && IrView.hasMeta(sf.meta, ":topLevel")) {
+											var tEntry = view.getType(fullName);
+											var tPkg = tEntry != null ? packageOf(tEntry.moduleName) : packageOf(fullName);
+											if (tPkg != "" && tPkg != selfPkg) {
+												addImport(tPkg, KotlinNameEscape.escape(fieldName));
+											}
+											return;
+										}
+									}
+								}
+							case _:
+						}
+					}
 					visitExpr(target);
 				case ECall(callee, args):
 					visitExpr(callee);
@@ -664,7 +683,19 @@ class KotlinAstPipeline {
 			var impMod = mod.imports[ii];
 			if (impMod != "std.decimal" && impMod != "std.json" && impMod != "std.bytes"
 				&& impMod != "std.unicode" && impMod != "std.time" && impMod != "std.typed") {
-				recordFullName(impMod);
+				var impCls = view.getClass(impMod);
+				var allTopLevel = impCls != null && impCls.ctor == null && impCls.fields.length == 0 && impCls.statics.length > 0;
+				if (allTopLevel) {
+					for (sf in impCls.statics) {
+						if (!IrView.hasMeta(sf.meta, ":topLevel")) {
+							allTopLevel = false;
+							break;
+						}
+					}
+				}
+				if (!allTopLevel) {
+					recordFullName(impMod);
+				}
 			}
 			ii = ii + 1;
 		}

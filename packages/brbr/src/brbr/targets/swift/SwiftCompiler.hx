@@ -16,6 +16,7 @@ import brbr.ir.IrView;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.TestCollectorPass;
 import brbr.passes.TestCollectorPass.CollectedTest;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
@@ -341,6 +342,16 @@ class SwiftCompiler {
 					hli = hli + 1;
 				}
 				content = content + "\n" + stripped.join("\n") + "\n";
+			}
+			var irModForAsset = view.getModule(rec.moduleName);
+			var modAssets = irModForAsset != null ? AssetExtractor.forModule(irModForAsset) : [];
+			if (modAssets.length > 0) {
+				anyEmittedAssets = true;
+				for (asset in modAssets) {
+					sink.write("Resources/" + asset.fileName, asset.content);
+					var loader = 'try! String(contentsOf: Bundle.main.url(forResource: "' + asset.baseName + '", withExtension: "txt")!, encoding: .utf8)';
+					content = AssetExtractor.replaceLiteral(content, asset.content, loader);
+				}
 			}
 			var outRel = uniqueModulePath(rec.moduleName, baseCounts);
 			if (rec.isTest && testOutput != null && testOutput != "") {

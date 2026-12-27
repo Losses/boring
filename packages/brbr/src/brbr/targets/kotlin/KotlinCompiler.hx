@@ -14,6 +14,7 @@ import bir.IrTypes.IrTypeUtil;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
 import brbr.passes.TestCollectorPass.CollectedTest;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
@@ -406,6 +407,15 @@ class KotlinCompiler {
 				outContent = outContent + "\n";
 			}
 
+			var irModForAsset = view.getModule(rec.moduleName);
+			var modAssets = irModForAsset != null ? AssetExtractor.forModule(irModForAsset) : [];
+			if (modAssets.length > 0) {
+				for (asset in modAssets) {
+					sink.write("resources/" + asset.fileName, asset.content);
+					var loader = '(object {}.javaClass.classLoader.getResourceAsStream("' + asset.fileName + '")!!.bufferedReader(Charsets.UTF_8).use { it.readText() })';
+					outContent = AssetExtractor.replaceLiteral(outContent, asset.content, loader);
+				}
+			}
 			var modRelPath = modulePath(rec.moduleName);
 			var emitOrigins = ctx.definedValue("kotlin_emit_origins") != null;
 			if (rec.isTest && testOutput != null && testOutput != "") {

@@ -1375,6 +1375,16 @@ class KotlinLowerExpr {
 			if (ownerName == "Math" || ownerName == "std.Math") {
 				return lowerMathField(fieldName, kTy, span);
 			}
+			if (view != null && ownerName != "") {
+				var ownerCls = view.getClass(ownerName);
+				if (ownerCls != null) {
+					for (sf in ownerCls.statics) {
+						if (sf.name == fieldName && IrView.hasMeta(sf.meta, ":topLevel")) {
+							return CoreAst.mkExpr(EIdent(KotlinNameEscape.escape(fieldName)), kTy, span);
+						}
+					}
+				}
+			}
 			var resolvedOwner = resolveTypeSymbol(ownerName, ownership);
 			if (view != null && ownerName != "" && view.getAbstract(ownerName) != null) {
 				resolvedOwner = resolvedOwner + "_Impl_";

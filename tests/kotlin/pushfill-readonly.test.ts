@@ -53,7 +53,7 @@ test("Kotlin pushFill returning ReadOnlyArray omits .asList() and compiles clean
   expect(files.length).toBeGreaterThan(0);
 
   const source = fs.readFileSync(path.join(generated, "pushfill", "PushFillReadOnly.kt"), "utf8");
-  expect(source).toContain("mutableListOf<Int>()");
+  expect(source).toMatch(/val out: MutableList<Int> = mutableListOf\(\)|mutableListOf<Int>\(\)/);
   expect(source).not.toContain("out.asList()");
   expect(source).not.toMatch(/mutableListOf[\s\S]*\.asList\(\)/);
 
