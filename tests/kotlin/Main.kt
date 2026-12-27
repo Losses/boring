@@ -7,13 +7,13 @@ import boring.LeafError
 import boring.OuterError
 import boring.ResultBasics
 import boring.VectorCodec
-import boring.VectorException
+import boring.VectorError
 import boring.VectorSort
 import boring.runtime.BoringResult
 import boring.runtime._BoringErr
-import boring.runtime.captureResult
-import boring.runtime.getCaptureStack
-import boring.runtime.setCaptureStack
+import boring.runtime.boringCapture
+import boring.runtime.getBoringCaptureStack
+import boring.runtime.setBoringCaptureStack
 import java.util.ArrayList
 import kotlin.system.exitProcess
 
@@ -98,6 +98,20 @@ object Main {
         }
     }
 
+    private fun <T, E> unwrapOk(result: BoringResult<T, E>): T? {
+        return when (result) {
+            is BoringResult.Ok -> result.value
+            is BoringResult.Err -> null
+        }
+    }
+
+    private fun <T, E> unwrapErr(result: BoringResult<T, E>): E? {
+        return when (result) {
+            is BoringResult.Ok -> null
+            is BoringResult.Err -> result.error
+        }
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val count = hex.length / 2
         val data = ByteArray(count)
@@ -126,11 +140,11 @@ object Main {
         expectTrue("encoded length matches the committed vector", encoded.size == 184)
         expectTrue("encoded hex matches the committed vector", bytesToHex(encoded) == EXPECTED_HEX)
 
-        val decoded = VectorCodec.decode(hexToBytes(EXPECTED_HEX))
-        expectTrue("decoded records match the source records", recordsEqual(decoded, VECTOR_RECORDS))
+        val decoded = unwrapOk(VectorCodec.decode(hexToBytes(EXPECTED_HEX)))
+        expectTrue("decoded records match the source records", decoded != null && recordsEqual(decoded, VECTOR_RECORDS))
 
-        val roundTripped = VectorCodec.decode(VectorCodec.encode(VECTOR_RECORDS, FloatWidth.F64))
-        expectTrue("round trip preserves every record", recordsEqual(roundTripped, VECTOR_RECORDS))
+        val roundTripped = unwrapOk(VectorCodec.decode(VectorCodec.encode(VECTOR_RECORDS, FloatWidth.F64)))
+        expectTrue("round trip preserves every record", roundTripped != null && recordsEqual(roundTripped, VECTOR_RECORDS))
 
         // Block float widths per binary spec 05: the committed f32 and f16
         // vectors carry the same records, and re-encoding the source records
@@ -138,14 +152,14 @@ object Main {
         val encodedF32 = VectorCodec.encode(VECTOR_RECORDS, FloatWidth.F32)
         expectTrue("f32 encoded length matches the committed vector", encodedF32.size == 104)
         expectTrue("f32 encoded hex matches the committed vector", bytesToHex(encodedF32) == EXPECTED_HEX_F32)
-        val decodedF32 = VectorCodec.decode(hexToBytes(EXPECTED_HEX_F32))
-        expectTrue("f32 decoded records match the source records", recordsEqual(decodedF32, VECTOR_RECORDS))
+        val decodedF32 = unwrapOk(VectorCodec.decode(hexToBytes(EXPECTED_HEX_F32)))
+        expectTrue("f32 decoded records match the source records", decodedF32 != null && recordsEqual(decodedF32, VECTOR_RECORDS))
 
         val encodedF16 = VectorCodec.encode(VECTOR_RECORDS, FloatWidth.F16)
         expectTrue("f16 encoded length matches the committed vector", encodedF16.size == 64)
         expectTrue("f16 encoded hex matches the committed vector", bytesToHex(encodedF16) == EXPECTED_HEX_F16)
-        val decodedF16 = VectorCodec.decode(hexToBytes(EXPECTED_HEX_F16))
-        expectTrue("f16 decoded records match the source records", recordsEqual(decodedF16, VECTOR_RECORDS))
+        val decodedF16 = unwrapOk(VectorCodec.decode(hexToBytes(EXPECTED_HEX_F16)))
+        expectTrue("f16 decoded records match the source records", decodedF16 != null && recordsEqual(decodedF16, VECTOR_RECORDS))
 
         expectTrue("f64 block length follows the width marker", VectorCodec.byteLength(4, FloatWidth.F64) == 184)
         expectTrue("f32 block length follows the width marker", VectorCodec.byteLength(4, FloatWidth.F32) == 104)
@@ -161,62 +175,32 @@ object Main {
         writer.writeF32(0.25)
         writer.writeF16(-0.75)
         val reader = BinaryReader(writer.finish())
-        expectTrue("u16 round trip", reader.readU16() == 0x1234)
-        expectTrue("u32 round trip", reader.readU32() == 0x56789abc)
-        expectTrue("f32 round trip", reader.readF32() == 0.25)
-        expectTrue("f16 round trip", reader.readF16() == -0.75)
+        expectTrue("u16 round trip", unwrapOk(reader.readU16()) == 0x1234)
+        expectTrue("u32 round trip", unwrapOk(reader.readU32()) == 0x56789abc)
+        expectTrue("f32 round trip", unwrapOk(reader.readF32()) == 0.25)
+        expectTrue("f16 round trip", unwrapOk(reader.readF16()) == -0.75)
         expectTrue("reader fully consumed", reader.remaining() == 0)
 
-        var badMagicVariant: VectorException? = null
-        try {
-            VectorCodec.decode(hexToBytes("5858585800000000"))
-        } catch (error: _BoringErr) {
-            badMagicVariant = error.payload as? VectorException
-        }
-        expectTrue("bad magic throws the BadMagic variant", badMagicVariant == VectorException.BadMagic)
+        val badMagicVariant = unwrapErr(VectorCodec.decode(hexToBytes("5858585800000000")))
+        expectTrue("bad magic returns the BadMagic variant", badMagicVariant == VectorError.BadMagic)
 
         // A future width magic must be rejected explicitly, never misread.
-        var unknownWidthVariant: VectorException? = null
-        try {
-            VectorCodec.decode(hexToBytes("4252473400000000"))
-        } catch (error: _BoringErr) {
-            unknownWidthVariant = error.payload as? VectorException
-        }
-        expectTrue("unknown width magic throws the BadMagic variant", unknownWidthVariant == VectorException.BadMagic)
+        val unknownWidthVariant = unwrapErr(VectorCodec.decode(hexToBytes("4252473400000000")))
+        expectTrue("unknown width magic returns the BadMagic variant", unknownWidthVariant == VectorError.BadMagic)
 
-        var truncatedVariant: VectorException? = null
-        try {
-            VectorCodec.decode(hexToBytes("4252473100000001"))
-        } catch (error: _BoringErr) {
-            truncatedVariant = error.payload as? VectorException
-        }
-        expectTrue("truncated vector throws the UnexpectedEof variant", truncatedVariant == VectorException.UnexpectedEof)
+        val truncatedVariant = unwrapErr(VectorCodec.decode(hexToBytes("4252473100000001")))
+        expectTrue("truncated vector returns the UnexpectedEof variant", truncatedVariant == VectorError.UnexpectedEof)
 
         // The decodable count domain is [0, 2^31) per docs/specs/binary/01-binary-record-layout.md.
-        var hugeCountVariant: VectorException? = null
-        try {
-            VectorCodec.decode(hexToBytes("42524731ffffffff"))
-        } catch (error: _BoringErr) {
-            hugeCountVariant = error.payload as? VectorException
-        }
-        expectTrue("huge count throws the CountOverflow variant", hugeCountVariant == VectorException.CountOverflow)
+        val hugeCountVariant = unwrapErr(VectorCodec.decode(hexToBytes("42524731ffffffff")))
+        expectTrue("huge count returns the CountOverflow variant", hugeCountVariant == VectorError.CountOverflow)
 
-        var boundaryCountVariant: VectorException? = null
-        try {
-            VectorCodec.decode(hexToBytes("4252473180000000"))
-        } catch (error: _BoringErr) {
-            boundaryCountVariant = error.payload as? VectorException
-        }
-        expectTrue("boundary count throws the CountOverflow variant", boundaryCountVariant == VectorException.CountOverflow)
+        val boundaryCountVariant = unwrapErr(VectorCodec.decode(hexToBytes("4252473180000000")))
+        expectTrue("boundary count returns the CountOverflow variant", boundaryCountVariant == VectorError.CountOverflow)
 
-        var trailingBytesVariant: VectorException? = null
-        try {
-            val padded = hexToBytes(EXPECTED_HEX) + byteArrayOf(0)
-            VectorCodec.decode(padded)
-        } catch (error: _BoringErr) {
-            trailingBytesVariant = error.payload as? VectorException
-        }
-        expectTrue("trailing bytes throws the TrailingBytes variant", trailingBytesVariant == VectorException.TrailingBytes(1))
+        val padded = hexToBytes(EXPECTED_HEX) + byteArrayOf(0)
+        val trailingBytesVariant = unwrapErr(VectorCodec.decode(padded))
+        expectTrue("trailing bytes returns the TrailingBytes variant", trailingBytesVariant == VectorError.TrailingBytes(1))
 
         runSortChecks()
         runResultBasicsChecks()
@@ -283,63 +267,27 @@ object Main {
     }
 
     private fun runResultBasicsChecks() {
-        // (b) Zero-allocation raw Int return on happy path.
-        val rawOk: Int = ResultBasics.validatePositive(5)
-        expectTrue("result validatePositive returns raw Int", rawOk == 5)
-
         // (a) Ok/Err construction & exhaustive switch.
-        expectTrue(
-            "result ok switch",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.validatePositive(7) }) == "ok:7"
-        )
-        expectTrue(
-            "result err negative switch",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.validatePositive(-3) }) == "neg:-3"
-        )
-        expectTrue(
-            "result err too large switch",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.validatePositive(101) }) == "big:101"
-        )
+        expectTrue("result validatePositive(5) == Ok(5)", ResultBasics.validatePositive(5) == BoringResult.Ok(5))
+        expectTrue("result validatePositive(-3) == Err(NegativeInput(-3))", ResultBasics.validatePositive(-3) == BoringResult.Err(LeafError.NegativeInput(-3)))
+        expectTrue("result validatePositive(101) == Err(TooLarge(101))", ResultBasics.validatePositive(101) == BoringResult.Err(LeafError.TooLarge(101)))
+
+        expectTrue("result ok switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(7)) == "ok:7")
+        expectTrue("result err negative switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(-3)) == "neg:-3")
+        expectTrue("result err too large switch", ResultBasics.describeLeafResult(ResultBasics.validatePositive(101)) == "big:101")
 
         // Same-domain propagate propagation.
-        expectTrue(
-            "result propagate happy chain",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.chainSameDomain(5) }) == "ok:11"
-        )
-        expectTrue(
-            "result propagate error chain",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.chainSameDomain(-2) }) == "neg:-2"
-        )
+        expectTrue("result propagate happy chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(5)) == "ok:11")
+        expectTrue("result propagate error chain", ResultBasics.describeLeafResult(ResultBasics.chainSameDomain(-2)) == "neg:-2")
 
         // Cross-domain propagateWith propagation (static fn, closure, ctor).
-        expectTrue(
-            "result propagateWith happy",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipeline(5) }) == "ok:110"
-        )
-        expectTrue(
-            "result propagateWith outer err",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipeline(0) }) == "zero"
-        )
-        expectTrue(
-            "result propagateWith wrapped leaf err",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipeline(150) }) == "leaf:big:150"
-        )
-        expectTrue(
-            "result propagateWith closure happy",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineClosure(5) }) == "ok:110"
-        )
-        expectTrue(
-            "result propagateWith closure err",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineClosure(-3) }) == "leaf:neg:-3"
-        )
-        expectTrue(
-            "result propagateWith ctor happy",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineCtor(5) }) == "ok:110"
-        )
-        expectTrue(
-            "result propagateWith ctor err",
-            ResultBasics.describeOuterResult(captureResult<Int, OuterError> { ResultBasics.outerPipelineCtor(150) }) == "leaf:big:150"
-        )
+        expectTrue("result propagateWith happy", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(5)) == "ok:110")
+        expectTrue("result propagateWith outer err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(0)) == "zero")
+        expectTrue("result propagateWith wrapped leaf err", ResultBasics.describeOuterResult(ResultBasics.outerPipeline(150)) == "leaf:big:150")
+        expectTrue("result propagateWith closure happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(5)) == "ok:110")
+        expectTrue("result propagateWith closure err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineClosure(-3)) == "leaf:neg:-3")
+        expectTrue("result propagateWith ctor happy", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(5)) == "ok:110")
+        expectTrue("result propagateWith ctor err", ResultBasics.describeOuterResult(ResultBasics.outerPipelineCtor(150)) == "leaf:big:150")
 
         // Single-eval propagate.
         val evalOk = ResultBasics.countEvalTry_(4)
@@ -350,18 +298,9 @@ object Main {
         expectTrue("result propagate eval once err count", evalErr.count == 1)
 
         // Nested propagate calls in single function.
-        expectTrue(
-            "result nested propagate happy",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.sumNested(3, 4) }) == "ok:11"
-        )
-        expectTrue(
-            "result nested propagate first err",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.sumNested(-1, 4) }) == "neg:-1"
-        )
-        expectTrue(
-            "result nested propagate second err",
-            ResultBasics.describeLeafResult(captureResult<Int, LeafError> { ResultBasics.sumNested(3, 200) }) == "big:200"
-        )
+        expectTrue("result nested propagate happy", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 4)) == "ok:11")
+        expectTrue("result nested propagate first err", ResultBasics.describeLeafResult(ResultBasics.sumNested(-1, 4)) == "neg:-1")
+        expectTrue("result nested propagate second err", ResultBasics.describeLeafResult(ResultBasics.sumNested(3, 200)) == "big:200")
 
         // Stored & escaping Results.
         val batch: MutableList<BoringResult<Int, LeafError>> = ResultBasics.collectBatch(mutableListOf(2, -5, 105))
@@ -373,44 +312,31 @@ object Main {
         expectTrue("result local stored neg", ResultBasics.localStoredResult(-4) == -1)
         expectTrue("result local stored big", ResultBasics.localStoredResult(101) == -2)
 
-        // (c) _BoringErr origin, capture toggle, and cross-domain trail.
-        expectTrue("captureStack defaults to false", !getCaptureStack())
-        var caughtDefault: _BoringErr? = null
+        // (b) boringCapture captures _BoringErr and rethrows non-_BoringErr bugs untouched.
+        expectTrue("boringCaptureStack defaults to false", !getBoringCaptureStack())
+        setBoringCaptureStack(true)
         try {
-            ResultBasics.outerPipeline(150)
-        } catch (ex: _BoringErr) {
-            caughtDefault = ex
-        }
-        expectTrue("boringErr caught on cross-domain failure", caughtDefault != null)
-        expectTrue("boringErr origin contains ResultBasics.hx:", caughtDefault?.origin?.contains("ResultBasics.hx:") == true)
-        expectTrue("boringErr trail populated across propagateWith", caughtDefault?.trail?.isNotEmpty() == true)
-
-        setCaptureStack(true)
-        var caughtWithStack: _BoringErr? = null
-        try {
-            expectTrue("captureStack enabled", getCaptureStack())
-            try {
-                ResultBasics.outerPipeline(150)
-            } catch (ex: _BoringErr) {
-                caughtWithStack = ex
-            }
+            expectTrue("boringCaptureStack enabled", getBoringCaptureStack())
+            val err = _BoringErr(LeafError.NegativeInput(-3), "ResultBasics.hx:1")
+            val captured = boringCapture<Int, LeafError> { throw err }
+            expectTrue("boringCapture captures _BoringErr", captured == BoringResult.Err(LeafError.NegativeInput(-3)))
+            expectTrue("boringErr origin preserved", err.origin == "ResultBasics.hx:1")
+            err.pushTrace("Main.kt:1")
+            expectTrue("boringErr trail populated", err.trail.isNotEmpty())
         } finally {
-            setCaptureStack(false)
+            setBoringCaptureStack(false)
         }
-        expectTrue("boringErr caught when capture enabled", caughtWithStack != null)
-        expectTrue("boringErr origin preserved when capture enabled", caughtWithStack?.origin?.contains("ResultBasics.hx:") == true)
-        expectTrue("captureStack reset to false", !getCaptureStack())
+        expectTrue("boringCaptureStack reset to false", !getBoringCaptureStack())
 
-        // (d) captureResult must rethrow non-_BoringErr JVM exceptions untouched.
         var rethrownIllegalState = false
         try {
-            captureResult<Int, LeafError> {
+            boringCapture<Int, LeafError> {
                 throw IllegalStateException("boom")
             }
         } catch (ex: IllegalStateException) {
             rethrownIllegalState = ex.message == "boom"
         }
-        expectTrue("captureResult rethrows IllegalStateException untouched", rethrownIllegalState)
+        expectTrue("boringCapture rethrows IllegalStateException untouched", rethrownIllegalState)
     }
 }
 

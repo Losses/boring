@@ -898,7 +898,7 @@ class KotlinPrinterDecl {
 			var rawField = "__raw_" + field.name;
 			var formatted = [for (el in elems) formatChunkArrayElem(el, elemTy)];
 			w.writeln("private val " + rawField + ": IntArray = intArrayOf(" + formatted.join(", ") + ")");
-			var lazyExpr = elemInfo.isReadOnly ? "java.util.Collections.unmodifiableList(" + rawField + ".toMutableList())" : rawField + ".toMutableList()";
+			var lazyExpr = elemInfo.isReadOnly ? rawField + ".asList()" : rawField + ".toMutableList()";
 			w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " by lazy { " + lazyExpr + " }");
 			return true;
 		}
@@ -906,7 +906,7 @@ class KotlinPrinterDecl {
 			var rawField = "__raw_" + field.name;
 			var rawInitFn = "__init_raw_" + safeName;
 			w.writeln("private val " + rawField + ": IntArray = " + rawInitFn + "()");
-			var lazyExpr = elemInfo.isReadOnly ? "java.util.Collections.unmodifiableList(" + rawField + ".toMutableList())" : rawField + ".toMutableList()";
+			var lazyExpr = elemInfo.isReadOnly ? rawField + ".asList()" : rawField + ".toMutableList()";
 			w.writeln(mods.join(" ") + " " + field.name + ": " + tyStr + " by lazy { " + lazyExpr + " }");
 			w.writeln("private fun " + rawInitFn + "(): IntArray {");
 			w.withIndent(function() {
@@ -944,7 +944,7 @@ class KotlinPrinterDecl {
 				ci++;
 			}
 			if (elemInfo.isReadOnly) {
-				w.writeln("return java.util.Collections.unmodifiableList(_out)");
+				w.writeln("return _out.toList()");
 			} else {
 				w.writeln("return _out");
 			}

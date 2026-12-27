@@ -69,7 +69,7 @@ fun main() {
     }
     check(bytesRoCaught, "BytesView write MUST throw ReadOnlyBufferException")
 
-    // 2. Large DKInts (> 512 elems) chunked array + KMP-portable List<Int> readOnlyInt32View + unmodifiableList verification
+    // 2. Large DKInts (> 512 elems) chunked array + KMP-portable List<Int> readOnlyInt32View + asList() verification
     check(LargeIntsData.data.size == 600, "LargeIntsData.data.size")
     val roInts = LargeIntsData.readOnlyInt32View()
     check(roInts.size == 600, "roInts.size")
@@ -94,8 +94,12 @@ fun main() {
     try {
         @Suppress("UNCHECKED_CAST")
         (LargeIntsData.data as MutableList<Int>)[0] = 99
-    } catch (_: UnsupportedOperationException) {
-        listRoCaught = true
+    } catch (e: RuntimeException) {
+        if (e is UnsupportedOperationException || e is ClassCastException) {
+            listRoCaught = true
+        } else {
+            throw e
+        }
     }
     check(listRoCaught, "LargeIntsData.data MUST reject mutation via cast")
 

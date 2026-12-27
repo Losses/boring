@@ -92,7 +92,7 @@ class KotlinBeepLowerTests {
 			assert(contains(coreKt, "asReadOnlyBuffer()"), "exposes asReadOnlyBuffer() view");
 			assert(contains(coreKt, "object LargeIntsData"), "emits LargeIntsData object");
 			assert(contains(coreKt, "private fun __fill_raw_data_0("), "chunks DKInts > 512 elems");
-			assert(contains(coreKt, "java.util.Collections.unmodifiableList(__raw_data.toMutableList())"), "wraps chunked read-only list in unmodifiableList");
+			assert(contains(coreKt, "__raw_data.asList()"), "exposes chunked read-only list via KMP-portable asList()");
 			assert(contains(coreKt, "private val _backing: IntArray = __init_backing()"), "DKInts initializes private _backing once");
 			assert(contains(coreKt, "return _backing.asList()"), "DKInts readOnlyInt32View is zero-copy");
 			assert(contains(coreKt, "readOnlyInt32View(): List<Int>"), "exposes readOnlyInt32View()");
