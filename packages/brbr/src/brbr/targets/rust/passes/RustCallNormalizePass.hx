@@ -21,6 +21,7 @@ class RustCallNormalizePass {
 	public static var lazyLockStatics:Map<String, Bool> = new Map();
 	static var staticLazyConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
 	static var staticMutexConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
+	static var promotedMutexStatics:Map<String, Bool> = new Map();
 	static var structFields:Map<String, Map<String, TType<RustTyExt>>> = new Map();
 	static var mutSelfMethods:Map<String, Bool> = new Map();
 	static var currentStructName:Null<String> = null;
@@ -36,6 +37,7 @@ class RustCallNormalizePass {
 		lazyLockStatics = new Map();
 		staticLazyConsts = new Map();
 		staticMutexConsts = new Map();
+		promotedMutexStatics = new Map();
 		structFields = new Map();
 		mutSelfMethods = new Map();
 		for (f in prog.files) {
@@ -43,6 +45,7 @@ class RustCallNormalizePass {
 				collectDecl(d, staticSigs, methodSigs);
 			}
 		}
+		promoteMutatedStaticCollections(prog);
 		var nonSendStructs = computeNonSendStructs();
 		for (k in staticLazyConsts.keys()) {
 			var e = staticLazyConsts.get(k);
@@ -253,7 +256,9 @@ class RustCallNormalizePass {
 			case DExt(RDStaticLazyLock(name, ty, init, mode, htt)):
 				var ri = rewriteExpr(init, staticSigs, methodSigs);
 				if (ty != null) ri = coerceValueToTarget(ri, ty);
-				var effMode = threadLocalStatics.exists(name) ? RSMThreadAffine : mode;
+				var effMode = threadLocalStatics.exists(name)
+					? RSMThreadAffine
+					: (promotedMutexStatics.exists(name) ? RSMThreadSafeShared : mode);
 				DExt(RDStaticLazyLock(name, ty, ri, effMode, htt));
 			case _:
 				d;
@@ -4161,5 +4166,230 @@ class RustCallNormalizePass {
 			case other: other;
 		};
 		return {kind: kind, ty: e.ty, span: e.span};
+	}
+
+	static function isMutableCollectionType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, isReadOnly): !isReadOnly;
+			case TTyNamed(fullName, localName, _):
+				var name = localName != null && localName.length > 0 ? localName : fullName;
+				name == "Map"
+				|| name == "StringMap"
+				|| name == "IntMap"
+				|| name == "ObjectMap"
+				|| name == "EnumValueMap"
+				|| name == "HashMap"
+				|| name == "BTreeMap"
+				|| name == "HashSet"
+				|| name == "BTreeSet"
+				|| name == "Bytes"
+				|| name == "StringBuf";
+			case TTyExt(RTRef(_, _, inner)): isMutableCollectionType(inner);
+			case _: false;
+		};
+	}
+
+	static function isMutatingCollectionMethod(name:String):Bool {
+		return name == "push"
+			|| name == "pop"
+			|| name == "shift"
+			|| name == "unshift"
+			|| name == "insert"
+			|| name == "remove"
+			|| name == "splice"
+			|| name == "resize"
+			|| name == "clear"
+			|| name == "reverse"
+			|| name == "sort"
+			|| name == "sort_by"
+			|| name == "set"
+			|| name == "set_value"
+			|| name == "add"
+			|| name == "add_byte"
+			|| name == "add_char"
+			|| name == "add_string"
+			|| name == "add_sub"
+			|| name == "blit"
+			|| name == "fill"
+			|| name == "retain"
+			|| name == "truncate"
+			|| name == "append";
+	}
+
+	static function staticLazyKeyForExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		if (e == null) return null;
+		return switch (e.kind) {
+			case EQualifiedIdent(modName, ident):
+				var k1 = modName.toUpperCase() + "_" + ident.toUpperCase();
+				if (staticLazyConsts.exists(k1)) k1
+				else {
+					var k2 = modName.toUpperCase() + "_IMPL__" + ident.toUpperCase();
+					staticLazyConsts.exists(k2) ? k2 : null;
+				}
+			case EField(recv, ident):
+				switch (recv.kind) {
+					case EIdent(modName):
+						var k1 = modName.toUpperCase() + "_" + ident.toUpperCase();
+						if (staticLazyConsts.exists(k1)) k1
+						else {
+							var k2 = modName.toUpperCase() + "_IMPL__" + ident.toUpperCase();
+							staticLazyConsts.exists(k2) ? k2 : null;
+						}
+					case _: null;
+				}
+			case EIdent(ident):
+				var k = ident.toUpperCase();
+				staticLazyConsts.exists(k) ? k : null;
+			case _: null;
+		};
+	}
+
+	static function promoteStaticLazyKey(key:Null<String>):Void {
+		if (key == null) return;
+		var entry = staticLazyConsts.get(key);
+		if (entry != null && isMutableCollectionType(entry.ty)) {
+			staticLazyConsts.remove(key);
+			staticMutexConsts.set(key, entry);
+			promotedMutexStatics.set(entry.name, true);
+		}
+	}
+
+	static function promoteMutatedStaticCollections(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):Void {
+		for (f in prog.files) {
+			for (d in f.decls) {
+				scanDeclForStaticMutation(d);
+			}
+		}
+	}
+
+	static function scanDeclForStaticMutation(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (d) {
+			case DClass(sdecl):
+				if (sdecl.ctor != null && sdecl.ctor.body != null) scanStmtsForStaticMutation(sdecl.ctor.body);
+				for (m in sdecl.methods) if (m.body != null) scanStmtsForStaticMutation(m.body);
+				for (m in sdecl.staticMethods) if (m.body != null) scanStmtsForStaticMutation(m.body);
+			case DFunc(fn):
+				if (fn.body != null) scanStmtsForStaticMutation(fn.body);
+			case DTestSuite(_, helpers, staticHelpers, cases, _):
+				for (h in helpers) if (h.body != null) scanStmtsForStaticMutation(h.body);
+				for (sh in staticHelpers) if (sh.body != null) scanStmtsForStaticMutation(sh.body);
+				for (tc in cases) scanStmtsForStaticMutation(tc.body);
+			case DExt(RDAttr(_, inner)):
+				scanDeclForStaticMutation(inner);
+			case DExt(RDImplBlock(_, _, methods, _)):
+				for (m in methods) if (m.body != null) scanStmtsForStaticMutation(m.body);
+			case DExt(RDTraitImpl(_, _, _, methods)):
+				for (m in methods) if (m.body != null) scanStmtsForStaticMutation(m.body);
+			case _:
+		}
+	}
+
+	static function scanStmtsForStaticMutation(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _):
+					if (init != null) scanExprForStaticMutation(init);
+				case SAssign(target, _, value, _):
+					scanExprForStaticMutation(target);
+					scanExprForStaticMutation(value);
+				case SExpr(e, _):
+					scanExprForStaticMutation(e);
+				case SIf(cond, thenB, elseB, _):
+					scanExprForStaticMutation(cond);
+					scanStmtsForStaticMutation(thenB);
+					if (elseB != null) scanStmtsForStaticMutation(elseB);
+				case SWhile(cond, body, _):
+					scanExprForStaticMutation(cond);
+					scanStmtsForStaticMutation(body);
+				case SDoWhile(body, cond, _):
+					scanStmtsForStaticMutation(body);
+					scanExprForStaticMutation(cond);
+				case SForIter(_, iter, body, _):
+					scanExprForStaticMutation(iter);
+					scanStmtsForStaticMutation(body);
+				case SForRange(_, start, end, _, body, _):
+					scanExprForStaticMutation(start);
+					scanExprForStaticMutation(end);
+					scanStmtsForStaticMutation(body);
+				case SSwitch(subj, arms, def, _):
+					scanExprForStaticMutation(subj);
+					for (a in arms) {
+						if (a.guard != null) scanExprForStaticMutation(a.guard);
+						scanStmtsForStaticMutation(a.body);
+					}
+					if (def != null) scanStmtsForStaticMutation(def);
+				case STryCatch(tb, _, _, cb, fb, _):
+					scanStmtsForStaticMutation(tb);
+					scanStmtsForStaticMutation(cb);
+					if (fb != null) scanStmtsForStaticMutation(fb);
+				case SReturn(v, _):
+					if (v != null) scanExprForStaticMutation(v);
+				case SThrow(v, _):
+					scanExprForStaticMutation(v);
+				case SBlock(inner, _):
+					scanStmtsForStaticMutation(inner);
+				case _:
+			}
+		}
+	}
+
+	static function scanExprForStaticMutation(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, mName):
+						if (isMutatingCollectionMethod(mName)) {
+							promoteStaticLazyKey(staticLazyKeyForExpr(recv));
+						}
+						scanExprForStaticMutation(recv);
+					case TCTClosure(callee):
+						scanExprForStaticMutation(callee);
+					case _:
+				}
+				for (a in args) scanExprForStaticMutation(a);
+			case EField(recv, _):
+				scanExprForStaticMutation(recv);
+			case EIndex(recv, idx):
+				scanExprForStaticMutation(recv);
+				scanExprForStaticMutation(idx);
+			case EUnary(_, op):
+				scanExprForStaticMutation(op);
+			case EBinary(_, l, r):
+				scanExprForStaticMutation(l);
+				scanExprForStaticMutation(r);
+			case EArrayLit(es) | ETupleLit(es):
+				for (el in es) scanExprForStaticMutation(el);
+			case ERecordLit(_, fs):
+				for (f in fs) scanExprForStaticMutation(f.value);
+			case ECond(c, t, f):
+				scanExprForStaticMutation(c);
+				scanExprForStaticMutation(t);
+				scanExprForStaticMutation(f);
+			case ECast(inner, _, _):
+				scanExprForStaticMutation(inner);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): scanExprForStaticMutation(be);
+					case TLBBlock(bs): scanStmtsForStaticMutation(bs);
+				}
+			case EBlockExpr(stmts, tail):
+				scanStmtsForStaticMutation(stmts);
+				if (tail != null) scanExprForStaticMutation(tail);
+			case EExt(REBlockUnit(stmts)) | EExt(REUnsafe(stmts)):
+				scanStmtsForStaticMutation(stmts);
+			case EExt(REMoveClosure(_, _, bs)) | EExt(REBorrowClosure(_, _, bs)):
+				scanStmtsForStaticMutation(bs);
+			case EExt(REMatchArm(subj, arms)):
+				scanExprForStaticMutation(subj);
+				for (a in arms) {
+					if (a.guard != null) scanExprForStaticMutation(a.guard);
+					scanExprForStaticMutation(a.value);
+				}
+			case _:
+		}
 	}
 }

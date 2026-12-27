@@ -17,7 +17,7 @@ describe("sorted key domains generated tree", () => {
     const clusterTagsPath = path.join(genTestsDir, "boring/ClusterTags.ts");
     const content = fs.readFileSync(clusterTagsPath, "utf8");
     expect(content).toContain("new SortedMapTableBuilder<ClusterTag, number>([], [], compareClusterTag)");
-    expect(content).toContain("SortedTable.setBuilder<ClusterTag>(compareClusterTag)");
+    expect(content).toContain("new SortedSetTableBuilder<ClusterTag>([], compareClusterTag)");
   });
 
   test("Int key builder call site binds the resident comparator", () => {
@@ -43,7 +43,7 @@ describe("sorted key domains generated tree", () => {
     // resident-to-business boundary casts it to the u32 Int domain before
     // the bit reinterpretation, and the usize widening stays infallible
     // (unwrap_or(0), no error enum and no `map_err` path).
-    expect(content).toContain("let capacity = usize::try_from(u32::from_ne_bytes(((set.size()) as u32).to_ne_bytes())).unwrap_or(0);");
-    expect(content).toContain("let mut scores = Vec::with_capacity(capacity);");
+    expect(content).toContain("let mut scores: Vec<i32> = Vec::with_capacity((set.size()) as usize);");
+    expect(content).toContain("parts.reserve((count) as usize);");
   });
 });

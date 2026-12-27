@@ -529,6 +529,8 @@ class RustPrinterExpr {
 						var prevLV = inLValue;
 						inLValue = prevLV || (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(effRecv));
 						var recvStr = switch (effRecv.kind) {
+							case EExt(REStaticMutexGet(smName)) if (!brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)):
+								smName + ".lock().unwrap_or_else(|e| e.into_inner())";
 							case EExt(REPathCall(segs, innerArgs)) if (
 								segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt"
 								&& (segs[2] == "str_substring" || segs[2] == "str_char_at")
