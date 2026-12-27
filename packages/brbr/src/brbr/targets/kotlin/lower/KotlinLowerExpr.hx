@@ -2009,7 +2009,17 @@ class KotlinLowerExpr {
 								case EReturn(inner) if (inner != null):
 									TLBExpr(lExpr(inner));
 								case _:
-									TLBExpr(lExpr(stmts[0]));
+									var isUnitRet = switch (retTy) {
+										case TTyScalar(TSUnit): true;
+										case _: false;
+									};
+									var loweredOne = lExpr(stmts[0]);
+									switch (loweredOne.kind) {
+										case EBlockExpr(innerStmts, _) if (isUnitRet):
+											TLBBlock(innerStmts);
+										case _:
+											TLBExpr(loweredOne);
+									}
 							}
 						case EBlock(stmts) if (stmts.length > 1):
 							var bodyStmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
@@ -2035,7 +2045,17 @@ class KotlinLowerExpr {
 							}
 							TLBBlock(bodyStmts);
 						case _:
-							TLBExpr(lExpr(func.body));
+							var isUnitRet = switch (retTy) {
+								case TTyScalar(TSUnit): true;
+								case _: false;
+							};
+							var loweredBody = lExpr(func.body);
+							switch (loweredBody.kind) {
+								case EBlockExpr(innerStmts, _) if (isUnitRet):
+									TLBBlock(innerStmts);
+								case _:
+									TLBExpr(loweredBody);
+							}
 					}
 				};
 				CoreAst.mkExpr(ELambda(params, retTy, body), lType(expr.ty), expr.span);

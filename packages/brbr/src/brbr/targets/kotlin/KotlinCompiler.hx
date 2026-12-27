@@ -282,7 +282,7 @@ class KotlinCompiler {
 			var content = "";
 			var coerceEvents:Array<KotlinEmitOrigin.KotlinCoerceEvent> = [];
 			if (!isShimMod && !isTestResident && hasEmittableDecl && !packageDeps.provides(mod.name, ctx)) {
-				var emitted = KotlinAstPipeline.emitModuleWithOrigin(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx));
+				var emitted = KotlinAstPipeline.emitModuleWithOrigin(mod, view, ownership, plan, ctx.definedValue("runtime-import"), FloatPrecision.isF32(ctx), ctx.definedValue("kotlin_smartcast_drop"));
 				content = emitted.content;
 				if (mod.name == "runtime.Graphemes" && content.indexOf("val TABLE") < 0) {
 					var marker = "object Graphemes {";

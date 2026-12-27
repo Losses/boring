@@ -102,6 +102,7 @@ class DartLowerControlAndDecl {
 				decls.push(lowerDataTable(st.table));
 			}
 		}
+		decls = brbr.targets.dart.passes.DartExtensionPass.applyToModuleDecls(mod, decls);
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,

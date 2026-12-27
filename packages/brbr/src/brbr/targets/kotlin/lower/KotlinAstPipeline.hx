@@ -19,6 +19,7 @@ import brbr.targets.kotlin.ast.KotlinPrinterDecl;
 import brbr.targets.kotlin.lower.KotlinLowerControlAndDecl.KotlinLowerCtx;
 import brbr.targets.kotlin.lower.KotlinLowerExpr.KotlinLowerExprCallbacks;
 import brbr.targets.kotlin.passes.KotlinAstPasses;
+import brbr.targets.kotlin.passes.KotlinSmartCast;
 
 /**
  * End-to-end Kotlin Target AST pipeline connecting `SymbolOwnershipTable`,
@@ -107,10 +108,12 @@ class KotlinAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
 		?runtimePackage:String,
-		float32:Bool = false
+		float32:Bool = false,
+		?dropSmartCast:String
 	):{content:String, coerceEvents:Array<KotlinCoerceEvent>} {
 		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage, float32);
 		var optimized = optimizeFile(lowered);
+		optimized = KotlinSmartCast.runFile(optimized, buildSmartCastEnv(mod, view, plan, lowered.isTest, dropSmartCast));
 		KotlinEmitOrigin.begin();
 		var printed = KotlinPrinterDecl.printFile(optimized);
 		var events = KotlinEmitOrigin.end();
@@ -118,6 +121,68 @@ class KotlinAstPipeline {
 			printed = ensureRuntimeImports(printed, runtimePackage, view, mod, events);
 		}
 		return {content: printed, coerceEvents: events};
+	}
+
+
+	static function buildSmartCastEnv(
+		selfMod:IrModule,
+		view:IrView,
+		plan:EmitPlan,
+		selfIsTest:Bool,
+		dropClause:Null<String>
+	):brbr.targets.kotlin.passes.KotlinSmartCast.SmartCastEnv {
+		var selfPkg = packageOf(selfMod.name);
+		function resolveClass(name:String):Null<{fullName:String, cls:bir.IrAst.IrClassDecl}> {
+			var direct = view.getClass(name);
+			if (direct != null) return {fullName: name, cls: direct};
+			if (selfPkg.length > 0) {
+				var pkgName = selfPkg + "." + name;
+				var c = view.getClass(pkgName);
+				if (c != null) return {fullName: pkgName, cls: c};
+			}
+			for (imp in selfMod.imports) {
+				if (shortNameOf(imp) == name) {
+					var c = view.getClass(imp);
+					if (c != null) return {fullName: imp, cls: c};
+				}
+			}
+			for (m in view.program.modules) {
+				for (d in m.decls) {
+					switch (d) {
+						case IDClass(cls) if (cls.name == name):
+							var fn = (packageOf(m.name).length > 0 ? packageOf(m.name) + "." : "") + cls.name;
+							return {fullName: fn, cls: cls};
+						case _:
+					}
+				}
+			}
+			return null;
+		}
+		return {
+			isFinalField: function(clsName:String, fieldName:String):Bool {
+				var resolved = resolveClass(clsName);
+				if (resolved == null) return false;
+				for (f in resolved.cls.fields) {
+					if (f.name == fieldName) {
+						return switch (f.kind) {
+							case IFKVar(isFinal, _): f.isFinal || isFinal;
+							case IFKMethod(_): false;
+						};
+					}
+				}
+				return false;
+			},
+			isSameUnit: function(clsName:String):Bool {
+				var resolved = resolveClass(clsName);
+				if (resolved == null) return false;
+				var entry = view.getType(resolved.fullName);
+				if (entry == null) return false;
+				var route = EmitPlanBuilder.routeFor(plan, entry.moduleName);
+				if (route == null) return false;
+				return route.isTest == selfIsTest;
+			},
+			dropClause: dropClause
+		};
 	}
 
 	static function ensureRuntimeImports(

@@ -520,6 +520,10 @@ class TsCompiler {
 		}
 		if (ctx != null && resolvePackageShell(ctx)) {
 			sink.write("package.json", renderPackageJson(ctx, emittedPaths, emittedRuntimePath));
+		} else if (emittedPaths.length > 0) {
+			var manifestPaths = emittedPaths.copy();
+			manifestPaths.sort(Reflect.compare);
+			sink.write("_GeneratedFiles.txt", manifestPaths.join("\n") + "\n");
 		}
 	}
 

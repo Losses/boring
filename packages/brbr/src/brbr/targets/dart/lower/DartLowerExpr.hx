@@ -1448,6 +1448,9 @@ class DartLowerExpr {
 			var printArgs = dArgs.length > 0 ? [dArgs[0]] : dArgs;
 			return CoreAst.mkExpr(ECall(TCTFreeFunc("print", null), printArgs), CoreAst.voidType(), span);
 		}
+		if (view != null && typeName != "" && dArgs.length >= 1 && brbr.targets.dart.passes.DartExtensionPass.isPromotedExtension(view, typeName, methodName)) {
+			return CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], methodName), dArgs.slice(1)), dTy, span);
+		}
 		if ((typeName == "Type" || typeName == "std.Type") && methodName == "enumConstructor" && dArgs.length > 0) {
 			return CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "boringEnumConstructor"), [dArgs[0]]), CoreAst.stringType(), span);
 		}
