@@ -167,7 +167,7 @@ describe("value wrapper generated trees", () => {
     expect(dart).toContain("static final Ic ZERO = Ic(0.0)");
     expect(dart).toContain("static FontFaceId create(String value)");
 
-    const rust = read("reference/rust/gen/boring/value_type_ops.rs");
+    const rust = read("reference/rust/gen/src/boring/value_type_ops.rs");
     // The wrapper stores the crate's float alias, so the width cannot be
     // pinned in the struct body; it is ruled once by the cfg-gated alias in
     // lib.rs, which keeps the two trees from drifting apart.
@@ -183,7 +183,7 @@ describe("value wrapper generated trees", () => {
     expect(rust).toContain("impl std::fmt::Display for FontFaceId");
     expect(rust).toContain("#[derive(Debug, Clone, PartialEq, Eq, Hash)]\npub struct FontFaceId(pub UString);");
 
-    const rustF32 = read("reference/rust-f32/gen/boring/value_type_ops.rs");
+    const rustF32 = read("reference/rust-f32/gen/src/boring/value_type_ops.rs");
     expect(rustF32).toContain("#[derive(Debug, Clone, PartialEq)]\npub struct Ic(pub crate::TiqianFloat);");
     expect(rustF32).not.toContain("pub struct Ic(pub f32);");
     expect(rustF32).not.toContain("pub struct Ic(pub crate::TiqianFloat);\n\nimpl Eq");

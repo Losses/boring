@@ -168,8 +168,8 @@ test("sealed variant sample trees carry the ruled declaration and printed forms"
   const read = (file: string): string => fs.readFileSync(path.join(root, file), "utf8");
   const ts = read("reference/ts/gen/boring/SealedVariantOps.ts");
   const kotlin = read("reference/kotlin/gen-tests/boring/SealedVariantOps.kt");
-  const dart = read("reference/dart/gen-tests/boring/sealed_variant_ops.dart");
-  const rust = read("reference/rust/gen/tests/tests/sealed_variant_tests_support/boring/sealed_variant_ops.rs");
+  const dart = read("reference/dart/gen/lib/boring/sealed_variant_ops.dart");
+  const rust = read("reference/rust/gen/src/boring/sealed_variant_ops.rs");
 
   expect(kotlin).toContain("sealed interface DrawKind");
   expect(kotlin).toContain("val instance: NoneDrawKind = NoneDrawKind()");

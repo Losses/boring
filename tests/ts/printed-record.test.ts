@@ -46,19 +46,19 @@ const memberTrees: MemberTree[] = [
   },
   {
     target: "dart",
-    file: "reference/dart/gen-tests/boring/printed_record.dart",
+    file: "reference/dart/gen/lib/boring/printed_record.dart",
     signature: "String toString()",
     fields: ["this.count", "this.ratio", "this.inner"],
   },
   {
     target: "rust",
-    file: "reference/rust/gen/tests/tests/printed_record_tests_support/boring/printed_record.rs",
+    file: "reference/rust/gen/src/boring/printed_record.rs",
     signature: "pub fn to_string(&self) -> UString",
     fields: ["self.count", "self.ratio", "self.inner"],
   },
   {
     target: "rust-f32",
-    file: "reference/rust-f32/gen/tests/tests/printed_record_tests_support/boring/printed_record.rs",
+    file: "reference/rust-f32/gen/src/boring/printed_record.rs",
     signature: "pub fn to_string(&self) -> UString",
     fields: ["self.count", "self.ratio", "self.inner"],
   },

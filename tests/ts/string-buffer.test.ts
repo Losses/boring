@@ -8,7 +8,7 @@ installTargetTreeReport(import.meta.path);
 describe("string buffer generated tree", () => {
   const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
-  const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/tests/tests/string_buf_tests_support");
+  const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/src");
 
   test("TS lowers StringBuf to primitive strings with inline pairing checks", () => {
     const tsFile = path.join(tsGenTestsDir, "boring/StringBufOps.ts");
@@ -82,7 +82,7 @@ describe("string buffer generated tree", () => {
 
   test("Dart lowers StringBuf to UTF-16 unit lists", () => {
     const content = fs.readFileSync(
-      path.join(path.resolve(__dirname, "../../reference/dart/gen-tests"), "boring/string_buf_ops.dart"),
+      path.join(path.resolve(__dirname, "../../reference/dart/gen/lib"), "boring/string_buf_ops.dart"),
       "utf8",
     );
     expect(content).toContain("var buf = <int>[]");

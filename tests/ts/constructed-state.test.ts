@@ -22,10 +22,10 @@ describe("constructed static initializer trees", () => {
         "static let weighted: FramePolicy = FramePolicy("
       );
     });
-    expect(read("reference/dart/gen-tests/boring/constructed_state_ops.dart")).toContain(
+    expect(read("reference/dart/gen/lib/boring/constructed_state_ops.dart")).toContain(
       "static final FramePolicy weighted = FramePolicy("
     );
-    const rust = read("reference/rust/gen/tests/tests/constructed_state_tests_support/boring/constructed_state_ops.rs");
+    const rust = read("reference/rust/gen/src/boring/constructed_state_ops.rs");
     // `docs/specs/target-semantic-policy.md` P-1a realizes a class-handle
     // static as ThreadAffine: the owner-thread slot holds the Rc handle, the
     // read clones the handle out of the slot, and no process-global lock or

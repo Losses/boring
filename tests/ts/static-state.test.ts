@@ -21,7 +21,7 @@ describe("static fields generated trees", () => {
 	});
 
 	test("Kotlin emits nullable var, mutableList val, and constant val", () => {
-		const content = read("reference/kotlin/gen/boring/StaticStateOps.kt");
+		const content = read("reference/kotlin/gen-tests/boring/StaticStateOps.kt");
 		expect(content).toContain("var current: String? = null");
 		expect(content).toContain("private val sections: MutableList<String> = mutableListOf<String>()");
 		expect(content).toContain("const val limit: Int = 4096");
@@ -49,7 +49,7 @@ describe("static fields generated trees", () => {
 	});
 
 	test("Rust uses Mutex guards and the direct constant lane", () => {
-		const content = read("reference/rust/gen/boring/static_state_ops.rs");
+		const content = read("reference/rust/gen/src/boring/static_state_ops.rs");
 		expect(content).toContain("pub static STATIC_STATE_OPS_CURRENT: Mutex<Option<UString>> = Mutex::new(None);");
 		expect(content).toContain("static STATIC_STATE_OPS_SECTIONS: Mutex<Vec<UString>> = Mutex::new(vec![]);");;
 		expect(content).toContain("pub const STATIC_STATE_OPS_LIMIT: u32 = 4096;");

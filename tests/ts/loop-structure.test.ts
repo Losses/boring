@@ -189,7 +189,7 @@ function loopBodies(text: string): LoopBody[] {
     // `\bfor\b` also matches Rust's `impl Trait for Type` header and a
     // `for<'a>` bound. Neither is a loop: taking the impl body as a loop body
     // reported the closure in `map_err(|e| e.into())` as "closure inside a
-    // loop body" (reference/rust/gen/tests/tests/interface_union_tests_support).
+    // loop body" (reference/rust/gen/src).
     // A head only starts a statement when the token before it is not part of an
     // identifier or a closing type bracket.
     let before = start - 1;

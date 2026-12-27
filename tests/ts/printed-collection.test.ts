@@ -26,8 +26,8 @@ describe("record collection printed members", () => {
       ["swift", "reference/swift/gen/boring/PrintedCollection.swift", "{ () -> [UInt16] in var out = Array(\"[\".utf16)", "self.points[i].toString()"],
       ["swift-f32", "reference/swift-f32/gen/boring/PrintedCollection.swift", "{ () -> [UInt16] in var out = Array(\"[\".utf16)", "self.points[i].toString()"],
       ["dart", "reference/dart/gen/lib/boring/printed_collection.dart", "StringBuffer(\"[\")", "sb.write(this.points[i].toString())"],
-      ["rust", "reference/rust/gen/boring/printed_collection.rs", "String::new()", "let arr = &(self.points);"],
-      ["rust-f32", "reference/rust-f32/gen/boring/printed_collection.rs", "String::new()", "let arr = &(self.points);"],
+      ["rust", "reference/rust/gen/src/boring/printed_collection.rs", "String::new()", "let arr = &(self.points);"],
+      ["rust-f32", "reference/rust-f32/gen/src/boring/printed_collection.rs", "String::new()", "let arr = &(self.points);"],
     ] as const;
     for (const [target, file, builder, element] of trees) {
       withTargetTree(target, "printed-collection: non-Kotlin targets route collection fields through single-pass builders", () => {
@@ -43,8 +43,8 @@ describe("record collection printed members", () => {
 
   test("the Rust builder reads the hoisted receiver instead of recloning per element", () => {
     for (const file of [
-      "reference/rust/gen/boring/printed_collection.rs",
-      "reference/rust-f32/gen/boring/printed_collection.rs",
+      "reference/rust/gen/src/boring/printed_collection.rs",
+      "reference/rust-f32/gen/src/boring/printed_collection.rs",
     ]) {
       const content = read(file);
       // The point of the hoist: borrow the Vec once, then indexed reads with no clone.
@@ -55,7 +55,7 @@ describe("record collection printed members", () => {
   });
 
   test("Kotlin relies on native data-class text", () => {
-    for (const file of ["reference/kotlin/gen/boring/PrintedCollection.kt", "reference/kotlin-f32/gen/boring/PrintedCollection.kt"]) {
+    for (const file of ["reference/kotlin/gen-tests/boring/PrintedCollection.kt", "reference/kotlin-f32/gen-tests/boring/PrintedCollection.kt"]) {
       const content = read(file);
       const start = content.indexOf("data class PrintedCollection");
       const end = content.indexOf("data class PrintedPoint");

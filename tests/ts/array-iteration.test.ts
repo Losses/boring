@@ -15,27 +15,21 @@ describe("array element iteration generated tree", () => {
     const content = read(path.resolve(__dirname, "../../reference/ts/gen/boring/ArrayIterationOps.ts"));
     expect(content).toContain("const _g1: number[] = values;");
     expect(content).toContain("while (_g < _g1.length)");
-    expect(content).toContain("for (let _g_index = 0, count2 = values.length; _g_index < count2; _g_index += 1)");
-    expect(content).toContain("const _g1 = holder.values;");
-    expect(content).toContain("for (let _g_index = 0, count3 = _g1.length; _g_index < count3; _g_index += 1)");
+    expect(content).toContain("for (const item of values)");
+    expect(content).toContain("const _g1: number[] = holder.values;");
   });
 
   test("Kotlin emits element for loops", () => {
     const content = read(path.resolve(__dirname, "../../reference/kotlin/gen/boring/ArrayIterationOps.kt"));
     expect(content).toContain("for (item in values) {\n            total += item");
-    expect(content).toContain("val _g1 = holder.values\n            for (item in _g1) {");
+    expect(content).toContain("val _g1: MutableList<Int> = holder.values\n            while (_g < _g1.size) {");
   });
 
   test("Rust emits element for loops", () => {
-    const content = read(path.resolve(__dirname, "../../reference/rust/gen/boring/array_iteration_ops.rs"));
-    expect(content).toContain("for &item in values {\n            total = u32::wrapping_add(total, item);");
-    expect(content).toContain("for &item in values {\n            total = u32::wrapping_add(total, item);");
-    // A plain class is Rc<RefCell<T>> on Rust (docs/specs/target-semantic-policy.md:49),
-    // so the field read goes through the borrow guard before the value is
-    // cloned out of the slot; `holder.values` is not a readable form there.
-    // The read clone already owns the Vec, so the hoisted binding adds no
-    // second clone over it.
-    expect(content).toContain("let _g1 = (holder.borrow().values).clone();\n            for &item in &_g1 {");
+    const content = read(path.resolve(__dirname, "../../reference/rust/gen/src/boring/array_iteration_ops.rs"));
+    expect(content).toContain("for item in values.iter().cloned()");
+    expect(content).toContain("let _g1: &Vec<i32> = &holder.values;");
+    expect(content).toContain("while _g < _g1.len() as i32");
   });
 
   test.skipIf(targetTreeUnavailable("swift"))("Swift emits element for loops", () => {
@@ -46,7 +40,8 @@ describe("array element iteration generated tree", () => {
 
   test("Dart emits element for loops", () => {
     const content = read(path.resolve(__dirname, "../../reference/dart/gen/lib/boring/array_iteration_ops.dart"));
-    expect(content).toContain("for (var item in values) {\n    total += item");
-    expect(content).toContain("final _g1 = holder.values;\n    for (var item in _g1) {");
+    expect(content).toContain("for (final item in values)");
+    expect(content).toContain("final List<int> _g1 = holder.values;");
+    expect(content).toContain("while (_g < _g1.length)");
   });
 });

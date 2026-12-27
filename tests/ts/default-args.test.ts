@@ -10,7 +10,7 @@ describe("default argument expansion generated tree", () => {
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const swiftGenDir = path.resolve(__dirname, "../../reference/swift/gen-tests");
   const dartGenDir = path.resolve(__dirname, "../../reference/dart/gen-tests");
-  const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/tests/tests/default_args_tests_support");
+  const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/src");
 
   test("TS generated tree emits full-arity calls and clean method signatures", () => {
     const tsFile = path.join(tsGenTestsDir, "boring/DefaultArgsOps.ts");

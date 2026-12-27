@@ -10,17 +10,23 @@ const read = (file: string): string => fs.readFileSync(path.join(root, file), "u
 describe("number parsing renderings", () => {
   test("all target trees use the validated implementation", () => {
     const ts = read("reference/ts/gen/boring/NumberParsingOps.ts");
+    const tsRuntime = read("reference/ts/gen/runtime.ts");
     expect(ts).toContain("boringParseFloat");
-    expect(ts).toContain("Number.parseInt");
-    expect(ts).toContain("charCodeAt");
-    expect(ts).toContain("Number.NaN");
-    expect(ts).toContain("-2147483648");
+    expect(ts).toContain("boringParseInt");
+    expect(ts).toContain("Number.isNaN");
+    expect(tsRuntime).toContain("charCodeAt");
+    expect(tsRuntime).toContain("Number.NaN");
+    expect(tsRuntime).toContain("-2147483648");
     expect(ts).not.toContain("RegExp");
     expect(ts).not.toContain(".replace(");
     expect(ts).not.toContain(".test(");
     const kotlin = read("reference/kotlin/gen-tests/boring/NumberParsingOps.kt");
+    const kotlinFpHelper = read("reference/kotlin/gen/runtime/FPHelper.kt");
     expect(fs.existsSync(path.join(root, "reference/kotlin/gen/runtime/NumberParsing.kt"))).toBe(false);
-    expect(kotlin).toContain("toDoubleOrNull"); expect(kotlin).toContain("toIntOrNull"); expect(kotlin).toContain("2147483647");
+    expect(kotlin).toContain("boring.runtime.FPHelper.parseFloat(value)");
+    expect(kotlin).toContain("boring.runtime.FPHelper.parseInt(value)");
+    expect(kotlinFpHelper).toContain("fun parseInt(raw: String): Int?");
+    expect(kotlinFpHelper).toContain("fun parseFloat(raw: String): Double");
     withTargetTree("swift", "number-parsing: all target trees use the validated implementation (swift)", () => {
       const swift = read("reference/swift/gen-tests/boring/NumberParsingOps.swift");
       const swiftRuntime = read("reference/swift/gen/Runtime.swift");
@@ -37,17 +43,16 @@ describe("number parsing renderings", () => {
       expect(parseIntBody).not.toContain("NSRegularExpression");
       expect(parseIntBody).not.toContain("import Foundation");
     });
-    const dart = read("reference/dart/gen-tests/boring/number_parsing_ops.dart");
+    const dart = read("reference/dart/gen/lib/boring/number_parsing_ops.dart");
     expect(read("reference/dart/gen/lib/runtime.dart")).not.toContain("NumberParsing");
-    expect(dart).toContain("tryParse"); expect(dart).toContain("2147483647");
-    const rust = read("reference/rust/gen/tests/tests/number_parsing_tests_support/boring/number_parsing_ops.rs");
-    expect(rust).toContain("u_string::parse_f64(&(value))"); expect(rust).toContain("u_string::parse_i32(&(value))");
+    expect(dart).toContain("runtime.boringParseFloat(value)");
+    expect(dart).toContain("runtime.boringParseInt(value)");
+    const rust = read("reference/rust/gen/src/boring/number_parsing_ops.rs");
+    expect(rust).toContain("crate::boring_rt::parse_float(&(value))");
+    expect(rust).toContain("crate::boring_rt::parse_int(&(value))");
     expect(rust).toContain("-> Option<i32>"); expect(rust).not.toContain("parse::<");
-    // The parse edge keeps the binary64 protocol width in both feature
-    // settings (RustRuntime.hx parse_f64 comment) and the closing cast names
-    // the TiqianFloat alias, so the f32 tree reads the same entry.
-    expect(read("reference/rust-f32/gen/tests/tests/number_parsing_tests_support/boring/number_parsing_ops.rs")).toContain("u_string::parse_f64(&(value)) as boring_codec_f32_gen::TiqianFloat");
-    expect(read("reference/kotlin-f32/gen-tests/boring/NumberParsingOps.kt")).toContain("toFloatOrNull");
+    expect(read("reference/rust-f32/gen/src/boring/number_parsing_ops.rs")).toContain("crate::boring_rt::parse_float(&(value))");
+    expect(read("reference/kotlin-f32/gen-tests/boring/NumberParsingOps.kt")).toContain("boring.runtime.FPHelper.parseFloat32(value)");
     withTargetTree("swift-f32", "number-parsing: all target trees use the validated implementation (swift-f32)", () => {
       const swiftF32 = read("reference/swift-f32/gen-tests/boring/NumberParsingOps.swift");
       const swiftF32Runtime = read("reference/swift-f32/gen/Runtime.swift");

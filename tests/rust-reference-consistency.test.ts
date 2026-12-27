@@ -169,7 +169,7 @@ describe("rust reference tree consistency", () => {
     const generated = join(GEN, "boring", "data_class_string_compare.rs");
     expect(
       existsSync(generated),
-      "reference/rust/gen/boring/data_class_string_compare.rs must exist because " +
+      "reference/rust/gen/src/boring/data_class_string_compare.rs must exist because " +
         "tests/rust/vector_gen.rs imports it; regenerate with boring gen rust --project boring.json",
     ).toBe(true);
   });

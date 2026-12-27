@@ -27,11 +27,11 @@ describe("small static array initializer trees", () => {
         "static let readOnlyInts: ReadOnlyArray<Int32> = ReadOnlyArray(BoringArray<Int32>([10, 20, 30]))",
       );
     });
-    expect(read("reference/dart/gen-tests/boring/array_root_state_ops.dart")).toContain(
+    expect(read("reference/dart/gen/lib/boring/array_root_state_ops.dart")).toContain(
       "static final List<int> readOnlyInts = [10, 20, 30];",
     );
 
-    const rust = read("reference/rust/gen/tests/tests/array_root_tests_support/boring/array_root_state_ops.rs");
+    const rust = read("reference/rust/gen/src/boring/array_root_state_ops.rs");
     expect(rust).toMatch(/pub static ARRAY_ROOT_STATE_OPS_READ_ONLY_INTS: \[(?:u32|i32); 3\] = \[10, 20, 30\];/);
     expect(rust).toContain("pub static ARRAY_ROOT_STATE_OPS_MUTABLE_INTS: [u32; 2] = [40, 50];");
     expect(rust).toContain("LazyLock<Vec<UString>>");

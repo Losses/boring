@@ -11,8 +11,8 @@ const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 const trees = [
   ["ts", "reference/ts/gen/boring/PrintedSortedFields.ts"],
   ["swift", "reference/swift/gen-tests/boring/PrintedSortedFields.swift"],
-  ["rust", "reference/rust/gen/tests/tests/printed_sorted_fields_tests_support/boring/printed_sorted_fields.rs"],
-  ["dart", "reference/dart/gen-tests/boring/printed_sorted_fields.dart"],
+  ["rust", "reference/rust/gen/src/boring/printed_sorted_fields.rs"],
+  ["dart", "reference/dart/gen/lib/boring/printed_sorted_fields.dart"],
 ] as const;
 
 const forbidden = /\.map\(|\bjoin(?:ToString)?\(|\.joined\(|(?:marks|points|lookup|emptySet|emptyMap)\s*\.\s*toString\(\)/;
