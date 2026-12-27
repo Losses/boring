@@ -84,8 +84,7 @@ if (hasGeneratedFs) {
                     data class Unavailable(val operation: String, val path: String) : FsError
                     data class Other(val operation: String, val path: String, val nativeDetail: String) : FsError
                 }
-                """.trimIndent() + "
-",
+                """.trimIndent() + "\n",
                 Charsets.UTF_8,
             )
         }

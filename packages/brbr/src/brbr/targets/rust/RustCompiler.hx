@@ -352,11 +352,22 @@ class RustCompiler {
 			libLines.push("        pub fn gt(a: i64, b: i64) -> bool { a > b }");
 			libLines.push("        pub fn lt(a: i64, b: i64) -> bool { a < b }");
 			libLines.push("        pub fn eq(a: i64, b: i64) -> bool { a == b }");
+			libLines.push("        pub fn make(high: i32, low: i32) -> i64 { ((high as i64) << 32) | ((low as u32) as i64) }");
+			libLines.push("        pub fn and(a: i64, b: i64) -> i64 { a & b }");
+			libLines.push("        pub fn or(a: i64, b: i64) -> i64 { a | b }");
+			libLines.push("        pub fn xor(a: i64, b: i64) -> i64 { a ^ b }");
+			libLines.push("        pub fn complement(a: i64) -> i64 { !a }");
 			libLines.push("        pub fn neq(a: i64, b: i64) -> bool { a != b }");
+			libLines.push("    }");
+			libLines.push("    pub struct Lambda;");
+			libLines.push("    impl Lambda {");
+			libLines.push("        pub fn has<T: PartialEq>(it: Vec<T>, elt: T) -> bool { it.iter().any(|x| x == &elt) }");
+			libLines.push("        pub fn iter<T>(it: Vec<T>, f: std::rc::Rc<std::cell::RefCell<dyn FnMut(T)>>) { for x in it { (f.borrow_mut())(x); } }");
 			libLines.push("    }");
 			libLines.push("}");
 		}
 		for (tm in topMods) {
+			if (tm == "runtime" && emittedRuntimeMods.length > 0) continue;
 			libLines.push("pub mod " + tm + ";");
 		}
 		sink.write("src/lib.rs", libLines.join("\n") + "\n");
@@ -387,8 +398,13 @@ class RustCompiler {
 					addUnique(children, dc.child);
 				}
 			}
+			if (d == "runtime") {
+				for (em in emittedRuntimeMods) {
+					addUnique(children, em);
+				}
+			}
 			sortStrings(children);
-			var mLines:Array<String> = [];
+			var mLines:Array<String> = d == "runtime" ? [HEADER + "#![allow(dead_code, unused_imports)]"] : [];
 			for (c in children) {
 				mLines.push("pub mod " + c + ";");
 			}
@@ -396,7 +412,16 @@ class RustCompiler {
 		}
 
 		for (pf in printedFiles) {
-			sink.write(pf.outputPath, pf.content);
+			var skipShimOverwrite = false;
+			for (em in emittedRuntimeMods) {
+				if (pf.outputPath == "src/runtime/" + em + ".rs") {
+					skipShimOverwrite = true;
+					break;
+				}
+			}
+			if (!skipShimOverwrite) {
+				sink.write(pf.outputPath, pf.content);
+			}
 		}
 	}
 

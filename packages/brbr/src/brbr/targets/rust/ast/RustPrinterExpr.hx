@@ -841,6 +841,8 @@ class RustPrinterExpr {
 								case "Console": "crate::runtime::console::Console";
 								case "Process": "crate::runtime::process::Process";
 								case "Fs": "crate::runtime::fs::Fs";
+								case "Env": "crate::runtime::env::Env";
+								case "Lambda": "crate::boring_rt::Lambda";
 								case "HashMap" | "Map": "std::collections::HashMap";
 								case "SortedMap": "crate::runtime::sorted_table::SortedMapTable";
 								case "SortedSet": "crate::runtime::sorted_table::SortedSetTable";
@@ -864,7 +866,7 @@ class RustPrinterExpr {
 								joined = "std::rc::Rc::new(std::cell::RefCell::new(|__a: &String, __b: &String| crate::runtime::sorted_table::SortedTable::sorted_table_compare_rust_str(__a, __b)))";
 							} else if (typeName == "SortedTable" && (mappedName == "sorted_table_map_builder" || mappedName == "sorted_table_set_builder") && argStrs.length == 1 && argStrs[0].indexOf("sorted_table_compare_ints") >= 0 && argStrs[0].indexOf("Rc::new") < 0) {
 								joined = "std::rc::Rc::new(std::cell::RefCell::new(" + argStrs[0] + "))";
-							} else if ((typeName == "Fs" && (name == "make_dirs" || name == "write_text" || name == "read_text" || name == "exists" || name == "remove_file" || name == "is_directory" || name == "read_dir" || name == "append_text" || name == "delete_file" || name == "delete_tree" || name == "rename")) || (typeName == "Console" && (name == "log" || name == "error"))) {
+							} else if ((typeName == "Fs" && (name == "make_dirs" || name == "write_text" || name == "read_text" || name == "exists" || name == "remove_file" || name == "is_directory" || name == "read_dir" || name == "append_text" || name == "delete_file" || name == "delete_tree" || name == "rename")) || (typeName == "Console" && (name == "log" || name == "error")) || (typeName == "Env" && (name == "get" || name == "set" || name == "remove"))) {
 								var fsArgs:Array<String> = [];
 								for (ai in 0...args.length) {
 									var aTy = args[ai].ty;
@@ -896,6 +898,8 @@ class RustPrinterExpr {
 										"crate::runtime::u_string::at(" + usArg + ", (" + argStrs[1] + ") as u32).map(|__c| __c as i32)";
 									case "slice" if (argStrs.length == 3):
 										"crate::runtime::u_string::slice(" + usArg + ", " + argStrs[1] + ", " + argStrs[2] + ").to_utf8_lossy()";
+									case "to_code_points" | "toCodePoints" if (argStrs.length == 1):
+										"crate::runtime::u_string::UString::u_string_to_code_points(" + usArg + ")";
 									case "from_code_point" if (argStrs.length == 1):
 										"crate::runtime::u_string::UString::u_string_from_code_point(" + argStrs[0] + ").to_utf8_lossy()";
 									case "from_code_points" if (argStrs.length == 1):
@@ -909,10 +913,31 @@ class RustPrinterExpr {
 									case _:
 										qual + "::" + mappedName + "(" + joined + ")";
 								}
-							} else if (typeName == "Fs" && name == "read_text") {
+							} else if (typeName == "TestPlatform") {
+								switch (name) {
+									case "current_test_id" | "currentTestId": "crate::runtime::test::current_test_id()";
+									case "raise" if (argStrs.length == 1): "panic!(\"{}\", " + argStrs[0] + ")";
+									case "int_to_string" | "intToString" if (argStrs.length == 1): "(" + argStrs[0] + ").to_string()";
+									case "float_to_string" | "floatToString" if (argStrs.length == 1): "format!(\"{}\", " + argStrs[0] + ")";
+									case _: qual + "::" + mappedName + "(" + joined + ")";
+								}
+							} else if (typeName == "UStringPlatform") {
+								switch (name) {
+									case "end" if (argStrs.length == 1): "(" + argStrs[0] + ").encode_utf16().count() as i32";
+									case "code_at" | "codeAt" if (argStrs.length == 2): "crate::runtime::u_string::at(crate::runtime::u_string::UString::from((" + argStrs[0] + ").as_str()).as_ustr(), (" + argStrs[1] + ") as u32).unwrap_or(-1) as i32";
+									case "advance" if (argStrs.length == 2): "{ let __u = crate::runtime::u_string::UString::from((" + argStrs[0] + ").as_str()); let __i = (" + argStrs[1] + ").max(0) as usize; let __s = __u.as_slice(); if __i < __s.len() && (0xD800..=0xDBFF).contains(&__s[__i]) && __i + 1 < __s.len() && (0xDC00..=0xDFFF).contains(&__s[__i + 1]) { (__i + 2) as i32 } else { (__i + 1).min(__s.len()) as i32 } }";
+									case "substring_between" | "substringBetween" if (argStrs.length == 3): "crate::runtime::u_string::slice(crate::runtime::u_string::UString::from((" + argStrs[0] + ").as_str()).as_ustr(), " + argStrs[1] + ", " + argStrs[2] + ").to_utf8_lossy()";
+									case "from_code_point" | "fromCodePoint" if (argStrs.length == 1): "crate::runtime::u_string::UString::u_string_from_code_point(" + argStrs[0] + ").to_utf8_lossy()";
+									case _: qual + "::" + mappedName + "(" + joined + ")";
+								}
+							} else if (typeName == "Env" && name == "get") {
 								qual + "::" + mappedName + "(" + joined + ").map(|__s| __s.to_utf8_lossy())";
+							} else if (typeName == "Fs" && name == "read_text") {
+								qual + "::" + mappedName + "(" + joined + ").map(|__s| __s.to_utf8_lossy()).map_err(|__e| match __e.kind { crate::runtime::fs::FsErrorKind::NotFound => crate::std::fs_error::FsError::NotFound { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::PermissionDenied => crate::std::fs_error::FsError::PermissionDenied { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::NotDirectory => crate::std::fs_error::FsError::NotDirectory { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::AlreadyExists => crate::std::fs_error::FsError::AlreadyExists { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::InvalidInput => crate::std::fs_error::FsError::InvalidInput { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::IsDirectory => crate::std::fs_error::FsError::IsDirectory { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::Unavailable => crate::std::fs_error::FsError::Unavailable { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::Other => crate::std::fs_error::FsError::Other { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() } })";
 							} else if (typeName == "Fs" && name == "read_dir") {
-								qual + "::" + mappedName + "(" + joined + ").map(|__v| __v.into_iter().map(|__s| __s.to_utf8_lossy()).collect::<Vec<String>>())";
+								qual + "::" + mappedName + "(" + joined + ").map(|__v| __v.into_iter().map(|__s| __s.to_utf8_lossy()).collect::<Vec<String>>()).map_err(|__e| match __e.kind { crate::runtime::fs::FsErrorKind::NotFound => crate::std::fs_error::FsError::NotFound { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::PermissionDenied => crate::std::fs_error::FsError::PermissionDenied { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::NotDirectory => crate::std::fs_error::FsError::NotDirectory { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::AlreadyExists => crate::std::fs_error::FsError::AlreadyExists { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::InvalidInput => crate::std::fs_error::FsError::InvalidInput { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::IsDirectory => crate::std::fs_error::FsError::IsDirectory { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::Unavailable => crate::std::fs_error::FsError::Unavailable { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::Other => crate::std::fs_error::FsError::Other { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() } })";
+							} else if (typeName == "Fs" && (name == "write_text" || name == "append_text" || name == "make_dirs" || name == "delete_file" || name == "delete_tree" || name == "rename" || name == "remove_file")) {
+								qual + "::" + mappedName + "(" + joined + ").map_err(|__e| match __e.kind { crate::runtime::fs::FsErrorKind::NotFound => crate::std::fs_error::FsError::NotFound { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::PermissionDenied => crate::std::fs_error::FsError::PermissionDenied { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::NotDirectory => crate::std::fs_error::FsError::NotDirectory { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::AlreadyExists => crate::std::fs_error::FsError::AlreadyExists { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::InvalidInput => crate::std::fs_error::FsError::InvalidInput { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::IsDirectory => crate::std::fs_error::FsError::IsDirectory { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::Unavailable => crate::std::fs_error::FsError::Unavailable { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy() }, crate::runtime::fs::FsErrorKind::Other => crate::std::fs_error::FsError::Other { operation: __e.operation.to_utf8_lossy(), path: __e.path.to_utf8_lossy(), native_detail: __e.native_detail.to_utf8_lossy() } })";
 							} else if (typeName == "Process" && name == "args" && args.length == 0) {
 								qual + "::args().into_iter().map(|__s| __s.to_utf8_lossy()).collect::<Vec<String>>()";
 							} else {
