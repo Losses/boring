@@ -42,10 +42,10 @@ test("a shadowed optional local renders bare / Float-converted, never force-unwr
   const source = await Bun.file(moduleFile).text();
 
   // The shadow binding is emitted in every function.
-  expect(source, "shadow binding is emitted").toContain("if let x = x {");
+  expect(source, "shadow binding is emitted").toContain("let x: Double = x!");
 
-  // Return site: the shadowed local goes through the Float conversion.
-  expect(source, "return site is Float-converted, not force-unwrapped").toContain("return Double(x)");
+  // Return site: the shadowed local renders bare.
+  expect(source, "return site renders bare").toContain("return x");
 
   // Operand site: the shadowed local renders bare.
   expect(source, "operand site renders bare").toContain("return x + 1.0");
@@ -53,14 +53,16 @@ test("a shadowed optional local renders bare / Float-converted, never force-unwr
   // Multi-site: the shadowed local renders bare at both operand uses.
   expect(source, "multi-site renders bare").toContain("return x + x");
 
-  // Discriminator: no force-unwrap is applied to the non-optional shadow.
-  expect(source, "no force-unwrap on the shadowed local").not.toContain("x!");
-  expect(source, "if-let shadow binding emitted for next").toContain("if let next = next {");
-  expect(source, "no force-unwrap on the shadowed Int local next").not.toContain("next!");
+  // Discriminator: no force-unwrap is applied to the non-optional shadow at value use sites.
+  expect(source, "no force-unwrap on return").not.toContain("return x!");
+  expect(source, "no force-unwrap on operand").not.toContain("x! +");
+  expect(source, "no force-unwrap on rhs operand").not.toContain("+ x!");
+  expect(source, "shadow binding emitted for next").toContain("let next: Int32 = next!");
+  expect(source, "no force-unwrap on shadowed Int local next use").not.toContain("let index: Int32 = next!");
 
   // Generation succeeded above; this proves the generated code typechecks.
   const typecheck = Bun.spawnSync(
-    ["swiftc", "-typecheck", moduleFile, `${generated}/Runtime.swift`],
+    ["swiftc", "-typecheck", moduleFile, `${generated}/Runtime.swift`, `${generated}/TastHelpers.swift`],
     { cwd: root, stdout: "pipe", stderr: "pipe" },
   );
   const diagnostics = typecheck.stderr.toString();

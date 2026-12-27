@@ -432,7 +432,8 @@ class SwiftAstPipeline {
 					};
 					targetName = SwiftPrinterType.printType(unwrapped);
 				}
-				var fromOp = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged<" + targetName + ">", "fromOpaque"), [arg0]), outTy, span);
+				var fromOpTy = TTyNamed("Unmanaged<" + targetName + ">", "Unmanaged<" + targetName + ">", []);
+				var fromOp = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged<" + targetName + ">", "fromOpaque"), [arg0]), fromOpTy, span);
 				return CoreAst.mkExpr(ECall(TCTMethod(fromOp, "takeUnretainedValue"), []), outTy, span);
 			}
 		}
@@ -2153,6 +2154,80 @@ class SwiftAstPipeline {
 				case _:
 			}
 		}
+		function visitExpr(expr:Null<IrExpr>):Void {
+			if (expr == null) return;
+			visitType(expr.ty);
+			switch (expr.kind) {
+				case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
+				case ELocal(v):
+					visitType(v.ty);
+				case EArray(t, i):
+					visitExpr(t);
+					visitExpr(i);
+				case EBinOp(_, l, r):
+					visitExpr(l);
+					visitExpr(r);
+				case EUnOp(_, _, o):
+					visitExpr(o);
+				case EField(t, _, _):
+					visitExpr(t);
+				case ECall(callee, args):
+					visitExpr(callee);
+					for (a in args) visitExpr(a);
+				case ENew(_, tps, args):
+					for (tp in tps) visitType(tp);
+					for (a in args) visitExpr(a);
+				case EFunction(fn):
+					for (a in fn.args) visitType(a.ty);
+					visitType(fn.retTy);
+					visitExpr(fn.body);
+				case EVar(v, init):
+					visitType(v.ty);
+					visitExpr(init);
+				case EBlock(stmts):
+					for (st in stmts) visitExpr(st);
+				case EIf(cond, th, el):
+					visitExpr(cond);
+					visitExpr(th);
+					visitExpr(el);
+				case ERangeFor(iterVar, st, en, body):
+					visitType(iterVar.ty);
+					visitExpr(st);
+					visitExpr(en);
+					visitExpr(body);
+				case EWhile(cond, body, _):
+					visitExpr(cond);
+					visitExpr(body);
+				case ESwitch(subj, cases, defB, _):
+					visitExpr(subj);
+					for (cs in cases) {
+						for (cv in cs.values) visitExpr(cv);
+						visitExpr(cs.body);
+					}
+					visitExpr(defB);
+				case ETry(body, catches):
+					visitExpr(body);
+					for (ct in catches) {
+						visitType(ct.local.ty);
+						visitExpr(ct.body);
+					}
+				case EReturn(v):
+					visitExpr(v);
+				case EThrow(v):
+					visitExpr(v);
+				case ECast(inner, targetTy, _):
+					visitExpr(inner);
+					visitType(targetTy);
+				case EArrayDecl(elems):
+					for (el in elems) visitExpr(el);
+				case EObjectDecl(_, fields):
+					for (fl in fields) visitExpr(fl.expr);
+				case EMeta(_, inner):
+					visitExpr(inner);
+				case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+					visitExpr(inner);
+			}
+		}
 		mi = 0;
 		while (mi < prog.modules.length) {
 			var mod = prog.modules[mi];
@@ -2160,18 +2235,29 @@ class SwiftAstPipeline {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
+						function visitField(fl:IrField):Void {
+							visitType(fl.ty);
+							visitExpr(fl.init);
+							switch (fl.kind) {
+								case IFKMethod(fn):
+									for (a in fn.args) visitType(a.ty);
+									visitType(fn.retTy);
+									visitExpr(fn.body);
+								case IFKVar(_, _):
+							}
+						}
 						var fi = 0;
 						while (fi < cls.fields.length) {
-							visitType(cls.fields[fi].ty);
+							visitField(cls.fields[fi]);
 							fi = fi + 1;
 						}
 						fi = 0;
 						while (fi < cls.statics.length) {
-							visitType(cls.statics[fi].ty);
+							visitField(cls.statics[fi]);
 							fi = fi + 1;
 						}
 						if (cls.ctor != null) {
-							visitType(cls.ctor.ty);
+							visitField(cls.ctor);
 						}
 					case IDEnum(en):
 						var ci = 0;

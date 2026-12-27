@@ -94,11 +94,12 @@ test("Swift read-only array boundary shares storage and preserves flow", async (
   // zero-copy index stride, without materializing values.toMutableArray().
   // Ensure no redundant mutable wrapper around toMutableArray() is emitted.
   const opsSource = await Bun.file(`${generated}/boring/ReadOnlyBoundaryOps.swift`).text();
-  expect(opsSource).toMatch(/for index in stride\(from: 0, to: .*values\.count.*, by: 1\) \{/);
+  expect(opsSource).toMatch(/for index: Int32 in boringRange\(0, Int32\(values\.count\)\) \{/);
   expect(opsSource, "read-only-to-mutable boundary re-wrapped TiqianArray").not.toContain("TiqianArray(values.toMutableArray())");
   expect(opsSource, "read-only-to-mutable boundary re-wrapped BoringArray").not.toContain("BoringArray(values.toMutableArray())");
   const sources = [
     `${generated}/Runtime.swift`,
+    `${generated}/TastHelpers.swift`,
     `${generated}/std/UStringException.swift`,
     `${generated}/std/UStringFault.swift`,
     `${generated}/boring/ReadOnlyBoundaryOps.swift`,

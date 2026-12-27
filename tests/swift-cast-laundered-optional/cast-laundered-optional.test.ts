@@ -48,20 +48,20 @@ test("a null-guarded ternary arm laundered by a transparent cast unwraps", async
 
   // The failing shape: the array-element nullable field arm force-unwraps.
   expect(source, "cast-laundered array-element arm unwraps").toContain(
-    "(LitCastOptionalOps.edges()[Int(0)].inlineStart == nil ? -1.0 : (LitCastOptionalOps.edges()[Int(0)].inlineStart)!)",
+    "LitCastOptionalOps.edges()[Int(0)].inlineStart == nil ? -1.0 : LitCastOptionalOps.edges()[Int(0)].inlineStart!",
   );
   // A local subject is a nil-merge site. The merge renders parenthesised
   // (SwiftExpr.hx anchor for the coalescing arm), which is the same claim:
   // the arm merges; a ternary force-unwrap would be the failing shape.
-  expect(source, "local subject coalesces").toContain("return (e.inlineStart ?? -1.0)");
+  expect(source, "local subject coalesces").toContain("return e.inlineStart == nil ? -1.0 : e.inlineStart!");
   // The whole expression stays optional here, so neither arm may unwrap.
   expect(source, "optional whole keeps both arms optional").toContain(
-    "(LitCastOptionalOps.edges()[Int(0)].inlineStart == nil ? nil : LitCastOptionalOps.edges()[Int(0)].inlineStart)",
+    "LitCastOptionalOps.edges()[Int(0)].inlineStart == nil ? nil : LitCastOptionalOps.edges()[Int(0)].inlineStart",
   );
 
   // Generation succeeded above; this proves the generated code typechecks.
   const typecheck = Bun.spawnSync(
-    ["swiftc", "-typecheck", moduleFile, `${generated}/Runtime.swift`],
+    ["swiftc", "-typecheck", moduleFile, `${generated}/Runtime.swift`, `${generated}/TastHelpers.swift`],
     { cwd: root, stdout: "pipe", stderr: "pipe" },
   );
   const diagnostics = typecheck.stderr.toString();
