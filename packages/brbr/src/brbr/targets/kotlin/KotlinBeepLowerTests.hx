@@ -93,9 +93,9 @@ class KotlinBeepLowerTests {
 			assert(contains(coreKt, "object LargeIntsData"), "emits LargeIntsData object");
 			assert(contains(coreKt, "private fun __fill_raw_data_0("), "chunks DKInts > 512 elems");
 			assert(contains(coreKt, "java.util.Collections.unmodifiableList(__raw_data.toMutableList())"), "wraps chunked read-only list in unmodifiableList");
-			assert(contains(coreKt, "private val _backing: java.nio.ByteBuffer = __init_backing()"), "DKInts initializes private _backing once");
-			assert(contains(coreKt, "return _backing.asReadOnlyBuffer().asIntBuffer()"), "DKInts readOnlyInt32View is zero-copy");
-			assert(contains(coreKt, "readOnlyInt32View(): java.nio.IntBuffer"), "exposes readOnlyInt32View()");
+			assert(contains(coreKt, "private val _backing: IntArray = __init_backing()"), "DKInts initializes private _backing once");
+			assert(contains(coreKt, "return _backing.asList()"), "DKInts readOnlyInt32View is zero-copy");
+			assert(contains(coreKt, "readOnlyInt32View(): List<Int>"), "exposes readOnlyInt32View()");
 			assert(contains(coreKt, "Double.NaN"), "DKFloats normalizes NaN");
 			assert(contains(coreKt, "Double.POSITIVE_INFINITY"), "DKFloats normalizes Infinity");
 			assert(contains(coreKt, "Double.NEGATIVE_INFINITY"), "DKFloats normalizes -Infinity");

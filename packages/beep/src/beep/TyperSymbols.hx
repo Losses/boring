@@ -380,6 +380,8 @@ class TyperSymbols {
 
 	static function mkBuiltinRecord(name:String, fields:Array<FieldDecl>, sp:Span):TopDecl {
 		return DExtern({
+			vis: VPublic,
+			attrs: [],
 			inner: DRecord({
 				vis: VPublic,
 				attrs: [],
@@ -395,6 +397,8 @@ class TyperSymbols {
 
 	static function mkBuiltinEnum(name:String, variants:Array<EnumVariant>, sp:Span):TopDecl {
 		return DExtern({
+			vis: VPublic,
+			attrs: [],
 			inner: DEnum({
 				vis: VPublic,
 				attrs: [],
@@ -413,8 +417,10 @@ class TyperSymbols {
 		return mkBuiltinFnGeneric(name, [], params, retTy, sp);
 	}
 
-	static function mkBuiltinFnGeneric(name:String, typeParams:Array<beep.Ast.TypeParam>, params:Array<Param>, retTy:TypeExpr, sp:Span):TopDecl {
+	static function mkBuiltinFnGeneric(name:String, typeParams:Array<GenericParam>, params:Array<Param>, retTy:TypeExpr, sp:Span):TopDecl {
 		return DExtern({
+			vis: VPublic,
+			attrs: [],
 			inner: DFn({
 				vis: VPublic,
 				attrs: [],
@@ -453,13 +459,13 @@ class TyperSymbols {
 				{ attrs: [], name: "DepthExceeded", payload: PVUnit, declOrder: 2, span: sp }
 			], sp));
 			decls.push(mkBuiltinFn("parseJsonStrict", [
-				{ attrs: [], isInout: false, name: "raw", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
-				{ attrs: [], isInout: false, name: "maxDepth", ty: TyNamed(["Int"], [], sp), defaultExpr: null, span: sp }
+				{ name: "raw", ty: TyNamed(["String"], [], sp), isInout: false, isMut: false, isSelf: false, defaultExpr: null, span: sp },
+				{ name: "maxDepth", ty: TyNamed(["Int"], [], sp), isInout: false, isMut: false, isSelf: false, defaultExpr: null, span: sp }
 			], TyNamed(["Result"], [TyNamed(["String"], [], sp), TyNamed(["JsonError"], [], sp)], sp), sp));
 			decls.push(mkBuiltinFnGeneric("decodeAs", [
 				{ name: "T", bounds: [], defaultType: null, span: sp }
 			], [
-				{ attrs: [], isInout: false, name: "doc", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+				{ name: "doc", ty: TyNamed(["String"], [], sp), isInout: false, isMut: false, isSelf: false, defaultExpr: null, span: sp }
 			], TyNamed(["Result"], [TyNamed(["T"], [], sp), TyNamed(["JsonError"], [], sp)], sp), sp));
 		} else if (modName == "std.bytes") {
 			decls.push(mkBuiltinRecord("Bytes", [], sp));

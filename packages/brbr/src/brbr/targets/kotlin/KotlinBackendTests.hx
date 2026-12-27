@@ -1849,7 +1849,7 @@ class KotlinBackendTests {
 		if (kt != null) {
 			assert(contains(kt, "private val __raw_RANGES: IntArray = __init_raw_RANGES()"), "LookupData emits primitive IntArray backing field");
 			assert(contains(kt, "by lazy { __raw_RANGES.toMutableList() }"), "LookupData keeps lazy MutableList API compatibility");
-			assert(contains(kt, "System.arraycopy(_chunk, 0, _out, 0, _chunk.size)"), "LookupData fills IntArray with System.arraycopy");
+			assert(contains(kt, "_chunk.copyInto(_out, 0)"), "LookupData fills IntArray with copyInto");
 			assert(contains(kt, "__raw_RANGES.size"), "LookupData rewrites .size reads to __raw_RANGES");
 			assert(contains(kt, "__raw_RANGES[idx]"), "LookupData rewrites index reads to __raw_RANGES");
 		}

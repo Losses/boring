@@ -264,7 +264,7 @@ class BirToBbcAssertTest {
 			}
 			ai = ai + 1;
 		}
-		return switch (VmExec.execModuleEx(flatMod, fnIdx, cfg, meter, heap, locals)) {
+		return switch (VmExec.execModuleEx(flatMod, fnIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES)) {
 			case Ok(res):
 				VmExecCtrl.popSaved(res.slots);
 			case Err(e):

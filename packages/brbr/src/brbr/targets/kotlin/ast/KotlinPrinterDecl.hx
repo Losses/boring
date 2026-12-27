@@ -926,7 +926,7 @@ class KotlinPrinterDecl {
 				w.writeln("private fun __fill_raw_" + safeName + "_" + Std.string(ci) + "(_out: IntArray) {");
 				w.withIndent(function() {
 					w.writeln("val _chunk = intArrayOf(" + chunk.join(", ") + ")");
-					w.writeln("System.arraycopy(_chunk, 0, _out, " + Std.string(offset) + ", _chunk.size)");
+					w.writeln("_chunk.copyInto(_out, " + Std.string(offset) + ")");
 				});
 				w.writeln("}");
 				offset += chunk.length;

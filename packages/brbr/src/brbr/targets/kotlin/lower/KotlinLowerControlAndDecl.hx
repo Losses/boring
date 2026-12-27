@@ -2771,30 +2771,26 @@ class KotlinLowerControlAndDecl {
 					init: CoreAst.mkExpr(EArrayLit(elems), listTy, span),
 					span: span
 				});
-				var byteBufTy = CoreAst.namedType("java.nio.ByteBuffer", "java.nio.ByteBuffer", []);
-				var intBufTy = CoreAst.namedType("java.nio.IntBuffer", "java.nio.IntBuffer", []);
+				var intArrayTy = CoreAst.namedType("kotlin.IntArray", "IntArray", []);
 				var dataRef = CoreAst.mkExpr(EIdent("data"), listTy, span);
-				var byteCount = CoreAst.mkExpr(EBinary(TBMul, CoreAst.mkExpr(EField(dataRef, "size"), intTy, span), CoreAst.mkExpr(ELit(TLInt("4", 32, true)), intTy, span)), intTy, span);
-				var allocCall = CoreAst.mkExpr(ECall(TCTFreeFunc("java.nio.ByteBuffer.allocate", null), [byteCount]), byteBufTy, span);
-				var bbRef = CoreAst.mkExpr(EIdent("_bb"), byteBufTy, span);
+				var allocCall = CoreAst.mkExpr(ECall(TCTFreeFunc("IntArray", null), [CoreAst.mkExpr(EField(dataRef, "size"), intTy, span)]), intArrayTy, span);
+				var arrRef = CoreAst.mkExpr(EIdent("_arr"), intArrayTy, span);
 				var iRef = CoreAst.mkExpr(EIdent("_i"), intTy, span);
 				var loopCond = CoreAst.mkExpr(EBinary(TBLt, iRef, CoreAst.mkExpr(EField(dataRef, "size"), intTy, span)), CoreAst.boolType(), span);
 				var elemAt = CoreAst.mkExpr(EExt(KEArrayGet(dataRef, iRef)), intTy, span);
-				var putCall = CoreAst.mkExpr(ECall(TCTMethod(bbRef, "putInt"), [elemAt]), byteBufTy, span);
+				var setSlot = SAssign(CoreAst.mkExpr(EExt(KEArrayGet(arrRef, iRef)), intTy, span), null, elemAt, span);
 				var incI = SAssign(iRef, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), intTy, span), span);
-				var flipCall = CoreAst.mkExpr(ECall(TCTMethod(bbRef, "flip"), []), byteBufTy, span);
 				methods.push({
 					name: "__init_backing",
 					visibility: TVPrivate,
 					typeParams: [],
 					params: [],
-					retType: byteBufTy,
+					retType: intArrayTy,
 					body: [
-						SLocal("_bb", byteBufTy, TMLet, allocCall, span),
+						SLocal("_arr", intArrayTy, TMLet, allocCall, span),
 						SLocal("_i", intTy, TMVar, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, span), span),
-						SWhile(loopCond, [SExpr(putCall, span), incI], span),
-						SExpr(flipCall, span),
-						SReturn(bbRef, span)
+						SWhile(loopCond, [setSlot, incI], span),
+						SReturn(arrRef, span)
 					],
 					isStatic: false,
 					isAsync: false,
@@ -2803,25 +2799,21 @@ class KotlinLowerControlAndDecl {
 				});
 				fields.push({
 					name: "_backing",
-					ty: byteBufTy,
+					ty: intArrayTy,
 					visibility: TVPrivate,
 					mutability: TMLet,
 					isStatic: true,
-					init: CoreAst.mkExpr(ECall(TCTFreeFunc("__init_backing", null), []), byteBufTy, span),
+					init: CoreAst.mkExpr(ECall(TCTFreeFunc("__init_backing", null), []), intArrayTy, span),
 					span: span
 				});
-				var backingRef = CoreAst.mkExpr(EIdent("_backing"), byteBufTy, span);
-				var roView = CoreAst.mkExpr(
-					ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(backingRef, "asReadOnlyBuffer"), []), byteBufTy, span), "asIntBuffer"), []),
-					intBufTy,
-					span
-				);
+				var backingRef = CoreAst.mkExpr(EIdent("_backing"), intArrayTy, span);
+				var roView = CoreAst.mkExpr(ECall(TCTMethod(backingRef, "asList"), []), listTy, span);
 				methods.push({
 					name: "readOnlyInt32View",
 					visibility: TVPublic,
 					typeParams: [],
 					params: [],
-					retType: intBufTy,
+					retType: listTy,
 					body: [SReturn(roView, span)],
 					isStatic: false,
 					isAsync: false,

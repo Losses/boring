@@ -252,7 +252,13 @@ class TsLowerExpr {
 					var noneLit = CoreAst.mkExpr(ELit(TLString("None")), CoreAst.stringType(), expr.span);
 					CoreAst.mkExpr(ECond(isNull, noneLit, someLit), CoreAst.stringType(), expr.span);
 				} else {
-					CoreAst.mkExpr(EField(lowered, "tag"), lowerType(expr.ty), expr.span);
+					var isNullish = isNullableIrType(target.ty) || switch (lowered.kind) {
+						case EExt(TENullishCoalesce(_, {kind: ELit(TLNull)})): true;
+						case _: false;
+					};
+					isNullish
+						? CoreAst.mkExpr(EExt(TEOptionalChain(lowered, "tag")), lowerType(expr.ty), expr.span)
+						: CoreAst.mkExpr(EField(lowered, "tag"), lowerType(expr.ty), expr.span);
 				}
 			case EEnumParameter(target, enumFullName, ctorName, paramIndex):
 				var lowered = lowerExpr(target);
@@ -774,9 +780,17 @@ class TsLowerExpr {
 			case TNull(TEnum(_, _)): true;
 			case _: false;
 		};
-		var swSubj = isTaggedEnumSubj
-			? CoreAst.mkExpr(EField(loweredSubj, "tag"), CoreAst.stringType(), span)
-			: loweredSubj;
+		var swSubj = if (isTaggedEnumSubj) {
+			var isNullish = isNullableIrType(checkedEnumTy) || switch (loweredSubj.kind) {
+				case EExt(TENullishCoalesce(_, {kind: ELit(TLNull)})): true;
+				case _: false;
+			};
+			isNullish
+				? CoreAst.mkExpr(EExt(TEOptionalChain(loweredSubj, "tag")), CoreAst.stringType(), span)
+				: CoreAst.mkExpr(EField(loweredSubj, "tag"), CoreAst.stringType(), span);
+		} else {
+			loweredSubj;
+		};
 		var sw = SSwitch(swSubj, arms, defaultStmts, span);
 		return CoreAst.mkExpr(EBlockExpr([sw], null), outTy, span);
 	}

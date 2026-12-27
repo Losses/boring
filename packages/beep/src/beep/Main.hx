@@ -181,7 +181,7 @@ class Main {
 											birErrMsg = "BirToBbc(withSmap): " + we.message;
 									}
 								case Err(le):
-									birErrMsg = "TyperLowerSync: " + le.message;
+									birErrMsg = "TyperLowerSync: " + (le.length > 0 ? le[0].message : "lower error");
 							}
 						case Err(te):
 							birErrMsg = "Typer: " + (te.length > 0 ? te[0].message : "type error");

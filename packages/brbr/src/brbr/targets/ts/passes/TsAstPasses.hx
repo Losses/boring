@@ -778,6 +778,14 @@ class TsAstPasses {
 		};
 	}
 
+	static function tExprCanBeNull(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(TLNull): true;
+			case ECond(_, t, f): tExprCanBeNull(t) || tExprCanBeNull(f);
+			case _: false;
+		};
+	}
+
 	static function unwrapNullable(ty:Null<TType<TsTyExt>>):Null<TType<TsTyExt>> {
 		if (ty == null) return null;
 		return switch (ty) {
@@ -1740,7 +1748,7 @@ class TsAstPasses {
 					} else {
 						switch (init.kind) {
 							case ECond(cond, thenE, elseE):
-								var isElseNull = switch (elseE.kind) { case ELit(TLNull): true; case _: false; };
+								var isElseNull = tExprCanBeNull(elseE);
 								var isThenNN = switch (thenE.kind) { case EExt(TENonNullAssert(_)): true; case _: false; };
 								var posArr = isArrLengthPosCond(cond);
 								var thenPop = matchPopNullish(thenE);

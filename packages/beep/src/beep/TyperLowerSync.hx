@@ -1111,7 +1111,7 @@ class TyperLowerSync {
 				if (typedFn == null) {
 					typedFn = typedMod.fns.get(m.name);
 				}
-				fields.push(lowerFnField(modName, m, typedFn, false, fields.length, TClass(fullTypeName(modName, targetName), [])));
+				fields.push(lowerFnField(modName, m, typedFn, false, fields.length, TClass(fullTypeName(modName, rec.name), [])));
 			}
 			mi = mi + 1;
 		}
@@ -1311,9 +1311,9 @@ class TyperLowerSync {
 	}
 
 	function ifaceDeclHasUntypedSelf(fullName:String):Bool {
-		var mIdx = 0;
-		while (mIdx < symbols.modules.length) {
-			var symMod = symbols.modules[mIdx];
+		for (symKey in symbols.modules.keys()) {
+			var symMod = symbols.modules.get(symKey);
+			if (symMod == null) continue;
 			var di = 0;
 			while (di < symMod.ast.decls.length) {
 				switch (symMod.ast.decls[di]) {
@@ -1337,7 +1337,6 @@ class TyperLowerSync {
 				}
 				di = di + 1;
 			}
-			mIdx = mIdx + 1;
 		}
 		return false;
 	}
@@ -1675,13 +1674,9 @@ class TyperLowerSync {
 		var savedTps = activeTypeParams;
 		if (fn.typeParams.length > 0) {
 			var nextTps = new HashMap<String, IrTypeParamInfo>();
-			var existingKeys = activeTypeParams.keys();
-			var eki = 0;
-			while (eki < existingKeys.length) {
-				var ek = existingKeys[eki];
+			for (ek in activeTypeParams.keys()) {
 				var ev = activeTypeParams.get(ek);
 				if (ev != null) nextTps.set(ek, ev);
-				eki = eki + 1;
 			}
 			activeTypeParams = nextTps;
 			lowerTypeParams(fn.typeParams, nextTypeId);
@@ -4315,7 +4310,7 @@ class TyperLowerSync {
 			case TAnon(tid, anonFields):
 				var nextFields:Array<IrAnonField> = [];
 				for (af in anonFields) {
-					nextFields.push({ name: af.name, ty: substIrTypeParams(af.ty, tps, args), isOptional: af.isOptional });
+					nextFields.push({ name: af.name, ty: substIrTypeParams(af.ty, tps, args), isOptional: af.isOptional, isFinal: af.isFinal });
 				}
 				TAnon(tid, nextFields);
 			case _:
@@ -4341,7 +4336,7 @@ class TyperLowerSync {
 						var substMap = new HashMap<String, IrType>();
 						for (k in direct.keys()) {
 							var ft = direct.get(k);
-							substMap.set(k, ft != null ? substIrTypeParams(ft, tps, args) : ft);
+							if (ft != null) substMap.set(k, substIrTypeParams(ft, tps, args));
 						}
 						substMap;
 					} else {
