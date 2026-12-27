@@ -4428,8 +4428,13 @@ class SwiftAstPasses {
 				ELambda(params, retType, outBody);
 			case EBlockExpr(stmts, tail):
 				var saved = scope.length;
+				var savedFnRetNull = currentFnRetNullable;
+				if (tail == null && expr.ty != null && (isNullableTy(expr.ty) || isResultType(expr.ty))) {
+					currentFnRetNullable = true;
+				}
 				var outStmts = transformBlock(stmts, scope);
 				var outTail = tail != null ? transformExpr(tail, scope) : null;
+				currentFnRetNullable = savedFnRetNull;
 				if (!isResultType(expr.ty)) {
 					if (currentFnRetType != null && isResultType(currentFnRetType) && inTryDepth == 0 && blockContainsFailureReturn(outStmts)) {
 						outStmts = rewriteFailureReturnsToThrow(outStmts);
