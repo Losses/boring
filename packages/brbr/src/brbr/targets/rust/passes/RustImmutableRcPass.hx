@@ -598,12 +598,7 @@ class RustImmutableRcPass {
 			case SLocal(_, _, _, init, _):
 				if (init != null) scanExprDisq(init, disqualified, currentStruct);
 			case SAssign(target, _, val, _):
-				switch (target.kind) {
-					case EField(obj, _):
-						var tn = unwrapStructName(obj.ty);
-						if (tn != null) disqualified.set(tn, true);
-					case _:
-				}
+				disqualifyFieldChain(target, disqualified);
 				scanExprDisq(target, disqualified, currentStruct);
 				scanExprDisq(val, disqualified, currentStruct);
 			case SExpr(e, _) | SReturn(e, _) | SThrow(e, _):
@@ -638,12 +633,7 @@ class RustImmutableRcPass {
 				scanStmtsDisq(body, disqualified, currentStruct);
 			case SBreak(_) | SContinue(_) | SComment(_):
 			case SExt(RSMutAssign(target, val)):
-				switch (target.kind) {
-					case EField(obj, _):
-						var tn = unwrapStructName(obj.ty);
-						if (tn != null) disqualified.set(tn, true);
-					case _:
-				}
+				disqualifyFieldChain(target, disqualified);
 				scanExprDisq(target, disqualified, currentStruct);
 				scanExprDisq(val, disqualified, currentStruct);
 			case SExt(RSLetElse(pat, init, elseBody)):
@@ -695,6 +685,8 @@ class RustImmutableRcPass {
 					var tn = unwrapStructName(obj.ty);
 					if (tn != null) disqualified.set(tn, true);
 					cur = obj;
+				case EIndex(recv, _):
+					cur = recv;
 				case EExt(REDeref(inner) | REClone(inner)):
 					cur = inner;
 				case _:
@@ -732,13 +724,8 @@ class RustImmutableRcPass {
 			case ECall(target, args):
 				switch (target) {
 					case TCTMethod(recv, methodName):
-						switch (recv.kind) {
-							case EField(obj, _):
-								var tn = unwrapStructName(obj.ty);
-								if (tn != null && mutatingMethods.exists(methodName)) {
-									disqualified.set(tn, true);
-								}
-							case _:
+						if (mutatingMethods.exists(methodName)) {
+							disqualifyFieldChain(recv, disqualified);
 						}
 						scanExprDisq(recv, disqualified, currentStruct);
 					case TCTClosure(callee):

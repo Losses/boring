@@ -359,7 +359,7 @@ class RustLowerDecl {
 				var tfi = 0;
 				while (tfi < cls.fields.length) {
 					var cf = cls.fields[tfi];
-					if (!cf.isExtern && (thisIfaceMethods.length == 0 || thisIfaceMethods.indexOf(cf.name) >= 0)) {
+					if (!cf.isExtern && (thisIfaceMethods.indexOf(cf.name) >= 0 || (thisIfaceMethods.length == 0 && cf.name != "to_string"))) {
 						switch (cf.kind) {
 							case IFKMethod(func):
 								var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);

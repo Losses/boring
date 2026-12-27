@@ -359,7 +359,36 @@ class RustLowerCallAndHost {
 			case _: null;
 		};
 		if (unaryMethod != null && args.length == 1) {
-			return CoreAst.mkExpr(ECall(TCTMethod(args[0], unaryMethod), []), outTy, span);
+			var a0 = args[0];
+			var f64Ty = TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+			var isIntExpr = switch (a0.kind) {
+				case ELit(TLInt(_, _, _)): true;
+				case _: a0.ty != null && switch (a0.ty) {
+					case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+					case _: false;
+				};
+			};
+			if (isIntExpr) {
+				if (unaryMethod == "floor" || unaryMethod == "ceil" || unaryMethod == "round") {
+					return switch (outTy) {
+						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): a0;
+						case _: CoreAst.mkExpr(ECast(a0, outTy, TCNumeric), outTy, span);
+					};
+				}
+				a0 = CoreAst.mkExpr(ECast(a0, f64Ty, TCNumeric), f64Ty, a0.span);
+			}
+			var callExpr = CoreAst.mkExpr(ECall(TCTMethod(a0, unaryMethod), []), f64Ty, span);
+			if (unaryMethod == "is_nan" || unaryMethod == "is_finite") {
+				return CoreAst.mkExpr(ECall(TCTMethod(a0, unaryMethod), []), outTy, span);
+			}
+			var outIsInt = switch (outTy) {
+				case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+				case _: false;
+			};
+			if (outIsInt) {
+				return CoreAst.mkExpr(ECast(callExpr, outTy, TCNumeric), outTy, span);
+			}
+			return CoreAst.mkExpr(ECall(TCTMethod(a0, unaryMethod), []), outTy, span);
 		}
 		var binaryMethod = switch (memberName) {
 			case "min" | "max" | "atan2": memberName;

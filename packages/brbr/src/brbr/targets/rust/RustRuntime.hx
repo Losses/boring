@@ -421,6 +421,11 @@ impl Process {
         let path = std::env::current_dir().unwrap_or_else(|error| panic!("{}", error));
         UString::from(path.to_string_lossy().as_ref())
     }
+
+    pub fn platform() -> String {
+        let os = std::env::consts::OS;
+        if os == "macos" { "darwin".to_string() } else { os.to_string() }
+    }
 }
 ';
 

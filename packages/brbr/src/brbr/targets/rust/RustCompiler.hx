@@ -322,6 +322,10 @@ class RustCompiler {
 			libLines.push("    pub fn string_tools_ends_with(s: &str, end: &str) -> bool { s.ends_with(end) }");
 			libLines.push("    pub fn string_tools_lpad(s: &str, c: &str, l: i32) -> String { if c.is_empty() { return s.to_string(); } let target = l.max(0) as usize; let mut out = String::new(); let mut cur = s.chars().count(); while cur < target { out.push_str(c); cur += c.chars().count().max(1); } out.push_str(s); out }");
 			libLines.push("    pub fn string_tools_ltrim(s: &str) -> String { s.trim_start().to_string() }");
+			libLines.push("    pub fn string_tools_rtrim(s: &str) -> String { s.trim_end().to_string() }");
+			libLines.push("    pub fn bytes_concat(a: &[u8], b: &[u8]) -> Vec<u8> { let mut out = Vec::with_capacity(a.len() + b.len()); out.extend_from_slice(a); out.extend_from_slice(b); out }");
+			libLines.push("    pub fn bytes_blit(dst: &mut [u8], pos: i32, src: &[u8], srcpos: i32, len: i32) { if len <= 0 || pos < 0 || srcpos < 0 { return; } let (p, sp, n) = (pos as usize, srcpos as usize, len as usize); let count = n.min(dst.len().saturating_sub(p)).min(src.len().saturating_sub(sp)); if count > 0 { let tmp = src[sp..sp + count].to_vec(); dst[p..p + count].copy_from_slice(&tmp); } }");
+			libLines.push("    pub fn bytes_fill(dst: &mut [u8], pos: i32, len: i32, value: i32) { if len <= 0 || pos < 0 { return; } let p = pos as usize; let end = p.saturating_add(len as usize).min(dst.len()); let b = (value & 0xff) as u8; for slot in &mut dst[p..end] { *slot = b; } }");
 			libLines.push("    pub fn string_tools_trim(s: &str) -> String { s.trim().to_string() }");
 			libLines.push("    pub fn string_tools_replace(s: &str, sub: &str, by: &str) -> String { s.replace(sub, by) }");
 			libLines.push("    pub fn string_tools_is_space(s: &str, pos: i32) -> bool { if pos < 0 { return false; } if s.is_ascii() { return s.as_bytes().get(pos as usize).map(|&b| (b as char).is_whitespace()).unwrap_or(false); } s.chars().nth(pos as usize).map(|c| c.is_whitespace()).unwrap_or(false) }");

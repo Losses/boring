@@ -627,6 +627,19 @@ class RustPrinterExpr {
 							} else if (!isRef) {
 								newArgs[0] = "&(" + argStrs[0] + ")";
 							}
+							if (isSortedTable && name == "put" && newArgs.length == 2) {
+								var a1 = args[1];
+								var a1IsRef = switch (a1.kind) {
+									case EExt(RERef(_, _)): true;
+									case _: a1.ty != null && switch (a1.ty) {
+										case TTyExt(RTRef(_, _, _)): true;
+										case _: false;
+									};
+								};
+								if (!a1IsRef && !StringTools.startsWith(StringTools.trim(newArgs[1]), "&")) {
+									newArgs[1] = "&(" + newArgs[1] + ")";
+								}
+							}
 							recvStr + "." + name + "(" + newArgs.join(", ") + ")";
 						} else if (name == "push" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyScalar(TSString): true; case _: false; }) {
 							var a0 = args[0];
@@ -654,6 +667,14 @@ class RustPrinterExpr {
 							recvStr + ".push(" + argStrs[0] + ".clone())";
 						} else if (name == "f64" && args.length == 1 && args[0].ty != null && switch (args[0].ty) { case TTyScalar(TSInt32) | TTyNullable(TTyScalar(TSInt32)): true; case _: false; }) {
 							recvStr + ".f64((" + argStrs[0] + ") as f64)";
+						} else if (name == "get_length" && args.length == 0 && recv.ty != null && switch (recv.ty) { case TTyScalar(TSString): true; case TTyExt(RTRef(_, _, TTyScalar(TSString))): true; case _: false; }) {
+							"(" + recvStr + ".encode_utf16().count() as i32)";
+						} else if (name == "blit" && args.length == 4) {
+							"crate::boring_rt::bytes_blit(&mut (" + recvStr + "), " + argStrs[0] + ", &(" + argStrs[1] + "), " + argStrs[2] + ", " + argStrs[3] + ")";
+						} else if (name == "fill" && args.length == 3) {
+							"crate::boring_rt::bytes_fill(&mut (" + recvStr + "), " + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ")";
+						} else if (name == "exists" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyNamed(mod, rn, _) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case TTyExt(RTRef(_, _, TTyNamed(mod, rn, _))) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case _: false; }) {
+							recvStr + ".contains_key(&(" + argStrs[0] + "))";
 						} else {
 							var recvRoot = switch (recv.kind) {
 								case EIdent(id): id;
@@ -696,7 +717,7 @@ class RustPrinterExpr {
 						if (typeName == "String" && name == "from_char_code") {
 							"crate::boring_rt::str_from_char_code(" + joined + ")";
 						} else if (typeName == "StringTools" && name == "hex") {
-							"crate::boring_rt::string_tools_hex(" + joined + ")";
+							args.length == 1 ? ("crate::boring_rt::string_tools_hex(" + argStrs[0] + ", 0)") : ("crate::boring_rt::string_tools_hex(" + joined + ")");
 						} else if (typeName == "StringTools" && name == "starts_with" && args.length == 2) {
 							"crate::boring_rt::string_tools_starts_with(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
 						} else if (typeName == "StringTools" && name == "ends_with" && args.length == 2) {
@@ -705,6 +726,10 @@ class RustPrinterExpr {
 							"crate::boring_rt::string_tools_lpad(&(" + argStrs[0] + "), &(" + argStrs[1] + "), " + argStrs[2] + ")";
 						} else if (typeName == "StringTools" && name == "ltrim" && args.length == 1) {
 							"crate::boring_rt::string_tools_ltrim(&(" + argStrs[0] + "))";
+						} else if (typeName == "StringTools" && name == "rtrim" && args.length == 1) {
+							"crate::boring_rt::string_tools_rtrim(&(" + argStrs[0] + "))";
+						} else if (typeName == "Bytes" && name == "concat" && args.length == 2) {
+							"crate::boring_rt::bytes_concat(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
 						} else if (typeName == "StringTools" && name == "trim" && args.length == 1) {
 							"crate::boring_rt::string_tools_trim(&(" + argStrs[0] + "))";
 						} else if (typeName == "StringTools" && name == "replace" && args.length == 3) {
