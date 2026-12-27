@@ -2706,19 +2706,19 @@ impl<V: Clone> SortedMapTable<String, V> {
 }
 
 impl<K: Clone + std::fmt::Display, V: Clone + std::fmt::Display> SortedMapTable<K, V> {
-    pub fn to_string(&self) -> UString {
+    pub fn to_string(&self) -> String {
         let keys = self.keys_slice();
         let values = self.values_slice();
-        let mut out = UString::from("{");
+        let mut out = String::from("{");
         let mut i = 0usize;
         while i < keys.len() {
             if i > 0 {
-                out += ", ";
+                out.push_str(", ");
             }
-            out += format!("{}={}", &keys[i], &values[i]).as_str();
+            out.push_str(&format!("{}={}", &keys[i], &values[i]));
             i += 1;
         }
-        out += "}";
+        out.push_str("}");
         out
     }
 }
@@ -3057,18 +3057,18 @@ impl SortedSetTable<String> {
 }
 
 impl<K: Clone + std::fmt::Display> SortedSetTable<K> {
-    pub fn to_string(&self) -> UString {
+    pub fn to_string(&self) -> String {
         let keys = self.keys_slice();
-        let mut out = UString::from("[");
+        let mut out = String::from("[");
         let mut i = 0usize;
         while i < keys.len() {
             if i > 0 {
-                out += ", ";
+                out.push_str(", ");
             }
-            out += format!("{}", &keys[i]).as_str();
+            out.push_str(&format!("{}", &keys[i]));
             i += 1;
         }
-        out += "]";
+        out.push_str("]");
         out
     }
 }
@@ -3306,7 +3306,7 @@ mod sorted_table_sharing_tests {
         assert_eq!(empty.size(), 0);
         assert!(!empty.has(&UString::from("a")));
         assert_eq!(empty.get(&UString::from("a")), None);
-        assert_eq!(empty.to_string(), UString::from("{}"));
+        assert_eq!(empty.to_string(), "{}");
     }
 
     #[test]
@@ -3372,7 +3372,7 @@ mod sorted_table_sharing_tests {
         let empty = SortedTable::sorted_table_set_builder::<i32>(int_cmp()).build();
         assert_eq!(empty.size(), 0);
         assert!(!empty.has(&0));
-        assert_eq!(empty.to_string(), UString::from("[]"));
+        assert_eq!(empty.to_string(), "[]");
     }
 }
 ';

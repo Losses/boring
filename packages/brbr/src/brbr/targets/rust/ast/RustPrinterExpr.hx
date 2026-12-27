@@ -1419,10 +1419,12 @@ class RustPrinterExpr {
 				})) {
 					var wty = switch (left.ty) { case TTyScalar(TSInt64): "i64"; case _: "i32"; };
 					var wfn = op == TBAdd ? "wrapping_add" : (op == TBSub ? "wrapping_sub" : "wrapping_mul");
-					if (leftStr.indexOf(".borrow_mut()") >= 0 && rightStr.indexOf(".borrow_mut()") >= 0) {
-						"{ let __a = " + leftStr + "; let __b = " + rightStr + "; " + wty + "::" + wfn + "(__a, __b) }";
+					var wLeft = printRootExpr(left);
+					var wRight = printRootExpr(right);
+					if (wLeft.indexOf(".borrow_mut()") >= 0 && wRight.indexOf(".borrow_mut()") >= 0) {
+						"{ let __a = " + wLeft + "; let __b = " + wRight + "; " + wty + "::" + wfn + "(__a, __b) }";
 					} else {
-						wty + "::" + wfn + "(" + leftStr + ", " + rightStr + ")";
+						wty + "::" + wfn + "(" + wLeft + ", " + wRight + ")";
 					}
 				} else {
 					leftStr + " " + printBinOp(op) + " " + rightStr;
@@ -1883,6 +1885,18 @@ class RustPrinterExpr {
 					if (isOptTag) {
 						return printRootExpr(arms[0].value);
 					}
+				}
+				var allIntLitArms = arms.length > 0;
+				var hasWild = false;
+				for (arm in arms) {
+					switch (arm.pat) {
+						case PWildcard | PBind(_, _): hasWild = true;
+						case PLit({kind: ELit(TLInt(_, _, _))}):
+						case _: allIntLitArms = false;
+					}
+				}
+				if (allIntLitArms && !hasWild) {
+					parts.push("_ => unreachable!()");
 				}
 				"match " + subjStr + " { " + parts.join(", ") + " }";
 			case REIfExpr(cond, thenExpr, elseExpr):
