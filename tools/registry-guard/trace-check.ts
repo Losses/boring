@@ -107,7 +107,7 @@ function firstTargetCaller(callers: Set<string> | undefined, target: Target): st
  */
 function traceHxml(target: Target): string {
     const lines = projectRootsLines(target)
-        .filter((line) => line.trim() !== "tests.DriverPlanTests");
+        .filter((line) => line.trim() !== "tests.DriverPlanTests" && line.trim() !== "tests.StringCodecTests");
     const dir = join(traceRoot, target);
     mkdirSync(dir, { recursive: true });
     const path = join(dir, "trace.hxml");

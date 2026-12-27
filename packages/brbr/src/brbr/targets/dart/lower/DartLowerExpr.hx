@@ -298,26 +298,36 @@ class DartLowerExpr {
 				}
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 			case BOShl:
-				var raw = CoreAst.mkExpr(EBinary(TBShl, lExpr, rExpr), dTy, span);
+				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var raw = CoreAst.mkExpr(EBinary(TBShl, lBit, rBit), dTy, span);
 				isInt32Signed(ty) ? wrapToSigned32(raw, span) : raw;
 			case BOShr:
-				var lhsShr = isInt32Signed(ty) ? wrapToSigned32(lExpr, lhs.span) : lExpr;
-				CoreAst.mkExpr(EBinary(TBShr, lhsShr, rExpr), dTy, span);
+				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var lhsShr = isInt32Signed(ty) ? wrapToSigned32(lBit, lhs.span) : lBit;
+				CoreAst.mkExpr(EBinary(TBShr, lhsShr, rBit), dTy, span);
 			case BOUShr:
+				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
 				if (isInt32Signed(ty)) {
 					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.int32Type(), lhs.span);
-					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lExpr, mask), dTy, lhs.span);
-					var raw = CoreAst.mkExpr(EBinary(TBUShr, masked, rExpr), dTy, span);
+					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lBit, mask), dTy, lhs.span);
+					var raw = CoreAst.mkExpr(EBinary(TBUShr, masked, rBit), dTy, span);
 					wrapToSigned32(raw, span);
 				} else {
-					CoreAst.mkExpr(EBinary(TBUShr, lExpr, rExpr), dTy, span);
+					CoreAst.mkExpr(EBinary(TBUShr, lBit, rBit), dTy, span);
 				}
 			case BOSub | BOMul:
 				var lArith = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
 				var rArith = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
 				var arithExpr = CoreAst.mkExpr(EBinary(mapBinOp(op), lArith, rArith), dTy, span);
 				isBeepF32Type(ty) ? wrapNarrowF32(arithExpr, span) : arithExpr;
-			case BOEq | BONotEq | BOAnd | BOOr | BOXor:
+			case BOAnd | BOOr | BOXor:
+				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				CoreAst.mkExpr(EBinary(mapBinOp(op), lBit, rBit), dTy, span);
+			case BOEq | BONotEq:
 				var lhsIsNull = switch (lhs.kind) { case EConst(ICNull): true; case _: false; };
 				var rhsIsNull = switch (rhs.kind) { case EConst(ICNull): true; case _: false; };
 				var isNullCmp = lhsIsNull || rhsIsNull;

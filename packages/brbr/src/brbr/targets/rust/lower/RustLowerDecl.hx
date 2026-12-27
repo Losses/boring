@@ -934,19 +934,7 @@ class RustLowerDecl {
 				case _: false;
 			};
 			if (!isUnitRet && body.length > 0) {
-				var lastIdx = body.length - 1;
-				switch (body[lastIdx]) {
-					case SExpr(expr, sp):
-						switch (retType) {
-							case TTyNullable(_):
-								body[lastIdx] = SReturn(wrapOptionExpr(expr), sp);
-							case _:
-								body[lastIdx] = SReturn(expr, sp);
-						}
-					case SIf(cond, thenB, elseB, sp) if (elseB != null):
-						body[lastIdx] = SIf(cond, convertTailExprToReturn(thenB, retType), convertTailExprToReturn(elseB, retType), sp);
-					case _:
-				}
+				body = convertTailExprToReturn(body, retType);
 			}
 		}
 		var fnName = name == "new" ? "new" : RustImports.toSnakeCase(name);
@@ -995,14 +983,22 @@ class RustLowerDecl {
 		var lastIdx = out.length - 1;
 		switch (out[lastIdx]) {
 			case SExpr(expr, sp):
+				var retExpr = switch (expr.kind) {
+					case EExt(REStructEnumMatch(_, _)) if (expr.ty != null && switch (expr.ty) { case TTyScalar(TSVoid | TSUnit): true; case _: false; }):
+						CoreAst.mkExpr(expr.kind, retType, expr.span);
+					case _:
+						expr;
+				};
 				switch (retType) {
 					case TTyNullable(_):
-						out[lastIdx] = SReturn(wrapOptionExpr(expr), sp);
+						out[lastIdx] = SReturn(wrapOptionExpr(retExpr), sp);
 					case _:
-						out[lastIdx] = SReturn(expr, sp);
+						out[lastIdx] = SReturn(retExpr, sp);
 				}
 			case SIf(cond, thenB, elseB, sp) if (elseB != null):
 				out[lastIdx] = SIf(cond, convertTailExprToReturn(thenB, retType), convertTailExprToReturn(elseB, retType), sp);
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(convertTailExprToReturn(inner, retType), sp);
 			case _:
 		}
 		return out;

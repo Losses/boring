@@ -945,6 +945,31 @@ class RustBorrowRewritePass {
 		return found;
 	}
 
+	static function findFreeFuncEntry(
+		entries:Array<RewriteEntry>,
+		modName:Null<String>,
+		callerModule:String,
+		name:String
+	):Null<RewriteEntry> {
+		if (modName != null) {
+			var exact = findEntry(entries, modName, null, true, name);
+			if (exact != null) return exact;
+		}
+		var local = findEntry(entries, callerModule, null, true, name);
+		if (local != null) return local;
+		var found:Null<RewriteEntry> = null;
+		var i = 0;
+		while (i < entries.length) {
+			var e = entries[i];
+			if (e.isStatic && e.ownerName == null && e.name == name) {
+				if (found != null) return null;
+				found = e;
+			}
+			i = i + 1;
+		}
+		return found;
+	}
+
 	static function containsInt(arr:Array<Int>, value:Int):Bool {
 		var i = 0;
 		while (i < arr.length) {
@@ -3572,8 +3597,8 @@ class RustBorrowRewritePass {
 					case TCTStaticMethod(cls, fn):
 						var callEntry = findEntry(entries, null, cls, true, fn);
 						orCheckCallArgs(args, callEntry, name, moduleName, entries);
-					case TCTFreeFunc(fn, _):
-						var callEntry = findEntry(entries, moduleName, null, true, fn);
+					case TCTFreeFunc(fn, modName):
+						var callEntry = findFreeFuncEntry(entries, modName, moduleName, fn);
 						orCheckCallArgs(args, callEntry, name, moduleName, entries);
 					case TCTClosure(c):
 						orExprAllowsOptionRef(c, name, moduleName, entries, false)
@@ -4035,7 +4060,7 @@ class RustBorrowRewritePass {
 				var callEntry:Null<RewriteEntry> = switch (target) {
 					case TCTMethod(_, m): findUniqueMethodEntry(entries, m);
 					case TCTStaticMethod(cls, fn): findEntry(entries, null, cls, true, fn);
-					case TCTFreeFunc(fn, _): findEntry(entries, moduleName, null, true, fn);
+					case TCTFreeFunc(fn, modName): findFreeFuncEntry(entries, modName, moduleName, fn);
 					case _: null;
 				};
 				ECall(nt, orRewriteCallArgs(args, callEntry, moduleName, entries, optRefParams, borrowedBindings));

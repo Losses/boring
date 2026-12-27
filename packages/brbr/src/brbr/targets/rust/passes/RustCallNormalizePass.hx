@@ -138,6 +138,8 @@ class RustCallNormalizePass {
 						structFields.set(edecl.name + "::" + v.name, vfMap);
 					}
 				}
+			case DFunc(fn):
+				staticSigs.set("::" + fn.name, sigOfParams(fn.params));
 			case DExt(RDAttr(_, inner)):
 				collectDecl(inner, staticSigs, methodSigs);
 			case DExt(RDImplBlock(typeName, _, methods, _)):
@@ -2497,6 +2499,8 @@ class RustCallNormalizePass {
 					case _:
 				}
 				var sig:Null<Array<ParamSig>> = switch (rTarget) {
+					case TCTFreeFunc(fn, _):
+						staticSigs.get("::" + fn);
 					case TCTStaticMethod(cls, fn):
 						if (!staticSigs.exists(cls + "::" + fn) && staticSigs.exists(cls + "_Impl_::" + fn)) {
 							rTarget = TCTStaticMethod(cls + "_Impl_", fn);
