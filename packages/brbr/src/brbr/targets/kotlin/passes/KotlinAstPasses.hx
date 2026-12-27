@@ -2018,6 +2018,91 @@ class KotlinAstPasses {
 		return {retType: nextRet, body: out};
 	}
 
+
+	private static function removeDirectlyDereferencedFields(
+		st:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		widened:haxe.ds.StringMap<Bool>
+	):Void {
+		switch (st) {
+			case SLocal(_, _, _, init, _) if (init != null):
+				removeDereferencedFieldsInExpr(init, widened);
+			case SAssign(lhs, _, rhs, _):
+				removeDereferencedFieldsInExpr(lhs, widened);
+				removeDereferencedFieldsInExpr(rhs, widened);
+			case SExpr(e, _):
+				removeDereferencedFieldsInExpr(e, widened);
+			case SReturn(e, _) if (e != null):
+				removeDereferencedFieldsInExpr(e, widened);
+			case SIf(cond, thenB, elseB, _):
+				removeDereferencedFieldsInExpr(cond, widened);
+				for (x in thenB) removeDirectlyDereferencedFields(x, widened);
+				if (elseB != null) for (x in elseB) removeDirectlyDereferencedFields(x, widened);
+			case SWhile(cond, body, _):
+				removeDereferencedFieldsInExpr(cond, widened);
+				for (x in body) removeDirectlyDereferencedFields(x, widened);
+			case SBlock(body, _):
+				for (x in body) removeDirectlyDereferencedFields(x, widened);
+			case SForIter(_, iter, body, _):
+				removeDereferencedFieldsInExpr(iter, widened);
+				for (x in body) removeDirectlyDereferencedFields(x, widened);
+			case SForRange(_, start, end, _, body, _):
+				removeDereferencedFieldsInExpr(start, widened);
+				removeDereferencedFieldsInExpr(end, widened);
+				for (x in body) removeDirectlyDereferencedFields(x, widened);
+			case SSwitch(subj, arms, def, _):
+				removeDereferencedFieldsInExpr(subj, widened);
+				for (a in arms) for (x in a.body) removeDirectlyDereferencedFields(x, widened);
+				if (def != null) for (x in def) removeDirectlyDereferencedFields(x, widened);
+			case _:
+		}
+	}
+
+	private static function removeDereferencedFieldsInExpr(
+		e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		widened:haxe.ds.StringMap<Bool>
+	):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case ECall(TCTMethod(recv, _), args):
+				switch (recv.kind) {
+					case EField({kind: EIdent("this")}, fn): widened.remove(fn);
+					case _: removeDereferencedFieldsInExpr(recv, widened);
+				}
+				for (a in args) removeDereferencedFieldsInExpr(a, widened);
+			case ECall(TCTFreeFunc(_, _) | TCTNew(_, _), args):
+				for (a in args) removeDereferencedFieldsInExpr(a, widened);
+			case ECall(TCTStaticMethod(_, _), args):
+				for (a in args) removeDereferencedFieldsInExpr(a, widened);
+			case ECall(TCTClosure(callee), args):
+				removeDereferencedFieldsInExpr(callee, widened);
+				for (a in args) removeDereferencedFieldsInExpr(a, widened);
+			case EField(recv, _):
+				switch (recv.kind) {
+					case EField({kind: EIdent("this")}, fn): widened.remove(fn);
+					case _: removeDereferencedFieldsInExpr(recv, widened);
+				}
+			case EIndex(arr, idx):
+				switch (arr.kind) {
+					case EField({kind: EIdent("this")}, fn): widened.remove(fn);
+					case _: removeDereferencedFieldsInExpr(arr, widened);
+				}
+				removeDereferencedFieldsInExpr(idx, widened);
+			case EBinary(_, l, r):
+				removeDereferencedFieldsInExpr(l, widened);
+				removeDereferencedFieldsInExpr(r, widened);
+			case EUnary(_, x):
+				removeDereferencedFieldsInExpr(x, widened);
+			case ECond(c, t, f):
+				removeDereferencedFieldsInExpr(c, widened);
+				removeDereferencedFieldsInExpr(t, widened);
+				removeDereferencedFieldsInExpr(f, widened);
+			case EBlockExpr(stmts, tail):
+				for (x in stmts) removeDirectlyDereferencedFields(x, widened);
+				if (tail != null) removeDereferencedFieldsInExpr(tail, widened);
+			case _:
+		}
+	}
+
 	private static function widenNullableCtorFields(
 		ctor:Null<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
 		fields:Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
@@ -2066,6 +2151,48 @@ class KotlinAstPasses {
 		if (!widened.keys().hasNext()) {
 			return {ctor: ctor, fields: fields, methods: methods};
 		}
+		// Do not widen fields that methods dereference directly without a null check
+		// (outside the single-expression SReturn(this.f.m(...)) wrapper handled below).
+		for (m in methods) {
+			if (m.body != null) {
+				for (st in m.body) {
+					var skipRoot = switch (st) {
+						case SReturn(val, _) if (val != null):
+							switch (val.kind) {
+								case ECall(TCTMethod(recv, _), _):
+									switch (recv.kind) {
+										case EField({kind: EIdent("this")}, fn) if (widened.exists(fn)): true;
+										case _: false;
+									}
+								case _: false;
+							}
+						case _: false;
+					};
+					if (!skipRoot) {
+						removeDirectlyDereferencedFields(st, widened);
+					}
+				}
+			}
+		}
+		if (!widened.keys().hasNext()) {
+			return {ctor: ctor, fields: fields, methods: methods};
+		}
+		// Filter ctor body rewrites to only fields that remained widened.
+		var finalCtorBody = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (i in 0...ctor.body.length) {
+			var orig = ctor.body[i];
+			var rewritten = nextCtorBody[i];
+			var keepRewrite = switch (orig) {
+				case SAssign(lhs, null, {kind: EExt(KENotNull(_))}, _):
+					switch (lhs.kind) {
+						case EField({kind: EIdent("this")}, fn): widened.exists(fn);
+						case _: true;
+					}
+				case _: true;
+			};
+			finalCtorBody.push(keepRewrite ? rewritten : orig);
+		}
+		nextCtorBody = finalCtorBody;
 		var nextFields = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		for (f in fields) {
 			if (widened.exists(f.name) && isKotlinNonNullTy(f.ty)) {

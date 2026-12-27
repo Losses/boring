@@ -298,9 +298,9 @@ class KotlinLowerControlAndDecl {
 						CoreAst.mkExpr(ECall(TCTMethod(aOrd, "compareTo"), [bOrd]), CoreAst.int32Type(), sf.span);
 					case TClass("Array", _)
 						| TAbstract("haxe.ds.ReadOnlyArray" | "ReadOnlyArray" | "std.ReadOnlyArray", _, _):
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.SortedTable.compareLists", null), [aField, bField]), CoreAst.int32Type(), sf.span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinLowerExpr.rtHelper("SortedTable.compareLists"), null), [aField, bField]), CoreAst.int32Type(), sf.span);
 					case TNull(_):
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.SortedTable.compareNullable", null), [aField, bField]), CoreAst.int32Type(), sf.span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinLowerExpr.rtHelper("SortedTable.compareNullable"), null), [aField, bField]), CoreAst.int32Type(), sf.span);
 					case _:
 						CoreAst.mkExpr(ECall(TCTMethod(aField, "compareTo"), [bField]), CoreAst.int32Type(), sf.span);
 				};

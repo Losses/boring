@@ -60,9 +60,12 @@ class KotlinAstPipeline {
 	):TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var ctx = buildCtx(view, ownership, float32);
 		var prevFloatBits = KotlinLowerExpr.activeFloatBits;
+		var prevRuntimePkg = KotlinLowerExpr.activeRuntimePackage;
 		KotlinLowerExpr.activeFloatBits = float32 ? 32 : 64;
+		KotlinLowerExpr.activeRuntimePackage = (runtimePackage != null && runtimePackage != "") ? runtimePackage : "boring.runtime";
 		var file = KotlinLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
 		KotlinLowerExpr.activeFloatBits = prevFloatBits;
+		KotlinLowerExpr.activeRuntimePackage = prevRuntimePkg;
 		var imports = collectCrossPackageImports(mod, view, plan, runtimePackage);
 		return {
 			moduleName: file.moduleName,

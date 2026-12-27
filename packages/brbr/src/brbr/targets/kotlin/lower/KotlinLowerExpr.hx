@@ -2640,7 +2640,7 @@ class KotlinLowerExpr {
 				return upper;
 			}
 			if (methodName == "fastCodeAt" && kArgs.length >= 2) {
-				return CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.fastCodeAt", null), [kArgs[0], kArgs[1]]), CoreAst.int32Type(), span);
+				return CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.fastCodeAt"), null), [kArgs[0], kArgs[1]]), CoreAst.int32Type(), span);
 			}
 		}
 		if (typeName == "haxe.Log" || typeName == "Log") {
@@ -3145,23 +3145,23 @@ class KotlinLowerExpr {
 					}
 				case "charCodeAt":
 					if (kArgs.length > 0) {
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.charCodeAt", null), [recv, kArgs[0]]), CoreAst.nullableType(CoreAst.int32Type()), span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.charCodeAt"), null), [recv, kArgs[0]]), CoreAst.nullableType(CoreAst.int32Type()), span);
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "charCodeAt"), kArgs), kTy, span);
 					}
 				case "substr":
 					if (kArgs.length >= 2) {
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.substr", null), [recv, kArgs[0], kArgs[1]]), kTy, span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.substr"), null), [recv, kArgs[0], kArgs[1]]), kTy, span);
 					} else if (kArgs.length == 1) {
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.substr", null), [recv, kArgs[0]]), kTy, span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.substr"), null), [recv, kArgs[0]]), kTy, span);
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), kArgs), kTy, span);
 					}
 				case "substring":
 					if (kArgs.length >= 2) {
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.substring", null), [recv, kArgs[0], kArgs[1]]), kTy, span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.substring"), null), [recv, kArgs[0], kArgs[1]]), kTy, span);
 					} else if (kArgs.length == 1) {
-						CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.substring", null), [recv, kArgs[0]]), kTy, span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.substring"), null), [recv, kArgs[0]]), kTy, span);
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "substring"), kArgs), kTy, span);
 					}
@@ -3469,7 +3469,7 @@ class KotlinLowerExpr {
 				}
 			case "parseInt":
 				if (kArgs.length > 0) {
-					CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.parseInt", null), [kArgs[0]]), kTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.parseInt"), null), [kArgs[0]]), kTy, span);
 				} else {
 					CoreAst.mkExpr(ELit(TLNull), kTy, span);
 				}
@@ -3479,7 +3479,7 @@ class KotlinLowerExpr {
 					case _: activeFloatBits;
 				};
 				var fTy = CoreAst.floatType(bits, FRValue);
-				var fnName = bits == 32 ? "boring.runtime.FPHelper.parseFloat32" : "boring.runtime.FPHelper.parseFloat";
+				var fnName = bits == 32 ? rtHelper("FPHelper.parseFloat32") : rtHelper("FPHelper.parseFloat");
 				if (kArgs.length > 0) {
 					CoreAst.mkExpr(ECall(TCTFreeFunc(fnName, null), [kArgs[0]]), fTy, span);
 				} else {
@@ -3632,7 +3632,7 @@ class KotlinLowerExpr {
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		switch (expr.ty) {
 			case TTyFloat(_, _):
-				return CoreAst.mkExpr(ECall(TCTFreeFunc("boring.runtime.FPHelper.formatFloat", null), [expr]), CoreAst.stringType(), span);
+				return CoreAst.mkExpr(ECall(TCTFreeFunc(rtHelper("FPHelper.formatFloat"), null), [expr]), CoreAst.stringType(), span);
 			case TTyNamed(_, "HashMap" | "MutableMap" | "Map", _):
 				return CoreAst.mkExpr(ELit(TLString("{}")), CoreAst.stringType(), span);
 			case _:
@@ -3717,6 +3717,12 @@ class KotlinLowerExpr {
 	}
 
 	public static var activeFloatBits:Int = 64;
+	public static var activeRuntimePackage:String = "boring.runtime";
+
+	public static function rtHelper(name:String):String {
+		var pkg = (activeRuntimePackage != null && activeRuntimePackage != "") ? activeRuntimePackage : "boring.runtime";
+		return pkg + "." + name;
+	}
 
 	public static function floatBitsForType(ty:Null<IrType>, role:FloatRole):Int {
 		if (ty != null) {

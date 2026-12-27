@@ -191,7 +191,7 @@ class RustLowerDecl {
 		if (hasMeta(cls.meta, ":test")) {
 			return [lowerTestSuite(cls, ctx)];
 		}
-		if (cls.classKind == CKTopLevel) {
+		if (cls.classKind == CKTopLevel || isTopLevelStaticNamespace(cls)) {
 			return lowerTopLevelClass(cls, ctx);
 		}
 
@@ -281,6 +281,7 @@ class RustLowerDecl {
 		}
 
 		var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var topLevelMethods:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var staticVars:Array<IrField> = [];
 		var si = 0;
 		while (si < cls.statics.length) {
@@ -290,8 +291,13 @@ class RustLowerDecl {
 					case IFKVar(_, _):
 						staticVars.push(sf);
 					case IFKMethod(func):
-						var sTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
-						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx, sf.meta));
+						if (hasMeta(sf.meta, ":topLevel") || hasMeta(sf.meta, ":free")) {
+							var fnTps = collectFuncTypeParams(func, [], ctx);
+							topLevelMethods.push(DFunc(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, fnTps, ctx, sf.meta)));
+						} else {
+							var sTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+							staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx, sf.meta));
+						}
 				}
 			}
 			si = si + 1;
@@ -448,6 +454,9 @@ class RustLowerDecl {
 			derives.push("Hash");
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
+		for (tlm in topLevelMethods) {
+			out.push(tlm);
+		}
 		if (allFieldsHashWithFloatBits) {
 			var hashFields:Array<{name:String, ty:TType<RustTyExt>}> = [];
 			for (cf in cls.fields) {
@@ -1521,6 +1530,31 @@ class RustLowerDecl {
 			i = i + 1;
 		}
 		return out;
+	}
+
+
+	static function isTopLevelStaticNamespace(cls:IrClassDecl):Bool {
+		if (cls.ctor != null || cls.superClass != null || cls.interfaces.length > 0 || cls.fields.length > 0) {
+			return false;
+		}
+		if (cls.statics.length == 0) {
+			return false;
+		}
+		var sawTopLevel = false;
+		for (sf in cls.statics) {
+			if (sf.isExtern) continue;
+			switch (sf.kind) {
+				case IFKMethod(_):
+					if (hasMeta(sf.meta, ":topLevel") || hasMeta(sf.meta, ":free")) {
+						sawTopLevel = true;
+					} else {
+						return false;
+					}
+				case IFKVar(_, _):
+					return false;
+			}
+		}
+		return sawTopLevel;
 	}
 
 	static function lowerTopLevelClass(
