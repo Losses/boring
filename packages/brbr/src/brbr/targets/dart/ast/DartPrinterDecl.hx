@@ -112,7 +112,7 @@ class DartPrinterDecl {
 		if (decl.isDataClass && !isSealedVariant) {
 			for (f in decl.fields) {
 				if (!f.isStatic) {
-					dataClassEqFields.push(f.name);
+					dataClassEqFields.push(f.name == "base" ? "base_" : f.name);
 				}
 			}
 		}
@@ -625,6 +625,45 @@ class DartPrinterDecl {
 				w.writeln("sealed class " + name + tp + " {");
 				w.indent();
 				w.writeln("const " + name + "();");
+				if (variants.length > 0) {
+					w.writeln("int get index => switch (this) {");
+					w.indent();
+					for (vi in 0...variants.length) {
+						w.writeln(variants[vi].name + "() => " + Std.string(vi) + ",");
+					}
+					w.dedent();
+					w.writeln("};");
+					var fieldNames = new Array<String>();
+					var skipFields = ["index", "hashCode", "runtimeType", "toString", "noSuchMethod"];
+					for (v in variants) {
+						for (f in v.fields) {
+							if (skipFields.indexOf(f.name) < 0 && fieldNames.indexOf(f.name) < 0) {
+								fieldNames.push(f.name);
+							}
+						}
+					}
+					for (fn in fieldNames) {
+						var matching = new Array<String>();
+						for (v in variants) {
+							for (f in v.fields) {
+								if (f.name == fn) {
+									matching.push(v.name);
+									break;
+								}
+							}
+						}
+						w.writeln("dynamic get " + fn + " => switch (this) {");
+						w.indent();
+						for (vn in matching) {
+							w.writeln(vn + "(" + fn + ": final __v) => __v,");
+						}
+						if (matching.length < variants.length) {
+							w.writeln("_ => null,");
+						}
+						w.dedent();
+						w.writeln("};");
+					}
+				}
 				w.dedent();
 				w.writeln("}");
 				for (variant in variants) {

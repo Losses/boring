@@ -59,15 +59,10 @@ class TsLowerType {
 				var i = 0;
 				while (i < args.length) {
 					var a = args[i];
-					var argIsNullable = switch (a.ty) {
-						case TNull(_): true;
-						case TAbstract(afn, _, _) if (afn == "Null" || afn == "StdTypes.Null"): true;
-						case _: false;
-					};
 					fnParams.push({
 						name: a.name != "" ? a.name : null,
 						ty: lowerType(a.ty),
-						isOptional: a.isOptional && argIsNullable
+						isOptional: a.isOptional
 					});
 					i = i + 1;
 				}

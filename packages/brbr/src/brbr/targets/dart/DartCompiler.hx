@@ -51,6 +51,13 @@ class DartCompiler {
 		"Sha256",
 		"BytesBuffer",
 		"Fs",
+		"Env",
+		"HostIo",
+		"Process",
+		"ProcessEnv",
+		"ProcessResult",
+		"Lambda",
+		"Graphemes",
 		"Test"
 	];
 
@@ -300,6 +307,13 @@ class DartCompiler {
 				|| (containsWord(body, "Sha256") && rtHideNames.indexOf("Sha256") < 0)
 				|| (containsWord(body, "BytesBuffer") && rtHideNames.indexOf("BytesBuffer") < 0)
 				|| (containsWord(body, "Fs") && rtHideNames.indexOf("Fs") < 0)
+				|| (containsWord(body, "Env") && rtHideNames.indexOf("Env") < 0)
+				|| (containsWord(body, "HostIo") && rtHideNames.indexOf("HostIo") < 0)
+				|| (containsWord(body, "Process") && rtHideNames.indexOf("Process") < 0)
+				|| (containsWord(body, "ProcessEnv") && rtHideNames.indexOf("ProcessEnv") < 0)
+				|| (containsWord(body, "ProcessResult") && rtHideNames.indexOf("ProcessResult") < 0)
+				|| (containsWord(body, "Lambda") && rtHideNames.indexOf("Lambda") < 0)
+				|| (containsWord(body, "Graphemes") && rtHideNames.indexOf("Graphemes") < 0)
 				|| (containsWord(body, "Test") && rtHideNames.indexOf("Test") < 0);
 			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
@@ -406,7 +420,7 @@ class DartCompiler {
 
 		// Emit runtime.dart (and test_host.dart if needed).
 		if (emitDir != null && (anyRuntime || anyPlatformHost || testEntries.length > 0)) {
-			var rtBody = HEADER + "\nimport 'dart:io';\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
+			var rtBody = HEADER + "\nimport 'dart:io';\nimport 'dart:io' as io;\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
 			sink.write(rtPath, rtBody);
 
 			if (testEntries.length > 0 || anyRuntimeTest) {

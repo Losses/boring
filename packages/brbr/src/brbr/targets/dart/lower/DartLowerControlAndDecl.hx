@@ -1063,6 +1063,13 @@ class DartLowerControlAndDecl {
 			}
 		}
 		var loweredCond = ctx.lowerExpr(cond);
+		if (isNullableIrType(cond.ty)) {
+			loweredCond = CoreAst.mkExpr(
+				EBinary(TBEq, loweredCond, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), span)),
+				CoreAst.boolType(),
+				span
+			);
+		}
 		if (isDoWhile) {
 			return SDoWhile(bodyStmts, loweredCond, span);
 		}
@@ -1794,6 +1801,7 @@ class DartLowerControlAndDecl {
 		};
 		var retIsFloat = switch (retTy) {
 			case TTyFloat(_, _): true;
+			case TTyNullable(TTyFloat(_, _)): true;
 			case _: false;
 		};
 		var valIsNullable = switch (val.ty) {
@@ -1818,7 +1826,7 @@ class DartLowerControlAndDecl {
 		if (retIsFloat && valIsInt) {
 			return CoreAst.mkExpr(ECall(TCTMethod(val, "toDouble"), []), retTy, val.span);
 		}
-		if (retIsFloat) {
+		if (retIsFloat || !retIsNullable) {
 			switch (val.kind) {
 				case ECond(c, t, el):
 					var nt = coerceReturnExpr(t, retTy);
@@ -1826,6 +1834,54 @@ class DartLowerControlAndDecl {
 					if (nt != t || ne != el) {
 						return CoreAst.mkExpr(ECond(c, nt, ne), retTy, val.span);
 					}
+				case EBlockExpr(bstmts, null) if (!retIsNullable && bstmts.length > 0):
+					var isResultRet = switch (retTy) {
+						case TTyResult(_, _) | TTyNamed(_, "BoringResult", _): true;
+						case _: false;
+					};
+					var lastSt = bstmts[bstmts.length - 1];
+					var needsThrow = switch (lastSt) {
+						case SIf(_, _, _, _): true;
+						case _: false;
+					};
+					if (needsThrow) {
+						var newB = bstmts.copy();
+						var errExpr = CoreAst.mkExpr(
+							ECall(TCTNew("StateError", []), [CoreAst.mkExpr(ELit(TLString("unreachable")), CoreAst.stringType(), val.span)]),
+							CoreAst.voidType(),
+							val.span
+						);
+						newB.push(SThrow(errExpr, val.span));
+						val = CoreAst.mkExpr(EBlockExpr(newB, null), retTy, val.span);
+					}
+					if (isResultRet) {
+						return CoreAst.mkExpr(ECast(val, retTy, TCDowncast), retTy, val.span);
+					}
+					if (needsThrow) {
+						return val;
+					}
+				case EBlockExpr(bstmts, btail) if (!retIsNullable && btail != null && btail.kind.match(ELit(TLNull))):
+					var newB = bstmts.copy();
+					if (newB.length > 0) {
+						switch (newB[newB.length - 1]) {
+							case SIf(ic, itb, ieb, isp) if (itb.length > 0):
+								var nt = itb.copy();
+								switch (nt[nt.length - 1]) {
+									case SExpr(e, esp):
+										nt[nt.length - 1] = SReturn(e, esp);
+										newB[newB.length - 1] = SIf(ic, nt, ieb, isp);
+									case _:
+								}
+							case _:
+						}
+					}
+					var errExpr = CoreAst.mkExpr(
+						ECall(TCTNew("StateError", []), [CoreAst.mkExpr(ELit(TLString("unreachable")), CoreAst.stringType(), val.span)]),
+						CoreAst.voidType(),
+						val.span
+					);
+					newB.push(SThrow(errExpr, val.span));
+					return CoreAst.mkExpr(EBlockExpr(newB, null), retTy, val.span);
 				case _:
 			}
 		}
@@ -1853,6 +1909,9 @@ class DartLowerControlAndDecl {
 					SForRange(item, s, e, inc, coerceReturnsInStmts(b, retTy), sp);
 				case SBlock(inner, sp):
 					SBlock(coerceReturnsInStmts(inner, retTy), sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var newArms = [for (arm in arms) {pattern: arm.pattern, guard: arm.guard, body: coerceReturnsInStmts(arm.body, retTy)}];
+					SExt(DSSwitchPattern(subj, newArms, def != null ? coerceReturnsInStmts(def, retTy) : null));
 				case STryCatch(tb, cn, ct, cb, fb, sp):
 					STryCatch(
 						coerceReturnsInStmts(tb, retTy),
@@ -2926,19 +2985,82 @@ class DartLowerControlAndDecl {
 		return s.charAt(0).toUpperCase() + s.substr(1);
 	}
 
+	static function findRecordFieldTypesByShortName(
+		shortTyName:String,
+		view:Null<brbr.ir.IrView>
+	):Null<Array<{name:String, targetName:String}>> {
+		if (view == null || view.program == null) {
+			return null;
+		}
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDTypedef(td) if (td.name == shortTyName || shortName(td.fullName) == shortTyName):
+						var cur:Null<IrType> = td.target;
+						var guard = 0;
+						while (cur != null && guard < 8) {
+							guard = guard + 1;
+							switch (cur) {
+								case TNull(inner) | TTypeRef(inner): cur = inner;
+								case TTypedef(_, _, _, inner): cur = inner;
+								case TAnon(_, afs):
+									var out = new Array<{name:String, targetName:String}>();
+									for (af in afs) {
+										var fCur:Null<IrType> = af.ty;
+										var fg = 0;
+										while (fCur != null && fg < 4) {
+											fg = fg + 1;
+											switch (fCur) {
+												case TNull(inner) | TTypeRef(inner): fCur = inner;
+												case TTypedef(_, ffn, _, _):
+													out.push({name: af.name, targetName: shortName(ffn)});
+													fCur = null;
+												case _:
+													fCur = null;
+											}
+										}
+									}
+									return out;
+								case _:
+									cur = null;
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return null;
+	}
+
 	static function rewriteAnonStructInExpr(
 		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
-		targetName:String
+		targetName:String,
+		?view:brbr.ir.IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		if (StringTools.startsWith(targetName, "AnonStruct_")) {
 			return e;
 		}
 		return switch (e.kind) {
 			case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
-				CoreAst.mkExpr(ERecordLit(targetName, rfields), e.ty, e.span);
+				var ftList = findRecordFieldTypesByShortName(targetName, view);
+				var newFields = if (ftList != null) {
+					[for (rf in rfields) {
+						var nv = rf.value;
+						for (ft in ftList) {
+							if (ft.name == rf.name) {
+								nv = rewriteAnonStructInExpr(rf.value, ft.targetName, view);
+								break;
+							}
+						}
+						{name: rf.name, value: nv};
+					}];
+				} else {
+					rfields;
+				};
+				CoreAst.mkExpr(ERecordLit(targetName, newFields), e.ty, e.span);
 			case ECond(c, t, el):
-				var nt = rewriteAnonStructInExpr(t, targetName);
-				var nel = rewriteAnonStructInExpr(el, targetName);
+				var nt = rewriteAnonStructInExpr(t, targetName, view);
+				var nel = rewriteAnonStructInExpr(el, targetName, view);
 				(nt != t || nel != el) ? CoreAst.mkExpr(ECond(c, nt, nel), e.ty, e.span) : e;
 			case _: e;
 		};
@@ -3264,7 +3386,7 @@ class DartLowerControlAndDecl {
 							case _: null;
 						};
 						if (targetName != null) {
-							newInit = rewriteAnonStructInExpr(newInit, targetName);
+							newInit = rewriteAnonStructInExpr(newInit, targetName, view);
 						}
 						switch [newTy, newInit.kind] {
 							case [TTyArray(et, _), EArrayLit(elems)] if (elems.length >= 2):
@@ -3321,7 +3443,7 @@ class DartLowerControlAndDecl {
 							case _: null;
 						};
 						if (targetName != null) {
-							nr = rewriteAnonStructInExpr(nr, targetName);
+							nr = rewriteAnonStructInExpr(nr, targetName, view);
 						}
 					}
 					out.push(SAssign(lhs, op, nr, sp));

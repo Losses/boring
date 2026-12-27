@@ -72,6 +72,8 @@ class BoringException implements Exception {
   final BoringException? previous;
 
   BoringException(this.message, {this.previous});
+
+  String get_message() => message;
 }
 
 /// Runtime toggle controlling whether BoringThrownErr captures StackTrace.current.
@@ -105,8 +107,10 @@ class BoringThrownErr implements Exception {
 /// Materialized representation used only when std.Result escapes return position.
 sealed class BoringResult<T, E> {
   const BoringResult();
-  int get index => this is BoringOk ? 0 : 1;
-  T get arg0 => (this as BoringOk<T, E>).value;
+  int get index => this is BoringOk<T, E> ? 0 : 1;
+  dynamic get arg0 => this is BoringOk<T, E> ? (this as BoringOk<T, E>).value : (this as BoringErr<T, E>).error;
+  dynamic get value => (this as BoringOk<T, E>).value;
+  dynamic get error => (this as BoringErr<T, E>).error;
 }
 
 final class BoringOk<T, E> extends BoringResult<T, E> {
@@ -884,10 +888,20 @@ class Int64 {
   static int ofInt(int value) => value;
   static int add(int a, int b) => a + b;
   static int sub(int a, int b) => a - b;
+  static int mul(int a, int b) => a * b;
+  static int and(int a, int b) => a & b;
+  static int or(int a, int b) => a | b;
+  static int xor(int a, int b) => a ^ b;
+  static int complement(int x) => ~x;
+  static bool eq(int a, int b) => a == b;
+  static bool lt(int a, int b) => a < b;
+  static bool lte(int a, int b) => a <= b;
   static bool gte(int a, int b) => a >= b;
   static int shl(int x, int n) => x << n;
   static int shr(int x, int n) => x >> n;
   static int ushr(int x, int n) => x >>> n;
+  static int getLow(int x) => get_low(x);
+  static int getHigh(int x) => get_high(x);
 
   static int get_low(int x) {
     final bytes = ByteData(8);
@@ -1021,14 +1035,231 @@ class Fs {
       return BoringErr<List<String>, String>(e.toString());
     }
   }
+
+  static BoringResult<bool, String> appendText(String path, String text) {
+    try {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(text, mode: FileMode.append);
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> deleteFile(String path) {
+    try {
+      File(path).deleteSync();
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> deleteTree(String path) {
+    try {
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        return const BoringOk<bool, String>(true);
+      }
+      if (type == FileSystemEntityType.directory) {
+        Directory(path).deleteSync(recursive: true);
+      } else {
+        File(path).deleteSync();
+      }
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> rename(String fromPath, String toPath) {
+    try {
+      final type = FileSystemEntity.typeSync(fromPath, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        Directory(fromPath).renameSync(toPath);
+      } else {
+        File(fromPath).renameSync(toPath);
+      }
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+}
+
+class ProcessEnv {
+  final String name;
+  final String value;
+  const ProcessEnv({required this.name, required this.value});
+}
+
+class ProcessResult {
+  final int code;
+  final String stdout;
+  final String stderr;
+  const ProcessResult({required this.code, required this.stdout, required this.stderr});
 }
 
 Never _boringProcessExit(int code) => exit(code);
+
+ProcessResult _boringProcessRun(String command, List<String> args, String cwd, List<ProcessEnv> env) {
+  final envMap = <String, String>{};
+  for (final entry in env) {
+    envMap[entry.name] = entry.value;
+  }
+  final res = io.Process.runSync(
+    command,
+    args,
+    workingDirectory: cwd.isEmpty ? null : cwd,
+    environment: envMap.isEmpty ? null : envMap,
+  );
+  return ProcessResult(
+    code: res.exitCode,
+    stdout: res.stdout is String ? res.stdout as String : res.stdout.toString(),
+    stderr: res.stderr is String ? res.stderr as String : res.stderr.toString(),
+  );
+}
+
+class HostIo {
+  static void error(String msg) => stderr.writeln(msg);
+  static void print_(String msg) => stdout.writeln(msg);
+}
 
 class Process {
   static List<String> args() => List<String>.from(Platform.executableArguments);
   static Never exit(int code) => _boringProcessExit(code);
   static String cwd() => Directory.current.path;
+
+  static String platform() {
+    if (Platform.isMacOS) return 'darwin';
+    if (Platform.isWindows) return 'windows';
+    return 'linux';
+  }
+
+  static ProcessResult run(String command, List<String> args, String cwd, List<ProcessEnv> env) =>
+      _boringProcessRun(command, args, cwd, env);
+}
+
+class Env {
+  static final Map<String, String> _overrides = <String, String>{};
+  static final Set<String> _removed = <String>{};
+
+  static String? get(String key) {
+    if (_removed.contains(key)) return null;
+    final v = _overrides[key];
+    if (v != null) return v;
+    return Platform.environment[key];
+  }
+
+  static void set_(String key, String value) {
+    _removed.remove(key);
+    _overrides[key] = value;
+  }
+
+  static void remove(String key) {
+    _overrides.remove(key);
+    _removed.add(key);
+  }
+}
+
+class Lambda {
+  static bool has<T>(Iterable<T> it, T elt) {
+    for (final item in it) {
+      if (item == elt) return true;
+    }
+    return false;
+  }
+
+  static void iter<T>(Iterable<T> it, void Function(T) f) {
+    for (final item in it) {
+      f(item);
+    }
+  }
+}
+
+class Graphemes {
+  static bool _isCombining(int cp) {
+    return (cp >= 0x0300 && cp <= 0x036F) ||
+        (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+        (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0xFE00 && cp <= 0xFE0F) ||
+        (cp >= 0xFE20 && cp <= 0xFE2F) ||
+        (cp >= 0xE0100 && cp <= 0xE01EF);
+  }
+
+  static bool _isRegionalIndicator(int cp) => cp >= 0x1F1E6 && cp <= 0x1F1FF;
+
+  static List<int> boundaries(String s) {
+    final out = <int>[0];
+    if (s.isEmpty) return out;
+    final len = s.length;
+    var i = 0;
+    var prev = -1;
+    var riCount = 0;
+    while (i < len) {
+      var cp = s.codeUnitAt(i);
+      var width = 1;
+      if ((cp & 0xFC00) == 0xD800 && i + 1 < len) {
+        final low = s.codeUnitAt(i + 1);
+        if ((low & 0xFC00) == 0xDC00) {
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+          width = 2;
+        }
+      }
+      if (prev >= 0) {
+        final crlf = prev == 0x0D && cp == 0x0A;
+        final zwj = prev == 0x200D || cp == 0x200D;
+        final comb = _isCombining(cp) || cp == 0x20E3 || (cp >= 0x1F3FB && cp <= 0x1F3FF);
+        final riPair = _isRegionalIndicator(prev) && _isRegionalIndicator(cp) && (riCount % 2 == 1);
+        if (!(crlf || zwj || comb || riPair)) {
+          out.add(i);
+        }
+      }
+      if (_isRegionalIndicator(cp)) {
+        riCount += 1;
+      } else {
+        riCount = 0;
+      }
+      prev = cp;
+      i += width;
+    }
+    out.add(len);
+    return out;
+  }
+
+  static int count(String s) {
+    if (s.isEmpty) return 0;
+    return boundaries(s).length - 1;
+  }
+
+  static List<String> parts(String s) {
+    if (s.isEmpty) return <String>[];
+    final b = boundaries(s);
+    final out = <String>[];
+    for (var i = 0; i < b.length - 1; i++) {
+      out.add(s.substring(b[i], b[i + 1]));
+    }
+    return out;
+  }
+
+  static String? at(String s, int index) {
+    if (index < 0 || s.isEmpty) return null;
+    final b = boundaries(s);
+    if (index >= b.length - 1) return null;
+    return s.substring(b[index], b[index + 1]);
+  }
+
+  static String slice(String s, int from, int to) {
+    if (s.isEmpty) return '';
+    final b = boundaries(s);
+    final total = b.length - 1;
+    final start = from < 0 ? 0 : (from > total ? total : from);
+    final end = to < 0 ? 0 : (to > total ? total : to);
+    if (end <= start) return '';
+    return s.substring(b[start], b[end]);
+  }
 }
 
 ";

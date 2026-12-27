@@ -254,17 +254,12 @@ class TsLowerExpr {
 					var a = func.args[i];
 					paramNames.push(a.name);
 					var aTy = lowerType(a.ty);
-					var argIsNullable = switch (a.ty) {
-						case TNull(_): true;
-						case TAbstract(afn, _, _) if (afn == "Null" || afn == "StdTypes.Null"): true;
-						case _: false;
-					};
 					params.push({
 						name: a.name,
 						label: null,
 						ty: a.isInout ? TTyTuple([aTy]) : aTy,
 						isMutable: a.isMutable,
-						isOptional: a.isOptional == true && argIsNullable,
+						isOptional: a.isOptional == true,
 						isInout: a.isInout,
 						span: a.span
 					});
@@ -305,10 +300,27 @@ class TsLowerExpr {
 				var prevRetIrType = TsLowerControlAndDecl.getActiveRetIrType();
 				TsLowerControlAndDecl.setActiveRetIrType(func.retTy);
 				var retTy = lowerType(func.retTy);
+				var defaultInitStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var di = 0;
+				while (di < func.args.length) {
+					var da = func.args[di];
+					if (da.isOptional == true && da.defaultExpr != null) {
+						var daTy = lowerType(da.ty);
+						var daIdent = CoreAst.mkExpr(EIdent(da.name), daTy, da.span);
+						var undefIdent = CoreAst.mkExpr(EIdent("undefined"), daTy, da.span);
+						var eqCond = CoreAst.mkExpr(EBinary(TBEq, daIdent, undefIdent), CoreAst.boolType(), da.span);
+						var assignDefault = SAssign(daIdent, null, lowerExpr(da.defaultExpr), da.span);
+						defaultInitStmts.push(SIf(eqCond, [assignDefault], null, da.span));
+					}
+					di = di + 1;
+				}
 				var body:TLambdaBody<TsStmtExt, TsExprExt, TsTyExt> = if (func.body == null) {
-					TLBBlock([]);
+					TLBBlock(defaultInitStmts);
 				} else if (lowerBlockStmts != null) {
-					TLBBlock(lowerBlockStmts(func.body));
+					TLBBlock(defaultInitStmts.concat(lowerBlockStmts(func.body)));
+				} else if (defaultInitStmts.length > 0) {
+					defaultInitStmts.push(SReturn(lowerExpr(func.body), func.body.span));
+					TLBBlock(defaultInitStmts);
 				} else {
 					TLBExpr(lowerExpr(func.body));
 				};

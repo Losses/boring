@@ -57,6 +57,38 @@ if (hasGeneratedFs) {
     val rawFs = generatedFsFile.readText(Charsets.UTF_8)
     val fsPkg = Regex("""(?m)^package\s+([^\s]+)""").find(rawFs)?.groupValues?.get(1)
     if (fsPkg != null) {
+        if (!genDir.resolve("std/FsError.kt").isFile) {
+            val stdDir = kmpFsRoot.resolve("commonMain/std").apply { mkdirs() }
+            stdDir.resolve("FsError.kt").writeText(
+                """
+                package std
+
+                sealed interface FsError {
+                    val ordinal: Int
+                        get() = when (this) {
+                            is NotFound -> 0
+                            is PermissionDenied -> 1
+                            is NotDirectory -> 2
+                            is AlreadyExists -> 3
+                            is InvalidInput -> 4
+                            is IsDirectory -> 5
+                            is Unavailable -> 6
+                            is Other -> 7
+                        }
+                    data class NotFound(val operation: String, val path: String, val nativeDetail: String) : FsError
+                    data class PermissionDenied(val operation: String, val path: String, val nativeDetail: String) : FsError
+                    data class NotDirectory(val operation: String, val path: String, val nativeDetail: String) : FsError
+                    data class AlreadyExists(val operation: String, val path: String, val nativeDetail: String) : FsError
+                    data class InvalidInput(val operation: String, val path: String, val nativeDetail: String) : FsError
+                    data class IsDirectory(val operation: String, val path: String, val nativeDetail: String) : FsError
+                    data class Unavailable(val operation: String, val path: String) : FsError
+                    data class Other(val operation: String, val path: String, val nativeDetail: String) : FsError
+                }
+                """.trimIndent() + "
+",
+                Charsets.UTF_8,
+            )
+        }
         val commonDir = kmpFsRoot.resolve("commonMain/runtime").apply { mkdirs() }
         commonDir.resolve("Fs.kt").writeText(
             """
