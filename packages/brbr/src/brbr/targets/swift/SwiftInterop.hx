@@ -394,6 +394,121 @@ class SwiftInterop {
 			validateField(cls.statics[si], isExtern, ctx);
 			si = si + 1;
 		}
+		if (!isExtern) {
+			var bi = 0;
+			while (bi < cls.fields.length) {
+				validateFieldBody(cls.fields[bi], ctx);
+				bi = bi + 1;
+			}
+			var bs = 0;
+			while (bs < cls.statics.length) {
+				validateFieldBody(cls.statics[bs], ctx);
+				bs = bs + 1;
+			}
+		}
+	}
+
+	static function validateFieldBody(field:IrField, ctx:CompileContext):Void {
+		switch (field.kind) {
+			case IFKMethod(func):
+				if (func.body != null) {
+					validateExpr(func.body, ctx);
+				}
+			case IFKVar(_, _):
+				if (field.init != null) {
+					validateExpr(field.init, ctx);
+				}
+		}
+	}
+
+	static function validateExpr(expr:Null<IrExpr>, ctx:CompileContext):Void {
+		if (expr == null) {
+			return;
+		}
+		switch (expr.kind) {
+			case ECall(callee, args):
+				var unwrapped = callee;
+				while (unwrapped != null) {
+					switch (unwrapped.kind) {
+						case ECast(inner, _, _): unwrapped = inner;
+						case EMeta(_, inner): unwrapped = inner;
+						case _: break;
+					}
+				}
+				var callName:Null<String> = switch (unwrapped.kind) {
+					case EField(_, fieldName, _): fieldName;
+					case ELocal(v): v.name;
+					case _: null;
+				};
+				if (callName != null) {
+					if (isArcManagedRelease(callName)) {
+						ctx.error(callName + " is ARC-managed in Swift", expr.span);
+					}
+					if (callName == "takeRetained") {
+						ctx.error("takeRetainedValue is refused by default; pass an explicit ownership annotation", expr.span);
+					}
+				}
+				validateExpr(callee, ctx);
+				var ai = 0;
+				while (ai < args.length) {
+					validateExpr(args[ai], ctx);
+					ai = ai + 1;
+				}
+			case EFunction(func):
+				if (func.body != null) {
+					validateExpr(func.body, ctx);
+				}
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					validateExpr(stmts[i], ctx);
+					i = i + 1;
+				}
+			case EVar(_, init):
+				validateExpr(init, ctx);
+			case EIf(cond, thenBranch, elseBranch):
+				validateExpr(cond, ctx);
+				validateExpr(thenBranch, ctx);
+				validateExpr(elseBranch, ctx);
+			case EWhile(cond, body, _):
+				validateExpr(cond, ctx);
+				validateExpr(body, ctx);
+			case ERangeFor(_, startExpr, endExpr, body):
+				validateExpr(startExpr, ctx);
+				validateExpr(endExpr, ctx);
+				validateExpr(body, ctx);
+			case EReturn(value):
+				validateExpr(value, ctx);
+			case EThrow(value):
+				validateExpr(value, ctx);
+			case ECast(inner, _, _):
+				validateExpr(inner, ctx);
+			case EMeta(_, inner):
+				validateExpr(inner, ctx);
+			case EBinOp(_, lhs, rhs):
+				validateExpr(lhs, ctx);
+				validateExpr(rhs, ctx);
+			case EUnOp(_, _, operand):
+				validateExpr(operand, ctx);
+			case EArray(target, index):
+				validateExpr(target, ctx);
+				validateExpr(index, ctx);
+			case EArrayDecl(elements):
+				var ei = 0;
+				while (ei < elements.length) {
+					validateExpr(elements[ei], ctx);
+					ei = ei + 1;
+				}
+			case ENew(_, _, args):
+				var ni = 0;
+				while (ni < args.length) {
+					validateExpr(args[ni], ctx);
+					ni = ni + 1;
+				}
+			case EField(target, _, _):
+				validateExpr(target, ctx);
+			case _:
+		}
 	}
 
 	function validateField(field:IrField, isExtern:Bool, ctx:CompileContext):Void {
