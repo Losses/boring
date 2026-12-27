@@ -1011,7 +1011,63 @@ public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
     if let x = a as? BoringSortedComparable {
         return x.boringCompareTo(b)
     }
+    return boringSortedCompareAny(a, b)
+}
+
+private func boringSortedCompareAny(_ a: Any, _ b: Any) -> Int32 {
+    let ma = Mirror(reflecting: a)
+    let mb = Mirror(reflecting: b)
+    if ma.displayStyle == .optional && mb.displayStyle == .optional {
+        let ca = ma.children.first
+        let cb = mb.children.first
+        switch (ca, cb) {
+        case (nil, nil): return 0
+        case (nil, _): return -1
+        case (_, nil): return 1
+        case (let x?, let y?): return boringSortedCompareAnyVal(x.value, y.value)
+        }
+    }
+    if ma.displayStyle == .collection && mb.displayStyle == .collection {
+        let ea = Array(ma.children)
+        let eb = Array(mb.children)
+        let limit = Swift.min(ea.count, eb.count)
+        var i = 0
+        while i < limit {
+            let c = boringSortedCompareAnyVal(ea[i].value, eb[i].value)
+            if c != 0 { return c }
+            i += 1
+        }
+        return ea.count < eb.count ? -1 : (ea.count > eb.count ? 1 : 0)
+    }
+    if (ma.displayStyle == .struct || ma.displayStyle == .class) && ma.displayStyle == mb.displayStyle {
+        let ca = Array(ma.children)
+        let cb = Array(mb.children)
+        let limit = Swift.min(ca.count, cb.count)
+        var i = 0
+        while i < limit {
+            let c = boringSortedCompareAnyVal(ca[i].value, cb[i].value)
+            if c != 0 { return c }
+            i += 1
+        }
+        return ca.count < cb.count ? -1 : (ca.count > cb.count ? 1 : 0)
+    }
     return 0
+}
+
+private func boringSortedCompareAnyVal(_ a: Any, _ b: Any) -> Int32 {
+    if let x = a as? Int32, let y = b as? Int32 { return x < y ? -1 : (x > y ? 1 : 0) }
+    if let x = a as? Int64, let y = b as? Int64 { return x < y ? -1 : (x > y ? 1 : 0) }
+    if let x = a as? [UInt16], let y = b as? [UInt16] { return boringSortedCompareStrings(x, y) }
+    if let x = a as? String, let y = b as? String { return compareStrings(x, y) }
+    if let x = a as? Double, let y = b as? Double {
+        if x.isNaN && y.isNaN { return 0 }
+        if x.isNaN { return 1 }
+        if y.isNaN { return -1 }
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
+    if let x = a as? Bool, let y = b as? Bool { return x == y ? 0 : (x ? 1 : -1) }
+    if let x = a as? BoringSortedComparable { return x.boringCompareTo(b) }
+    return boringSortedCompareAny(a, b)
 }
 
 public func boringSortedCompare(_ a: [UInt16], _ b: [UInt16]) -> Int32 {
@@ -1039,9 +1095,7 @@ public func boringSortedCompare<T>(_ a: T?, _ b: T?) -> Int32 {
 }
 
 public func compareStrings(_ a: String, _ b: String) -> Int32 {
-    if a < b { return -1 }
-    if a > b { return 1 }
-    return 0
+    return boringSortedCompareStrings(Array(a.utf16), Array(b.utf16))
 }
 
 public func mapBuilder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V> {
@@ -1299,6 +1353,17 @@ extension SortedSetTable: Hashable where K: Hashable {
     }
 }
 
+extension SortedMapTable: CustomStringConvertible {
+    public var description: String {
+        var parts: [String] = []
+        parts.reserveCapacity(keys.count)
+        for i in 0..<keys.count {
+            parts.append(Std.string(keys[i]) + "=" + Std.string(values[i]))
+        }
+        return "{" + parts.joined(separator: ", ") + "}"
+    }
+}
+
 extension SortedSetTable: CustomStringConvertible {
     public var description: String {
         return "[" + keys.map { String(describing: $0) }.joined(separator: ", ") + "]"
@@ -1351,7 +1416,59 @@ public func withoutDirectory(_ path: String) -> String {
 public func boringFormatFloat(_ value: Double) -> String {
     if value.isNaN { return "NaN" }
     if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
-    return String(value)
+    if value == 0.0 { return "0" }
+    let neg = value < 0
+    let a = neg ? -value : value
+    let sign = neg ? "-" : ""
+    let raw = String(a)
+    if a >= 1e21 {
+        if let eIdx = raw.firstIndex(of: "e") {
+            var mant = String(raw[..<eIdx])
+            if mant.hasSuffix(".0") { mant.removeLast(2) }
+            let exp = String(raw[raw.index(after: eIdx)...])
+            return sign + mant + "e" + exp
+        }
+        return sign + raw
+    }
+    if a < 1e-6 {
+        if let eIdx = raw.firstIndex(of: "e") {
+            var mant = String(raw[..<eIdx])
+            if mant.hasSuffix(".0") { mant.removeLast(2) }
+            var expStr = String(raw[raw.index(after: eIdx)...])
+            if expStr.hasPrefix("-0") && expStr.count > 2 {
+                expStr = "-" + String(expStr.dropFirst(2))
+            }
+            return sign + mant + "e" + expStr
+        }
+        return sign + raw
+    }
+    if let eIdx = raw.firstIndex(of: "e") {
+        let mant = String(raw[..<eIdx])
+        let exp = Int(String(raw[raw.index(after: eIdx)...])) ?? 0
+        var digits = ""
+        var fracLen = 0
+        if let dotIdx = mant.firstIndex(of: ".") {
+            digits = String(mant[..<dotIdx]) + String(mant[mant.index(after: dotIdx)...])
+            fracLen = mant.distance(from: mant.index(after: dotIdx), to: mant.endIndex)
+        } else {
+            digits = mant
+        }
+        while digits.hasSuffix("0") && fracLen > 0 { digits.removeLast(); fracLen -= 1 }
+        let shift = exp - fracLen
+        if shift >= 0 {
+            return sign + digits + String(repeating: "0", count: shift)
+        } else {
+            let split = digits.count + shift
+            if split <= 0 {
+                return sign + "0." + String(repeating: "0", count: -split) + digits
+            } else {
+                let idx = digits.index(digits.startIndex, offsetBy: split)
+                return sign + String(digits[..<idx]) + "." + String(digits[idx...])
+            }
+        }
+    }
+    if raw.hasSuffix(".0") { return sign + String(raw.dropLast(2)) }
+    return sign + raw
 }
 
 public func boringJoinUtf16(_ parts: BoringArray<[UInt16]>, _ sep: [UInt16]) -> [UInt16] {

@@ -420,10 +420,13 @@ class SwiftPrinterDecl {
 				vi = vi + 1;
 			}
 		}
+		var emitDesc = !brbr.targets.swift.lower.SwiftLowerType.activeBeepFloatRoleMode && decl.name != "WireValue";
 		if (decl.name == "WireValue") {
 			w.write(": Equatable");
 		} else if (isParameterless) {
-			w.write(": String, CaseIterable, BoringSortedComparable");
+			w.write(emitDesc ? ": String, CaseIterable, BoringSortedComparable, CustomStringConvertible" : ": String, CaseIterable, BoringSortedComparable");
+		} else if (emitDesc) {
+			w.write(": CustomStringConvertible");
 		}
 		w.writeln(" {");
 		w.withIndent(function() {
@@ -456,6 +459,40 @@ class SwiftPrinterDecl {
 					w.writeln("let a = Self.allCases.firstIndex(of: self) ?? 0");
 					w.writeln("let b = Self.allCases.firstIndex(of: rhs) ?? 0");
 					w.writeln("return a < b ? -1 : (a > b ? 1 : 0)");
+				});
+				w.writeln("}");
+			}
+			if (emitDesc) {
+				var dAccess = decl.visibility == TVPublic ? "public " : "";
+				w.writeln(dAccess + "var description: String {");
+				w.withIndent(function() {
+					w.writeln("switch self {");
+					var evi = 0;
+					while (evi < decl.variants.length) {
+						var ev = decl.variants[evi];
+						var evName = SwiftNameEscape.escape(ev.name);
+						if (ev.fields.length == 0) {
+							w.writeln("case ." + evName + ": return \"" + ev.name + "\"");
+						} else {
+							var binds:Array<String> = [];
+							var parts:Array<String> = [];
+							var efj = 0;
+							while (efj < ev.fields.length) {
+								var ef = ev.fields[efj];
+								var bn = "_p" + efj;
+								binds.push("let " + bn);
+								if (ef.name != null && ef.name.length > 0) {
+									parts.push("\"" + ef.name + "=\" + Std.string(" + bn + ")");
+								} else {
+									parts.push("Std.string(" + bn + ")");
+								}
+								efj = efj + 1;
+							}
+							w.writeln("case ." + evName + "(" + binds.join(", ") + "): return \"" + ev.name + "(\" + " + parts.join(" + \", \" + ") + " + \")\"");
+						}
+						evi = evi + 1;
+					}
+					w.writeln("}");
 				});
 				w.writeln("}");
 			}

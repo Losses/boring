@@ -2505,6 +2505,35 @@ class SwiftAstPasses {
 	}
 
 	static var classAliases:Array<{alias:String, target:String}> = [];
+	static var arrayAliases:Array<{alias:String, target:String}> = [];
+
+	static function lookupArrayAlias(name:String):Null<String> {
+		var i = arrayAliases.length - 1;
+		while (i >= 0) {
+			if (arrayAliases[i].alias == name) {
+				return arrayAliases[i].target;
+			}
+			i--;
+		}
+		return null;
+	}
+
+	static function isLocalInScope(scope:Array<LocalBinding>, name:String):Bool {
+		var i = scope.length - 1;
+		while (i >= 0) {
+			if (scope[i].name == name) return true;
+			i--;
+		}
+		return false;
+	}
+
+	static function isArrayType(ty:Null<TType<SwiftTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case _: false;
+		};
+	}
 
 	static function lookupClassAlias(name:String):Null<String> {
 		var i = classAliases.length - 1;
@@ -2979,6 +3008,7 @@ class SwiftAstPasses {
 			}
 			var scope = new Array<LocalBinding>();
 			var savedAliases = classAliases.length;
+			var savedArrayAliases = arrayAliases.length;
 			var savedNulls = nullableLocals.length;
 			var savedNarrowed = narrowedNames.length;
 			var savedFnRetNull = currentFnRetNullable;
@@ -3052,6 +3082,7 @@ class SwiftAstPasses {
 			inTryDepth = savedTryDepth;
 			while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
 			while (nullableLocals.length > savedNulls) nullableLocals.pop();
+			while (arrayAliases.length > savedArrayAliases) arrayAliases.pop();
 			while (classAliases.length > savedAliases) classAliases.pop();
 			if (!isResultType(outRetType)) {
 				var isVoid = switch (outRetType) {
@@ -3193,6 +3224,7 @@ class SwiftAstPasses {
 	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
 		var savedLen = scope.length;
 		var savedAliases = classAliases.length;
+		var savedArrayAliases = arrayAliases.length;
 		var savedNulls = nullableLocals.length;
 		var savedNarrowed = narrowedNames.length;
 		var savedFields = narrowedFields.length;
@@ -3216,6 +3248,28 @@ class SwiftAstPasses {
 						classAliases.push({alias: name, target: aliasTarget});
 						si = si + 1;
 						continue;
+					}
+					var aai = arrayAliases.length - 1;
+					while (aai >= 0) {
+						if (arrayAliases[aai].alias == name) arrayAliases.splice(aai, 1);
+						aai--;
+					}
+					if (mutability != TMVar && isArrayType(ty) && init != null) {
+						switch (init.kind) {
+							case EIdent(rawTgt):
+								var tgt = lookupArrayAlias(rawTgt);
+								if (tgt == null) tgt = rawTgt;
+								var restStmts = stmts.slice(si + 1);
+								if (tgt != name && isLocalInScope(scope, tgt)
+									&& !blockReassignsLocal(stmts, si + 1, tgt)
+									&& !blockReassignsLocal(stmts, si + 1, name)
+									&& (stmtsMutateParam(restStmts, tgt) || stmtsMutateParam(restStmts, name))) {
+									arrayAliases.push({alias: name, target: tgt});
+									si = si + 1;
+									continue;
+								}
+							case _:
+						}
 					}
 					if (currentFnRetType != null && isResultType(currentFnRetType) && init != null && !isResultType(ty)) {
 						switch (init.kind) {
@@ -3293,7 +3347,19 @@ class SwiftAstPasses {
 							case _:
 						}
 					}
+					var savedLocalRetNull = currentFnRetNullable;
+					var savedLocalRetTy = currentFnRetType;
+					if (init != null && isNullableTy(ty)) {
+						switch (init.kind) {
+							case EBlockExpr(_, _):
+								currentFnRetNullable = true;
+								currentFnRetType = ty;
+							case _:
+						}
+					}
 					var outInit = init != null ? transformExpr(init, scope) : null;
+					currentFnRetNullable = savedLocalRetNull;
+					currentFnRetType = savedLocalRetTy;
 					var outTy = ty;
 					if (outInit != null && isAnyType(outTy) && isMapBuilderCall(outInit)) {
 						var kv = findMapPutTypesInStmts(stmts, si + 1, name);
@@ -3536,7 +3602,25 @@ class SwiftAstPasses {
 					}
 					SAssign(outTarget, op, outValue, span);
 				case SExpr(expr, span):
-					SExpr(transformExpr(expr, scope), span);
+					switch (expr.kind) {
+						case EBlockExpr([
+							SLocal(bName, _, _, bInit, _),
+							SAssign({kind: EIndex({kind: EIdent(bName2)}, innerIdx), ty: lhsTy, span: lhsSpan}, op, rhs, asp)
+						], null) if (bName == bName2 && op != null && bInit != null):
+							switch (bInit.kind) {
+								case EIndex(_, _):
+									var outInit = transformExpr(bInit, scope);
+									var outIdx = transformExpr(innerIdx, scope);
+									var outRhs = transformExpr(rhs, scope);
+									var outTarget = CoreAst.mkExpr(EIndex(outInit, outIdx), lhsTy, lhsSpan);
+									markMutatedTarget(outTarget, scope);
+									SAssign(outTarget, op, outRhs, asp);
+								case _:
+									SExpr(transformExpr(expr, scope), span);
+							}
+						case _:
+							SExpr(transformExpr(expr, scope), span);
+					}
 				case SIf(cond, thenBranch, elseBranch, span):
 					var outCond = transformExpr(cond, scope);
 					if (isSwiftOptionalExpr(outCond)) {
@@ -3746,6 +3830,13 @@ class SwiftAstPasses {
 					if (outVal != null && currentFnRetType != null) {
 						outVal = retargetExprToType(outVal, currentFnRetType);
 					}
+					if (currentFnRetNullable && outVal != null) {
+						switch (outVal.kind) {
+							case ECall(TCTFreeFunc("boringCharCodeAt", m), cArgs):
+								outVal = CoreAst.mkExpr(ECall(TCTFreeFunc("boringCharCodeAtOpt", m), cArgs), currentFnRetType, outVal.span);
+							case _:
+						}
+					}
 					if (!currentFnRetNullable && outVal != null && isSwiftOptionalExpr(outVal)) {
 						outVal = ensureUnwrapped(outVal);
 					}
@@ -3763,7 +3854,25 @@ class SwiftAstPasses {
 				case SContinue(span):
 					SContinue(span);
 				case SBlock(innerStmts, span):
-					SBlock(transformBlock(innerStmts, scope), span);
+					switch (innerStmts) {
+						case [
+							SLocal(bName, _, _, bInit, _),
+							SAssign({kind: EIndex({kind: EIdent(bName2)}, innerIdx), ty: lhsTy, span: lhsSpan}, op, rhs, asp)
+						] if (bName == bName2 && op != null && bInit != null):
+							switch (bInit.kind) {
+								case EIndex(_, _):
+									var outInit = transformExpr(bInit, scope);
+									var outIdx = transformExpr(innerIdx, scope);
+									var outRhs = transformExpr(rhs, scope);
+									var outTarget = CoreAst.mkExpr(EIndex(outInit, outIdx), lhsTy, lhsSpan);
+									markMutatedTarget(outTarget, scope);
+									SAssign(outTarget, op, outRhs, asp);
+								case _:
+									SBlock(transformBlock(innerStmts, scope), span);
+							}
+						case _:
+							SBlock(transformBlock(innerStmts, scope), span);
+					}
 				case SComment(text):
 					SComment(text);
 				case SExt(ext):
@@ -3791,6 +3900,7 @@ class SwiftAstPasses {
 		while (narrowedFields.length > savedFields) narrowedFields.pop();
 		while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
 		while (nullableLocals.length > savedNulls) nullableLocals.pop();
+		while (arrayAliases.length > savedArrayAliases) arrayAliases.pop();
 		while (classAliases.length > savedAliases) classAliases.pop();
 		var result = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (i in 0...transformed.length) {
@@ -3999,6 +4109,8 @@ class SwiftAstPasses {
 				ELit(lit);
 			case EIdent(name):
 				var resolvedName = if (inImplStaticThis && name == "self") "this" else name;
+				var arrAliasTgt = lookupArrayAlias(resolvedName);
+				if (arrAliasTgt != null) resolvedName = arrAliasTgt;
 				var unwrapInner = lookupTernaryUnwrap(resolvedName);
 				if (unwrapInner != null && !isNarrowed(resolvedName)) {
 					EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(resolvedName), CoreAst.nullableType(unwrapInner), expr.span)));
@@ -4439,7 +4551,7 @@ class SwiftAstPasses {
 			case EBlockExpr(stmts, tail):
 				var saved = scope.length;
 				var savedFnRetNull = currentFnRetNullable;
-				if (tail == null && expr.ty != null && (isNullableTy(expr.ty) || isResultType(expr.ty))) {
+				if (expr.ty != null && (isNullableTy(expr.ty) || isResultType(expr.ty))) {
 					currentFnRetNullable = true;
 				}
 				var outStmts = transformBlock(stmts, scope);

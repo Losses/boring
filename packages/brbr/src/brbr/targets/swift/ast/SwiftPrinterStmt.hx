@@ -103,7 +103,20 @@ class SwiftPrinterStmt {
 				if (!handledArraySet) {
 					w.write(SwiftPrinterExpr.printRootExpr(target));
 					w.write(" ");
-					w.write(printAssignOp(op));
+					var opStr = printAssignOp(op);
+					if (op != null && (opStr == "+=" || opStr == "-=" || opStr == "*=")) {
+						var isWrapInt = switch (target.ty) {
+							case TTyScalar(TSInt64): true;
+							case TTyScalar(TSUInt64): true;
+							case TTyScalar(TSUInt32): true;
+							case TTyScalar(TSInt32): true;
+							case _: false;
+						};
+						if (isWrapInt) {
+							opStr = "&" + opStr;
+						}
+					}
+					w.write(opStr);
 					w.write(" ");
 					var rhsText = SwiftPrinterExpr.printRootExpr(value);
 					if (op == null) {

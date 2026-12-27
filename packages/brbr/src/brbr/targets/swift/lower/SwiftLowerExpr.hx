@@ -989,12 +989,7 @@ class SwiftLowerExpr {
 				case "int" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
-					lowerNilCoalesce(
-						CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), args), CoreAst.nullableType(outTy), span),
-						CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("Double"), outTy, span), "nan"), outTy, span),
-						outTy,
-						span
-					);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseFloat"), args), outTy, span);
 				case "parseInt" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseInt"), args), outTy, span);
 				case _:
@@ -1264,9 +1259,8 @@ class SwiftLowerExpr {
 					}
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), addArgs), outTy, span);
 				case "addChar" if (args.length == 1):
-					var strExpr = CoreAst.mkExpr(ECall(TCTFreeFunc("boringFromCharCode", null), args), TTyScalar(TSString), span);
 					CoreAst.mkExpr(
-						ECall(TCTMethod(recvExpr, "append"), [strExpr]),
+						ECall(TCTFreeFunc("boringStringBufAddChar", null), [CoreAst.mkExpr(EExt(SEInOut(recvExpr)), recvExpr.ty, recvExpr.span)].concat(args)),
 						outTy,
 						span
 					);
