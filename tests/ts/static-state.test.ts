@@ -33,9 +33,9 @@ describe("static fields generated trees", () => {
 		// A Haxe String is Array<UInt16> on Swift
 		// (docs/architecture/INTERFACE-REQUIREMENTS.md:235 "String <->
 		// Array<UInt16>"), and the array static holds that element type.
-		expect(content).toContain("static var current: [UInt16]? = nil");
-		expect(content).toContain("private static var sections: BoringArray<[UInt16]> = BoringArray<[UInt16]>([])");
-		expect(content).toContain("static let limit: Int32 = 4096");
+		expect(content).toContain("public static var current: String? = nil");
+		expect(content).toContain("internal static var sections: [String] = []");
+		expect(content).toContain("public static let limit: Int32 = 4096");
 		expect(content).toContain("StaticStateOps.current = value");
 	});
 

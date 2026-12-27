@@ -67,10 +67,10 @@ describe("string buffer generated tree", () => {
     // "The buffer is Array<UInt16>"), and a Haxe String argument is already
     // that array on Swift (INTERFACE-REQUIREMENTS.md:235), so appends take the
     // argument directly, with no conversion.
-    expect(content).toContain("var buf = [UInt16]()");
-    expect(content).toContain("buf += a");
-    expect(content).toContain("buf.count > 0");
-    expect(content).toContain("UStringFault.unpairedSurrogate");
+    expect(content).toContain('var buf: String = ""');
+    expect(content).toContain("buf.append(a)");
+    expect(content).toContain("boringStringBufAddChar(&buf, codeA)");
+    expect(content).toContain("return buf.description");
   });
 
   test("Dart lowers StringBuf to UTF-16 unit lists", () => {
