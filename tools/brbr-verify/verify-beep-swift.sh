@@ -4,10 +4,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-HAXE_BIN="${HAXE_BIN:-/nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe}"
-BUN_BIN="${BUN_BIN:-/nix/store/0gk371kgjyv7s0az07hxjrl8g9k0pf3m-bun-1.4.4/bin/bun}"
-SWIFT_BIN_DIR="${SWIFT_BIN_DIR:-/nix/store/f0pa9lppswnls248abfl142s77a99yw4-swift-6.2.4-wrapped/bin}"
-if [ -d "$SWIFT_BIN_DIR" ]; then
+HAXE_BIN="${HAXE_BIN:-haxe}"
+BUN_BIN="${BUN_BIN:-bun}"
+SWIFT_BIN_DIR="${SWIFT_BIN_DIR:-}"
+if [ -n "$SWIFT_BIN_DIR" ] && [ -d "$SWIFT_BIN_DIR" ]; then
   export PATH="$SWIFT_BIN_DIR:$PATH"
 fi
 export HOME="${HOME:-/home/losses}"

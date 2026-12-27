@@ -600,11 +600,11 @@ class DartCompiler {
 
 		// Emit runtime.dart (and test_host.dart if needed).
 		if (emitDir != null && (anyRuntime || anyPlatformHost || testEntries.length > 0)) {
-			var rtBody = HEADER + "\nimport 'dart:io';\nimport 'dart:io' as io;\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
+			var rtBody = HEADER + "\nimport 'dart:convert';\nimport 'dart:io';\nimport 'dart:io' as io;\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
 			sink.write(rtPath, rtBody);
 
 			if (testEntries.length > 0 || anyRuntimeTest) {
-				var hostImports = "import 'dart:io';\nimport 'dart:typed_data';\nimport '"
+				var hostImports = "import 'dart:io';\nimport '"
 					+ importSpecifier(effectiveTestOutput + "/test_host.dart", dartOutput + "/" + rtPath)
 					+ "' as runtime;";
 				var hostRes = StringTools.trim(DartRuntime.DEFAULT_TEST_CORE_SOURCE);

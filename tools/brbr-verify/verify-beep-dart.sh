@@ -4,9 +4,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-HAXE_BIN="${HAXE_BIN:-/nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe}"
-BUN_BIN="${BUN_BIN:-/nix/store/0gk371kgjyv7s0az07hxjrl8g9k0pf3m-bun-1.4.4/bin/bun}"
-DART_BIN="${DART_BIN:-/nix/store/qpggxvncr1jwa7xjn0wf0i6045na7hki-dart-3.13.0/bin/dart}"
+HAXE_BIN="${HAXE_BIN:-haxe}"
+BUN_BIN="${BUN_BIN:-bun}"
+DART_BIN="${DART_BIN:-dart}"
 export HOME="${HOME:-/home/losses}"
 
 FIXNUM_DIR="${FIXNUM_DIR:-}"

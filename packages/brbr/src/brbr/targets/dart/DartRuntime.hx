@@ -160,6 +160,14 @@ int compareUnitOrder(String a, String b) {
 
 /// Assigns to a growable List index, expanding with null padding when the
 /// index exceeds the current length (matching dynamic array assignment).
+void listSetGrowNonNull<T>(List<T> list, int index, T value) {
+  if (index == list.length) {
+    list.add(value);
+  } else {
+    list[index] = value;
+  }
+}
+
 T listSetGrow<T>(List<T> list, int index, T value) {
   if (index == list.length) {
     list.add(value);
@@ -216,6 +224,15 @@ String stringSubstring(String s, int startIndex, [int? endIndex]) {
   return s.substring(a, b);
 }
 
+/// Bounds-checked charCodeAt matching Haxe String.charCodeAt semantics.
+int? boringCharCodeAt(String s, int index) {
+  if (index < 0 || index >= s.length) return null;
+  return s.codeUnitAt(index);
+}
+
+/// UTF-8 decoding with replacement characters for malformed sequences.
+String boringUtf8Decode(Uint8List bytes) => utf8.decode(bytes, allowMalformed: true);
+
 /// Clamping substr matching Haxe String.substr semantics.
 String stringSubstr(String s, int pos, [int? length]) {
   final len = s.length;
@@ -247,6 +264,71 @@ String formatFloat(double? v) {
   return s;
 }
 
+/// Strict 32-bit signed Std.parseInt matching Boring contract.
+int? boringParseInt(String s) {
+  var i = 0;
+  while (i < s.length) {
+    final c = s.codeUnitAt(i);
+    if (c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  var end = s.length;
+  while (end > i) {
+    final c = s.codeUnitAt(end - 1);
+    if (c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32) {
+      end--;
+    } else {
+      break;
+    }
+  }
+  if (i >= end) return null;
+  final trimmed = s.substring(i, end);
+  final parsed = int.tryParse(trimmed);
+  if (parsed == null) return null;
+  if (parsed < -2147483648 || parsed > 2147483647) return null;
+  return parsed;
+}
+
+/// Strict Std.parseFloat matching Boring contract (rejects Inf/NaN/hex/junk).
+double boringParseFloat(String s) {
+  var i = 0;
+  while (i < s.length) {
+    final c = s.codeUnitAt(i);
+    if (c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  var end = s.length;
+  while (end > i) {
+    final c = s.codeUnitAt(end - 1);
+    if (c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32) {
+      end--;
+    } else {
+      break;
+    }
+  }
+  if (i >= end) return double.nan;
+  final trimmed = s.substring(i, end);
+  final re = RegExp(r'^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$');
+  if (!re.hasMatch(trimmed)) return double.nan;
+  final parsed = double.tryParse(trimmed);
+  if (parsed == null || !parsed.isFinite) return double.nan;
+  return parsed;
+}
+
+/// Canonical Std.string spelling matching Haxe semantics for floats.
+String boringStdString(Object? value) {
+  if (value is double) return formatFloat(value);
+  if (value == null) return 'null';
+  if (value is Map) return '{}';
+  return value.toString();
+}
+
 /// Pure-Dart Unicode code-point helpers behind std.UStringRT.
 int uStringCount(String s) {
   final len = s.length;
@@ -256,8 +338,8 @@ int uStringCount(String s) {
   return len;
 }
 
-int uStringAt(String s, int index) {
-  if (index < 0) return -1;
+int? uStringAt(String s, int index) {
+  if (index < 0) return null;
   final len = s.length;
   if (index < len) {
     var hasSurrogate = false;
@@ -274,7 +356,7 @@ int uStringAt(String s, int index) {
     if (i == index) return rune;
     i++;
   }
-  return -1;
+  return null;
 }
 
 String uStringSlice(String s, int from, int? to) {
@@ -985,6 +1067,13 @@ class BytesBuffer {
     _bytes.addAll(src.sublist(pos, pos + len));
   }
 
+  static Uint8List concat(Uint8List left, Uint8List right) {
+    final out = Uint8List(left.length + right.length);
+    out.setRange(0, left.length, left);
+    out.setRange(left.length, out.length, right);
+    return out;
+  }
+
   Uint8List getBytes() => Uint8List.fromList(_bytes);
 }
 
@@ -1031,6 +1120,7 @@ class Int64 {
   static bool eq(int a, int b) => a == b;
   static bool lt(int a, int b) => a < b;
   static bool lte(int a, int b) => a <= b;
+  static bool gt(int a, int b) => a > b;
   static bool gte(int a, int b) => a >= b;
   static int shl(int x, int n) => x << n;
   static int shr(int x, int n) => x >> n;
@@ -1056,6 +1146,13 @@ class Int64 {
     bytes.setInt32(4, high, Endian.little);
     return bytes.getInt64(0, Endian.little);
   }
+}
+
+T? boringEnumByName<T extends Enum>(List<T> values, String name) {
+  for (final v in values) {
+    if (v.name == name) return v;
+  }
+  return null;
 }
 
 String boringEnumConstructor(Object? value) {
@@ -1114,7 +1211,7 @@ int boringValueHash(Object? v) {
 
 class UString {
   static int count(String s) => uStringCount(s);
-  static int at(String s, int index) => uStringAt(s, index);
+  static int? at(String s, int index) => uStringAt(s, index);
   static String slice(String s, int from, [int? to]) => uStringSlice(s, from, to);
   static List<int> toCodePoints(String s) => uStringToCodePoints(s);
   static String fromCodePoints(List<int> codes) => uStringFromCodePoints(codes);
@@ -1195,13 +1292,12 @@ class Fs {
     try {
       final type = FileSystemEntity.typeSync(path, followLinks: false);
       if (type == FileSystemEntityType.notFound) {
-        return const BoringOk<bool, String>(true);
+        return const BoringErr<bool, String>('NotFound');
       }
-      if (type == FileSystemEntityType.directory) {
-        Directory(path).deleteSync(recursive: true);
-      } else {
-        File(path).deleteSync();
+      if (type != FileSystemEntityType.directory) {
+        return const BoringErr<bool, String>('NotDirectory');
       }
+      Directory(path).deleteSync(recursive: true);
       return const BoringOk<bool, String>(true);
     } catch (e) {
       return BoringErr<bool, String>(e.toString());
@@ -1326,6 +1422,73 @@ class Graphemes {
 
   static bool _isRegionalIndicator(int cp) => cp >= 0x1F1E6 && cp <= 0x1F1FF;
 
+  static bool _isPrepend(int cp) {
+    return (cp >= 0x0600 && cp <= 0x0605) ||
+        cp == 0x06DD ||
+        cp == 0x070F ||
+        cp == 0x0890 ||
+        cp == 0x0891 ||
+        cp == 0x08E2 ||
+        cp == 0x0D4E ||
+        cp == 0x110BD ||
+        cp == 0x110CD ||
+        cp == 0x111C2 ||
+        cp == 0x111C3 ||
+        cp == 0x1193F ||
+        cp == 0x11941 ||
+        cp == 0x11A3A ||
+        (cp >= 0x11A84 && cp <= 0x11A89) ||
+        cp == 0x11D46 ||
+        cp == 0x11F02;
+  }
+
+  static bool _isHangulL(int cp) =>
+      (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97C);
+
+  static bool _isHangulV(int cp) =>
+      (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6);
+
+  static bool _isHangulT(int cp) =>
+      (cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB && cp <= 0xD7FB);
+
+  static bool _isHangulLV(int cp) =>
+      cp >= 0xAC00 && cp <= 0xD7A3 && ((cp - 0xAC00) % 28 == 0);
+
+  static bool _isHangulLVT(int cp) =>
+      cp >= 0xAC00 && cp <= 0xD7A3 && ((cp - 0xAC00) % 28 != 0);
+
+  static bool _isIndicConsonant(int cp) {
+    return (cp >= 0x0915 && cp <= 0x0939) ||
+        (cp >= 0x0958 && cp <= 0x095F) ||
+        (cp >= 0x0995 && cp <= 0x09B9) ||
+        (cp >= 0x09DC && cp <= 0x09DF) ||
+        (cp >= 0x0A15 && cp <= 0x0A39) ||
+        (cp >= 0x0A95 && cp <= 0x0AB9) ||
+        (cp >= 0x0B15 && cp <= 0x0B39) ||
+        (cp >= 0x0B95 && cp <= 0x0BB9) ||
+        (cp >= 0x0C15 && cp <= 0x0C39) ||
+        (cp >= 0x0C95 && cp <= 0x0CB9) ||
+        (cp >= 0x0D15 && cp <= 0x0D39);
+  }
+
+  static bool _isIndicLinker(int cp) {
+    return cp == 0x094D ||
+        cp == 0x09CD ||
+        cp == 0x0A4D ||
+        cp == 0x0ACD ||
+        cp == 0x0B4D ||
+        cp == 0x0BCD ||
+        cp == 0x0C4D ||
+        cp == 0x0CCD ||
+        cp == 0x0D4D;
+  }
+
+  static bool _isExtend(int cp) =>
+      _isCombining(cp) ||
+      _isIndicLinker(cp) ||
+      cp == 0x20E3 ||
+      (cp >= 0x1F3FB && cp <= 0x1F3FF);
+
   static List<int> boundaries(String s) {
     final out = <int>[0];
     if (s.isEmpty) return out;
@@ -1333,6 +1496,8 @@ class Graphemes {
     var i = 0;
     var prev = -1;
     var riCount = 0;
+    // 0 = none, 1 = consonant (+ extend*), 2 = consonant + linker (+ extend*)
+    var indicState = 0;
     while (i < len) {
       var cp = s.codeUnitAt(i);
       var width = 1;
@@ -1343,14 +1508,36 @@ class Graphemes {
           width = 2;
         }
       }
+      final isExt = _isExtend(cp);
       if (prev >= 0) {
         final crlf = prev == 0x0D && cp == 0x0A;
         final zwj = prev == 0x200D || cp == 0x200D;
-        final comb = _isCombining(cp) || cp == 0x20E3 || (cp >= 0x1F3FB && cp <= 0x1F3FF);
-        final riPair = _isRegionalIndicator(prev) && _isRegionalIndicator(cp) && (riCount % 2 == 1);
-        if (!(crlf || zwj || comb || riPair)) {
+        final comb = isExt;
+        final prepend = _isPrepend(prev) && cp != 0x0D && cp != 0x0A;
+        final hangul = (_isHangulL(prev) &&
+                (_isHangulL(cp) ||
+                    _isHangulV(cp) ||
+                    _isHangulLV(cp) ||
+                    _isHangulLVT(cp))) ||
+            ((_isHangulLV(prev) || _isHangulV(prev)) &&
+                (_isHangulV(cp) || _isHangulT(cp))) ||
+            ((_isHangulLVT(prev) || _isHangulT(prev)) && _isHangulT(cp));
+        final indicConjunct = indicState == 2 && _isIndicConsonant(cp);
+        final riPair = _isRegionalIndicator(prev) &&
+            _isRegionalIndicator(cp) &&
+            (riCount % 2 == 1);
+        if (!(crlf || zwj || comb || prepend || hangul || indicConjunct || riPair)) {
           out.add(i);
         }
+      }
+      if (_isIndicLinker(cp)) {
+        indicState = (indicState == 1 || indicState == 2) ? 2 : 0;
+      } else if (_isIndicConsonant(cp)) {
+        indicState = 1;
+      } else if (isExt || cp == 0x200D) {
+        // Keep indicState unchanged across Extend/ZWJ
+      } else {
+        indicState = 0;
       }
       if (_isRegionalIndicator(cp)) {
         riCount += 1;
@@ -1526,7 +1713,6 @@ E? expectErr<T, E>(runtime.BoringResult<T, E> res, String message) {
       return error;
     case runtime.BoringOk<T, E>():
       TestCore.fail(message.isNotEmpty ? message : 'expected Err, got Ok');
-      return null;
   }
 }
 

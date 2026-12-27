@@ -300,7 +300,7 @@ class DartAstPasses {
 			for (param in fn.params) {
 				scope.push({name: param.name, assigned: false});
 			}
-			outBody = transformBlock(fn.body, scope);
+			outBody = transformBlock(propagateCoalescedNullableParams(fn.params, fn.body), scope);
 		}
 		return {
 			name: fn.name,
@@ -347,6 +347,9 @@ class DartAstPasses {
 							rj++;
 						}
 					}
+					if (outInit != null) {
+						addAssertedNonNullNames(outInit, promoted);
+					}
 					removeName(promoted, effName);
 					binding = {name: effName, assigned: false, nullable: ty != null && isNullableDartTy(ty)};
 					scope.push(binding);
@@ -374,9 +377,11 @@ class DartAstPasses {
 				case SIf(cond, thenBranch, elseBranch, span):
 					var outCond = transformExpr(cond, scope, promoted);
 					var thenPromoted = promoted.copy();
+					addAssertedNonNullNames(outCond, thenPromoted);
 					addNonNullGuards(outCond, thenPromoted);
 					var outThen = transformBlock(thenBranch, scope, thenPromoted, true);
 					var elsePromoted = promoted.copy();
+					addAssertedNonNullNames(outCond, elsePromoted);
 					addNullGuards(outCond, elsePromoted);
 					var outElse = elseBranch != null ? transformBlock(elseBranch, scope, elsePromoted) : null;
 					if (outElse == null && blockAlwaysExits(outThen)) {
@@ -604,15 +609,20 @@ class DartAstPasses {
 			case EBinary(TBBoolAnd, left, right):
 				var outLeft = transformExpr(left, scope, promoted);
 				var rightPromoted = promoted.copy();
+				addAssertedNonNullNames(outLeft, rightPromoted);
 				addNonNullGuards(outLeft, rightPromoted);
 				EBinary(TBBoolAnd, outLeft, transformExpr(right, scope, rightPromoted));
 			case EBinary(TBBoolOr, left, right):
 				var outLeft = transformExpr(left, scope, promoted);
 				var rightPromoted = promoted.copy();
+				addAssertedNonNullNames(outLeft, rightPromoted);
 				addNullGuards(outLeft, rightPromoted);
 				EBinary(TBBoolOr, outLeft, transformExpr(right, scope, rightPromoted));
 			case EBinary(op, left, right):
-				EBinary(op, transformExpr(left, scope, promoted), transformExpr(right, scope, promoted));
+				var outLeft = transformExpr(left, scope, promoted);
+				var rightPromoted = promoted.copy();
+				addAssertedNonNullNames(outLeft, rightPromoted);
+				EBinary(op, outLeft, transformExpr(right, scope, rightPromoted));
 			case EArrayLit(elems):
 				var outElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
 				for (elem in elems) {
@@ -719,6 +729,8 @@ class DartAstPasses {
 							case EIdent(name) if (promoted.indexOf(name) >= 0 || isKnownNonNullLocal(name, scope)):
 								outInner.kind;
 							case ECall(TCTMethod(_, "codeUnitAt"), _):
+								outInner.kind;
+							case ECond(_, _, _) if (isDefinitelyNonNullExpr(outInner, promoted, scope)):
 								outInner.kind;
 							case EExt(DENullAssert(unwrapped)):
 								EExt(DENullAssert(unwrapped));
@@ -874,7 +886,14 @@ class DartAstPasses {
 				}
 			case EArrayLit(_) | ERecordLit(_, _): true;
 			case ECall(TCTNew(_, _), _): true;
-			case ECall(_, _) | EIndex(_, _): expr.ty != null && !isNullableDartTy(expr.ty);
+			case ECall(_, _) | EIndex(_, _) | EField(_, _): expr.ty != null && !isNullableDartTy(expr.ty);
+			case ECond(cond, thenExpr, elseExpr):
+				var thenPromoted = promoted.copy();
+				addNonNullGuards(cond, thenPromoted);
+				var elsePromoted = promoted.copy();
+				addNullGuards(cond, elsePromoted);
+				isDefinitelyNonNullExpr(thenExpr, thenPromoted, scope)
+					&& isDefinitelyNonNullExpr(elseExpr, elsePromoted, scope);
 			case EExt(DENullAssert(_)): true;
 			case EIdent(name): promoted.indexOf(name) >= 0 || isKnownNonNullLocal(name, scope);
 			case _: false;
@@ -1217,5 +1236,88 @@ class DartAstPasses {
 						false;
 				}
 		};
+	}
+
+	static function isCoalesceOfParam(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		paramName:String
+	):Bool {
+		return switch (expr.kind) {
+			case ECond(cond, _, elseExpr):
+				var condMatches = switch (cond.kind) {
+					case EBinary(TBEq, l, r):
+						switch [l.kind, r.kind] {
+							case [EIdent(n), ELit(TLNull)] | [ELit(TLNull), EIdent(n)]: n == paramName;
+							case _: false;
+						}
+					case _: false;
+				};
+				var elseMatches = switch (elseExpr.kind) {
+					case EIdent(n): n == paramName;
+					case EExt(DENullAssert(inner)):
+						switch (inner.kind) {
+							case EIdent(n): n == paramName;
+							case _: false;
+						}
+					case _: false;
+				};
+				condMatches && elseMatches;
+			case _: false;
+		};
+	}
+
+	static function propagateCoalescedNullableParams(
+		params:Array<TParam<DartTyExt>>,
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var nullableParams = new Array<String>();
+		for (p in params) {
+			if (isNullableDartTy(p.ty)) nullableParams.push(p.name);
+		}
+		if (nullableParams.length == 0) return stmts;
+		var propagated = new Array<String>();
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			out.push(s);
+			if (i + 1 < stmts.length) {
+				var rest = stmts.slice(i + 1);
+				switch (s) {
+					case SLocal(localName, _, _, init, span) if (init != null):
+						for (pname in nullableParams) {
+							if (propagated.indexOf(pname) < 0 && isCoalesceOfParam(init, pname) && stmtsRefIdent(rest, pname)) {
+								var pExpr = CoreAst.mkExpr(EIdent(pname), init.ty, span);
+								var lExpr = CoreAst.mkExpr(EIdent(localName), init.ty, span);
+								out.push(SAssign(pExpr, null, lExpr, span));
+								propagated.push(pname);
+								break;
+							}
+						}
+					case SAssign(target, null, value, span):
+						var isThisField = switch (target.kind) {
+							case EField(recv, _):
+								switch (recv.kind) {
+									case EIdent("this"): true;
+									case _: false;
+								}
+							case _: false;
+						};
+						if (isThisField) {
+							for (pname in nullableParams) {
+								if (propagated.indexOf(pname) < 0 && isCoalesceOfParam(value, pname) && stmtsRefIdent(rest, pname)) {
+									var pExpr = CoreAst.mkExpr(EIdent(pname), value.ty, span);
+									out.push(SAssign(pExpr, null, target, span));
+									propagated.push(pname);
+									break;
+								}
+							}
+						}
+					case _:
+				}
+			}
+			i++;
+		}
+		return out;
 	}
 }

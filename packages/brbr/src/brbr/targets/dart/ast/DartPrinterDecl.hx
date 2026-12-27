@@ -223,6 +223,27 @@ class DartPrinterDecl {
 			}
 			tpNames = "<" + joinStrings(tpnParts, ", ") + ">";
 		}
+		if (isSealedVariant) {
+			var hasToString = false;
+			for (m in decl.methods) {
+				if (m.name == "toString") {
+					hasToString = true;
+					break;
+				}
+			}
+			if (!hasToString) {
+				w.writeln("@override");
+				if (decl.fields.length == 0) {
+					w.writeln("String toString() => \"" + decl.name + "\";");
+				} else {
+					var tsParts = new Array<String>();
+					for (f in decl.fields) {
+						tsParts.push(f.name + "=${this." + f.name + "}");
+					}
+					w.writeln("String toString() => \"" + decl.name + "(" + joinStrings(tsParts, ", ") + ")\";");
+				}
+			}
+		}
 		if (isSealedVariant && decl.fields.length == 0) {
 			w.writeln("@override");
 			w.writeln("bool operator ==(Object other) => other is " + decl.name + tpNames + ";");
