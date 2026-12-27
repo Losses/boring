@@ -1493,6 +1493,22 @@ class DartLowerExpr {
 		if (typeName == "HostIo" || typeName == "std.HostIo" || typeName == "Console" || typeName == "std.Console") {
 			return lowerHostIoCall(methodName, dArgs, dTy, span);
 		}
+		if (typeName == "Process" || typeName == "std.Process") {
+			if (methodName == "args") {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "processArgs"), dArgs), dTy, span);
+			}
+		}
+		if (typeName == "Env" || typeName == "std.Env") {
+			switch (methodName) {
+				case "get":
+					return CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "envGet"), dArgs), dTy, span);
+				case "set":
+					return CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "envSet"), dArgs), dTy, span);
+				case "remove":
+					return CoreAst.mkExpr(ECall(TCTStaticMethod("platform_host", "envRemove"), dArgs), dTy, span);
+				case _:
+			}
+		}
 		if (typeName == "UStringRT" || typeName == "std.UStringRT") {
 			var rtFn = switch (methodName) {
 				case "count": "uStringCount";
