@@ -255,7 +255,8 @@ typedef IrExpr = {
 	ty:IrType,
 	span:IrSpan,
 	floatRole:FloatRole,
-	useMode:UseMode
+	useMode:UseMode,
+	?typeArgs:Array<IrType>
 }
 
 enum IrConst {

@@ -925,16 +925,19 @@ class BirCodec {
 	}
 
 	static function encExpr(a:JsonArena, e:IrExpr):Int {
-		return a.addObj(
-			["kind", "ty", "span", "floatRole", "useMode"],
-			[
-				encExprKind(a, e.kind),
-				encType(a, e.ty),
-				encSpan(a, e.span),
-				a.addStr(IrTypeUtil.floatRoleToString(e.floatRole)),
-				a.addStr(IrTypeUtil.useModeToString(e.useMode))
-			]
-		);
+		var keys = ["kind", "ty", "span", "floatRole", "useMode"];
+		var vals = [
+			encExprKind(a, e.kind),
+			encType(a, e.ty),
+			encSpan(a, e.span),
+			a.addStr(IrTypeUtil.floatRoleToString(e.floatRole)),
+			a.addStr(IrTypeUtil.useModeToString(e.useMode))
+		];
+		if (e.typeArgs != null && e.typeArgs.length > 0) {
+			keys.push("typeArgs");
+			vals.push(encTypeList(a, e.typeArgs));
+		}
+		return a.addObj(keys, vals);
 	}
 
 	static function encExprKind(a:JsonArena, ek:IrExprKind):Int {
@@ -1957,6 +1960,11 @@ class BirCodec {
 		var umStr = switch (reqStr(a, o, "useMode")) { case Err(m): return Err(m); case Ok(x): x; };
 		var useMode = IrTypeUtil.useModeFromString(umStr);
 		if (useMode == null) return Err("unknown useMode: " + umStr);
+		var taId = findField(a, o, "typeArgs");
+		if (taId >= 0 && a.kinds[taId] != 0) {
+			var typeArgs = switch (decTypeList(a, taId)) { case Err(m): return Err(m); case Ok(x): x; };
+			return Ok({kind: kind, ty: ty, span: span, floatRole: floatRole, useMode: useMode, typeArgs: typeArgs});
+		}
 		return Ok({kind: kind, ty: ty, span: span, floatRole: floatRole, useMode: useMode});
 	}
 

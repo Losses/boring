@@ -245,7 +245,7 @@ class RustCompiler {
 			detectRuntimeShimsInSource(printed, allShimsUsed);
 			if (f.moduleName == "__beep_builtins__") {
 				printed = printed + "\npub use crate::beep_builtins::*;\n";
-			} else if (srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program) && printed.indexOf("use crate::beep_builtins::*;") < 0) {
+			} else if (((srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program)) || printed.indexOf("BeepVm") >= 0 || printed.indexOf("CompiledModule") >= 0 || printed.indexOf("VmError") >= 0 || printed.indexOf("VmFuel") >= 0) && printed.indexOf("use crate::beep_builtins::*;") < 0) {
 				printed = "use crate::beep_builtins::*;\n" + printed;
 			}
 			printedFiles.push({outputPath: f.outputPath, content: HEADER + printed + "\n"});
@@ -418,6 +418,7 @@ class RustCompiler {
 				}
 				if (m != null && (m.name == "beep.VmPlugin" || m.name == "VmPlugin")) {
 					hasRustVmPlugin = true;
+					hasRustBeepMod = true;
 				}
 			}
 		}
@@ -427,36 +428,42 @@ class RustCompiler {
 				"pub type MutMap<K, V> = std::collections::HashMap<K, V>;",
 				"#[derive(Debug, Clone, PartialEq, Eq, Default)]",
 				"pub struct FsError(pub String);",
-				"#[derive(Debug, Clone, PartialEq, Eq)]",
-				"pub struct VmError(pub String);",
-				"impl std::fmt::Display for VmError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.0) } }",
+				"#[derive(Debug, Clone, PartialEq, Eq, Default)]",
+				"pub struct VmError { pub message: String }",
+				"impl VmError { pub fn new(message: impl Into<String>) -> Self { Self { message: message.into() } } }",
+				"impl std::fmt::Display for VmError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.message) } }",
 				"#[derive(Debug, Clone, Default)]",
 				"pub struct CompiledModule { pub raw: Vec<u8> }",
 				"#[derive(Debug, Clone, Copy, Default)]",
-				"pub struct VmFuel { pub limit: i64 }"
+				"pub struct VmFuel { pub limit: i64 }",
+				"impl VmFuel { pub fn new(limit: i64) -> Self { Self { limit } } }"
 			];
 			if (hasRustVmPlugin) {
+				var rsAdapters = brbr.BeepSessionAdapters.collectAdapters(view != null ? view.program : null);
+				for (al in brbr.BeepSessionAdapters.emitRustAdapterStructs(rsAdapters)) rsBb.push(al);
 				rsBb.push("#[derive(Debug, Clone, Default)]");
 				rsBb.push("pub struct BeepVm;");
 				rsBb.push("impl BeepVm {");
+				rsBb.push("    pub fn new() -> Self { Self }");
 				rsBb.push("    pub fn load_bbc<M, P, B>(&self, raw: impl AsRef<[u8]>, _meta: M, _pool: P, _body: B) -> Result<CompiledModule, VmError> {");
 				rsBb.push("        let raw_bytes = raw.as_ref();");
 				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, 100000, 16);");
 				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(raw_bytes, &cfg, &None, 1, None) {");
 				rsBb.push("            Ok(_inst) => Ok(CompiledModule { raw: raw_bytes.to_vec() }),");
-				rsBb.push("            Err(e) => Err(VmError(format!(\"{}: {}\", e.detail_code, e.message))),");
+				rsBb.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 				rsBb.push("        }");
 				rsBb.push("    }");
 				rsBb.push("    pub fn instantiate_session<S>(&self, compiled: impl std::borrow::Borrow<CompiledModule>, fuel: VmFuel) -> Result<S, VmError> {");
 				rsBb.push("        if fuel.limit <= 0 || fuel.limit > (i32::MAX as i64) {");
-				rsBb.push("            return Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\".to_string()));");
+				rsBb.push("            return Err(VmError::new(\"INVALID_LIMIT: fuel limit must be > 0\"));");
 				rsBb.push("        }");
 				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, fuel.limit as i32, 16);");
 				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, None) {");
-				rsBb.push("            Ok(_inst) => Err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: VmPluginInstance loaded, host trait adapter required\".to_string())),");
-				rsBb.push("            Err(e) => Err(VmError(format!(\"{}: {}\", e.detail_code, e.message))),");
+				rsBb.push("            Ok(_inst) => Err(VmError::new(\"PLUGIN_SESSION_ADAPTER_REQUIRED: VmPluginInstance loaded, host trait adapter required\")),");
+				rsBb.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 				rsBb.push("        }");
 				rsBb.push("    }");
+				for (fl in brbr.BeepSessionAdapters.emitRustFactoryMethods(rsAdapters)) rsBb.push(fl);
 				rsBb.push("}");
 			}
 			rsBb = rsBb.concat([
@@ -741,7 +748,7 @@ class RustCompiler {
 				rsBb.push("    pub fn decode_as<T: 'static>(doc: impl AsRef<str>) -> Result<T, JsonError> {");
 				rsBb.push("        let validated = Self::parse_json_strict(doc.as_ref().to_string(), 64)?;");
 				rsBb.push("        let decoder = {");
-				rsBb.push("            let map = Self::decoder_registry().lock().map_err(|_| JsonError::TypeMismatch { message: \"decoder registry lock poisoned\".to_string() })?;");
+				rsBb.push("            let map = match Self::decoder_registry().lock() { Ok(g) => g, Err(p) => p.into_inner() };");
 				rsBb.push("            map.get(&std::any::TypeId::of::<T>()).cloned()");
 				rsBb.push("        };");
 				rsBb.push("        let Some(decoder) = decoder else {");

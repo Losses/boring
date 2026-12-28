@@ -187,6 +187,28 @@ class VmPluginInstance {
 		return reclaimed;
 	}
 
+	public function invokeByName(
+		fnName:String,
+		?argSlots:Array<VmSavedSlot>
+	):Result<VmPluginCallResult, VmPluginError> {
+		var i = 0;
+		while (i < this.flatModule.functions.length) {
+			var f = this.flatModule.functions[i];
+			if (f.name == fnName) {
+				return this.invoke(f.fnIdx, argSlots);
+			}
+			i = i + 1;
+		}
+		return Err(VmPlugin.makeError(
+			PLUGIN_FN_NOT_FOUND,
+			"PLUGIN_FN_NOT_FOUND: " + fnName,
+			"VM_EXEC_FN_NOT_FOUND",
+			-1,
+			0,
+			0
+		));
+	}
+
 	public function invoke(
 		fnIdx:Int,
 		?argSlots:Array<VmSavedSlot>

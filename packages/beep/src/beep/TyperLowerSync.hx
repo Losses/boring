@@ -3240,6 +3240,9 @@ class TyperLowerSync {
 	}
 
 	function wrapLike(e:IrExpr, k:IrExprKind):IrExpr {
+		if (e.typeArgs != null && e.typeArgs.length > 0) {
+			return { kind: k, ty: e.ty, span: e.span, floatRole: e.floatRole, useMode: e.useMode, typeArgs: e.typeArgs };
+		}
 		return { kind: k, ty: e.ty, span: e.span, floatRole: e.floatRole, useMode: e.useMode };
 	}
 
@@ -4765,7 +4768,17 @@ class TyperLowerSync {
 							}
 						case _:
 					}
-					makeExpr(ECall(lc, la), callRetTy, span);
+					var callExpr = makeExpr(ECall(lc, la), callRetTy, span);
+					if (typeArgs != null && typeArgs.length > 0) {
+						var loweredTypeArgs:Array<IrType> = [];
+						var tai = 0;
+						while (tai < typeArgs.length) {
+							loweredTypeArgs.push(lowerTypeExpr(typeArgs[tai]));
+							tai = tai + 1;
+						}
+						callExpr.typeArgs = loweredTypeArgs;
+					}
+					callExpr;
 				}
 			case EUnary(op, operand, span):
 				var lo = lowerExpr(operand);

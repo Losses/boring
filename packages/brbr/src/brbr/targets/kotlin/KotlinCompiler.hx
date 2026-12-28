@@ -352,7 +352,7 @@ class KotlinCompiler {
 
 		var hasBeepBuiltinsEarly = false;
 		for (bmEarly in view.program.modules) {
-			if (bmEarly != null && (bmEarly.name == "__beep_builtins__" || (bmEarly.filePath != null && StringTools.endsWith(bmEarly.filePath.toLowerCase(), ".beep")))) {
+			if (bmEarly != null && (bmEarly.name == "__beep_builtins__" || bmEarly.name == "beep.VmPlugin" || bmEarly.name == "VmPlugin" || (bmEarly.filePath != null && StringTools.endsWith(bmEarly.filePath.toLowerCase(), ".beep")))) {
 				hasBeepBuiltinsEarly = true;
 				break;
 			}
@@ -394,7 +394,31 @@ class KotlinCompiler {
 			}
 			if (selectedMain != null && !rec.isTest && !rec.isResident && rec.moduleName == selectedMain.moduleName) {
 				if (outContent.indexOf("\nfun main()") < 0 && !StringTools.startsWith(outContent, "fun main()")) {
-					outContent = outContent + "\nfun main() {\n    " + selectedMain.className + ".main()\n}\n";
+					var ktEnumRegs:Array<String> = [];
+					if (hasBeepBuiltinsEarly && view != null && view.program != null && view.program.modules != null) {
+						for (em in view.program.modules) {
+							if (em == null || em.decls == null || em.name == "__beep_builtins__") continue;
+							for (ed in em.decls) {
+								switch (ed) {
+									case IDEnum(en) if (en.typeParams.length == 0 && en.ctors.length > 0 && en.name != "Option" && en.name != "Result" && en.name != "ArithErr" && en.name != "JsonError" && en.name != "ReadError" && en.name != "FsError" && en.name != "VmError"):
+										var allUnit = true;
+										for (ct in en.ctors) {
+											if (ct.args.length > 0) {
+												allUnit = false;
+												break;
+											}
+										}
+										if (allUnit) {
+											var ktRef = en.fullName.indexOf(".") >= 0 ? en.fullName : en.name;
+											ktEnumRegs.push('    EnumRecord.registerEnum("' + en.name + '", ' + ktRef + '.values().toList())');
+										}
+									case _:
+								}
+							}
+						}
+					}
+					var regBlock = ktEnumRegs.length > 0 ? ktEnumRegs.join("\n") + "\n" : "";
+					outContent = outContent + "\nfun main() {\n" + regBlock + "    " + selectedMain.className + ".main()\n}\n";
 				}
 			}
 			if (!StringTools.endsWith(outContent, "\n")) {
@@ -542,7 +566,7 @@ class KotlinCompiler {
 		var bbi = 0;
 		while (bbi < modules.length) {
 			var bm = modules[bbi];
-			if (bm != null && (bm.name == "__beep_builtins__" || (bm.filePath != null && StringTools.endsWith(bm.filePath.toLowerCase(), ".beep")))) {
+			if (bm != null && (bm.name == "__beep_builtins__" || bm.name == "beep.VmPlugin" || bm.name == "VmPlugin" || (bm.filePath != null && StringTools.endsWith(bm.filePath.toLowerCase(), ".beep")))) {
 				hasBeepBuiltinsMod = true;
 				break;
 			}
@@ -725,7 +749,14 @@ class KotlinCompiler {
 					}
 				}
 				if (ktHasVmPlugin) {
+					var ktAdapters = brbr.BeepSessionAdapters.collectAdapters(view != null ? view.program : null);
 					bbKt.push("class BeepVm() { fun loadBbc(raw: ByteArray, meta: Any?, pool: Any?, body: Any?): boring.runtime.BoringResult<CompiledModule, VmError> { val cfg = beep.VmPlugin.defaultConfig(true, 100000, 16); return when (val r = beep.VmPlugin.loadFromBbc(raw, cfg)) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(CompiledModule(raw, r.value)); is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(VmError(r.error.detailCode + \": \" + r.error.message)) } }; fun <T> instantiateSession(mod: CompiledModule, fuel: VmFuel): boring.runtime.BoringResult<T, VmError> { if (fuel.limit <= 0L || fuel.limit > Int.MAX_VALUE.toLong()) return boring.runtime.BoringResult.Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")); val cfg = beep.VmPlugin.defaultConfig(true, fuel.limit.toInt(), 16); return when (val r = beep.VmPlugin.loadFromBbc(mod.raw, cfg)) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\")); is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(VmError(r.error.detailCode + \": \" + r.error.message)) } } }");
+					if (ktAdapters.length > 0) {
+						var ktExt = [HEADER, "", "import beep.builtins.*", ""];
+						for (al in brbr.BeepSessionAdapters.emitKotlinAdapterClasses(ktAdapters)) ktExt.push(al);
+						for (fl in brbr.BeepSessionAdapters.emitKotlinFactoryMethods(ktAdapters)) ktExt.push(fl);
+						sink.write("BeepSessionAdapters.kt", ktExt.join("\n") + "\n");
+					}
 				}
 				if (state.isShimUsed("std.Fs")) {
 					bbKt.push("fun boring.runtime.Fs.read(path: Path): boring.runtime.BoringResult<Bytes, FsError> { val f = java.io.File(path.raw); return if (f.exists() && f.isFile) boring.runtime.BoringResult.Ok(f.readBytes()) else boring.runtime.BoringResult.Err(FsError(\"not found: ${path.raw}\")) }");

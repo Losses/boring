@@ -343,7 +343,7 @@ class SwiftCompiler {
 			}
 		}
 
-		if ((anyFsHostEdge || SwiftAstPipeline.hasModule(view.program, "std.FsError") || SwiftAstPipeline.programHasBeepModules(view.program)) && !emittedFsError) {
+		if ((anyFsHostEdge || SwiftAstPipeline.hasModule(view.program, "std.FsError") || SwiftAstPipeline.programHasBeepModules(view.program) || SwiftAstPipeline.hasModule(view.program, "beep.VmPlugin") || SwiftAstPipeline.hasModule(view.program, "VmPlugin")) && !emittedFsError) {
 			sink.write("std/FsError.swift", [
 				GENERATED_HEADER,
 				"",
@@ -523,10 +523,10 @@ class SwiftCompiler {
 			if (onlyBeepProgram) {
 				var hasFsType = SwiftAstPipeline.hasDeclaredShortType(view.program, "Fs") || tastHelpers.indexOf("enum Fs ") >= 0 || tastHelpers.indexOf("struct Fs ") >= 0 || tastHelpers.indexOf("class Fs ") >= 0;
 				var includeFs = !hasFsType;
-				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError, hasArithErr, includeFs, hasFsType, hasVmPlugin));
+				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError, hasArithErr, includeFs, hasFsType, hasVmPlugin, view.program));
 			} else {
-				if (hasBeepProgram) {
-					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError, hasArithErr, false, false, hasVmPlugin));
+				if (hasBeepProgram || hasVmPlugin) {
+					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError, hasArithErr, false, false, hasVmPlugin, view.program));
 				}
 				var emittedStdUStringFault = emittedUStringFault;
 				if (!emittedUStringFault) {
@@ -664,12 +664,31 @@ class SwiftCompiler {
 				selectedMain = mainCandidates[0];
 			}
 			if (selectedMain != null) {
-				sink.write("main.swift", [
-					GENERATED_HEADER,
-					"",
-					selectedMain.className + ".main()",
-					""
-				].join("\n"));
+				var mainLines:Array<String> = [GENERATED_HEADER, ""];
+				if (hasBeepProgram && view != null && view.program != null && view.program.modules != null) {
+					for (em in view.program.modules) {
+						if (em == null || em.decls == null || em.name == "__beep_builtins__") continue;
+						for (ed in em.decls) {
+							switch (ed) {
+								case IDEnum(en) if (en.typeParams.length == 0 && en.ctors.length > 0 && en.name != "Option" && en.name != "Result" && en.name != "ArithErr" && en.name != "JsonError" && en.name != "ReadError" && en.name != "FsError" && en.name != "VmError"):
+									var allUnit = true;
+									for (ct in en.ctors) {
+										if (ct.args.length > 0) {
+											allUnit = false;
+											break;
+										}
+									}
+									if (allUnit) {
+										mainLines.push('EnumRecord<Any, Any>.registerEnum("' + en.name + '", Array(' + en.name + '.allCases))');
+									}
+								case _:
+							}
+						}
+					}
+				}
+				mainLines.push(selectedMain.className + ".main()");
+				mainLines.push("");
+				sink.write("main.swift", mainLines.join("\n"));
 			}
 		}
 	}

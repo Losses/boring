@@ -102,6 +102,7 @@ class TsCompiler {
 				}
 				if (m != null && (m.name == "beep.VmPlugin" || m.name == "VmPlugin")) {
 					hasVmPluginMod = true;
+					hasBeepMod = true;
 				}
 			}
 		}
@@ -134,6 +135,31 @@ class TsCompiler {
 					rendered = 'import { ' + bbSyms.join(", ") + ' } from "' + relBb + '";\n' + rendered;
 				} else {
 					rendered = 'import "' + relBb + '";\n' + rendered;
+				}
+				// Auto-register unit enums declared in this module with EnumRecord.
+				var tsEnumRegs:Array<String> = [];
+				for (decl in file.decls) {
+					switch (decl) {
+						case DExt(TDTaggedUnionDecl(eName, eTps, eVars)):
+							if (eTps.length == 0 && eVars.length > 0 && eName != "Option" && eName != "Result" && eName != "ArithErr" && eName != "JsonError" && eName != "ReadError" && eName != "FsError" && eName != "VmError") {
+								var allUnit = true;
+								var evRefs:Array<String> = [];
+								for (ev in eVars) {
+									if (ev.fields.length > 0) {
+										allUnit = false;
+										break;
+									}
+									evRefs.push(eName + "." + ev.tag);
+								}
+								if (allUnit && rendered.indexOf("export const " + eName + ":") >= 0) {
+									tsEnumRegs.push('if (typeof (globalThis as any).EnumRecord?.registerEnum === "function") { (globalThis as any).EnumRecord.registerEnum("' + eName + '", [' + evRefs.join(", ") + ']); }');
+								}
+							}
+						case _:
+					}
+				}
+				if (tsEnumRegs.length > 0) {
+					rendered = rendered + "\n" + tsEnumRegs.join("\n") + "\n";
 				}
 			}
 			sink.write(file.outputPath, rendered);
@@ -718,9 +744,13 @@ class TsCompiler {
 				"}"
 			];
 			if (hasVmPluginMod) {
+				var tsAdapters = brbr.BeepSessionAdapters.collectAdapters(view != null ? view.program : null);
 				bbLines.push("import { VmPlugin as __BeepVmPlugin, VmPluginInstance as __BeepVmPluginInstance } from \"./beep/VmPlugin.ts\";");
 				bbLines.push("export class CompiledModule { readonly raw: Uint8Array; readonly instance: __BeepVmPluginInstance; constructor(raw: Uint8Array, instance: __BeepVmPluginInstance) { this.raw = raw; this.instance = instance; } }");
 				bbLines.push("export class VmFuel { readonly limit: bigint; constructor(limit: bigint = 100000n) { this.limit = limit; } }");
+				for (al in brbr.BeepSessionAdapters.emitTsAdapterClasses(tsAdapters)) {
+					bbLines.push(al);
+				}
 				bbLines.push("export class BeepVm {");
 				bbLines.push("  loadBbc(raw: Uint8Array | string, _meta: unknown, _pool: unknown, _body: unknown): { readonly ok: true; readonly value: CompiledModule } | { readonly ok: false; readonly error: { readonly message: string } } {");
 				bbLines.push("    const bytes = typeof raw === \"string\" ? new TextEncoder().encode(raw) : raw;");
@@ -737,6 +767,9 @@ class TsCompiler {
 				bbLines.push("    if (res.ok) return { ok: false, error: { message: \"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\" } };");
 				bbLines.push("    return { ok: false, error: { message: `${res.error.detailCode}: ${res.error.message}` } };");
 				bbLines.push("  }");
+				for (fl in brbr.BeepSessionAdapters.emitTsFactoryMethods(tsAdapters)) {
+					bbLines.push(fl);
+				}
 				bbLines.push("}");
 				bbLines.push("if (_g.CompiledModule === undefined) _g.CompiledModule = CompiledModule;");
 				bbLines.push("if (_g.VmFuel === undefined) _g.VmFuel = VmFuel;");

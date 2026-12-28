@@ -136,6 +136,7 @@ class BrbrCli {
 			case Ok(linked):
 				program = linked.program;
 		}
+		BeepSessionAdapters.rewriteCalls(program);
 
 		if (targetName != "ts") {
 			program = AnonStructPass.runAndReturn(program);

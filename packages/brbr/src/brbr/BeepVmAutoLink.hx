@@ -397,7 +397,66 @@ class BeepVmAutoLink {
 		var j = 0;
 		while (j < vmProg.modules.length) {
 			var vm = vmProg.modules[j];
-			if (vm != null && !existing.exists(vm.name) && (isVmModuleName(vm.name) || vm.name == "__extern__" || StringTools.startsWith(vm.name, "std.") || vm.name == "haxe.crypto.Sha256")) {
+			if (vm != null && (vm.name == "__extern__" || (!existing.exists(vm.name) && (isVmModuleName(vm.name) || StringTools.startsWith(vm.name, "std.") || vm.name == "haxe.crypto.Sha256")))) {
+				if (vm.name == "__extern__" && existing.exists("__extern__")) {
+					var shiftedExt = tidOffset > 0 ? remapModuleTypeIds(vm, tidOffset) : vm;
+					var targetIdx = -1;
+					var mi = 0;
+					while (mi < merged.length) {
+						if (merged[mi] != null && merged[mi].name == "__extern__") {
+							targetIdx = mi;
+							break;
+						}
+						mi = mi + 1;
+					}
+					if (targetIdx >= 0) {
+						var combinedDecls = merged[targetIdx].decls.copy();
+						var nextOrder = 0;
+						for (ed0 in combinedDecls) {
+							var eo = switch (ed0) {
+								case IDClass(c) | IDInterface(c): c.declOrder;
+								case IDEnum(e): e.declOrder;
+								case IDTypedef(t): t.declOrder;
+								case IDAbstract(a): a.declOrder;
+							};
+							if (eo >= nextOrder) nextOrder = eo + 1;
+						}
+						var di2 = 0;
+						while (di2 < shiftedExt.decls.length) {
+							var d2 = shiftedExt.decls[di2];
+							var dn2 = switch (d2) {
+								case IDClass(c) | IDInterface(c): c.fullName;
+								case IDEnum(e): e.fullName;
+								case IDTypedef(t): t.fullName;
+								case IDAbstract(a): a.fullName;
+							};
+							if (!existingDecls.exists(dn2)) {
+								existingDecls.set(dn2, true);
+								switch (d2) {
+									case IDClass(c) | IDInterface(c): c.declOrder = nextOrder;
+									case IDEnum(e): e.declOrder = nextOrder;
+									case IDTypedef(t): t.declOrder = nextOrder;
+									case IDAbstract(a): a.declOrder = nextOrder;
+								};
+								nextOrder = nextOrder + 1;
+								combinedDecls.push(d2);
+							}
+							di2 = di2 + 1;
+						}
+						var prevExt = merged[targetIdx];
+						merged[targetIdx] = {
+							name: prevExt.name,
+							fileIdx: prevExt.fileIdx,
+							filePath: prevExt.filePath,
+							imports: prevExt.imports,
+							decls: combinedDecls,
+							dataTables: prevExt.dataTables,
+							span: prevExt.span
+						};
+					}
+					j = j + 1;
+					continue;
+				}
 				existing.set(vm.name, true);
 				var shifted = tidOffset > 0 ? remapModuleTypeIds(vm, tidOffset) : vm;
 				if (vm.name == "__extern__") {
