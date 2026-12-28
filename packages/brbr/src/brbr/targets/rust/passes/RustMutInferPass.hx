@@ -418,6 +418,42 @@ class RustMutInferPass {
 					cur = inner;
 				case EExt(REStructLit("Option::Some", [{value: inner}], null)):
 					cur = inner;
+				case EExt(REMatchArm(subj, arms)) if (arms.length == 2):
+					var isOptUnwrap = false;
+					var someBind:Null<String> = null;
+					var someVal:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+					var hasNoneUnreach = false;
+					for (a in arms) {
+						if (a.guard != null) {
+							someBind = null;
+							hasNoneUnreach = false;
+							break;
+						}
+						switch (a.pat) {
+							case PEnum("Option" | "", "Some", [PBind(bn, _)]):
+								someBind = bn;
+								someVal = a.value;
+							case PEnum("Option" | "", "None", []):
+								switch (a.value.kind) {
+									case ECall(TCTFreeFunc("unreachable!", _), []) | EExt(REPathCall(["unreachable!"], [])):
+										hasNoneUnreach = true;
+									case _:
+								}
+							case _:
+						}
+					}
+					if (someBind != null && someVal != null && hasNoneUnreach) {
+						switch (someVal.kind) {
+							case EIdent(vn) if (vn == someBind):
+								isOptUnwrap = true;
+							case _:
+						}
+					}
+					if (isOptUnwrap) {
+						cur = subj;
+					} else {
+						return null;
+					}
 				case _:
 					return null;
 			}
@@ -695,7 +731,10 @@ class RustMutInferPass {
 			paramCells.push(bind(frame, p.name));
 			recordLocalType(p.name, p.ty);
 		}
-		var body = rewriteStmtList(fn.body, scope);
+		var bodyIn = (!localsOnly && fn.params.length > 0 && fn.params[0].name == "self")
+			? rewriteSelfFieldOptionAliases(fn.body)
+			: fn.body;
+		var body = rewriteStmtList(bodyIn, scope);
 		localTypeMap = prevTypeMap;
 		var params:Array<TParam<RustTyExt>> = [];
 		var i = 0;
@@ -1766,6 +1805,283 @@ class RustMutInferPass {
 				decls: file.decls.map(upDecl)
 			},
 			changed: changed
+		};
+	}
+
+	static function rewriteSelfFieldOptionAliases(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var i = 0;
+		var aliases = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
+		while (i < stmts.length) {
+			var s = stmts[i];
+			var promoted = false;
+			switch (s) {
+				case SLocal(localName, ty, _, init, sp) if (localName != "self" && init != null && ty != null && switch (ty) { case TTyNullable(_): true; case _: false; }):
+					var selfField:Null<{fieldName:String, fieldTy:TType<RustTyExt>}> = switch (init.kind) {
+						case EField({kind: EIdent("self")}, f): {fieldName: f, fieldTy: init.ty != null ? init.ty : ty};
+						case EExt(REClone({kind: EField({kind: EIdent("self")}, f), ty: innerTy})): {fieldName: f, fieldTy: innerTy != null ? innerTy : ty};
+						case _: null;
+					};
+					if (selfField != null) {
+						var rest = stmts.slice(i + 1);
+						if (!stmtsReassignIdent(rest, localName)
+							&& !stmtsReassignSelfField(rest, selfField.fieldName)
+							&& stmtsHaveMutCallOnAlias(rest, localName)) {
+							aliases.set(localName, {fieldName: selfField.fieldName, selfFieldTy: selfField.fieldTy, span: sp});
+							promoted = true;
+						}
+					}
+				case SLocal(localName, _, _, _, _) if (aliases.exists(localName)):
+					s = substAliasInStmt(s, aliases);
+					aliases.remove(localName);
+				case _:
+			}
+			if (!promoted) {
+				out.push(Lambda.count(aliases) > 0 ? substAliasInStmt(s, aliases) : s);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function stmtsReassignIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) {
+			if (stmtReassignsIdent(s, name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtReassignsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SAssign({kind: EIdent(n)}, _, _, _) if (n == name): true;
+			case SExt(RSMutAssign({kind: EIdent(n)}, _)) if (n == name): true;
+			case SIf(_, tb, eb, _): stmtsReassignIdent(tb, name) || (eb != null && stmtsReassignIdent(eb, name));
+			case SWhile(_, b, _) | SDoWhile(b, _, _) | SBlock(b, _) | SExt(RSLoop(b)): stmtsReassignIdent(b, name);
+			case SForIter(it, _, b, _) if (it != name): stmtsReassignIdent(b, name);
+			case SForRange(it, _, _, _, b, _) if (it != name): stmtsReassignIdent(b, name);
+			case SSwitch(_, arms, def, _):
+				var hit = false;
+				for (a in arms) if (stmtsReassignIdent(a.body, name)) { hit = true; break; }
+				hit || (def != null && stmtsReassignIdent(def, name));
+			case _: false;
+		};
+	}
+
+	static function stmtsReassignSelfField(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, fieldName:String):Bool {
+		for (s in stmts) {
+			if (stmtReassignsSelfField(s, fieldName)) return true;
+		}
+		return false;
+	}
+
+	static function stmtReassignsSelfField(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+		return switch (s) {
+			case SAssign({kind: EField({kind: EIdent("self")}, f)}, _, _, _) if (f == fieldName): true;
+			case SExt(RSMutAssign({kind: EField({kind: EIdent("self")}, f)}, _)) if (f == fieldName): true;
+			case SIf(_, tb, eb, _): stmtsReassignSelfField(tb, fieldName) || (eb != null && stmtsReassignSelfField(eb, fieldName));
+			case SWhile(_, b, _) | SDoWhile(b, _, _) | SBlock(b, _) | SExt(RSLoop(b)): stmtsReassignSelfField(b, fieldName);
+			case SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _): stmtsReassignSelfField(b, fieldName);
+			case SSwitch(_, arms, def, _):
+				var hit = false;
+				for (a in arms) if (stmtsReassignSelfField(a.body, fieldName)) { hit = true; break; }
+				hit || (def != null && stmtsReassignSelfField(def, fieldName));
+			case _: false;
+		};
+	}
+
+	static function stmtsHaveMutCallOnAlias(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) {
+			if (stmtHasMutCallOnAlias(s, name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtHasMutCallOnAlias(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprHasMutCallOnAlias(init, name);
+			case SAssign(t, _, v, _): exprHasMutCallOnAlias(t, name) || exprHasMutCallOnAlias(v, name);
+			case SExpr(e, _): exprHasMutCallOnAlias(e, name);
+			case SIf(c, tb, eb, _): exprHasMutCallOnAlias(c, name) || stmtsHaveMutCallOnAlias(tb, name) || (eb != null && stmtsHaveMutCallOnAlias(eb, name));
+			case SWhile(c, b, _) | SDoWhile(b, c, _): exprHasMutCallOnAlias(c, name) || stmtsHaveMutCallOnAlias(b, name);
+			case SForIter(_, iter, b, _): exprHasMutCallOnAlias(iter, name) || stmtsHaveMutCallOnAlias(b, name);
+			case SForRange(_, st, en, _, b, _): exprHasMutCallOnAlias(st, name) || exprHasMutCallOnAlias(en, name) || stmtsHaveMutCallOnAlias(b, name);
+			case SBlock(b, _) | SExt(RSLoop(b)): stmtsHaveMutCallOnAlias(b, name);
+			case SSwitch(subj, arms, def, _):
+				if (exprHasMutCallOnAlias(subj, name)) return true;
+				for (a in arms) if ((a.guard != null && exprHasMutCallOnAlias(a.guard, name)) || stmtsHaveMutCallOnAlias(a.body, name)) return true;
+				def != null && stmtsHaveMutCallOnAlias(def, name);
+			case SReturn(v, _): v != null && exprHasMutCallOnAlias(v, name);
+			case SThrow(v, _): exprHasMutCallOnAlias(v, name);
+			case SExt(RSMutAssign(t, v)): exprHasMutCallOnAlias(t, name) || exprHasMutCallOnAlias(v, name);
+			case SExt(RSExprTail(e)): exprHasMutCallOnAlias(e, name);
+			case SExt(RSLetElse(_, init, eb)): exprHasMutCallOnAlias(init, name) || stmtsHaveMutCallOnAlias(eb, name);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprHasMutCallOnAlias(g, name)) || stmtsHaveMutCallOnAlias(b, name);
+			case _: false;
+		};
+	}
+
+	static function exprHasMutCallOnAlias(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), args):
+				if (extractRootIdent(recv) == name && isMutatingMethodForRecv(recv, mName)) return true;
+				if (exprHasMutCallOnAlias(recv, name)) return true;
+				for (a in args) if (exprHasMutCallOnAlias(a, name)) return true;
+				false;
+			case ECall(TCTClosure(c), args):
+				if (exprHasMutCallOnAlias(c, name)) return true;
+				for (a in args) if (exprHasMutCallOnAlias(a, name)) return true;
+				false;
+			case ECall(_, args):
+				for (a in args) if (exprHasMutCallOnAlias(a, name)) return true;
+				false;
+			case EBlockExpr(ss, tail):
+				stmtsHaveMutCallOnAlias(ss, name) || (tail != null && exprHasMutCallOnAlias(tail, name));
+			case EExt(REMatchArm(subj, arms)):
+				if (exprHasMutCallOnAlias(subj, name)) return true;
+				for (a in arms) if ((a.guard != null && exprHasMutCallOnAlias(a.guard, name)) || exprHasMutCallOnAlias(a.value, name)) return true;
+				false;
+			case EExt(REIfExpr(c, t, el)):
+				exprHasMutCallOnAlias(c, name) || exprHasMutCallOnAlias(t, name) || exprHasMutCallOnAlias(el, name);
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
+				exprHasMutCallOnAlias(inner, name);
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)):
+				stmtsHaveMutCallOnAlias(ss, name);
+			case _: false;
+		};
+	}
+
+	static function substAliasInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, mut, init, sp):
+				SLocal(n, ty, mut, init != null ? substAliasInExpr(init, aliases) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(substAliasInExpr(t, aliases), op, substAliasInExpr(v, aliases), sp);
+			case SExpr(e, sp):
+				SExpr(substAliasInExpr(e, aliases), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(substAliasInExpr(c, aliases), tb.map(x -> substAliasInStmt(x, aliases)), eb != null ? eb.map(x -> substAliasInStmt(x, aliases)) : null, sp);
+			case SWhile(c, b, sp):
+				SWhile(substAliasInExpr(c, aliases), b.map(x -> substAliasInStmt(x, aliases)), sp);
+			case SDoWhile(b, c, sp):
+				SDoWhile(b.map(x -> substAliasInStmt(x, aliases)), substAliasInExpr(c, aliases), sp);
+			case SForIter(it, iter, b, sp):
+				var sub = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
+				for (k in aliases.keys()) if (k != it) sub.set(k, aliases.get(k));
+				SForIter(it, substAliasInExpr(iter, aliases), b.map(x -> substAliasInStmt(x, sub)), sp);
+			case SForRange(it, st, en, inc, b, sp):
+				var sub = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
+				for (k in aliases.keys()) if (k != it) sub.set(k, aliases.get(k));
+				SForRange(it, substAliasInExpr(st, aliases), substAliasInExpr(en, aliases), inc, b.map(x -> substAliasInStmt(x, sub)), sp);
+			case SBlock(b, sp):
+				SBlock(b.map(x -> substAliasInStmt(x, aliases)), sp);
+			case SSwitch(subj, arms, def, sp):
+				SSwitch(
+					substAliasInExpr(subj, aliases),
+					arms.map(a -> {pattern: a.pattern, guard: a.guard != null ? substAliasInExpr(a.guard, aliases) : null, body: a.body.map(x -> substAliasInStmt(x, aliases))}),
+					def != null ? def.map(x -> substAliasInStmt(x, aliases)) : null,
+					sp
+				);
+			case SReturn(v, sp):
+				SReturn(v != null ? substAliasInExpr(v, aliases) : null, sp);
+			case SThrow(v, sp):
+				SThrow(substAliasInExpr(v, aliases), sp);
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(substAliasInExpr(t, aliases), substAliasInExpr(v, aliases)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop(b.map(x -> substAliasInStmt(x, aliases))));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(substAliasInExpr(e, aliases)));
+			case SExt(RSLetElse(pat, init, eb)):
+				SExt(RSLetElse(pat, substAliasInExpr(init, aliases), eb.map(x -> substAliasInStmt(x, aliases))));
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				SExt(RSMatchArmBlock(pat, g != null ? substAliasInExpr(g, aliases) : null, b.map(x -> substAliasInStmt(x, aliases))));
+			case _: s;
+		};
+	}
+
+	static function substAliasInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(name) if (aliases.exists(name)):
+				var info = aliases.get(name);
+				CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), null, e.span), info.fieldName), e.ty != null ? e.ty : info.selfFieldTy, e.span);
+			case EField(r, f):
+				CoreAst.mkExpr(EField(substAliasInExpr(r, aliases), f), e.ty, e.span);
+			case EIndex(r, idx):
+				CoreAst.mkExpr(EIndex(substAliasInExpr(r, aliases), substAliasInExpr(idx, aliases)), e.ty, e.span);
+			case ECall(t, args):
+				var nt = switch (t) {
+					case TCTMethod(r, mn): TCTMethod(substAliasInExpr(r, aliases), mn);
+					case TCTClosure(c): TCTClosure(substAliasInExpr(c, aliases));
+					case _: t;
+				};
+				CoreAst.mkExpr(ECall(nt, args.map(a -> substAliasInExpr(a, aliases))), e.ty, e.span);
+			case EUnary(op, o):
+				CoreAst.mkExpr(EUnary(op, substAliasInExpr(o, aliases)), e.ty, e.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, substAliasInExpr(l, aliases), substAliasInExpr(r, aliases)), e.ty, e.span);
+			case ECond(c, t, el):
+				CoreAst.mkExpr(ECond(substAliasInExpr(c, aliases), substAliasInExpr(t, aliases), substAliasInExpr(el, aliases)), e.ty, e.span);
+			case ECast(inner, ty, k):
+				CoreAst.mkExpr(ECast(substAliasInExpr(inner, aliases), ty, k), e.ty, e.span);
+			case EArrayLit(es):
+				CoreAst.mkExpr(EArrayLit(es.map(x -> substAliasInExpr(x, aliases))), e.ty, e.span);
+			case ETupleLit(es):
+				CoreAst.mkExpr(ETupleLit(es.map(x -> substAliasInExpr(x, aliases))), e.ty, e.span);
+			case ERecordLit(tn, fs):
+				CoreAst.mkExpr(ERecordLit(tn, fs.map(f -> {name: f.name, value: substAliasInExpr(f.value, aliases)})), e.ty, e.span);
+			case EBlockExpr(ss, tail):
+				CoreAst.mkExpr(EBlockExpr(ss.map(x -> substAliasInStmt(x, aliases)), tail != null ? substAliasInExpr(tail, aliases) : null), e.ty, e.span);
+			case EExt(RERef(m, inner)):
+				CoreAst.mkExpr(EExt(RERef(m, substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(REDeref(inner)):
+				CoreAst.mkExpr(EExt(REDeref(substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(REClone(inner)):
+				CoreAst.mkExpr(EExt(REClone(substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(REBoxNew(inner)):
+				CoreAst.mkExpr(EExt(REBoxNew(substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(RETryOp(inner)):
+				CoreAst.mkExpr(EExt(RETryOp(substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(REBorrowCall(inner, m)):
+				CoreAst.mkExpr(EExt(REBorrowCall(substAliasInExpr(inner, aliases), m)), e.ty, e.span);
+			case EExt(RERcRefCellNew(inner)):
+				CoreAst.mkExpr(EExt(RERcRefCellNew(substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(REVecWithCapacity(inner)):
+				CoreAst.mkExpr(EExt(REVecWithCapacity(substAliasInExpr(inner, aliases))), e.ty, e.span);
+			case EExt(REVecMacro(es)):
+				CoreAst.mkExpr(EExt(REVecMacro(es.map(x -> substAliasInExpr(x, aliases)))), e.ty, e.span);
+			case EExt(RESliceLit(es)):
+				CoreAst.mkExpr(EExt(RESliceLit(es.map(x -> substAliasInExpr(x, aliases)))), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, es)):
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, es.map(x -> substAliasInExpr(x, aliases)))), e.ty, e.span);
+			case EExt(REPathCall(segs, es)):
+				CoreAst.mkExpr(EExt(REPathCall(segs, es.map(x -> substAliasInExpr(x, aliases)))), e.ty, e.span);
+			case EExt(REStructLit(tn, fs, sp)):
+				CoreAst.mkExpr(EExt(REStructLit(tn, fs.map(f -> {name: f.name, value: substAliasInExpr(f.value, aliases)}), sp != null ? substAliasInExpr(sp, aliases) : null)), e.ty, e.span);
+			case EExt(REIfExpr(c, t, el)):
+				CoreAst.mkExpr(EExt(REIfExpr(substAliasInExpr(c, aliases), substAliasInExpr(t, aliases), substAliasInExpr(el, aliases))), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				CoreAst.mkExpr(EExt(REMatchArm(
+					substAliasInExpr(subj, aliases),
+					arms.map(a -> {pat: a.pat, guard: a.guard != null ? substAliasInExpr(a.guard, aliases) : null, value: substAliasInExpr(a.value, aliases)})
+				)), e.ty, e.span);
+			case EExt(REStructEnumMatch(subj, arms)):
+				CoreAst.mkExpr(EExt(REStructEnumMatch(
+					substAliasInExpr(subj, aliases),
+					arms.map(a -> {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: substAliasInExpr(a.value, aliases)})
+				)), e.ty, e.span);
+			case EExt(REBlockUnit(ss)):
+				CoreAst.mkExpr(EExt(REBlockUnit(ss.map(x -> substAliasInStmt(x, aliases)))), e.ty, e.span);
+			case EExt(REUnsafe(ss)):
+				CoreAst.mkExpr(EExt(REUnsafe(ss.map(x -> substAliasInStmt(x, aliases)))), e.ty, e.span);
+			case _: e;
 		};
 	}
 

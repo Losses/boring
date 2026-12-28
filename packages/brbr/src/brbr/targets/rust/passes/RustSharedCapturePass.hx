@@ -588,14 +588,15 @@ class RustSharedCapturePass {
 						var rv = rewriteExpr(v, active);
 						var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						var lhsIdx = rIdx;
-						if (exprMentionsIdent(idx, name)) {
+						var vMentionsName = exprMentionsIdent(v, name);
+						if (exprMentionsIdent(idx, name) || vMentionsName) {
 							var idxTmp = "__cap_tmp_idx_" + name;
 							var idxTy = idx.ty != null ? idx.ty : rIdx.ty;
 							preStmts.push(SLocal(idxTmp, idxTy, TMLet, rIdx, sp));
 							lhsIdx = CoreAst.mkExpr(EIdent(idxTmp), idxTy, sp);
 						}
 						var rhsVal = rv;
-						if (exprMentionsIdent(v, name)) {
+						if (vMentionsName) {
 							var valTmp = "__cap_tmp_" + name;
 							var valTy = v.ty != null ? v.ty : rv.ty;
 							preStmts.push(SLocal(valTmp, valTy, TMLet, rv, sp));
@@ -722,10 +723,20 @@ class RustSharedCapturePass {
 					&& (RustMutInferPass.isMutatingMethod(m) || RustMutInferPass.isAnyMutSelfMethodName(m));
 				var preArgs:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				var rArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var lastSelfRefIdx = -1;
+				if (isMut) {
+					var checkIdx = 0;
+					for (a in args) {
+						if (exprMentionsIdent(a, name)) {
+							lastSelfRefIdx = checkIdx;
+						}
+						checkIdx = checkIdx + 1;
+					}
+				}
 				var ai = 0;
 				for (a in args) {
 					var ra = rewriteExpr(a, active);
-					if (isMut && exprMentionsIdent(a, name)) {
+					if (isMut && ai <= lastSelfRefIdx) {
 						var argTmp = "__cap_arg_" + ai;
 						var argTy = a.ty != null ? a.ty : ra.ty;
 						preArgs.push(SLocal(argTmp, argTy, TMLet, ra, a.span));
