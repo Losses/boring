@@ -254,6 +254,62 @@ class RustPrinterExpr {
 		};
 	}
 
+	static function isUnreachableCall(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc("unreachable!", _), []): true;
+			case EExt(REPathCall(["unreachable!"], [])): true;
+			case _: false;
+		};
+	}
+
+	static function rootIdentOfPlace(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EIdent(id): id;
+			case EField(r, _): rootIdentOfPlace(r);
+			case EIndex(r, _): rootIdentOfPlace(r);
+			case EExt(REDeref(inner)): rootIdentOfPlace(inner);
+			case _: null;
+		};
+	}
+
+	static function isMutSelfMethodForOptionUnwrap(recvTy:Null<TType<RustTyExt>>, name:String):Bool {
+		if (brbr.targets.rust.passes.RustMutInferPass.isMutatingMethod(name)) return true;
+		var sn = structNameOfType(recvTy);
+		if (sn != "") {
+			return brbr.targets.rust.passes.RustMutInferPass.mutSelfMethods.exists(sn + "." + name);
+		}
+		return brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(name);
+	}
+
+	static function extractOptionUnwrapPlace(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Null<{place:TExpr<RustStmtExt, RustExprExt, RustTyExt>, bindName:String, enumPrefix:String}> {
+		return switch (e.kind) {
+			case EExt(REMatchArm({kind: EExt(REClone(ci))}, arms)) if (arms.length == 2 && isDirectPlaceExpr(ci) && !hasBoxedSelfField(ci)):
+				var someArm:Null<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = null;
+				var noneArm:Null<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = null;
+				for (a in arms) {
+					if (a.guard != null) return null;
+					switch (a.pat) {
+						case PEnum("Option" | "", "Some", [PBind(_, _)]): someArm = a;
+						case PEnum("Option" | "", "None", []): noneArm = a;
+						case _: return null;
+					}
+				}
+				if (someArm == null || noneArm == null || !isUnreachableCall(noneArm.value)) return null;
+				switch (someArm.pat) {
+					case PEnum(ep, "Some", [PBind(bn, _)]):
+						switch (someArm.value.kind) {
+							case EIdent(vn) if (vn == bn):
+								{place: ci, bindName: bn, enumPrefix: ep == "" ? "" : ep + "::"};
+							case _: null;
+						}
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
 	public static function printLValueExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
 		var prev = inLValue;
 		inLValue = true;
@@ -578,6 +634,16 @@ class RustPrinterExpr {
 							name + "(" + joined + ")";
 						}
 					case TCTMethod(recv, name):
+						var unwrapMut = isMutSelfMethodForOptionUnwrap(recv.ty, name) ? extractOptionUnwrapPlace(recv) : null;
+						var unwrapRootId = unwrapMut != null ? rootIdentOfPlace(unwrapMut.place) : null;
+						var isKnownMutUnwrapPlace = unwrapMut != null && unwrapRootId != null && switch (unwrapMut.place.kind) {
+							case EIdent(id): borrowedMutParams.exists(id) || mutRefNarrowedOptions.exists(id);
+							case EField(_, _): unwrapRootId == "self" && !inImmutSelfMethod;
+							case _: false;
+						};
+						var canUnwrapAsMut = isKnownMutUnwrapPlace
+							&& !borrowedImmutParams.exists(unwrapRootId)
+							&& !(unwrapRootId == "self" && inImmutSelfMethod);
 						var effRecv = switch (recv.kind) {
 							case EExt(REClone(clonedInner)) if (
 								(name == "is_some" || name == "is_none" || name == "len" || name == "is_empty"
@@ -591,7 +657,12 @@ class RustPrinterExpr {
 						};
 						var prevLV = inLValue;
 						inLValue = prevLV || (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(effRecv));
-						var recvStr = switch (effRecv.kind) {
+						var recvStr = if (canUnwrapAsMut) {
+							var placeStr = printLValueExpr(unwrapMut.place);
+							var ep = unwrapMut.enumPrefix;
+							var bn = unwrapMut.bindName;
+							"(match " + placeStr + ".as_mut() { " + ep + "Some(" + bn + ") => " + bn + ", " + ep + "None => unreachable!() })";
+						} else switch (effRecv.kind) {
 							case EExt(REPathCall(segs, innerArgs)) if (
 								segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt"
 								&& (segs[2] == "str_substring" || segs[2] == "str_char_at")

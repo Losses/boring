@@ -439,7 +439,14 @@ class RustSharedCapturePass {
 	}
 
 	static function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
-		for (s in stmts) if (stmtMentionsIdent(s, name)) return true;
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, init, _) if (n == name):
+					return init != null && exprMentionsIdent(init, name);
+				case _:
+					if (stmtMentionsIdent(s, name)) return true;
+			}
+		}
 		return false;
 	}
 
@@ -451,8 +458,8 @@ class RustSharedCapturePass {
 			case SIf(c, tb, eb, _): exprMentionsIdent(c, name) || stmtsMentionIdent(tb, name) || (eb != null && stmtsMentionIdent(eb, name));
 			case SWhile(c, b, _): exprMentionsIdent(c, name) || stmtsMentionIdent(b, name);
 			case SDoWhile(b, c, _): stmtsMentionIdent(b, name) || exprMentionsIdent(c, name);
-			case SForIter(_, it, b, _): exprMentionsIdent(it, name) || stmtsMentionIdent(b, name);
-			case SForRange(_, st, en, _, b, _): exprMentionsIdent(st, name) || exprMentionsIdent(en, name) || stmtsMentionIdent(b, name);
+			case SForIter(it, iter, b, _): exprMentionsIdent(iter, name) || (it != name && stmtsMentionIdent(b, name));
+			case SForRange(it, st, en, _, b, _): exprMentionsIdent(st, name) || exprMentionsIdent(en, name) || (it != name && stmtsMentionIdent(b, name));
 			case SBlock(b, _): stmtsMentionIdent(b, name);
 			case SSwitch(subj, arms, def, _):
 				if (exprMentionsIdent(subj, name)) return true;
@@ -460,7 +467,7 @@ class RustSharedCapturePass {
 				def != null && stmtsMentionIdent(def, name);
 			case SReturn(v, _): v != null && exprMentionsIdent(v, name);
 			case SThrow(v, _): exprMentionsIdent(v, name);
-			case STryCatch(tb, _, _, cb, fb, _): stmtsMentionIdent(tb, name) || stmtsMentionIdent(cb, name) || (fb != null && stmtsMentionIdent(fb, name));
+			case STryCatch(tb, en, _, cb, fb, _): stmtsMentionIdent(tb, name) || (en != name && stmtsMentionIdent(cb, name)) || (fb != null && stmtsMentionIdent(fb, name));
 			case SExt(RSLetElse(_, init, eb)): exprMentionsIdent(init, name) || stmtsMentionIdent(eb, name);
 			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprMentionsIdent(g, name)) || stmtsMentionIdent(b, name);
 			case SExt(RSMutAssign(t, v)): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
@@ -579,13 +586,37 @@ class RustSharedCapturePass {
 						var innerTy = active.get(name);
 						var rIdx = rewriteExpr(idx, active);
 						var rv = rewriteExpr(v, active);
-						var lhs = CoreAst.mkExpr(EIndex(mkBorrow(name, innerTy, true, t.span), rIdx), t.ty, t.span);
-						SAssign(lhs, op, rv, sp);
+						var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						var lhsIdx = rIdx;
+						if (exprMentionsIdent(idx, name)) {
+							var idxTmp = "__cap_tmp_idx_" + name;
+							var idxTy = idx.ty != null ? idx.ty : rIdx.ty;
+							preStmts.push(SLocal(idxTmp, idxTy, TMLet, rIdx, sp));
+							lhsIdx = CoreAst.mkExpr(EIdent(idxTmp), idxTy, sp);
+						}
+						var rhsVal = rv;
+						if (exprMentionsIdent(v, name)) {
+							var valTmp = "__cap_tmp_" + name;
+							var valTy = v.ty != null ? v.ty : rv.ty;
+							preStmts.push(SLocal(valTmp, valTy, TMLet, rv, sp));
+							rhsVal = CoreAst.mkExpr(EIdent(valTmp), valTy, sp);
+						}
+						var lhs = CoreAst.mkExpr(EIndex(mkBorrow(name, innerTy, true, t.span), lhsIdx), t.ty, t.span);
+						var assignStmt = SAssign(lhs, op, rhsVal, sp);
+						preStmts.length > 0 ? SBlock(preStmts.concat([assignStmt]), sp) : assignStmt;
 					case EField({kind: EIdent(name)}, f) if (active.exists(name)):
 						var innerTy = active.get(name);
 						var rv = rewriteExpr(v, active);
 						var lhs = CoreAst.mkExpr(EField(mkBorrow(name, innerTy, true, t.span), f), t.ty, t.span);
-						SAssign(lhs, op, rv, sp);
+						if (exprMentionsIdent(v, name)) {
+							var tmpName = "__cap_tmp_" + name;
+							var valTy = v.ty != null ? v.ty : rv.ty;
+							var tmpStmt = SLocal(tmpName, valTy, TMLet, rv, sp);
+							var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), valTy, sp);
+							SBlock([tmpStmt, SAssign(lhs, op, tmpIdent, sp)], sp);
+						} else {
+							SAssign(lhs, op, rv, sp);
+						}
 					case _:
 						SAssign(rewriteExpr(t, active), op, rewriteExpr(v, active), sp);
 				};
@@ -640,7 +671,14 @@ class RustSharedCapturePass {
 						var innerTy = active.get(name);
 						var rv = rewriteExpr(v, active);
 						var lhs = CoreAst.mkExpr(EExt(REDeref(mkBorrow(name, innerTy, true, t.span))), innerTy, t.span);
-						SExt(RSMutAssign(lhs, rv));
+						if (exprMentionsIdent(v, name)) {
+							var tmpName = "__cap_tmp_" + name;
+							var tmpStmt = SLocal(tmpName, innerTy, TMLet, rv, t.span);
+							var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), innerTy, t.span);
+							SBlock([tmpStmt, SExt(RSMutAssign(lhs, tmpIdent))], t.span);
+						} else {
+							SExt(RSMutAssign(lhs, rv));
+						}
 					case _:
 						SExt(RSMutAssign(rewriteExpr(t, active), rewriteExpr(v, active)));
 				};
@@ -680,11 +718,29 @@ class RustSharedCapturePass {
 				}
 			case ECall(TCTMethod({kind: EIdent(name)}, m), args) if (active.exists(name)):
 				var innerTy = active.get(name);
-				var rArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
-				for (a in args) rArgs.push(rewriteExpr(a, active));
 				var isMut = m != "clone" && m != "len" && m != "is_empty" && m != "get" && m != "contains_key"
 					&& (RustMutInferPass.isMutatingMethod(m) || RustMutInferPass.isAnyMutSelfMethodName(m));
-				CoreAst.mkExpr(ECall(TCTMethod(mkBorrow(name, innerTy, isMut, e.span), m), rArgs), e.ty, e.span);
+				var preArgs:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var rArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var ai = 0;
+				for (a in args) {
+					var ra = rewriteExpr(a, active);
+					if (isMut && exprMentionsIdent(a, name)) {
+						var argTmp = "__cap_arg_" + ai;
+						var argTy = a.ty != null ? a.ty : ra.ty;
+						preArgs.push(SLocal(argTmp, argTy, TMLet, ra, a.span));
+						rArgs.push(CoreAst.mkExpr(EIdent(argTmp), argTy, a.span));
+					} else {
+						rArgs.push(ra);
+					}
+					ai = ai + 1;
+				}
+				var callExpr = CoreAst.mkExpr(ECall(TCTMethod(mkBorrow(name, innerTy, isMut, e.span), m), rArgs), e.ty, e.span);
+				if (preArgs.length > 0) {
+					CoreAst.mkExpr(EBlockExpr(preArgs, callExpr), e.ty, e.span);
+				} else {
+					callExpr;
+				}
 			case ECall(t, args):
 				var nt = switch (t) {
 					case TCTMethod(r, mn): TCTMethod(rewriteExpr(r, active), mn);
