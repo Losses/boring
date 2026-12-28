@@ -2129,7 +2129,12 @@ class RustClosureBorrowPass {
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (e.kind) {
 			case ECall(target, args):
-				var na = [for (a in args) wrapSharedVecExpr(a, names)];
+				var na = [for (a in args) switch (a.kind) {
+					case EIdent(id) if (names.exists(id)):
+						CoreAst.mkExpr(EExt(REClone(wrapSharedVecBorrow(a, false))), a.ty, a.span);
+					case _:
+						wrapSharedVecExpr(a, names);
+				}];
 				var nt = switch (target) {
 					case TCTMethod(recv, m):
 						var nr = switch (recv.kind) {
@@ -2142,12 +2147,18 @@ class RustClosureBorrowPass {
 					case _: target;
 				};
 				CoreAst.mkExpr(ECall(nt, na), e.ty, e.span);
+			case EField(recv, field):
+				CoreAst.mkExpr(EField(wrapSharedVecExpr(recv, names), field), e.ty, e.span);
 			case EIndex(recv, idx):
 				var nr = switch (recv.kind) {
 					case EIdent(id) if (names.exists(id)): wrapSharedVecBorrow(recv, false);
 					case _: wrapSharedVecExpr(recv, names);
 				};
 				CoreAst.mkExpr(EIndex(nr, wrapSharedVecExpr(idx, names)), e.ty, e.span);
+			case EArrayLit(elems):
+				CoreAst.mkExpr(EArrayLit([for (el in elems) wrapSharedVecExpr(el, names)]), e.ty, e.span);
+			case ETupleLit(elems):
+				CoreAst.mkExpr(ETupleLit([for (el in elems) wrapSharedVecExpr(el, names)]), e.ty, e.span);
 			case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, wrapSharedVecExpr(l, names), wrapSharedVecExpr(r, names)), e.ty, e.span);
 			case EUnary(op, x): CoreAst.mkExpr(EUnary(op, wrapSharedVecExpr(x, names)), e.ty, e.span);
 			case ECond(c, t, f): CoreAst.mkExpr(ECond(wrapSharedVecExpr(c, names), wrapSharedVecExpr(t, names), wrapSharedVecExpr(f, names)), e.ty, e.span);
@@ -2161,10 +2172,26 @@ class RustClosureBorrowPass {
 								RERef(isMut, CoreAst.mkExpr(EExt(REDeref(wrapSharedVecBorrow(inner, isMut))), inner.ty, inner.span));
 							case _: RERef(isMut, wrapSharedVecExpr(inner, names));
 						}
-					case REClone(inner): REClone(wrapSharedVecExpr(inner, names));
+					case REDeref(inner): REDeref(wrapSharedVecExpr(inner, names));
+					case REClone(inner):
+						switch (inner.kind) {
+							case EIdent(id) if (names.exists(id)):
+								REClone(wrapSharedVecBorrow(inner, false));
+							case _: REClone(wrapSharedVecExpr(inner, names));
+						}
+					case RETryOp(inner): RETryOp(wrapSharedVecExpr(inner, names));
+					case REVecWithCapacity(inner): REVecWithCapacity(wrapSharedVecExpr(inner, names));
 					case REBoxNew(inner): REBoxNew(wrapSharedVecExpr(inner, names));
 					case RERcRefCellNew(inner): RERcRefCellNew(wrapSharedVecExpr(inner, names));
 					case REBorrowCall(inner, isMut): REBorrowCall(wrapSharedVecExpr(inner, names), isMut);
+					case REPathCall(segs, args): REPathCall(segs, [for (a in args) wrapSharedVecExpr(a, names)]);
+					case REVecMacro(args): REVecMacro([for (a in args) wrapSharedVecExpr(a, names)]);
+					case RESliceLit(args): RESliceLit([for (a in args) wrapSharedVecExpr(a, names)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) wrapSharedVecExpr(a, names)]);
+					case REStructLit(tn, fs, sp): REStructLit(tn, [for (f in fs) {name: f.name, value: wrapSharedVecExpr(f.value, names)}], sp != null ? wrapSharedVecExpr(sp, names) : null);
+					case REMatchArm(subj, arms): REMatchArm(wrapSharedVecExpr(subj, names), [for (a in arms) {pat: a.pat, guard: a.guard != null ? wrapSharedVecExpr(a.guard, names) : null, value: wrapSharedVecExpr(a.value, names)}]);
+					case REStructEnumMatch(subj, arms): REStructEnumMatch(wrapSharedVecExpr(subj, names), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: wrapSharedVecExpr(a.value, names)}]);
+					case REIfExpr(c, t, f): REIfExpr(wrapSharedVecExpr(c, names), wrapSharedVecExpr(t, names), wrapSharedVecExpr(f, names));
 					case REMoveClosure(ps, rt, b): REMoveClosure(ps, rt, wrapSharedMutVecCaptures(b, names));
 					case REBorrowClosure(ps, rt, b): REBorrowClosure(ps, rt, wrapSharedMutVecCaptures(b, names));
 					case REBlockUnit(b): REBlockUnit(wrapSharedMutVecCaptures(b, names));

@@ -43,7 +43,7 @@ describe("sorted key domains generated tree", () => {
     // resident-to-business boundary casts it to the u32 Int domain before
     // the bit reinterpretation, and the usize widening stays infallible
     // (unwrap_or(0), no error enum and no `map_err` path).
-    expect(content).toContain("let mut scores: Vec<i32> = Vec::with_capacity((set.size()) as usize);");
+    expect(content).toContain("let mut scores: Vec<i32> = Vec::with_capacity(usize::try_from(set.size()).unwrap_or(0));");
     expect(content).toContain("parts.reserve((count) as usize);");
   });
 });
