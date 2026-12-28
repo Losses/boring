@@ -655,6 +655,20 @@ class RustCallNormalizePass {
 										var coerced = coerceValueToTarget(unwrapped, optInner);
 										rInit = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coerced]), effTy, rInit.span);
 								}
+							} else {
+								var initEffOpt = effectiveTypeOfExpr(rInit);
+								var optInnerIsRc = switch (optInner) { case TTyExt(RTRcRefCell(_)): true; case _: false; };
+								if (!optInnerIsRc && initEffOpt != null && switch (unwrapRefType(initEffOpt).inner) {
+									case TTyNullable(TTyExt(RTRcRefCell(_))): true;
+									case _: false;
+								}) {
+									var rcBind = CoreAst.mkExpr(EIdent("__opt_rc"), null, sp);
+									var borrowed = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(ECall(TCTMethod(rcBind, "borrow"), []), optInner, sp))), optInner, sp);
+									rInit = CoreAst.mkExpr(EExt(REMatchArm(rInit, [
+										{pat: PEnum("Option", "Some", [PBind("__opt_rc", false)]), guard: null, value: CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [borrowed]), effTy, sp)},
+										{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(EIdent("None"), effTy, sp)}
+									])), effTy, sp);
+								}
 							}
 						case _:
 							var initEffTy = effectiveTypeOfExpr(rInit);
@@ -3030,7 +3044,21 @@ class RustCallNormalizePass {
 						if (lIsRc && rIsRc) {
 							var lr = lRef ? rl : CoreAst.mkExpr(EExt(RERef(false, rl)), lTy, rl.span);
 							var rr2 = rRef ? rr : CoreAst.mkExpr(EExt(RERef(false, rr)), rTy, rr.span);
-							var eqCall = CoreAst.mkExpr(EExt(REPathCall(["std", "rc", "Rc", "ptr_eq"], [lr, rr2])), TTyScalar(TSBool), sp);
+							var lRcName:Null<String> = switch (lInnerRc) {
+								case TTyExt(RTRcRefCell(TTyNamed(fn, _, _))): fn;
+								case _: null;
+							};
+							var rRcName:Null<String> = switch (rInnerRc) {
+								case TTyExt(RTRcRefCell(TTyNamed(fn, _, _))): fn;
+								case _: null;
+							};
+							var eqCall = if (lRcName != null && rRcName != null && lRcName != rRcName) {
+								var lPtr = CoreAst.mkExpr(EExt(REPathCall(["std", "rc", "Rc", "as_ptr"], [lr])), null, rl.span);
+								var rPtr = CoreAst.mkExpr(EExt(REPathCall(["std", "rc", "Rc", "as_ptr"], [rr2])), null, rr.span);
+								CoreAst.mkExpr(EExt(REPathCall(["std", "ptr", "addr_eq"], [lPtr, rPtr])), TTyScalar(TSBool), sp);
+							} else {
+								CoreAst.mkExpr(EExt(REPathCall(["std", "rc", "Rc", "ptr_eq"], [lr, rr2])), TTyScalar(TSBool), sp);
+							};
 							return {kind: op == TBNotEq ? EUnary(TUNot, eqCall) : eqCall.kind, ty: TTyScalar(TSBool), span: sp};
 						} else if (lIsRc && !rIsRc && rInnerRc != null) {
 							var concName:Null<String> = switch (rInnerRc) {

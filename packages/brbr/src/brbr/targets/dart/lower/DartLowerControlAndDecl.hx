@@ -4035,7 +4035,8 @@ class DartLowerControlAndDecl {
 		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		varTypes:Map<String, TType<DartTyExt>>,
 		staticFieldTypes:Map<String, TType<DartTyExt>>,
-		callRetTypes:Map<String, TType<DartTyExt>>
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		?view:Null<IrView>
 	):Null<TType<DartTyExt>> {
 		return switch (expr.kind) {
 			case EIdent(n):
@@ -4045,9 +4046,27 @@ class DartLowerControlAndDecl {
 				switch (recv.kind) {
 					case EIdent(cls):
 						var sft = staticFieldTypes.get(cls + "." + fName);
-						sft != null ? sft : expr.ty;
-					case _: expr.ty;
+						if (sft != null) return sft;
+					case _:
 				}
+				if (view != null) {
+					var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes, view));
+					switch (recvTy) {
+						case TTyNamed(fullName, shortName, _):
+							var cls = view.getClass(fullName);
+							if (cls == null && shortName != fullName) cls = view.getClass(shortName);
+							if (cls != null) {
+								for (cf in cls.fields) {
+									if (cf.name == fName) {
+										var lt = new DartLowerType(view);
+										return lt.lowerType(cf.ty);
+									}
+								}
+							}
+						case _:
+					}
+				}
+				expr.ty;
 			case ECall(TCTStaticMethod(cls, fn), _):
 				var dot = cls.lastIndexOf(".");
 				var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
@@ -4055,7 +4074,7 @@ class DartLowerControlAndDecl {
 				if (rt == null && shortCls != cls) rt = callRetTypes.get(shortCls + "." + fn);
 				rt != null ? rt : expr.ty;
 			case ECall(TCTMethod(recv, fn), _):
-				var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+				var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes, view));
 				var rtM:Null<TType<DartTyExt>> = switch (recvTy) {
 					case TTyNamed(_, shortCls, _): callRetTypes.get(shortCls + "." + fn);
 					case _: null;
@@ -4076,11 +4095,12 @@ class DartLowerControlAndDecl {
 		view:Null<IrView>,
 		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
-		var ty = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+		var ty = unwrapNullableExtType(exprActualType(expr, varTypes, staticFieldTypes, callRetTypes, view));
 		var info = extTypeInfo(ty, view, localExtTypes);
 		if (info == null) return expr;
 		return switch (expr.kind) {
 			case EField(_, fn) if (fn == info.fieldName): expr;
+			case EBlockExpr(stmts, tail) if (isInlinedExtCtorBlock(stmts, tail, info)): expr;
 			case _: CoreAst.mkExpr(EField(expr, info.fieldName), info.underlying, expr.span);
 		};
 	}
@@ -4111,7 +4131,7 @@ class DartLowerControlAndDecl {
 				case _:
 			}
 			// If expected type is NOT an extension type, unwrap if actual expr IS an extension type.
-			var actualTy = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+			var actualTy = unwrapNullableExtType(exprActualType(expr, varTypes, staticFieldTypes, callRetTypes, view));
 			var actualInfo = extTypeInfo(actualTy, view, localExtTypes);
 			if (actualInfo != null) {
 				var targetIsDynamicOrObject = switch (targetNonNull) {
@@ -4122,6 +4142,7 @@ class DartLowerControlAndDecl {
 				if (!targetIsDynamicOrObject) {
 					return switch (expr.kind) {
 						case EField(_, fn) if (fn == actualInfo.fieldName): expr;
+						case EBlockExpr(stmts, tail) if (isInlinedExtCtorBlock(stmts, tail, actualInfo)): expr;
 						case _: CoreAst.mkExpr(EField(expr, actualInfo.fieldName), actualInfo.underlying, expr.span);
 					};
 				}
@@ -4133,8 +4154,27 @@ class DartLowerControlAndDecl {
 			case ELit(TLNull): return expr;
 			case ECall(TCTFreeFunc(fn, _), _) if (fn == info.shortName): return expr;
 			case ECall(TCTNew(tn, _), _) if (tn == info.shortName): return expr;
-			case EBlockExpr(stmts, tail) if (isInlinedExtCtorBlock(stmts, tail, info)):
-				return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+			case EBlockExpr(stmts, tail):
+				if (isInlinedExtCtorBlock(stmts, tail, info)) {
+					return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+				}
+				if (tail != null) {
+					var adaptedTail = adaptExtTypeExpr(tail, expectedTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					if (adaptedTail != tail) {
+						return CoreAst.mkExpr(EBlockExpr(stmts, adaptedTail), targetNonNull, expr.span);
+					}
+				} else if (stmts.length > 0) {
+					switch (stmts[stmts.length - 1]) {
+						case SReturn(val, sp) if (val != null):
+							var adaptedVal = adaptExtTypeExpr(val, expectedTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+							if (adaptedVal != val) {
+								var nextStmts = stmts.copy();
+								nextStmts[nextStmts.length - 1] = SReturn(adaptedVal, sp);
+								return CoreAst.mkExpr(EBlockExpr(nextStmts, null), targetNonNull, expr.span);
+							}
+						case _:
+					}
+				}
 			case _:
 		}
 		var actualTy = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
@@ -4278,6 +4318,16 @@ class DartLowerControlAndDecl {
 				SExpr(rewriteExtTypeExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), sp);
 			case SBlock(stmts, sp):
 				SBlock([for (st in stmts) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)], sp);
+			case STryCatch(tryBody, catchName, catchTy, catchBody, finallyBody, sp):
+				var tryVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) tryVars.set(k, varTypes.get(k));
+				var nextTry = [for (st in tryBody) rewriteExtTypeStmt(st, retTy, tryVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+				var catchVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) catchVars.set(k, varTypes.get(k));
+				if (catchName != null && catchTy != null) catchVars.set(catchName, catchTy);
+				var nextCatch = [for (st in catchBody) rewriteExtTypeStmt(st, retTy, catchVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+				var nextFinally = finallyBody != null ? [for (st in finallyBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				STryCatch(nextTry, catchName, catchTy, nextCatch, nextFinally, sp);
 			case SIf(cond, tBody, eBody, sp):
 				SIf(
 					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
@@ -4399,9 +4449,15 @@ class DartLowerControlAndDecl {
 					if (cls.ctor != null) {
 						switch (cls.ctor.kind) {
 							case IFKMethod(fn):
-								callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+								if (fn.args.length > 0 || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+									callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+								} else {
+									callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
+								}
 							case _:
 						}
+					} else if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+						callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
 					}
 					for (mf in cls.fields) {
 						switch (mf.kind) {
@@ -4483,11 +4539,19 @@ class DartLowerControlAndDecl {
 			for (entry in view.allDeclsInOrder()) {
 				var cls = view.getClass(entry.fullName);
 				if (cls != null) {
-					if (cls.ctor != null && !callParamTypes.exists(cls.name + ".new")) {
-						switch (cls.ctor.kind) {
-							case IFKMethod(fn):
-								callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
-							case _:
+					if (!callParamTypes.exists(cls.name + ".new")) {
+						if (cls.ctor != null) {
+							switch (cls.ctor.kind) {
+								case IFKMethod(fn):
+									if (fn.args.length > 0 || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+										callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+									} else {
+										callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
+									}
+								case _:
+							}
+						} else if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+							callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
 						}
 					}
 					for (mf in cls.fields) {
