@@ -26,6 +26,7 @@ import brbr.ir.IrView;
 import brbr.passes.TestLoweringPass;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
+import brbr.policy.PolicyQueries;
 import brbr.tast.CoreAst;
 import brbr.targets.kotlin.KotlinNameEscape;
 import brbr.targets.kotlin.ast.KotlinExt;
@@ -1948,8 +1949,13 @@ class KotlinLowerControlAndDecl {
 				}
 			case TClass("Array", params):
 				params.length == 1 && isIrTypeOrderable(params[0], view, visiting);
-			case TEnum(_, _):
-				true;
+			case TEnum(fullName, _):
+				if (view == null) {
+					false;
+				} else {
+					var en = view.getEnum(fullName);
+					en != null && PolicyQueries.isParameterlessEnum(en);
+				}
 			case TNull(inner):
 				isIrTypeOrderable(inner, view, visiting);
 			case TClass(fullName, _):

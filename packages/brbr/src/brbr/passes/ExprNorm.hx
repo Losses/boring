@@ -355,8 +355,8 @@ class ExprNorm {
 							case _:
 						}
 				}
-			case IsSortedSet(_) | IsSortedMap(_, _) | IsHashMap(_, _):
-			case IsTypeParameter | IsUnsupported:
+			case IsSortedSet(_) | IsSortedMap(_, _) | IsHashMap(_, _) | IsTypeParameter:
+			case IsUnsupported:
 				ctx.error(STD_STRING_UNSUPPORTED, span);
 		}
 	}

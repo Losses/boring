@@ -482,9 +482,9 @@ class SwiftPrinterDecl {
 								var bn = "_p" + efj;
 								binds.push("let " + bn);
 								if (ef.name != null && ef.name.length > 0) {
-									parts.push("\"" + ef.name + "=\" + String(describing: " + bn + ")");
+									parts.push("\"" + ef.name + "=\" + Std.string(" + bn + ")");
 								} else {
-									parts.push("String(describing: " + bn + ")");
+									parts.push("Std.string(" + bn + ")");
 								}
 								efj = efj + 1;
 							}
