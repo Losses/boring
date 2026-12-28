@@ -610,6 +610,8 @@ class RustPrinterExpr {
 							"(" + recvStr + " as " + argFMod + ")." + name + "(" + argStrs[0] + ")";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyFloat(64, _): true; case _: false; })) {
 							"crate::boring_rt::fmt_float(" + recvStr + ")";
+						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyFloat(32, _): true; case _: false; })) {
+							"crate::boring_rt::fmt_float_f32(" + recvStr + ")";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) {
 							case TTyNullable(_) | TTyArray(_, _): true;
 							case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;

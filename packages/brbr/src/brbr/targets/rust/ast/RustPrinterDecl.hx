@@ -1135,6 +1135,10 @@ class RustPrinterDecl {
 								case TTyFloat(64, _): true;
 								case _: false;
 							};
+							var isFloat32 = switch (fTyUn) {
+								case TTyFloat(32, _): true;
+								case _: false;
+							};
 							var isOptElemArr = !isArr2 && (switch (fTyUn) {
 								case TTyArray(TTyNullable(_), _): true;
 								case _: false;
@@ -1151,6 +1155,8 @@ class RustPrinterDecl {
 								argParts.push("crate::boring_rt::fmt_opt(" + escName + ")");
 							} else if (isFloat64) {
 								argParts.push("crate::boring_rt::fmt_float(*" + escName + ")");
+							} else if (isFloat32) {
+								argParts.push("crate::boring_rt::fmt_float_f32(*" + escName + ")");
 							} else {
 								argParts.push(escName);
 							}
