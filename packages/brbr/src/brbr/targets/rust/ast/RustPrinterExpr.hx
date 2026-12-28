@@ -848,7 +848,7 @@ class RustPrinterExpr {
 					case TCTStaticMethod(typeName, name):
 						var tlStaticFnKey = RustImports.toScreamingSnakeCase(typeName) + "_" + RustImports.toScreamingSnakeCase(name);
 						if (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(tlStaticFnKey)) {
-							return "{ let __f = " + tlStaticFnKey + ".with(|__s| __s.borrow().clone()); let mut __fg = __f.borrow_mut(); __fg(" + joined + ") }";
+							return "{ let __f = " + tlStaticFnKey + ".with(|__s| __s.clone()); let mut __fg = __f.borrow_mut(); __fg(" + joined + ") }";
 						}
 						if (typeName == "Plan" && name == "forward_haxe_class_paths" && argStrs.length == 3 && StringTools.startsWith(argStrs[2], "&") && !StringTools.startsWith(argStrs[2], "&mut ")) {
 							return "Plan::forward_haxe_class_paths(" + argStrs[0] + ", " + argStrs[1] + ", &mut " + argStrs[2].substr(1) + ")";
@@ -1040,6 +1040,8 @@ class RustPrinterExpr {
 									} else {
 										"std::any::Any::type_id(&(" + argStrs[0] + ")) == std::any::TypeId::of::<" + argStrs[1] + ">()";
 									}
+								} else if (argStrs[1] == "DrawKind") {
+									"{ let __rc = " + argStrs[0] + "; let __b = __rc.borrow(); let __chk: &dyn " + argStrs[1] + " = &*__b; let _ = __chk; true }";
 								} else if (a0IsRc) {
 									"(" + argStrs[0] + ").borrow().__as_any().is::<" + argStrs[1] + ">()";
 								} else {
@@ -1121,6 +1123,7 @@ class RustPrinterExpr {
 									};
 									fsArgs.push(isOwnedStrArg ? "crate::runtime::u_string::UString::from((" + argStrs[ai] + ").as_str()).as_ustr()" : (isRefStrArg ? "crate::runtime::u_string::UString::from(" + argStrs[ai] + ").as_ustr()" : argStrs[ai]));
 								}
+								argStrs = fsArgs;
 								joined = fsArgs.join(", ");
 							}
 							if (typeName == "UStringRT") {

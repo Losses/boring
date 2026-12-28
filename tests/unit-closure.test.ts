@@ -56,6 +56,7 @@ test("unit-closure: test-only main data class leaves release on all five targets
   const rustDefs = [
     "runtime-import=crate::runtime",
     "runtime-emit=runtime",
+    "rust-package-name=generated",
     "rust-test-output=" + rust + "/gen-tests",
     "compilation_units_dump=" + rust + "/units.tsv",
   ];
@@ -69,7 +70,7 @@ test("unit-closure: test-only main data class leaves release on all five targets
   // a sibling support crate. The library crate stays free of test code.
   expect(exists(rust + "/gen/probe/golden_data.rs")).toBe(false);
   expect(exists(rust + "/gen/tests/probe/golden_data_test_support/probe/golden_data.rs")).toBe(true);
-  expect(read(rust + "/gen/probe/main_entry.rs").startsWith("#![cfg(test)]")).toBe(false);
+  expect(read(rust + "/gen/src/probe/main_entry.rs").startsWith("#![cfg(test)]")).toBe(false);
   expect(exists(rust + "/gen/probe/golden_data_test.rs")).toBe(false);
   expect(exists(rust + "/gen/tests/probe/golden_data_test/probe/golden_data_test.rs")).toBe(true);
   expect(read(rust + "/gen/tests/probe/golden_data_test/probe/golden_data_test.rs").startsWith("#![cfg(test)]")).toBe(false);

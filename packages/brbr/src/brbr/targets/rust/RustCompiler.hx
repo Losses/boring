@@ -346,8 +346,149 @@ class RustCompiler {
 		var hasStdProcess = modPaths.indexOf("std/process") >= 0;
 		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink, hasStdProcess);
 
+		var testOut = ctx.definedValue("rust-test-output");
+		var splitTestCrates = testOut != null && testOut != "" && testModules.length > 0;
+		var unitTestMods:Array<String> = splitTestCrates ? computeRustTestUnitModules(sortedMods, testModules) : [];
+		var workspaceMembers:Array<String> = [];
+		var workspaceDefaults:Array<String> = [];
+		var splitSkipPaths:Map<String, Bool> = new Map();
+		var splitExtraFiles:Array<{outputPath:String, content:String}> = [];
+		if (splitTestCrates && unitTestMods.length > 0) {
+			var printedByPath:Map<String, String> = new Map();
+			for (pf in printedFiles) {
+				printedByPath.set(pf.outputPath, pf.content);
+			}
+			var modByName:Map<String, IrModule> = new Map();
+			var modDepsList:Array<Array<String>> = [];
+			for (m in sortedMods) {
+				modByName.set(m.name, m);
+				var d:Array<String> = [];
+				collectModuleDeps(m, typeNames, typeMods, d);
+				modDepsList.push(d);
+			}
+			for (um in unitTestMods) {
+				splitSkipPaths.set("src/" + moduleCrateRelPath(um) + ".rs", true);
+			}
+			var filteredModPaths:Array<String> = [];
+			for (rel in modPaths) {
+				if (!splitSkipPaths.exists("src/" + rel + ".rs")) {
+					filteredModPaths.push(rel);
+				}
+			}
+			modPaths = filteredModPaths;
+			for (tm in testModules) {
+				var tmRel = moduleCrateRelPath(tm);
+				var tmDir = "tests/" + tmRel;
+				var supDir = tmDir + "_support";
+				var tmCrate = crateName + "_tests_" + StringTools.replace(tmRel, "/", "_");
+				var supCrate = tmCrate + "_support";
+				var reachable = computeReachableMods([tm], modNames, modDepsList);
+				var supMods:Array<String> = [];
+				for (rm in reachable) {
+					if (rm != tm && testModules.indexOf(rm) < 0 && unitTestMods.indexOf(rm) >= 0) {
+						addUnique(supMods, rm);
+					}
+				}
+				sortStrings(supMods);
+				var supReplacements:Array<{from:String, to:String}> = [];
+				if (supMods.length > 0) {
+					workspaceMembers.push(supDir + "/");
+					var supLibLines:Array<String> = [HEADER + "#![allow(dead_code, unused_imports)]"];
+					for (sm in supMods) {
+						var smRel = moduleCrateRelPath(sm);
+						var smPath = RustImports.moduleToRustPath(sm);
+						var smContent = printedByPath.get("src/" + smRel + ".rs");
+						if (smContent != null) {
+							splitExtraFiles.push({outputPath: supDir + "/" + smRel + ".rs", content: smContent});
+						}
+						var smMod = modByName.get(sm);
+						var symName:Null<String> = null;
+						if (smMod != null) {
+							for (d in smMod.decls) {
+								var dn = switch (d) {
+									case IDClass(c): c.name;
+									case IDInterface(i): i.name;
+									case IDEnum(e): e.name;
+									case IDTypedef(t): t.name;
+									case IDAbstract(a): a.name;
+								};
+								if (dn != null && dn.length > 0) {
+									symName = dn;
+									break;
+								}
+							}
+						}
+						supReplacements.push({
+							from: "use crate::" + smPath + "::*;",
+							to: symName != null
+								? "use " + supCrate + "::" + smPath + "::" + symName + ";"
+								: "use " + supCrate + "::" + smPath + "::*;"
+						});
+						supLibLines.push('#[path = "' + smRel + '.rs"]');
+						var smSegs = smRel.split("/");
+						supLibLines.push("pub mod " + smSegs[smSegs.length - 1] + ";");
+					}
+					splitExtraFiles.push({
+						outputPath: supDir + "/Cargo.toml",
+						content: '[package]
+name = "' + supCrate + '"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+' + packageName + ' = { path = "../../.." }
+'
+					});
+					splitExtraFiles.push({
+						outputPath: supDir + "/lib.rs",
+						content: supLibLines.join("
+") + "
+"
+					});
+				}
+				workspaceMembers.push(tmDir + "/");
+				workspaceDefaults.push(tmDir + "/");
+				var tmContent = printedByPath.get("src/" + tmRel + ".rs");
+				if (tmContent == null) tmContent = "";
+				if (StringTools.startsWith(tmContent, "#![cfg(test)]")) {
+					tmContent = StringTools.ltrim(tmContent.substr("#![cfg(test)]".length));
+				}
+				for (rep in supReplacements) {
+					tmContent = StringTools.replace(tmContent, rep.from, rep.to);
+				}
+				var testlibUse = "use " + crateName + "::runtime::test as testlib;";
+				if (tmContent.indexOf(testlibUse) < 0) {
+					var hdrEnd = StringTools.startsWith(tmContent, HEADER) ? HEADER.length : 0;
+					tmContent = tmContent.substr(0, hdrEnd) + testlibUse + "
+" + tmContent.substr(hdrEnd);
+				}
+				splitExtraFiles.push({outputPath: tmDir + "/" + tmRel + ".rs", content: tmContent});
+				var tmDeps = packageName + ' = { path = "../../.." }
+';
+				if (supMods.length > 0) {
+					tmDeps = tmDeps + supCrate + ' = { path = "../' + tmRel.split("/")[tmRel.split("/").length - 1] + '_support" }
+';
+				}
+				splitExtraFiles.push({
+					outputPath: tmDir + "/Cargo.toml",
+					content: '[package]
+name = "' + tmCrate + '"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "' + tmRel + '.rs"
+
+[dependencies]
+' + tmDeps
+				});
+			}
+		}
 		var hasAnyMain = mainCandidates.length > 0;
-		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx);
+		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx, workspaceMembers, workspaceDefaults);
 		sink.write("Cargo.toml", cargo);
 
 		var topMods:Array<String> = [];
@@ -782,9 +923,12 @@ class RustCompiler {
 					break;
 				}
 			}
-			if (!skipShimOverwrite) {
+			if (!skipShimOverwrite && !splitSkipPaths.exists(pf.outputPath)) {
 				sink.write(pf.outputPath, pf.content);
 			}
+		}
+		for (ef in splitExtraFiles) {
+			sink.write(ef.outputPath, ef.content);
 		}
 		var unitsDump = ctx.definedValue("compilation_units_dump");
 		if (unitsDump != null && unitsDump != "") {
@@ -820,7 +964,21 @@ class RustCompiler {
 						false;
 					case _:
 						var sc = symtab.findClass(tName);
-						sc != null && sc.reprRole != RRDataClass && sc.reprRole != RRValueType && sc.reprRole != RRInterface;
+						if (sc == null || sc.reprRole == RRDataClass || sc.reprRole == RRValueType || sc.reprRole == RRInterface) {
+							false;
+						} else if (sc.interfaces.length > 0 || sc.superClass != null || sc.fields.length == 0) {
+							true;
+						} else {
+							var hasMutField = false;
+							for (fl in sc.fields) {
+								switch (fl.kind) {
+									case IFKVar(isFinal, isConst) if (!isFinal && !isConst && !fl.isFinal):
+										hasMutField = true;
+									case _:
+								}
+							}
+							hasMutField;
+						}
 				}
 			case _:
 				false;
@@ -1293,7 +1451,9 @@ class RustCompiler {
 		crateName:String,
 		hasBin:Bool,
 		isF32:Bool,
-		ctx:CompileContext
+		ctx:CompileContext,
+		?workspaceMembers:Array<String>,
+		?workspaceDefaults:Array<String>
 	):String {
 		var lines:Array<String> = [
 			"[package]",
@@ -1331,6 +1491,22 @@ class RustCompiler {
 		// Standalone workspace root so cargo check/test works even when the
 		// generated crate sits under a parent workspace tree.
 		lines.push("[workspace]");
+		if (workspaceMembers != null && workspaceMembers.length > 0) {
+			lines.push("members = [");
+			lines.push('    ".",');
+			for (wm in workspaceMembers) {
+				lines.push('    "' + wm + '",');
+			}
+			lines.push("]");
+		}
+		if (workspaceDefaults != null && workspaceDefaults.length > 0) {
+			lines.push("default-members = [");
+			lines.push('    ".",');
+			for (wd in workspaceDefaults) {
+				lines.push('    "' + wd + '",');
+			}
+			lines.push("]");
+		}
 		lines.push("");
 		return lines.join("\n");
 	}
