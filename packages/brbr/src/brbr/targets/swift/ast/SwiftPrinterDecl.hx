@@ -272,6 +272,17 @@ class SwiftPrinterDecl {
 					w.write(" { return self.");
 					w.write(SwiftNameEscape.escape(getterName));
 					w.writeln("() }");
+				} else if (f.init == null && !f.isStatic && hasGetter && hasSetter) {
+					w.write(resolveAccess(f.visibility, null));
+					w.write(" var ");
+					w.write(SwiftNameEscape.escape(f.name));
+					w.write(": ");
+					w.write(SwiftPrinterType.printType(f.ty));
+					w.write(" { get { return self.");
+					w.write(SwiftNameEscape.escape(getterName));
+					w.write("() } set { self.");
+					w.write(SwiftNameEscape.escape(setterName));
+					w.writeln("(newValue) } }");
 				} else {
 					printField(w, f, null);
 				}
@@ -327,7 +338,11 @@ class SwiftPrinterDecl {
 			}
 			var mi = 0;
 			while (mi < decl.methods.length) {
-				printFunc(w, decl.methods[mi], null, false, false, null);
+				if (decl.methods[mi].name == "init") {
+					printInit(w, decl.methods[mi]);
+				} else {
+					printFunc(w, decl.methods[mi], null, false, false, null);
+				}
 				mi = mi + 1;
 			}
 		});

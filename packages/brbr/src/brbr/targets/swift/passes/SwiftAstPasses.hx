@@ -1682,7 +1682,7 @@ class SwiftAstPasses {
 		for (file in prog.files) {
 			outFiles.push(runFile(file));
 		}
-		return {
+		var outProg:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
 			target: prog.target,
 			files: outFiles,
 			entryPoint: prog.entryPoint,
@@ -1691,6 +1691,8 @@ class SwiftAstPasses {
 			accessGrants: prog.accessGrants,
 			externBindings: prog.externBindings
 		};
+		SwiftArrayAliasPass.run(outProg);
+		return outProg;
 	}
 
 	static var hoistCounter:Int = 0;
