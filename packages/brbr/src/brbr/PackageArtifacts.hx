@@ -681,7 +681,7 @@ class PackageArtifacts {
 		sys.io.File.saveBytes(path, data);
 		#elseif js
 		final buf = data.getData();
-		js.Syntax.code("require('node:fs').writeFileSync({0}, Buffer.from({1}))", path, buf);
+		js.Syntax.code("require('node:fs').writeFileSync({0}, Buffer.from({1}, 0, {2}))", path, buf, data.length);
 		#end
 	}
 
@@ -888,14 +888,14 @@ class PackageArtifacts {
 		out.writeInt32(input.length);
 		return out.getBytes();
 		#elseif js
-		final raw:js.lib.Uint8Array = js.Syntax.code("(function(data) {
+		final raw:js.lib.Uint8Array = js.Syntax.code("(function(data, len) {
 			const zlib = require('node:zlib');
-			const gz = zlib.gzipSync(Buffer.from(data), { level: 9 });
+			const gz = zlib.gzipSync(Buffer.from(data, 0, len), { level: 9 });
 			gz[4] = 0; gz[5] = 0; gz[6] = 0; gz[7] = 0;
 			gz[8] = 0;
 			gz[9] = 3;
 			return new Uint8Array(gz.buffer, gz.byteOffset, gz.byteLength);
-		})({0})", input.getData());
+		})({0}, {1})", input.getData(), input.length);
 		return haxe.io.Bytes.ofData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
 		#else
 		throw "gzipBytes unavailable on this platform";

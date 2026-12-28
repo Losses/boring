@@ -526,8 +526,10 @@ class TsCompiler {
 				var excluded:Array<String> = [];
 				if (emitDir != null) {
 					excluded.push(emitPath(emitDir, "runtime/test.ts"));
+					excluded.push(emitPath(emitDir, "test.ts"));
 				}
 				excluded.push("runtime/test.ts");
+				excluded.push("test.ts");
 				brbr.PackageArtifacts.emitNpmTarGz(
 					ctx,
 					sink.files,
