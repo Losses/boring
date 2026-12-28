@@ -1700,22 +1700,62 @@ class TypeVm {
 		return out;
 	}
 
+	static function cycleFqName(mod:String, name:String):String {
+		if (mod != null && mod.length > 0) {
+			return mod + "." + name;
+		}
+		return name;
+	}
+
+	static function isIndirectContainer(nm:String):Bool {
+		return nm == "Array" || nm == "Option" || nm == "Map" || nm == "Set"
+			|| nm == "MutArray" || nm == "MutMap" || nm == "Result";
+	}
+
+	static function isNameRemoved(name:String, removed:Array<String>):Bool {
+		var i = 0;
+		while (i < removed.length) {
+			if (removed[i] == name) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function resolveCycleTarget(
+		curMod:String,
+		nm:String,
+		byName:HashMap<String, {mod:String, decl:RecordDecl}>
+	):String {
+		if (byName.exists(nm)) return nm;
+		var fq = cycleFqName(curMod, nm);
+		if (byName.exists(fq)) return fq;
+		return nm;
+	}
+
 	/**
 	 * Detects direct record -> record value cycles, including parameterized/generic records
-	 * (Tier-3 PREBAKE_DIRECT_CYCLE).
+	 * (Tier-3 PREBAKE_DIRECT_CYCLE). Module-qualified keys prevent cross-module name collisions.
+	 * TyperRecords.checkRecordCycles handles whole-program compile-time checking; this entry
+	 * point serves TypeVm evaluation and single-/multi-module tests.
 	 */
-	public static function checkRecordCycles(records:Array<RecordDecl>):Result<Bool, TypeVmError> {
-		var byName = new HashMap<String, RecordDecl>();
+	public static function checkRecordCycles(
+		records:Array<{mod:String, decl:RecordDecl}>,
+		?ctx:TypeVmContext
+	):Result<Bool, TypeVmError> {
+		var byName = new HashMap<String, {mod:String, decl:RecordDecl}>();
+		var keys:Array<String> = [];
 		var i = 0;
 		while (i < records.length) {
-			byName.set(records[i].name, records[i]);
+			var entry = records[i];
+			var fq = cycleFqName(entry.mod, entry.decl.name);
+			byName.set(fq, entry);
+			keys.push(fq);
 			i = i + 1;
 		}
 		var state = new HashMap<String, Int>(); // 0=unvisited, 1=visiting, 2=done
 		var j = 0;
-		while (j < records.length) {
-			var r = records[j];
-			var cycRes = dfsRecordCycle(r.name, byName, state);
+		while (j < keys.length) {
+			var cycRes = dfsRecordCycle(keys[j], byName, ctx, state);
 			var ce = errOf(cycRes);
 			if (ce != null) return Err(ce);
 			j = j + 1;
@@ -1723,85 +1763,183 @@ class TypeVm {
 		return Ok(true);
 	}
 
-	static function collectDirectRecordFields(fields:Array<FieldDecl>, byName:HashMap<String, RecordDecl>, out:Array<String>):Void {
+	static function collectDirectRecordFields(
+		curMod:String,
+		fields:Array<FieldDecl>,
+		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
+		ctx:Null<TypeVmContext>,
+		out:Array<String>
+	):Void {
 		var i = 0;
 		while (i < fields.length) {
-			collectDirectRecordRefs(fields[i].ty, byName, out);
+			collectDirectRecordRefs(curMod, fields[i].ty, byName, ctx, out);
 			i = i + 1;
 		}
 	}
 
-	static function collectDirectRecordExprs(items:Array<TypeExpr>, byName:HashMap<String, RecordDecl>, out:Array<String>):Void {
+	static function collectDirectRecordExprs(
+		curMod:String,
+		items:Array<TypeExpr>,
+		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
+		ctx:Null<TypeVmContext>,
+		out:Array<String>
+	):Void {
 		var i = 0;
 		while (i < items.length) {
-			collectDirectRecordRefs(items[i], byName, out);
+			collectDirectRecordRefs(curMod, items[i], byName, ctx, out);
 			i = i + 1;
 		}
 	}
 
-	static function collectDirectRecordRefs(ty:TypeExpr, byName:HashMap<String, RecordDecl>, out:Array<String>):Void {
+	static function collectDirectRecordRefsFromVal(
+		curMod:String,
+		val:TypeVal,
+		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
+		out:Array<String>
+	):Void {
+		switch (val) {
+			case TVRecord(fs):
+				var i = 0;
+				while (i < fs.length) {
+					collectDirectRecordRefsFromVal(curMod, fs[i].ty, byName, out);
+					i = i + 1;
+				}
+				noop();
+			case TVNamed(nm):
+				var resolved = resolveCycleTarget(curMod, nm, byName);
+				out.push(resolved);
+				noop();
+			case TVUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					collectDirectRecordRefsFromVal(curMod, members[i], byName, out);
+					i = i + 1;
+				}
+				noop();
+			case TVPrim(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVKeyList(_) | TVFieldTable(_):
+				noop();
+		}
+	}
+
+	static function collectDirectRecordRefs(
+		curMod:String,
+		ty:TypeExpr,
+		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
+		ctx:Null<TypeVmContext>,
+		out:Array<String>
+	):Void {
 		switch (ty) {
 			case TyNamed(path, args, _):
 				var nm = path.join(".");
-				out.push(nm);
-				// Only recurse into type arguments when the outer type is itself a direct
-				// value-inline record. Indirect containers (Array, Option, Map, Set,
-				// MutArray, MutMap, Result, etc.) break direct value-type cycles.
-				if (byName.exists(nm)) {
-					collectDirectRecordExprs(args, byName, out);
+				var resolved = resolveCycleTarget(curMod, nm, byName);
+				out.push(resolved);
+				// Only indirect containers (Array, Option, Map, Set, MutArray, MutMap, Result)
+				// break direct value-type cycles. Do not short-circuit on !byName.exists(nm)
+				// so generic aliases wrapping a cycle are still scanned.
+				if (!isIndirectContainer(nm)) {
+					collectDirectRecordExprs(curMod, args, byName, ctx, out);
 				}
 				noop();
 			case TyRecord(fields, _):
-				collectDirectRecordFields(fields, byName, out);
+				collectDirectRecordFields(curMod, fields, byName, ctx, out);
 				noop();
 			case TyUnion(l, r, _):
-				collectDirectRecordRefs(l, byName, out);
-				collectDirectRecordRefs(r, byName, out);
+				collectDirectRecordRefs(curMod, l, byName, ctx, out);
+				collectDirectRecordRefs(curMod, r, byName, ctx, out);
 				noop();
 			case TyPlus(l, r, _):
-				collectDirectRecordRefs(l, byName, out);
-				collectDirectRecordRefs(r, byName, out);
+				collectDirectRecordRefs(curMod, l, byName, ctx, out);
+				collectDirectRecordRefs(curMod, r, byName, ctx, out);
 				noop();
-			case TyMinus(l, _, _):
-				collectDirectRecordRefs(l, byName, out);
+			case TyMinus(l, removed, _):
+				switch (l) {
+					case TyRecord(fields, _):
+						var fi = 0;
+						while (fi < fields.length) {
+							if (!isNameRemoved(fields[fi].name, removed)) {
+								collectDirectRecordRefs(curMod, fields[fi].ty, byName, ctx, out);
+							}
+							fi = fi + 1;
+						}
+						noop();
+					case TyNamed(path, _, _):
+						var targetKey = resolveCycleTarget(curMod, path.join("."), byName);
+						if (byName.exists(targetKey)) {
+							var entry = byName.get(targetKey);
+							if (entry != null) {
+								var fi = 0;
+								while (fi < entry.decl.fields.length) {
+									var f = entry.decl.fields[fi];
+									if (!isNameRemoved(f.name, removed)) {
+										collectDirectRecordRefs(entry.mod, f.ty, byName, ctx, out);
+									}
+									fi = fi + 1;
+								}
+							}
+						} else {
+							collectDirectRecordRefs(curMod, l, byName, ctx, out);
+						}
+						noop();
+					case TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyTuple(_, _) | TyArrayLit(_, _) | TyInout(_, _) | TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+						collectDirectRecordRefs(curMod, l, byName, ctx, out);
+						noop();
+				}
 				noop();
 			case TyTuple(items, _):
-				collectDirectRecordExprs(items, byName, out);
+				collectDirectRecordExprs(curMod, items, byName, ctx, out);
 				noop();
 			case TyArrayLit(items, _):
-				collectDirectRecordExprs(items, byName, out);
+				collectDirectRecordExprs(curMod, items, byName, ctx, out);
 				noop();
 			case TyInout(inner, _):
-				collectDirectRecordRefs(inner, byName, out);
+				collectDirectRecordRefs(curMod, inner, byName, ctx, out);
 				noop();
-			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+			case TyCall(_, args, _):
+				var evaluated = false;
+				if (ctx != null) {
+					var evalRes = evalExpr(ctx, ty, new HashMap<String, TypeVal>());
+					switch (evalRes) {
+						case Ok(v):
+							collectDirectRecordRefsFromVal(curMod, v, byName, out);
+							evaluated = true;
+							noop();
+						case Err(_):
+							noop();
+					}
+				}
+				if (!evaluated) {
+					collectDirectRecordExprs(curMod, args, byName, ctx, out);
+				}
+				noop();
+			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
 				noop();
 		}
 	}
 
 	static function dfsRecordCycle(
-		name:String,
-		byName:HashMap<String, RecordDecl>,
+		fqName:String,
+		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
+		ctx:Null<TypeVmContext>,
 		state:HashMap<String, Int>
 	):Result<Bool, TypeVmError> {
-		var st = state.exists(name) ? state.get(name) : 0;
+		var st = state.exists(fqName) ? state.get(fqName) : 0;
 		if (st == 1) {
-			return Err({code: PREBAKE_DIRECT_CYCLE, message: "direct record cycle detected involving " + name});
+			return Err({code: PREBAKE_DIRECT_CYCLE, message: "direct record cycle detected involving " + fqName});
 		}
 		if (st == 2) return Ok(true);
-		if (!byName.exists(name)) return Ok(true);
-		state.set(name, 1);
-		var decl = byName.get(name);
-		if (decl != null) {
+		if (!byName.exists(fqName)) return Ok(true);
+		state.set(fqName, 1);
+		var entry = byName.get(fqName);
+		if (entry != null) {
 			var i = 0;
-			while (i < decl.fields.length) {
+			while (i < entry.decl.fields.length) {
 				var refs:Array<String> = [];
-				collectDirectRecordRefs(decl.fields[i].ty, byName, refs);
+				collectDirectRecordRefs(entry.mod, entry.decl.fields[i].ty, byName, ctx, refs);
 				var ri = 0;
 				while (ri < refs.length) {
 					var target = refs[ri];
 					if (byName.exists(target)) {
-						var dr = dfsRecordCycle(target, byName, state);
+						var dr = dfsRecordCycle(target, byName, ctx, state);
 						var de = errOf(dr);
 						if (de != null) return Err(de);
 					}
@@ -1810,7 +1948,7 @@ class TypeVm {
 				i = i + 1;
 			}
 		}
-		state.set(name, 2);
+		state.set(fqName, 2);
 		return Ok(true);
 	}
 }

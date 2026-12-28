@@ -273,6 +273,30 @@ class RustSharedCapturePass {
 					case _: t;
 				};
 				CoreAst.mkExpr(ECall(nt, args.map(rewriteNestedExpr)), e.ty, e.span);
+			case EField(r, f):
+				CoreAst.mkExpr(EField(rewriteNestedExpr(r), f), e.ty, e.span);
+			case EIndex(r, idx):
+				CoreAst.mkExpr(EIndex(rewriteNestedExpr(r), rewriteNestedExpr(idx)), e.ty, e.span);
+			case EUnary(op, o):
+				CoreAst.mkExpr(EUnary(op, rewriteNestedExpr(o)), e.ty, e.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, rewriteNestedExpr(l), rewriteNestedExpr(r)), e.ty, e.span);
+			case ECond(c, t, el):
+				CoreAst.mkExpr(ECond(rewriteNestedExpr(c), rewriteNestedExpr(t), rewriteNestedExpr(el)), e.ty, e.span);
+			case ECast(i, ty, k):
+				CoreAst.mkExpr(ECast(rewriteNestedExpr(i), ty, k), e.ty, e.span);
+			case EArrayLit(es):
+				CoreAst.mkExpr(EArrayLit(es.map(rewriteNestedExpr)), e.ty, e.span);
+			case ETupleLit(es):
+				CoreAst.mkExpr(ETupleLit(es.map(rewriteNestedExpr)), e.ty, e.span);
+			case ERecordLit(name, fs):
+				CoreAst.mkExpr(ERecordLit(name, fs.map(function(f) return {name: f.name, value: rewriteNestedExpr(f.value)})), e.ty, e.span);
+			case ELambda(ps, rt, body):
+				var nb = switch (body) {
+					case TLBExpr(inner): TLBExpr(rewriteNestedExpr(inner));
+					case TLBBlock(ss): TLBBlock(rewriteStmtList(ss));
+				};
+				CoreAst.mkExpr(ELambda(ps, rt, nb), e.ty, e.span);
 			case EExt(RERef(m, i)):
 				CoreAst.mkExpr(EExt(RERef(m, rewriteNestedExpr(i))), e.ty, e.span);
 			case EExt(REDeref(i)):
@@ -285,6 +309,36 @@ class RustSharedCapturePass {
 				CoreAst.mkExpr(EExt(RETryOp(rewriteNestedExpr(i))), e.ty, e.span);
 			case EExt(REBorrowCall(i, m)):
 				CoreAst.mkExpr(EExt(REBorrowCall(rewriteNestedExpr(i), m)), e.ty, e.span);
+			case EExt(REVecWithCapacity(i)):
+				CoreAst.mkExpr(EExt(REVecWithCapacity(rewriteNestedExpr(i))), e.ty, e.span);
+			case EExt(REVecMacro(es)):
+				CoreAst.mkExpr(EExt(REVecMacro(es.map(rewriteNestedExpr))), e.ty, e.span);
+			case EExt(RESliceLit(es)):
+				CoreAst.mkExpr(EExt(RESliceLit(es.map(rewriteNestedExpr))), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, es)):
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, es.map(rewriteNestedExpr))), e.ty, e.span);
+			case EExt(REPathCall(p, es)):
+				CoreAst.mkExpr(EExt(REPathCall(p, es.map(rewriteNestedExpr))), e.ty, e.span);
+			case EExt(REStructLit(sn, fs, sp)):
+				CoreAst.mkExpr(EExt(REStructLit(sn, fs.map(function(f) return {name: f.name, value: rewriteNestedExpr(f.value)}), sp != null ? rewriteNestedExpr(sp) : null)), e.ty, e.span);
+			case EExt(REIfExpr(c, t, el)):
+				CoreAst.mkExpr(EExt(REIfExpr(rewriteNestedExpr(c), rewriteNestedExpr(t), rewriteNestedExpr(el))), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				var nArms = arms.map(function(a) return {
+					pat: a.pat,
+					guard: a.guard != null ? rewriteNestedExpr(a.guard) : null,
+					value: rewriteNestedExpr(a.value)
+				});
+				CoreAst.mkExpr(EExt(REMatchArm(rewriteNestedExpr(subj), nArms)), e.ty, e.span);
+			case EExt(REStructEnumMatch(subj, arms)):
+				var nArms:Array<RustStructEnumArm> = arms.map(function(a) return {
+					enumName: a.enumName,
+					variantName: a.variantName,
+					fields: a.fields,
+					isWildcard: a.isWildcard,
+					value: rewriteNestedExpr(a.value)
+				});
+				CoreAst.mkExpr(EExt(REStructEnumMatch(rewriteNestedExpr(subj), nArms)), e.ty, e.span);
 			case _:
 				e;
 		};

@@ -16,6 +16,7 @@ import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.FloatPrecision;
 import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt;
+import brbr.targets.rust.ast.RustPrintContext;
 import brbr.targets.rust.ast.RustPrinterDecl;
 import brbr.targets.rust.lower.RustAstPipeline;
 import brbr.targets.rust.lower.RustLowerType;
@@ -184,7 +185,8 @@ class RustCompiler {
 
 		// Populate sibling `use crate::...::*;` imports and print each module file.
 		sanitizeTransitiveDerives(tastProg.files);
-		RustPrinterDecl.computePartialEqTypes(tastProg.files);
+		var printCtx = RustPrintContext.create();
+		RustPrinterDecl.computePartialEqTypes(printCtx, tastProg.files);
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;
 		while (fi < tastProg.files.length) {
@@ -221,9 +223,9 @@ class RustCompiler {
 				}
 				detectRequestedShims(deps, allShimsUsed);
 			}
-			var prevEmitBeepEnum = RustPrinterDecl.emitBeepEnumImpl;
-			RustPrinterDecl.emitBeepEnumImpl = (srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program));
-			var printed = RustPrinterDecl.printFile(f);
+			var prevEmitBeepEnum = printCtx.emitBeepEnumImpl;
+			printCtx.emitBeepEnumImpl = (srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program));
+			var printed = RustPrinterDecl.printFile(printCtx, f);
 			var extraDeps = collectAstQualDeps(printed, f.moduleName, typeNames, typeMods, modNames, f.imports);
 			if (extraDeps.length > 0) {
 				sortStrings(extraDeps);
@@ -239,9 +241,9 @@ class RustCompiler {
 					}
 				}
 				detectRequestedShims(extraDeps, allShimsUsed);
-				printed = RustPrinterDecl.printFile(f);
+				printed = RustPrinterDecl.printFile(printCtx, f);
 			}
-			RustPrinterDecl.emitBeepEnumImpl = prevEmitBeepEnum;
+			printCtx.emitBeepEnumImpl = prevEmitBeepEnum;
 			detectRuntimeShimsInSource(printed, allShimsUsed);
 			if (f.moduleName == "__beep_builtins__") {
 				printed = printed + "\npub use crate::beep_builtins::*;\n";
@@ -413,7 +415,7 @@ class RustCompiler {
 		var hasRustVmPlugin = false;
 		if (view != null && view.program != null && view.program.modules != null) {
 			for (m in view.program.modules) {
-				if (m != null && (m.name == "__beep_builtins__" || (m.filePath != null && StringTools.endsWith(m.filePath.toLowerCase(), ".beep")))) {
+				if (m != null && RustAstPipeline.isBeepModule(m, view.program)) {
 					hasRustBeepMod = true;
 				}
 				if (m != null && (m.name == "beep.VmPlugin" || m.name == "VmPlugin")) {
@@ -688,7 +690,7 @@ class RustCompiler {
 			for (emittedEntry in printedFiles) {
 				var ec = emittedEntry.content;
 				if (ec.indexOf(": Enum>") >= 0 || ec.indexOf(": Enum ") >= 0 || ec.indexOf(": Enum+") >= 0 || ec.indexOf("impl crate::beep_builtins::Enum for") >= 0) needEnumTrait = true;
-				if (ec.indexOf("EnumRecord") >= 0) needEnumRecord = true;
+				if (ec.indexOf("EnumRecord") >= 0 || ec.indexOf("RowRecord") >= 0) needEnumRecord = true;
 				if (ec.indexOf("Html::") >= 0 || ec.indexOf("-> Html ") >= 0 || ec.indexOf("-> Html;") >= 0 || ec.indexOf("Vec<Html>") >= 0) needHtml = true;
 				if (ec.indexOf("= Union;") >= 0 || ec.indexOf(": Union") >= 0 || ec.indexOf("<Union>") >= 0 || ec.indexOf("-> Union") >= 0 || ec.indexOf("Union,") >= 0 || ec.indexOf("(Union") >= 0) needUnion = true;
 				if (ec.indexOf("JsonError") >= 0) needJsonError = true;
@@ -709,8 +711,10 @@ class RustCompiler {
 				rsBb.push("impl std::fmt::Display for JsonError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.message()) } }");
 			}
 			if (needEnumRecord) {
+				rsBb.push("pub trait RowRecord { fn get_row_field(&self, key: &str) -> String; }");
 				rsBb.push("#[derive(Clone, Debug, PartialEq)] pub struct EnumRecord<K, V> { pub data: Vec<(String, V)>, _phantom: std::marker::PhantomData<K> }");
 				rsBb.push("impl<K, V> Default for EnumRecord<K, V> { fn default() -> Self { Self { data: Vec::new(), _phantom: std::marker::PhantomData } } }");
+				rsBb.push("impl<K, V: std::fmt::Display> RowRecord for EnumRecord<K, V> { fn get_row_field(&self, key: &str) -> String { let target = key.to_lowercase(); for (ek, ev) in self.data.iter() { if ek.to_lowercase() == target { return ev.to_string(); } } String::new() } }");
 				rsBb.push("impl<K, V: Clone> EnumRecord<K, V> {");
 				rsBb.push("    pub fn from_entries(entries: Vec<(String, V)>) -> Self { Self { data: entries, _phantom: std::marker::PhantomData } }");
 				rsBb.push("    pub fn from_keys(keys: Vec<K>, f: std::rc::Rc<std::cell::RefCell<dyn FnMut(K) -> V>>) -> Self where K: Clone + std::fmt::Debug { let mut data = Vec::with_capacity(keys.len()); for k in keys { let v = f.borrow_mut()(k.clone()); data.push((EnumRecord::<(), ()>::name(k), v)); } Self { data, _phantom: std::marker::PhantomData } }");
@@ -721,9 +725,9 @@ class RustCompiler {
 				rsBb.push("    pub fn cases<E: Enum>() -> Vec<E> { E::cases() }");
 				rsBb.push("    pub fn name<E: std::fmt::Debug>(e: E) -> String { format!(\"{:?}\", e).to_lowercase() }");
 				rsBb.push("    pub fn from_name<E: Enum>(s: String) -> Option<E> { E::from_name(&s) }");
-				rsBb.push("    pub fn get_row<R: std::fmt::Debug, E: std::fmt::Debug>(rec: R, key: &E) -> String { let target = format!(\"{:?}\", key).trim_matches('\"').to_lowercase(); let repr = format!(\"{:?}\", rec); let inner = match (repr.find('{'), repr.rfind('}')) { (Some(s), Some(e)) if s < e => &repr[s + 1..e], _ => return String::new() }; for part in inner.split(',') { let trimmed = part.trim(); if let Some(colon) = trimmed.find(':') { let fname = trimmed[..colon].trim().to_lowercase(); if fname == target { return trimmed[colon + 1..].trim().trim_matches('\"').to_string(); } } } String::new() }");
-				rsBb.push("    pub fn fmt_cell<X: std::fmt::Debug>(x: X) -> String { format!(\"{:?}\", x) }");
-				rsBb.push("    pub fn compare_cell<X: std::fmt::Debug>(a: X, b: X) -> i32 { let sa = format!(\"{:?}\", a); let sb = format!(\"{:?}\", b); if sa < sb { -1 } else if sa > sb { 1 } else { 0 } }");
+				rsBb.push("    pub fn get_row<R: RowRecord, E: std::fmt::Display>(rec: R, key: &E) -> String { rec.get_row_field(&key.to_string()) }");
+				rsBb.push("    pub fn fmt_cell<X: std::fmt::Display>(x: X) -> String { x.to_string() }");
+				rsBb.push("    pub fn compare_cell<X: PartialOrd>(a: X, b: X) -> i32 { match a.partial_cmp(&b) { Some(std::cmp::Ordering::Less) => -1, Some(std::cmp::Ordering::Greater) => 1, Some(std::cmp::Ordering::Equal) | None => 0 } }");
 				rsBb.push("    pub fn parse_json_strict(raw_json: String, max_depth: i32) -> Result<String, JsonError> {");
 				rsBb.push("        let b = raw_json.as_bytes();");
 				rsBb.push("        let mut i: usize = 0;");

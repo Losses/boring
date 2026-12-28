@@ -190,7 +190,7 @@ class RustAstPipeline {
 	):String {
 		var lowered = lowerModule(mod, view, ownership, plan);
 		var optimized = optimizeFile(lowered);
-		return RustPrinterDecl.printFile(optimized);
+		return RustPrinterDecl.printFile(brbr.targets.rust.ast.RustPrintContext.create(), optimized);
 	}
 
 	public static function buildDeclCtx(

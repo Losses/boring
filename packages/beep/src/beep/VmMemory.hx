@@ -734,7 +734,7 @@ class VmL1Slots {
 		this.pageSize = pageSize;
 	}
 
-	function pushRaw(tag:Int, loVal:Int, hiVal:Int, f64Val:Float):Result<Bool, VmMemoryLimitError> {
+	public function pushRaw(tag:Int, loVal:Int, hiVal:Int, f64Val:Float):Result<Bool, VmMemoryLimitError> {
 		if (this.top >= this.maxDepth) {
 			return Err(VmMemory.makeError(
 				VM_MEM_STACK_OVERFLOW,

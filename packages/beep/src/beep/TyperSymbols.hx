@@ -414,7 +414,7 @@ class TyperSymbols {
 		return mkBuiltinFnGeneric(name, [], params, retTy, sp);
 	}
 
-	static function mkBuiltinFnGeneric(name:String, typeParams:Array<beep.Ast.TypeParam>, params:Array<Param>, retTy:TypeExpr, sp:Span):TopDecl {
+	static function mkBuiltinFnGeneric(name:String, typeParams:Array<beep.Ast.GenericParam>, params:Array<Param>, retTy:TypeExpr, sp:Span):TopDecl {
 		return DExtern({
 			inner: DFn({
 				vis: VPublic,

@@ -6,6 +6,7 @@ import haxe.io.FPHelper;
 import haxe.crypto.Sha256;
 import std.Console;
 import std.HashMap;
+import std.Result;
 import beep.Ast.AssignOp;
 import beep.Ast.Attr;
 import beep.Ast.BinOp;
@@ -540,11 +541,19 @@ class BbcWriter {
 		typeVmCfgDigest:Bytes,
 		typeFns:Array<BbcMetaTypeFnEntry>,
 		dataDigests:Array<BbcMetaDataDigestEntry>
-	):Void {
+	):Result<Bool, String> {
+		var i = 0;
+		while (i < typeFns.length) {
+			var tf = typeFns[i];
+			if (tf.paramCount < 0 || tf.paramCount > 0xFFFF) {
+				return Err("META_TYPE_FN_PARAM_COUNT_OVERFLOW: paramCount=" + Std.string(tf.paramCount) + " exceeds 0xFFFF");
+			}
+			i = i + 1;
+		}
 		buf.add(compilerSemDigest);
 		buf.add(typeVmCfgDigest);
 		writeU32LE(buf, typeFns.length);
-		var i = 0;
+		i = 0;
 		while (i < typeFns.length) {
 			var tf = typeFns[i];
 			writeU32LE(buf, tf.namePoolIdx);
@@ -561,6 +570,7 @@ class BbcWriter {
 			buf.add(dd.digest);
 			i = i + 1;
 		}
+		return Ok(true);
 	}
 
 	public static function bytesToHex(bytes:Bytes, maxBytes:Int):String {
@@ -1416,18 +1426,307 @@ class BbcWriter {
 		}
 	}
 
-	static function lowerIntSuffix(raw:String, val:Int, suffix:NumSuffix, code:CodeBuf, internBodyConst:Int->String->Int):Void {
-		switch (suffix) {
-			case SI64 | SU64:
-				cbByte(code, OP_CONST_I64);
-				cbI32LE(code, val);
-				cbI32LE(code, val < 0 ? -1 : 0);
-			case SDecimal:
+	static function pushCodeError(code:CodeBuf, msg:String):Void {
+		if (code.errors == null) {
+			code.errors = [];
+		}
+		code.errors.push(msg);
+	}
+
+	static function digitValueForBase(ch:Int, base:Int):Int {
+		var d = -1;
+		if (ch >= 48 && ch <= 57) {
+			d = ch - 48;
+		} else if (ch >= 97 && ch <= 102) {
+			d = 10 + (ch - 97);
+		} else if (ch >= 65 && ch <= 70) {
+			d = 10 + (ch - 65);
+		}
+		if (d < 0 || d >= base) return -1;
+		return d;
+	}
+
+	/**
+	 * Parses a decimal, hex (0x), binary (0b), or octal (0o) integer literal string
+	 * into an exact 64-bit little-endian (lo, hi) pair using 4x16-bit limbs.
+	 */
+	public static function parseExactInt64Pair(raw:String, isUnsigned:Bool):Result<{lo:Int, hi:Int}, String> {
+		var s = raw;
+		var i = 0;
+		var neg = false;
+		if (i < s.length) {
+			var first = s.charCodeAt(i);
+			if (first == 45) {
+				neg = true;
+				i = i + 1;
+			} else if (first == 43) {
+				i = i + 1;
+			}
+		}
+		if (neg && isUnsigned) {
+			return Err("NEGATIVE_UINT64: " + raw);
+		}
+		var base = 10;
+		if (i + 1 < s.length && s.charCodeAt(i) == 48) {
+			var prefix = s.charCodeAt(i + 1);
+			if (prefix == 120 || prefix == 88) {
+				base = 16;
+				i = i + 2;
+			} else if (prefix == 98 || prefix == 66) {
+				base = 2;
+				i = i + 2;
+			} else if (prefix == 111 || prefix == 79) {
+				base = 8;
+				i = i + 2;
+			}
+		}
+		var w0 = 0;
+		var w1 = 0;
+		var w2 = 0;
+		var w3 = 0;
+		var sawDigit = false;
+		while (i < s.length) {
+			var ch = s.charCodeAt(i);
+			if (ch == 95) {
+				i = i + 1;
+				continue;
+			}
+			var d = digitValueForBase(ch, base);
+			if (d < 0) {
+				return Err("INVALID_INT64_LITERAL: " + raw);
+			}
+			sawDigit = true;
+			var carry = d;
+			var p0 = w0 * base + carry;
+			w0 = p0 & 0xFFFF;
+			carry = p0 >>> 16;
+			var p1 = w1 * base + carry;
+			w1 = p1 & 0xFFFF;
+			carry = p1 >>> 16;
+			var p2 = w2 * base + carry;
+			w2 = p2 & 0xFFFF;
+			carry = p2 >>> 16;
+			var p3 = w3 * base + carry;
+			w3 = p3 & 0xFFFF;
+			carry = p3 >>> 16;
+			if (carry != 0) {
+				return Err("INT64_OVERFLOW: " + raw);
+			}
+			i = i + 1;
+		}
+		if (!sawDigit) {
+			return Err("EMPTY_INT64_LITERAL: " + raw);
+		}
+		if (!isUnsigned) {
+			if (!neg) {
+				if (w3 > 0x7FFF) {
+					return Err("INT64_POSITIVE_OVERFLOW: " + raw);
+				}
+			} else {
+				if (w3 > 0x8000 || (w3 == 0x8000 && (w2 != 0 || w1 != 0 || w0 != 0))) {
+					return Err("INT64_NEGATIVE_OVERFLOW: " + raw);
+				}
+				// Two's complement negate across 4x16-bit limbs
+				var t0 = (w0 ^ 0xFFFF) + 1;
+				w0 = t0 & 0xFFFF;
+				var c = t0 >>> 16;
+				var t1 = (w1 ^ 0xFFFF) + c;
+				w1 = t1 & 0xFFFF;
+				c = t1 >>> 16;
+				var t2 = (w2 ^ 0xFFFF) + c;
+				w2 = t2 & 0xFFFF;
+				c = t2 >>> 16;
+				var t3 = (w3 ^ 0xFFFF) + c;
+				w3 = t3 & 0xFFFF;
+			}
+		}
+		var lo = ((w1 & 0xFFFF) << 16) | (w0 & 0xFFFF);
+		var hi = ((w3 & 0xFFFF) << 16) | (w2 & 0xFFFF);
+		return Ok({lo: lo, hi: hi});
+	}
+
+	/**
+	 * Encodes a decimal literal string into exact 16-byte little-endian IEEE 754-2008 BID128 format.
+	 * Standard encoding for coefficients < 2^113 (covers all 34-digit decimal significands):
+	 * bits [0..112]: unsigned coefficient, bits [113..126]: biased exponent (exp + 6176), bit 127: sign.
+	 */
+	public static function encodeBid128(raw:String):Result<Bytes, String> {
+		var i = 0;
+		var neg = false;
+		if (i < raw.length) {
+			var c0 = raw.charCodeAt(i);
+			if (c0 == 45) {
+				neg = true;
+				i = i + 1;
+			} else if (c0 == 43) {
+				i = i + 1;
+			}
+		}
+		var digits = "";
+		var seenDot = false;
+		var fracDigits = 0;
+		while (i < raw.length) {
+			var ch = raw.charCodeAt(i);
+			if (ch == 95) {
+				i = i + 1;
+				continue;
+			}
+			if (ch == 46) {
+				if (seenDot) return Err("INVALID_DECIMAL128: multiple dots in " + raw);
+				seenDot = true;
+				i = i + 1;
+				continue;
+			}
+			if (ch == 101 || ch == 69) {
+				i = i + 1;
+				break;
+			}
+			if (ch < 48 || ch > 57) {
+				return Err("INVALID_DECIMAL128: unexpected char in " + raw);
+			}
+			digits = digits + raw.charAt(i);
+			if (seenDot) fracDigits = fracDigits + 1;
+			i = i + 1;
+		}
+		var expPart = 0;
+		if (i < raw.length) {
+			var expNeg = false;
+			var ec0 = raw.charCodeAt(i);
+			if (ec0 == 45) {
+				expNeg = true;
+				i = i + 1;
+			} else if (ec0 == 43) {
+				i = i + 1;
+			}
+			var sawExpDigit = false;
+			while (i < raw.length) {
+				var ec = raw.charCodeAt(i);
+				if (ec < 48 || ec > 57) return Err("INVALID_DECIMAL128: bad exponent in " + raw);
+				sawExpDigit = true;
+				expPart = expPart * 10 + (ec - 48);
+				if (expPart > 100000) return Err("DECIMAL128_EXP_OVERFLOW: " + raw);
+				i = i + 1;
+			}
+			if (!sawExpDigit) return Err("INVALID_DECIMAL128: empty exponent in " + raw);
+			if (expNeg) expPart = -expPart;
+		}
+		if (digits.length == 0) {
+			return Err("INVALID_DECIMAL128: no digits in " + raw);
+		}
+		// Strip leading zeros
+		var nz = 0;
+		while (nz < digits.length - 1 && digits.charCodeAt(nz) == 48) {
+			nz = nz + 1;
+		}
+		digits = digits.substring(nz, digits.length);
+		if (digits.length > 34) {
+			return Err("DECIMAL128_PRECISION_OVERFLOW: exceeds 34 digits in " + raw);
+		}
+		var exp = expPart - fracDigits;
+		var biasedExp = exp + 6176;
+		if (biasedExp < 0 || biasedExp > 12287) {
+			return Err("DECIMAL128_EXP_OUT_OF_RANGE: " + raw);
+		}
+		// Convert decimal digits into 8x16-bit little-endian limbs (113 bits max)
+		var limbs = [0, 0, 0, 0, 0, 0, 0, 0];
+		var di = 0;
+		while (di < digits.length) {
+			var carry = digits.charCodeAt(di) - 48;
+			var li = 0;
+			while (li < 8) {
+				var prod = limbs[li] * 10 + carry;
+				limbs[li] = prod & 0xFFFF;
+				carry = prod >>> 16;
+				li = li + 1;
+			}
+			if (carry != 0 || (limbs[7] & 0xFFFE) != 0) {
+				return Err("DECIMAL128_COEFF_OVERFLOW: " + raw);
+			}
+			di = di + 1;
+		}
+		var out = Bytes.alloc(16);
+		var bi = 0;
+		while (bi < 7) {
+			out.set(bi * 2, limbs[bi] & 0xFF);
+			out.set(bi * 2 + 1, (limbs[bi] >>> 8) & 0xFF);
+			bi = bi + 1;
+		}
+		var signBit = neg ? 1 : 0;
+		out.set(14, ((biasedExp & 0x7F) << 1) | (limbs[7] & 1));
+		out.set(15, (signBit << 7) | ((biasedExp >>> 7) & 0x7F));
+		return Ok(out);
+	}
+
+	static function emitBid128OrError(raw:String, code:CodeBuf, internBodyConst:Int->String->Int):Void {
+		var bidRes = encodeBid128(raw);
+		switch (bidRes) {
+			case Ok(bid16):
+				cbByte(code, OP_CONST_DECIMAL128);
+				cbByte(code, DEC128_TAG_BID128);
+				var bi = 0;
+				while (bi < 16) {
+					cbByte(code, bid16.get(bi));
+					bi = bi + 1;
+				}
+			case Err(msg):
+				pushCodeError(code, msg);
 				var cIdx = internBodyConst(CONST_DECIMAL128, raw);
 				cbByte(code, OP_CONST_DECIMAL128);
 				cbByte(code, DEC128_TAG_POOL_STR);
 				cbU32LE(code, cIdx);
-			case SNone | SMs | SSec | STick | STicks | SF32 | SF64:
+		}
+	}
+
+	static function lowerIntSuffix(raw:String, val:Int, suffix:NumSuffix, code:CodeBuf, internBodyConst:Int->String->Int):Void {
+		switch (suffix) {
+			case SI64:
+				var pairRes = parseExactInt64Pair(raw, false);
+				switch (pairRes) {
+					case Ok(p):
+						cbByte(code, OP_CONST_I64);
+						cbI32LE(code, p.lo);
+						cbI32LE(code, p.hi);
+					case Err(msg):
+						pushCodeError(code, msg);
+						cbByte(code, OP_CONST_I64);
+						cbI32LE(code, 0);
+						cbI32LE(code, 0);
+				}
+			case SU64:
+				var pairRes = parseExactInt64Pair(raw, true);
+				switch (pairRes) {
+					case Ok(p):
+						cbByte(code, OP_CONST_I64);
+						cbI32LE(code, p.lo);
+						cbI32LE(code, p.hi);
+					case Err(msg):
+						pushCodeError(code, msg);
+						cbByte(code, OP_CONST_I64);
+						cbI32LE(code, 0);
+						cbI32LE(code, 0);
+				}
+			case SF32:
+				var fv32 = Std.parseFloat(raw);
+				if (Math.isNaN(fv32)) {
+					pushCodeError(code, "INVALID_FLOAT_LITERAL: " + raw);
+					fv32 = 0.0;
+				}
+				var bits32 = FPHelper.floatToI32(fv32);
+				cbByte(code, OP_CONST_F32);
+				cbI32LE(code, bits32);
+			case SF64:
+				var fv64 = Std.parseFloat(raw);
+				if (Math.isNaN(fv64)) {
+					pushCodeError(code, "INVALID_FLOAT_LITERAL: " + raw);
+					fv64 = 0.0;
+				}
+				var bits64 = FPHelper.doubleToI64(fv64);
+				cbByte(code, OP_CONST_F64);
+				cbI32LE(code, bits64.low);
+				cbI32LE(code, bits64.high);
+			case SDecimal:
+				emitBid128OrError(raw, code, internBodyConst);
+			case SNone | SMs | SSec | STick | STicks:
 				cbByte(code, OP_CONST_I32);
 				cbI32LE(code, val);
 		}
@@ -1436,17 +1735,22 @@ class BbcWriter {
 	static function lowerFloatSuffix(raw:String, suffix:NumSuffix, code:CodeBuf, internBodyConst:Int->String->Int):Void {
 		switch (suffix) {
 			case SDecimal:
-				var cIdx = internBodyConst(CONST_DECIMAL128, raw);
-				cbByte(code, OP_CONST_DECIMAL128);
-				cbByte(code, DEC128_TAG_POOL_STR);
-				cbU32LE(code, cIdx);
+				emitBid128OrError(raw, code, internBodyConst);
 			case SF32:
 				var fv32 = Std.parseFloat(raw);
+				if (Math.isNaN(fv32)) {
+					pushCodeError(code, "INVALID_FLOAT_LITERAL: " + raw);
+					fv32 = 0.0;
+				}
 				var bits32 = FPHelper.floatToI32(fv32);
 				cbByte(code, OP_CONST_F32);
 				cbI32LE(code, bits32);
 			case SNone | SMs | SSec | STick | STicks | SI64 | SU64 | SF64:
 				var fv64 = Std.parseFloat(raw);
+				if (Math.isNaN(fv64)) {
+					pushCodeError(code, "INVALID_FLOAT_LITERAL: " + raw);
+					fv64 = 0.0;
+				}
 				var bits64 = FPHelper.doubleToI64(fv64);
 				cbByte(code, OP_CONST_F64);
 				cbI32LE(code, bits64.low);

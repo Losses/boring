@@ -1392,6 +1392,112 @@ class BbcAssertTest {
 		assertTrue(wu23PosPassed == 17, "WU-23 positive suite passed 17/17 (got " + wu23PosPassed + ")");
 		assertTrue(wu23NegPassed == 41, "WU-23 negative suite passed 41/41 (got " + wu23NegPassed + ")");
 
+		// RM-28: exact Int64/UInt64, BID128 16B vector, paramCount overflow
+		switch (BbcWriter.parseExactInt64Pair("0xFFFFFFFF", true)) {
+			case Ok(p):
+				assertTrue(p.lo == -1 && p.hi == 0, "RM-28 0xFFFFFFFFu64 exact (lo=0xFFFFFFFF, hi=0)");
+			case Err(e):
+				assertTrue(false, "RM-28 0xFFFFFFFFu64 failed: " + e);
+		}
+		switch (BbcWriter.parseExactInt64Pair("9223372036854775807", false)) {
+			case Ok(p):
+				assertTrue(p.lo == -1 && p.hi == 0x7FFFFFFF, "RM-28 INT64_MAX exact (lo=0xFFFFFFFF, hi=0x7FFFFFFF)");
+			case Err(e):
+				assertTrue(false, "RM-28 INT64_MAX failed: " + e);
+		}
+		switch (BbcWriter.parseExactInt64Pair("-9223372036854775808", false)) {
+			case Ok(p):
+				assertTrue(p.lo == 0 && p.hi == -2147483648, "RM-28 INT64_MIN exact (lo=0, hi=0x80000000)");
+			case Err(e):
+				assertTrue(false, "RM-28 INT64_MIN failed: " + e);
+		}
+		switch (BbcWriter.parseExactInt64Pair("9223372036854775808", false)) {
+			case Ok(_):
+				assertTrue(false, "RM-28 INT64_MAX+1 signed should overflow");
+			case Err(_):
+				assertTrue(true, "RM-28 INT64_MAX+1 signed rejected");
+		}
+		switch (BbcWriter.encodeBid128("1")) {
+			case Ok(b):
+				assertTrue(b.length == 16 && b.get(0) == 0x01 && b.get(14) == 0x40 && b.get(15) == 0x30, "RM-28 BID128(1) matches IEEE 754-2008 16B LE vector");
+			case Err(e):
+				assertTrue(false, "RM-28 BID128(1) failed: " + e);
+		}
+		switch (BbcWriter.encodeBid128("12.34")) {
+			case Ok(b):
+				assertTrue(b.length == 16 && b.get(0) == 0xD2 && b.get(1) == 0x04 && b.get(14) == 0x3C && b.get(15) == 0x30, "RM-28 BID128(12.34) matches IEEE 754-2008 16B LE vector");
+			case Err(e):
+				assertTrue(false, "RM-28 BID128(12.34) failed: " + e);
+		}
+		var rm28MetaBuf = new haxe.io.BytesBuffer();
+		var rm28Sem = BbcWriter.computeCompilerSemanticsDigest(BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION);
+		var rm28Cfg = BbcWriter.computeTypeVmConfigDigest(BbcWriter.DEFAULT_TVM_MAX_DEPTH, BbcWriter.DEFAULT_TVM_MAX_FUEL, BbcWriter.DEFAULT_TVM_MAX_CACHE, BbcWriter.DEFAULT_TVM_MAX_KEY_LEN);
+		var rm28Over = BbcWriter.writeMetaTrailer(rm28MetaBuf, rm28Sem, rm28Cfg, [{namePoolIdx: 0, irDigest: rm28Sem, isExported: 1, paramCount: 70000}], []);
+		switch (rm28Over) {
+			case Ok(_):
+				assertTrue(false, "RM-28 paramCount=70000 should fail");
+			case Err(_):
+				assertTrue(true, "RM-28 paramCount=70000 rejected");
+		}
+		// RM-28: 1f32, 1f64, invalid float string emit checks
+		var rm28Src = "pub fn f32One() -> f32 { return 1f32 }\npub fn f64One() -> f64 { return 1f64 }\n";
+		switch (Lexer.tokenize("rm28.beep", rm28Src)) {
+			case Err(le):
+				assertTrue(false, "RM-28 1f32/1f64 lex failed: " + le.message);
+			case Ok(rm28Tokens):
+				switch (Parser.parse(rm28Tokens, "rm28.beep")) {
+					case Err(pe):
+						assertTrue(false, "RM-28 1f32/1f64 parse failed: " + pe.message);
+					case Ok(rm28Mod):
+						var rm28Emit = BbcWriter.emitDefault(rm28Mod, false);
+						switch (BbcReader.decode(rm28Emit.bytes)) {
+							case Ok(dm):
+								var sawF32 = false;
+								var sawF64 = false;
+								var ri = 0;
+								while (ri < dm.functions.length) {
+									var fn = dm.functions[ri];
+									if (fn.name == "f32One" && fn.code.length > 0 && fn.code.get(0) == BbcWriter.OP_CONST_F32) sawF32 = true;
+									if (fn.name == "f64One" && fn.code.length > 0 && fn.code.get(0) == BbcWriter.OP_CONST_F64) sawF64 = true;
+									ri = ri + 1;
+								}
+								assertTrue(sawF32, "RM-28 1f32 emits OP_CONST_F32");
+								assertTrue(sawF64, "RM-28 1f64 emits OP_CONST_F64");
+							case Err(e):
+								assertTrue(false, "RM-28 1f32/1f64 decode failed: " + e.code + ": " + e.message);
+						}
+						// RM-28 negative case: invalid float literal string produces empty emit bytes (INVALID_FLOAT_LITERAL)
+						var rm28BadDecls = rm28Mod.decls.slice(0, 0);
+						var di = 0;
+						while (di < rm28Mod.decls.length) {
+							switch (rm28Mod.decls[di]) {
+								case DFn(fd) if (fd.name == "f32One"):
+									var badBody:FnBody = FBlock([SReturn(EFloat("not_a_float", SF32, fd.span), fd.span)]);
+									rm28BadDecls.push(DFn({
+										vis: fd.vis,
+										attrs: fd.attrs,
+										effect: fd.effect,
+										isFlow: fd.isFlow,
+										isExtern: fd.isExtern,
+										name: fd.name,
+										typeParams: fd.typeParams,
+										params: fd.params,
+										retType: fd.retType,
+										fromParam: fd.fromParam,
+										whereBounds: fd.whereBounds,
+										body: badBody,
+										span: fd.span
+									}));
+								case _:
+							}
+							di = di + 1;
+						}
+						var rm28BadMod:ModuleDecl = {name: rm28Mod.name, imports: rm28Mod.imports, decls: rm28BadDecls, span: rm28Mod.span};
+						var rm28BadEmit = BbcWriter.emitDefault(rm28BadMod, false);
+						assertTrue(rm28BadEmit.bytes.length == 0, "RM-28 invalid f32 float literal rejected by BbcWriter");
+				}
+		}
+
 		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 failures=" + failures);
 		if (failures > 0) {
 			Process.exit(1);

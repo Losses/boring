@@ -345,7 +345,7 @@ class RustLowerDecl {
 							span: sv.span
 						});
 					case _:
-						var printed = brbr.targets.rust.ast.RustPrinterExpr.printRootExpr(svInit);
+						var printed = brbr.targets.rust.ast.RustPrinterExpr.printRootExpr(brbr.targets.rust.ast.RustPrintContext.create(), svInit);
 						if (StringTools.startsWith(printed, "\"") && StringTools.endsWith(printed, "\".to_string()")) {
 							assocConsts.push({
 								name: sv.name,

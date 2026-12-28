@@ -1444,7 +1444,7 @@ class TyperLowerSync {
 		return out;
 	}
 
-	function registerInterfaceMethods(fq:String, shortName:String, methods:Array<InterfaceMethod>):Void {
+	function registerInterfaceMethods(fq:String, shortName:String, methods:Array<FnDecl>):Void {
 		var mi = 0;
 		while (mi < methods.length) {
 			var m = methods[mi];

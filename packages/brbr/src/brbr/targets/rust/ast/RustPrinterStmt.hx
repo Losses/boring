@@ -3,10 +3,11 @@ package brbr.targets.rust.ast;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt;
+import brbr.targets.rust.ast.RustPrintContext;
 
 class RustPrinterStmt {
-	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
-		var savedBorrowed:Array<String> = [];
+	public static function printStmts(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		var savedBorrowed:RustPrintContext.ShadowedBorrowedParams = { immut: [], mut: [] };
 		var addedRefLocals:Array<String> = [];
 		var addedNarrowedOpts:Array<String> = [];
 		var savedNarrowedOuters:Array<String> = [];
@@ -16,16 +17,16 @@ class RustPrinterStmt {
 			while (oi >= 0) {
 				var entry = savedMutOptOuters[oi];
 				if (entry.prev == null) {
-					RustPrinterExpr.mutOptLetElseOuter.remove(entry.name);
+					ctx.mutOptLetElseOuter.remove(entry.name);
 				} else {
-					RustPrinterExpr.mutOptLetElseOuter.set(entry.name, entry.prev);
+					ctx.mutOptLetElseOuter.set(entry.name, entry.prev);
 				}
 				oi = oi - 1;
 			}
-			RustPrinterExpr.popNarrowedOptions(addedNarrowedOpts);
-			for (n in savedNarrowedOuters) RustPrinterExpr.narrowedOptionNames.set(n, true);
-			for (n in addedRefLocals) RustPrinterExpr.refLocals.remove(n);
-			RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+			RustPrinterExpr.popNarrowedOptions(ctx, addedNarrowedOpts);
+			for (n in savedNarrowedOuters) ctx.narrowedOptionNames.set(n, true);
+			for (n in addedRefLocals) ctx.refLocals.remove(n);
+			RustPrinterExpr.restoreBorrowedParams(ctx, savedBorrowed);
 		};
 		var i = 0;
 		while (i < stmts.length) {
@@ -35,9 +36,9 @@ class RustPrinterStmt {
 					var elemTy = vecElementType(ty);
 					var pushVal = extractSinglePushValue(stmts[i + 2]);
 					if (elemTy != null && pushVal != null) {
-						w.writeln("let " + name + ": [" + RustPrinterType.printType(elemTy) + "; 1] = [" + RustPrinterExpr.printRootExpr(pushVal) + "];");
-						var s = RustPrinterExpr.shadowBorrowedParams([name]);
-						for (n in s) savedBorrowed.push(n);
+						w.writeln("let " + name + ": [" + RustPrinterType.printType(elemTy) + "; 1] = [" + RustPrinterExpr.printRootExpr(ctx, pushVal) + "];");
+						var s = RustPrinterExpr.shadowBorrowedParams(ctx, [name]);
+						for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
 						i = i + 3;
 						continue;
 					}
@@ -46,9 +47,9 @@ class RustPrinterStmt {
 						case EArrayLit([elem]) if (stmtsMayPushVec(stmts, i + 1, name)):
 							var tyStr = RustPrinterType.printType(ty);
 							w.writeln("let mut " + name + ": " + tyStr + " = Vec::with_capacity(4);");
-							w.writeln(name + ".push(" + RustPrinterExpr.printRootExpr(elem) + ");");
-							var s = RustPrinterExpr.shadowBorrowedParams([name]);
-							for (n in s) savedBorrowed.push(n);
+							w.writeln(name + ".push(" + RustPrinterExpr.printRootExpr(ctx, elem) + ");");
+							var s = RustPrinterExpr.shadowBorrowedParams(ctx, [name]);
+							for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
 							i = i + 1;
 							continue;
 						case _:
@@ -56,23 +57,23 @@ class RustPrinterStmt {
 				case SForRange(itemName, start, end, false, body, _span) if (isZeroIntLit(start)):
 					var builders = collectMutableSortedBuildersUsedInBody(stmts, i, end, body);
 					if (builders.length > 0) {
-						var endStr = RustPrinterExpr.printRootExpr(end);
+						var endStr = RustPrinterExpr.printRootExpr(ctx, end);
 						for (b in builders) {
 							w.writeln(b + ".reserve((" + endStr + ") as usize);");
 						}
 					}
-					var vecReserves = collectUnreservedVecsPushedEveryIter(stmts, i, end, body);
+					var vecReserves = collectUnreservedVecsPushedEveryIter(ctx, stmts, i, end, body);
 					if (vecReserves.length > 0) {
-						var endStr = RustPrinterExpr.printRootExpr(end);
+						var endStr = RustPrinterExpr.printRootExpr(ctx, end);
 						for (v in vecReserves) {
 							w.writeln(v + ".reserve((" + endStr + ") as usize);");
 						}
 					}
-					if (tryPrintLazyFilteredVecPushLoop(w, stmts, i, itemName, end, body)) {
+					if (tryPrintLazyFilteredVecPushLoop(ctx, w, stmts, i, itemName, end, body)) {
 						i = i + 1;
 						continue;
 					}
-				case SBlock(inner, _span) if (tryPrintReservedForIterBlock(w, stmts, i, inner)):
+				case SBlock(inner, _span) if (tryPrintReservedForIterBlock(ctx, w, stmts, i, inner)):
 					i = i + 1;
 					continue;
 				case SLocal(optName, optTy, TMLet, optInit, _span) if (optInit != null && i + 1 < stmts.length):
@@ -82,12 +83,12 @@ class RustPrinterStmt {
 						&& isVecIdentReadOnlyBorrowedInStmts(mapGet.valName, stmts, i + 2)) {
 						var valTyStr = RustPrinterType.printType(mapGet.vecTy);
 						var emptyName = "__brbr_empty_" + mapGet.valName;
-						var recvStr = RustPrinterExpr.printRootExpr(mapGet.mapRecv);
-						var keyStr = RustPrinterExpr.printRootExpr(mapGet.keyArg);
+						var recvStr = RustPrinterExpr.printRootExpr(ctx, mapGet.mapRecv);
+						var keyStr = RustPrinterExpr.printRootExpr(ctx, mapGet.keyArg);
 						w.writeln("let " + emptyName + ": " + valTyStr + " = Vec::new();");
 						w.writeln("let " + mapGet.valName + ": &" + valTyStr + " = match " + recvStr + ".get_ref(" + keyStr + ") { Option::Some(__v) => __v, _ => &" + emptyName + " };");
-						var s = RustPrinterExpr.shadowBorrowedParams([optName, mapGet.valName]);
-						for (n in s) savedBorrowed.push(n);
+						var s = RustPrinterExpr.shadowBorrowedParams(ctx, [optName, mapGet.valName]);
+						for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
 						i = i + 2;
 						continue;
 					}
@@ -96,43 +97,43 @@ class RustPrinterStmt {
 					var isNoneIdent = extractOptionCheckIdent(cond, "is_none");
 					if (isSomeIdent != null) {
 						var canMove = isOwnedLocalDeclaredBefore(stmts, i, isSomeIdent)
-							&& !RustPrinterExpr.borrowedImmutParams.exists(isSomeIdent)
+							&& !ctx.borrowedImmutParams.exists(isSomeIdent)
 							&& !stmtsMayMentionIdent(stmts, i + 1, isSomeIdent)
 							&& (elseBranch == null || !stmtsMayMentionIdent(elseBranch, 0, isSomeIdent));
-						var isMutRefOpt = RustPrinterExpr.borrowedMutParams.exists(isSomeIdent)
+						var isMutRefOpt = ctx.borrowedMutParams.exists(isSomeIdent)
 							&& stmtsMutateIdent(thenBranch, isSomeIdent);
 						var rhs = isMutRefOpt ? isSomeIdent : (canMove ? isSomeIdent : (isSomeIdent + ".clone()"));
 						var mutKw = (!isMutRefOpt && stmtsMutateIdent(thenBranch, isSomeIdent)) ? "mut " : "";
 						w.write("if let Some(" + mutKw + isSomeIdent + ") = " + rhs + " ");
-						var savedOpt = RustPrinterExpr.shadowBorrowedParams([isSomeIdent]);
-						var addedOpt = RustPrinterExpr.pushNarrowedOptions([isSomeIdent]);
-						var addedMutRefOpt = isMutRefOpt ? RustPrinterExpr.pushMutRefNarrowedOptions([isSomeIdent]) : [];
-						printBlock(w, thenBranch);
-						RustPrinterExpr.popMutRefNarrowedOptions(addedMutRefOpt);
-						RustPrinterExpr.popNarrowedOptions(addedOpt);
-						RustPrinterExpr.restoreBorrowedParams(savedOpt);
+						var savedOpt = RustPrinterExpr.shadowBorrowedParams(ctx, [isSomeIdent]);
+						var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, [isSomeIdent]);
+						var addedMutRefOpt = isMutRefOpt ? RustPrinterExpr.pushMutRefNarrowedOptions(ctx, [isSomeIdent]) : [];
+						printBlock(ctx, w, thenBranch);
+						RustPrinterExpr.popMutRefNarrowedOptions(ctx, addedMutRefOpt);
+						RustPrinterExpr.popNarrowedOptions(ctx, addedOpt);
+						RustPrinterExpr.restoreBorrowedParams(ctx, savedOpt);
 						if (elseBranch != null) {
 							w.write(" else ");
-							printBlock(w, elseBranch);
+							printBlock(ctx, w, elseBranch);
 						}
 						w.newline();
 						i = i + 1;
 						continue;
 					} else if (isNoneIdent != null && elseBranch != null) {
 						var canMove = isOwnedLocalDeclaredBefore(stmts, i, isNoneIdent)
-							&& !RustPrinterExpr.borrowedImmutParams.exists(isNoneIdent)
+							&& !ctx.borrowedImmutParams.exists(isNoneIdent)
 							&& !stmtsMayMentionIdent(stmts, i + 1, isNoneIdent)
 							&& !stmtsMayMentionIdent(thenBranch, 0, isNoneIdent);
 						var rhs = canMove ? isNoneIdent : (isNoneIdent + ".clone()");
 						var mutKw = stmtsMutateIdent(elseBranch, isNoneIdent) ? "mut " : "";
-						w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
-						printBlock(w, thenBranch);
+						w.write("if " + RustPrinterExpr.printCondExpr(ctx, cond) + " ");
+						printBlock(ctx, w, thenBranch);
 						w.write(" else if let Some(" + mutKw + isNoneIdent + ") = " + rhs + " ");
-						var savedOpt = RustPrinterExpr.shadowBorrowedParams([isNoneIdent]);
-						var addedOpt = RustPrinterExpr.pushNarrowedOptions([isNoneIdent]);
-						printBlock(w, elseBranch);
-						RustPrinterExpr.popNarrowedOptions(addedOpt);
-						RustPrinterExpr.restoreBorrowedParams(savedOpt);
+						var savedOpt = RustPrinterExpr.shadowBorrowedParams(ctx, [isNoneIdent]);
+						var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, [isNoneIdent]);
+						printBlock(ctx, w, elseBranch);
+						RustPrinterExpr.popNarrowedOptions(ctx, addedOpt);
+						RustPrinterExpr.restoreBorrowedParams(ctx, savedOpt);
 						w.newline();
 						i = i + 1;
 						continue;
@@ -145,30 +146,30 @@ class RustPrinterStmt {
 					var effInit = init;
 					if (mut == TMLet && isOwnedStringType(ty)) {
 						var aliasSrc = extractFieldCloneSource(init);
-						if (aliasSrc != null && isLocalStringFieldAliasSafe(name, aliasSrc.rootBase, stmts, i + 1)) {
+						if (aliasSrc != null && isLocalStringFieldAliasSafe(ctx, name, aliasSrc.rootBase, stmts, i + 1)) {
 							effTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
 							effInit = CoreAst.mkExpr(ECall(TCTMethod(aliasSrc.src, "as_str"), []), effTy, init.span);
-						} else if (aliasSrc != null && canInlineReadOnlyFieldClone(name, aliasSrc.src, aliasSrc.rootBase, stmts, i + 1)) {
+						} else if (aliasSrc != null && canInlineReadOnlyFieldClone(ctx, name, aliasSrc.src, aliasSrc.rootBase, stmts, i + 1)) {
 							var newRest:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 							for (j in (i + 1)...stmts.length) {
 								newRest.push(substIdentWithExprInStmt(stmts[j], name, aliasSrc.src));
 							}
-							printStmts(w, newRest);
+							printStmts(ctx, w, newRest);
 							restoreScope();
 							return;
 						}
 					} else if (mut == TMVar && !isOwnedStringType(ty)) {
 						var lazySrc = extractFieldCloneSource(init);
-						if (lazySrc != null && isDirectRootField(lazySrc.src) && canLazyInitFieldClone(name, lazySrc.rootBase, stmts, i + 1)) {
+						if (lazySrc != null && isDirectRootField(lazySrc.src) && canLazyInitFieldClone(ctx, name, lazySrc.rootBase, stmts, i + 1)) {
 							var lazyName = "__lazy_" + name;
 							var lazyTyStr = RustPrinterType.printType(ty);
-							var srcExprStr = RustPrinterExpr.printRootExpr(lazySrc.src);
+							var srcExprStr = RustPrinterExpr.printRootExpr(ctx, lazySrc.src);
 							var cloneExprStr = StringTools.endsWith(srcExprStr, ".clone()") ? srcExprStr : srcExprStr + ".clone()";
 							w.writeln("let mut " + lazyName + ": Option<" + lazyTyStr + "> = None;");
 							var lazyInitLine = "let " + name + ": &mut " + lazyTyStr + " = " + lazyName + ".get_or_insert_with(|| " + cloneExprStr + ");";
 							var restLazy:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 							for (j in (i + 1)...stmts.length) restLazy.push(stmts[j]);
-							printStmtsWithLazyInit(w, restLazy, name, lazyInitLine);
+							printStmtsWithLazyInit(ctx, w, restLazy, name, lazyInitLine);
 							restoreScope();
 							return;
 						}
@@ -182,7 +183,7 @@ class RustPrinterStmt {
 									case _: recv;
 								};
 								switch (srcRecv.kind) {
-									case EIdent(srcId) if ((isOwnedStringType(srcRecv.ty) || isOwnedStringType(recv.ty)) && isDeclaredLocalBefore(stmts, i, srcId) && !RustPrinterExpr.borrowedImmutParams.exists(srcId) && !stmtsMayMentionIdent(stmts, i + 1, srcId)):
+									case EIdent(srcId) if ((isOwnedStringType(srcRecv.ty) || isOwnedStringType(recv.ty)) && isDeclaredLocalBefore(stmts, i, srcId) && !ctx.borrowedImmutParams.exists(srcId) && !stmtsMayMentionIdent(stmts, i + 1, srcId)):
 										clonedInit = srcRecv;
 									case _:
 								}
@@ -192,38 +193,38 @@ class RustPrinterStmt {
 					if (mut == TMVar && i + 1 < stmts.length && isDeadInitOverwrittenByNextStmt(name, stmts[i + 1])) {
 						clonedInit = null;
 					}
-					printStmt(w, SLocal(name, effTy, mut, clonedInit, span));
-					var s = RustPrinterExpr.shadowBorrowedParams([name]);
-					for (n in s) savedBorrowed.push(n);
-					if (RustPrinterExpr.mutOptLetElseOuter.exists(name)) {
-						savedMutOptOuters.push({ name: name, prev: RustPrinterExpr.mutOptLetElseOuter.get(name) });
-						RustPrinterExpr.mutOptLetElseOuter.remove(name);
+					printStmt(ctx, w, SLocal(name, effTy, mut, clonedInit, span));
+					var s = RustPrinterExpr.shadowBorrowedParams(ctx, [name]);
+					for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
+					if (ctx.mutOptLetElseOuter.exists(name)) {
+						savedMutOptOuters.push({ name: name, prev: ctx.mutOptLetElseOuter.get(name) });
+						ctx.mutOptLetElseOuter.remove(name);
 					}
-					if (RustPrinterExpr.narrowedOptionNames.exists(name)) {
+					if (ctx.narrowedOptionNames.exists(name)) {
 						var addedIdx = addedNarrowedOpts.indexOf(name);
 						if (addedIdx >= 0) {
 							addedNarrowedOpts.remove(name);
 						} else {
 							savedNarrowedOuters.push(name);
 						}
-						RustPrinterExpr.narrowedOptionNames.remove(name);
+						ctx.narrowedOptionNames.remove(name);
 					}
 					var isRefTy = effTy != null && switch (effTy) {
 						case TTyExt(RTRef(_, _, _)): true;
 						case _: false;
 					};
-					if (isRefTy && !RustPrinterExpr.refLocals.exists(name)) {
-						RustPrinterExpr.refLocals.set(name, true);
+					if (isRefTy && !ctx.refLocals.exists(name)) {
+						ctx.refLocals.set(name, true);
 						addedRefLocals.push(name);
 					}
 				case SExt(RSLetElse(pattern, init, elseBody)):
-					var initIsRef = RustPrinterExpr.isBorrowedRefExpr(init);
+					var initIsRef = RustPrinterExpr.isBorrowedRefExpr(ctx, init);
 					var mutOptCloneBind:Null<String> = null;
 					if (!initIsRef) {
 						switch (pattern) {
 							case PEnum("Option" | "", "Some", [PBind(b, _)]):
 								switch (init.kind) {
-									case EExt(REClone({kind: EIdent(srcId)})) if (srcId == b && RustPrinterExpr.borrowedMutParams.exists(b)):
+									case EExt(REClone({kind: EIdent(srcId)})) if (srcId == b && ctx.borrowedMutParams.exists(b)):
 										mutOptCloneBind = b;
 									case _:
 								}
@@ -234,42 +235,42 @@ class RustPrinterStmt {
 						var b = mutOptCloneBind;
 						var origName = "__opt_orig_" + b;
 						w.writeln("let " + origName + " = &mut *" + b + ";");
-						w.write("let " + RustPrinterExpr.printPattern(pattern) + " = " + origName + ".clone() else ");
+						w.write("let " + RustPrinterExpr.printPattern(ctx, pattern) + " = " + origName + ".clone() else ");
 						if (stmtsMayMentionIdent(elseBody, 0, b)) {
 							w.writeln("{");
 							w.indent();
 							w.writeln("let " + b + " = " + origName + ";");
-							printStmts(w, elseBody);
+							printStmts(ctx, w, elseBody);
 							w.dedent();
 							w.writeln("};");
 						} else {
-							printBlock(w, elseBody);
+							printBlock(ctx, w, elseBody);
 							w.writeln(";");
 						}
-						var prevOuter = RustPrinterExpr.mutOptLetElseOuter.exists(b) ? RustPrinterExpr.mutOptLetElseOuter.get(b) : null;
+						var prevOuter = ctx.mutOptLetElseOuter.exists(b) ? ctx.mutOptLetElseOuter.get(b) : null;
 						savedMutOptOuters.push({ name: b, prev: prevOuter });
-						RustPrinterExpr.mutOptLetElseOuter.set(b, origName);
-						var addedOpt = RustPrinterExpr.pushNarrowedOptions([b]);
+						ctx.mutOptLetElseOuter.set(b, origName);
+						var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, [b]);
 						for (n in addedOpt) addedNarrowedOpts.push(n);
-						var s = RustPrinterExpr.shadowBorrowedParams([b]);
-						for (n in s) savedBorrowed.push(n);
+						var s = RustPrinterExpr.shadowBorrowedParams(ctx, [b]);
+						for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
 					} else {
-						printStmt(w, stmt);
+						printStmt(ctx, w, stmt);
 						if (!initIsRef) {
 							var binds:Array<String> = [];
 							RustPrinterExpr.collectPatternBindings(pattern, binds);
-							var s = RustPrinterExpr.shadowBorrowedParams(binds);
-							for (n in s) savedBorrowed.push(n);
+							var s = RustPrinterExpr.shadowBorrowedParams(ctx, binds);
+							for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
 							switch (pattern) {
 								case PEnum("Option" | "", "Some", [PBind(b, _)]):
-									var addedOpt = RustPrinterExpr.pushNarrowedOptions([b]);
+									var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, [b]);
 									for (n in addedOpt) addedNarrowedOpts.push(n);
 								case _:
 							}
 						}
 					}
 				case _:
-					printStmt(w, stmt);
+					printStmt(ctx, w, stmt);
 			}
 			i = i + 1;
 		}
@@ -336,25 +337,25 @@ class RustPrinterStmt {
 		};
 	}
 
-	public static function printBlock(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	public static function printBlock(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		if (stmts.length == 0) {
 			w.write("{}");
 			return;
 		}
 		w.writeln("{");
 		w.indent();
-		printStmts(w, stmts);
+		printStmts(ctx, w, stmts);
 		w.dedent();
 		w.write("}");
 	}
 
-	public static function printBlockToString(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, ?indentUnit:String):String {
+	public static function printBlockToString(ctx:RustPrintContext, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, ?indentUnit:String):String {
 		var w = new SourceWriter(indentUnit == null ? "    " : indentUnit);
-		printBlock(w, stmts);
+		printBlock(ctx, w, stmts);
 		return w.finish();
 	}
 
-	public static function printStmt(w:SourceWriter, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
+	public static function printStmt(ctx:RustPrintContext, w:SourceWriter, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _span):
 				var kw = switch (mutability) {
@@ -369,7 +370,7 @@ class RustPrinterStmt {
 				};
 				var isCharCodeAt = init != null && switch (init.kind) {
 					case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _)): true;
-					case EIdent(rhsId): RustPrinterExpr.i32CharCodeLocals.exists(rhsId);
+					case EIdent(rhsId): ctx.i32CharCodeLocals.exists(rhsId);
 					case _: false;
 				};
 				var effectiveTy = if (isCharCodeAt && ty != null) {
@@ -388,9 +389,9 @@ class RustPrinterStmt {
 					ty;
 				};
 				if (isCharCodeAt) {
-					RustPrinterExpr.i32CharCodeLocals.set(name, true);
+					ctx.i32CharCodeLocals.set(name, true);
 				} else {
-					RustPrinterExpr.i32CharCodeLocals.remove(name);
+					ctx.i32CharCodeLocals.remove(name);
 				}
 				var effectiveInit = init;
 				if (init != null && effectiveTy != null) {
@@ -400,7 +401,7 @@ class RustPrinterStmt {
 						case _:
 					}
 				}
-				var initStr = effectiveInit == null ? "" : " = " + RustPrinterExpr.printRootExpr(effectiveInit);
+				var initStr = effectiveInit == null ? "" : " = " + RustPrinterExpr.printRootExpr(ctx, effectiveInit);
 				if (init != null) {
 					switch (init.kind) {
 						case EExt(RERcRefCellNew(closureExpr)):
@@ -417,7 +418,7 @@ class RustPrinterStmt {
 										for (cn in captured) {
 											clones.push("let mut " + cn + " = " + cn + ".clone();");
 										}
-										initStr = " = { " + clones.join(" ") + " " + RustPrinterExpr.printRootExpr(init) + " }";
+										initStr = " = { " + clones.join(" ") + " " + RustPrinterExpr.printRootExpr(ctx, init) + " }";
 									}
 								case _:
 							}
@@ -461,18 +462,18 @@ class RustPrinterStmt {
 					case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
 					case _: false;
 				}) {
-					RustPrinterExpr.borrowedStrParams.set(name, true);
-				} else if (RustPrinterExpr.borrowedStrParams.exists(name)) {
-					RustPrinterExpr.borrowedStrParams.remove(name);
+					ctx.borrowedStrParams.set(name, true);
+				} else if (ctx.borrowedStrParams.exists(name)) {
+					ctx.borrowedStrParams.remove(name);
 				}
 				w.writeln(kw + name + tyStr + initStr + ";");
 
 			case SAssign(target, op, value, _span):
 				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
-				var lhsStr = RustPrinterExpr.printLValueExpr(target);
-				var valStr = RustPrinterExpr.printRootExpr(value);
+				var lhsStr = RustPrinterExpr.printLValueExpr(ctx, target);
+				var valStr = RustPrinterExpr.printRootExpr(ctx, value);
 				if (op == null && (target.ty == null || !switch (target.ty) { case TTyExt(RTRef(_, _, _)): true; case _: false; }) && switch (value.kind) {
-					case EIdent(id) if (RustPrinterExpr.mutRefNarrowedOptions.exists(id)): true;
+					case EIdent(id) if (ctx.mutRefNarrowedOptions.exists(id)): true;
 					case _: false;
 				}) {
 					valStr = valStr + ".clone()";
@@ -500,7 +501,7 @@ class RustPrinterStmt {
 						case _: null;
 					};
 					if (viewCallExpr != null) {
-						w.writeln(lhsStr + ".push_str(" + RustPrinterExpr.printRootExpr(viewCallExpr) + ");");
+						w.writeln(lhsStr + ".push_str(" + RustPrinterExpr.printRootExpr(ctx, viewCallExpr) + ");");
 						return;
 					}
 					var valIsStr = value.ty != null && switch (value.ty) { case TTyScalar(TSString): true; case _: false; };
@@ -511,7 +512,7 @@ class RustPrinterStmt {
 							case _: null;
 						};
 						if (unwrappedClone != null) {
-							valStr = "&(" + RustPrinterExpr.printLValueExpr(unwrappedClone) + ")";
+							valStr = "&(" + RustPrinterExpr.printLValueExpr(ctx, unwrappedClone) + ")";
 						} else {
 							valStr = valIsStr ? "&(" + valStr + ")" : "&((" + valStr + ").to_string())";
 						}
@@ -522,8 +523,8 @@ class RustPrinterStmt {
 					case EIndex(recv, idx):
 						var elemTy = vecElementType(recv.ty);
 						if (op == null && elemTy != null) {
-							var recvStr = RustPrinterExpr.printLValueExpr(recv);
-							var idxStr = RustPrinterExpr.printRootExpr(idx);
+							var recvStr = RustPrinterExpr.printLValueExpr(ctx, recv);
+							var idxStr = RustPrinterExpr.printRootExpr(ctx, idx);
 							var isNullableElem = switch (elemTy) {
 								case TTyNullable(_): true;
 								case _: target.ty != null && switch (target.ty) {
@@ -599,14 +600,14 @@ class RustPrinterStmt {
 					case ECall(TCTStaticMethod(_, mName), args) if (StringTools.startsWith(mName, "sort_") && args.length == 1):
 						switch (args[0].kind) {
 							case EIdent(vName):
-								w.writeln(vName + " = " + RustPrinterExpr.printRootExpr(expr) + ";");
+								w.writeln(vName + " = " + RustPrinterExpr.printRootExpr(ctx, expr) + ";");
 								handledSort = true;
 							case _:
 						}
 					case _:
 				}
 				if (!handledSort) {
-					var exprStr = RustPrinterExpr.printRootExpr(expr);
+					var exprStr = RustPrinterExpr.printRootExpr(ctx, expr);
 					if (exprStr == "None") {
 						w.writeln("();");
 					} else {
@@ -619,49 +620,49 @@ class RustPrinterStmt {
 				var isNoneIdent = extractOptionCheckIdent(cond, "is_none");
 				if (isSomeIdent != null) {
 					w.write("if let Some(" + isSomeIdent + ") = " + isSomeIdent + ".clone() ");
-					printBlock(w, thenBranch);
+					printBlock(ctx, w, thenBranch);
 					if (elseBranch != null) {
 						w.write(" else ");
-						printBlock(w, elseBranch);
+						printBlock(ctx, w, elseBranch);
 					}
 					w.newline();
 				} else if (isNoneIdent != null && elseBranch != null) {
-					w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
-					printBlock(w, thenBranch);
+					w.write("if " + RustPrinterExpr.printCondExpr(ctx, cond) + " ");
+					printBlock(ctx, w, thenBranch);
 					w.write(" else if let Some(" + isNoneIdent + ") = " + isNoneIdent + ".clone() ");
-					printBlock(w, elseBranch);
+					printBlock(ctx, w, elseBranch);
 					w.newline();
 				} else {
-					w.write("if " + RustPrinterExpr.printCondExpr(cond) + " ");
-					printBlock(w, thenBranch);
+					w.write("if " + RustPrinterExpr.printCondExpr(ctx, cond) + " ");
+					printBlock(ctx, w, thenBranch);
 					if (elseBranch != null) {
 						w.write(" else ");
-						printBlock(w, elseBranch);
+						printBlock(ctx, w, elseBranch);
 					}
 					w.newline();
 				}
 
 			case SWhile(cond, body, _span):
-				var condStr = RustPrinterExpr.printCondExpr(cond);
-				printLoopWithUtf16Hoists(w, "while " + condStr + " ", condStr, body);
+				var condStr = RustPrinterExpr.printCondExpr(ctx, cond);
+				printLoopWithUtf16Hoists(ctx, w, "while " + condStr + " ", condStr, body);
 
 			case SDoWhile(body, cond, _span):
 				w.writeln("loop {");
 				w.indent();
-				printStmts(w, body);
-				w.writeln("if !(" + RustPrinterExpr.printRootExpr(cond) + ") { break; }");
+				printStmts(ctx, w, body);
+				w.writeln("if !(" + RustPrinterExpr.printRootExpr(ctx, cond) + ") { break; }");
 				w.dedent();
 				w.writeln("}");
 
 			case SForIter(itemName, iter, body, _span):
-				w.write("for " + itemName + " in " + RustPrinterExpr.printRootExpr(iter) + " ");
-				printBlock(w, body);
+				w.write("for " + itemName + " in " + RustPrinterExpr.printRootExpr(ctx, iter) + " ");
+				printBlock(ctx, w, body);
 				w.newline();
 
 			case SForRange(itemName, start, end, inclusive, body, _span):
 				var dots = inclusive ? "..=" : "..";
-				var startStr = RustPrinterExpr.printRootExpr(start);
-				var endStr = RustPrinterExpr.printRootExpr(end);
+				var startStr = RustPrinterExpr.printRootExpr(ctx, start);
+				var endStr = RustPrinterExpr.printRootExpr(ctx, end);
 				switch (start.kind) {
 					case EBlockExpr(_, _): startStr = "(" + startStr + ")";
 					case _:
@@ -671,12 +672,12 @@ class RustPrinterStmt {
 					case _:
 				}
 				var hdrExprs = startStr + dots + endStr;
-				printLoopWithUtf16Hoists(w, "for " + itemName + " in " + hdrExprs + " ", hdrExprs, body);
+				printLoopWithUtf16Hoists(ctx, w, "for " + itemName + " in " + hdrExprs + " ", hdrExprs, body);
 
 			case SSwitch(subject, arms, defaultArm, _span):
 				var ccSubjName:Null<String> = switch (subject.kind) {
-					case EIdent(id) if (RustPrinterExpr.i32CharCodeLocals.exists(id)): id;
-					case EExt(REClone({kind: EIdent(id)})) if (RustPrinterExpr.i32CharCodeLocals.exists(id)): id;
+					case EIdent(id) if (ctx.i32CharCodeLocals.exists(id)): id;
+					case EExt(REClone({kind: EIdent(id)})) if (ctx.i32CharCodeLocals.exists(id)): id;
 					case _: null;
 				};
 				if (ccSubjName != null && arms.length == 1 && defaultArm == null) {
@@ -685,18 +686,18 @@ class RustPrinterStmt {
 							w.write("if " + ccSubjName + " >= 0 ");
 							var bindStmt = SLocal(RustImports.escapeFieldName(b), TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(EIdent(ccSubjName), TTyScalar(TSInt32), _span), _span);
 							var armBody = b == ccSubjName ? arms[0].body : [bindStmt].concat(arms[0].body);
-							printBlock(w, armBody);
+							printBlock(ctx, w, armBody);
 							w.newline();
 							return;
 						case _:
 					}
 				}
-				var smSubjStr = RustPrinterExpr.printCondExpr(subject);
+				var smSubjStr = RustPrinterExpr.printCondExpr(ctx, subject);
 				var smMutRefOptName:Null<String> = null;
 				switch (subject.kind) {
-					case EExt(REClone({kind: EIdent(sn)})) if (RustPrinterExpr.borrowedMutParams.exists(sn)):
+					case EExt(REClone({kind: EIdent(sn)})) if (ctx.borrowedMutParams.exists(sn)):
 						smMutRefOptName = sn;
-					case ECall(TCTMethod({kind: EIdent(sn)}, "clone"), []) if (RustPrinterExpr.borrowedMutParams.exists(sn)):
+					case ECall(TCTMethod({kind: EIdent(sn)}, "clone"), []) if (ctx.borrowedMutParams.exists(sn)):
 						smMutRefOptName = sn;
 					case _:
 				}
@@ -730,24 +731,24 @@ class RustPrinterStmt {
 					RustPrinterExpr.collectPatternBindings(arm.pattern, binds);
 					var optBinds:Array<String> = [];
 					RustPrinterExpr.collectNarrowedOptionBindings(arm.pattern, optBinds);
-					var saved = RustPrinterExpr.shadowBorrowedParams(binds);
-					var addedOpt = RustPrinterExpr.pushNarrowedOptions(optBinds);
-					var addedMutRefOpt = (smMutRefOptName != null) ? RustPrinterExpr.pushMutRefNarrowedOptions(optBinds) : [];
-					var guardStr = arm.guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(arm.guard);
+					var saved = RustPrinterExpr.shadowBorrowedParams(ctx, binds);
+					var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, optBinds);
+					var addedMutRefOpt = (smMutRefOptName != null) ? RustPrinterExpr.pushMutRefNarrowedOptions(ctx, optBinds) : [];
+					var guardStr = arm.guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(ctx, arm.guard);
 					var armPat = (smMutRefOptName != null) ? switch (arm.pattern) {
 						case PEnum(en, "Some", [PBind(bn, true)]): PEnum(en, "Some", [PBind(bn, false)]);
 						case p: p;
 					} : arm.pattern;
-					w.write(RustPrinterExpr.printPattern(armPat) + guardStr + " => ");
-					printBlock(w, arm.body);
-					RustPrinterExpr.popMutRefNarrowedOptions(addedMutRefOpt);
-					RustPrinterExpr.popNarrowedOptions(addedOpt);
-					RustPrinterExpr.restoreBorrowedParams(saved);
+					w.write(RustPrinterExpr.printPattern(ctx, armPat) + guardStr + " => ");
+					printBlock(ctx, w, arm.body);
+					RustPrinterExpr.popMutRefNarrowedOptions(ctx, addedMutRefOpt);
+					RustPrinterExpr.popNarrowedOptions(ctx, addedOpt);
+					RustPrinterExpr.restoreBorrowedParams(ctx, saved);
 					w.newline();
 				}
 				if (defaultArm != null) {
 					w.write("_ => ");
-					printBlock(w, defaultArm);
+					printBlock(ctx, w, defaultArm);
 					w.newline();
 				} else {
 					var hasOkOrSome = false;
@@ -793,30 +794,30 @@ class RustPrinterStmt {
 				var errTyStr = catchType == null ? "_" : RustPrinterType.printType(catchType);
 				w.writeln("match (|| -> Result<_, " + errTyStr + "> {");
 				w.indent();
-				printStmts(w, tryBody);
+				printStmts(ctx, w, tryBody);
 				w.writeln("Ok(())");
 				w.dedent();
 				w.writeln("})() {");
 				w.indent();
 				w.writeln("Ok(_) => {}");
 				w.write("Err(" + errName + ") => ");
-				printBlock(w, catchBody);
+				printBlock(ctx, w, catchBody);
 				w.newline();
 				w.dedent();
 				w.writeln("}");
 				if (finallyBody != null && finallyBody.length > 0) {
-					printStmts(w, finallyBody);
+					printStmts(ctx, w, finallyBody);
 				}
 
 			case SReturn(value, _span):
 				if (value == null) {
 					w.writeln("return;");
 				} else {
-					w.writeln("return " + RustPrinterExpr.printReturnExpr(value) + ";");
+					w.writeln("return " + RustPrinterExpr.printReturnExpr(ctx, value) + ";");
 				}
 
 			case SThrow(value, _span):
-				w.writeln("return Err(" + RustPrinterExpr.printRootExpr(value) + ");");
+				w.writeln("return Err(" + RustPrinterExpr.printRootExpr(ctx, value) + ");");
 
 			case SBreak(_span):
 				w.writeln("break;");
@@ -825,18 +826,18 @@ class RustPrinterStmt {
 				w.writeln("continue;");
 
 			case SBlock(stmts, _span):
-				printBlock(w, stmts);
+				printBlock(ctx, w, stmts);
 				w.newline();
 
 			case SComment(text):
 				w.writeln("// " + text);
 
 			case SExt(ext):
-				printStmtExt(w, ext);
+				printStmtExt(ctx, w, ext);
 		}
 	}
 
-	static function printStmtExt(w:SourceWriter, ext:RustStmtExt):Void {
+	static function printStmtExt(ctx:RustPrintContext, w:SourceWriter, ext:RustStmtExt):Void {
 		switch (ext) {
 			case RSLetElse(pattern, init, elseBody):
 				var patToPrint = pattern;
@@ -844,7 +845,7 @@ class RustPrinterStmt {
 					case TTyExt(RTRef(_, _, TTyNullable(_))): true;
 					case _: false;
 				}) || switch (init.kind) {
-					case EIdent(id): RustPrinterExpr.borrowedMutParams.exists(id) || RustPrinterExpr.borrowedImmutParams.exists(id);
+					case EIdent(id): ctx.borrowedMutParams.exists(id) || ctx.borrowedImmutParams.exists(id);
 					case _: false;
 				};
 				if (initIsRef) {
@@ -854,56 +855,56 @@ class RustPrinterStmt {
 						case _:
 					}
 				}
-				w.write("let " + RustPrinterExpr.printPattern(patToPrint) + " = " + RustPrinterExpr.printRootExpr(init) + " else ");
-				printBlock(w, elseBody);
+				w.write("let " + RustPrinterExpr.printPattern(ctx, patToPrint) + " = " + RustPrinterExpr.printRootExpr(ctx, init) + " else ");
+				printBlock(ctx, w, elseBody);
 				w.writeln(";");
 				switch (pattern) {
 					case PEnum("Option" | "", "Some", [PBind(b, _)]) if ((init.ty != null && switch (init.ty) {
 						case TTyNullable(TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, [])))): true;
 						case _: false;
 					}) || (switch (init.kind) {
-						case EIdent(id): RustPrinterExpr.borrowedOptStrParams.exists(id);
+						case EIdent(id): ctx.borrowedOptStrParams.exists(id);
 						case _: false;
 					})):
-						RustPrinterExpr.borrowedStrParams.set(b, true);
+						ctx.borrowedStrParams.set(b, true);
 					case _:
 				}
 
 			case RSMatchArmBlock(pattern, guard, body):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pattern, binds);
-				var saved = RustPrinterExpr.shadowBorrowedParams(binds);
-				var guardStr = guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(guard);
-				w.write(RustPrinterExpr.printPattern(pattern) + guardStr + " => ");
-				printBlock(w, body);
-				RustPrinterExpr.restoreBorrowedParams(saved);
+				var saved = RustPrinterExpr.shadowBorrowedParams(ctx, binds);
+				var guardStr = guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(ctx, guard);
+				w.write(RustPrinterExpr.printPattern(ctx, pattern) + guardStr + " => ");
+				printBlock(ctx, w, body);
+				RustPrinterExpr.restoreBorrowedParams(ctx, saved);
 				w.newline();
 
 			case RSMutAssign(target, value):
-				w.writeln(RustPrinterExpr.printLValueExpr(target) + " = " + RustPrinterExpr.printRootExpr(value) + ";");
+				w.writeln(RustPrinterExpr.printLValueExpr(ctx, target) + " = " + RustPrinterExpr.printRootExpr(ctx, value) + ";");
 
 			case RSLoop(body):
 				w.write("loop ");
-				printBlock(w, body);
+				printBlock(ctx, w, body);
 				w.newline();
 
 			case RSExprTail(expr):
-				w.writeln(RustPrinterExpr.printRootExpr(expr));
+				w.writeln(RustPrinterExpr.printRootExpr(ctx, expr));
 
 			case RSThrowPanic(value):
-				w.writeln("std::panic::panic_any(" + RustPrinterExpr.printRootExpr(value) + ");");
+				w.writeln("std::panic::panic_any(" + RustPrinterExpr.printRootExpr(ctx, value) + ");");
 
 			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
 				var errTyStr = catchType == null ? "String" : RustPrinterType.printType(catchType);
 				w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
 				w.indent();
-				printStmts(w, tryBody);
+				printStmts(ctx, w, tryBody);
 				w.dedent();
 				w.writeln("})) {");
 				w.indent();
 				w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
 				w.indent();
-				printStmts(w, catchBody);
+				printStmts(ctx, w, catchBody);
 				w.dedent();
 				w.writeln("} else {");
 				w.indent();
@@ -916,7 +917,7 @@ class RustPrinterStmt {
 			case RSTryCatchMultiPanic(tryBody, catches):
 				w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
 				w.indent();
-				printStmts(w, tryBody);
+				printStmts(ctx, w, tryBody);
 				w.dedent();
 				w.writeln("})) {");
 				w.indent();
@@ -927,7 +928,7 @@ class RustPrinterStmt {
 					var errTyStr = c.catchType == null ? "String" : RustPrinterType.printType(c.catchType);
 					w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
 					w.indent();
-					printStmts(w, c.body);
+					printStmts(ctx, w, c.body);
 					w.dedent();
 					ci++;
 				}
@@ -1315,7 +1316,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function canInlineReadOnlyFieldClone(
+	static function canInlineReadOnlyFieldClone(ctx:RustPrintContext, 
 		name:String,
 		src:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		rootBase:String,
@@ -1328,14 +1329,14 @@ class RustPrinterStmt {
 		};
 		var sawUse = false;
 		for (j in startIdx...stmts.length) {
-			var r = checkStmtForInlineFieldClone(stmts[j], name, rootBase, srcFieldName);
+			var r = checkStmtForInlineFieldClone(ctx, stmts[j], name, rootBase, srcFieldName);
 			if (!r.safe) return false;
 			if (r.used) sawUse = true;
 		}
 		return sawUse;
 	}
 
-	static function exprMutablyBorrowsRoot(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String):Bool {
+	static function exprMutablyBorrowsRoot(ctx:RustPrintContext, expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String):Bool {
 		return switch (expr.kind) {
 			case EExt(RERef(true, inner)): fieldChainRootIdent(inner) == rootBase;
 			case EExt(REBorrowCall(recv, true)): fieldChainRootIdent(recv) == rootBase;
@@ -1346,23 +1347,23 @@ class RustPrinterStmt {
 						| "floor" | "ceil" | "round" | "abs" | "get" | "first" | "last" | "count": true;
 					case _: false;
 				};
-				if (fieldChainRootIdent(recv) == rootBase && !safeRO && !RustPrinterExpr.borrowedImmutParams.exists(rootBase) && !(rootBase == "self" && RustPrinterExpr.inImmutSelfMethod)) return true;
-				if (exprMutablyBorrowsRoot(recv, rootBase)) return true;
-				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
+				if (fieldChainRootIdent(recv) == rootBase && !safeRO && !ctx.borrowedImmutParams.exists(rootBase) && !(rootBase == "self" && ctx.inImmutSelfMethod)) return true;
+				if (exprMutablyBorrowsRoot(ctx, recv, rootBase)) return true;
+				for (a in args) if (exprMutablyBorrowsRoot(ctx, a, rootBase)) return true;
 				false;
 			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
-				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
+				for (a in args) if (exprMutablyBorrowsRoot(ctx, a, rootBase)) return true;
 				false;
 			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
-				for (a in args) if (exprMutablyBorrowsRoot(a, rootBase)) return true;
+				for (a in args) if (exprMutablyBorrowsRoot(ctx, a, rootBase)) return true;
 				false;
 			case EExt(REClone(inner) | RERef(false, inner) | REDeref(inner) | RETryOp(inner) | REBoxNew(inner) | RERcRefCellNew(inner) | REBorrowCall(inner, false)):
-				exprMutablyBorrowsRoot(inner, rootBase);
-			case EField(recv, _): exprMutablyBorrowsRoot(recv, rootBase);
-			case EBinary(_, l, r): exprMutablyBorrowsRoot(l, rootBase) || exprMutablyBorrowsRoot(r, rootBase);
-			case ECond(c, t, e): exprMutablyBorrowsRoot(c, rootBase) || exprMutablyBorrowsRoot(t, rootBase) || exprMutablyBorrowsRoot(e, rootBase);
-			case EExt(REIfExpr(c, t, e)): exprMutablyBorrowsRoot(c, rootBase) || exprMutablyBorrowsRoot(t, rootBase) || exprMutablyBorrowsRoot(e, rootBase);
-			case EIndex(a, i): exprMutablyBorrowsRoot(a, rootBase) || exprMutablyBorrowsRoot(i, rootBase);
+				exprMutablyBorrowsRoot(ctx, inner, rootBase);
+			case EField(recv, _): exprMutablyBorrowsRoot(ctx, recv, rootBase);
+			case EBinary(_, l, r): exprMutablyBorrowsRoot(ctx, l, rootBase) || exprMutablyBorrowsRoot(ctx, r, rootBase);
+			case ECond(c, t, e): exprMutablyBorrowsRoot(ctx, c, rootBase) || exprMutablyBorrowsRoot(ctx, t, rootBase) || exprMutablyBorrowsRoot(ctx, e, rootBase);
+			case EExt(REIfExpr(c, t, e)): exprMutablyBorrowsRoot(ctx, c, rootBase) || exprMutablyBorrowsRoot(ctx, t, rootBase) || exprMutablyBorrowsRoot(ctx, e, rootBase);
+			case EIndex(a, i): exprMutablyBorrowsRoot(ctx, a, rootBase) || exprMutablyBorrowsRoot(ctx, i, rootBase);
 			case _: false;
 		};
 	}
@@ -1382,7 +1383,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function checkStmtForInlineFieldClone(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, srcFieldName:String):{safe:Bool, used:Bool} {
+	static function checkStmtForInlineFieldClone(ctx:RustPrintContext, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, srcFieldName:String):{safe:Bool, used:Bool} {
 		var used = false;
 		inline function merge(r:{safe:Bool, used:Bool}):Bool {
 			if (!r.safe) return false;
@@ -1392,66 +1393,66 @@ class RustPrinterStmt {
 		switch (stmt) {
 			case SLocal(n, _, _, init, _):
 				if (n == name || n == rootBase) return {safe: false, used: used};
-				if (init != null && !merge(checkExprForInlineFieldClone(init, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (init != null && !merge(checkExprForInlineFieldClone(ctx, init, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case SAssign(lhs, _, rhs, _):
 				if (isDirectAssignToFieldOrRoot(lhs, rootBase, srcFieldName) || fieldChainRootIdent(lhs) == name) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(lhs, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(rhs, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, lhs, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, rhs, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case SReturn(e, _):
-				if (e != null && !merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (e != null && !merge(checkExprForInlineFieldClone(ctx, e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case SExpr(e, _):
-				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case SIf(cond, thenB, elseB, _):
-				if (!merge(checkExprForInlineFieldClone(cond, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (s in thenB) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
-				if (elseB != null) for (s in elseB) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, cond, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in thenB) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (elseB != null) for (s in elseB) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SWhile(cond, body, _):
-				if (!merge(checkExprForInlineFieldClone(cond, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, cond, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SForRange(_, start, end, _, body, _):
-				if (!merge(checkExprForInlineFieldClone(start, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(end, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, start, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, end, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SForIter(_, iter, body, _):
-				if (!merge(checkExprForInlineFieldClone(iter, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, iter, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SSwitch(subj, arms, def, _):
-				if (!merge(checkExprForInlineFieldClone(subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 				for (a in arms) {
-					if (a.guard != null && !merge(checkExprForInlineFieldClone(a.guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-					for (s in a.body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+					if (a.guard != null && !merge(checkExprForInlineFieldClone(ctx, a.guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+					for (s in a.body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 				}
-				if (def != null) for (s in def) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (def != null) for (s in def) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SBreak(_) | SContinue(_):
 			case SBlock(body, _):
-				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SExt(RSLetElse(pat, init, elseBody)):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pat, binds);
 				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(init, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (s in elseBody) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, init, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in elseBody) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SExt(RSMatchArmBlock(pat, guard, body)):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pat, binds);
 				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
-				if (guard != null && !merge(checkExprForInlineFieldClone(guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (guard != null && !merge(checkExprForInlineFieldClone(ctx, guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SExt(RSMutAssign(target, value)):
 				if (isDirectAssignToFieldOrRoot(target, rootBase, srcFieldName) || fieldChainRootIdent(target) == name) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(target, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, target, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case SExt(RSLoop(body)):
-				for (s in body) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
-				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, e, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case _:
 				return {safe: false, used: used};
 		}
 		return {safe: true, used: used};
 	}
 
-	static function checkExprForInlineFieldClone(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, srcFieldName:String, underRef:Bool):{safe:Bool, used:Bool} {
+	static function checkExprForInlineFieldClone(ctx:RustPrintContext, expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, srcFieldName:String, underRef:Bool):{safe:Bool, used:Bool} {
 		var used = false;
 		inline function merge(r:{safe:Bool, used:Bool}):Bool {
 			if (!r.safe) return false;
@@ -1465,18 +1466,18 @@ class RustPrinterStmt {
 				}
 			case ELit(_) | EQualifiedIdent(_, _):
 			case EField(recv, _):
-				if (!merge(checkExprForInlineFieldClone(recv, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, recv, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EExt(RERef(isMut, inner)):
 				if (isMut && isDirectFieldMatch(inner, rootBase, srcFieldName)) return {safe: false, used: used};
 				if (isMut && fieldChainRootIdent(inner) == name) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, !isMut))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, inner, name, rootBase, srcFieldName, !isMut))) return {safe: false, used: used};
 			case EExt(REClone(inner)):
 				if (underRef) {
-					if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, true))) return {safe: false, used: used};
+					if (!merge(checkExprForInlineFieldClone(ctx, inner, name, rootBase, srcFieldName, true))) return {safe: false, used: used};
 				} else {
 					switch (inner.kind) {
 						case EIdent(id) if (id == name): return {safe: false, used: true};
-						case _: if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+						case _: if (!merge(checkExprForInlineFieldClone(ctx, inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 					}
 				}
 			case EExt(REPathCall(segs, args)):
@@ -1488,8 +1489,8 @@ class RustPrinterStmt {
 				};
 				var callMutRoot = false;
 				for (a in args) {
-					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
-					if (!merge(checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, isSafeStrRt))) return {safe: false, used: used};
+					if (exprMutablyBorrowsRoot(ctx, a, rootBase)) callMutRoot = true;
+					if (!merge(checkExprForInlineFieldClone(ctx, a, name, rootBase, srcFieldName, isSafeStrRt))) return {safe: false, used: used};
 				}
 				if (used && callMutRoot) return {safe: false, used: used};
 			case ECall(TCTMethod(recv, m), args):
@@ -1497,13 +1498,13 @@ class RustPrinterStmt {
 					case "encode_utf16" | "is_empty" | "len" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "as_str" | "trim" | "contains": true;
 					case _: false;
 				};
-				var recvRes = checkExprForInlineFieldClone(recv, name, rootBase, srcFieldName, safeStrMethod);
+				var recvRes = checkExprForInlineFieldClone(ctx, recv, name, rootBase, srcFieldName, safeStrMethod);
 				if (!merge(recvRes)) return {safe: false, used: used};
 				var callUsesAlias = recvRes.used;
-				var callMutRoot = exprMutablyBorrowsRoot(recv, rootBase);
+				var callMutRoot = exprMutablyBorrowsRoot(ctx, recv, rootBase);
 				for (a in args) {
-					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
-					var ar = checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, false);
+					if (exprMutablyBorrowsRoot(ctx, a, rootBase)) callMutRoot = true;
+					var ar = checkExprForInlineFieldClone(ctx, a, name, rootBase, srcFieldName, false);
 					if (!merge(ar)) return {safe: false, used: used};
 					if (ar.used) callUsesAlias = true;
 				}
@@ -1512,70 +1513,70 @@ class RustPrinterStmt {
 				var callUsesAlias = false;
 				var callMutRoot = false;
 				for (a in args) {
-					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
-					var ar = checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, false);
+					if (exprMutablyBorrowsRoot(ctx, a, rootBase)) callMutRoot = true;
+					var ar = checkExprForInlineFieldClone(ctx, a, name, rootBase, srcFieldName, false);
 					if (!merge(ar)) return {safe: false, used: used};
 					if (ar.used) callUsesAlias = true;
 				}
 				if (callUsesAlias && callMutRoot) return {safe: false, used: used};
 			case ECall(TCTClosure(callee), args):
-				var cr = checkExprForInlineFieldClone(callee, name, rootBase, srcFieldName, false);
+				var cr = checkExprForInlineFieldClone(ctx, callee, name, rootBase, srcFieldName, false);
 				if (!merge(cr)) return {safe: false, used: used};
 				var callUsesAlias = cr.used;
-				var callMutRoot = exprMutablyBorrowsRoot(callee, rootBase);
+				var callMutRoot = exprMutablyBorrowsRoot(ctx, callee, rootBase);
 				for (a in args) {
-					if (exprMutablyBorrowsRoot(a, rootBase)) callMutRoot = true;
-					var ar = checkExprForInlineFieldClone(a, name, rootBase, srcFieldName, false);
+					if (exprMutablyBorrowsRoot(ctx, a, rootBase)) callMutRoot = true;
+					var ar = checkExprForInlineFieldClone(ctx, a, name, rootBase, srcFieldName, false);
 					if (!merge(ar)) return {safe: false, used: used};
 					if (ar.used) callUsesAlias = true;
 				}
 				if (callUsesAlias && callMutRoot) return {safe: false, used: used};
 			case ERecordLit(_, fields):
-				for (f in fields) if (!merge(checkExprForInlineFieldClone(f.value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (f in fields) if (!merge(checkExprForInlineFieldClone(ctx, f.value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EBinary(op, l, r):
 				var isCmp = op == TBEq || op == TBNotEq;
-				if (!merge(checkExprForInlineFieldClone(l, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(r, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, l, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, r, name, rootBase, srcFieldName, isCmp))) return {safe: false, used: used};
 			case EUnary(_, inner) | ECast(inner, _, _):
-				if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EIndex(arr, idx):
-				if (!merge(checkExprForInlineFieldClone(arr, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(idx, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, arr, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, idx, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EArrayLit(items) | ETupleLit(items):
-				for (it in items) if (!merge(checkExprForInlineFieldClone(it, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (it in items) if (!merge(checkExprForInlineFieldClone(ctx, it, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case ECond(c, t, e):
-				if (!merge(checkExprForInlineFieldClone(c, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(t, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, c, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, t, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, e, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
 			case EExt(REStructLit(_, fields, spread)):
-				for (f in fields) if (!merge(checkExprForInlineFieldClone(f.value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (spread != null && !merge(checkExprForInlineFieldClone(spread, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (f in fields) if (!merge(checkExprForInlineFieldClone(ctx, f.value, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (spread != null && !merge(checkExprForInlineFieldClone(ctx, spread, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EExt(REMatchArm(subj, arms)):
-				if (!merge(checkExprForInlineFieldClone(subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 				for (a in arms) {
-					if (a.guard != null && !merge(checkExprForInlineFieldClone(a.guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-					if (!merge(checkExprForInlineFieldClone(a.value, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+					if (a.guard != null && !merge(checkExprForInlineFieldClone(ctx, a.guard, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+					if (!merge(checkExprForInlineFieldClone(ctx, a.value, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
 				}
 			case EExt(REVecMacro(items)) | EExt(RESliceLit(items)) | EExt(REFormatMacro(_, items)):
-				for (it in items) if (!merge(checkExprForInlineFieldClone(it, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (it in items) if (!merge(checkExprForInlineFieldClone(ctx, it, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)):
-				if (!merge(checkExprForInlineFieldClone(inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, inner, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
 			case EExt(REBorrowCall(recv, isMut)):
 				if (isMut && isDirectFieldMatch(recv, rootBase, srcFieldName)) return {safe: false, used: used};
 				if (isMut && fieldChainRootIdent(recv) == name) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(recv, name, rootBase, srcFieldName, !isMut))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, recv, name, rootBase, srcFieldName, !isMut))) return {safe: false, used: used};
 			case EExt(REIfExpr(c, t, e)):
-				if (!merge(checkExprForInlineFieldClone(c, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(t, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
-				if (!merge(checkExprForInlineFieldClone(e, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, c, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, t, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, e, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
 			case EExt(REBlockUnit(stmts)):
-				for (s in stmts) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				for (s in stmts) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
 			case EExt(REStructEnumMatch(subj, arms)):
-				if (!merge(checkExprForInlineFieldClone(subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
-				for (a in arms) if (!merge(checkExprForInlineFieldClone(a.value, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForInlineFieldClone(ctx, subj, name, rootBase, srcFieldName, false))) return {safe: false, used: used};
+				for (a in arms) if (!merge(checkExprForInlineFieldClone(ctx, a.value, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
 			case EBlockExpr(stmts, tail):
-				for (s in stmts) if (!merge(checkStmtForInlineFieldClone(s, name, rootBase, srcFieldName))) return {safe: false, used: used};
-				if (tail != null && !merge(checkExprForInlineFieldClone(tail, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
+				for (s in stmts) if (!merge(checkStmtForInlineFieldClone(ctx, s, name, rootBase, srcFieldName))) return {safe: false, used: used};
+				if (tail != null && !merge(checkExprForInlineFieldClone(ctx, tail, name, rootBase, srcFieldName, underRef))) return {safe: false, used: used};
 			case _:
 				return {safe: false, used: used};
 		}
@@ -1677,7 +1678,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function isLocalStringFieldAliasSafe(name:String, rootBase:String, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, startIdx:Int):Bool {
+	static function isLocalStringFieldAliasSafe(ctx:RustPrintContext, name:String, rootBase:String, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, startIdx:Int):Bool {
 		var lastUseIdx = -1;
 		for (j in startIdx...stmts.length) {
 			if (stmtMayMentionIdent(stmts[j], name)) lastUseIdx = j;
@@ -1685,7 +1686,7 @@ class RustPrinterStmt {
 		if (lastUseIdx < 0) return false;
 		var sawUse = false;
 		for (j in startIdx...(lastUseIdx + 1)) {
-			var res = checkStmtForLocalStrAlias(stmts[j], name, rootBase);
+			var res = checkStmtForLocalStrAlias(ctx, stmts[j], name, rootBase);
 			if (!res.safe) return false;
 			if (res.used) sawUse = true;
 		}
@@ -1800,7 +1801,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function checkStmtForLocalStrAlias(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String):{safe:Bool, used:Bool} {
+	static function checkStmtForLocalStrAlias(ctx:RustPrintContext, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String):{safe:Bool, used:Bool} {
 		var used = false;
 		inline function merge(r:{safe:Bool, used:Bool}):Bool {
 			if (!r.safe) return false;
@@ -1810,66 +1811,66 @@ class RustPrinterStmt {
 		switch (stmt) {
 			case SLocal(n, _, _, init, _):
 				if (n == name || n == rootBase) return {safe: false, used: used};
-				if (init != null && !merge(checkExprForLocalStrAlias(init, name, rootBase, false))) return {safe: false, used: used};
+				if (init != null && !merge(checkExprForLocalStrAlias(ctx, init, name, rootBase, false))) return {safe: false, used: used};
 			case SAssign(lhs, _, rhs, _):
 				if (fieldChainRootIdent(lhs) == rootBase || fieldChainRootIdent(lhs) == name) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(lhs, name, rootBase, false))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(rhs, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, lhs, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, rhs, name, rootBase, false))) return {safe: false, used: used};
 			case SReturn(e, _):
-				if (e != null && !merge(checkExprForLocalStrAlias(e, name, rootBase, false))) return {safe: false, used: used};
+				if (e != null && !merge(checkExprForLocalStrAlias(ctx, e, name, rootBase, false))) return {safe: false, used: used};
 			case SExpr(e, _):
-				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, e, name, rootBase, false))) return {safe: false, used: used};
 			case SIf(cond, thenB, elseB, _):
-				if (!merge(checkExprForLocalStrAlias(cond, name, rootBase, false))) return {safe: false, used: used};
-				for (s in thenB) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
-				if (elseB != null) for (s in elseB) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, cond, name, rootBase, false))) return {safe: false, used: used};
+				for (s in thenB) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
+				if (elseB != null) for (s in elseB) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SWhile(cond, body, _):
-				if (!merge(checkExprForLocalStrAlias(cond, name, rootBase, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, cond, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SForRange(_, start, end, _, body, _):
-				if (!merge(checkExprForLocalStrAlias(start, name, rootBase, false))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(end, name, rootBase, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, start, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, end, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SForIter(_, iter, body, _):
-				if (!merge(checkExprForLocalStrAlias(iter, name, rootBase, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, iter, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SSwitch(subj, arms, def, _):
-				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, subj, name, rootBase, false))) return {safe: false, used: used};
 				for (a in arms) {
-					if (a.guard != null && !merge(checkExprForLocalStrAlias(a.guard, name, rootBase, false))) return {safe: false, used: used};
-					for (s in a.body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+					if (a.guard != null && !merge(checkExprForLocalStrAlias(ctx, a.guard, name, rootBase, false))) return {safe: false, used: used};
+					for (s in a.body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 				}
-				if (def != null) for (s in def) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (def != null) for (s in def) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SBreak(_) | SContinue(_):
 			case SBlock(body, _):
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SExt(RSLetElse(pat, init, elseBody)):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pat, binds);
 				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(init, name, rootBase, false))) return {safe: false, used: used};
-				for (s in elseBody) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, init, name, rootBase, false))) return {safe: false, used: used};
+				for (s in elseBody) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SExt(RSMatchArmBlock(pat, guard, body)):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pat, binds);
 				for (bn in binds) if (bn == name || bn == rootBase) return {safe: false, used: used};
-				if (guard != null && !merge(checkExprForLocalStrAlias(guard, name, rootBase, false))) return {safe: false, used: used};
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				if (guard != null && !merge(checkExprForLocalStrAlias(ctx, guard, name, rootBase, false))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SExt(RSMutAssign(target, value)):
 				if (fieldChainRootIdent(target) == rootBase || fieldChainRootIdent(target) == name) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(target, name, rootBase, false))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(value, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, target, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, value, name, rootBase, false))) return {safe: false, used: used};
 			case SExt(RSLoop(body)):
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
-				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, e, name, rootBase, false))) return {safe: false, used: used};
 			case _:
 				return {safe: false, used: used};
 		}
 		return {safe: true, used: used};
 	}
 
-	static function checkExprForLocalStrAlias(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, underRef:Bool):{safe:Bool, used:Bool} {
+	static function checkExprForLocalStrAlias(ctx:RustPrintContext, expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, rootBase:String, underRef:Bool):{safe:Bool, used:Bool} {
 		var used = false;
 		inline function merge(r:{safe:Bool, used:Bool}):Bool {
 			if (!r.safe) return false;
@@ -1883,18 +1884,18 @@ class RustPrinterStmt {
 				}
 			case ELit(_) | EQualifiedIdent(_, _):
 			case EField(recv, _):
-				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, recv, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(RERef(isMut, inner)):
-				if (isMut && fieldChainRootIdent(inner) == rootBase && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(inner) == rootBase && !ctx.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
 				if (isMut && fieldChainRootIdent(inner) == name) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, !isMut))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, inner, name, rootBase, !isMut))) return {safe: false, used: used};
 			case EExt(REClone(inner)):
 				if (underRef) {
-					if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, true))) return {safe: false, used: used};
+					if (!merge(checkExprForLocalStrAlias(ctx, inner, name, rootBase, true))) return {safe: false, used: used};
 				} else {
 					switch (inner.kind) {
 						case EIdent(id) if (id == name): return {safe: false, used: true};
-						case _: if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+						case _: if (!merge(checkExprForLocalStrAlias(ctx, inner, name, rootBase, false))) return {safe: false, used: used};
 					}
 				}
 			case EExt(REPathCall(segs, args)):
@@ -1905,7 +1906,7 @@ class RustPrinterStmt {
 					case _: false;
 				};
 				for (a in args) {
-					if (!merge(checkExprForLocalStrAlias(a, name, rootBase, isSafeStrRt))) return {safe: false, used: used};
+					if (!merge(checkExprForLocalStrAlias(ctx, a, name, rootBase, isSafeStrRt))) return {safe: false, used: used};
 				}
 			case ECall(TCTMethod(recv, m), args):
 				var safeReadOnlyOnRoot = switch (m) {
@@ -1914,71 +1915,71 @@ class RustPrinterStmt {
 						| "floor" | "ceil" | "round" | "abs" | "get" | "first" | "last" | "count": true;
 					case _: false;
 				};
-				if (fieldChainRootIdent(recv) == rootBase && !safeReadOnlyOnRoot && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
+				if (fieldChainRootIdent(recv) == rootBase && !safeReadOnlyOnRoot && !ctx.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
 				var safeStrMethod = switch (m) {
 					case "encode_utf16" | "is_empty" | "len" | "find" | "rfind" | "starts_with" | "ends_with" | "chars" | "bytes" | "as_str" | "trim" | "contains": true;
 					case _: false;
 				};
-				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, safeStrMethod))) return {safe: false, used: used};
-				for (a in args) if (!merge(checkExprForLocalStrAlias(a, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, recv, name, rootBase, safeStrMethod))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprForLocalStrAlias(ctx, a, name, rootBase, false))) return {safe: false, used: used};
 			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
-				for (a in args) if (!merge(checkExprForLocalStrAlias(a, name, rootBase, false))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprForLocalStrAlias(ctx, a, name, rootBase, false))) return {safe: false, used: used};
 			case ECall(TCTClosure(fn), args):
-				if (!merge(checkExprForLocalStrAlias(fn, name, rootBase, false))) return {safe: false, used: used};
-				for (a in args) if (!merge(checkExprForLocalStrAlias(a, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, fn, name, rootBase, false))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprForLocalStrAlias(ctx, a, name, rootBase, false))) return {safe: false, used: used};
 			case EBinary(op, l, r):
 				var isCmp = op == TBEq || op == TBNotEq;
-				if (!merge(checkExprForLocalStrAlias(l, name, rootBase, isCmp))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(r, name, rootBase, isCmp))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, l, name, rootBase, isCmp))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, r, name, rootBase, isCmp))) return {safe: false, used: used};
 			case EUnary(_, inner) | ECast(inner, _, _):
-				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, inner, name, rootBase, false))) return {safe: false, used: used};
 			case EIndex(arr, idx):
-				if (!merge(checkExprForLocalStrAlias(arr, name, rootBase, false))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(idx, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, arr, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, idx, name, rootBase, false))) return {safe: false, used: used};
 			case EArrayLit(items) | ETupleLit(items):
-				for (it in items) if (!merge(checkExprForLocalStrAlias(it, name, rootBase, false))) return {safe: false, used: used};
+				for (it in items) if (!merge(checkExprForLocalStrAlias(ctx, it, name, rootBase, false))) return {safe: false, used: used};
 			case ECond(c, t, e):
-				if (!merge(checkExprForLocalStrAlias(c, name, rootBase, false))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(t, name, rootBase, underRef))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, c, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, t, name, rootBase, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, e, name, rootBase, underRef))) return {safe: false, used: used};
 			case EExt(REStructLit(_, fields, spread)):
-				for (f in fields) if (!merge(checkExprForLocalStrAlias(f.value, name, rootBase, false))) return {safe: false, used: used};
-				if (spread != null && !merge(checkExprForLocalStrAlias(spread, name, rootBase, false))) return {safe: false, used: used};
+				for (f in fields) if (!merge(checkExprForLocalStrAlias(ctx, f.value, name, rootBase, false))) return {safe: false, used: used};
+				if (spread != null && !merge(checkExprForLocalStrAlias(ctx, spread, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(REMatchArm(subj, arms)):
-				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, subj, name, rootBase, false))) return {safe: false, used: used};
 				for (a in arms) {
-					if (a.guard != null && !merge(checkExprForLocalStrAlias(a.guard, name, rootBase, false))) return {safe: false, used: used};
-					if (!merge(checkExprForLocalStrAlias(a.value, name, rootBase, underRef))) return {safe: false, used: used};
+					if (a.guard != null && !merge(checkExprForLocalStrAlias(ctx, a.guard, name, rootBase, false))) return {safe: false, used: used};
+					if (!merge(checkExprForLocalStrAlias(ctx, a.value, name, rootBase, underRef))) return {safe: false, used: used};
 				}
 			case EExt(REVecMacro(items)) | EExt(RESliceLit(items)) | EExt(REFormatMacro(_, items)):
-				for (it in items) if (!merge(checkExprForLocalStrAlias(it, name, rootBase, false))) return {safe: false, used: used};
+				for (it in items) if (!merge(checkExprForLocalStrAlias(ctx, it, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(REBoxNew(inner)) | EExt(REDeref(inner)) | EExt(REVecWithCapacity(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)):
-				if (!merge(checkExprForLocalStrAlias(inner, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, inner, name, rootBase, false))) return {safe: false, used: used};
 			case EExt(REBorrowCall(recv, isMut)):
-				if (isMut && fieldChainRootIdent(recv) == rootBase && !RustPrinterExpr.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
+				if (isMut && fieldChainRootIdent(recv) == rootBase && !ctx.borrowedImmutParams.exists(rootBase)) return {safe: false, used: used};
 				if (isMut && fieldChainRootIdent(recv) == name) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(recv, name, rootBase, !isMut))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, recv, name, rootBase, !isMut))) return {safe: false, used: used};
 			case EExt(REIfExpr(c, t, e)):
-				if (!merge(checkExprForLocalStrAlias(c, name, rootBase, false))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(t, name, rootBase, underRef))) return {safe: false, used: used};
-				if (!merge(checkExprForLocalStrAlias(e, name, rootBase, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, c, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, t, name, rootBase, underRef))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, e, name, rootBase, underRef))) return {safe: false, used: used};
 			case EExt(REBlockUnit(stmts)):
-				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
-				for (s in body) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+				for (s in body) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 			case ELambda(_, _, body):
 				switch (body) {
-					case TLBExpr(be): if (!merge(checkExprForLocalStrAlias(be, name, rootBase, false))) return {safe: false, used: used};
-					case TLBBlock(bs): for (s in bs) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
+					case TLBExpr(be): if (!merge(checkExprForLocalStrAlias(ctx, be, name, rootBase, false))) return {safe: false, used: used};
+					case TLBBlock(bs): for (s in bs) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
 				}
 			case EExt(REStructEnumMatch(subj, arms)):
-				if (!merge(checkExprForLocalStrAlias(subj, name, rootBase, false))) return {safe: false, used: used};
+				if (!merge(checkExprForLocalStrAlias(ctx, subj, name, rootBase, false))) return {safe: false, used: used};
 				for (a in arms) {
-					if (!merge(checkExprForLocalStrAlias(a.value, name, rootBase, underRef))) return {safe: false, used: used};
+					if (!merge(checkExprForLocalStrAlias(ctx, a.value, name, rootBase, underRef))) return {safe: false, used: used};
 				}
 			case EBlockExpr(stmts, tail):
-				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(s, name, rootBase))) return {safe: false, used: used};
-				if (tail != null && !merge(checkExprForLocalStrAlias(tail, name, rootBase, underRef))) return {safe: false, used: used};
+				for (s in stmts) if (!merge(checkStmtForLocalStrAlias(ctx, s, name, rootBase))) return {safe: false, used: used};
+				if (tail != null && !merge(checkExprForLocalStrAlias(ctx, tail, name, rootBase, underRef))) return {safe: false, used: used};
 			case _:
 				return {safe: false, used: used};
 		}
@@ -2068,7 +2069,7 @@ class RustPrinterStmt {
 		return out;
 	}
 
-	static function printLoopWithUtf16Hoists(
+	static function printLoopWithUtf16Hoists(ctx:RustPrintContext, 
 		w:SourceWriter,
 		headerPrefix:String,
 		headerScan:String,
@@ -2077,12 +2078,12 @@ class RustPrinterStmt {
 		var lenIdents = findUtf16CountIdents(headerScan);
 		if (lenIdents.length == 0 && !stmtsHaveCharCodeAt(body)) {
 			w.write(headerPrefix);
-			printBlock(w, body);
+			printBlock(ctx, w, body);
 			w.newline();
 			return;
 		}
 		var bw = new SourceWriter("    ");
-		printBlock(bw, body);
+		printBlock(ctx, bw, body);
 		var bodyStr = bw.finish();
 		var seen = new Map<String, Bool>();
 		var candidates:Array<String> = [];
@@ -2117,7 +2118,7 @@ class RustPrinterStmt {
 		}
 		if (safeHoists.length == 0) {
 			w.write(headerPrefix);
-			printBlock(w, body);
+			printBlock(ctx, w, body);
 			w.newline();
 			return;
 		}
@@ -2262,7 +2263,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function canLazyInitFieldClone(
+	static function canLazyInitFieldClone(ctx:RustPrintContext, 
 		name:String,
 		rootBase:String,
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -2271,7 +2272,7 @@ class RustPrinterStmt {
 		var sawBranchUse = false;
 		for (j in startIdx...stmts.length) {
 			var s = stmts[j];
-			if (stmtMutatesOrRebindsRoot(s, rootBase)) return false;
+			if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return false;
 			if (!stmtMayMentionIdent(s, name)) continue;
 			switch (s) {
 				case SIf(cond, thenB, elseB, _):
@@ -2294,63 +2295,63 @@ class RustPrinterStmt {
 		return sawBranchUse;
 	}
 
-	static function stmtMutatesOrRebindsRoot(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String):Bool {
+	static function stmtMutatesOrRebindsRoot(ctx:RustPrintContext, stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, rootBase:String):Bool {
 		return switch (stmt) {
 			case SLocal(n, _, _, init, _):
-				n == rootBase || (init != null && exprMutablyBorrowsRoot(init, rootBase));
+				n == rootBase || (init != null && exprMutablyBorrowsRoot(ctx, init, rootBase));
 			case SAssign(lhs, _, rhs, _):
-				fieldChainRootIdent(lhs) == rootBase || exprMutablyBorrowsRoot(lhs, rootBase) || exprMutablyBorrowsRoot(rhs, rootBase);
+				fieldChainRootIdent(lhs) == rootBase || exprMutablyBorrowsRoot(ctx, lhs, rootBase) || exprMutablyBorrowsRoot(ctx, rhs, rootBase);
 			case SExt(RSMutAssign(target, value)):
-				fieldChainRootIdent(target) == rootBase || exprMutablyBorrowsRoot(target, rootBase) || exprMutablyBorrowsRoot(value, rootBase);
-			case SReturn(e, _): e != null && exprMutablyBorrowsRoot(e, rootBase);
-			case SExpr(e, _): exprMutablyBorrowsRoot(e, rootBase);
+				fieldChainRootIdent(target) == rootBase || exprMutablyBorrowsRoot(ctx, target, rootBase) || exprMutablyBorrowsRoot(ctx, value, rootBase);
+			case SReturn(e, _): e != null && exprMutablyBorrowsRoot(ctx, e, rootBase);
+			case SExpr(e, _): exprMutablyBorrowsRoot(ctx, e, rootBase);
 			case SIf(c, t, e, _):
-				if (exprMutablyBorrowsRoot(c, rootBase)) return true;
-				for (s in t) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
-				if (e != null) for (s in e) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (exprMutablyBorrowsRoot(ctx, c, rootBase)) return true;
+				for (s in t) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
+				if (e != null) for (s in e) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SWhile(c, b, _):
-				if (exprMutablyBorrowsRoot(c, rootBase)) return true;
-				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (exprMutablyBorrowsRoot(ctx, c, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SForRange(_, st, en, _, b, _):
-				if (exprMutablyBorrowsRoot(st, rootBase) || exprMutablyBorrowsRoot(en, rootBase)) return true;
-				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (exprMutablyBorrowsRoot(ctx, st, rootBase) || exprMutablyBorrowsRoot(ctx, en, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SForIter(_, it, b, _):
-				if (exprMutablyBorrowsRoot(it, rootBase)) return true;
-				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (exprMutablyBorrowsRoot(ctx, it, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SSwitch(subj, arms, def, _):
-				if (exprMutablyBorrowsRoot(subj, rootBase)) return true;
+				if (exprMutablyBorrowsRoot(ctx, subj, rootBase)) return true;
 				for (a in arms) {
-					if (a.guard != null && exprMutablyBorrowsRoot(a.guard, rootBase)) return true;
-					for (s in a.body) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+					if (a.guard != null && exprMutablyBorrowsRoot(ctx, a.guard, rootBase)) return true;
+					for (s in a.body) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				}
-				if (def != null) for (s in def) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (def != null) for (s in def) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SBlock(b, _):
-				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SExt(RSLetElse(pat, init, elseB)):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pat, binds);
 				if (binds.indexOf(rootBase) >= 0) return true;
-				if (exprMutablyBorrowsRoot(init, rootBase)) return true;
-				for (s in elseB) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (exprMutablyBorrowsRoot(ctx, init, rootBase)) return true;
+				for (s in elseB) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SExt(RSMatchArmBlock(pat, guard, b)):
 				var binds:Array<String> = [];
 				RustPrinterExpr.collectPatternBindings(pat, binds);
 				if (binds.indexOf(rootBase) >= 0) return true;
-				if (guard != null && exprMutablyBorrowsRoot(guard, rootBase)) return true;
-				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				if (guard != null && exprMutablyBorrowsRoot(ctx, guard, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SExt(RSLoop(b)):
-				for (s in b) if (stmtMutatesOrRebindsRoot(s, rootBase)) return true;
+				for (s in b) if (stmtMutatesOrRebindsRoot(ctx, s, rootBase)) return true;
 				false;
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
-				exprMutablyBorrowsRoot(e, rootBase);
+				exprMutablyBorrowsRoot(ctx, e, rootBase);
 			case SBreak(_) | SContinue(_): false;
 			case _: true;
 		};
@@ -2483,8 +2484,8 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function printStmtsWithLazyInit(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, lazyInitLine:String):Void {
-		var savedBorrowed:Array<String> = [];
+	static function printStmtsWithLazyInit(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, lazyInitLine:String):Void {
+		var savedBorrowed:RustPrintContext.ShadowedBorrowedParams = { immut: [], mut: [] };
 		var idx = 0;
 		while (idx < stmts.length) {
 			var s = stmts[idx];
@@ -2493,39 +2494,39 @@ class RustPrinterStmt {
 					case SLocal(n, ty, mut, init, span) if (init != null):
 						if (mut == TMLet && isOwnedStringType(ty)) {
 							var aliasSrc = extractFieldCloneSource(init);
-							if (aliasSrc != null && isLocalStringFieldAliasSafe(n, aliasSrc.rootBase, stmts, idx + 1)) {
+							if (aliasSrc != null && isLocalStringFieldAliasSafe(ctx, n, aliasSrc.rootBase, stmts, idx + 1)) {
 								var effTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
 								var effInit = CoreAst.mkExpr(ECall(TCTMethod(aliasSrc.src, "as_str"), []), effTy, init.span);
-								printStmt(w, SLocal(n, effTy, mut, effInit, span));
-								var sh = RustPrinterExpr.shadowBorrowedParams([n]);
-								for (x in sh) savedBorrowed.push(x);
+								printStmt(ctx, w, SLocal(n, effTy, mut, effInit, span));
+								var sh = RustPrinterExpr.shadowBorrowedParams(ctx, [n]);
+								for (x in sh.immut) savedBorrowed.immut.push(x); for (x in sh.mut) savedBorrowed.mut.push(x);
 								idx = idx + 1;
 								continue;
 							}
 						}
-						printStmt(w, s);
-						var sh = RustPrinterExpr.shadowBorrowedParams([n]);
-						for (x in sh) savedBorrowed.push(x);
+						printStmt(ctx, w, s);
+						var sh = RustPrinterExpr.shadowBorrowedParams(ctx, [n]);
+						for (x in sh.immut) savedBorrowed.immut.push(x); for (x in sh.mut) savedBorrowed.mut.push(x);
 					case SExt(RSLetElse(pattern, _, _)):
-						printStmt(w, s);
+						printStmt(ctx, w, s);
 						var binds:Array<String> = [];
 						RustPrinterExpr.collectPatternBindings(pattern, binds);
-						var sh = RustPrinterExpr.shadowBorrowedParams(binds);
-						for (x in sh) savedBorrowed.push(x);
+						var sh = RustPrinterExpr.shadowBorrowedParams(ctx, binds);
+						for (x in sh.immut) savedBorrowed.immut.push(x); for (x in sh.mut) savedBorrowed.mut.push(x);
 					case _:
-						printStmt(w, s);
+						printStmt(ctx, w, s);
 				}
 				idx = idx + 1;
 				continue;
 			}
 			switch (s) {
 				case SIf(cond, thenB, elseB, _):
-					w.writeln("if " + RustPrinterExpr.printCondExpr(cond) + " {");
+					w.writeln("if " + RustPrinterExpr.printCondExpr(ctx, cond) + " {");
 					w.indent();
 					if (stmtsListMayMentionIdent(thenB, name)) {
 						w.writeln(lazyInitLine);
 					}
-					printStmts(w, thenB);
+					printStmts(ctx, w, thenB);
 					w.dedent();
 					if (elseB != null) {
 						w.writeln("} else {");
@@ -2533,32 +2534,32 @@ class RustPrinterStmt {
 						if (stmtsListMayMentionIdent(elseB, name)) {
 							w.writeln(lazyInitLine);
 						}
-						printStmts(w, elseB);
+						printStmts(ctx, w, elseB);
 						w.dedent();
 					}
 					w.writeln("}");
 				case SSwitch(subj, arms, def, _):
-					w.writeln("match " + RustPrinterExpr.printCondExpr(subj) + " {");
+					w.writeln("match " + RustPrinterExpr.printCondExpr(ctx, subj) + " {");
 					w.indent();
 					for (a in arms) {
 						var binds:Array<String> = [];
 						RustPrinterExpr.collectPatternBindings(a.pattern, binds);
 						var optBinds:Array<String> = [];
 						RustPrinterExpr.collectNarrowedOptionBindings(a.pattern, optBinds);
-						var saved = RustPrinterExpr.shadowBorrowedParams(binds);
-						var addedOpt = RustPrinterExpr.pushNarrowedOptions(optBinds);
-						var patStr = RustPrinterExpr.printPattern(a.pattern);
-						var guardStr = a.guard != null ? " if " + RustPrinterExpr.printCondExpr(a.guard) : "";
+						var saved = RustPrinterExpr.shadowBorrowedParams(ctx, binds);
+						var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, optBinds);
+						var patStr = RustPrinterExpr.printPattern(ctx, a.pattern);
+						var guardStr = a.guard != null ? " if " + RustPrinterExpr.printCondExpr(ctx, a.guard) : "";
 						w.writeln(patStr + guardStr + " => {");
 						w.indent();
 						if (stmtsListMayMentionIdent(a.body, name)) {
 							w.writeln(lazyInitLine);
 						}
-						printStmts(w, a.body);
+						printStmts(ctx, w, a.body);
 						w.dedent();
 						w.writeln("}");
-						RustPrinterExpr.popNarrowedOptions(addedOpt);
-						RustPrinterExpr.restoreBorrowedParams(saved);
+						RustPrinterExpr.popNarrowedOptions(ctx, addedOpt);
+						RustPrinterExpr.restoreBorrowedParams(ctx, saved);
 					}
 					if (def != null) {
 						w.writeln("_ => {");
@@ -2566,7 +2567,7 @@ class RustPrinterStmt {
 						if (stmtsListMayMentionIdent(def, name)) {
 							w.writeln(lazyInitLine);
 						}
-						printStmts(w, def);
+						printStmts(ctx, w, def);
 						w.dedent();
 						w.writeln("}");
 					} else {
@@ -2590,11 +2591,11 @@ class RustPrinterStmt {
 					w.dedent();
 					w.writeln("}");
 				case _:
-					printStmt(w, s);
+					printStmt(ctx, w, s);
 			}
 			idx = idx + 1;
 		}
-		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+		RustPrinterExpr.restoreBorrowedParams(ctx, savedBorrowed);
 	}
 
 	static function stmtsListMayMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
@@ -2830,7 +2831,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function collectUnreservedVecsPushedEveryIter(
+	static function collectUnreservedVecsPushedEveryIter(ctx:RustPrintContext, 
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		loopIdx:Int,
 		endExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
@@ -2839,7 +2840,7 @@ class RustPrinterStmt {
 		var result:Array<String> = [];
 		for (j in 0...loopIdx) {
 			switch (stmts[j]) {
-				case SLocal(name, ty, TMVar, init, _) if (init != null && vecElementType(ty) != null && isEmptyVecInitExpr(init)):
+				case SLocal(name, ty, TMVar, init, _) if (init != null && vecElementType(ty) != null && isEmptyVecInitExpr(ctx, init)):
 					if (!exprMayMentionIdent(endExpr, name)
 						&& result.indexOf(name) < 0
 						&& !stmtsMayPushVecRange(stmts, j + 1, loopIdx, name)
@@ -2948,7 +2949,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function tryPrintReservedForIterBlock(
+	static function tryPrintReservedForIterBlock(ctx:RustPrintContext, 
 		w:SourceWriter,
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		blockIdx:Int,
@@ -2988,7 +2989,7 @@ class RustPrinterStmt {
 		var targets:Array<String> = [];
 		for (j in 0...blockIdx) {
 			switch (stmts[j]) {
-				case SLocal(name, ty, TMVar, init, _) if (init != null && vecElementType(ty) != null && isEmptyVecInitExpr(init)):
+				case SLocal(name, ty, TMVar, init, _) if (init != null && vecElementType(ty) != null && isEmptyVecInitExpr(ctx, init)):
 					if (!exprMayMentionIdent(sliceInit, name)
 						&& targets.indexOf(name) < 0
 						&& !stmtsMayPushVecRange(stmts, j + 1, blockIdx, name)
@@ -3002,12 +3003,12 @@ class RustPrinterStmt {
 		w.writeln("{");
 		w.indent();
 		for (p in prefixStmts) {
-			printStmt(w, p);
+			printStmt(ctx, w, p);
 		}
 		for (t in targets) {
 			w.writeln(t + ".reserve(" + sliceName + ".len());");
 		}
-		printStmt(w, loopStmt);
+		printStmt(ctx, w, loopStmt);
 		w.dedent();
 		w.writeln("}");
 		return true;
@@ -3024,7 +3025,7 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function tryPrintLazyFilteredVecPushLoop(
+	static function tryPrintLazyFilteredVecPushLoop(ctx:RustPrintContext, 
 		w:SourceWriter,
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		loopIdx:Int,
@@ -3034,7 +3035,7 @@ class RustPrinterStmt {
 	):Bool {
 		if (loopIdx <= 0 || body.length != 1) return false;
 		var prevEmptyVec = switch (stmts[loopIdx - 1]) {
-			case SLocal(vName, vTy, TMVar, init, _) if (init != null && vecElementType(vTy) != null && isEmptyVecInitExpr(init)): vName;
+			case SLocal(vName, vTy, TMVar, init, _) if (init != null && vecElementType(vTy) != null && isEmptyVecInitExpr(ctx, init)): vName;
 			case _: null;
 		};
 		if (prevEmptyVec == null) return false;
@@ -3050,10 +3051,10 @@ class RustPrinterStmt {
 					|| exprMayMentionIdent(pushArg, prevEmptyVec)) {
 					return false;
 				}
-				var endStr = RustPrinterExpr.printRootExpr(endExpr);
+				var endStr = RustPrinterExpr.printRootExpr(ctx, endExpr);
 				var lenName = "__brbr_len_" + itemName;
-				var condStr = RustPrinterExpr.printCondExpr(cond);
-				var argStr = RustPrinterExpr.printRootExpr(pushArg);
+				var condStr = RustPrinterExpr.printCondExpr(ctx, cond);
+				var argStr = RustPrinterExpr.printRootExpr(ctx, pushArg);
 				w.writeln("let " + lenName + ": i32 = " + endStr + ";");
 				w.writeln("for " + itemName + " in 0.." + lenName + " {");
 				w.indent();
@@ -3075,14 +3076,14 @@ class RustPrinterStmt {
 		}
 	}
 
-	static function isEmptyVecInitExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	static function isEmptyVecInitExpr(ctx:RustPrintContext, e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		switch (e.kind) {
 			case EArrayLit(items): if (items.length == 0) return true;
 			case EExt(REPathCall(segs, args)) if (args.length == 0 && segs.length >= 2 && segs[segs.length - 1] == "new" && StringTools.startsWith(segs[0], "Vec")): return true;
 			case ECall(TCTStaticMethod(cls, "new"), args) if (args.length == 0 && StringTools.startsWith(cls, "Vec")): return true;
 			case _:
 		}
-		var s = StringTools.trim(RustPrinterExpr.printRootExpr(e));
+		var s = StringTools.trim(RustPrinterExpr.printRootExpr(ctx, e));
 		return s == "vec![]" || s == "Vec::new()" || (StringTools.startsWith(s, "Vec::<") && StringTools.endsWith(s, ">::new()"));
 	}
 

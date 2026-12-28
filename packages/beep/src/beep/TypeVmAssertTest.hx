@@ -68,13 +68,13 @@ class TypeVmAssertTest {
 		return true;
 	}
 
-	static function collectRecords(mod:ModuleDecl):Array<RecordDecl> {
-		var recs:Array<RecordDecl> = [];
+	static function collectRecords(mod:ModuleDecl, modName:String):Array<{mod:String, decl:RecordDecl}> {
+		var recs:Array<{mod:String, decl:RecordDecl}> = [];
 		var i = 0;
 		while (i < mod.decls.length) {
 			var _sd:Int = switch (mod.decls[i]) {
 				case DRecord(r):
-					recs.push(r);
+					recs.push({mod: modName, decl: r});
 					0;
 				case DFn(_) | DEnum(_) | DInterface(_) | DImpl(_) | DTypeAlias(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
 					0;
@@ -358,7 +358,7 @@ class TypeVmAssertTest {
 		var cycSrc = "pub record A { b: B }\npub record B { a: A }\n";
 		var cycMod = parseSource("neg_cycle.beep", cycSrc);
 		if (cycMod != null) {
-			var cycRes = TypeVm.checkRecordCycles(collectRecords(cycMod));
+			var cycRes = TypeVm.checkRecordCycles(collectRecords(cycMod, "neg_cycle"));
 			var _sc:Int = switch (cycRes) {
 				case Ok(_):
 					assertTrue(false, "direct record cycle A<->B should fail");
@@ -373,7 +373,7 @@ class TypeVmAssertTest {
 		var gCycSrc = "pub record BadNode<T> { next: BadNode<T> }\n";
 		var gCycMod = parseSource("neg_gen_cycle.beep", gCycSrc);
 		if (gCycMod != null) {
-			var gcRes = TypeVm.checkRecordCycles(collectRecords(gCycMod));
+			var gcRes = TypeVm.checkRecordCycles(collectRecords(gCycMod, "neg_gen_cycle"));
 			var _sgc:Int = switch (gcRes) {
 				case Ok(_):
 					assertTrue(false, "generic record cycle BadNode<T> should fail");
@@ -388,7 +388,7 @@ class TypeVmAssertTest {
 		var gmCycSrc = "pub record GA<T> { b: GB<T> }\npub record GB<T> { a: GA<T> }\n";
 		var gmCycMod = parseSource("neg_gen_mutual_cycle.beep", gmCycSrc);
 		if (gmCycMod != null) {
-			var gmcRes = TypeVm.checkRecordCycles(collectRecords(gmCycMod));
+			var gmcRes = TypeVm.checkRecordCycles(collectRecords(gmCycMod, "neg_gen_mutual_cycle"));
 			var _sgmc:Int = switch (gmcRes) {
 				case Ok(_):
 					assertTrue(false, "generic mutual record cycle GA<T><->GB<T> should fail");
@@ -402,7 +402,7 @@ class TypeVmAssertTest {
 		// 3d. Indirect container generic recursion (allowed per spec)
 		var indArrMod = parseSource("pos_ind_array.beep", "pub record Node<T> { value: T, children: Array<Node<T>> }\n");
 		if (indArrMod != null) {
-			var rArr = TypeVm.checkRecordCycles(collectRecords(indArrMod));
+			var rArr = TypeVm.checkRecordCycles(collectRecords(indArrMod, "pos_ind_array"));
 			var _sia:Int = switch (rArr) {
 				case Ok(_): assertTrue(true, "indirect Array<Node<T>> cycle check passes"); 0;
 				case Err(e): assertTrue(false, "indirect Array<Node<T>> should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
@@ -410,7 +410,7 @@ class TypeVmAssertTest {
 		}
 		var indOptMod = parseSource("pos_ind_option.beep", "pub record List<T> { head: T, next: Option<List<T>> }\n");
 		if (indOptMod != null) {
-			var rOpt = TypeVm.checkRecordCycles(collectRecords(indOptMod));
+			var rOpt = TypeVm.checkRecordCycles(collectRecords(indOptMod, "pos_ind_option"));
 			var _sio:Int = switch (rOpt) {
 				case Ok(_): assertTrue(true, "indirect Option<List<T>> cycle check passes"); 0;
 				case Err(e): assertTrue(false, "indirect Option<List<T>> should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
@@ -418,10 +418,53 @@ class TypeVmAssertTest {
 		}
 		var indMapMod = parseSource("pos_ind_map.beep", "pub record Graph<T> { edges: Map<String, Graph<T>> }\n");
 		if (indMapMod != null) {
-			var rMap = TypeVm.checkRecordCycles(collectRecords(indMapMod));
+			var rMap = TypeVm.checkRecordCycles(collectRecords(indMapMod, "pos_ind_map"));
 			var _sim:Int = switch (rMap) {
 				case Ok(_): assertTrue(true, "indirect Map<String, Graph<T>> cycle check passes"); 0;
 				case Err(e): assertTrue(false, "indirect Map<String, Graph<T>> should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+		}
+
+		// 3e. Cross-module same-named records must not collide
+		var cm1 = parseSource("cm1.beep", "pub record Shared { x: Int }\npub record RefOther { y: Other }\n");
+		var cm2 = parseSource("cm2.beep", "pub record Shared { y: String }\npub record Other { z: RefOther }\n");
+		if (cm1 != null && cm2 != null) {
+			var combined = collectRecords(cm1, "cm1").concat(collectRecords(cm2, "cm2"));
+			var rCm = TypeVm.checkRecordCycles(combined);
+			var _scm:Int = switch (rCm) {
+				case Ok(_): assertTrue(true, "cross-module same-named records do not collide"); 0;
+				case Err(e): assertTrue(false, "cross-module same-named records should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+		}
+
+		// 3f. Generic alias wrapping a direct cycle must fail
+		var wrapMod = parseSource("neg_wrap_cycle.beep", "pub type Wrap<T> = T\npub record BadWrap { w: Wrap<BadWrap> }\n");
+		if (wrapMod != null) {
+			var rWrap = TypeVm.checkRecordCycles(collectRecords(wrapMod, "neg_wrap_cycle"));
+			var _sw:Int = switch (rWrap) {
+				case Ok(_): assertTrue(false, "generic alias wrapping cycle BadWrap should fail"); 0;
+				case Err(e): assertTrue(e.code == PREBAKE_DIRECT_CYCLE, "generic alias wrapping cycle returns PREBAKE_DIRECT_CYCLE (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
+			};
+		}
+
+		// 3g. TyMinus stripping the cyclic field must not false-positive
+		var minusMod = parseSource("pos_minus_cycle.beep", "pub record SafeMinus { safe: { next: SafeMinus, ok: Int } - { next } }\n");
+		if (minusMod != null) {
+			var rMinus = TypeVm.checkRecordCycles(collectRecords(minusMod, "pos_minus_cycle"));
+			var _sm:Int = switch (rMinus) {
+				case Ok(_): assertTrue(true, "TyMinus stripping cyclic field passes without false positive"); 0;
+				case Err(e): assertTrue(false, "TyMinus stripping cyclic field should pass, got " + TypeVm.errorCodeName(e.code) + ": " + e.message); 0;
+			};
+		}
+
+		// 3h. TyCall returning direct cycle must fail with PREBAKE_DIRECT_CYCLE
+		var callMod = parseSource("neg_call_cycle.beep", "pub record CallCyc { selfRef: filterFields(CallCyc, Int) }\n");
+		if (callMod != null) {
+			var callCtx = TypeVm.newContext(callMod, null);
+			var rCall = TypeVm.checkRecordCycles(collectRecords(callMod, "neg_call_cycle"), callCtx);
+			var _scl:Int = switch (rCall) {
+				case Ok(_): assertTrue(false, "TyCall returning direct cycle should fail"); 0;
+				case Err(e): assertTrue(e.code == PREBAKE_DIRECT_CYCLE, "TyCall returning direct cycle returns PREBAKE_DIRECT_CYCLE (got " + TypeVm.errorCodeName(e.code) + ")"); 0;
 			};
 		}
 

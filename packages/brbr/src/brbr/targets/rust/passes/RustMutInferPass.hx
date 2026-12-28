@@ -2593,18 +2593,25 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprKeyForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
+	static function exprKeyForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
-			case EField(r, f): exprKeyForWriteback(r) + "." + f;
-			case EIndex(r, idx): exprKeyForWriteback(r) + "[" + exprKeyForWriteback(idx) + "]";
+			case EField(r, f):
+				var rk = exprKeyForWriteback(r);
+				rk != null ? rk + "." + f : null;
+			case EIndex(r, idx):
+				var rk = exprKeyForWriteback(r);
+				var ik = exprKeyForWriteback(idx);
+				rk != null && ik != null ? rk + "[" + ik + "]" : null;
 			case ECast(inner, _, _): exprKeyForWriteback(inner);
-			case EExt(REDeref(inner)): "*" + exprKeyForWriteback(inner);
+			case EExt(REDeref(inner)):
+				var ik = exprKeyForWriteback(inner);
+				ik != null ? "*" + ik : null;
 			case EExt(REClone(inner)): exprKeyForWriteback(inner);
 			case ELit(TLInt(v, _)): "i:" + v;
 			case ELit(TLString(v)): "s:" + v;
 			case ELit(TLBool(v)): "b:" + Std.string(v);
-			case _: "?";
+			case _: null;
 		};
 	}
 
@@ -2657,7 +2664,7 @@ class RustMutInferPass {
 		place:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):Bool {
 		var key = exprKeyForWriteback(place);
-		if (key == "?") return false;
+		if (key == null) return false;
 		for (s in stmts) {
 			if (stmtHasMutCallOnPlace(s, key)) return true;
 		}
@@ -2703,8 +2710,10 @@ class RustMutInferPass {
 	):Bool {
 		return switch (e.kind) {
 			case ECall(TCTMethod(recv, mName), args):
-				var isMut = isMutatingMethodForRecv(recv, mName) || (exprKeyForWriteback(recv) == key && isAnyMutSelfMethodName(mName));
-				if (exprKeyForWriteback(recv) == key && isMut) return true;
+				var recvKey = exprKeyForWriteback(recv);
+				var keyMatches = recvKey != null && recvKey == key;
+				var isMut = isMutatingMethodForRecv(recv, mName) || (keyMatches && isAnyMutSelfMethodName(mName));
+				if (keyMatches && isMut) return true;
 				if (exprHasMutCallOnPlace(recv, key)) return true;
 				for (a in args) if (exprHasMutCallOnPlace(a, key)) return true;
 				false;
@@ -2750,13 +2759,13 @@ class RustMutInferPass {
 		localName:String,
 		expectedWb:TStmt<RustStmtExt, RustExprExt, RustTyExt>
 	):Bool {
-		var expectedLhsKey = switch (expectedWb) {
+		var expectedLhsKey:Null<String> = switch (expectedWb) {
 			case SAssign(et, null, _, _): exprKeyForWriteback(et);
-			case _: "?";
+			case _: null;
 		};
 		return switch (s) {
 			case SAssign(t = {kind: EIndex(_, _)}, null, v, _):
-				var lhsMatches = expectedLhsKey != "?" && exprKeyForWriteback(t) == expectedLhsKey;
+				var lhsMatches = expectedLhsKey != null && exprKeyForWriteback(t) == expectedLhsKey;
 				var rhsMatches = switch (v.kind) {
 					case EIdent(n): n == localName;
 					case EExt(REClone({kind: EIdent(n)})): n == localName;

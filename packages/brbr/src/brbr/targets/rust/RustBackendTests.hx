@@ -31,6 +31,7 @@ import brbr.pipeline.SymbolOwnershipTable;
 import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt;
 import brbr.targets.rust.ast.RustPrinterDecl;
+import brbr.targets.rust.ast.RustPrintContext;
 import brbr.targets.rust.ast.RustPrinterExpr;
 import brbr.targets.rust.ast.RustPrinterStmt;
 import brbr.targets.rust.ast.RustPrinterType;
@@ -291,7 +292,7 @@ class RustBackendTests {
 		var view = new IrView(emptyProgram(mods));
 		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTRust);
 		var ctx = RustAstPipeline.buildDeclCtx(view, ownership);
-		return RustPrinterExpr.printRootExpr(ctx.lowerExpr(expr));
+		return RustPrinterExpr.printRootExpr(RustPrintContext.create(), ctx.lowerExpr(expr));
 	}
 
 	static function emitStmtSrc(stmt:IrExpr, ?extraMods:Array<IrModule>):String {
@@ -304,7 +305,7 @@ class RustBackendTests {
 		var ownership = SymbolOwnershipTable.buildFromIrView(view, TTRust);
 		var ctx = RustAstPipeline.buildDeclCtx(view, ownership);
 		var stmts = ctx.lowerStmts(stmt);
-		return RustPrinterStmt.printBlockToString(stmts);
+		return RustPrinterStmt.printBlockToString(RustPrintContext.create(), stmts);
 	}
 
 	static function emitCrate(modules:Array<IrModule>, ?defines:Array<{key:String, value:String}>):EmitSink {
@@ -454,7 +455,7 @@ class RustBackendTests {
 		var plan = planBuilder.build();
 		var tastProg = RustCompiler.emitProgramViaTast(view, ownership, plan);
 		assert(tastProg.files.length == 1, "RustAstPipeline emits 1 file");
-		var rustSrc = RustPrinterDecl.printFile(tastProg.files[0]);
+		var rustSrc = RustPrinterDecl.printFile(RustPrintContext.create(), tastProg.files[0]);
 		assert(contains(rustSrc, "pub struct Calc"), "RustAstPipeline emits struct Calc");
 		assert(contains(rustSrc, "fn sum()"), "RustAstPipeline emits fn sum");
 		assert(contains(rustSrc, "let acc: i32 = 0;"), "RustMutInferPass keeps read-only acc immutable");
@@ -968,7 +969,7 @@ class RustBackendTests {
 		planBuilder.addModule("demo.StaticArrDemo", false, "src/demo/static_arr_demo.rs");
 		var plan = planBuilder.build();
 		var tastProg = RustCompiler.emitProgramViaTast(view, ownership, plan);
-		var src = RustPrinterDecl.printFile(tastProg.files[0]);
+		var src = RustPrinterDecl.printFile(RustPrintContext.create(), tastProg.files[0]);
 		assert(!contains(src, ".clone().len()"), "static Array length read emits no .clone().len(): " + src);
 		assert(!contains(src, ".clone()["), "static Array index read emits no .clone()[: " + src);
 		assert(contains(src, "STATICARRDEMO_UNITS.len()"), "static Array length read borrows static directly: " + src);
@@ -989,7 +990,7 @@ class RustBackendTests {
 			TTyNamed("", "dyn FnMut(i32) -> bool", []),
 			null
 		);
-		var bcOut = RustPrinterExpr.printRootExpr(borrowClosure);
+		var bcOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), borrowClosure);
 		assert(!contains(bcOut, "move |") && contains(bcOut, "|x: i32| -> bool"), "REBorrowClosure omits move keyword: " + bcOut);
 
 		// 2. Non-escaping local closure + &mut dyn FnMut param + inline predicate rewritten without Rc<RefCell>
@@ -1079,7 +1080,7 @@ class RustBackendTests {
 					case TTyExt(RTRef(false, _, _)): true;
 					case _: false;
 				};
-				fnBody = RustPrinterStmt.printBlockToString(fd.body);
+				fnBody = RustPrinterStmt.printBlockToString(RustPrintContext.create(), fd.body);
 			case _:
 		}
 		assert(paramIsRef, "Read-only Vec param borrowed across REBorrowClosure");
@@ -1098,7 +1099,7 @@ class RustBackendTests {
 			fieldTy,
 			null
 		);
-		var fieldOut = RustPrinterExpr.printRootExpr(fieldExpr);
+		var fieldOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), fieldExpr);
 		if (!prevTl) brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.remove("DEMO_HOLDER");
 		assert(fieldOut == "DEMO_HOLDER.with(|__s| __s.borrow().table.clone())", "static field read projects inside .with closure: " + fieldOut);
 
@@ -1112,7 +1113,7 @@ class RustBackendTests {
 			TTyScalar(TSInt32),
 			null
 		);
-		var strCallOut = RustPrinterExpr.printRootExpr(strCall);
+		var strCallOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), strCall);
 		assert(contains(strCallOut, "&(lower)") && !contains(strCallOut, "lower.clone()"), "str_char_code_at unwraps REClone on place arg: " + strCallOut);
 
 		// 3. REStructEnumMatch skips .clone() on owned rvalue call subject
@@ -1125,7 +1126,7 @@ class RustBackendTests {
 			TTyScalar(TSString),
 			null
 		);
-		var matchOut = RustPrinterExpr.printRootExpr(matchExpr);
+		var matchOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), matchExpr);
 		assert(contains(matchOut, "match demo::compute() {") && !contains(matchOut, "compute().clone()"), "REStructEnumMatch skips .clone() on owned rvalue call: " + matchOut);
 
 		// 4. RustCloneElidePass treats Option is_some / is_none as borrow-only
@@ -1138,7 +1139,7 @@ class RustBackendTests {
 		var elidedStmts = brbr.targets.rust.passes.RustCloneElidePass.runStmts([
 			SExpr(isSomeCall, null)
 		]);
-		var elidedOut = RustPrinterStmt.printBlockToString(elidedStmts);
+		var elidedOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), elidedStmts);
 		assert(contains(elidedOut, "opt.is_some()") && !contains(elidedOut, ".clone()"), "is_some elides receiver REClone: " + elidedOut);
 
 		// 5. RERef borrows direct place field/index expressions without cloning them
@@ -1146,27 +1147,27 @@ class RustBackendTests {
 		var vecTy = TTyArray(TTyScalar(TSString), false);
 		var prepIdent = CoreAst.mkExpr(EIdent("prep"), prepTy, null);
 		var fieldPlace = CoreAst.mkExpr(EField(prepIdent, "clusters"), vecTy, null);
-		var refFieldOut = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, fieldPlace)), TTyExt(RTRef(false, null, vecTy)), null));
+		var refFieldOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, fieldPlace)), TTyExt(RTRef(false, null, vecTy)), null));
 		assert(refFieldOut == "&prep.clusters", "RERef borrows field place without .clone(): " + refFieldOut);
 
-		var refMutFieldOut = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(true, fieldPlace)), TTyExt(RTRef(true, null, vecTy)), null));
+		var refMutFieldOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(true, fieldPlace)), TTyExt(RTRef(true, null, vecTy)), null));
 		assert(refMutFieldOut == "&mut prep.clusters", "RERef mut borrows field place without .clone(): " + refMutFieldOut);
 
 		var idxPlace = CoreAst.mkExpr(EIndex(fieldPlace, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null)), TTyScalar(TSString), null);
-		var refIdxOut = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, idxPlace)), TTyExt(RTRef(false, null, TTyScalar(TSString))), null));
+		var refIdxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, idxPlace)), TTyExt(RTRef(false, null, TTyScalar(TSString))), null));
 		assert(refIdxOut == "&prep.clusters[0]", "RERef borrows index place without .clone(): " + refIdxOut);
 
 		// 6. REClone on direct place field emits single .clone(), never .clone().clone()
-		var cloneFieldOut = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REClone(fieldPlace)), vecTy, null));
+		var cloneFieldOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REClone(fieldPlace)), vecTy, null));
 		assert(cloneFieldOut == "prep.clusters.clone()", "REClone on field emits single .clone(): " + cloneFieldOut);
 
-		var doubleCloneOut = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REClone(fieldPlace)), vecTy, null))), vecTy, null));
+		var doubleCloneOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REClone(fieldPlace)), vecTy, null))), vecTy, null));
 		assert(doubleCloneOut == "prep.clusters.clone()", "Nested REClone on field emits single .clone(): " + doubleCloneOut);
 
 		// 7. RERef on LazyLock static emits &*NAME to deref to &T without cloning
 		var prevLl = brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists("DEMO_DASH");
 		brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.set("DEMO_DASH", true);
-		var llRefOut = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("DEMO_DASH"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), TTyExt(RTRef(false, null, TTyScalar(TSString))), null));
+		var llRefOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("DEMO_DASH"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), TTyExt(RTRef(false, null, TTyScalar(TSString))), null));
 		if (!prevLl) brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.remove("DEMO_DASH");
 		assert(llRefOut == "&*DEMO_DASH", "RERef on LazyLock static emits &*NAME: " + llRefOut);
 
@@ -1184,7 +1185,7 @@ class RustBackendTests {
 			vecTy,
 			null
 		);
-		var spliceOut = RustPrinterExpr.printRootExpr(spliceCall);
+		var spliceOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), spliceCall);
 		assert(contains(spliceOut, "let __splice_len =") && contains(spliceOut, "array_splice(&mut self.slots, __splice_pos, __splice_len)"), "array_splice pre-evaluates overlapping len arg: " + spliceOut);
 
 		// 9. RustAstPipeline.optimizeProgram runs borrow rewrite to fixed point (4-hop chain)
@@ -1247,19 +1248,19 @@ class RustBackendTests {
 			CoreAst.mkExpr(EIdent("now"), TTyScalar(TSInt32), null)
 		));
 		var w = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmt(w, mutAssignStmt);
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, mutAssignStmt);
 		var mutAssignOut = w.finish();
 		assert(contains(mutAssignOut, "self.last_use[idx] = now;") && !contains(mutAssignOut, ".clone()"), "RSMutAssign prints lvalue without cloning Vec field: " + mutAssignOut);
 
 		// 11. EIndex / EField unwrap REClone on direct place receiver
 		var clonedVecField = CoreAst.mkExpr(EExt(REClone(lastUseField)), TTyArray(TTyScalar(TSInt32), false), null);
 		var idxExpr = CoreAst.mkExpr(EIndex(clonedVecField, CoreAst.mkExpr(EIdent("idx"), TTyNamed("usize", "usize", []), null)), TTyScalar(TSInt32), null);
-		var idxOut = RustPrinterExpr.printRootExpr(idxExpr);
+		var idxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), idxExpr);
 		assert(idxOut == "self.last_use[idx]", "EIndex unwraps REClone on place receiver: " + idxOut);
 
 		var clonedObj = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("input"), TTyNamed("In", "In", []), null))), TTyNamed("In", "In", []), null);
 		var fldExpr = CoreAst.mkExpr(EField(clonedObj, "score"), TTyScalar(TSInt32), null);
-		var fldOut = RustPrinterExpr.printRootExpr(fldExpr);
+		var fldOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), fldExpr);
 		assert(fldOut == "input.score", "EField unwraps REClone on place receiver: " + fldOut);
 
 		// 12. EIndex on REStaticMutexGet borrows element without cloning whole static table
@@ -1272,7 +1273,7 @@ class RustBackendTests {
 			TTyScalar(TSInt32),
 			null
 		);
-		var smIdxOut = RustPrinterExpr.printRootExpr(smIdx);
+		var smIdxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), smIdx);
 		brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.remove("MY_TL_TBL");
 		assert(smIdxOut == "MY_TL_TBL.with(|__s| __s.borrow()[b])", "EIndex on thread-local static borrows without cloning table: " + smIdxOut);
 
@@ -1347,7 +1348,7 @@ class RustBackendTests {
 		switch (rewrittenProg.files[0].decls[1]) {
 			case DFunc(f):
 				switch (f.body[0]) {
-					case SReturn(e, _): printedMethodCall = RustPrinterExpr.printRootExpr(e);
+					case SReturn(e, _): printedMethodCall = RustPrinterExpr.printRootExpr(RustPrintContext.create(), e);
 					case _:
 				}
 			case _:
@@ -1357,7 +1358,8 @@ class RustBackendTests {
 		// 14. REMatchArm shadowing a borrowed param preserves & on inner call args
 		var optStrTy = TTyNullable(TTyScalar(TSString));
 		var strTy = TTyScalar(TSString);
-		RustPrinterExpr.borrowedImmutParams.set("val", true);
+		var __ctx1 = RustPrintContext.create();
+		__ctx1.borrowedImmutParams.set("val", true);
 		var matchShadow = CoreAst.mkExpr(
 			EExt(REMatchArm(
 				CoreAst.mkExpr(EIdent("val"), TTyExt(RTRef(false, null, optStrTy)), null),
@@ -1383,8 +1385,8 @@ class RustBackendTests {
 			strTy,
 			null
 		);
-		var matchShadowOut = RustPrinterExpr.printRootExpr(matchShadow);
-		RustPrinterExpr.borrowedImmutParams.remove("val");
+		var matchShadowOut = RustPrinterExpr.printRootExpr(__ctx1, matchShadow);
+		__ctx1.borrowedImmutParams.remove("val");
 		assert(contains(matchShadowOut, "match val { Option::Some(val) => render(val)") && !contains(matchShadowOut, ".clone()"), "REMatchArm borrows Option param directly without clone: " + matchShadowOut);
 
 		// 15. RustBorrowRewritePass disqualifies params compared with == / !=
@@ -1557,7 +1559,7 @@ class RustBackendTests {
 			TTyScalar(TSInt32),
 			null
 		);
-		var roRecvOut = RustPrinterExpr.printRootExpr(roRecv);
+		var roRecvOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), roRecv);
 		assert(roRecvOut == "st.name.len()", "printRootExpr strips redundant .clone() on read-only method receiver: " + roRecvOut);
 
 		var eqClone = CoreAst.mkExpr(
@@ -1568,7 +1570,7 @@ class RustBackendTests {
 			TTyScalar(TSBool),
 			null
 		);
-		var eqCloneOut = RustPrinterExpr.printRootExpr(eqClone);
+		var eqCloneOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), eqClone);
 		assert(eqCloneOut == "d.kind == target", "printRootExpr strips redundant .clone() on == direct place operand: " + eqCloneOut);
 
 		// 21. RustBorrowRewritePass does not insert REClone on Copy Option<f64> match subject
@@ -1605,7 +1607,7 @@ class RustBackendTests {
 		var copyOptAfter = brbr.targets.rust.passes.RustBorrowRewritePass.run(copyOptProg);
 		var copyOptSubjOut = switch (copyOptAfter.files[0].decls[0]) {
 			case DFunc(fn): switch (fn.body[0]) {
-				case SReturn(e, _): RustPrinterExpr.printRootExpr(e);
+				case SReturn(e, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), e);
 				case _: "";
 			};
 			case _: "";
@@ -1661,7 +1663,7 @@ class RustBackendTests {
 		var borrowMatchAfter = brbr.targets.rust.passes.RustAutoClonePass.run(borrowMatchProg);
 		var borrowMatchOut = switch (borrowMatchAfter.files[0].decls[0]) {
 			case DFunc(fn): switch (fn.body[0]) {
-				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(init);
+				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), init);
 				case _: "";
 			};
 			case _: "";
@@ -1739,21 +1741,21 @@ class RustBackendTests {
 		};
 		var optRefMatchOut = switch (optRefAfter.files[0].decls[0]) {
 			case DFunc(fn): switch (fn.body[0]) {
-				case SReturn(e, _): RustPrinterExpr.printRootExpr(e);
+				case SReturn(e, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), e);
 				case _: "";
 			};
 			case _: "";
 		};
 		var optRefCall1Out = switch (optRefAfter.files[0].decls[1]) {
 			case DFunc(fn): switch (fn.body[0]) {
-				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(init);
+				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), init);
 				case _: "";
 			};
 			case _: "";
 		};
 		var optRefCall2Out = switch (optRefAfter.files[0].decls[1]) {
 			case DFunc(fn): switch (fn.body[1]) {
-				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(init);
+				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), init);
 				case _: "";
 			};
 			case _: "";
@@ -1793,7 +1795,7 @@ class RustBackendTests {
 		};
 		var fwdCallOut = switch (fwdAfter.files[0].decls[1]) {
 			case DFunc(fn): switch (fn.body[0]) {
-				case SReturn(e, _): RustPrinterExpr.printRootExpr(e);
+				case SReturn(e, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), e);
 				case _: "";
 			};
 			case _: "";
@@ -1854,7 +1856,7 @@ class RustBackendTests {
 		var shadowAfter = brbr.targets.rust.passes.RustAutoClonePass.run(shadowProg);
 		var shadowMatchOut = switch (shadowAfter.files[0].decls[0]) {
 			case DFunc(fn): switch (fn.body[0]) {
-				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(init);
+				case SLocal(_, _, _, init, _): RustPrinterExpr.printRootExpr(RustPrintContext.create(), init);
 				case _: "";
 			};
 			case _: "";
@@ -1912,12 +1914,12 @@ class RustBackendTests {
 					case SForRange(_, _, _, _, body, _):
 						switch (body[0]) {
 							case SLocal(_, ty, _, init, _):
-								lbCloneInitOut = RustPrinterType.printType(ty) + " = " + RustPrinterExpr.printRootExpr(init);
+								lbCloneInitOut = RustPrinterType.printType(ty) + " = " + RustPrinterExpr.printRootExpr(RustPrintContext.create(), init);
 							case _:
 						}
 						switch (body[1]) {
 							case SAssign(_, _, v, _):
-								lbCloneAssignOut = RustPrinterExpr.printRootExpr(v);
+								lbCloneAssignOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), v);
 							case _:
 						}
 					case _:
@@ -2037,7 +2039,7 @@ class RustBackendTests {
 					r11CtorTy = RustPrinterType.printType(c.ctor.params[0].ty);
 				case DFunc(fn) if (fn.name == "use_helper"):
 					switch (fn.body[0]) {
-						case SReturn(e, _): r11CallOut = RustPrinterExpr.printRootExpr(e);
+						case SReturn(e, _): r11CallOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), e);
 						case _:
 					}
 				case DClass(c) if (c.name == "Worker"):
@@ -2146,7 +2148,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r12After = brbr.targets.rust.passes.RustSharedCellPass.run(r12Prog);
-		var r12Printed = RustPrinterDecl.printFile(r12After.files[0]);
+		var r12Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r12After.files[0]);
 		assert(contains(r12Printed, "std::rc::Rc<std::cell::RefCell<Option<T>>>"), "single-field mutable ref class wrapped in Rc<RefCell<T>>: " + r12Printed);
 		assert(contains(r12Printed, "Self { value: std::rc::Rc::new(std::cell::RefCell::new(None)) }"), "Self struct literal wraps field in Rc::new(RefCell::new(...)): " + r12Printed);
 		assert(contains(r12Printed, "*slot.value.borrow_mut() = None"), "field write uses *slot.value.borrow_mut(): " + r12Printed);
@@ -2226,7 +2228,7 @@ class RustBackendTests {
 				brbr.targets.rust.passes.RustBorrowRewritePass.run(r13Prog)
 			)
 		);
-		var r13Printed = RustPrinterDecl.printFile(r13After.files[0]);
+		var r13Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r13After.files[0]);
 		assert(contains(r13Printed, "(cached).is_some()"), "Std::is_of_type(Option) prints without clone: " + r13Printed);
 		assert(!contains(r13Printed, "(cached.clone()).is_some()"), "Std::is_of_type(Option) must not clone: " + r13Printed);
 		assert(contains(r13Printed, "let __cached_is_none: bool = cached.is_none();"), "hoists is_none() check before match: " + r13Printed);
@@ -2286,7 +2288,7 @@ class RustBackendTests {
 		var r15After = brbr.targets.rust.passes.RustAutoClonePass.run(
 			brbr.targets.rust.passes.RustClosureBorrowPass.run(r15Prog)
 		);
-		var r15Printed = RustPrinterDecl.printFile(r15After.files[0]);
+		var r15Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r15After.files[0]);
 		assert(contains(r15Printed, "&mut dyn FnMut(i32) -> i32"), "static helper rewrites Rc<RefCell<dyn FnMut>> to &mut dyn FnMut: " + r15Printed);
 		assert(contains(r15Printed, "&mut (|i: i32| -> i32"), "call site rewrites move closure to &mut borrow closure: " + r15Printed);
 		assert(!contains(r15Printed, "__self_cap"), "borrow closure must not clone self: " + r15Printed);
@@ -2327,7 +2329,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r16LoopAfter = brbr.targets.rust.passes.RustAutoClonePass.run(r16LoopProg);
-		var r16LoopPrinted = RustPrinterDecl.printFile(r16LoopAfter.files[0]);
+		var r16LoopPrinted = RustPrinterDecl.printFile(RustPrintContext.create(), r16LoopAfter.files[0]);
 		assert(contains(r16LoopPrinted, "dst.push(item);"), "loop-local item moves on last use: " + r16LoopPrinted);
 		assert(!contains(r16LoopPrinted, "dst.push(item.clone());"), "loop-local item must not clone on last use: " + r16LoopPrinted);
 		assert(contains(r16LoopPrinted, "dst.push(outer.clone());"), "outer local must still clone inside loop: " + r16LoopPrinted);
@@ -2371,7 +2373,7 @@ class RustBackendTests {
 			headerComments: [], imports: [], requiredHelpers: [],
 			decls: [DFunc(r16RetOwnedFn), DFunc(r16RetRefFn)]
 		};
-		var r16RetPrinted = RustPrinterDecl.printFile(r16RetFile);
+		var r16RetPrinted = RustPrinterDecl.printFile(RustPrintContext.create(), r16RetFile);
 		assert(contains(r16RetPrinted, "return Some(entry.data);"), "SReturn moves owned local struct field without clone: " + r16RetPrinted);
 		assert(contains(r16RetPrinted, "return Some(entry.data.clone());"), "SReturn clones field on borrowed &Entry param: " + r16RetPrinted);
 
@@ -2428,7 +2430,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r17After = brbr.targets.rust.passes.RustSharedCellPass.run(r17Prog);
-		var r17Printed = RustPrinterDecl.printFile(r17After.files[0]);
+		var r17Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r17After.files[0]);
 		assert(contains(r17Printed, "let __memo_cell = slot.value.clone();"), "memo-slot clones Rc cell handle: " + r17Printed);
 		assert(contains(r17Printed, "let mut __memo_guard = __memo_cell.borrow();"), "memo-slot creates RefCell borrow guard: " + r17Printed);
 		assert(contains(r17Printed, "drop(__memo_guard);"), "memo-slot drops borrow guard before borrow_mut: " + r17Printed);
@@ -2504,7 +2506,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r18After = brbr.targets.rust.passes.RustSharedCellPass.run(r18Prog);
-		var r18Printed = RustPrinterDecl.printFile(r18After.files[0]);
+		var r18Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r18After.files[0]);
 		assert(contains(r18Printed, "let __pred_val_cell = holder.slot.clone();"), "pred memo-slot clones Rc cell handle: " + r18Printed);
 		assert(contains(r18Printed, "let mut __pred_val_guard = __pred_val_cell.borrow();"), "pred memo-slot creates borrow guard: " + r18Printed);
 		assert(contains(r18Printed, "let pred_val: &Item = match &*__pred_val_guard"), "pred memo-slot binds shared ref: " + r18Printed);
@@ -2542,7 +2544,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r19After = brbr.targets.rust.passes.RustSharedCellPass.run(r19Prog);
-		var r19Printed = RustPrinterDecl.printFile(r19After.files[0]);
+		var r19Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r19After.files[0]);
 		assert(contains(r19Printed, "let __memo_cell = slot.value.clone();"), "unrelated &mut must not block memo-slot borrow: " + r19Printed);
 		assert(!contains(r19Printed, ".borrow().clone()"), "unrelated &mut must not leave borrow().clone(): " + r19Printed);
 
@@ -2582,7 +2584,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r20After = brbr.targets.rust.passes.RustSharedCellPass.run(r20Prog);
-		var r20Printed = RustPrinterDecl.printFile(r20After.files[0]);
+		var r20Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r20After.files[0]);
 		assert(contains(r20Printed, "let Option::Some(entry) = self.map.get(&key) else"), "map.get borrow rewrites let-else: " + r20Printed);
 		assert(!contains(r20Printed, ".cloned()"), "map.get borrow removes .cloned(): " + r20Printed);
 		assert(contains(r20Printed, "return Some(entry.val.clone());"), "map.get borrow clones only returned field: " + r20Printed);
@@ -2679,7 +2681,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r24After = brbr.targets.rust.passes.RustImmutableRcPass.run(r24Prog);
-		var r24Printed = RustPrinterDecl.printFile(r24After.files[0]);
+		var r24Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r24After.files[0]);
 		assert(contains(r24Printed, "pub struct ImmRec(std::rc::Rc<ImmRecData>);"), "immutable heavy struct wrapped in Rc<SData>: " + r24Printed);
 		assert(contains(r24Printed, "impl std::ops::Deref for ImmRec"), "immutable heavy struct implements Deref: " + r24Printed);
 		assert(contains(r24Printed, "Self(std::rc::Rc::new(ImmRecData {"), "immutable ctor constructs Rc<SData>: " + r24Printed);
@@ -2775,7 +2777,7 @@ class RustBackendTests {
 			entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
 		};
 		var r27After = brbr.targets.rust.passes.RustImmutableRcPass.run(r27Prog);
-		var r27Printed = RustPrinterDecl.printFile(r27After.files[0]);
+		var r27Printed = RustPrinterDecl.printFile(RustPrintContext.create(), r27After.files[0]);
 		assert(contains(r27Printed, "pub struct StaticImmRec(std::sync::Arc<StaticImmRecData>);"), "static-reachable Send+Sync struct wrapped in Arc<SData>: " + r27Printed);
 		assert(contains(r27Printed, "Self(std::sync::Arc::new(StaticImmRecData {"), "Arc struct ctor constructs Arc<SData>: " + r27Printed);
 		assert(contains(r27Printed, "pub fn __from_data(data: StaticImmRecData) -> Self"), "wrapped struct emits __from_data: " + r27Printed);
@@ -2792,13 +2794,13 @@ class RustBackendTests {
 			CoreAst.mkExpr(EIdent("edge"), r37StrTy, null),
 			CoreAst.mkExpr(ELit(TLString("End")), r37StrTy, null)
 		), r37BoolTy, null);
-		var r37EqPrinted = RustPrinterExpr.printExpr(r37EqExpr);
+		var r37EqPrinted = RustPrinterExpr.printExpr(RustPrintContext.create(), r37EqExpr);
 		assert(contains(r37EqPrinted, "== \"End\""), "string literal equality must avoid .to_string().as_str(): " + r37EqPrinted);
 		assert(!contains(r37EqPrinted, "to_string()"), "string literal equality must not allocate via to_string(): " + r37EqPrinted);
 
 		var r37CmpArg = CoreAst.mkExpr(EIdent("SortedTable::sorted_table_compare_strings"), r37VoidTy, null);
 		var r37MapBuilderCall = CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", "map_builder"), [r37CmpArg]), r37VoidTy, null);
-		var r37MapBuilderPrinted = RustPrinterExpr.printExpr(r37MapBuilderCall);
+		var r37MapBuilderPrinted = RustPrinterExpr.printExpr(RustPrintContext.create(), r37MapBuilderCall);
 		assert(contains(r37MapBuilderPrinted, "sorted_table_compare_rust_str(__a, __b)"), "string table builder must use zero-alloc sorted_table_compare_rust_str: " + r37MapBuilderPrinted);
 		assert(!contains(r37MapBuilderPrinted, "UString::from("), "string table builder must not allocate UString per compare: " + r37MapBuilderPrinted);
 
@@ -2821,7 +2823,7 @@ class RustBackendTests {
 		var r38Push = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), r38VecTy, null), "push"), [CoreAst.mkExpr(EIdent("i"), r38I32Ty, null)]), r37VoidTy, null), null);
 		var r38IncFor = SForRange("i", r38Zero, r38End, true, [r38Push], null);
 		var r38VecForOut = brbr.targets.rust.passes.RustVecOptPass.runStmts([SLocal("v", r38VecTy, TMVar, r38EmptyVec, null), r38IncFor]);
-		var r38VecForStr = RustPrinterStmt.printBlockToString(r38VecForOut);
+		var r38VecForStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r38VecForOut);
 		assert(contains(r38VecForStr, "Vec::with_capacity(") && contains(r38VecForStr, "+ 1"), "inclusive SForRange promotes with_capacity(end + 1): " + r38VecForStr);
 
 		var r38WhileCond = CoreAst.mkExpr(EBinary(TBLtEq, CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), r38End), r37BoolTy, null);
@@ -2831,7 +2833,7 @@ class RustBackendTests {
 			SLocal("i", r38I32Ty, TMVar, r38Zero, null),
 			SWhile(r38WhileCond, [r38Push, r38WhileInc], null)
 		]);
-		var r38WhileStr = RustPrinterStmt.printBlockToString(r38WhileOut);
+		var r38WhileStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r38WhileOut);
 		assert(contains(r38WhileStr, "Vec::with_capacity(") && contains(r38WhileStr, "+ 1"), "while i <= end promotes with_capacity(end + 1): " + r38WhileStr);
 
 		var r38UnwrapMatch = CoreAst.mkExpr(EExt(REMatchArm(
@@ -2841,7 +2843,7 @@ class RustBackendTests {
 				{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), r38StrTy, null)}
 			]
 		)), r38StrTy, null);
-		var r38RefUnwrap = RustPrinterExpr.printExpr(CoreAst.mkExpr(EExt(RERef(false, r38UnwrapMatch)), TTyExt(RTRef(false, null, r38StrTy)), null));
+		var r38RefUnwrap = RustPrinterExpr.printExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, r38UnwrapMatch)), TTyExt(RTRef(false, null, r38StrTy)), null));
 		assert(contains(r38RefUnwrap, "match &opt") && !contains(r38RefUnwrap, ".clone()"), "RERef over Option unwrap match borrows without clone: " + r38RefUnwrap);
 
 		var r38BorrowMatch = CoreAst.mkExpr(EExt(REMatchArm(
@@ -2851,14 +2853,14 @@ class RustBackendTests {
 				{pat: PWildcard, guard: null, value: r38Zero}
 			]
 		)), r38I32Ty, null);
-		var r38BorrowMatchStr = RustPrinterExpr.printExpr(r38BorrowMatch);
+		var r38BorrowMatchStr = RustPrinterExpr.printExpr(RustPrintContext.create(), r38BorrowMatch);
 		assert(contains(r38BorrowMatchStr, "match &opt") && contains(r38BorrowMatchStr, "Helper::score(r)") && !contains(r38BorrowMatchStr, ".clone()"), "REMatchArm borrows Option when Some binding only used by ref: " + r38BorrowMatchStr);
 
 		var r38ConcatExpr = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_concat"], [
 			CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(EIdent("first"), r38I32Ty, null)])), r38VecTy, null),
 			CoreAst.mkExpr(EIdent("future"), r38VecTy, null)
 		])), r38VecTy, null);
-		var r38ConcatStr = RustPrinterExpr.printExpr(r38ConcatExpr);
+		var r38ConcatStr = RustPrinterExpr.printExpr(RustPrintContext.create(), r38ConcatExpr);
 		assert(contains(r38ConcatStr, "Vec::with_capacity(1 + __ac_rest.len())") && contains(r38ConcatStr, "__ac_out.extend(__ac_rest)"), "array_concat(vec![first], rest) avoids temp Vec alloc: " + r38ConcatStr);
 
 		// R39: empty enumName Option unwrap borrow in RERef and EField
@@ -2870,11 +2872,11 @@ class RustBackendTests {
 				{pat: PEnum("", "None", []), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), r38StrTy, null)}
 			]
 		)), r38StrTy, null);
-		var r39RefEmptyEnum = RustPrinterExpr.printExpr(CoreAst.mkExpr(EExt(RERef(false, r39UnwrapEmptyEnum)), TTyExt(RTRef(false, null, r38StrTy)), null));
+		var r39RefEmptyEnum = RustPrinterExpr.printExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, r39UnwrapEmptyEnum)), TTyExt(RTRef(false, null, r38StrTy)), null));
 		assert(contains(r39RefEmptyEnum, "match &opt") && !contains(r39RefEmptyEnum, ".clone()"), "RERef over empty-enumName Option unwrap match borrows without clone: " + r39RefEmptyEnum);
 
 		var r39FieldUnwrap = CoreAst.mkExpr(EField(r39UnwrapEmptyEnum, "leading_natural"), r39F64Ty, null);
-		var r39FieldUnwrapStr = RustPrinterExpr.printExpr(r39FieldUnwrap);
+		var r39FieldUnwrapStr = RustPrinterExpr.printExpr(RustPrintContext.create(), r39FieldUnwrap);
 		assert(contains(r39FieldUnwrapStr, "(match &opt") && contains(r39FieldUnwrapStr, ").leading_natural") && !contains(r39FieldUnwrapStr, ".clone()"), "EField over Option unwrap match borrows without clone: " + r39FieldUnwrapStr);
 
 		var r39BorrowEmptyMatch = CoreAst.mkExpr(EExt(REMatchArm(
@@ -2884,13 +2886,13 @@ class RustBackendTests {
 				{pat: PWildcard, guard: null, value: r38Zero}
 			]
 		)), r38I32Ty, null);
-		var r39BorrowEmptyMatchStr = RustPrinterExpr.printExpr(r39BorrowEmptyMatch);
+		var r39BorrowEmptyMatchStr = RustPrinterExpr.printExpr(RustPrintContext.create(), r39BorrowEmptyMatch);
 		assert(contains(r39BorrowEmptyMatchStr, "match &opt") && contains(r39BorrowEmptyMatchStr, "Helper::score(r)") && !contains(r39BorrowEmptyMatchStr, ".clone()"), "REMatchArm borrows empty-enumName Option when Some binding only used by ref: " + r39BorrowEmptyMatchStr);
 
 		// R40: REClone over non-lvalue field access does not double-clone (.clone().clone())
 		var r40CallExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("Helper", "make"), []), TTyNamed("demo", "Boxed", []), null);
 		var r40FieldExpr = CoreAst.mkExpr(EField(r40CallExpr, "lines"), r38VecTy, null);
-		var r40DoubleCloneStr = RustPrinterExpr.printExpr(CoreAst.mkExpr(EExt(REClone(r40FieldExpr)), r38VecTy, null));
+		var r40DoubleCloneStr = RustPrinterExpr.printExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REClone(r40FieldExpr)), r38VecTy, null));
 		assert(contains(r40DoubleCloneStr, "Helper::make().lines.clone()") && !contains(r40DoubleCloneStr, ".clone().clone()"), "REClone over non-lvalue EField does not emit .clone().clone(): " + r40DoubleCloneStr);
 
 		// R40: SReturn inside a loop moves outer owned non-ref local without cloning
@@ -2908,7 +2910,7 @@ class RustBackendTests {
 			SLocal("lines", r38VecTy, TMVar, r38EmptyVec, null),
 			r40LoopRet
 		]);
-		var r40LoopStr = RustPrinterStmt.printBlockToString(r40LoopOut);
+		var r40LoopStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r40LoopOut);
 		assert(contains(r40LoopStr, "return Ok(lines)") && !contains(r40LoopStr, "lines.clone()"), "SReturn inside SWhile moves outer owned local: " + r40LoopStr);
 
 		var r40AutoFile = brbr.targets.rust.passes.RustAutoClonePass.runFile({
@@ -2935,7 +2937,7 @@ class RustBackendTests {
 			case DFunc(fn): fn.body;
 			case _: [];
 		};
-		var r40AutoLoopStr = RustPrinterStmt.printBlockToString(r40AutoBody);
+		var r40AutoLoopStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r40AutoBody);
 		assert(contains(r40AutoLoopStr, "return Ok(lines)") && !contains(r40AutoLoopStr, "lines.clone()"), "RustAutoClonePass does not re-clone local in SReturn inside SWhile: " + r40AutoLoopStr);
 
 		var r43StrVecTy = TTyArray(r38StrTy, false);
@@ -2950,25 +2952,25 @@ class RustBackendTests {
 			SLocal("edge", r38StrTy, TMConst, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIndex(r43EdgesRef, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r38StrTy, null))), r38StrTy, null), null),
 			SLocal("is_end", r37BoolTy, TMConst, CoreAst.mkExpr(EBinary(TBEq, r43EdgeRef, r43EndLit), r37BoolTy, null), null)
 		]);
-		var r43VecStr = RustPrinterStmt.printBlockToString(r43VecOut);
+		var r43VecStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r43VecOut);
 		assert(contains(r43VecStr, "Vec<&'static str>"), "RustVecOptPass lowers literal-only Vec<String> to Vec<&'static str>: " + r43VecStr);
 		assert(contains(r43VecStr, "edges.push(\"End\")") && contains(r43VecStr, "edge == \"End\""), "RustVecOptPass strips to_string on push and compare: " + r43VecStr);
 		assert(!contains(r43VecStr, ".clone()") && !contains(r43VecStr, ".as_str()"), "RustVecOptPass avoids clone and as_str on &'static str: " + r43VecStr);
 
 		var r44BufRef = CoreAst.mkExpr(EIdent("buf"), r38StrTy, null);
 		var r44LitToStr = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("U+")), r38StrTy, null), "to_string"), []), r38StrTy, null);
-		var r44PushLit = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r44LitToStr]), r37VoidTy, null));
+		var r44PushLit = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r44LitToStr]), r37VoidTy, null));
 		assert(r44PushLit == "buf.push_str(\"U+\")", "push_str strips literal to_string: " + r44PushLit);
 
 		var r44SrcRef = CoreAst.mkExpr(EIdent("src"), r38StrTy, null);
-		var r44RedundRef = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTMethod(r44SrcRef, "to_string"), []), r38StrTy, null))), TTyExt(RTRef(false, null, r38StrTy)), null));
+		var r44RedundRef = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTMethod(r44SrcRef, "to_string"), []), r38StrTy, null))), TTyExt(RTRef(false, null, r38StrTy)), null));
 		assert(r44RedundRef == "&src", "RERef strips redundant to_string on String: " + r44RedundRef);
 
 		var r44SubCall = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_substring"], [r44SrcRef, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null), CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), r38StrTy, null);
-		var r44Fmt = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}{}", [r44LitToStr, r44SubCall])), r38StrTy, null));
+		var r44Fmt = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REFormatMacro("{}{}", [r44LitToStr, r44SubCall])), r38StrTy, null));
 		assert(contains(r44Fmt, "\"U+\"") && !contains(r44Fmt, ".to_string()") && contains(r44Fmt, "str_substring_view"), "format! strips literal to_string and uses str_substring_view: " + r44Fmt);
 
-		var r44EnumStr = RustPrinterDecl.printFile({
+		var r44EnumStr = RustPrinterDecl.printFile(RustPrintContext.create(), {
 			moduleName: "r44_enum",
 			outputPath: "r44_enum.rs",
 			isTest: false,
@@ -2988,52 +2990,51 @@ class RustBackendTests {
 		});
 		assert(contains(r44EnumStr, "pub fn __enum_constructor_str(&self) -> &'static str") && contains(r44EnumStr, "f.write_str(self.__enum_constructor_str())"), "Enum Display::fmt uses zero-alloc __enum_constructor_str: " + r44EnumStr);
 
-		var r45PushSub = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r44SubCall]), r37VoidTy, null));
+		var r45PushSub = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r44SubCall]), r37VoidTy, null));
 		assert(contains(r45PushSub, "str_substring_view") && !contains(r45PushSub, "str_substring("), "push_str lowers str_substring to str_substring_view: " + r45PushSub);
 
 		var r45PolicyRef = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), r38StrTy, null), "policy"), r38StrTy, null);
-		var r45FmtClone = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EExt(REClone(r45PolicyRef)), r38StrTy, null)])), r38StrTy, null));
+		var r45FmtClone = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EExt(REClone(r45PolicyRef)), r38StrTy, null)])), r38StrTy, null));
 		assert(r45FmtClone == "format!(\"{}\", self.policy)", "format! strips redundant clone on non-borrowed arg: " + r45FmtClone);
 
 		var r45ResIdent = CoreAst.mkExpr(EIdent("_boring_res_0"), r38StrTy, null);
-		var r45ResMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(CoreAst.mkExpr(EExt(REClone(r45ResIdent)), r38StrTy, null), [
+		var r45ResMatch = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REMatchArm(CoreAst.mkExpr(EExt(REClone(r45ResIdent)), r38StrTy, null), [
 			{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)}
 		])), r38I32Ty, null));
 		assert(r45ResMatch == "match _boring_res_0 { _ => 0 }", "REMatchArm moves single-use _boring_res_ without clone: " + r45ResMatch);
 
 		var r46CharAtCall = CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_char_at"], [r44SrcRef, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)])), r38StrTy, null);
-		var r46PushChar = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r46CharAtCall]), r37VoidTy, null));
+		var r46PushChar = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(TCTMethod(r44BufRef, "push_str"), [r46CharAtCall]), r37VoidTy, null));
 		assert(contains(r46PushChar, "str_char_at_view") && !contains(r46PushChar, "str_char_at("), "push_str lowers str_char_at to str_char_at_view: " + r46PushChar);
 
-		var r46EqChar = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBEq, r46CharAtCall, CoreAst.mkExpr(ELit(TLString(" ")), r38StrTy, null)), r37BoolTy, null));
+		var r46EqChar = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBEq, r46CharAtCall, CoreAst.mkExpr(ELit(TLString(" ")), r38StrTy, null)), r37BoolTy, null));
 		assert(contains(r46EqChar, "str_char_at_view") && !contains(r46EqChar, "str_char_at("), "string == lowers str_char_at to str_char_at_view: " + r46EqChar);
 
-		var r46SubFind = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r44SubCall, "find"), [CoreAst.mkExpr(ELit(TLString(" ")), r38StrTy, null)]), r38I32Ty, null));
+		var r46SubFind = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(TCTMethod(r44SubCall, "find"), [CoreAst.mkExpr(ELit(TLString(" ")), r38StrTy, null)]), r38I32Ty, null));
 		assert(contains(r46SubFind, "str_substring_view") && !contains(r46SubFind, "str_substring("), "read-only method receiver lowers str_substring to str_substring_view: " + r46SubFind);
 
-		var r46FmtField = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [r45PolicyRef])), r38StrTy, null));
+		var r46FmtField = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REFormatMacro("{}", [r45PolicyRef])), r38StrTy, null));
 		assert(r46FmtField == "format!(\"{}\", self.policy)", "format! borrows EField directly without clone: " + r46FmtField);
 
 		var r46OptRef = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(r38StrTy), null))), TTyNullable(r38StrTy), null);
-		var r46OptMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REStructEnumMatch(r46OptRef, [
+		var r46OptMatch = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REStructEnumMatch(r46OptRef, [
 			{isWildcard: false, enumName: "Option", variantName: "Some", fields: [{name: "0", bind: "ch"}], value: CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("ch"), r38StrTy, null))), r38StrTy, null)},
 			{isWildcard: true, enumName: "", variantName: "", fields: [], value: CoreAst.mkExpr(ELit(TLBool(false)), r37BoolTy, null)}
 		])), r37BoolTy, null));
 		assert(contains(r46OptMatch, "match &ch { Option::Some(ch) =>") && !contains(r46OptMatch, ".clone()"), "REStructEnumMatch borrows Option subject without clone: " + r46OptMatch);
 
-		var r47PrevBorrowed = RustPrinterExpr.borrowedImmutParams;
-		RustPrinterExpr.borrowedImmutParams = ["ch" => true];
-		var r47OptMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(
+		var r47Ctx = RustPrintContext.create();
+		r47Ctx.borrowedImmutParams = ["ch" => true];
+		var r47OptMatch = RustPrinterExpr.printRootExpr(r47Ctx, CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EIdent("ch"), TTyNullable(r38StrTy), null),
 			[
 				{pat: PEnum("Option", "Some", [PBind("ch", false)]), guard: null, value: CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("ch"), r38StrTy, null))), r38StrTy, null)},
 				{pat: PWildcard, guard: null, value: CoreAst.mkExpr(ELit(TLBool(false)), r37BoolTy, null)}
 			]
 		)), r37BoolTy, null));
-		RustPrinterExpr.borrowedImmutParams = r47PrevBorrowed;
 		assert(contains(r47OptMatch, "match ch { Option::Some(ch) =>") && !contains(r47OptMatch, ".clone()"), "REMatchArm borrows Option from borrowedImmutParams without clone: " + r47OptMatch);
 
-		var r47FieldMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(
+		var r47FieldMatch = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ink"), TTyNullable(TTyNamed("Ink", "Ink", [])), null))), TTyNullable(TTyNamed("Ink", "Ink", [])), null),
 			[
 				{pat: PEnum("Option", "Some", [PBind("ink", false)]), guard: null, value: CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("ink"), TTyNamed("Ink", "Ink", []), null), "advance"), r38I32Ty, null)},
@@ -3043,25 +3044,25 @@ class RustBackendTests {
 		assert(contains(r47FieldMatch, "match &ink { Option::Some(ink) => ink.advance") && !contains(r47FieldMatch, ".clone()"), "REMatchArm borrows Option when accessing Copy scalar field: " + r47FieldMatch);
 
 		var r47W = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmt(r47W, SAssign(r44BufRef, TBAdd, r46CharAtCall, null));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), r47W, SAssign(r44BufRef, TBAdd, r46CharAtCall, null));
 		var r47AddStr = StringTools.trim(r47W.finish());
 		assert(contains(r47AddStr, "buf.push_str(crate::boring_rt::str_char_at_view(") && !contains(r47AddStr, "str_char_at("), "String += str_char_at lowers to push_str view: " + r47AddStr);
 
-		var r48ArcExpr = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECast(
+		var r48ArcExpr = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECast(
 			CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyArray(r38I32Ty, false), null),
 			TTyArray(r38I32Ty, true),
 			null
 		), TTyArray(r38I32Ty, true), null));
 		assert(r48ArcExpr == "std::sync::Arc::from([1])", "ECast to Arc<[T]> emits Arc::from([...]) without vec!: " + r48ArcExpr);
 
-		var r48ArcEmpty = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECast(
+		var r48ArcEmpty = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECast(
 			CoreAst.mkExpr(EExt(REVecMacro([])), TTyArray(r38I32Ty, false), null),
 			TTyArray(r38I32Ty, true),
 			null
 		), TTyArray(r38I32Ty, true), null));
 		assert(r48ArcEmpty == "std::sync::Arc::from([])", "ECast empty vec to Arc<[T]> emits Arc::from([]): " + r48ArcEmpty);
 
-		var r48ArcPath = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REPathCall(
+		var r48ArcPath = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REPathCall(
 			["std", "sync", "Arc", "from"],
 			[CoreAst.mkExpr(EExt(REVecMacro([CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyArray(r38I32Ty, false), null)]
 		)), TTyArray(r38I32Ty, true), null));
@@ -3071,7 +3072,7 @@ class RustBackendTests {
 		var r49RefStrTy = TTyExt(RTRef(false, null, TTyScalar(TSString)));
 		assert(RustPrinterType.printType(r49RefStrTy) == "&str", "RTRef(false, TSString) prints as &str");
 
-		var r49RefLit = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ELit(TLString("abc")), TTyScalar(TSString), null))), r49RefStrTy, null));
+		var r49RefLit = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ELit(TLString("abc")), TTyScalar(TSString), null))), r49RefStrTy, null));
 		assert(r49RefLit == "\"abc\"", "RERef on string literal emits literal directly: " + r49RefLit);
 
 		var r49SubCall = CoreAst.mkExpr(EExt(REPathCall(
@@ -3082,32 +3083,31 @@ class RustBackendTests {
 				CoreAst.mkExpr(ELit(TLInt("2", 32, true)), r38I32Ty, null)
 			]
 		)), TTyScalar(TSString), null);
-		var r49RefSub = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, r49SubCall)), r49RefStrTy, null));
+		var r49RefSub = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, r49SubCall)), r49RefStrTy, null));
 		assert(contains(r49RefSub, "str_substring_view(") && !contains(r49RefSub, "str_substring("), "RERef on str_substring emits str_substring_view: " + r49RefSub);
 
 		var r49EnumCtor = CoreAst.mkExpr(ECall(TCTStaticMethod("Type", "enum_constructor"), [CoreAst.mkExpr(EIdent("ev"), TTyNamed("Ev", "Ev", []), null)]), TTyScalar(TSString), null);
-		var r49RefCtor = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(RERef(false, r49EnumCtor)), r49RefStrTy, null));
+		var r49RefCtor = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, r49EnumCtor)), r49RefStrTy, null));
 		assert(r49RefCtor == "(ev).__enum_constructor_str()", "RERef on enum_constructor emits __enum_constructor_str: " + r49RefCtor);
 
-		var r49FmtCtor = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [r49EnumCtor])), TTyScalar(TSString), null));
+		var r49FmtCtor = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REFormatMacro("{}", [r49EnumCtor])), TTyScalar(TSString), null));
 		assert(contains(r49FmtCtor, ".__enum_constructor_str()"), "REFormatMacro on enum_constructor emits __enum_constructor_str: " + r49FmtCtor);
 
 		var r49W = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmt(r49W, SAssign(r44BufRef, TBAdd, r49EnumCtor, null));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), r49W, SAssign(r44BufRef, TBAdd, r49EnumCtor, null));
 		var r49AddCtor = StringTools.trim(r49W.finish());
 		assert(r49AddCtor == "buf.push_str(ev.__enum_constructor_str());", "String += enum_constructor emits push_str(__enum_constructor_str): " + r49AddCtor);
 
-		var r49PrevBorrowedStr = RustPrinterExpr.borrowedStrParams;
-		RustPrinterExpr.borrowedStrParams = ["s" => true];
-		var r49CloneStr = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("s"), r49RefStrTy, null))), TTyScalar(TSString), null));
-		var r49CloneDerefStr = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("s"), r49RefStrTy, null))), TTyScalar(TSString), null))), TTyScalar(TSString), null));
-		RustPrinterExpr.borrowedStrParams = r49PrevBorrowedStr;
+		var r49Ctx = RustPrintContext.create();
+		r49Ctx.borrowedStrParams = ["s" => true];
+		var r49CloneStr = RustPrinterExpr.printRootExpr(r49Ctx, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("s"), r49RefStrTy, null))), TTyScalar(TSString), null));
+		var r49CloneDerefStr = RustPrinterExpr.printRootExpr(r49Ctx, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("s"), r49RefStrTy, null))), TTyScalar(TSString), null))), TTyScalar(TSString), null));
 		assert(r49CloneStr == "s.to_string()", "REClone on borrowed &str emits to_string(): " + r49CloneStr);
 		assert(r49CloneDerefStr == "s.to_string()", "REClone on deref of borrowed &str emits to_string(): " + r49CloneDerefStr);
 
 		// Round 50: REStructLit hoist-before-move & zero-alloc SortedMap/SortedSet &str lookups.
 		var r50RangeTy = TTyNamed("TextRange", "TextRange", []);
-		var r50Struct = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REStructLit(
+		var r50Struct = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REStructLit(
 			"ShapingInputData",
 			[
 				{name: "text", value: CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null)},
@@ -3126,14 +3126,14 @@ class RustBackendTests {
 		assert(contains(r50Struct, "let __sf_2 =") && contains(r50Struct, "text: text,") && contains(r50Struct, "range: range,") && !contains(r50Struct, ".clone()"), "REStructLit hoists borrowing field to avoid cloning moved idents: " + r50Struct);
 
 		var r50MapTy = TTyNamed("SortedMap", "SortedMapTable", [TTyScalar(TSString), r38I32Ty]);
-		var r50MapGet = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(
+		var r50MapGet = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(
 			TCTMethod(CoreAst.mkExpr(EIdent("m"), r50MapTy, null), "get"),
 			[CoreAst.mkExpr(ELit(TLString("key")), TTyScalar(TSString), null)]
 		), TTyNullable(r38I32Ty), null));
 		assert(r50MapGet == "m.get_str(\"key\")", "SortedMapTable::get on string lit emits get_str: " + r50MapGet);
 
 		var r50SetTy = TTyNamed("SortedSet", "SortedSetTable", [TTyScalar(TSString)]);
-		var r50SetHas = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(
+		var r50SetHas = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(
 			TCTMethod(CoreAst.mkExpr(EIdent("st"), r50SetTy, null), "has"),
 			[CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ELit(TLString("k")), TTyScalar(TSString), null))), r49RefStrTy, null)]
 		), r37BoolTy, null));
@@ -3141,7 +3141,7 @@ class RustBackendTests {
 
 		// Round 51: REStructLit hoists borrowing field even when earlier field was wrapped in REClone,
 		// and ignores shadowed Option::Some(id) => id arms; REMatchArm borrows Option with null isMut bind.
-		var r51Struct = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REStructLit(
+		var r51Struct = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REStructLit(
 			"ShapingInputData",
 			[
 				{name: "text", value: CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("text"), TTyScalar(TSString), null))), TTyScalar(TSString), null)},
@@ -3165,7 +3165,7 @@ class RustBackendTests {
 		)), TTyNamed("ShapingInputData", "ShapingInputData", []), null));
 		assert(contains(r51Struct, "let __sf_2 =") && contains(r51Struct, "text: text,") && contains(r51Struct, "range: range,") && !contains(r51Struct, ".clone()"), "R51 REStructLit strips REClone when hoisting later field: " + r51Struct);
 
-		var r51OptMatch = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REMatchArm(
+		var r51OptMatch = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt_ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
 			[
 				{pat: PEnum("Option", "Some", [PBind("ch", null)]), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["ClreqPunctuationPolicies", "is_ascii_point_mark"], [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), r49RefStrTy, null)])), r37BoolTy, null)},
@@ -3175,7 +3175,7 @@ class RustBackendTests {
 		assert(contains(r51OptMatch, "match &opt_ch {") && !contains(r51OptMatch, ".clone()"), "R51 REMatchArm borrows Option with null isMut bind and ref-of-clone: " + r51OptMatch);
 
 		// Round 52: asStrCmpOperand skips .as_str() on borrowed &str (RTRef(_, _, TSString)).
-		var r52StrCmp = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(
+		var r52StrCmp = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(
 			TBEq,
 			CoreAst.mkExpr(EIdent("src"), r49RefStrTy, null),
 			CoreAst.mkExpr(ELit(TLString("abc")), TTyScalar(TSString), null)
@@ -3184,14 +3184,14 @@ class RustBackendTests {
 
 		// Round 53: borrowed &str == literal skips .to_string()/.as_str() and TCTClosure strips __argN clone.
 		var r53RefStrNamedTy = TTyExt(RTRef(false, null, TTyNamed("str", "str", [])));
-		var r53EdgeCmp = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(
+		var r53EdgeCmp = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(
 			TBEq,
 			CoreAst.mkExpr(EIdent("edge"), r53RefStrNamedTy, null),
 			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("End")), TTyScalar(TSString), null), "to_string"), []), TTyScalar(TSString), null)
 		), r37BoolTy, null));
 		assert(r53EdgeCmp == "edge == \"End\"", "R53 &str local equality skips .to_string(): " + r53EdgeCmp);
 
-		var r53ClosureCall = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(
+		var r53ClosureCall = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(
 			TCTClosure(CoreAst.mkExpr(EIdent("__fn_guard"), r15DynFnTy, null)),
 			[CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("__arg0"), TTyScalar(TSString), null))), TTyScalar(TSString), null)]
 		), r38I32Ty, null));
@@ -3203,9 +3203,9 @@ class RustBackendTests {
 			r38I32Ty,
 			null
 		), r38I32Ty, null);
-		var r54GtZero = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBGt, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
+		var r54GtZero = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBGt, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
 		assert(r54GtZero == "!s.is_empty()", "R54 encode_utf16().count() > 0 folds to !s.is_empty(): " + r54GtZero);
-		var r54EqZero = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EBinary(TBEq, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
+		var r54EqZero = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBEq, r54Utf16Count, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null)), r37BoolTy, null));
 		assert(r54EqZero == "s.is_empty()", "R54 encode_utf16().count() == 0 folds to s.is_empty(): " + r54EqZero);
 
 		// Round 55: SWhile hoists Utf16View when loop uses str_char_code_at, and __utf16_len_ otherwise.
@@ -3223,19 +3223,19 @@ class RustBackendTests {
 			]
 		)), r38I32Ty, null);
 		var r55W1 = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmt(r55W1, SWhile(r55Cond, [SLocal("c", r38I32Ty, TMLet, r55CcCall, null)], null));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), r55W1, SWhile(r55Cond, [SLocal("c", r38I32Ty, TMLet, r55CcCall, null)], null));
 		var r55Out1 = r55W1.finish();
 		assert(contains(r55Out1, "let __utf16_source = crate::boring_rt::Utf16View::new(&(source));") && contains(r55Out1, "while i < __utf16_source.len()") && contains(r55Out1, "__utf16_source.char_code_at(i)"), "R55 SWhile hoists Utf16View: " + r55Out1);
 
 		var r55W2 = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmt(r55W2, SWhile(r55Cond, [SExpr(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), null)], null));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), r55W2, SWhile(r55Cond, [SExpr(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), null)], null));
 		var r55Out2 = r55W2.finish();
 		assert(contains(r55Out2, "let __utf16_len_source: i32 = source.encode_utf16().count() as i32;") && contains(r55Out2, "while i < __utf16_len_source"), "R55 SWhile hoists __utf16_len_: " + r55Out2);
 
 		// Round 56: SForRange hoists Utf16View even without encode_utf16 in range end,
 		// and read-only local String field clone aliases to &str.
 		var r56W1 = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmt(r56W1, SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null), CoreAst.mkExpr(EIdent("n"), r38I32Ty, null), false, [SLocal("c", r38I32Ty, TMLet, r55CcCall, null)], null));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), r56W1, SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), r38I32Ty, null), CoreAst.mkExpr(EIdent("n"), r38I32Ty, null), false, [SLocal("c", r38I32Ty, TMLet, r55CcCall, null)], null));
 		var r56Out1 = r56W1.finish();
 		assert(contains(r56Out1, "let __utf16_source = crate::boring_rt::Utf16View::new(&(source));") && contains(r56Out1, "__utf16_source.char_code_at(i)"), "R56 SForRange hoists Utf16View from body char_code_at: " + r56Out1);
 
@@ -3249,7 +3249,7 @@ class RustBackendTests {
 				CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)
 			]
 		)), TTyScalar(TSString), null);
-		RustPrinterStmt.printStmts(r56W2, [
+		RustPrinterStmt.printStmts(RustPrintContext.create(), r56W2, [
 			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
 			SLocal("w", TTyScalar(TSString), TMLet, r56SubCall, null)
 		]);
@@ -3258,7 +3258,7 @@ class RustBackendTests {
 
 		// Round 57: local &str field alias works across REIfExpr and REFormatMacro.
 		var r57W = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmts(r57W, [
+		RustPrinterStmt.printStmts(RustPrintContext.create(), r57W, [
 			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
 			SLocal("w", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REIfExpr(CoreAst.mkExpr(ELit(TLBool(true)), r37BoolTy, null), r56SubCall, CoreAst.mkExpr(ELit(TLString("")), TTyScalar(TSString), null))), TTyScalar(TSString), null), null),
 			SLocal("msg", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), r38I32Ty, null)])), TTyScalar(TSString), null), null)
@@ -3272,26 +3272,25 @@ class RustBackendTests {
 			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("-")), TTyScalar(TSString), null), "to_string"), []), TTyScalar(TSString), null),
 			"as_str"
 		), []), r49RefStrTy, null);
-		var r58AsStrOut = RustPrinterExpr.printRootExpr(r58LitAsStr);
+		var r58AsStrOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), r58LitAsStr);
 		assert(r58AsStrOut == "\"-\"", "R58 literal to_string().as_str() folds to bare literal: " + r58AsStrOut);
 
-		var r58PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r58Ctx = RustPrintContext.create();
 		var r58Immut = new Map<String, Bool>();
 		r58Immut.set("self", true);
-		RustPrinterExpr.borrowedImmutParams = r58Immut;
+		r58Ctx.borrowedImmutParams = r58Immut;
 		var r58W = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmts(r58W, [
+		RustPrinterStmt.printStmts(RustPrintContext.create(), r58W, [
 			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
 			SLocal("w", TTyScalar(TSString), TMLet, r56SubCall, null),
 			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("self"), TTyNamed("Planner", "Planner", []), null), "helper_cuts"), []), TTyScalar(TSVoid), null), null)
 		]);
-		RustPrinterExpr.borrowedImmutParams = r58PrevImmut;
-		var r58Out = r58W.finish();
+				var r58Out = r58W.finish();
 		assert(contains(r58Out, "let text: &str = self.text.as_str();"), "R58 immutable &self allows local &str alias across self method calls: " + r58Out);
 
 		// Round 59: EQualifiedIdent (enum variant) inside local &str alias check
 		var r59W = new brbr.printer.SourceWriter("    ");
-		RustPrinterStmt.printStmts(r59W, [
+		RustPrinterStmt.printStmts(RustPrintContext.create(), r59W, [
 			SLocal("text", TTyScalar(TSString), TMLet, CoreAst.mkExpr(EExt(REClone(r56SelfText)), TTyScalar(TSString), null), null),
 			SLocal("is_w", TTyScalar(TSBool), TMLet, CoreAst.mkExpr(EBinary(TBEq,
 				CoreAst.mkExpr(EIdent("role"), TTyNamed("FontRole", "FontRole", []), null),
@@ -3303,10 +3302,10 @@ class RustBackendTests {
 		assert(contains(r59AliasOut, "let text: &str = self.text.as_str();"), "R59 EQualifiedIdent does not block local &str alias: " + r59AliasOut);
 
 		// Round 59: borrowed &Option<String> match arm calling static fn with &*ch / REBorrowCall(ch, false)
-		var r59PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r59Ctx = RustPrintContext.create();
 		var r59Immut = new Map<String, Bool>();
 		r59Immut.set("ch", true);
-		RustPrinterExpr.borrowedImmutParams = r59Immut;
+		r59Ctx.borrowedImmutParams = r59Immut;
 		var r59OptMatch = CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
 			[
@@ -3324,15 +3323,14 @@ class RustBackendTests {
 				}
 			]
 		)), TTyScalar(TSBool), null);
-		var r59OptOut = RustPrinterExpr.printRootExpr(r59OptMatch);
-		RustPrinterExpr.borrowedImmutParams = r59PrevImmut;
-		assert(contains(r59OptOut, "match ch {") && !contains(r59OptOut, ".clone()"), "R59 borrowed Option<String> match avoids clone: " + r59OptOut);
+		var r59OptOut = RustPrinterExpr.printRootExpr(r59Ctx, r59OptMatch);
+				assert(contains(r59OptOut, "match ch {") && !contains(r59OptOut, ".clone()"), "R59 borrowed Option<String> match avoids clone: " + r59OptOut);
 
 		// Round 60: borrowed &Option<String> match arm calling static fn with &ch.clone() (TCTMethod "clone")
-		var r60PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r60Ctx = RustPrintContext.create();
 		var r60Immut = new Map<String, Bool>();
 		r60Immut.set("ch", true);
-		RustPrinterExpr.borrowedImmutParams = r60Immut;
+		r60Ctx.borrowedImmutParams = r60Immut;
 		var r60OptMatch = CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
 			[
@@ -3350,15 +3348,14 @@ class RustBackendTests {
 				}
 			]
 		)), TTyScalar(TSBool), null);
-		var r60OptOut = RustPrinterExpr.printRootExpr(r60OptMatch);
-		RustPrinterExpr.borrowedImmutParams = r60PrevImmut;
-		assert(contains(r60OptOut, "match ch {") && !contains(r60OptOut, "(*ch).clone()"), "R60 borrowed Option<String> match with TCTMethod clone avoids Option clone: " + r60OptOut);
+		var r60OptOut = RustPrinterExpr.printRootExpr(r60Ctx, r60OptMatch);
+				assert(contains(r60OptOut, "match ch {") && !contains(r60OptOut, "(*ch).clone()"), "R60 borrowed Option<String> match with TCTMethod clone avoids Option clone: " + r60OptOut);
 
 		// Round 61A: borrowed &Option<String> match arm calling static fn with &ch.to_string()
-		var r61PrevImmut = RustPrinterExpr.borrowedImmutParams;
+		var r61Ctx = RustPrintContext.create();
 		var r61Immut = new Map<String, Bool>();
 		r61Immut.set("ch", true);
-		RustPrinterExpr.borrowedImmutParams = r61Immut;
+		r61Ctx.borrowedImmutParams = r61Immut;
 		var r61OptMatch = CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("ch"), TTyNullable(TTyScalar(TSString)), null))), TTyNullable(TTyScalar(TSString)), null),
 			[
@@ -3376,9 +3373,8 @@ class RustBackendTests {
 				}
 			]
 		)), TTyScalar(TSBool), null);
-		var r61OptOut = RustPrinterExpr.printRootExpr(r61OptMatch);
-		RustPrinterExpr.borrowedImmutParams = r61PrevImmut;
-		assert(contains(r61OptOut, "match ch {") && !contains(r61OptOut, "(*ch).clone()"), "R61A borrowed Option<String> match with TCTMethod to_string avoids Option clone: " + r61OptOut);
+		var r61OptOut = RustPrinterExpr.printRootExpr(r61Ctx, r61OptMatch);
+				assert(contains(r61OptOut, "match ch {") && !contains(r61OptOut, "(*ch).clone()"), "R61A borrowed Option<String> match with TCTMethod to_string avoids Option clone: " + r61OptOut);
 
 		// Round 61B: single-push temporary Vec<i32> lowered to stack array [i32; 1]
 		var r61VecTy = TTyNamed("", "Vec", [TTyScalar(TSInt32)]);
@@ -3388,7 +3384,7 @@ class RustBackendTests {
 			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("_sw"), r61VecTy, null), "push"), [CoreAst.mkExpr(ELit(TLInt("42", 32, true)), TTyScalar(TSInt32), null)]), TTyScalar(TSUnit), null), null),
 			SReturn(CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("_sw"), r61VecTy, null), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null)), TTyScalar(TSInt32), null), null)
 		];
-		var r61SwOut = RustPrinterStmt.printBlockToString(r61SwStmts);
+		var r61SwOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r61SwStmts);
 		assert(contains(r61SwOut, "let _sw: [i32; 1] = [42];") && !contains(r61SwOut, "vec![]"), "R61B single-push temp Vec lowers to stack array: " + r61SwOut);
 
 		// Round 61C: local &str field alias is NLL-safe when &mut self happens after last use of alias
@@ -3399,7 +3395,7 @@ class RustBackendTests {
 			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(CoreAst.mkExpr(EIdent("self"), TTyNamed("", "Sess", []), null), true)), TTyNamed("", "Sess", []), null), "mutate"), []), TTyScalar(TSUnit), null), null),
 			SReturn(CoreAst.mkExpr(EIdent("n"), TTyScalar(TSInt32), null), null)
 		];
-		var r61AliasOut = RustPrinterStmt.printBlockToString(r61AliasStmts);
+		var r61AliasOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r61AliasStmts);
 		assert(contains(r61AliasOut, "let text: &str = self.text.as_str();") && !contains(r61AliasOut, "self.text.clone()"), "R61C local &str alias succeeds when &mut self is after last use: " + r61AliasOut);
 
 		// Round 62: read-only local String field clone is inlined when &mut self happens between reads
@@ -3412,7 +3408,7 @@ class RustBackendTests {
 			SLocal("n2", TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("text"), r62StrTy, null), "len"), []), TTyScalar(TSInt32), null), null),
 			SReturn(CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("n1"), TTyScalar(TSInt32), null), CoreAst.mkExpr(EIdent("n2"), TTyScalar(TSInt32), null)), TTyScalar(TSInt32), null), null)
 		];
-		var r62Out = RustPrinterStmt.printBlockToString(r62Stmts);
+		var r62Out = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r62Stmts);
 		assert(!contains(r62Out, "let text") && !contains(r62Out, ".clone()") && contains(r62Out, "self.text.len()"), "R62 read-only String field clone inlined across &mut self: " + r62Out);
 
 		// Round 63: branch-only mutable field clone is lazily initialized with Option::get_or_insert_with
@@ -3427,7 +3423,7 @@ class RustBackendTests {
 			),
 			SReturn(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null), null)
 		];
-		var r63Out = RustPrinterStmt.printBlockToString(r63Stmts);
+		var r63Out = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r63Stmts);
 		assert(contains(r63Out, "let mut __lazy_sess: Option<Sess> = None;") && contains(r63Out, "__lazy_sess.get_or_insert_with(|| self.session.clone())"), "R63 branch-only mutable field clone uses lazy Option init: " + r63Out);
 
 		// Round 64A: bare EField(self, "text") owned String local also triggers read-only &str alias/inlining
@@ -3438,7 +3434,7 @@ class RustBackendTests {
 			SLocal("n", TTyScalar(TSInt32), TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("text"), r64StrTy, null), "len"), []), TTyScalar(TSInt32), null), null),
 			SReturn(CoreAst.mkExpr(EIdent("n"), TTyScalar(TSInt32), null), null)
 		];
-		var r64Out = RustPrinterStmt.printBlockToString(r64Stmts);
+		var r64Out = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r64Stmts);
 		assert(contains(r64Out, "let text: &str = self.text.as_str();") && !contains(r64Out, "self.text.clone()"), "R64A bare EField owned String local aliases to &str: " + r64Out);
 
 		// Round 64B: lazy field clone init skips unrelated ELambda inside branch condition
@@ -3452,20 +3448,20 @@ class RustBackendTests {
 			),
 			SReturn(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), null), null)
 		];
-		var r64bOut = RustPrinterStmt.printBlockToString(r64bStmts);
+		var r64bOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r64bStmts);
 		assert(contains(r64bOut, "let mut __lazy_sess: Option<Sess> = None;"), "R64B lazy field clone handles ELambda in branch condition: " + r64bOut);
 
 		// Round 66A: push_str unwraps REClone on direct field place
 		var r66Buf = CoreAst.mkExpr(EIdent("buf"), r64StrTy, null);
 		var r66Field = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("c"), r64SessTy, null), "display_text"), r64StrTy, null);
-		var r66Push = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(ECall(TCTMethod(r66Buf, "push_str"), [CoreAst.mkExpr(EExt(REClone(r66Field)), r64StrTy, null)]), TTyScalar(TSUnit), null));
+		var r66Push = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(ECall(TCTMethod(r66Buf, "push_str"), [CoreAst.mkExpr(EExt(REClone(r66Field)), r64StrTy, null)]), TTyScalar(TSUnit), null));
 		assert(r66Push == "buf.push_str(&(c.display_text))", "R66A push_str unwraps REClone on field: " + r66Push);
 
 		// Round 66B: format! strips literal .to_string() inside REIfExpr branches
 		var r66Cond = CoreAst.mkExpr(EIdent("t"), TTyScalar(TSBool), null);
 		var r66LitA = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("a")), r64StrTy, null), "to_string"), []), r64StrTy, null);
 		var r66LitB = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("b")), r64StrTy, null), "to_string"), []), r64StrTy, null);
-		var r66Fmt = RustPrinterExpr.printRootExpr(CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EExt(REIfExpr(r66Cond, r66LitA, r66LitB)), r64StrTy, null)])), r64StrTy, null));
+		var r66Fmt = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EExt(REIfExpr(r66Cond, r66LitA, r66LitB)), r64StrTy, null)])), r64StrTy, null));
 		assert(r66Fmt == "format!(\"{}\", if t { \"a\" } else { \"b\" })", "R66B format! strips literal to_string inside REIfExpr: " + r66Fmt);
 
 		// Round 66C: dead mutable local initializer dropped when immediately overwritten by exhaustive Result match
@@ -3486,7 +3482,7 @@ class RustBackendTests {
 			r66Match,
 			SReturn(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null)
 		];
-		var r66cOut = RustPrinterStmt.printBlockToString(r66cStmts);
+		var r66cOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r66cStmts);
 		assert(contains(r66cOut, "let mut shaped: ShapingResult;") && !contains(r66cOut, "ShapingResult::empty()"), "R66C dead mutable init dropped before exhaustive Result match: " + r66cOut);
 
 		// R67A: Dead mutable init dropped before SSwitch Result match with RSMutAssign
@@ -3499,7 +3495,7 @@ class RustBackendTests {
 				{pattern: PEnum("", "Err", [PWildcard]), guard: null, body: [r67ErrMut]}
 			], null, null)
 		], null);
-		var r67aOut = RustPrinterStmt.printBlockToString([
+		var r67aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("shaped", r66ResTy, TMVar, r66DeadInit, null),
 			r67Switch,
 			SReturn(CoreAst.mkExpr(EIdent("shaped"), r66ResTy, null), null)
@@ -3511,14 +3507,14 @@ class RustBackendTests {
 		var r67RoleField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("d"), r66ResTy, null), "role"), r67RoleTy, null);
 		var r67RoleClone = CoreAst.mkExpr(EExt(REClone(r67RoleField)), r67RoleTy, null);
 		var r67EcCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Type", "enum_constructor"), [r67RoleClone]), TTyScalar(TSString), null);
-		var r67bOut = RustPrinterExpr.printRootExpr(r67EcCall);
+		var r67bOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), r67EcCall);
 		assert(r67bOut == "(d.role).__enum_constructor()", "R67B Type.enum_constructor unwraps REClone on direct field: " + r67bOut);
 
 		// R67C: Dead owned String local .to_string() becomes move
 		var r67StrTy = TTyScalar(TSString);
 		var r67BufIdent = CoreAst.mkExpr(EIdent("text_buf"), r67StrTy, null);
 		var r67ToStr = CoreAst.mkExpr(ECall(TCTMethod(r67BufIdent, "to_string"), []), r67StrTy, null);
-		var r67cOut = RustPrinterStmt.printBlockToString([
+		var r67cOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("text_buf", r67StrTy, TMVar, CoreAst.mkExpr(ECall(TCTStaticMethod("String", "new"), []), r67StrTy, null), null),
 			SLocal("buf_str", r67StrTy, TMLet, r67ToStr, null),
 			SReturn(CoreAst.mkExpr(EIdent("buf_str"), r67StrTy, null), null)
@@ -3530,7 +3526,7 @@ class RustBackendTests {
 			{enumName: "Result", variantName: "Ok", fields: [{name: "0", bind: "s"}], isWildcard: false, value: CoreAst.mkExpr(EExt(REBlockUnit([r66OkAssign])), TTyScalar(TSUnit), null)},
 			{enumName: "Result", variantName: "Err", fields: [], isWildcard: true, value: CoreAst.mkExpr(EExt(REBlockUnit([r66ErrAssign])), TTyScalar(TSUnit), null)}
 		])), TTyScalar(TSUnit), null);
-		var r68aOut = RustPrinterStmt.printBlockToString([
+		var r68aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("shaped", r66ResTy, TMVar, r66DeadInit, null),
 			SBlock([
 				SLocal("_subj", TTyNamed("", "Result", [r66ResTy, TTyScalar(TSInt32)]), TMLet, r66Subj, null),
@@ -3542,7 +3538,7 @@ class RustBackendTests {
 
 		// R68B: Type.enum_constructor strips .clone() on direct EField place
 		var r68EcDirect = CoreAst.mkExpr(ECall(TCTStaticMethod("Type", "enum_constructor"), [r67RoleField]), TTyScalar(TSString), null);
-		var r68bOut = RustPrinterExpr.printRootExpr(r68EcDirect);
+		var r68bOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), r68EcDirect);
 		assert(r68bOut == "(d.role).__enum_constructor()", "R68B Type.enum_constructor strips .clone() on direct EField: " + r68bOut);
 
 		// R71: RustImmutableRcPass wraps immutable struct when REBorrowCall(..., true) targets an Rc<RefCell<...>> field
@@ -3605,7 +3601,7 @@ class RustBackendTests {
 
 		// R72A: String push_str unwraps REClone on EField/EIndex/EIdent
 		var r72ClusterField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("cluster"), TTyNamed("", "Cluster", []), null), "display_text"), TTyScalar(TSString), null);
-		var r72aOut = RustPrinterStmt.printBlockToString([
+		var r72aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SAssign(CoreAst.mkExpr(EIdent("text_buf"), TTyScalar(TSString), null), TBAdd, CoreAst.mkExpr(EExt(REClone(r72ClusterField)), TTyScalar(TSString), null), null)
 		]);
 		assert(contains(r72aOut, "text_buf += &(cluster.display_text);") && !contains(r72aOut, ".clone()"), "R72A String += unwraps REClone on EField: " + r72aOut);
@@ -3614,7 +3610,7 @@ class RustBackendTests {
 		var r72StrTy = TTyScalar(TSString);
 		var r72EmptyStr = CoreAst.mkExpr(ECall(TCTStaticMethod("String", "new"), []), r72StrTy, null);
 		var r72RefToStr = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("text_buf"), r72StrTy, null))), r72StrTy, null), "to_string"), []), r72StrTy, null);
-		var r72bOut = RustPrinterStmt.printBlockToString([
+		var r72bOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("text_buf", r72StrTy, TMVar, r72EmptyStr, null),
 			SLocal("buf_str", r72StrTy, TMLet, r72RefToStr, null),
 			SReturn(CoreAst.mkExpr(EIdent("buf_str"), r72StrTy, null), null)
@@ -3639,14 +3635,14 @@ class RustBackendTests {
 			], null)
 		];
 		var r72OptStmts = brbr.targets.rust.passes.RustVecOptPass.runStmts(r72Stmts);
-		var r72cOut = RustPrinterStmt.printBlockToString(r72OptStmts);
+		var r72cOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r72OptStmts);
 		assert(contains(r72cOut, "with_capacity") && contains(r72cOut, "__brbr_cap_out"), "R72C nested flatten loop promoted to Vec::with_capacity: " + r72cOut);
 
 		// R73A: if let Some(x) = x avoids .clone() when x is dead after the if and unused in else
 		var r73GlyphTy = TTyNamed("", "Glyph", []);
 		var r73OptGlyphTy = TTyNullable(r73GlyphTy);
 		var r73IsSome = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("shaped"), r73OptGlyphTy, null), "is_some"), []), TTyScalar(TSBool), null);
-		var r73aOut = RustPrinterStmt.printBlockToString([
+		var r73aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("shaped", r73OptGlyphTy, TMLet, CoreAst.mkExpr(EIdent("src"), r73OptGlyphTy, null), null),
 			SIf(r73IsSome, [SExpr(CoreAst.mkExpr(EIdent("shaped"), r73GlyphTy, null), null)], [SExpr(CoreAst.mkExpr(ELit(TLBool(false)), TTyScalar(TSBool), null), null)], null)
 		]);
@@ -3662,7 +3658,7 @@ class RustBackendTests {
 			{pat: PWildcard, guard: null, value: CoreAst.mkExpr(EArrayLit([]), r73VecGlyphTy, null)}
 		])), r73VecGlyphTy, null);
 		var r73UseCall = SExpr(CoreAst.mkExpr(ECall(TCTStaticMethod("Stage", "use_glyphs"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("glyphs"), r73VecGlyphTy, null))), r73VecGlyphTy, null)]), TTyScalar(TSUnit), null), null);
-		var r73bOut = RustPrinterStmt.printBlockToString([
+		var r73bOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("entry", r73OptVecTy, TMLet, r73GetCall, null),
 			SLocal("glyphs", r73VecGlyphTy, TMLet, r73Match, null),
 			r73UseCall
@@ -3675,14 +3671,14 @@ class RustBackendTests {
 		var r74Zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), null);
 		var r74Len = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("keys"), r74KeysTy, null), "len"), []), CoreAst.int32Type(), null);
 		var r74Put = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("b"), r74BuilderTy, null), "put"), [r74Zero, r74Zero]), TTyScalar(TSUnit), null), null);
-		var r74aOut = RustPrinterStmt.printBlockToString([
+		var r74aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("b", r74BuilderTy, TMVar, CoreAst.mkExpr(ECall(TCTStaticMethod("SortedMapTable", "builder"), []), r74BuilderTy, null), null),
 			SForRange("i", r74Zero, r74Len, false, [r74Put], null)
 		]);
 		assert(contains(r74aOut, "b.reserve((") && contains(r74aOut, ") as usize);"), "R74A SortedMapTableBuilder reserve before 0..len put loop: " + r74aOut);
 
 		// R74B: single-element mutable Vec seed followed by push uses Vec::with_capacity(4)
-		var r74bOut = RustPrinterStmt.printBlockToString([
+		var r74bOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([r74Zero]), r74KeysTy, null), null),
 			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("out"), r74KeysTy, null), "push"), [r74Zero]), TTyScalar(TSUnit), null), null)
 		]);
@@ -3690,7 +3686,7 @@ class RustBackendTests {
 
 		// R82A: SortedMapTableBuilder::reserve emitted when put is in both if/else branches
 		var r82Cond = CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), null);
-		var r82aOut = RustPrinterStmt.printBlockToString([
+		var r82aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("b", r74BuilderTy, TMVar, CoreAst.mkExpr(ECall(TCTStaticMethod("SortedMapTable", "builder"), []), r74BuilderTy, null), null),
 			SForRange("i", r74Zero, r74Len, false, [SIf(r82Cond, [r74Put], [r74Put], null)], null)
 		]);
@@ -3698,7 +3694,7 @@ class RustBackendTests {
 
 		// R82B: filtered Vec::push loop reserves lazily on first match
 		var r82Push = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("out"), r74KeysTy, null), "push"), [r74Zero]), TTyScalar(TSUnit), null), null);
-		var r82bOut = RustPrinterStmt.printBlockToString([
+		var r82bOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r74KeysTy, null), null),
 			SForRange("i", r74Zero, r74Len, false, [SIf(r82Cond, [r82Push], null, null)], null)
 		]);
@@ -3706,7 +3702,7 @@ class RustBackendTests {
 
 		// R84A: empty mutable Vec reserves before 0..len loop even with intervening local
 		var r84Count = CoreAst.mkExpr(ELit(TLInt("4", 32, false)), CoreAst.int32Type(), null);
-		var r84aOut = RustPrinterStmt.printBlockToString([
+		var r84aOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r74KeysTy, null), null),
 			SLocal("count", CoreAst.int32Type(), TMLet, r84Count, null),
 			SForRange("i", r74Zero, CoreAst.mkExpr(EIdent("count"), CoreAst.int32Type(), null), false, [r82Push], null)
@@ -3715,7 +3711,7 @@ class RustBackendTests {
 
 		// R84B: empty mutable Vec reserves slice.len() inside SBlock([let _g1 = &src, for item in _g1 { out.push(...) }])
 		var r84SliceRef = CoreAst.mkExpr(EIdent("src"), r74KeysTy, null);
-		var r84bOut = RustPrinterStmt.printBlockToString([
+		var r84bOut = RustPrinterStmt.printBlockToString(RustPrintContext.create(), [
 			SLocal("out", r74KeysTy, TMVar, CoreAst.mkExpr(EArrayLit([]), r74KeysTy, null), null),
 			SBlock([
 				SLocal("_g1", r74KeysTy, TMLet, r84SliceRef, null),
@@ -3723,6 +3719,175 @@ class RustBackendTests {
 			], null)
 		]);
 		assert(contains(r84bOut, "out.reserve(_g1.len());"), "R84B Vec reserve before SForIter block push loop: " + r84bOut);
+
+		// RM-40a: RowRecord trait impl emitted for Beep struct/record with exact field-name match and no Debug-string splitting;
+		// enum key emits Display; EnumRecord::get_row / fmt_cell / compare_cell use trait bounds (RowRecord / Display / PartialOrd).
+		var rm40EnumDecl:TEnumDecl<RustTyExt> = {
+			fullName: "demo.ColKey",
+			name: "ColKey",
+			visibility: TVPublic,
+			typeParams: [],
+			variants: [
+				{name: "Id", index: 0, fields: [], span: null},
+				{name: "Label", index: 1, fields: [], span: null},
+				{name: "Note", index: 2, fields: [], span: null}
+			],
+			isSealed: true,
+			isIndirect: false,
+			span: null
+		};
+		var rm40StructDecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.RowItem",
+			name: "RowItem",
+			visibility: TVPublic,
+			isValueType: true,
+			isDataClass: true,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				{name: "id", ty: CoreAst.int32Type(), visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null},
+				{name: "label", ty: CoreAst.stringType(), visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null},
+				{name: "note", ty: TTyNullable(CoreAst.stringType()), visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null}
+			],
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var rm40File:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			moduleName: "demo.RowDemo",
+			outputPath: "src/demo/row_demo.rs",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DEnum(rm40EnumDecl), DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(rm40StructDecl)))]
+		};
+		var rm40Ctx = RustPrintContext.create();
+		rm40Ctx.emitBeepEnumImpl = true;
+		RustPrinterDecl.computePartialEqTypes(rm40Ctx, [rm40File]);
+		var rm40Printed = RustPrinterDecl.printFile(rm40Ctx, rm40File);
+		assert(contains(rm40Printed, "impl std::fmt::Display for ColKey"), "RM-40a enum key emits Display: " + rm40Printed);
+		assert(contains(rm40Printed, "impl crate::beep_builtins::RowRecord for RowItem"), "RM-40a struct emits RowRecord impl: " + rm40Printed);
+		assert(contains(rm40Printed, "\"id\" => format!(\"{}\", self.id),"), "RM-40a exact int field match: " + rm40Printed);
+		assert(contains(rm40Printed, "\"label\" => format!(\"{}\", self.label),"), "RM-40a exact string field match: " + rm40Printed);
+		assert(contains(rm40Printed, "\"note\" => match &self.note { Option::Some(__v) => format!(\"{}\", __v), Option::None => String::new() },"), "RM-40a nullable Display field match: " + rm40Printed);
+		assert(!contains(rm40Printed, "split(',')"), "RM-40a never splits Debug string: " + rm40Printed);
+
+		var rm40IrMod = mkMod("demo.BeepRowMod", [
+			IDClass(mkClass(940, ["demo"], "RowItem", [
+				mkFieldVar("label", TString),
+				mkFieldVar("count", TInt(32))
+			], []))
+		]);
+		rm40IrMod.filePath = "demo/BeepRowMod.beep";
+		var rm40Sink = emitCrate([rm40IrMod]);
+		var rm40Bb = rm40Sink.get("src/beep_builtins.rs");
+		assert(rm40Bb != null && contains(rm40Bb, "pub trait RowRecord"), "RM-40a crate emits RowRecord trait in beep_builtins.rs");
+		assert(rm40Bb != null && contains(rm40Bb, "pub fn get_row<R: RowRecord, E: std::fmt::Display>"), "RM-40a get_row uses RowRecord + Display bounds");
+		assert(rm40Bb != null && contains(rm40Bb, "pub fn fmt_cell<X: std::fmt::Display>"), "RM-40a fmt_cell uses Display bound");
+		assert(rm40Bb != null && contains(rm40Bb, "pub fn compare_cell<X: PartialOrd>"), "RM-40a compare_cell uses PartialOrd bound");
+
+		// RM-44a (negative test): non-keyable index expressions arr[f()] and arr[g()] MUST NOT collide on "?"
+		var rm44ArrTy = TTyArray(CoreAst.int32Type(), false);
+		var rm44CallF = CoreAst.mkExpr(ECall(TCTFreeFunc("f", null), []), CoreAst.int32Type(), null);
+		var rm44CallG = CoreAst.mkExpr(ECall(TCTFreeFunc("g", null), []), CoreAst.int32Type(), null);
+		var rm44IdxF = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), rm44ArrTy, null), rm44CallF), CoreAst.int32Type(), null);
+		var rm44IdxG = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), rm44ArrTy, null), rm44CallG), CoreAst.int32Type(), null);
+		var rm44MutCall = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("tmp"), CoreAst.int32Type(), null), "push"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null)]), TTyScalar(TSUnit), null), null);
+		var rm44UnrelatedAssign = SAssign(rm44IdxG, null, CoreAst.mkExpr(EIdent("tmp"), CoreAst.int32Type(), null), null);
+		var rm44Fn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "no_key_collision",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "arr", label: null, ty: rm44ArrTy, isMutable: true, isOptional: false, isInout: false, span: null}],
+			retType: TTyScalar(TSUnit),
+			body: [
+				SLocal("tmp", CoreAst.int32Type(), TMVar, rm44IdxF, null),
+				rm44MutCall,
+				rm44UnrelatedAssign
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rm44Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.KeyCollision",
+				outputPath: "src/demo/key_collision.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(rm44Fn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rm44OutProg = brbr.targets.rust.passes.RustMutInferPass.run(rm44Prog);
+		var rm44OutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rm44OutProg.files[0]);
+		assert(contains(rm44OutSrc, "let __assign_idx = g();") && contains(rm44OutSrc, "arr[__assign_idx] = __assign_val;"), "RM-44a preserves unrelated arr[g()] assignment: " + rm44OutSrc);
+
+		// RM-44b: RustSharedCapturePass recurses into nested expressions (EBinary, REVecMacro, REIfExpr)
+		var rm44bCountIdent = CoreAst.mkExpr(EIdent("count"), CoreAst.int32Type(), null);
+		var rm44bOne = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null);
+		var rm44bInc = CoreAst.mkExpr(EBinary(TBAdd, rm44bCountIdent, rm44bOne), CoreAst.int32Type(), null);
+		var rm44bVec = CoreAst.mkExpr(EExt(REVecMacro([rm44bInc])), TTyArray(CoreAst.int32Type(), false), null);
+		var rm44bNestedCond = CoreAst.mkExpr(EExt(REIfExpr(CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), null), rm44bCountIdent, rm44bOne)), CoreAst.int32Type(), null);
+		var rm44bClosure = CoreAst.mkExpr(
+			EExt(REMoveClosure([], TTyScalar(TSUnit), [
+				SAssign(rm44bCountIdent, null, rm44bNestedCond, null),
+				SExpr(rm44bVec, null)
+			])),
+			TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut()", []))),
+			null
+		);
+		var rm44bFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "nested_capture",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: CoreAst.int32Type(),
+			body: [
+				SLocal("count", CoreAst.int32Type(), TMVar, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), null), null),
+				SLocal("cb", TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut()", []))), TMVar, rm44bClosure, null),
+				SReturn(rm44bCountIdent, null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rm44bProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.NestedCapture",
+				outputPath: "src/demo/nested_capture.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(rm44bFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rm44bOutProg = brbr.targets.rust.passes.RustSharedCapturePass.run(rm44bProg);
+		var rm44bOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rm44bOutProg.files[0]);
+		assert(brbr.targets.rust.passes.RustSharedCapturePass.lastPromotedCount >= 1, "RM-44b promotes captured count local to Rc<RefCell<i32>>");
+		assert(contains(rm44bOutSrc, "vec![*count.borrow() + 1]"), "RM-44b rewrites count inside nested REVecMacro/EBinary: " + rm44bOutSrc);
+		assert(contains(rm44bOutSrc, "if true { *count.borrow() } else { 1 }"), "RM-44b rewrites count inside nested REIfExpr: " + rm44bOutSrc);
 
 	}
 }

@@ -118,47 +118,47 @@ class RustPrinterTests {
 
 	static function testPrecedence(c:RustTestCounts):Void {
 		var castExpr = e(ECast(id("x"), CoreAst.int64Type(), TCNumeric));
-		eq(c, RustPrinterExpr.printRootExpr(e(EUnary(TUNeg, castExpr))), "-(x as i64)", "neg over as");
-		eq(c, RustPrinterExpr.printRootExpr(e(ECast(e(EUnary(TUNeg, id("x"))), CoreAst.int64Type(), TCNumeric))), "-x as i64", "as over neg");
-		eq(c, RustPrinterExpr.printRootExpr(e(EUnary(TUNeg, e(EUnary(TUNeg, id("x")))))), "-(-x)", "neg neg merge");
-		eq(c, RustPrinterExpr.printRootExpr(e(EUnary(TUPlus, e(EUnary(TUPlus, id("x")))))), "+(+x)", "plus plus merge");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EUnary(TUNeg, castExpr))), "-(x as i64)", "neg over as");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ECast(e(EUnary(TUNeg, id("x"))), CoreAst.int64Type(), TCNumeric))), "-x as i64", "as over neg");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EUnary(TUNeg, e(EUnary(TUNeg, id("x")))))), "-(-x)", "neg neg merge");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EUnary(TUPlus, e(EUnary(TUPlus, id("x")))))), "+(+x)", "plus plus merge");
 
 		var addAB = e(EBinary(TBAdd, id("a"), id("b")));
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBMul, addAB, id("c")))), "(a + b) * c", "mul over add");
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBAdd, e(EBinary(TBMul, id("a"), id("b"))), id("c")))), "a * b + c", "add over mul");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBMul, addAB, id("c")))), "(a + b) * c", "mul over add");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBAdd, e(EBinary(TBMul, id("a"), id("b"))), id("c")))), "a * b + c", "add over mul");
 
 		var cmpAB = e(EBinary(TBLt, id("a"), id("b")));
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBLt, cmpAB, id("c")))), "(a < b) < c", "chained cmp");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBLt, cmpAB, id("c")))), "(a < b) < c", "chained cmp");
 
 		var bitOrAB = e(EBinary(TBBitOr, id("a"), id("b")));
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBBitAnd, bitOrAB, id("c")))), "(a | b) & c", "bitand over bitor");
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBShl, bitOrAB, id("c")))), "(a | b) << c", "shl over bitor");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBBitAnd, bitOrAB, id("c")))), "(a | b) & c", "bitand over bitor");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBShl, bitOrAB, id("c")))), "(a | b) << c", "shl over bitor");
 
 		var logOrAB = e(EBinary(TBBoolOr, id("a"), id("b")));
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBBoolAnd, logOrAB, id("c")))), "(a || b) && c", "and over or");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBBoolAnd, logOrAB, id("c")))), "(a || b) && c", "and over or");
 
 		var structLit = e(EExt(REStructLit("Foo", [{name: "a", value: intLit("1")}], null)));
-		eq(c, RustPrinterExpr.printCondExpr(structLit), "(Foo { a: 1 })", "struct lit in PSCond");
-		eq(c, RustPrinterExpr.printRootExpr(structLit), "Foo { a: 1 }", "struct lit in PSRoot");
+		eq(c, RustPrinterExpr.printCondExpr(RustPrintContext.create(), structLit), "(Foo { a: 1 })", "struct lit in PSCond");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), structLit), "Foo { a: 1 }", "struct lit in PSRoot");
 		var recLit = e(ERecordLit("Bar", [{name: "x", value: intLit("2")}]));
-		eq(c, RustPrinterExpr.printCondExpr(recLit), "(Bar { x: 2 })", "record lit in PSCond");
+		eq(c, RustPrinterExpr.printCondExpr(RustPrintContext.create(), recLit), "(Bar { x: 2 })", "record lit in PSCond");
 
 		var lam = e(ELambda(
 			[{name: "x", label: null, ty: CoreAst.int32Type(), isMutable: false, isOptional: false, isInout: false, span: CoreAst.emptySpan()}],
 			CoreAst.int32Type(),
 			TLBExpr(e(EBinary(TBAdd, id("x"), intLit("1"))))
 		));
-		eq(c, RustPrinterExpr.printRootExpr(e(ECall(TCTClosure(lam), [intLit("2")]))), "(|x: i32| x + 1)(2)", "closure callee parens");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ECall(TCTClosure(lam), [intLit("2")]))), "(|x: i32| x + 1)(2)", "closure callee parens");
 
 		var moveLam = e(EExt(REMoveClosure([], null, [SExt(RSExprTail(intLit("9")))])));
-		has(c, RustPrinterExpr.printRootExpr(e(ECall(TCTClosure(moveLam), []))), "(move || {", "move closure callee parens");
+		has(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ECall(TCTClosure(moveLam), []))), "(move || {", "move closure callee parens");
 
 		// Rust generic ambiguity: cast LHS in comparisons must be parenthesized.
 		var lenCast = e(ECast(e(ECall(TCTMethod(id("segments"), "len"), [])), CoreAst.int32Type(), TCNumeric));
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBLt, lenCast, intLit("2")))), "(segments.len() as i32) < 2", "cast lhs lt parens");
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBLtEq, castExpr, intLit("2")))), "(x as i64) <= 2", "cast lhs lte parens");
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBGt, castExpr, intLit("0")))), "(x as i64) > 0", "cast lhs gt parens");
-		eq(c, RustPrinterExpr.printRootExpr(e(EBinary(TBGtEq, castExpr, intLit("0")))), "(x as i64) >= 0", "cast lhs gte parens");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBLt, lenCast, intLit("2")))), "(segments.len() as i32) < 2", "cast lhs lt parens");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBLtEq, castExpr, intLit("2")))), "(x as i64) <= 2", "cast lhs lte parens");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBGt, castExpr, intLit("0")))), "(x as i64) > 0", "cast lhs gt parens");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBGtEq, castExpr, intLit("0")))), "(x as i64) >= 0", "cast lhs gte parens");
 	}
 
 	static function testLiterals(c:RustTestCounts):Void {
@@ -179,29 +179,29 @@ class RustPrinterTests {
 	}
 
 	static function testExprExt(c:RustTestCounts):Void {
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(RERef(false, id("x"))))), "&x", "re ref");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(RERef(true, id("x"))))), "&mut x", "re ref mut");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REDeref(id("p"))))), "*p", "re deref");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REClone(id("s"))))), "s.clone()", "re clone");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(RETryOp(id("res"))))), "res?", "re try op");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(RERcRefCellNew(intLit("0"))))), "std::rc::Rc::new(std::cell::RefCell::new(0))", "re rc refcell new");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REBorrowCall(id("cell"), false)))), "cell.borrow()", "re borrow");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REBorrowCall(id("cell"), true)))), "cell.borrow_mut()", "re borrow mut");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REVecMacro([intLit("1"), intLit("2")])))), "vec![1, 2]", "re vec macro");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(RESliceLit([id("Self::A"), id("Self::B")])))), "&[Self::A, Self::B]", "re slice lit");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REVecWithCapacity(intLit("16"))))), "Vec::with_capacity(16)", "re vec cap");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REFormatMacro("hi {}", [id("n")])))), "format!(\"hi {}\", n)", "re format macro");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(RERef(false, id("x"))))), "&x", "re ref");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(RERef(true, id("x"))))), "&mut x", "re ref mut");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REDeref(id("p"))))), "*p", "re deref");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REClone(id("s"))))), "s.clone()", "re clone");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(RETryOp(id("res"))))), "res?", "re try op");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(RERcRefCellNew(intLit("0"))))), "std::rc::Rc::new(std::cell::RefCell::new(0))", "re rc refcell new");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REBorrowCall(id("cell"), false)))), "cell.borrow()", "re borrow");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REBorrowCall(id("cell"), true)))), "cell.borrow_mut()", "re borrow mut");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REVecMacro([intLit("1"), intLit("2")])))), "vec![1, 2]", "re vec macro");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(RESliceLit([id("Self::A"), id("Self::B")])))), "&[Self::A, Self::B]", "re slice lit");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REVecWithCapacity(intLit("16"))))), "Vec::with_capacity(16)", "re vec cap");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REFormatMacro("hi {}", [id("n")])))), "format!(\"hi {}\", n)", "re format macro");
 		var nestedFmt = e(EExt(REFormatMacro("{}{}", [
 			e(EExt(REFormatMacro("{}{}", [id("a"), id("b")]))),
 			e(EExt(REFormatMacro("{}{}", [id("c"), id("d")])))
 		])));
-		eq(c, RustPrinterExpr.printRootExpr(nestedFmt), "format!(\"{}{}{}{}\", a, b, c, d)", "flattened nested format macro");
-		eq(c, RustPrinterExpr.printRootExpr(e(EField(id("x"), "type"))), "x.r#type", "keyword field access escaped");
-		eq(c, RustPrinterExpr.printRootExpr(e(ERecordLit("Anon", [{name: "type", value: intLit("1")}]))), "Anon { r#type: 1 }", "keyword record lit field escaped");
-		eq(c, RustPrinterExpr.printRootExpr(e(EExt(REStructLit("Anon", [{name: "type", value: intLit("1")}, {name: "match", value: intLit("2")}], null)))), "Anon { r#type: 1, r#match: 2 }", "keyword struct lit fields escaped");
-		eq(c, RustPrinterExpr.printPattern(PRecord([{name: "type", pattern: PBind("k", false)}])), "{ r#type: k }", "keyword record pattern field escaped");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), nestedFmt), "format!(\"{}{}{}{}\", a, b, c, d)", "flattened nested format macro");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EField(id("x"), "type"))), "x.r#type", "keyword field access escaped");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ERecordLit("Anon", [{name: "type", value: intLit("1")}]))), "Anon { r#type: 1 }", "keyword record lit field escaped");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REStructLit("Anon", [{name: "type", value: intLit("1")}, {name: "match", value: intLit("2")}], null)))), "Anon { r#type: 1, r#match: 2 }", "keyword struct lit fields escaped");
+		eq(c, RustPrinterExpr.printPattern(RustPrintContext.create(), PRecord([{name: "type", pattern: PBind("k", false)}])), "{ r#type: k }", "keyword record pattern field escaped");
 		eq(c, 
-			RustPrinterExpr.printRootExpr(e(EExt(REMatchArm(id("v"), [
+			RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REMatchArm(id("v"), [
 				{pat: PEnum("Option", "Some", [PBind("x", false)]), guard: null, value: id("x")},
 				{pat: PWildcard, guard: null, value: intLit("0")}
 			])))),
@@ -209,32 +209,32 @@ class RustPrinterTests {
 			"re match arm"
 		);
 		eq(c, 
-			RustPrinterExpr.printRootExpr(e(EExt(REIfExpr(id("c"), intLit("1"), intLit("2"))))),
+			RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REIfExpr(id("c"), intLit("1"), intLit("2"))))),
 			"if c { 1 } else { 2 }",
 			"re if expr"
 		);
 		eq(c, 
-			RustPrinterExpr.printRootExpr(e(EExt(REStructLit("Pt", [{name: "x", value: intLit("1")}], id("base"))))),
+			RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REStructLit("Pt", [{name: "x", value: intLit("1")}], id("base"))))),
 			"Pt { x: 1, ..base }",
 			"re struct lit spread"
 		);
 		eq(c, 
-			RustPrinterExpr.printRootExpr(e(EExt(REPathCall(["std", "mem", "take"], [id("x")])))),
+			RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REPathCall(["std", "mem", "take"], [id("x")])))),
 			"std::mem::take(x)",
 			"re path call"
 		);
-		has(c, RustPrinterExpr.printRootExpr(e(EExt(REUnsafe([SExpr(id("x"), CoreAst.emptySpan())])))), "unsafe {", "re unsafe");
+		has(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EExt(REUnsafe([SExpr(id("x"), CoreAst.emptySpan())])))), "unsafe {", "re unsafe");
 	}
 
 	static function testStmtAndExt(c:RustTestCounts):Void {
 		var w = new SourceWriter("    ");
-		RustPrinterStmt.printStmt(w, SLocal("x", CoreAst.int32Type(), TMVar, intLit("1"), CoreAst.emptySpan()));
-		RustPrinterStmt.printStmt(w, SExt(RSLetElse(PEnum("Option", "Some", [PBind("v", false)]), id("opt"), [SReturn(null, CoreAst.emptySpan())])));
-		RustPrinterStmt.printStmt(w, SExt(RSMatchArmBlock(PWildcard, null, [SBreak(CoreAst.emptySpan())])));
-		RustPrinterStmt.printStmt(w, SExt(RSMutAssign(id("x"), intLit("2"))));
-		RustPrinterStmt.printStmt(w, SExt(RSLoop([SContinue(CoreAst.emptySpan())])));
-		RustPrinterStmt.printStmt(w, SExt(RSExprTail(id("x"))));
-		RustPrinterStmt.printStmt(w, STryCatch([SExpr(id("f"), CoreAst.emptySpan())], "err", CoreAst.stringType(), [SReturn(null, CoreAst.emptySpan())], null, CoreAst.emptySpan()));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, SLocal("x", CoreAst.int32Type(), TMVar, intLit("1"), CoreAst.emptySpan()));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, SExt(RSLetElse(PEnum("Option", "Some", [PBind("v", false)]), id("opt"), [SReturn(null, CoreAst.emptySpan())])));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, SExt(RSMatchArmBlock(PWildcard, null, [SBreak(CoreAst.emptySpan())])));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, SExt(RSMutAssign(id("x"), intLit("2"))));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, SExt(RSLoop([SContinue(CoreAst.emptySpan())])));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, SExt(RSExprTail(id("x"))));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), w, STryCatch([SExpr(id("f"), CoreAst.emptySpan())], "err", CoreAst.stringType(), [SReturn(null, CoreAst.emptySpan())], null, CoreAst.emptySpan()));
 		var out = w.finish();
 		has(c, out, "let mut x: i32 = 1;", "local mut");
 		has(c, out, "let Option::Some(v) = opt else {", "let else");
@@ -259,7 +259,7 @@ class RustPrinterTests {
 			isOverride: false,
 			span: CoreAst.emptySpan()
 		};
-		RustPrinterDecl.printDecl(w, DExt(RDAttr(RADerive(["Debug"]), DEnum({
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDAttr(RADerive(["Debug"]), DEnum({
 			fullName: "E",
 			name: "E",
 			visibility: TVPublic,
@@ -269,13 +269,13 @@ class RustPrinterTests {
 			isIndirect: false,
 			span: CoreAst.emptySpan()
 		}))));
-		RustPrinterDecl.printDecl(w, DExt(RDImplBlock("Foo", [], [emptyFn], [])));
-		RustPrinterDecl.printDecl(w, DExt(RDTraitImpl("Clone", "Foo", [], [emptyFn])));
-		RustPrinterDecl.printDecl(w, DExt(RDConstDecl("MAX", CoreAst.uint32Type(), intLit("10", 32, false), TVPublic)));
-		RustPrinterDecl.printDecl(w, DExt(RDStaticLazyLock("G1", CoreAst.int32Type(), intLit("1"), RSMImmutableLazy, null)));
-		RustPrinterDecl.printDecl(w, DExt(RDStaticLazyLock("G2", CoreAst.int32Type(), intLit("2"), RSMThreadAffine, null)));
-		RustPrinterDecl.printDecl(w, DExt(RDStaticLazyLock("G3", CoreAst.int32Type(), intLit("3"), RSMThreadSafeShared, 4)));
-		RustPrinterDecl.printDecl(w, DExt(RDModDecl("helpers", true)));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDImplBlock("Foo", [], [emptyFn], [])));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDTraitImpl("Clone", "Foo", [], [emptyFn])));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDConstDecl("MAX", CoreAst.uint32Type(), intLit("10", 32, false), TVPublic)));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDStaticLazyLock("G1", CoreAst.int32Type(), intLit("1"), RSMImmutableLazy, null)));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDStaticLazyLock("G2", CoreAst.int32Type(), intLit("2"), RSMThreadAffine, null)));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDStaticLazyLock("G3", CoreAst.int32Type(), intLit("3"), RSMThreadSafeShared, 4)));
+		RustPrinterDecl.printDecl(RustPrintContext.create(), w, DExt(RDModDecl("helpers", true)));
 		var out = w.finish();
 		has(c, out, "#[derive(Debug)]", "attr decl");
 		has(c, out, "pub enum E {", "enum decl");
@@ -306,7 +306,7 @@ class RustPrinterTests {
 				], CoreAst.emptySpan())
 			]
 		};
-		var out = RustPrinterDecl.printFile(mod);
+		var out = RustPrinterDecl.printFile(RustPrintContext.create(), mod);
 		has(c, out, "// Generated module", "header comment");
 		has(c, out, "use std::fmt;", "sorted import");
 		has(c, out, "pub type MyId = u64;", "type alias");

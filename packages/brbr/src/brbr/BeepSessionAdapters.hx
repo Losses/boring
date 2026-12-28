@@ -81,6 +81,25 @@ typedef SessionAdapterSpec = {
  *
  * Pure Haxe with zero throw/try/catch/unwrap/expect.
  */
+typedef TargetSyntax = {
+	var instExpr:String;
+	var packErrVar:String;
+	var unpackErrVar:String;
+	var packErrRef:String;
+	var unpackErrRef:String;
+	var invokeErrMsg:String;
+	var leadingSigArgs:Array<String>;
+	var typeOf:AdapterScalarKind->String;
+	var defaultOf:AdapterScalarKind->String;
+	var pack:String->String->AdapterScalarKind->Array<Int>->Null<String>->String;
+	var unpack:String->String->AdapterScalarKind->Array<Int>->Null<String>->String;
+	var wrapVmError:String->String;
+	var formatArgName:String->String;
+	var formatSigArg:String->String->String;
+	var emitHeader:SessionAdapterSpec->Array<String>;
+	var emitMethod:SessionAdapterSpec->SessionMethodSpec->Array<String>->Array<String>->{ isResult:Bool, inner:AdapterScalarKind, errKind:AdapterScalarKind }->String->String->String->String->String->Array<String>;
+};
+
 class BeepSessionAdapters {
 	public static inline var MAX_TYPE_DEPTH:Int = 16;
 
@@ -720,217 +739,190 @@ class BeepSessionAdapters {
 	// TypeScript adapter emitter
 	// =========================================================================
 
-	static function tsTypeOf(k:AdapterScalarKind):String {
-		return switch (k) {
-			case ASKBool: "boolean";
-			case ASKI32 | ASKF32 | ASKF64: "number";
-			case ASKI64: "bigint";
-			case ASKVoid: "void";
-			case ASKString: "string";
-			case ASKVmError: "{ readonly message: string }";
-			case ASKOption(inner): "{ readonly tag: \"None\" } | { readonly tag: \"Some\"; readonly value: " + tsTypeOf(inner) + " }";
-			case ASKArray(inner): tsTypeOf(inner) + "[]";
-			case ASKResult(inner, errK):
-				"{ readonly ok: true; readonly value: " + tsTypeOf(inner) + " } | { readonly ok: false; readonly error: " + tsTypeOf(errK) + " }";
-			case ASKRecord(shortName, _, _, _): shortName;
-			case ASKEnum(shortName, _, _, _): shortName;
-			case ASKUnsupported(_): "unknown";
+	static function errExprFor(
+		errKind:AdapterScalarKind,
+		msgExpr:String,
+		wrapVmError:String->String,
+		defaultOf:AdapterScalarKind->String
+	):String {
+		return switch (errKind) {
+			case ASKVmError: wrapVmError(msgExpr);
+			case ASKString: msgExpr;
+			case _: defaultOf(errKind);
 		};
 	}
 
-	static function tsDefaultOf(k:AdapterScalarKind):String {
-		return switch (k) {
-			case ASKBool: "false";
-			case ASKI32 | ASKF32 | ASKF64: "0";
-			case ASKI64: "0n";
-			case ASKString: "\"\"";
-			case ASKVmError: "{ message: \"\" }";
-			case ASKOption(_): "{ tag: \"None\" }";
-			case ASKArray(_): "[]";
-			case ASKResult(_, errK): "{ ok: false, error: " + tsDefaultOf(errK) + " }";
-			case ASKRecord(_, _, _, fields):
-				var ps:Array<String> = [];
-				for (f in fields) ps.push(f.name + ": " + tsDefaultOf(f.kind));
-				"{ " + ps.join(", ") + " }";
-			case ASKEnum(_, _, _, ctors):
-				if (ctors.length == 0) "{ tag: \"\" }"
-				else {
-					var c = ctors[0];
-					if (c.args.length == 0) "{ tag: \"" + c.name + "\" }"
-					else {
-						var ps:Array<String> = ["tag: \"" + c.name + "\""];
-						for (ai in 0...c.args.length) ps.push("v" + ai + ": " + tsDefaultOf(c.args[ai].kind));
-						"{ " + ps.join(", ") + " }";
-					}
+	static function emitAdapterClasses(adapters:Array<SessionAdapterSpec>, syn:TargetSyntax):Array<String> {
+		var lines:Array<String> = [];
+		for (spec in adapters) {
+			for (hl in syn.emitHeader(spec)) lines.push(hl);
+			for (m in spec.methods) {
+				var seq = [0];
+				var rk = unwrapResult(m.retKind);
+				var sigArgs:Array<String> = syn.leadingSigArgs.copy();
+				var packArgs:Array<String> = [];
+				var pErrVar = rk.isResult ? syn.packErrVar : null;
+				for (a in m.args) {
+					var aName = syn.formatArgName(a.name);
+					var aTy = syn.typeOf(a.kind);
+					sigArgs.push(syn.formatSigArg(aName, aTy));
+					packArgs.push(syn.pack(syn.instExpr, aName, a.kind, seq, pErrVar));
 				}
-			case _: "undefined";
+				var retTy = syn.typeOf(m.retKind);
+				var packErrExpr = rk.isResult ? errExprFor(rk.errKind, syn.packErrRef, syn.wrapVmError, syn.defaultOf) : "";
+				var unpackErrExpr = rk.isResult ? errExprFor(rk.errKind, syn.unpackErrRef, syn.wrapVmError, syn.defaultOf) : "";
+				var errFallback = rk.isResult ? errExprFor(rk.errKind, syn.invokeErrMsg, syn.wrapVmError, syn.defaultOf) : "";
+				var unpackExpr = syn.unpack(syn.instExpr, "__s", m.retKind, seq, rk.isResult ? syn.unpackErrVar : null);
+				for (ml in syn.emitMethod(spec, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr)) {
+					lines.push(ml);
+				}
+			}
+			lines.push("}");
+		}
+		return lines;
+	}
+
+	static function typeOfWith(k:AdapterScalarKind, b:String, i32:String, i64:String, f32:String, f64:String, v:String, s:String, e:String, opt:String->String, arr:String->String, res:String->String->String, rec:String->String->String, en:String->String->String, uns:String):String {
+		return switch (k) {
+			case ASKBool: b; case ASKI32: i32; case ASKI64: i64; case ASKF32: f32; case ASKF64: f64;
+			case ASKVoid: v; case ASKString: s; case ASKVmError: e;
+			case ASKOption(inner): opt(typeOfWith(inner, b, i32, i64, f32, f64, v, s, e, opt, arr, res, rec, en, uns));
+			case ASKArray(inner): arr(typeOfWith(inner, b, i32, i64, f32, f64, v, s, e, opt, arr, res, rec, en, uns));
+			case ASKResult(inner, errK): res(typeOfWith(inner, b, i32, i64, f32, f64, v, s, e, opt, arr, res, rec, en, uns), typeOfWith(errK, b, i32, i64, f32, f64, v, s, e, opt, arr, res, rec, en, uns));
+			case ASKRecord(shortName, _, moduleName, _): rec(shortName, moduleName);
+			case ASKEnum(shortName, _, moduleName, _): en(shortName, moduleName);
+			case ASKUnsupported(_): uns;
 		};
 	}
 
-	static function tsPack(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function rec(eVar:String):String {
-			return errVar == null ? "" : " if (" + errVar + " === null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message;";
+	static function emitMethodSkeleton(
+		declLines:Array<String>,
+		isResult:Bool,
+		packErrDecl:String,
+		argsDecl:String,
+		packErrCheck:String,
+		invokeLines:Array<String>,
+		closeLines:Array<String>
+	):Array<String> {
+		var out = declLines.copy();
+		if (isResult) {
+			out.push(packErrDecl);
+			out.push(argsDecl);
+			out.push(packErrCheck);
 		}
+		for (l in invokeLines) out.push(l);
+		for (l in closeLines) out.push(l);
+		return out;
+	}
+
+	static function packTs(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function rec(eVar:String):String return errVar == null ? "" : " if (" + errVar + " === null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message;";
+		inline function wrap(call:String, fb:String):String return "(() => { const _r" + id + " = " + inst + "." + call + "; if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return " + fb + "; })()";
+		inline function slot(tag:Int, lo:String, hi:String, f64:String):String return "{ tag: " + tag + ", lo: " + lo + ", hi: " + hi + ", f64: " + f64 + " }";
 		return switch (k) {
-			case ASKBool: "{ tag: 1, lo: (" + expr + ") ? 1 : 0, hi: 0, f64: 0 }";
-			case ASKI32: "{ tag: 2, lo: (" + expr + ") | 0, hi: 0, f64: 0 }";
-			case ASKI64: "{ tag: 3, lo: Number((" + expr + ") & 0xffffffffn) | 0, hi: Number(((" + expr + ") >> 32n) & 0xffffffffn) | 0, f64: 0 }";
-			case ASKF32: "{ tag: 5, lo: new Int32Array(new Float32Array([" + expr + "]).buffer)[0]!, hi: 0, f64: " + expr + " }";
-			case ASKF64: "{ tag: 6, lo: 0, hi: 0, f64: " + expr + " }";
-			case ASKVoid: "{ tag: 0, lo: 0, hi: 0, f64: 0 }";
-			case ASKString: "(() => { const _r" + id + " = " + inst + ".allocStringSlot(" + expr + "); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; })()";
-			case ASKVmError: "(() => { const _r" + id + " = " + inst + ".allocStringSlot((" + expr + ").message); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; })()";
+			case ASKBool: slot(1, "(" + expr + ") ? 1 : 0", "0", "0");
+			case ASKI32: slot(2, "(" + expr + ") | 0", "0", "0");
+			case ASKI64: slot(3, "Number((" + expr + ") & 0xffffffffn) | 0", "Number(((" + expr + ") >> 32n) & 0xffffffffn) | 0", "0");
+			case ASKF32: slot(5, "new Int32Array(new Float32Array([" + expr + "]).buffer)[0]!", "0", expr);
+			case ASKF64: slot(6, "0", "0", expr);
+			case ASKVoid | ASKUnsupported(_): slot(0, "0", "0", "0");
+			case ASKString: wrap("allocStringSlot(" + expr + ")", slot(0, "0", "0", "0"));
+			case ASKVmError: wrap("allocStringSlot((" + expr + ").message)", slot(0, "0", "0", "0"));
 			case ASKOption(inner):
 				var v = "_o" + id;
-				"(() => { const " + v + " = " + expr + "; if (" + v + ".tag === \"None\") return " + inst + ".allocOptionNoneSlot(); const _s" + id + " = " + inst + ".allocOptionSomeSlot(" + tsPack(inst, v + ".value", inner, seq, errVar) + "); if (_s" + id + ".ok) return _s" + id + ".value;" + rec("_s" + id) + " return " + inst + ".allocOptionNoneSlot(); })()";
+				"(() => { const " + v + " = " + expr + "; if (" + v + ".tag === \"None\") return " + inst + ".allocOptionNoneSlot(); const _s" + id + " = " + inst + ".allocOptionSomeSlot(" + packTs(inst, v + ".value", inner, seq, errVar) + "); if (_s" + id + ".ok) return _s" + id + ".value;" + rec("_s" + id) + " return " + inst + ".allocOptionNoneSlot(); })()";
 			case ASKArray(inner):
 				var v = "_a" + id;
-				"(() => { const " + v + " = (" + expr + ").map((_e" + id + ") => " + tsPack(inst, "_e" + id, inner, seq, errVar) + "); const _r" + id + " = " + inst + ".allocArraySlot(" + v + ", 0); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; })()";
+				"(() => { const " + v + " = (" + expr + ").map((_e" + id + ") => " + packTs(inst, "_e" + id, inner, seq, errVar) + "); const _r" + id + " = " + inst + ".allocArraySlot(" + v + ", 0); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return " + slot(0, "0", "0", "0") + "; })()";
 			case ASKResult(inner, errK):
 				var v = "_rs" + id;
-				"(() => { const " + v + " = " + expr + "; const _r" + id + " = " + v + ".ok ? " + inst + ".allocResultSlot(false, " + tsPack(inst, v + ".value", inner, seq, errVar) + ") : " + inst + ".allocResultSlot(true, " + tsPack(inst, v + ".error", errK, seq, errVar) + "); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; })()";
+				"(() => { const " + v + " = " + expr + "; const _r" + id + " = " + v + ".ok ? " + inst + ".allocResultSlot(false, " + packTs(inst, v + ".value", inner, seq, errVar) + ") : " + inst + ".allocResultSlot(true, " + packTs(inst, v + ".error", errK, seq, errVar) + "); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return " + slot(0, "0", "0", "0") + "; })()";
 			case ASKRecord(_, _, _, fields):
-				var v = "_rc" + id;
-				var fNames:Array<String> = [];
-				var fVals:Array<String> = [];
-				for (f in fields) {
-					fNames.push("\"" + f.name + "\"");
-					fVals.push(tsPack(inst, v + "." + f.name, f.kind, seq, errVar));
-				}
-				"(() => { const " + v + " = " + expr + "; const _r" + id + " = " + inst + ".allocRecordSlot([" + fNames.join(", ") + "], [" + fVals.join(", ") + "]); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; })()";
+				var v = "_rc" + id; var fn:Array<String> = []; var fv:Array<String> = [];
+				for (f in fields) { fn.push("\"" + f.name + "\""); fv.push(packTs(inst, v + "." + f.name, f.kind, seq, errVar)); }
+				"(() => { const " + v + " = " + expr + "; const _r" + id + " = " + inst + ".allocRecordSlot([" + fn.join(", ") + "], [" + fv.join(", ") + "]); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return " + slot(0, "0", "0", "0") + "; })()";
 			case ASKEnum(_, _, _, ctors):
-				var v = "_en" + id;
-				var arms:Array<String> = [];
+				var v = "_en" + id; var arms:Array<String> = [];
 				for (c in ctors) {
-					var pArgs:Array<String> = [];
+					var pa:Array<String> = [];
 					for (ai in 0...c.args.length) {
-						var aName = c.args[ai].name != "" ? c.args[ai].name : ("v" + ai);
-						pArgs.push(tsPack(inst, "(" + v + " as any)." + aName + " ?? (" + v + " as any).v" + ai + " ?? (" + v + " as any)._" + ai, c.args[ai].kind, seq, errVar));
+						var an = c.args[ai].name != "" ? c.args[ai].name : ("v" + ai);
+						pa.push(packTs(inst, "(" + v + " as any)." + an + " ?? (" + v + " as any).v" + ai + " ?? (" + v + " as any)._" + ai, c.args[ai].kind, seq, errVar));
 					}
-					arms.push("if (" + v + ".tag === \"" + c.name + "\") { const _r" + id + " = " + inst + ".allocEnumSlot(" + c.index + ", [" + pArgs.join(", ") + "]); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; }");
+					arms.push("if (" + v + ".tag === \"" + c.name + "\") { const _r" + id + " = " + inst + ".allocEnumSlot(" + c.index + ", [" + pa.join(", ") + "]); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return " + slot(0, "0", "0", "0") + "; }");
 				}
-				"(() => { const " + v + " = " + expr + "; " + arms.join(" ") + " return { tag: 0, lo: 0, hi: 0, f64: 0 }; })()";
-			case ASKUnsupported(_): "{ tag: 0, lo: 0, hi: 0, f64: 0 }";
+				"(() => { const " + v + " = " + expr + "; " + arms.join(" ") + " return " + slot(0, "0", "0", "0") + "; })()";
 		};
 	}
 
-	static function tsUnpack(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function rec(eVar:String):String {
-			return errVar == null ? "" : " if (" + errVar + " === null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message;";
-		}
+	static function unpackTs(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function rec(eVar:String):String return errVar == null ? "" : " if (" + errVar + " === null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message;";
 		return switch (k) {
 			case ASKBool: "((" + slotExpr + ").lo !== 0)";
 			case ASKI32: "((" + slotExpr + ").lo | 0)";
 			case ASKI64: "BigInt.asIntN(64, (BigInt(((" + slotExpr + ").hi) >>> 0) << 32n) | BigInt(((" + slotExpr + ").lo) >>> 0))";
 			case ASKF32: "new Float32Array(new Int32Array([(" + slotExpr + ").lo]).buffer)[0]!";
 			case ASKF64: "(" + slotExpr + ").f64";
-			case ASKVoid: "undefined";
+			case ASKVoid | ASKUnsupported(_): "undefined";
 			case ASKString: "(() => { const _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + "); if (_r" + id + ".ok) return _r" + id + ".value;" + rec("_r" + id) + " return \"\"; })()";
 			case ASKVmError: "(() => { const _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + "); if (_r" + id + ".ok) return { message: _r" + id + ".value };" + rec("_r" + id) + " return { message: \"\" }; })()";
 			case ASKOption(inner):
 				var v = "_os" + id;
-				"(() => { const " + v + " = " + slotExpr + "; if (" + inst + ".isOptionNoneSlot(" + v + ")) return { tag: \"None\" as const }; const _p" + id + " = " + inst + ".readOptionSomeSlot(" + v + "); if (_p" + id + ".ok) return { tag: \"Some\" as const, value: " + tsUnpack(inst, "_p" + id + ".value", inner, seq, errVar) + " };" + rec("_p" + id) + " return { tag: \"None\" as const }; })()";
+				"(() => { const " + v + " = " + slotExpr + "; if (" + inst + ".isOptionNoneSlot(" + v + ")) return { tag: \"None\" as const }; const _p" + id + " = " + inst + ".readOptionSomeSlot(" + v + "); if (_p" + id + ".ok) return { tag: \"Some\" as const, value: " + unpackTs(inst, "_p" + id + ".value", inner, seq, errVar) + " };" + rec("_p" + id) + " return { tag: \"None\" as const }; })()";
 			case ASKArray(inner):
 				var v = "_as" + id;
-				"(() => { const " + v + " = " + slotExpr + "; const _lr" + id + " = " + inst + ".readArrayLen(" + v + "); if (!_lr" + id + ".ok) {" + rec("_lr" + id) + " return []; } const _out" + id + ": " + tsTypeOf(inner) + "[] = []; for (let _k" + id + " = 0; _k" + id + " < _lr" + id + ".value; _k" + id + "++) { const _er" + id + " = " + inst + ".readArrayElem(" + v + ", _k" + id + "); if (_er" + id + ".ok) _out" + id + ".push(" + tsUnpack(inst, "_er" + id + ".value", inner, seq, errVar) + "); else {" + rec("_er" + id) + " } } return _out" + id + "; })()";
+				"(() => { const " + v + " = " + slotExpr + "; const _lr" + id + " = " + inst + ".readArrayLen(" + v + "); if (!_lr" + id + ".ok) {" + rec("_lr" + id) + " return []; } const _out" + id + ": " + tsTypeOf(inner) + "[] = []; for (let _k" + id + " = 0; _k" + id + " < _lr" + id + ".value; _k" + id + "++) { const _er" + id + " = " + inst + ".readArrayElem(" + v + ", _k" + id + "); if (_er" + id + ".ok) _out" + id + ".push(" + unpackTs(inst, "_er" + id + ".value", inner, seq, errVar) + "); else {" + rec("_er" + id) + " } } return _out" + id + "; })()";
 			case ASKResult(inner, errK):
 				var v = "_rss" + id;
-				"(() => { const " + v + " = " + slotExpr + "; const _isErr" + id + " = " + inst + ".isResultErrSlot(" + v + "); if (!_isErr" + id + ".ok) {" + rec("_isErr" + id) + " return { ok: false as const, error: " + tsDefaultOf(errK) + " }; } const _pr" + id + " = " + inst + ".readResultPayload(" + v + "); if (!_pr" + id + ".ok) {" + rec("_pr" + id) + " return { ok: false as const, error: " + tsDefaultOf(errK) + " }; } return _isErr" + id + ".value ? { ok: false as const, error: " + tsUnpack(inst, "_pr" + id + ".value", errK, seq, errVar) + " } : { ok: true as const, value: " + tsUnpack(inst, "_pr" + id + ".value", inner, seq, errVar) + " }; })()";
+				"(() => { const " + v + " = " + slotExpr + "; const _isErr" + id + " = " + inst + ".isResultErrSlot(" + v + "); if (!_isErr" + id + ".ok) {" + rec("_isErr" + id) + " return { ok: false as const, error: " + tsDefaultOf(errK) + " }; } const _pr" + id + " = " + inst + ".readResultPayload(" + v + "); if (!_pr" + id + ".ok) {" + rec("_pr" + id) + " return { ok: false as const, error: " + tsDefaultOf(errK) + " }; } return _isErr" + id + ".value ? { ok: false as const, error: " + unpackTs(inst, "_pr" + id + ".value", errK, seq, errVar) + " } : { ok: true as const, value: " + unpackTs(inst, "_pr" + id + ".value", inner, seq, errVar) + " }; })()";
 			case ASKRecord(_, _, _, fields):
-				var v = "_rcs" + id;
-				var fPairs:Array<String> = [];
-				for (f in fields) {
-					var fi = seq[0];
-					seq[0] = fi + 1;
-					fPairs.push(f.name + ": (() => { const _fr" + fi + " = " + inst + ".readRecordField(" + v + ", \"" + f.name + "\"); if (_fr" + fi + ".ok) return " + tsUnpack(inst, "_fr" + fi + ".value", f.kind, seq, errVar) + ";" + rec("_fr" + fi) + " return " + tsDefaultOf(f.kind) + "; })()");
-				}
-				"(() => { const " + v + " = " + slotExpr + "; return { " + fPairs.join(", ") + " }; })()";
+				var v = "_rcs" + id; var fp:Array<String> = [];
+				for (f in fields) { var fi = seq[0]; seq[0] = fi + 1; fp.push(f.name + ": (() => { const _fr" + fi + " = " + inst + ".readRecordField(" + v + ", \"" + f.name + "\"); if (_fr" + fi + ".ok) return " + unpackTs(inst, "_fr" + fi + ".value", f.kind, seq, errVar) + ";" + rec("_fr" + fi) + " return " + tsDefaultOf(f.kind) + "; })()"); }
+				"(() => { const " + v + " = " + slotExpr + "; return { " + fp.join(", ") + " }; })()";
 			case ASKEnum(_, _, _, ctors):
-				var v = "_ens" + id;
-				var arms:Array<String> = [];
+				var v = "_ens" + id; var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push("if (_t" + id + ".value === " + c.index + ") return { tag: \"" + c.name + "\" as const };");
-					} else {
-						var fPairs:Array<String> = ["tag: \"" + c.name + "\" as const"];
-						for (ai in 0...c.args.length) {
-							var aName = c.args[ai].name != "" ? c.args[ai].name : ("v" + ai);
-							var fi = seq[0];
-							seq[0] = fi + 1;
-							fPairs.push(aName + ": (() => { const _pr" + fi + " = " + inst + ".readEnumPayload(" + v + ", " + ai + "); if (_pr" + fi + ".ok) return " + tsUnpack(inst, "_pr" + fi + ".value", c.args[ai].kind, seq, errVar) + ";" + rec("_pr" + fi) + " return " + tsDefaultOf(c.args[ai].kind) + "; })()");
-						}
-						arms.push("if (_t" + id + ".value === " + c.index + ") return { " + fPairs.join(", ") + " };");
+					if (c.args.length == 0) arms.push("if (_t" + id + ".value === " + c.index + ") return { tag: \"" + c.name + "\" as const };");
+					else {
+						var fp:Array<String> = ["tag: \"" + c.name + "\" as const"];
+						for (ai in 0...c.args.length) { var an = c.args[ai].name != "" ? c.args[ai].name : ("v" + ai); var fi = seq[0]; seq[0] = fi + 1; fp.push(an + ": (() => { const _pr" + fi + " = " + inst + ".readEnumPayload(" + v + ", " + ai + "); if (_pr" + fi + ".ok) return " + unpackTs(inst, "_pr" + fi + ".value", c.args[ai].kind, seq, errVar) + ";" + rec("_pr" + fi) + " return " + tsDefaultOf(c.args[ai].kind) + "; })()"); }
+						arms.push("if (_t" + id + ".value === " + c.index + ") return { " + fp.join(", ") + " };");
 					}
 				}
 				"(() => { const " + v + " = " + slotExpr + "; const _t" + id + " = " + inst + ".readEnumTag(" + v + "); if (_t" + id + ".ok) { " + arms.join(" ") + " } else {" + rec("_t" + id) + " } return " + tsDefaultOf(k) + "; })()";
-			case ASKUnsupported(_): "undefined";
 		};
 	}
 
+	static function tsTypeOf(k:AdapterScalarKind):String return typeOfWith(k, "boolean", "number", "bigint", "number", "number", "void", "string", "{ readonly message: string }", function(t) return "{ readonly tag: \"None\" } | { readonly tag: \"Some\"; readonly value: " + t + " }", function(t) return t + "[]", function(t, e) return "{ readonly ok: true; readonly value: " + t + " } | { readonly ok: false; readonly error: " + e + " }", function(s, _) return s, function(s, _) return s, "unknown");
+	static function tsDefaultOf(k:AdapterScalarKind):String return switch (k) {
+		case ASKBool: "false"; case ASKI32 | ASKF32 | ASKF64: "0"; case ASKI64: "0n"; case ASKString: "\"\"";
+		case ASKVmError: "{ message: \"\" }"; case ASKOption(_): "{ tag: \"None\" }"; case ASKArray(_): "[]";
+		case ASKResult(_, errK): "{ ok: false, error: " + tsDefaultOf(errK) + " }";
+		case ASKRecord(_, _, _, fields): "{ " + [for (f in fields) f.name + ": " + tsDefaultOf(f.kind)].join(", ") + " }";
+		case ASKEnum(_, _, _, ctors):
+			if (ctors.length == 0) "{ tag: \"\" }" else { var c = ctors[0]; if (c.args.length == 0) "{ tag: \"" + c.name + "\" }" else "{ " + ["tag: \"" + c.name + "\""].concat([for (ai in 0...c.args.length) "v" + ai + ": " + tsDefaultOf(c.args[ai].kind)]).join(", ") + " }"; }
+		case _: "undefined";
+	};
+
 	public static function emitTsAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			lines.push("export class " + spec.adapterName + " {");
-			lines.push("  private readonly __inst: __BeepVmPluginInstance;");
-			lines.push("  constructor(inst: __BeepVmPluginInstance) { this.__inst = inst; }");
-			for (m in spec.methods) {
-				var seq = [0];
-				var rk = unwrapResult(m.retKind);
-				var sigArgs:Array<String> = [];
-				var packArgs:Array<String> = [];
-				var pErrVar = rk.isResult ? "__packErr" : null;
-				for (a in m.args) {
-					sigArgs.push(a.name + ": " + tsTypeOf(a.kind));
-					packArgs.push(tsPack("this.__inst", a.name, a.kind, seq, pErrVar));
-				}
-				var retTsTy = tsTypeOf(m.retKind);
-				lines.push("  " + m.name + "(" + sigArgs.join(", ") + "): " + retTsTy + " {");
-				if (rk.isResult) {
-					var packErrExpr = switch (rk.errKind) {
-						case ASKVmError: "{ message: __packErr }";
-						case ASKString: "__packErr";
-						case _: tsDefaultOf(rk.errKind);
-					};
-					var unpackErrExpr = switch (rk.errKind) {
-						case ASKVmError: "{ message: __unpackErr }";
-						case ASKString: "__unpackErr";
-						case _: tsDefaultOf(rk.errKind);
-					};
-					lines.push("    let __packErr: string | null = null;");
-					lines.push("    const __args = [" + packArgs.join(", ") + "];");
-					lines.push("    if (__packErr !== null) return { ok: false, error: " + packErrExpr + " };");
-					lines.push("    const __r = this.__inst.invokeByName(\"" + m.name + "\", __args);");
-					var errFallback = switch (rk.errKind) {
-						case ASKVmError: "{ message: `${__r.error.detailCode}: ${__r.error.message}` }";
-						case ASKString: "`${__r.error.detailCode}: ${__r.error.message}`";
-						case _: tsDefaultOf(rk.errKind);
-					};
-					lines.push("    if (!__r.ok) return { ok: false, error: " + errFallback + " };");
-					lines.push("    const __i = __r.value.slots.top - 1;");
-					lines.push("    const __s = this.__inst.slotAt(__r.value.slots, __i);");
-					lines.push("    let __unpackErr: string | null = null;");
-					lines.push("    const __v = " + tsUnpack("this.__inst", "__s", m.retKind, seq, "__unpackErr") + ";");
-					lines.push("    this.__inst.releaseSlots(__r.value.slots);");
-					lines.push("    if (__unpackErr !== null) return { ok: false, error: " + unpackErrExpr + " };");
-					lines.push("    return __v;");
-				} else {
-					lines.push("    const __r = this.__inst.invokeByName(\"" + m.name + "\", [" + packArgs.join(", ") + "]);");
-					lines.push("    if (!__r.ok) return " + tsDefaultOf(m.retKind) + ";");
-					lines.push("    const __i = __r.value.slots.top - 1;");
-					lines.push("    const __s = this.__inst.slotAt(__r.value.slots, __i);");
-					lines.push("    const __v = " + tsUnpack("this.__inst", "__s", m.retKind, seq) + ";");
-					lines.push("    this.__inst.releaseSlots(__r.value.slots);");
-					lines.push("    return __v;");
-				}
-				lines.push("  }");
-			}
-			lines.push("}");
-		}
-		return lines;
+		return emitAdapterClasses(adapters, {
+			instExpr: "this.__inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__packErr", unpackErrRef: "__unpackErr",
+			invokeErrMsg: "`${__r.error.detailCode}: ${__r.error.message}`", leadingSigArgs: [],
+			typeOf: tsTypeOf, defaultOf: tsDefaultOf, pack: packTs, unpack: unpackTs,
+			wrapVmError: function(m) return "{ message: " + m + " }", formatArgName: function(n) return n, formatSigArg: function(n, t) return n + ": " + t,
+			emitHeader: function(spec) return ["export class " + spec.adapterName + " {", "  private readonly __inst: __BeepVmPluginInstance;", "  constructor(inst: __BeepVmPluginInstance) { this.__inst = inst; }"],
+			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) return emitMethodSkeleton(
+				["  " + m.name + "(" + sigArgs.join(", ") + "): " + retTy + " {"], rk.isResult,
+				"    let __packErr: string | null = null;", "    const __args = [" + packArgs.join(", ") + "];",
+				"    if (__packErr !== null) return { ok: false, error: " + packErrExpr + " };",
+				rk.isResult
+					? ["    const __r = this.__inst.invokeByName(\"" + m.name + "\", __args);", "    if (!__r.ok) return { ok: false, error: " + errFallback + " };", "    const __i = __r.value.slots.top - 1;", "    const __s = this.__inst.slotAt(__r.value.slots, __i);", "    let __unpackErr: string | null = null;", "    const __v = " + unpackExpr + ";", "    this.__inst.releaseSlots(__r.value.slots);", "    if (__unpackErr !== null) return { ok: false, error: " + unpackErrExpr + " };", "    return __v;"]
+					: ["    const __r = this.__inst.invokeByName(\"" + m.name + "\", [" + packArgs.join(", ") + "]);", "    if (!__r.ok) return " + tsDefaultOf(m.retKind) + ";", "    const __i = __r.value.slots.top - 1;", "    const __s = this.__inst.slotAt(__r.value.slots, __i);", "    const __v = " + unpackExpr + ";", "    this.__inst.releaseSlots(__r.value.slots);", "    return __v;"],
+				["  }"]
+			)
+		});
 	}
 
 	public static function emitTsFactoryMethods(adapters:Array<SessionAdapterSpec>):Array<String> {
@@ -948,463 +940,231 @@ class BeepSessionAdapters {
 		return lines;
 	}
 
-	// =========================================================================
-	// Kotlin adapter emitter
-	// =========================================================================
+	static function ktTypeOf(k:AdapterScalarKind):String return typeOfWith(k, "Boolean", "Int", "Long", "Float", "Double", "Unit", "String", "VmError", function(t) return "Option<" + t + ">", function(t) return "MutableList<" + t + ">", function(t, e) return "boring.runtime.BoringResult<" + t + ", " + e + ">", function(s, _) return s, function(s, _) return s, "Any?");
+	static function ktDefaultOf(k:AdapterScalarKind):String return switch (k) {
+		case ASKBool: "false"; case ASKI32: "0"; case ASKI64: "0L"; case ASKF32: "0.0f"; case ASKF64: "0.0"; case ASKVoid: "Unit"; case ASKString: "\"\""; case ASKVmError: "VmError(\"\")";
+		case ASKOption(_): "Option.None"; case ASKArray(_): "mutableListOf()";
+		case ASKResult(_, errK): "boring.runtime.BoringResult.Err(" + ktDefaultOf(errK) + ")";
+		case ASKRecord(sn, _, _, fields): sn + "(" + [for (f in fields) ktDefaultOf(f.kind)].join(", ") + ")";
+		case ASKEnum(sn, _, _, ctors):
+			if (ctors.length == 0) "" else { var c = ctors[0]; if (c.args.length == 0) sn + "." + c.name else sn + "." + c.name + "(" + [for (ca in c.args) ktDefaultOf(ca.kind)].join(", ") + ")"; }
+		case _: "null";
+	};
 
-	static function ktTypeOf(k:AdapterScalarKind):String {
+	static function packKt(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function errBranch(eVar:String, fb:String):String return errVar == null ? "is boring.runtime.BoringResult.Err -> " + fb : "is boring.runtime.BoringResult.Err -> { if (" + errVar + " == null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message; " + fb + " }";
+		inline function slot(tag:Int, lo:String, hi:String, f64:String):String return "beep.VmSavedSlot(" + tag + ", " + lo + ", " + hi + ", " + f64 + ")";
+		inline function wrap(call:String, fb:String):String return "run { val _r" + id + " = " + inst + "." + call + "; when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, fb) + " } }";
 		return switch (k) {
-			case ASKBool: "Boolean";
-			case ASKI32: "Int";
-			case ASKI64: "Long";
-			case ASKF32: "Float";
-			case ASKF64: "Double";
-			case ASKVoid: "Unit";
-			case ASKString: "String";
-			case ASKVmError: "VmError";
-			case ASKOption(inner): "Option<" + ktTypeOf(inner) + ">";
-			case ASKArray(inner): "MutableList<" + ktTypeOf(inner) + ">";
-			case ASKResult(inner, errK): "boring.runtime.BoringResult<" + ktTypeOf(inner) + ", " + ktTypeOf(errK) + ">";
-			case ASKRecord(shortName, _, _, _): shortName;
-			case ASKEnum(shortName, _, _, _): shortName;
-			case ASKUnsupported(_): "Any?";
-		};
-	}
-
-	static function ktDefaultOf(k:AdapterScalarKind):String {
-		return switch (k) {
-			case ASKBool: "false";
-			case ASKI32: "0";
-			case ASKI64: "0L";
-			case ASKF32: "0.0f";
-			case ASKF64: "0.0";
-			case ASKVoid: "Unit";
-			case ASKString: "\"\"";
-			case ASKVmError: "VmError(\"\")";
-			case ASKOption(_): "Option.None";
-			case ASKArray(_): "mutableListOf()";
-			case ASKResult(_, errK): "boring.runtime.BoringResult.Err(" + ktDefaultOf(errK) + ")";
-			case ASKRecord(shortName, _, _, fields):
-				var ps:Array<String> = [];
-				for (f in fields) ps.push(ktDefaultOf(f.kind));
-				shortName + "(" + ps.join(", ") + ")";
-			case ASKEnum(shortName, _, _, ctors):
-				if (ctors.length == 0) ""
-				else {
-					var c = ctors[0];
-					if (c.args.length == 0) shortName + "." + c.name
-					else {
-						var ps:Array<String> = [];
-						for (ca in c.args) ps.push(ktDefaultOf(ca.kind));
-						shortName + "." + c.name + "(" + ps.join(", ") + ")";
-					}
-				}
-			case _: "null";
-		};
-	}
-
-	static function ktPack(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function errBranch(eVar:String, fb:String):String {
-			return errVar == null
-				? "is boring.runtime.BoringResult.Err -> " + fb
-				: "is boring.runtime.BoringResult.Err -> { if (" + errVar + " == null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message; " + fb + " }";
-		}
-		return switch (k) {
-			case ASKBool: "beep.VmSavedSlot(1, if (" + expr + ") 1 else 0, 0, 0.0)";
-			case ASKI32: "beep.VmSavedSlot(2, " + expr + ", 0, 0.0)";
-			case ASKI64: "beep.VmSavedSlot(3, ((" + expr + ") and 0xFFFFFFFFL).toInt(), ((" + expr + ") ushr 32).toInt(), 0.0)";
-			case ASKF32: "beep.VmSavedSlot(5, java.lang.Float.floatToRawIntBits(" + expr + "), 0, (" + expr + ").toDouble())";
-			case ASKF64: "beep.VmSavedSlot(6, 0, 0, " + expr + ")";
-			case ASKVoid: "beep.VmSavedSlot(0, 0, 0, 0.0)";
-			case ASKString: "(when (val _r" + id + " = " + inst + ".allocStringSlot(" + expr + ")) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " })";
-			case ASKVmError: "(when (val _r" + id + " = " + inst + ".allocStringSlot((" + expr + ").message)) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " })";
+			case ASKBool: slot(1, "if (" + expr + ") 1 else 0", "0", "0.0");
+			case ASKI32: slot(2, expr, "0", "0.0");
+			case ASKI64: slot(3, "(" + expr + ").toInt()", "((" + expr + ") ushr 32).toInt()", "0.0");
+			case ASKF32: slot(5, "java.lang.Float.floatToRawIntBits(" + expr + ")", "0", "(" + expr + ").toDouble()");
+			case ASKF64: slot(6, "0", "0", expr);
+			case ASKVoid | ASKUnsupported(_): slot(0, "0", "0", "0.0");
+			case ASKString: wrap("allocStringSlot(" + expr + ")", slot(0, "0", "0", "0.0"));
+			case ASKVmError: wrap("allocStringSlot((" + expr + ").message)", slot(0, "0", "0", "0.0"));
 			case ASKOption(inner):
-				"(when (val _o" + id + " = " + expr + ") { is Option.None -> " + inst + ".allocOptionNoneSlot(); is Option.Some -> when (val _s" + id + " = " + inst + ".allocOptionSomeSlot(" + ktPack(inst, "_o" + id + ".v", inner, seq, errVar) + ")) { is boring.runtime.BoringResult.Ok -> _s" + id + ".value; " + errBranch("_s" + id, inst + ".allocOptionNoneSlot()") + " } })";
+				var v = "_o" + id;
+				"when (val " + v + " = " + expr + ") { is Option.None -> " + inst + ".allocOptionNoneSlot(); is Option.Some -> { val _r" + id + " = " + inst + ".allocOptionSomeSlot(" + packKt(inst, v + ".v", inner, seq, errVar) + "); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, inst + ".allocOptionNoneSlot()") + " } } }";
 			case ASKArray(inner):
-				"(run { val _l" + id + " = (" + expr + ").map { _e" + id + " -> " + ktPack(inst, "_e" + id, inner, seq, errVar) + " }.toMutableList(); when (val _r" + id + " = " + inst + ".allocArraySlot(_l" + id + ", 0)) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " } })";
+				var v = "_a" + id;
+				"run { val " + v + " = (" + expr + ").map { _e" + id + " -> " + packKt(inst, "_e" + id, inner, seq, errVar) + " }.toMutableList(); val _r" + id + " = " + inst + ".allocArraySlot(" + v + ", 0); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, slot(0, "0", "0", "0.0")) + " } }";
 			case ASKResult(inner, errK):
-				"(when (val _rs" + id + " = " + expr + ") { is boring.runtime.BoringResult.Ok -> when (val _r" + id + " = " + inst + ".allocResultSlot(false, " + ktPack(inst, "_rs" + id + ".value", inner, seq, errVar) + ")) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " }; is boring.runtime.BoringResult.Err -> when (val _r" + id + " = " + inst + ".allocResultSlot(true, " + ktPack(inst, "_rs" + id + ".error", errK, seq, errVar) + ")) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " } })";
+				var v = "_rs" + id;
+				"when (val " + v + " = " + expr + ") { is boring.runtime.BoringResult.Ok -> { val _r" + id + " = " + inst + ".allocResultSlot(false, " + packKt(inst, v + ".v", inner, seq, errVar) + "); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, slot(0, "0", "0", "0.0")) + " } }; is boring.runtime.BoringResult.Err -> { val _r" + id + " = " + inst + ".allocResultSlot(true, " + packKt(inst, v + ".error", errK, seq, errVar) + "); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, slot(0, "0", "0", "0.0")) + " } } }";
 			case ASKRecord(_, _, _, fields):
-				var fNames:Array<String> = [];
-				var fVals:Array<String> = [];
-				for (f in fields) {
-					fNames.push("\"" + f.name + "\"");
-					fVals.push(ktPack(inst, "_rc" + id + "." + f.name, f.kind, seq, errVar));
-				}
-				"(run { val _rc" + id + " = " + expr + "; when (val _r" + id + " = " + inst + ".allocRecordSlot(mutableListOf(" + fNames.join(", ") + "), mutableListOf(" + fVals.join(", ") + "))) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " } })";
-			case ASKEnum(shortName, _, _, ctors):
-				var arms:Array<String> = [];
+				var v = "_rc" + id; var fn:Array<String> = []; var fv:Array<String> = [];
+				for (f in fields) { fn.push("\"" + f.name + "\""); fv.push(packKt(inst, v + "." + f.name, f.kind, seq, errVar)); }
+				"run { val " + v + " = " + expr + "; val _r" + id + " = " + inst + ".allocRecordSlot(mutableListOf(" + fn.join(", ") + "), mutableListOf(" + fv.join(", ") + ")); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, slot(0, "0", "0", "0.0")) + " } }";
+			case ASKEnum(sn, _, _, ctors):
+				var v = "_en" + id; var arms:Array<String> = [];
 				for (c in ctors) {
-					var pArgs:Array<String> = [];
-					for (ai in 0...c.args.length) {
-						var aName = c.args[ai].name != "" ? c.args[ai].name : ("p" + ai);
-						pArgs.push(ktPack(inst, "_en" + id + "." + aName, c.args[ai].kind, seq, errVar));
-					}
-					var pList = pArgs.length == 0 ? "mutableListOf()" : "mutableListOf(" + pArgs.join(", ") + ")";
-					arms.push("is " + shortName + "." + c.name + " -> when (val _r" + id + " = " + inst + ".allocEnumSlot(" + c.index + ", " + pList + ")) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "beep.VmSavedSlot(0, 0, 0, 0.0)") + " }");
+					var pa:Array<String> = [for (ai in 0...c.args.length) packKt(inst, v + "." + (c.args[ai].name != "" ? c.args[ai].name : ("v" + ai)), c.args[ai].kind, seq, errVar)];
+					var al = pa.length == 0 ? "mutableListOf()" : "mutableListOf(" + pa.join(", ") + ")";
+					arms.push("is " + sn + "." + c.name + " -> { val _r" + id + " = " + inst + ".allocEnumSlot(" + c.index + ", " + al + "); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, slot(0, "0", "0", "0.0")) + " } }");
 				}
-				"(when (val _en" + id + " = " + expr + ") { " + arms.join("; ") + " })";
-			case ASKUnsupported(_): "beep.VmSavedSlot(0, 0, 0, 0.0)";
+				"when (val " + v + " = " + expr + ") { " + arms.join("; ") + " }";
 		};
 	}
 
-	static function ktUnpack(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function errBranch(eVar:String, fb:String):String {
-			return errVar == null
-				? "is boring.runtime.BoringResult.Err -> " + fb
-				: "is boring.runtime.BoringResult.Err -> { if (" + errVar + " == null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message; " + fb + " }";
-		}
-		inline function rec(eVar:String):String {
-			return errVar == null ? "" : " if (" + errVar + " == null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message;";
-		}
+	static function unpackKt(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function errBranch(eVar:String, fb:String):String return errVar == null ? "is boring.runtime.BoringResult.Err -> " + fb : "is boring.runtime.BoringResult.Err -> { if (" + errVar + " == null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message; " + fb + " }";
+		inline function rec(eVar:String):String return errVar == null ? "" : " if (" + errVar + " == null) " + errVar + " = " + eVar + ".error.detailCode + \": \" + " + eVar + ".error.message;";
 		return switch (k) {
-			case ASKBool: "(" + slotExpr + ").lo != 0";
+			case ASKBool: "((" + slotExpr + ").lo != 0)";
 			case ASKI32: "(" + slotExpr + ").lo";
-			case ASKI64: "((((" + slotExpr + ").hi.toLong() and 0xFFFFFFFFL) shl 32) or ((" + slotExpr + ").lo.toLong() and 0xFFFFFFFFL))";
+			case ASKI64: "((((" + slotExpr + ").hi.toLong()) shl 32) or ((" + slotExpr + ").lo.toLong() and 0xffffffffL))";
 			case ASKF32: "java.lang.Float.intBitsToFloat((" + slotExpr + ").lo)";
 			case ASKF64: "(" + slotExpr + ").f64";
 			case ASKVoid: "Unit";
-			case ASKString: "(when (val _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + ")) { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "\"\"") + " })";
-			case ASKVmError: "(when (val _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + ")) { is boring.runtime.BoringResult.Ok -> VmError(_r" + id + ".value); " + errBranch("_r" + id, "VmError(\"\")") + " })";
+			case ASKUnsupported(_): "null";
+			case ASKString: "run { val _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + "); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> _r" + id + ".value; " + errBranch("_r" + id, "\"\"") + " } }";
+			case ASKVmError: "run { val _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + "); when (_r" + id + ") { is boring.runtime.BoringResult.Ok -> VmError(_r" + id + ".value); " + errBranch("_r" + id, "VmError(\"\")") + " } }";
 			case ASKOption(inner):
-				"(run { val _os" + id + " = " + slotExpr + "; if (" + inst + ".isOptionNoneSlot(_os" + id + ")) Option.None else when (val _p" + id + " = " + inst + ".readOptionSomeSlot(_os" + id + ")) { is boring.runtime.BoringResult.Ok -> Option.Some(" + ktUnpack(inst, "_p" + id + ".value", inner, seq, errVar) + "); " + errBranch("_p" + id, "Option.None") + " } })";
+				var v = "_os" + id;
+				"run { val " + v + " = " + slotExpr + "; if (" + inst + ".isOptionNoneSlot(" + v + ")) Option.None else { val _p" + id + " = " + inst + ".readOptionSomeSlot(" + v + "); when (_p" + id + ") { is boring.runtime.BoringResult.Ok -> Option.Some(" + unpackKt(inst, "_p" + id + ".value", inner, seq, errVar) + "); " + errBranch("_p" + id, "Option.None") + " } } }";
 			case ASKArray(inner):
-				"(run { val _as" + id + " = " + slotExpr + "; when (val _lr" + id + " = " + inst + ".readArrayLen(_as" + id + ")) { " + errBranch("_lr" + id, "mutableListOf<" + ktTypeOf(inner) + ">()") + "; is boring.runtime.BoringResult.Ok -> { val _out" + id + " = mutableListOf<" + ktTypeOf(inner) + ">(); var _k" + id + " = 0; while (_k" + id + " < _lr" + id + ".value) { when (val _er" + id + " = " + inst + ".readArrayElem(_as" + id + ", _k" + id + ")) { is boring.runtime.BoringResult.Ok -> _out" + id + ".add(" + ktUnpack(inst, "_er" + id + ".value", inner, seq, errVar) + "); " + errBranch("_er" + id, "{}") + " }; _k" + id + " += 1 }; _out" + id + " } } })";
+				var v = "_as" + id;
+				"run { val " + v + " = " + slotExpr + "; val _out" + id + " = mutableListOf<" + ktTypeOf(inner) + ">(); val _lr" + id + " = " + inst + ".readArrayLen(" + v + "); when (_lr" + id + ") { is boring.runtime.BoringResult.Ok -> { for (_k" + id + " in 0 until _lr" + id + ".value) { val _er" + id + " = " + inst + ".readArrayElem(" + v + ", _k" + id + "); when (_er" + id + ") { is boring.runtime.BoringResult.Ok -> _out" + id + ".add(" + unpackKt(inst, "_er" + id + ".value", inner, seq, errVar) + "); " + errBranch("_er" + id, "Unit") + " } } }; " + errBranch("_lr" + id, "Unit") + " }; _out" + id + " }";
 			case ASKResult(inner, errK):
-				"(run { val _rss" + id + " = " + slotExpr + "; val _ie" + id + " = " + inst + ".isResultErrSlot(_rss" + id + "); if (_ie" + id + " is boring.runtime.BoringResult.Err) {" + rec("_ie" + id) + " boring.runtime.BoringResult.Err(" + ktDefaultOf(errK) + ") } else { val _pr" + id + " = " + inst + ".readResultPayload(_rss" + id + "); if (_pr" + id + " is boring.runtime.BoringResult.Err) {" + rec("_pr" + id) + " boring.runtime.BoringResult.Err(" + ktDefaultOf(errK) + ") } else { val _ieOk" + id + " = _ie" + id + " as boring.runtime.BoringResult.Ok<Boolean>; val _prOk" + id + " = _pr" + id + " as boring.runtime.BoringResult.Ok<beep.VmSavedSlot>; if (_ieOk" + id + ".value) boring.runtime.BoringResult.Err(" + ktUnpack(inst, "_prOk" + id + ".value", errK, seq, errVar) + ") else boring.runtime.BoringResult.Ok(" + ktUnpack(inst, "_prOk" + id + ".value", inner, seq, errVar) + ") } } })";
-			case ASKRecord(shortName, _, _, fields):
-				var fArgs:Array<String> = [];
-				for (f in fields) {
-					var fi = seq[0];
-					seq[0] = fi + 1;
-					fArgs.push("(when (val _fr" + fi + " = " + inst + ".readRecordField(_rcs" + id + ", \"" + f.name + "\")) { is boring.runtime.BoringResult.Ok -> " + ktUnpack(inst, "_fr" + fi + ".value", f.kind, seq, errVar) + "; " + errBranch("_fr" + fi, ktDefaultOf(f.kind)) + " })");
-				}
-				"(run { val _rcs" + id + " = " + slotExpr + "; " + shortName + "(" + fArgs.join(", ") + ") })";
-			case ASKEnum(shortName, _, _, ctors):
-				var arms:Array<String> = [];
+				var v = "_rss" + id;
+				"run { val " + v + " = " + slotExpr + "; val _ie" + id + " = " + inst + ".isResultErrSlot(" + v + "); when (_ie" + id + ") { is boring.runtime.BoringResult.Err -> {" + rec("_ie" + id) + " boring.runtime.BoringResult.Err(" + ktDefaultOf(errK) + ") }; is boring.runtime.BoringResult.Ok -> { val _pr" + id + " = " + inst + ".readResultPayload(" + v + "); when (_pr" + id + ") { is boring.runtime.BoringResult.Err -> {" + rec("_pr" + id) + " boring.runtime.BoringResult.Err(" + ktDefaultOf(errK) + ") }; is boring.runtime.BoringResult.Ok -> if (_ie" + id + ".value) boring.runtime.BoringResult.Err(" + unpackKt(inst, "_pr" + id + ".value", errK, seq, errVar) + ") else boring.runtime.BoringResult.Ok(" + unpackKt(inst, "_pr" + id + ".value", inner, seq, errVar) + ") } } } }";
+			case ASKRecord(sn, _, _, fields):
+				var v = "_rcs" + id; var fa:Array<String> = [];
+				for (f in fields) { var fi = seq[0]; seq[0] = fi + 1; fa.push("run { val _fr" + fi + " = " + inst + ".readRecordField(" + v + ", \"" + f.name + "\"); when (_fr" + fi + ") { is boring.runtime.BoringResult.Ok -> " + unpackKt(inst, "_fr" + fi + ".value", f.kind, seq, errVar) + "; " + errBranch("_fr" + fi, ktDefaultOf(f.kind)) + " } }"); }
+				"run { val " + v + " = " + slotExpr + "; " + sn + "(" + fa.join(", ") + ") }";
+			case ASKEnum(sn, _, _, ctors):
+				var v = "_ens" + id; var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push(c.index + " -> " + shortName + "." + c.name);
-					} else {
-						var pArgs:Array<String> = [];
-						for (ai in 0...c.args.length) {
-							var fi = seq[0];
-							seq[0] = fi + 1;
-							pArgs.push("(when (val _pr" + fi + " = " + inst + ".readEnumPayload(_ens" + id + ", " + ai + ")) { is boring.runtime.BoringResult.Ok -> " + ktUnpack(inst, "_pr" + fi + ".value", c.args[ai].kind, seq, errVar) + "; " + errBranch("_pr" + fi, ktDefaultOf(c.args[ai].kind)) + " })");
-						}
-						arms.push(c.index + " -> " + shortName + "." + c.name + "(" + pArgs.join(", ") + ")");
+					if (c.args.length == 0) arms.push(c.index + " -> " + sn + "." + c.name);
+					else {
+						var pa:Array<String> = [];
+						for (ai in 0...c.args.length) { var fi = seq[0]; seq[0] = fi + 1; pa.push("run { val _pr" + fi + " = " + inst + ".readEnumPayload(" + v + ", " + ai + "); when (_pr" + fi + ") { is boring.runtime.BoringResult.Ok -> " + unpackKt(inst, "_pr" + fi + ".value", c.args[ai].kind, seq, errVar) + "; " + errBranch("_pr" + fi, ktDefaultOf(c.args[ai].kind)) + " } }"); }
+						arms.push(c.index + " -> " + sn + "." + c.name + "(" + pa.join(", ") + ")");
 					}
 				}
-				"(run { val _ens" + id + " = " + slotExpr + "; when (val _t" + id + " = " + inst + ".readEnumTag(_ens" + id + ")) { " + errBranch("_t" + id, ktDefaultOf(k)) + "; is boring.runtime.BoringResult.Ok -> when (_t" + id + ".value) { " + arms.join("; ") + "; else -> " + ktDefaultOf(k) + " } } })";
-			case ASKUnsupported(_): "null";
+				"run { val " + v + " = " + slotExpr + "; val _tr" + id + " = " + inst + ".readEnumTag(" + v + "); when (_tr" + id + ") { is boring.runtime.BoringResult.Ok -> when (_tr" + id + ".value) { " + arms.join("; ") + "; else -> " + ktDefaultOf(k) + " }; " + errBranch("_tr" + id, ktDefaultOf(k)) + " } }";
 		};
 	}
 
 	public static function emitKotlinAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			var ifaceRef = spec.shortName;
-			lines.push("class " + spec.adapterName + "(private val __inst: beep.VmPluginInstance) : " + ifaceRef + " {");
-			for (m in spec.methods) {
-				var seq = [0];
-				var rk = unwrapResult(m.retKind);
-				var sigArgs:Array<String> = [];
-				var packArgs:Array<String> = [];
-				var pErrVar = rk.isResult ? "__packErr" : null;
-				for (a in m.args) {
-					sigArgs.push(a.name + ": " + ktTypeOf(a.kind));
-					packArgs.push(ktPack("this.__inst", a.name, a.kind, seq, pErrVar));
-				}
-				var retKtTy = ktTypeOf(m.retKind);
+		return emitAdapterClasses(adapters, {
+			instExpr: "this.__inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__pe", unpackErrRef: "__ue",
+			invokeErrMsg: "__r.error.detailCode + \": \" + __r.error.message", leadingSigArgs: [],
+			typeOf: ktTypeOf, defaultOf: ktDefaultOf, pack: packKt, unpack: unpackKt,
+			wrapVmError: function(m) return "VmError(" + m + ")", formatArgName: function(n) return n, formatSigArg: function(n, t) return n + ": " + t,
+			emitHeader: function(spec) return ["class " + spec.adapterName + "(private val __inst: beep.VmPluginInstance) : " + spec.shortName + " {"],
+			emitMethod: function(spec, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
 				var argList = packArgs.length == 0 ? "mutableListOf()" : "mutableListOf(" + packArgs.join(", ") + ")";
-				var overrideKw = spec.isInterface ? "override " : "";
-				lines.push("    " + overrideKw + "fun " + m.name + "(" + sigArgs.join(", ") + "): " + retKtTy + " {");
-				if (rk.isResult) {
-					var packErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError(__pe)";
-						case ASKString: "__pe";
-						case _: ktDefaultOf(rk.errKind);
-					};
-					var unpackErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError(__ue)";
-						case ASKString: "__ue";
-						case _: ktDefaultOf(rk.errKind);
-					};
-					lines.push("        var __packErr: String? = null");
-					lines.push("        val __args = " + argList);
-					lines.push("        val __pe = __packErr");
-					lines.push("        if (__pe != null) return boring.runtime.BoringResult.Err(" + packErrExpr + ")");
-					lines.push("        val __r = this.__inst.invokeByName(\"" + m.name + "\", __args)");
-					var errFallback = switch (rk.errKind) {
-						case ASKVmError: "VmError(__r.error.detailCode + \": \" + __r.error.message)";
-						case ASKString: "__r.error.detailCode + \": \" + __r.error.message";
-						case _: ktDefaultOf(rk.errKind);
-					};
-					lines.push("        return when (__r) {");
-					lines.push("            is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(" + errFallback + ")");
-					lines.push("            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); var __unpackErr: String? = null; val __v = " + ktUnpack("this.__inst", "__s", m.retKind, seq, "__unpackErr") + "; this.__inst.releaseSlots(__r.value.slots); val __ue = __unpackErr; if (__ue != null) boring.runtime.BoringResult.Err(" + unpackErrExpr + ") else __v }");
-					lines.push("        }");
-				} else {
-					lines.push("        val __r = this.__inst.invokeByName(\"" + m.name + "\", " + argList + ")");
-					lines.push("        return when (__r) {");
-					lines.push("            is boring.runtime.BoringResult.Err -> " + ktDefaultOf(m.retKind));
-					lines.push("            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); val __v = " + ktUnpack("this.__inst", "__s", m.retKind, seq) + "; this.__inst.releaseSlots(__r.value.slots); __v }");
-					lines.push("        }");
-				}
-				lines.push("    }");
+				return emitMethodSkeleton(
+					["    " + (spec.isInterface ? "override " : "") + "fun " + m.name + "(" + sigArgs.join(", ") + "): " + retTy + " {"], rk.isResult,
+					"        var __packErr: String? = null", "        val __args = " + argList,
+					"        val __pe = __packErr",
+					rk.isResult
+						? ["        if (__pe != null) return boring.runtime.BoringResult.Err(" + packErrExpr + ")", "        val __r = this.__inst.invokeByName(\"" + m.name + "\", __args)", "        return when (__r) {", "            is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(" + errFallback + ")", "            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); var __unpackErr: String? = null; val __v = " + unpackExpr + "; this.__inst.releaseSlots(__r.value.slots); val __ue = __unpackErr; if (__ue != null) boring.runtime.BoringResult.Err(" + unpackErrExpr + ") else __v }", "        }"]
+						: ["        val __r = this.__inst.invokeByName(\"" + m.name + "\", " + argList + ")", "        return when (__r) {", "            is boring.runtime.BoringResult.Err -> " + ktDefaultOf(m.retKind), "            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); val __v = " + unpackExpr + "; this.__inst.releaseSlots(__r.value.slots); __v }", "        }"],
+					["    }"]
+				);
 			}
-			lines.push("}");
-		}
-		return lines;
+		});
 	}
 
 	public static function emitKotlinFactoryMethods(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			lines.push("fun BeepVm." + spec.factoryName + "(mod: CompiledModule, fuel: VmFuel): boring.runtime.BoringResult<" + spec.shortName + ", VmError> { if (fuel.limit <= 0L || fuel.limit > Int.MAX_VALUE.toLong()) return boring.runtime.BoringResult.Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")); val cfg = beep.VmPlugin.defaultConfig(true, fuel.limit.toInt(), 16); return when (val r = beep.VmPlugin.loadFromBbc(mod.raw, cfg)) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(" + spec.adapterName + "(r.value)); is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(VmError(r.error.detailCode + \": \" + r.error.message)) } }");
-		}
-		return lines;
+		return [for (spec in adapters) "fun BeepVm." + spec.factoryName + "(mod: CompiledModule, fuel: VmFuel): boring.runtime.BoringResult<" + spec.shortName + ", VmError> { if (fuel.limit <= 0L || fuel.limit > Int.MAX_VALUE.toLong()) return boring.runtime.BoringResult.Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")); val cfg = beep.VmPlugin.defaultConfig(true, fuel.limit.toInt(), 16); return when (val r = beep.VmPlugin.loadFromBbc(mod.raw, cfg)) { is boring.runtime.BoringResult.Ok -> boring.runtime.BoringResult.Ok(" + spec.adapterName + "(r.value)); is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(VmError(r.error.detailCode + \": \" + r.error.message)) } }"];
 	}
 
-	// =========================================================================
-	// Rust adapter emitter
-	// =========================================================================
+	static function rsTypeOf(k:AdapterScalarKind):String return typeOfWith(k, "bool", "i32", "i64", "f32", "f64", "()", "String", "VmError", function(t) return "Option<" + t + ">", function(t) return "Vec<" + t + ">", function(t, e) return "Result<" + t + ", " + e + ">", function(s, m) return rustTypePath(m, s), function(s, m) return rustTypePath(m, s), "()");
+	static function rsDefaultOf(k:AdapterScalarKind):String return switch (k) {
+		case ASKBool: "false"; case ASKI32 | ASKI64: "0"; case ASKF32 | ASKF64: "0.0"; case ASKString: "String::new()"; case ASKVmError: "VmError::new(\"\")";
+		case ASKOption(_): "None"; case ASKArray(_): "Vec::new()"; case ASKResult(_, errK): "Err(" + rsDefaultOf(errK) + ")";
+		case ASKRecord(sn, _, mn, fields): rustTypePath(mn, sn) + " { " + [for (f in fields) toSnakeCase(f.name) + ": " + rsDefaultOf(f.kind)].join(", ") + " }";
+		case ASKEnum(sn, _, mn, ctors):
+			if (ctors.length == 0) "()" else { var c = ctors[0]; var p = rustTypePath(mn, sn) + "::" + c.name; if (c.args.length == 0) p else p + "(" + [for (ca in c.args) rsDefaultOf(ca.kind)].join(", ") + ")"; }
+		case _: "()";
+	};
 
-	static function rsTypeOf(k:AdapterScalarKind):String {
+	static function packRs(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function errArm(fb:String):String return errVar == null ? "Err(_) => " + fb : "Err(e) => { if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", e.detail_code, e.message)); } " + fb + " }";
+		inline function slot(tag:Int, lo:String, hi:String, f64:String):String return "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: " + tag + ", lo: " + lo + ", hi: " + hi + ", f64: " + f64 + " }";
 		return switch (k) {
-			case ASKBool: "bool";
-			case ASKI32: "i32";
-			case ASKI64: "i64";
-			case ASKF32: "f32";
-			case ASKF64: "f64";
-			case ASKVoid: "()";
-			case ASKString: "String";
-			case ASKVmError: "VmError";
-			case ASKOption(inner): "Option<" + rsTypeOf(inner) + ">";
-			case ASKArray(inner): "Vec<" + rsTypeOf(inner) + ">";
-			case ASKResult(inner, errK): "Result<" + rsTypeOf(inner) + ", " + rsTypeOf(errK) + ">";
-			case ASKRecord(shortName, _, moduleName, _): rustTypePath(moduleName, shortName);
-			case ASKEnum(shortName, _, moduleName, _): rustTypePath(moduleName, shortName);
-			case ASKUnsupported(_): "()";
-		};
-	}
-
-	static function rsDefaultOf(k:AdapterScalarKind):String {
-		return switch (k) {
-			case ASKBool: "false";
-			case ASKI32 | ASKI64: "0";
-			case ASKF32 | ASKF64: "0.0";
-			case ASKString: "String::new()";
-			case ASKVmError: "VmError::new(\"\")";
-			case ASKOption(_): "None";
-			case ASKArray(_): "Vec::new()";
-			case ASKResult(_, errK): "Err(" + rsDefaultOf(errK) + ")";
-			case ASKRecord(shortName, _, moduleName, fields):
-				var ps:Array<String> = [];
-				for (f in fields) ps.push(toSnakeCase(f.name) + ": " + rsDefaultOf(f.kind));
-				rustTypePath(moduleName, shortName) + " { " + ps.join(", ") + " }";
-			case ASKEnum(shortName, _, moduleName, ctors):
-				if (ctors.length == 0) "()"
-				else {
-					var c = ctors[0];
-					var path = rustTypePath(moduleName, shortName) + "::" + c.name;
-					if (c.args.length == 0) path
-					else {
-						var ps:Array<String> = [];
-						for (ca in c.args) ps.push(rsDefaultOf(ca.kind));
-						path + "(" + ps.join(", ") + ")";
-					}
-				}
-			case _: "()";
-		};
-	}
-
-	static function rsPack(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function errArm(fb:String):String {
-			return errVar == null
-				? "Err(_) => " + fb
-				: "Err(_pe" + id + ") => { if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", _pe" + id + ".detail_code, _pe" + id + ".message)); } " + fb + " }";
-		}
-		return switch (k) {
-			case ASKBool: "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 1, lo: if " + expr + " { 1 } else { 0 }, hi: 0, f64: 0.0 }";
-			case ASKI32: "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 2, lo: " + expr + ", hi: 0, f64: 0.0 }";
-			case ASKI64: "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 3, lo: (" + expr + ") as i32, hi: ((" + expr + ") >> 32) as i32, f64: 0.0 }";
-			case ASKF32: "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 5, lo: (" + expr + ").to_bits() as i32, hi: 0, f64: (" + expr + ") as f64 }";
-			case ASKF64: "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 6, lo: 0, hi: 0, f64: " + expr + " }";
-			case ASKVoid: "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }";
-			case ASKString: "match " + inst + ".alloc_string_slot(&" + expr + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " }";
-			case ASKVmError: "match " + inst + ".alloc_string_slot(&(" + expr + ").message) { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " }";
-			case ASKOption(inner):
-				"match " + expr + " { None => " + inst + ".alloc_option_none_slot(), Some(_v" + id + ") => { let _in" + id + " = " + rsPack(inst, "_v" + id, inner, seq, errVar) + "; match " + inst + ".alloc_option_some_slot(&_in" + id + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm(inst + ".alloc_option_none_slot()") + " } } }";
-			case ASKArray(inner):
-				"{ let mut _el" + id + ": Vec<crate::beep::vm_exec_ctrl::VmSavedSlot> = Vec::new(); for _e" + id + " in " + expr + ".into_iter() { _el" + id + ".push(" + rsPack(inst, "_e" + id, inner, seq, errVar) + "); } match " + inst + ".alloc_array_slot(&_el" + id + ", 0) { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " } }";
-			case ASKResult(inner, errK):
-				"match " + expr + " { Ok(_v" + id + ") => { let _in" + id + " = " + rsPack(inst, "_v" + id, inner, seq, errVar) + "; match " + inst + ".alloc_result_slot(false, &_in" + id + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " } }, Err(_e" + id + ") => { let _in" + id + " = " + rsPack(inst, "_e" + id, errK, seq, errVar) + "; match " + inst + ".alloc_result_slot(true, &_in" + id + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " } } }";
+			case ASKBool: slot(1, "if " + expr + " { 1 } else { 0 }", "0", "0.0");
+			case ASKI32: slot(2, expr, "0", "0.0");
+			case ASKI64: slot(3, "(" + expr + ") as i32", "((" + expr + ") >> 32) as i32", "0.0");
+			case ASKF32: slot(5, "(" + expr + ").to_bits() as i32", "0", "(" + expr + ") as f64");
+			case ASKF64: slot(6, "0", "0", expr);
+			case ASKVoid | ASKUnsupported(_): slot(0, "0", "0", "0.0");
+			case ASKString: "match " + inst + ".alloc_string_slot(&" + expr + ") { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " }";
+			case ASKVmError: "match " + inst + ".alloc_string_slot(&" + expr + ".message) { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " }";
+			case ASKOption(inner): "match " + expr + " { None => " + inst + ".alloc_option_none_slot(), Some(_v" + id + ") => { let _s" + id + " = " + packRs(inst, "_v" + id, inner, seq, errVar) + "; match " + inst + ".alloc_option_some_slot(&_s" + id + ") { Ok(s) => s, " + errArm(inst + ".alloc_option_none_slot()") + " } } }";
+			case ASKArray(inner): "{ let _a" + id + ": Vec<_> = (" + expr + ").into_iter().map(|_e" + id + "| " + packRs(inst, "_e" + id, inner, seq, errVar) + ").collect(); match " + inst + ".alloc_array_slot(&_a" + id + ", 0) { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " } }";
+			case ASKResult(inner, errK): "match " + expr + " { Ok(_v" + id + ") => { let _s" + id + " = " + packRs(inst, "_v" + id, inner, seq, errVar) + "; match " + inst + ".alloc_result_slot(false, &_s" + id + ") { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " } }, Err(_e" + id + ") => { let _s" + id + " = " + packRs(inst, "_e" + id, errK, seq, errVar) + "; match " + inst + ".alloc_result_slot(true, &_s" + id + ") { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " } } }";
 			case ASKRecord(_, _, _, fields):
-				var fNames:Array<String> = [];
-				var fVals:Array<String> = [];
-				for (f in fields) {
-					fNames.push("\"" + f.name + "\".to_string()");
-					fVals.push(rsPack(inst, "_rc" + id + "." + toSnakeCase(f.name), f.kind, seq, errVar));
-				}
-				"{ let _rc" + id + " = " + expr + "; let _fn" + id + " = vec![" + fNames.join(", ") + "]; let _fv" + id + " = vec![" + fVals.join(", ") + "]; match " + inst + ".alloc_record_slot(&_fn" + id + ", &_fv" + id + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " } }";
-			case ASKEnum(shortName, _, moduleName, ctors):
-				var arms:Array<String> = [];
-				var path = rustTypePath(moduleName, shortName);
+				var v = "_rc" + id; var fn:Array<String> = []; var fv:Array<String> = [];
+				for (f in fields) { fn.push("\"" + f.name + "\".to_string()"); fv.push(packRs(inst, v + "." + toSnakeCase(f.name), f.kind, seq, errVar)); }
+				"{ let " + v + " = " + expr + "; let _fn" + id + " = vec![" + fn.join(", ") + "]; let _fv" + id + " = vec![" + fv.join(", ") + "]; match " + inst + ".alloc_record_slot(&_fn" + id + ", &_fv" + id + ") { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " } }";
+			case ASKEnum(sn, _, mn, ctors):
+				var path = rustTypePath(mn, sn); var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push(path + "::" + c.name + " => match " + inst + ".alloc_enum_slot(" + c.index + ", &vec![]) { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " }");
-					} else {
-						var binds:Array<String> = [];
-						var pArgs:Array<String> = [];
-						for (ai in 0...c.args.length) {
-							binds.push("_ea" + id + "_" + ai);
-							pArgs.push(rsPack(inst, "_ea" + id + "_" + ai, c.args[ai].kind, seq, errVar));
-						}
-						arms.push(path + "::" + c.name + "(" + binds.join(", ") + ") => { let _pv" + id + " = vec![" + pArgs.join(", ") + "]; match " + inst + ".alloc_enum_slot(" + c.index + ", &_pv" + id + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm("crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }") + " } }");
+					if (c.args.length == 0) arms.push(path + "::" + c.name + " => { let _p" + id + ": Vec<crate::beep::vm_exec_ctrl::VmSavedSlot> = Vec::new(); match " + inst + ".alloc_enum_slot(" + c.index + ", &_p" + id + ") { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " } }");
+					else {
+						var bs = [for (ai in 0...c.args.length) "_c" + id + "_" + ai];
+						var ps = [for (ai in 0...c.args.length) packRs(inst, bs[ai], c.args[ai].kind, seq, errVar)];
+						arms.push(path + "::" + c.name + "(" + bs.join(", ") + ") => { let _p" + id + " = vec![" + ps.join(", ") + "]; match " + inst + ".alloc_enum_slot(" + c.index + ", &_p" + id + ") { Ok(s) => s, " + errArm(slot(0, "0", "0", "0.0")) + " } }");
 					}
 				}
 				"match " + expr + " { " + arms.join(", ") + " }";
-			case ASKUnsupported(_): "crate::beep::vm_exec_ctrl::VmSavedSlot { tag: 0, lo: 0, hi: 0, f64: 0.0 }";
 		};
 	}
 
-	static function rsUnpack(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function errArm(fb:String):String {
-			return errVar == null
-				? "Err(_) => " + fb
-				: "Err(_ue" + id + ") => { if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", _ue" + id + ".detail_code, _ue" + id + ".message)); } " + fb + " }";
-		}
-		inline function rec(eVar:String):String {
-			return errVar == null ? "" : " if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", " + eVar + ".detail_code, " + eVar + ".message)); }";
-		}
+	static function unpackRs(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function errArm(fb:String):String return errVar == null ? "Err(_) => " + fb : "Err(e) => { if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", e.detail_code, e.message)); } " + fb + " }";
+		inline function rec(eVar:String):String return errVar == null ? "" : " if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", " + eVar + ".detail_code, " + eVar + ".message)); }";
 		return switch (k) {
-			case ASKBool: "(" + slotExpr + ".lo != 0)";
-			case ASKI32: "(" + slotExpr + ".lo)";
-			case ASKI64: "(((((" + slotExpr + ".hi as u32) as u64) << 32) | ((" + slotExpr + ".lo as u32) as u64)) as i64)";
-			case ASKF32: "f32::from_bits(" + slotExpr + ".lo as u32)";
-			case ASKF64: "(" + slotExpr + ".f64)";
-			case ASKVoid: "()";
-			case ASKString: "match " + inst + ".read_string_slot(&" + slotExpr + ") { Ok(_s" + id + ") => _s" + id + ", " + errArm("String::new()") + " }";
-			case ASKVmError: "match " + inst + ".read_string_slot(&" + slotExpr + ") { Ok(_s" + id + ") => VmError::new(_s" + id + "), " + errArm("VmError::new(\"\")") + " }";
-			case ASKOption(inner):
-				"{ let _os" + id + " = " + slotExpr + ".clone(); if " + inst + ".is_option_none_slot(&_os" + id + ") { None } else { match " + inst + ".read_option_some_slot(&_os" + id + ") { Ok(_p" + id + ") => Some(" + rsUnpack(inst, "_p" + id, inner, seq, errVar) + "), " + errArm("None") + " } } }";
-			case ASKArray(inner):
-				"{ let _as" + id + " = " + slotExpr + ".clone(); let mut _out" + id + ": Vec<" + rsTypeOf(inner) + "> = Vec::new(); match " + inst + ".read_array_len(&_as" + id + ") { Ok(_len" + id + ") => { for _k" + id + " in 0.._len" + id + " { match " + inst + ".read_array_elem(&_as" + id + ", _k" + id + ") { Ok(_el" + id + ") => _out" + id + ".push(" + rsUnpack(inst, "_el" + id, inner, seq, errVar) + "), " + errArm("{}") + " } } }, " + errArm("{}") + " } _out" + id + " }";
-			case ASKResult(inner, errK):
-				"{ let _rss" + id + " = " + slotExpr + ".clone(); match " + inst + ".is_result_err_slot(&_rss" + id + ") { Err(_ue_ie" + id + ") => {" + rec("_ue_ie" + id) + " Err(" + rsDefaultOf(errK) + ") }, Ok(_ie" + id + ") => match " + inst + ".read_result_payload(&_rss" + id + ") { Err(_ue_rp" + id + ") => {" + rec("_ue_rp" + id) + " Err(" + rsDefaultOf(errK) + ") }, Ok(_p" + id + ") => if _ie" + id + " { Err(" + rsUnpack(inst, "_p" + id, errK, seq, errVar) + ") } else { Ok(" + rsUnpack(inst, "_p" + id, inner, seq, errVar) + ") } } } }";
-			case ASKRecord(shortName, _, moduleName, fields):
-				var fArgs:Array<String> = [];
-				for (f in fields) {
-					var fi = seq[0];
-					seq[0] = fi + 1;
-					var fErr = errVar == null ? "Err(_) => " + rsDefaultOf(f.kind) : "Err(_ue" + fi + ") => { if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", _ue" + fi + ".detail_code, _ue" + fi + ".message)); } " + rsDefaultOf(f.kind) + " }";
-					fArgs.push(toSnakeCase(f.name) + ": match " + inst + ".read_record_field(&_rcs" + id + ", \"" + f.name + "\") { Ok(_fr" + fi + ") => " + rsUnpack(inst, "_fr" + fi, f.kind, seq, errVar) + ", " + fErr + " }");
-				}
-				"{ let _rcs" + id + " = " + slotExpr + ".clone(); " + rustTypePath(moduleName, shortName) + " { " + fArgs.join(", ") + " } }";
-			case ASKEnum(shortName, _, moduleName, ctors):
-				var path = rustTypePath(moduleName, shortName);
-				var arms:Array<String> = [];
+			case ASKBool: "((" + slotExpr + ").lo != 0)";
+			case ASKI32: "(" + slotExpr + ").lo";
+			case ASKI64: "((((" + slotExpr + ").hi as u32) as i64) << 32) | (((" + slotExpr + ").lo as u32) as i64)";
+			case ASKF32: "f32::from_bits((" + slotExpr + ").lo as u32)";
+			case ASKF64: "(" + slotExpr + ").f64";
+			case ASKVoid | ASKUnsupported(_): "()";
+			case ASKString: "match " + inst + ".read_string_slot(&" + slotExpr + ") { Ok(s) => s, " + errArm("String::new()") + " }";
+			case ASKVmError: "match " + inst + ".read_string_slot(&" + slotExpr + ") { Ok(s) => VmError::new(s), " + errArm("VmError::new(\"\")") + " }";
+			case ASKOption(inner): "{ let _os" + id + " = " + slotExpr + "; if " + inst + ".is_option_none_slot(&_os" + id + ") { None } else { match " + inst + ".read_option_some_slot(&_os" + id + ") { Ok(_p" + id + ") => Some(" + unpackRs(inst, "_p" + id, inner, seq, errVar) + "), " + errArm("None") + " } } }";
+			case ASKArray(inner): "{ let _as" + id + " = " + slotExpr + "; let mut _out" + id + ": Vec<" + rsTypeOf(inner) + "> = Vec::new(); match " + inst + ".read_array_len(&_as" + id + ") { Ok(_l" + id + ") => { for _k" + id + " in 0.._l" + id + " { match " + inst + ".read_array_elem(&_as" + id + ", _k" + id + ") { Ok(_e" + id + ") => _out" + id + ".push(" + unpackRs(inst, "_e" + id, inner, seq, errVar) + "), " + errArm("{}") + " } } }, " + errArm("{}") + " }; _out" + id + " }";
+			case ASKResult(inner, errK): "{ let _rss" + id + " = " + slotExpr + "; match " + inst + ".is_result_err_slot(&_rss" + id + ") { Err(_e" + id + ") => {" + rec("_e" + id) + " Err(" + rsDefaultOf(errK) + ") }, Ok(_ie" + id + ") => match " + inst + ".read_result_payload(&_rss" + id + ") { Err(_e" + id + ") => {" + rec("_e" + id) + " Err(" + rsDefaultOf(errK) + ") }, Ok(_pr" + id + ") => if _ie" + id + " { Err(" + unpackRs(inst, "_pr" + id, errK, seq, errVar) + ") } else { Ok(" + unpackRs(inst, "_pr" + id, inner, seq, errVar) + ") } } } }";
+			case ASKRecord(sn, _, mn, fields):
+				var v = "_rcs" + id; var fa:Array<String> = [];
+				for (f in fields) { var fi = seq[0]; seq[0] = fi + 1; fa.push(toSnakeCase(f.name) + ": match " + inst + ".read_record_field(&" + v + ", \"" + f.name + "\") { Ok(_f" + fi + ") => " + unpackRs(inst, "_f" + fi, f.kind, seq, errVar) + ", " + errArm(rsDefaultOf(f.kind)) + " }"); }
+				"{ let " + v + " = " + slotExpr + "; " + rustTypePath(mn, sn) + " { " + fa.join(", ") + " } }";
+			case ASKEnum(sn, _, mn, ctors):
+				var v = "_ens" + id; var path = rustTypePath(mn, sn); var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push(c.index + " => " + path + "::" + c.name);
-					} else {
-						var pArgs:Array<String> = [];
-						for (ai in 0...c.args.length) {
-							var fi = seq[0];
-							seq[0] = fi + 1;
-							var pErr = errVar == null ? "Err(_) => " + rsDefaultOf(c.args[ai].kind) : "Err(_ue" + fi + ") => { if " + errVar + ".is_none() { " + errVar + " = Some(format!(\"{}: {}\", _ue" + fi + ".detail_code, _ue" + fi + ".message)); } " + rsDefaultOf(c.args[ai].kind) + " }";
-							pArgs.push("match " + inst + ".read_enum_payload(&_ens" + id + ", " + ai + ") { Ok(_pr" + fi + ") => " + rsUnpack(inst, "_pr" + fi, c.args[ai].kind, seq, errVar) + ", " + pErr + " }");
-						}
-						arms.push(c.index + " => " + path + "::" + c.name + "(" + pArgs.join(", ") + ")");
+					if (c.args.length == 0) arms.push(c.index + " => " + path + "::" + c.name);
+					else {
+						var pa:Array<String> = [];
+						for (ai in 0...c.args.length) { var fi = seq[0]; seq[0] = fi + 1; pa.push("match " + inst + ".read_enum_payload(&" + v + ", " + ai + ") { Ok(_p" + fi + ") => " + unpackRs(inst, "_p" + fi, c.args[ai].kind, seq, errVar) + ", " + errArm(rsDefaultOf(c.args[ai].kind)) + " }"); }
+						arms.push(c.index + " => " + path + "::" + c.name + "(" + pa.join(", ") + ")");
 					}
 				}
-				"{ let _ens" + id + " = " + slotExpr + ".clone(); match " + inst + ".read_enum_tag(&_ens" + id + ") { Ok(_t" + id + ") => match _t" + id + " { " + arms.join(", ") + ", _ => " + rsDefaultOf(k) + " }, " + errArm(rsDefaultOf(k)) + " } }";
-			case ASKUnsupported(_): "()";
+				"{ let " + v + " = " + slotExpr + "; match " + inst + ".read_enum_tag(&" + v + ") { Ok(_t" + id + ") => match _t" + id + " { " + arms.join(", ") + ", _ => " + rsDefaultOf(k) + " }, " + errArm(rsDefaultOf(k)) + " } }";
 		};
 	}
 
 	public static function emitRustAdapterStructs(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			var traitName = rustTypePath(spec.moduleName, spec.shortName);
-			lines.push("pub struct " + spec.adapterName + " { inst: std::cell::RefCell<crate::beep::vm_plugin::VmPluginInstance> }");
-			lines.push("impl " + traitName + " for " + spec.adapterName + " {");
-			lines.push("    fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }");
-			for (m in spec.methods) {
-				var seq = [0];
-				var rk = unwrapResult(m.retKind);
-				var fnName = toSnakeCase(m.name);
-				var sigArgs:Array<String> = ["&self"];
-				var packArgs:Array<String> = [];
-				var pErrVar = rk.isResult ? "__pack_err" : null;
-				for (a in m.args) {
-					var aName = toSnakeCase(a.name);
-					sigArgs.push(aName + ": " + rsTypeOf(a.kind));
-					packArgs.push(rsPack("__inst", aName, a.kind, seq, pErrVar));
-				}
-				var retRsTy = rsTypeOf(m.retKind);
+		return emitAdapterClasses(adapters, {
+			instExpr: "__inst", packErrVar: "__pack_err", unpackErrVar: "__unpack_err", packErrRef: "__pe", unpackErrRef: "__ue",
+			invokeErrMsg: "format!(\"{}: {}\", e.detail_code, e.message)", leadingSigArgs: ["&self"],
+			typeOf: rsTypeOf, defaultOf: rsDefaultOf, pack: packRs, unpack: unpackRs,
+			wrapVmError: function(m) return "VmError::new(" + m + ")", formatArgName: toSnakeCase, formatSigArg: function(n, t) return n + ": " + t,
+			emitHeader: function(spec) return ["pub struct " + spec.adapterName + " { inst: std::cell::RefCell<crate::beep::vm_plugin::VmPluginInstance> }", "impl " + rustTypePath(spec.moduleName, spec.shortName) + " for " + spec.adapterName + " {", "    fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }"],
+			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
 				var vecArg = packArgs.length == 0 ? "None" : "Some(vec![" + packArgs.join(", ") + "])";
-				lines.push("    fn " + fnName + "(" + sigArgs.join(", ") + ") -> " + retRsTy + " {");
-				lines.push("        let mut __inst = self.inst.borrow_mut();");
-				if (rk.isResult) {
-					var packErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError::new(__pe)";
-						case ASKString: "__pe";
-						case _: rsDefaultOf(rk.errKind);
-					};
-					var unpackErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError::new(__ue)";
-						case ASKString: "__ue";
-						case _: rsDefaultOf(rk.errKind);
-					};
-					lines.push("        let mut __pack_err: Option<String> = None;");
-					lines.push("        let __args = " + vecArg + ";");
-					lines.push("        if let Some(__pe) = __pack_err { return Err(" + packErrExpr + "); }");
-					lines.push("        match __inst.invoke_by_name(\"" + m.name + "\", __args) {");
-					var errFallback = switch (rk.errKind) {
-						case ASKVmError: "VmError::new(format!(\"{}: {}\", e.detail_code, e.message))";
-						case ASKString: "format!(\"{}: {}\", e.detail_code, e.message)";
-						case _: rsDefaultOf(rk.errKind);
-					};
-					lines.push("            Err(e) => Err(" + errFallback + "),");
-					lines.push("            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let mut __unpack_err: Option<String> = None; let __v = " + rsUnpack("__inst", "__s", m.retKind, seq, "__unpack_err") + "; __inst.release_slots(&mut __r.slots); if let Some(__ue) = __unpack_err { Err(" + unpackErrExpr + ") } else { __v } }");
-				} else {
-					lines.push("        let __args = " + vecArg + ";");
-					lines.push("        match __inst.invoke_by_name(\"" + m.name + "\", __args) {");
-					lines.push("            Err(_) => " + rsDefaultOf(m.retKind) + ",");
-					lines.push("            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let __v = " + rsUnpack("__inst", "__s", m.retKind, seq) + "; __inst.release_slots(&mut __r.slots); __v }");
-				}
-				lines.push("        }");
-				lines.push("    }");
+				return emitMethodSkeleton(
+					["    fn " + toSnakeCase(m.name) + "(" + sigArgs.join(", ") + ") -> " + retTy + " {", "        let mut __inst = self.inst.borrow_mut();"], rk.isResult,
+					"        let mut __pack_err: Option<String> = None;", "        let __args = " + vecArg + ";",
+					"        if let Some(__pe) = __pack_err { return Err(" + packErrExpr + "); }",
+					rk.isResult
+						? ["        match __inst.invoke_by_name(\"" + m.name + "\", __args) {", "            Err(e) => Err(" + errFallback + "),", "            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let mut __unpack_err: Option<String> = None; let __v = " + unpackExpr + "; __inst.release_slots(&mut __r.slots); if let Some(__ue) = __unpack_err { Err(" + unpackErrExpr + ") } else { __v } }"]
+						: ["        let __args = " + vecArg + ";", "        match __inst.invoke_by_name(\"" + m.name + "\", __args) {", "            Err(_) => " + rsDefaultOf(m.retKind) + ",", "            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let __v = " + unpackExpr + "; __inst.release_slots(&mut __r.slots); __v }"],
+					["        }", "    }"]
+				);
 			}
-			lines.push("}");
-		}
-		return lines;
+		});
 	}
 
 	public static function emitRustFactoryMethods(adapters:Array<SessionAdapterSpec>):Array<String> {
 		var lines:Array<String> = [];
 		for (spec in adapters) {
-			var fnName = toSnakeCase(spec.factoryName);
-			var traitName = rustTypePath(spec.moduleName, spec.shortName);
-			var retTy = "std::rc::Rc<std::cell::RefCell<dyn " + traitName + ">>";
-			var wrapOk = "std::rc::Rc::new(std::cell::RefCell::new(" + spec.adapterName + " { inst: std::cell::RefCell::new(__inst) }))";
-			lines.push("    pub fn " + fnName + "(&self, compiled: impl std::borrow::Borrow<CompiledModule>, fuel: VmFuel) -> Result<" + retTy + ", VmError> {");
-			lines.push("        if fuel.limit <= 0 || fuel.limit > (i32::MAX as i64) {");
-			lines.push("            return Err(VmError::new(\"INVALID_LIMIT: fuel limit must be > 0\"));");
-			lines.push("        }");
+			var retTy = "std::rc::Rc<std::cell::RefCell<dyn " + rustTypePath(spec.moduleName, spec.shortName) + ">>";
+			lines.push("    pub fn " + toSnakeCase(spec.factoryName) + "(&self, compiled: impl std::borrow::Borrow<CompiledModule>, fuel: VmFuel) -> Result<" + retTy + ", VmError> {");
+			lines.push("        if fuel.limit <= 0 || fuel.limit > (i32::MAX as i64) { return Err(VmError::new(\"INVALID_LIMIT: fuel limit must be > 0\")); }");
 			lines.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, fuel.limit as i32, 16);");
 			lines.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, None) {");
-			lines.push("            Ok(__inst) => Ok(" + wrapOk + "),");
+			lines.push("            Ok(__inst) => Ok(std::rc::Rc::new(std::cell::RefCell::new(" + spec.adapterName + " { inst: std::cell::RefCell::new(__inst) }))),");
 			lines.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 			lines.push("        }");
 			lines.push("    }");
@@ -1412,449 +1172,209 @@ class BeepSessionAdapters {
 		return lines;
 	}
 
-	// =========================================================================
-	// Swift adapter emitter
-	// =========================================================================
+	static function swTypeOf(k:AdapterScalarKind):String return typeOfWith(k, "Bool", "Int32", "Int64", "Float", "Double", "Void", "String", "VmError", function(t) return "Option<" + t + ">", function(t) return "[" + t + "]", function(t, e) return "BeepResult<" + t + ", " + e + ">", function(s, _) return s, function(s, _) return s, "Any");
+	static function swDefaultOf(k:AdapterScalarKind):String return switch (k) {
+		case ASKBool: "false"; case ASKI32: "Int32(0)"; case ASKI64: "Int64(0)"; case ASKF32: "Float(0.0)"; case ASKF64: "0.0"; case ASKVoid: "()"; case ASKString: "\"\""; case ASKVmError: "VmError(\"\")";
+		case ASKOption(_): ".None"; case ASKArray(_): "[]"; case ASKResult(_, errK): ".err(" + swDefaultOf(errK) + ")";
+		case ASKRecord(sn, _, _, fields): sn + "(" + [for (f in fields) f.name + ": " + swDefaultOf(f.kind)].join(", ") + ")";
+		case ASKEnum(sn, _, _, ctors):
+			if (ctors.length == 0) "()" else { var c = ctors[0]; if (c.args.length == 0) sn + "." + c.name else sn + "." + c.name + "(" + [for (ca in c.args) swDefaultOf(ca.kind)].join(", ") + ")"; }
+		case _: "()";
+	};
 
-	static function swTypeOf(k:AdapterScalarKind):String {
+	static function packSw(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function failCase(fb:String):String return errVar == null ? "case .failure: return " + fb : "case .failure(let e): if " + errVar + " == nil { " + errVar + " = \"\\(e.detailCode): \\(e.message)\" }; return " + fb;
+		inline function slot(tag:Int, lo:String, hi:String, f64:String):String return "VmSavedSlot(tag: " + tag + ", lo: " + lo + ", hi: " + hi + ", f64: " + f64 + ")";
 		return switch (k) {
-			case ASKBool: "Bool";
-			case ASKI32: "Int32";
-			case ASKI64: "Int64";
-			case ASKF32: "Float";
-			case ASKF64: "Double";
-			case ASKVoid: "Void";
-			case ASKString: "String";
-			case ASKVmError: "VmError";
-			case ASKOption(inner): "Option<" + swTypeOf(inner) + ">";
-			case ASKArray(inner): "[" + swTypeOf(inner) + "]";
-			case ASKResult(inner, errK): "BeepResult<" + swTypeOf(inner) + ", " + swTypeOf(errK) + ">";
-			case ASKRecord(shortName, _, _, _): shortName;
-			case ASKEnum(shortName, _, _, _): shortName;
-			case ASKUnsupported(_): "Any";
-		};
-	}
-
-	static function swDefaultOf(k:AdapterScalarKind):String {
-		return switch (k) {
-			case ASKBool: "false";
-			case ASKI32: "Int32(0)";
-			case ASKI64: "Int64(0)";
-			case ASKF32: "Float(0.0)";
-			case ASKF64: "0.0";
-			case ASKVoid: "()";
-			case ASKString: "\"\"";
-			case ASKVmError: "VmError(\"\")";
-			case ASKOption(_): ".None";
-			case ASKArray(_): "[]";
-			case ASKResult(_, errK): ".err(" + swDefaultOf(errK) + ")";
-			case ASKRecord(shortName, _, _, fields):
-				var ps:Array<String> = [];
-				for (f in fields) ps.push(f.name + ": " + swDefaultOf(f.kind));
-				shortName + "(" + ps.join(", ") + ")";
-			case ASKEnum(shortName, _, _, ctors):
-				if (ctors.length == 0) "()"
-				else {
-					var c = ctors[0];
-					if (c.args.length == 0) shortName + "." + c.name
-					else {
-						var ps:Array<String> = [];
-						for (ca in c.args) ps.push(swDefaultOf(ca.kind));
-						shortName + "." + c.name + "(" + ps.join(", ") + ")";
-					}
-				}
-			case _: "()";
-		};
-	}
-
-	static function swPack(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function failCase(fb:String):String {
-			return errVar == null
-				? "case .failure: return " + fb
-				: "case .failure(let _pe" + id + "): if " + errVar + " == nil { " + errVar + " = \"\\(_pe" + id + ".detailCode): \\(_pe" + id + ".message)\" }; return " + fb;
-		}
-		return switch (k) {
-			case ASKBool: "VmSavedSlot(tag: 1, lo: (" + expr + ") ? 1 : 0, hi: 0, f64: 0.0)";
-			case ASKI32: "VmSavedSlot(tag: 2, lo: " + expr + ", hi: 0, f64: 0.0)";
-			case ASKI64: "VmSavedSlot(tag: 3, lo: Int32(truncatingIfNeeded: " + expr + "), hi: Int32(truncatingIfNeeded: (" + expr + ") >> 32), f64: 0.0)";
-			case ASKF32: "VmSavedSlot(tag: 5, lo: Int32(bitPattern: (" + expr + ").bitPattern), hi: 0, f64: Double(" + expr + "))";
-			case ASKF64: "VmSavedSlot(tag: 6, lo: 0, hi: 0, f64: " + expr + ")";
-			case ASKVoid: "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)";
-			case ASKString: "({ switch " + inst + ".allocStringSlot(" + expr + ") { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " } }())";
-			case ASKVmError: "({ switch " + inst + ".allocStringSlot((" + expr + ").message) { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " } }())";
-			case ASKOption(inner):
-				"({ switch " + expr + " { case .None: return " + inst + ".allocOptionNoneSlot(); case .Some(let _v" + id + "): switch " + inst + ".allocOptionSomeSlot(" + swPack(inst, "_v" + id, inner, seq, errVar) + ") { case .success(let _s" + id + "): return _s" + id + "; " + failCase(inst + ".allocOptionNoneSlot()") + " } } }())";
-			case ASKArray(inner):
-				"({ let _el" + id + ": [VmSavedSlot] = (" + expr + ").map { _e" + id + " in " + swPack(inst, "_e" + id, inner, seq, errVar) + " }; switch " + inst + ".allocArraySlot(_el" + id + ", 0) { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " } }())";
-			case ASKResult(inner, errK):
-				"({ switch " + expr + " { case .ok(let _v" + id + "): switch " + inst + ".allocResultSlot(false, " + swPack(inst, "_v" + id, inner, seq, errVar) + ") { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " }; case .err(let _e" + id + "): switch " + inst + ".allocResultSlot(true, " + swPack(inst, "_e" + id, errK, seq, errVar) + ") { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " } } }())";
+			case ASKBool: slot(1, "(" + expr + ") ? 1 : 0", "0", "0.0");
+			case ASKI32: slot(2, expr, "0", "0.0");
+			case ASKI64: slot(3, "Int32(truncatingIfNeeded: " + expr + ")", "Int32(truncatingIfNeeded: (" + expr + ") >> 32)", "0.0");
+			case ASKF32: slot(5, "Int32(bitPattern: (" + expr + ").bitPattern)", "0", "Double(" + expr + ")");
+			case ASKF64: slot(6, "0", "0", expr);
+			case ASKVoid | ASKUnsupported(_): slot(0, "0", "0", "0.0");
+			case ASKString: "({ switch " + inst + ".allocStringSlot(" + expr + ") { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " } }())";
+			case ASKVmError: "({ switch " + inst + ".allocStringSlot((" + expr + ").message) { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " } }())";
+			case ASKOption(inner): "({ switch " + expr + " { case .None: return " + inst + ".allocOptionNoneSlot(); case .Some(let _v" + id + "): switch " + inst + ".allocOptionSomeSlot(" + packSw(inst, "_v" + id, inner, seq, errVar) + ") { case .success(let s): return s; " + failCase(inst + ".allocOptionNoneSlot()") + " } } }())";
+			case ASKArray(inner): "({ let _a" + id + " = (" + expr + ").map { _e" + id + " in " + packSw(inst, "_e" + id, inner, seq, errVar) + " }; switch " + inst + ".allocArraySlot(_a" + id + ", 0) { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " } }())";
+			case ASKResult(inner, errK): "({ switch " + expr + " { case .ok(let _v" + id + "): switch " + inst + ".allocResultSlot(false, " + packSw(inst, "_v" + id, inner, seq, errVar) + ") { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " }; case .err(let _e" + id + "): switch " + inst + ".allocResultSlot(true, " + packSw(inst, "_e" + id, errK, seq, errVar) + ") { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " } } }())";
 			case ASKRecord(_, _, _, fields):
-				var fNames:Array<String> = [];
-				var fVals:Array<String> = [];
-				for (f in fields) {
-					fNames.push("\"" + f.name + "\"");
-					fVals.push(swPack(inst, "_rc" + id + "." + f.name, f.kind, seq, errVar));
-				}
-				"({ let _rc" + id + " = " + expr + "; switch " + inst + ".allocRecordSlot([" + fNames.join(", ") + "], [" + fVals.join(", ") + "]) { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " } }())";
+				var v = "_rc" + id; var fn:Array<String> = []; var fv:Array<String> = [];
+				for (f in fields) { fn.push("\"" + f.name + "\""); fv.push(packSw(inst, v + "." + f.name, f.kind, seq, errVar)); }
+				"({ let " + v + " = " + expr + "; switch " + inst + ".allocRecordSlot([" + fn.join(", ") + "], [" + fv.join(", ") + "]) { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " } }())";
 			case ASKEnum(_, _, _, ctors):
 				var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push("case ." + c.name + ": switch " + inst + ".allocEnumSlot(" + c.index + ", []) { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " }");
-					} else {
-						var binds:Array<String> = [];
-						var pArgs:Array<String> = [];
-						for (ai in 0...c.args.length) {
-							binds.push("let _ea" + id + "_" + ai);
-							pArgs.push(swPack(inst, "_ea" + id + "_" + ai, c.args[ai].kind, seq, errVar));
-						}
-						arms.push("case ." + c.name + "(" + binds.join(", ") + "): switch " + inst + ".allocEnumSlot(" + c.index + ", [" + pArgs.join(", ") + "]) { case .success(let _s" + id + "): return _s" + id + "; " + failCase("VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " }");
+					if (c.args.length == 0) arms.push("case ." + c.name + ": switch " + inst + ".allocEnumSlot(" + c.index + ", []) { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " }");
+					else {
+						var bs = [for (ai in 0...c.args.length) "let _c" + id + "_" + ai];
+						var ps = [for (ai in 0...c.args.length) packSw(inst, "_c" + id + "_" + ai, c.args[ai].kind, seq, errVar)];
+						arms.push("case ." + c.name + "(" + bs.join(", ") + "): switch " + inst + ".allocEnumSlot(" + c.index + ", [" + ps.join(", ") + "]) { case .success(let s): return s; " + failCase(slot(0, "0", "0", "0.0")) + " }");
 					}
 				}
 				"({ switch " + expr + " { " + arms.join("; ") + " } }())";
-			case ASKUnsupported(_): "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)";
 		};
 	}
 
-	static function swUnpack(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function failCase(fb:String):String {
-			return errVar == null
-				? "case .failure: return " + fb
-				: "case .failure(let _ue" + id + "): if " + errVar + " == nil { " + errVar + " = \"\\(_ue" + id + ".detailCode): \\(_ue" + id + ".message)\" }; return " + fb;
-		}
-		inline function failCaseIdx(idx:Int, fb:String):String {
-			return errVar == null
-				? "case .failure: return " + fb
-				: "case .failure(let _ue" + idx + "): if " + errVar + " == nil { " + errVar + " = \"\\(_ue" + idx + ".detailCode): \\(_ue" + idx + ".message)\" }; return " + fb;
-		}
+	static function unpackSw(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function failCase(fb:String):String return errVar == null ? "case .failure: return " + fb : "case .failure(let e): if " + errVar + " == nil { " + errVar + " = \"\\(e.detailCode): \\(e.message)\" }; return " + fb;
+		inline function failCaseIdx(idx:Int, fb:String):String return errVar == null ? "case .failure: return " + fb : "case .failure(let _e" + idx + "): if " + errVar + " == nil { " + errVar + " = \"\\(_e" + idx + ".detailCode): \\(_e" + idx + ".message)\" }; return " + fb;
 		return switch (k) {
 			case ASKBool: "((" + slotExpr + ").lo != 0)";
-			case ASKI32: "((" + slotExpr + ").lo)";
+			case ASKI32: "(" + slotExpr + ").lo";
 			case ASKI64: "((Int64(UInt32(bitPattern: (" + slotExpr + ").hi)) << 32) | Int64(UInt32(bitPattern: (" + slotExpr + ").lo)))";
 			case ASKF32: "Float(bitPattern: UInt32(bitPattern: (" + slotExpr + ").lo))";
-			case ASKF64: "((" + slotExpr + ").f64)";
-			case ASKVoid: "()";
-			case ASKString: "({ switch " + inst + ".readStringSlot(" + slotExpr + ") { case .success(let _s" + id + "): return _s" + id + "; " + failCase("\"\"") + " } }())";
-			case ASKVmError: "({ switch " + inst + ".readStringSlot(" + slotExpr + ") { case .success(let _s" + id + "): return VmError(_s" + id + "); " + failCase("VmError(\"\")") + " } }())";
-			case ASKOption(inner):
-				"({ let _os" + id + " = " + slotExpr + "; if " + inst + ".isOptionNoneSlot(_os" + id + ") { return .None }; switch " + inst + ".readOptionSomeSlot(_os" + id + ") { case .success(let _p" + id + "): return .Some(" + swUnpack(inst, "_p" + id, inner, seq, errVar) + "); " + failCase(".None") + " } }())";
-			case ASKArray(inner):
-				var errEl = errVar == null ? "" : " else if case .failure(let _uee" + id + ") = _er" + id + " { if " + errVar + " == nil { " + errVar + " = \"\\(_uee" + id + ".detailCode): \\(_uee" + id + ".message)\" } }";
-				"({ let _as" + id + " = " + slotExpr + "; switch " + inst + ".readArrayLen(_as" + id + ") { " + failCase("[]") + "; case .success(let _len" + id + "): var _out" + id + ": [" + swTypeOf(inner) + "] = []; var _k" + id + ": Int32 = 0; while _k" + id + " < _len" + id + " { let _er" + id + " = " + inst + ".readArrayElem(_as" + id + ", _k" + id + "); if case .success(let _el" + id + ") = _er" + id + " { _out" + id + ".append(" + swUnpack(inst, "_el" + id, inner, seq, errVar) + ") }" + errEl + "; _k" + id + " += 1 }; return _out" + id + " } }())";
-			case ASKResult(inner, errK):
-				"({ let _rss" + id + " = " + slotExpr + "; switch " + inst + ".isResultErrSlot(_rss" + id + ") { " + failCase(".err(" + swDefaultOf(errK) + ")") + "; case .success(let _ie" + id + "): switch " + inst + ".readResultPayload(_rss" + id + ") { " + failCaseIdx(id, ".err(" + swDefaultOf(errK) + ")") + "; case .success(let _p" + id + "): return _ie" + id + " ? .err(" + swUnpack(inst, "_p" + id, errK, seq, errVar) + ") : .ok(" + swUnpack(inst, "_p" + id, inner, seq, errVar) + ") } } }())";
-			case ASKRecord(shortName, _, _, fields):
-				var fArgs:Array<String> = [];
-				for (f in fields) {
-					var fi = seq[0];
-					seq[0] = fi + 1;
-					fArgs.push(f.name + ": ({ switch " + inst + ".readRecordField(_rcs" + id + ", \"" + f.name + "\") { case .success(let _fr" + fi + "): return " + swUnpack(inst, "_fr" + fi, f.kind, seq, errVar) + "; " + failCaseIdx(fi, swDefaultOf(f.kind)) + " } }())");
-				}
-				"({ let _rcs" + id + " = " + slotExpr + "; return " + shortName + "(" + fArgs.join(", ") + ") }())";
-			case ASKEnum(shortName, _, _, ctors):
-				var arms:Array<String> = [];
+			case ASKF64: "(" + slotExpr + ").f64";
+			case ASKVoid | ASKUnsupported(_): "()";
+			case ASKString: "({ switch " + inst + ".readStringSlot(" + slotExpr + ") { case .success(let s): return s; " + failCase("\"\"") + " } }())";
+			case ASKVmError: "({ switch " + inst + ".readStringSlot(" + slotExpr + ") { case .success(let s): return VmError(s); " + failCase("VmError(\"\")") + " } }())";
+			case ASKOption(inner): "({ let _os" + id + " = " + slotExpr + "; if " + inst + ".isOptionNoneSlot(_os" + id + ") { return .None }; switch " + inst + ".readOptionSomeSlot(_os" + id + ") { case .success(let _p" + id + "): return .Some(" + unpackSw(inst, "_p" + id, inner, seq, errVar) + "); " + failCase(".None") + " } }())";
+			case ASKArray(inner): "({ let _as" + id + " = " + slotExpr + "; var _out" + id + ": [" + swTypeOf(inner) + "] = []; switch " + inst + ".readArrayLen(_as" + id + ") { case .success(let _l" + id + "): for _k" + id + " in 0..<_l" + id + " { switch " + inst + ".readArrayElem(_as" + id + ", _k" + id + ") { case .success(let _e" + id + "): _out" + id + ".append(" + unpackSw(inst, "_e" + id, inner, seq, errVar) + "); " + (errVar == null ? "case .failure: break" : "case .failure(let _er" + id + "): if " + errVar + " == nil { " + errVar + " = \"\\(_er" + id + ".detailCode): \\(_er" + id + ".message)\" }") + " } }; " + (errVar == null ? "case .failure: break" : "case .failure(let _lr" + id + "): if " + errVar + " == nil { " + errVar + " = \"\\(_lr" + id + ".detailCode): \\(_lr" + id + ".message)\" }") + " }; return _out" + id + " }())";
+			case ASKResult(inner, errK): "({ let _rss" + id + " = " + slotExpr + "; switch " + inst + ".isResultErrSlot(_rss" + id + ") { " + failCaseIdx(id, ".err(" + swDefaultOf(errK) + ")") + "; case .success(let _ie" + id + "): switch " + inst + ".readResultPayload(_rss" + id + ") { " + failCaseIdx(id + 1000, ".err(" + swDefaultOf(errK) + ")") + "; case .success(let _pr" + id + "): return _ie" + id + " ? .err(" + unpackSw(inst, "_pr" + id, errK, seq, errVar) + ") : .ok(" + unpackSw(inst, "_pr" + id, inner, seq, errVar) + ") } } }())";
+			case ASKRecord(sn, _, _, fields):
+				var v = "_rcs" + id; var fa:Array<String> = [];
+				for (f in fields) { var fi = seq[0]; seq[0] = fi + 1; fa.push(f.name + ": ({ switch " + inst + ".readRecordField(" + v + ", \"" + f.name + "\") { case .success(let _f" + fi + "): return " + unpackSw(inst, "_f" + fi, f.kind, seq, errVar) + "; " + failCaseIdx(fi, swDefaultOf(f.kind)) + " } }())"); }
+				"({ let " + v + " = " + slotExpr + "; return " + sn + "(" + fa.join(", ") + ") }())";
+			case ASKEnum(sn, _, _, ctors):
+				var v = "_ens" + id; var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push("case " + c.index + ": return ." + c.name);
-					} else {
-						var pArgs:Array<String> = [];
-						for (ai in 0...c.args.length) {
-							var fi = seq[0];
-							seq[0] = fi + 1;
-							pArgs.push("({ switch " + inst + ".readEnumPayload(_ens" + id + ", " + ai + ") { case .success(let _pr" + fi + "): return " + swUnpack(inst, "_pr" + fi, c.args[ai].kind, seq, errVar) + "; " + failCaseIdx(fi, swDefaultOf(c.args[ai].kind)) + " } }())");
-						}
-						arms.push("case " + c.index + ": return ." + c.name + "(" + pArgs.join(", ") + ")");
+					if (c.args.length == 0) arms.push("case " + c.index + ": return " + sn + "." + c.name);
+					else {
+						var pa:Array<String> = [];
+						for (ai in 0...c.args.length) { var fi = seq[0]; seq[0] = fi + 1; pa.push("({ switch " + inst + ".readEnumPayload(" + v + ", " + ai + ") { case .success(let _p" + fi + "): return " + unpackSw(inst, "_p" + fi, c.args[ai].kind, seq, errVar) + "; " + failCaseIdx(fi, swDefaultOf(c.args[ai].kind)) + " } }())"); }
+						arms.push("case " + c.index + ": return " + sn + "." + c.name + "(" + pa.join(", ") + ")");
 					}
 				}
-				"({ let _ens" + id + " = " + slotExpr + "; switch " + inst + ".readEnumTag(_ens" + id + ") { " + failCase(swDefaultOf(k)) + "; case .success(let _t" + id + "): switch _t" + id + " { " + arms.join("; ") + "; default: return " + swDefaultOf(k) + " } } }())";
-			case ASKUnsupported(_): "()";
+				"({ let " + v + " = " + slotExpr + "; switch " + inst + ".readEnumTag(" + v + ") { case .success(let _t" + id + "): switch _t" + id + " { " + arms.join("; ") + "; default: return " + swDefaultOf(k) + " }; " + failCase(swDefaultOf(k)) + " } }())";
 		};
 	}
 
 	public static function emitSwiftAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			lines.push("public final class " + spec.adapterName + ": " + spec.shortName + " {");
-			lines.push("  private let __inst: VmPluginInstance");
-			lines.push("  public init(_ inst: VmPluginInstance) { self.__inst = inst }");
-			for (m in spec.methods) {
-				var seq = [0];
-				var rk = unwrapResult(m.retKind);
-				var sigArgs:Array<String> = [];
-				var packArgs:Array<String> = [];
-				var pErrVar = rk.isResult ? "__packErr" : null;
-				for (a in m.args) {
-					sigArgs.push("_ " + a.name + ": " + swTypeOf(a.kind));
-					packArgs.push(swPack("self.__inst", a.name, a.kind, seq, pErrVar));
-				}
-				var retSwTy = swTypeOf(m.retKind);
-				lines.push("  public func " + m.name + "(" + sigArgs.join(", ") + ") -> " + retSwTy + " {");
-				if (rk.isResult) {
-					var packErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError(__pe)";
-						case ASKString: "__pe";
-						case _: swDefaultOf(rk.errKind);
-					};
-					var unpackErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError(__ue)";
-						case ASKString: "__ue";
-						case _: swDefaultOf(rk.errKind);
-					};
-					lines.push("    var __packErr: String? = nil");
-					lines.push("    let __args: [VmSavedSlot] = [" + packArgs.join(", ") + "]");
-					lines.push("    if let __pe = __packErr { return .err(" + packErrExpr + ") }");
-					lines.push("    let __res = self.__inst.invokeByName(\"" + m.name + "\", __args)");
-					var errFallback = switch (rk.errKind) {
-						case ASKVmError: "VmError(\"\\(e.detailCode): \\(e.message)\")";
-						case ASKString: "\"\\(e.detailCode): \\(e.message)\"";
-						case _: swDefaultOf(rk.errKind);
-					};
-					lines.push("    switch __res {");
-					lines.push("    case .failure(let e): return .err(" + errFallback + ")");
-					lines.push("    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); var __unpackErr: String? = nil; let __v = " + swUnpack("self.__inst", "__s", m.retKind, seq, "__unpackErr") + "; self.__inst.releaseSlots(__r.slots); if let __ue = __unpackErr { return .err(" + unpackErrExpr + ") }; return __v");
-					lines.push("    }");
-				} else {
-					lines.push("    let __res = self.__inst.invokeByName(\"" + m.name + "\", [" + packArgs.join(", ") + "])");
-					lines.push("    switch __res {");
-					lines.push("    case .failure: return " + swDefaultOf(m.retKind));
-					lines.push("    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); let __v = " + swUnpack("self.__inst", "__s", m.retKind, seq) + "; self.__inst.releaseSlots(__r.slots); return __v");
-					lines.push("    }");
-				}
-				lines.push("  }");
-			}
-			lines.push("}");
-		}
-		return lines;
+		return emitAdapterClasses(adapters, {
+			instExpr: "self.__inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__pe", unpackErrRef: "__ue",
+			invokeErrMsg: "\"\\(e.detailCode): \\(e.message)\"", leadingSigArgs: [],
+			typeOf: swTypeOf, defaultOf: swDefaultOf, pack: packSw, unpack: unpackSw,
+			wrapVmError: function(m) return "VmError(" + m + ")", formatArgName: function(n) return n, formatSigArg: function(n, t) return "_ " + n + ": " + t,
+			emitHeader: function(spec) return ["public final class " + spec.adapterName + ": " + spec.shortName + " {", "  private let __inst: VmPluginInstance", "  public init(_ inst: VmPluginInstance) { self.__inst = inst }"],
+			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) return emitMethodSkeleton(
+				["  public func " + m.name + "(" + sigArgs.join(", ") + ") -> " + retTy + " {"], rk.isResult,
+				"    var __packErr: String? = nil", "    let __args: [VmSavedSlot] = [" + packArgs.join(", ") + "]",
+				"    if let __pe = __packErr { return .err(" + packErrExpr + ") }",
+				rk.isResult
+					? ["    let __res = self.__inst.invokeByName(\"" + m.name + "\", __args)", "    switch __res {", "    case .failure(let e): return .err(" + errFallback + ")", "    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); var __unpackErr: String? = nil; let __v = " + unpackExpr + "; self.__inst.releaseSlots(__r.slots); if let __ue = __unpackErr { return .err(" + unpackErrExpr + ") }; return __v"]
+					: ["    let __res = self.__inst.invokeByName(\"" + m.name + "\", [" + packArgs.join(", ") + "])", "    switch __res {", "    case .failure: return " + swDefaultOf(m.retKind), "    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); let __v = " + unpackExpr + "; self.__inst.releaseSlots(__r.slots); return __v"],
+				["    }", "  }"]
+			)
+		});
 	}
 
 	public static function emitSwiftFactoryMethods(adapters:Array<SessionAdapterSpec>, useStdResult:Bool = false):Array<String> {
-		var lines:Array<String> = [];
-		var resTy = useStdResult ? "Result" : "BeepResult";
-		var okC = useStdResult ? ".success" : ".ok";
-		var errC = useStdResult ? ".failure" : ".err";
-		for (spec in adapters) {
-			lines.push("public extension BeepVm { func " + spec.factoryName + "(_ mod: CompiledModule, _ fuel: VmFuel) -> " + resTy + "<" + spec.shortName + ", VmError> { if fuel.limit <= 0 || fuel.limit > Int64(Int32.max) { return " + errC + "(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")) }; let cfg = VmPlugin.defaultConfig(true, Int32(fuel.limit), 16); switch VmPlugin.loadFromBbc(mod.raw, cfg) { case .success(let __inst): return " + okC + "(" + spec.adapterName + "(__inst)); case .failure(let e): return " + errC + "(VmError(\"\\(e.detailCode): \\(e.message)\")) } } }");
-		}
-		return lines;
+		var resTy = useStdResult ? "Result" : "BeepResult"; var okC = useStdResult ? ".success" : ".ok"; var errC = useStdResult ? ".failure" : ".err";
+		return [for (spec in adapters) "public extension BeepVm { func " + spec.factoryName + "(_ mod: CompiledModule, _ fuel: VmFuel) -> " + resTy + "<" + spec.shortName + ", VmError> { if fuel.limit <= 0 || fuel.limit > Int64(Int32.max) { return " + errC + "(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")) }; let cfg = VmPlugin.defaultConfig(true, Int32(fuel.limit), 16); switch VmPlugin.loadFromBbc(mod.raw, cfg) { case .success(let __inst): return " + okC + "(" + spec.adapterName + "(__inst)); case .failure(let e): return " + errC + "(VmError(\"\\(e.detailCode): \\(e.message)\")) } } }"];
 	}
 
-	// =========================================================================
-	// Dart adapter emitter
-	// =========================================================================
+	static function dtTypeOf(k:AdapterScalarKind):String return typeOfWith(k, "bool", "int", "int", "double", "double", "void", "String", "VmError", function(t) return "Option<" + t + ">", function(t) return "List<" + t + ">", function(t, e) return "runtime.BoringResult<" + t + ", " + e + ">", function(s, _) return s, function(s, _) return s, "Object?");
+	static function dtDefaultOf(k:AdapterScalarKind):String return switch (k) {
+		case ASKBool: "false"; case ASKI32 | ASKI64: "0"; case ASKF32 | ASKF64: "0.0"; case ASKString: "''"; case ASKVmError: "const VmError('')";
+		case ASKOption(_): "const Option_None()"; case ASKArray(_): "[]";
+		case ASKResult(inner, errK): "runtime.BoringErr<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + dtDefaultOf(errK) + ")";
+		case ASKRecord(sn, _, _, fields): sn + "(" + [for (f in fields) f.name + ": " + dtDefaultOf(f.kind)].join(", ") + ")";
+		case ASKEnum(sn, _, _, ctors):
+			if (ctors.length == 0) "null" else { var c = ctors[0]; if (c.args.length == 0) sn + "." + c.name else sn + "_" + c.name + "(" + [for (ca in c.args) dtDefaultOf(ca.kind)].join(", ") + ")"; }
+		case _: "null";
+	};
 
-	static function dtTypeOf(k:AdapterScalarKind):String {
+	static function packDt(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function errExpr(rVar:String, ty:String, fb:String):String return errVar == null ? "runtime.BoringErr<" + ty + ", VmPluginError>() => " + fb : "runtime.BoringErr<" + ty + ", VmPluginError>(:final error) => (() { " + errVar + " ??= '${error.detailCode}: ${error.message}'; return " + fb + "; })()";
+		inline function slot(tag:Int, lo:String, hi:String, f64:String):String return "VmSavedSlot(tag: " + tag + ", lo: " + lo + ", hi: " + hi + ", f64: " + f64 + ")";
 		return switch (k) {
-			case ASKBool: "bool";
-			case ASKI32 | ASKI64: "int";
-			case ASKF32 | ASKF64: "double";
-			case ASKVoid: "void";
-			case ASKString: "String";
-			case ASKVmError: "VmError";
-			case ASKOption(inner): "Option<" + dtTypeOf(inner) + ">";
-			case ASKArray(inner): "List<" + dtTypeOf(inner) + ">";
-			case ASKResult(inner, errK): "runtime.BoringResult<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">";
-			case ASKRecord(shortName, _, _, _): shortName;
-			case ASKEnum(shortName, _, _, _): shortName;
-			case ASKUnsupported(_): "Object?";
-		};
-	}
-
-	static function dtDefaultOf(k:AdapterScalarKind):String {
-		return switch (k) {
-			case ASKBool: "false";
-			case ASKI32 | ASKI64: "0";
-			case ASKF32 | ASKF64: "0.0";
-			case ASKString: "''";
-			case ASKVmError: "const VmError('')";
-			case ASKOption(_): "const Option_None()";
-			case ASKArray(_): "[]";
-			case ASKResult(inner, errK): "runtime.BoringErr<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + dtDefaultOf(errK) + ")";
-			case ASKRecord(shortName, _, _, fields):
-				var ps:Array<String> = [];
-				for (f in fields) ps.push(f.name + ": " + dtDefaultOf(f.kind));
-				shortName + "(" + ps.join(", ") + ")";
-			case ASKEnum(shortName, _, _, ctors):
-				if (ctors.length == 0) "null"
-				else {
-					var c = ctors[0];
-					if (c.args.length == 0) shortName + "." + c.name
-					else {
-						var ps:Array<String> = [];
-						for (ca in c.args) ps.push(dtDefaultOf(ca.kind));
-						shortName + "_" + c.name + "(" + ps.join(", ") + ")";
-					}
-				}
-			case _: "null";
-		};
-	}
-
-	static function dtPack(inst:String, expr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function errExpr(rVar:String, ty:String, fb:String):String {
-			return errVar == null
-				? "return " + rVar + " is runtime.BoringOk<" + ty + ", VmPluginError> ? " + rVar + ".value : " + fb + ";"
-				: "if (" + rVar + " is runtime.BoringOk<" + ty + ", VmPluginError>) return " + rVar + ".value; if (" + rVar + " is runtime.BoringErr<" + ty + ", VmPluginError>) { " + errVar + " ??= '${" + rVar + ".error.detailCode}: ${" + rVar + ".error.message}'; } return " + fb + ";";
-		}
-		return switch (k) {
-			case ASKBool: "VmSavedSlot(tag: 1, lo: (" + expr + ") ? 1 : 0, hi: 0, f64: 0.0)";
-			case ASKI32: "VmSavedSlot(tag: 2, lo: " + expr + ", hi: 0, f64: 0.0)";
-			case ASKI64: "VmSavedSlot(tag: 3, lo: (" + expr + ") & 0xFFFFFFFF, hi: ((" + expr + ") >> 32) & 0xFFFFFFFF, f64: 0.0)";
-			case ASKF32: "VmSavedSlot(tag: 5, lo: (ByteData(4)..setFloat32(0, " + expr + ", Endian.little)).getInt32(0, Endian.little), hi: 0, f64: " + expr + ")";
-			case ASKF64: "VmSavedSlot(tag: 6, lo: 0, hi: 0, f64: " + expr + ")";
-			case ASKVoid: "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)";
-			case ASKString: "(() { final _r" + id + " = " + inst + ".allocStringSlot(" + expr + "); " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " })()";
-			case ASKVmError: "(() { final _r" + id + " = " + inst + ".allocStringSlot((" + expr + ").message); " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " })()";
-			case ASKOption(inner):
-				"(() { final _o" + id + " = " + expr + "; if (_o" + id + " is Option_Some<" + dtTypeOf(inner) + ">) { final _s" + id + " = " + inst + ".allocOptionSomeSlot(" + dtPack(inst, "_o" + id + ".v", inner, seq, errVar) + "); " + errExpr("_s" + id, "VmSavedSlot", inst + ".allocOptionNoneSlot()") + " } return " + inst + ".allocOptionNoneSlot(); })()";
-			case ASKArray(inner):
-				"(() { final _el" + id + " = <VmSavedSlot>[for (final _e" + id + " in " + expr + ") " + dtPack(inst, "_e" + id, inner, seq, errVar) + "]; final _r" + id + " = " + inst + ".allocArraySlot(_el" + id + ", 0); " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " })()";
-			case ASKResult(inner, errK):
-				"(() { final _rs" + id + " = " + expr + "; final _r" + id + " = switch (_rs" + id + ") { runtime.BoringOk(:final value) => " + inst + ".allocResultSlot(false, " + dtPack(inst, "value", inner, seq, errVar) + "), runtime.BoringErr(:final error) => " + inst + ".allocResultSlot(true, " + dtPack(inst, "error", errK, seq, errVar) + ") }; " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " })()";
+			case ASKBool: slot(1, "(" + expr + ") ? 1 : 0", "0", "0.0");
+			case ASKI32: slot(2, expr, "0", "0.0");
+			case ASKI64: slot(3, "(" + expr + ") & 0xFFFFFFFF", "((" + expr + ") >> 32) & 0xFFFFFFFF", "0.0");
+			case ASKF32: "(() { final _bd = ByteData(4)..setFloat32(0, " + expr + ", Endian.little); return " + slot(5, "_bd.getInt32(0, Endian.little)", "0", expr) + "; })()";
+			case ASKF64: slot(6, "0", "0", expr);
+			case ASKVoid | ASKUnsupported(_): slot(0, "0", "0", "0.0");
+			case ASKString: "switch (" + inst + ".allocStringSlot(" + expr + ")) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }";
+			case ASKVmError: "switch (" + inst + ".allocStringSlot((" + expr + ").message)) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }";
+			case ASKOption(inner): "switch (" + expr + ") { Option_None() => " + inst + ".allocOptionNoneSlot(), Option_Some(:final v) => switch (" + inst + ".allocOptionSomeSlot(" + packDt(inst, "v", inner, seq, errVar) + ")) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", inst + ".allocOptionNoneSlot()") + " } }";
+			case ASKArray(inner): "(() { final _a" + id + " = (" + expr + ").map((_e" + id + ") => " + packDt(inst, "_e" + id, inner, seq, errVar) + ").toList(); return switch (" + inst + ".allocArraySlot(_a" + id + ", 0)) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }; })()";
+			case ASKResult(inner, errK): "switch (" + expr + ") { runtime.BoringOk(:final value) => switch (" + inst + ".allocResultSlot(false, " + packDt(inst, "value", inner, seq, errVar) + ")) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }, runtime.BoringErr(:final error) => switch (" + inst + ".allocResultSlot(true, " + packDt(inst, "error", errK, seq, errVar) + ")) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " } }";
 			case ASKRecord(_, _, _, fields):
-				var fNames:Array<String> = [];
-				var fVals:Array<String> = [];
-				for (f in fields) {
-					fNames.push("'" + f.name + "'");
-					fVals.push(dtPack(inst, "_rc" + id + "." + f.name, f.kind, seq, errVar));
-				}
-				"(() { final _rc" + id + " = " + expr + "; final _r" + id + " = " + inst + ".allocRecordSlot(<String>[" + fNames.join(", ") + "], <VmSavedSlot>[" + fVals.join(", ") + "]); " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " })()";
-			case ASKEnum(shortName, _, _, ctors):
+				var v = "_rc" + id; var fn:Array<String> = []; var fv:Array<String> = [];
+				for (f in fields) { fn.push("'" + f.name + "'"); fv.push(packDt(inst, v + "." + f.name, f.kind, seq, errVar)); }
+				"(() { final " + v + " = " + expr + "; return switch (" + inst + ".allocRecordSlot([" + fn.join(", ") + "], <VmSavedSlot>[" + fv.join(", ") + "])) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }; })()";
+			case ASKEnum(sn, _, _, ctors):
 				var arms:Array<String> = [];
 				for (c in ctors) {
-					var pArgs:Array<String> = [];
-					for (ai in 0...c.args.length) {
-						var aName = c.args[ai].name != "" ? c.args[ai].name : ("p" + ai);
-						pArgs.push(dtPack(inst, "_en" + id + "." + aName, c.args[ai].kind, seq, errVar));
-					}
-					if (c.args.length == 0) {
-						arms.push("if (_en" + id + " == " + shortName + "." + c.name + ") { final _r" + id + " = " + inst + ".allocEnumSlot(" + c.index + ", <VmSavedSlot>[]); " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " }");
-					} else {
-						arms.push("if (_en" + id + " is " + shortName + "_" + c.name + ") { final _r" + id + " = " + inst + ".allocEnumSlot(" + c.index + ", <VmSavedSlot>[" + pArgs.join(", ") + "]); " + errExpr("_r" + id, "VmSavedSlot", "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)") + " }");
+					if (c.args.length == 0) arms.push(sn + "." + c.name + " => switch (" + inst + ".allocEnumSlot(" + c.index + ", <VmSavedSlot>[])) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }");
+					else {
+						var pa:Array<String> = [];
+						for (ai in 0...c.args.length) { var an = c.args[ai].name != "" ? c.args[ai].name : ("v" + ai); pa.push(packDt(inst, "_en" + id + "." + an, c.args[ai].kind, seq, errVar)); }
+						arms.push(sn + "_" + c.name + " _en" + id + " => switch (" + inst + ".allocEnumSlot(" + c.index + ", <VmSavedSlot>[" + pa.join(", ") + "])) { runtime.BoringOk(:final value) => value, " + errExpr("r" + id, "VmSavedSlot", slot(0, "0", "0", "0.0")) + " }");
 					}
 				}
-				"(() { final _en" + id + " = " + expr + "; " + arms.join(" ") + " return VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0); })()";
-			case ASKUnsupported(_): "VmSavedSlot(tag: 0, lo: 0, hi: 0, f64: 0.0)";
+				"switch (" + expr + ") { " + arms.join(", ") + " }";
 		};
 	}
 
-	static function dtUnpack(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
-		var id = seq[0];
-		seq[0] = id + 1;
-		inline function recErr(rVar:String, ty:String):String {
-			return errVar == null ? "" : " if (" + rVar + " is runtime.BoringErr<" + ty + ", VmPluginError>) { " + errVar + " ??= '${" + rVar + ".error.detailCode}: ${" + rVar + ".error.message}'; }";
-		}
+	static function unpackDt(inst:String, slotExpr:String, k:AdapterScalarKind, seq:Array<Int>, ?errVar:Null<String>):String {
+		var id = seq[0]; seq[0] = id + 1;
+		inline function errFallback(ty:String, fb:String):String return errVar == null ? "runtime.BoringErr<" + ty + ", VmPluginError>() => " + fb : "runtime.BoringErr<" + ty + ", VmPluginError>(:final error) => (() { " + errVar + " ??= '${error.detailCode}: ${error.message}'; return " + fb + "; })()";
 		return switch (k) {
 			case ASKBool: "((" + slotExpr + ").lo != 0)";
-			case ASKI32: "((" + slotExpr + ").lo.toSigned(32))";
-			case ASKI64: "((((" + slotExpr + ").hi & 0xFFFFFFFF) << 32) | ((" + slotExpr + ").lo & 0xFFFFFFFF))";
-			case ASKF32: "(ByteData(4)..setInt32(0, (" + slotExpr + ").lo, Endian.little)).getFloat32(0, Endian.little)";
-			case ASKF64: "((" + slotExpr + ").f64)";
-			case ASKVoid: "null";
-			case ASKString: "(() { final _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + "); if (_r" + id + " is runtime.BoringOk<String, VmPluginError>) return _r" + id + ".value;" + recErr("_r" + id, "String") + " return ''; })()";
-			case ASKVmError: "(() { final _r" + id + " = " + inst + ".readStringSlot(" + slotExpr + "); if (_r" + id + " is runtime.BoringOk<String, VmPluginError>) return VmError(_r" + id + ".value);" + recErr("_r" + id, "String") + " return const VmError(''); })()";
-			case ASKOption(inner):
-				"(() { final _os" + id + " = " + slotExpr + "; if (" + inst + ".isOptionNoneSlot(_os" + id + ")) return const Option_None(); final _p" + id + " = " + inst + ".readOptionSomeSlot(_os" + id + "); if (_p" + id + " is runtime.BoringOk<VmSavedSlot, VmPluginError>) return Option_Some<" + dtTypeOf(inner) + ">(" + dtUnpack(inst, "_p" + id + ".value", inner, seq, errVar) + ");" + recErr("_p" + id, "VmSavedSlot") + " return const Option_None(); })()";
-			case ASKArray(inner):
-				"(() { final _as" + id + " = " + slotExpr + "; final _lr" + id + " = " + inst + ".readArrayLen(_as" + id + "); if (_lr" + id + " is! runtime.BoringOk<int, VmPluginError>) {" + recErr("_lr" + id, "int") + " return <" + dtTypeOf(inner) + ">[]; } final _out" + id + " = <" + dtTypeOf(inner) + ">[]; for (var _k" + id + " = 0; _k" + id + " < _lr" + id + ".value; _k" + id + "++) { final _er" + id + " = " + inst + ".readArrayElem(_as" + id + ", _k" + id + "); if (_er" + id + " is runtime.BoringOk<VmSavedSlot, VmPluginError>) _out" + id + ".add(" + dtUnpack(inst, "_er" + id + ".value", inner, seq, errVar) + "); else {" + recErr("_er" + id, "VmSavedSlot") + " } } return _out" + id + "; })()";
-			case ASKResult(inner, errK):
-				"(() { final _rss" + id + " = " + slotExpr + "; final _ie" + id + " = " + inst + ".isResultErrSlot(_rss" + id + "); if (_ie" + id + " is! runtime.BoringOk<bool, VmPluginError>) {" + recErr("_ie" + id, "bool") + " return " + dtDefaultOf(k) + "; } final _pr" + id + " = " + inst + ".readResultPayload(_rss" + id + "); if (_pr" + id + " is! runtime.BoringOk<VmSavedSlot, VmPluginError>) {" + recErr("_pr" + id, "VmSavedSlot") + " return " + dtDefaultOf(k) + "; } return _ie" + id + ".value ? runtime.BoringErr<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + dtUnpack(inst, "_pr" + id + ".value", errK, seq, errVar) + ") : runtime.BoringOk<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + dtUnpack(inst, "_pr" + id + ".value", inner, seq, errVar) + "); })()";
-			case ASKRecord(shortName, _, _, fields):
-				var fArgs:Array<String> = [];
-				for (f in fields) {
-					var fi = seq[0];
-					seq[0] = fi + 1;
-					fArgs.push(f.name + ": (() { final _fr" + fi + " = " + inst + ".readRecordField(_rcs" + id + ", '" + f.name + "'); if (_fr" + fi + " is runtime.BoringOk<VmSavedSlot, VmPluginError>) return " + dtUnpack(inst, "_fr" + fi + ".value", f.kind, seq, errVar) + ";" + recErr("_fr" + fi, "VmSavedSlot") + " return " + dtDefaultOf(f.kind) + "; })()");
-				}
-				"(() { final _rcs" + id + " = " + slotExpr + "; return " + shortName + "(" + fArgs.join(", ") + "); })()";
-			case ASKEnum(shortName, _, _, ctors):
-				var arms:Array<String> = [];
+			case ASKI32: "(" + slotExpr + ").lo.toSigned(32)";
+			case ASKI64: "((((" + slotExpr + ").hi) << 32) | ((" + slotExpr + ").lo & 0xFFFFFFFF))";
+			case ASKF32: "(() { final _bd = ByteData(4)..setInt32(0, (" + slotExpr + ").lo, Endian.little); return _bd.getFloat32(0, Endian.little); })()";
+			case ASKF64: "(" + slotExpr + ").f64";
+			case ASKVoid | ASKUnsupported(_): "null";
+			case ASKString: "switch (" + inst + ".readStringSlot(" + slotExpr + ")) { runtime.BoringOk(:final value) => value, " + errFallback("String", "''") + " }";
+			case ASKVmError: "switch (" + inst + ".readStringSlot(" + slotExpr + ")) { runtime.BoringOk(:final value) => VmError(value), " + errFallback("String", "const VmError('')") + " }";
+			case ASKOption(inner): "(() { final _os" + id + " = " + slotExpr + "; if (" + inst + ".isOptionNoneSlot(_os" + id + ")) return const Option_None<" + dtTypeOf(inner) + ">(); return switch (" + inst + ".readOptionSomeSlot(_os" + id + ")) { runtime.BoringOk(:final value) => Option_Some<" + dtTypeOf(inner) + ">(" + unpackDt(inst, "value", inner, seq, errVar) + "), " + errFallback("VmSavedSlot", "const Option_None<" + dtTypeOf(inner) + ">()") + " }; })()";
+			case ASKArray(inner): "(() { final _as" + id + " = " + slotExpr + "; final _out" + id + " = <" + dtTypeOf(inner) + ">[]; final _lr" + id + " = " + inst + ".readArrayLen(_as" + id + "); switch (_lr" + id + ") { case runtime.BoringOk(:final value): for (var _k" + id + " = 0; _k" + id + " < value; _k" + id + "++) { final _er" + id + " = " + inst + ".readArrayElem(_as" + id + ", _k" + id + "); switch (_er" + id + ") { case runtime.BoringOk(:final value): _out" + id + ".add(" + unpackDt(inst, "value", inner, seq, errVar) + "); case runtime.BoringErr<VmSavedSlot, VmPluginError>(:final error): " + (errVar == null ? "" : errVar + " ??= '${error.detailCode}: ${error.message}';") + " } } case runtime.BoringErr<int, VmPluginError>(:final error): " + (errVar == null ? "" : errVar + " ??= '${error.detailCode}: ${error.message}';") + " } return _out" + id + "; })()";
+			case ASKResult(inner, errK): "(() { final _rss" + id + " = " + slotExpr + "; return switch (" + inst + ".isResultErrSlot(_rss" + id + ")) { " + errFallback("bool", "runtime.BoringErr<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + dtDefaultOf(errK) + ")") + ", runtime.BoringOk(value: final _ie" + id + ") => switch (" + inst + ".readResultPayload(_rss" + id + ")) { " + errFallback("VmSavedSlot", "runtime.BoringErr<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + dtDefaultOf(errK) + ")") + ", runtime.BoringOk(:final value) => _ie" + id + " ? runtime.BoringErr<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + unpackDt(inst, "value", errK, seq, errVar) + ") : runtime.BoringOk<" + dtTypeOf(inner) + ", " + dtTypeOf(errK) + ">(" + unpackDt(inst, "value", inner, seq, errVar) + ") } }; })()";
+			case ASKRecord(sn, _, _, fields):
+				var v = "_rcs" + id; var fa:Array<String> = [];
+				for (f in fields) { fa.push(f.name + ": switch (" + inst + ".readRecordField(" + v + ", '" + f.name + "')) { runtime.BoringOk(:final value) => " + unpackDt(inst, "value", f.kind, seq, errVar) + ", " + errFallback("VmSavedSlot", dtDefaultOf(f.kind)) + " }"); }
+				"(() { final " + v + " = " + slotExpr + "; return " + sn + "(" + fa.join(", ") + "); })()";
+			case ASKEnum(sn, _, _, ctors):
+				var v = "_ens" + id; var arms:Array<String> = [];
 				for (c in ctors) {
-					if (c.args.length == 0) {
-						arms.push(c.index + " => " + shortName + "." + c.name);
-					} else {
-						var pArgs:Array<String> = [];
-						for (ai in 0...c.args.length) {
-							var fi = seq[0];
-							seq[0] = fi + 1;
-							pArgs.push("(() { final _pr" + fi + " = " + inst + ".readEnumPayload(_ens" + id + ", " + ai + "); if (_pr" + fi + " is runtime.BoringOk<VmSavedSlot, VmPluginError>) return " + dtUnpack(inst, "_pr" + fi + ".value", c.args[ai].kind, seq, errVar) + ";" + recErr("_pr" + fi, "VmSavedSlot") + " return " + dtDefaultOf(c.args[ai].kind) + "; })()");
-						}
-						arms.push(c.index + " => " + shortName + "_" + c.name + "(" + pArgs.join(", ") + ")");
+					if (c.args.length == 0) arms.push(c.index + " => " + sn + "." + c.name);
+					else {
+						var pa = [for (ai in 0...c.args.length) "switch (" + inst + ".readEnumPayload(" + v + ", " + ai + ")) { runtime.BoringOk(:final value) => " + unpackDt(inst, "value", c.args[ai].kind, seq, errVar) + ", " + errFallback("VmSavedSlot", dtDefaultOf(c.args[ai].kind)) + " }"];
+						arms.push(c.index + " => " + sn + "_" + c.name + "(" + pa.join(", ") + ")");
 					}
 				}
-				"(() { final _ens" + id + " = " + slotExpr + "; final _t" + id + " = " + inst + ".readEnumTag(_ens" + id + "); if (_t" + id + " is runtime.BoringOk<int, VmPluginError>) { return switch (_t" + id + ".value) { " + arms.join(", ") + ", _ => " + dtDefaultOf(k) + " }; }" + recErr("_t" + id, "int") + " return " + dtDefaultOf(k) + "; })()";
-			case ASKUnsupported(_): "null";
+				"(() { final " + v + " = " + slotExpr + "; return switch (" + inst + ".readEnumTag(" + v + ")) { runtime.BoringOk(:final value) => switch (value) { " + arms.join(", ") + ", _ => " + dtDefaultOf(k) + " }, " + errFallback("int", dtDefaultOf(k)) + " }; })()";
 		};
 	}
 
 	public static function emitDartAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			lines.push("class " + spec.adapterName + " implements " + spec.shortName + " {");
-			lines.push("  final VmPluginInstance _inst;");
-			lines.push("  " + spec.adapterName + "(this._inst);");
-			for (m in spec.methods) {
-				var seq = [0];
-				var rk = unwrapResult(m.retKind);
-				var sigArgs:Array<String> = [];
-				var packArgs:Array<String> = [];
-				var pErrVar = rk.isResult ? "__packErr" : null;
-				for (a in m.args) {
-					sigArgs.push(dtTypeOf(a.kind) + " " + a.name);
-					packArgs.push(dtPack("_inst", a.name, a.kind, seq, pErrVar));
-				}
-				var retDTy = dtTypeOf(m.retKind);
-				lines.push("  @override");
-				lines.push("  " + retDTy + " " + m.name + "(" + sigArgs.join(", ") + ") {");
-				if (rk.isResult) {
-					var packErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError(__pe)";
-						case ASKString: "__pe";
-						case _: dtDefaultOf(rk.errKind);
-					};
-					var unpackErrExpr = switch (rk.errKind) {
-						case ASKVmError: "VmError(__ue)";
-						case ASKString: "__ue";
-						case _: dtDefaultOf(rk.errKind);
-					};
-					lines.push("    String? __packErr;");
-					lines.push("    final __args = <VmSavedSlot>[" + packArgs.join(", ") + "];");
-					lines.push("    final __pe = __packErr;");
-					lines.push("    if (__pe != null) return runtime.BoringErr<" + dtTypeOf(rk.inner) + ", " + dtTypeOf(rk.errKind) + ">(" + packErrExpr + ");");
-					lines.push("    final __res = _inst.invokeByName('" + m.name + "', __args);");
-					var errFallback = switch (rk.errKind) {
-						case ASKVmError: "VmError('${error.detailCode}: ${error.message}')";
-						case ASKString: "'${error.detailCode}: ${error.message}'";
-						case _: dtDefaultOf(rk.errKind);
-					};
-					lines.push("    return switch (__res) {");
-					lines.push("      runtime.BoringErr(:final error) => runtime.BoringErr<" + dtTypeOf(rk.inner) + ", " + dtTypeOf(rk.errKind) + ">(" + errFallback + "),");
-					lines.push("      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); String? __unpackErr; final __v = " + dtUnpack("_inst", "__s", m.retKind, seq, "__unpackErr") + "; _inst.releaseSlots(__r.slots); final __ue = __unpackErr; if (__ue != null) return runtime.BoringErr<" + dtTypeOf(rk.inner) + ", " + dtTypeOf(rk.errKind) + ">(" + unpackErrExpr + "); return __v; })(),");
-					lines.push("    };");
-				} else {
-					lines.push("    final __res = _inst.invokeByName('" + m.name + "', <VmSavedSlot>[" + packArgs.join(", ") + "]);");
-					lines.push("    return switch (__res) {");
-					lines.push("      runtime.BoringErr() => " + dtDefaultOf(m.retKind) + ",");
-					lines.push("      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); final __v = " + dtUnpack("_inst", "__s", m.retKind, seq) + "; _inst.releaseSlots(__r.slots); return __v; })(),");
-					lines.push("    };");
-				}
-				lines.push("  }");
+		return emitAdapterClasses(adapters, {
+			instExpr: "_inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__pe", unpackErrRef: "__ue",
+			invokeErrMsg: "'${error.detailCode}: ${error.message}'", leadingSigArgs: [],
+			typeOf: dtTypeOf, defaultOf: dtDefaultOf, pack: packDt, unpack: unpackDt,
+			wrapVmError: function(m) return "VmError(" + m + ")", formatArgName: function(n) return n, formatSigArg: function(n, t) return t + " " + n,
+			emitHeader: function(spec) return ["class " + spec.adapterName + " implements " + spec.shortName + " {", "  final VmPluginInstance _inst;", "  " + spec.adapterName + "(this._inst);"],
+			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
+				var errCtor = "runtime.BoringErr<" + dtTypeOf(rk.inner) + ", " + dtTypeOf(rk.errKind) + ">";
+				return emitMethodSkeleton(
+					["  @override", "  " + retTy + " " + m.name + "(" + sigArgs.join(", ") + ") {"], rk.isResult,
+					"    String? __packErr;", "    final __args = <VmSavedSlot>[" + packArgs.join(", ") + "];",
+					"    final __pe = __packErr;",
+					rk.isResult
+						? ["    if (__pe != null) return " + errCtor + "(" + packErrExpr + ");", "    final __res = _inst.invokeByName('" + m.name + "', __args);", "    return switch (__res) {", "      runtime.BoringErr(:final error) => " + errCtor + "(" + errFallback + "),", "      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); String? __unpackErr; final __v = " + unpackExpr + "; _inst.releaseSlots(__r.slots); final __ue = __unpackErr; if (__ue != null) return " + errCtor + "(" + unpackErrExpr + "); return __v; })(),", "    };"]
+						: ["    final __res = _inst.invokeByName('" + m.name + "', <VmSavedSlot>[" + packArgs.join(", ") + "]);", "    return switch (__res) {", "      runtime.BoringErr() => " + dtDefaultOf(m.retKind) + ",", "      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); final __v = " + unpackExpr + "; _inst.releaseSlots(__r.slots); return __v; })(),", "    };"],
+					["  }"]
+				);
 			}
-			lines.push("}");
-		}
-		return lines;
+		});
 	}
 
 	public static function emitDartFactoryMethods(adapters:Array<SessionAdapterSpec>):Array<String> {
-		var lines:Array<String> = [];
-		for (spec in adapters) {
-			lines.push("extension BeepVmSession_" + sanitizeIdent(spec.shortName) + " on BeepVm { runtime.BoringResult<" + spec.shortName + ", VmError> " + spec.factoryName + "(CompiledModule mod, VmFuel fuel) { if (fuel.limit <= 0 || fuel.limit > 0x7FFFFFFF) return runtime.BoringErr<" + spec.shortName + ", VmError>(const VmError('INVALID_LIMIT: fuel limit must be > 0')); final cfg = VmPlugin.defaultConfig(true, fuel.limit, 16); final r = VmPlugin.loadFromBbc(Uint8List.fromList(mod.raw), cfg); return switch (r) { runtime.BoringOk(:final value) => runtime.BoringOk<" + spec.shortName + ", VmError>(" + spec.adapterName + "(value)), runtime.BoringErr(:final error) => runtime.BoringErr<" + spec.shortName + ", VmError>(VmError('${error.detailCode}: ${error.message}')) }; } }");
-		}
-		return lines;
+		return [for (spec in adapters) "extension BeepVmSession_" + sanitizeIdent(spec.shortName) + " on BeepVm { runtime.BoringResult<" + spec.shortName + ", VmError> " + spec.factoryName + "(CompiledModule mod, VmFuel fuel) { if (fuel.limit <= 0 || fuel.limit > 0x7FFFFFFF) return runtime.BoringErr<" + spec.shortName + ", VmError>(const VmError('INVALID_LIMIT: fuel limit must be > 0')); final cfg = VmPlugin.defaultConfig(true, fuel.limit, 16); final r = VmPlugin.loadFromBbc(Uint8List.fromList(mod.raw), cfg); return switch (r) { runtime.BoringOk(:final value) => runtime.BoringOk<" + spec.shortName + ", VmError>(" + spec.adapterName + "(value)), runtime.BoringErr(:final error) => runtime.BoringErr<" + spec.shortName + ", VmError>(VmError('${error.detailCode}: ${error.message}')) }; } }"];
 	}
 
 	// =========================================================================
