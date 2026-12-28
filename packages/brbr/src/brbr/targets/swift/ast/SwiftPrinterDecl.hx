@@ -861,6 +861,14 @@ class SwiftPrinterDecl {
 				"\"" + SwiftPrinterExpr.escapeString(s) + "\"";
 			case EConst(ICNull):
 				"nil";
+			case EUnOp(UONeg, false, operand):
+				switch (operand.kind) {
+					case EConst(ICInt(_) | ICFloat(_)):
+						var inner = printDefaultExpr(operand, paramTy);
+						inner != null ? "-" + inner : null;
+					case _:
+						null;
+				}
 			case EField(target, member, true):
 				switch (target.kind) {
 					case ETypeExpr(fullName):

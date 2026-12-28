@@ -261,8 +261,10 @@ class KotlinLowerControlAndDecl {
 							clsTypeParamNames.push(cls.typeParams[tpi].name);
 							tpi = tpi + 1;
 						}
-						var isPubAccessor = isPublicPropertyAccessor(cls.fields, f.name);
-						methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, isPubAccessor, isIfaceOverride));
+						if (!shouldSuppressSynthesizedDataClassToString(isDataClass, f, func, cls)) {
+							var isPubAccessor = isPublicPropertyAccessor(cls.fields, f.name);
+							methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, isPubAccessor, isIfaceOverride));
+						}
 				}
 			}
 			fi = fi + 1;
@@ -1367,6 +1369,54 @@ class KotlinLowerControlAndDecl {
 			i = i + 1;
 		}
 		return false;
+	}
+
+	static function shouldSuppressSynthesizedDataClassToString(
+		isDataClass:Bool,
+		f:IrField,
+		func:IrFunc,
+		cls:IrClassDecl
+	):Bool {
+		if (!isDataClass || f.name != "toString" || func.args.length != 0) {
+			return false;
+		}
+		if (!IrView.hasMeta(f.meta, ":recordMember") && !IrView.hasMeta(f.meta, "recordMember")) {
+			return false;
+		}
+		if (cls.ctor == null) {
+			return false;
+		}
+		var storedNames:Array<String> = [];
+		var i = 0;
+		while (i < cls.fields.length) {
+			var fld = cls.fields[i];
+			if (!fld.isExtern) {
+				switch (fld.kind) {
+					case IFKVar(_, _):
+						if (findComputedGetterOnlyName(cls, fld.name) == null) {
+							storedNames.push(fld.name);
+						}
+					case IFKMethod(_):
+				}
+			}
+			i = i + 1;
+		}
+		return switch (cls.ctor.kind) {
+			case IFKMethod(ctorFunc):
+				if (ctorFunc.args.length != storedNames.length) {
+					return false;
+				}
+				var j = 0;
+				while (j < storedNames.length) {
+					if (ctorFunc.args[j].name != storedNames[j]) {
+						return false;
+					}
+					j = j + 1;
+				}
+				true;
+			case IFKVar(_, _):
+				false;
+		};
 	}
 
 	static function lowerMethod(

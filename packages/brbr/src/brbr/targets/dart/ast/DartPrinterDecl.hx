@@ -797,6 +797,14 @@ class DartPrinterDecl {
 					case _:
 						null;
 				}
+			case EUnOp(UONeg, false, operand):
+				switch (operand.kind) {
+					case EConst(ICInt(_) | ICFloat(_)):
+						var inner = printDefaultExpr(operand, ty);
+						inner != null ? "-" + inner : null;
+					case _:
+						null;
+				}
 			case EField(target, memberName, true):
 				switch (target.kind) {
 					case ETypeExpr(fullName):

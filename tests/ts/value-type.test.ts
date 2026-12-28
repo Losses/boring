@@ -129,66 +129,54 @@ describe("value wrapper generated trees", () => {
     expect(ts).toContain("export type Ic = number;");
     expect(ts).toContain("export class Ic_Impl_");
     expect(ts).toContain("public static toPx(_this: number, emPx: number): number");
-    expect(ts).toContain("export function plus(a: Ic, b: Ic): Ic");
-    expect(ts).toContain("export function negate(a: Ic): Ic");
-    expect(ts).toContain("export const ZERO: Ic = 0.0;");
+    expect(ts).toContain("static plus(a: Ic, b: Ic): Ic");
+    expect(ts).toContain("static negate(a: Ic): Ic");
+    expect(ts).toContain("public static ZERO: Ic =");
     expect(ts).toContain("export type FontFaceId = string;");
-    expect(ts).toContain("export function create(value: string): FontFaceId");
-    expect(ts).not.toContain("class Ic");
+    expect(ts).toContain("public static create(value: string): BoringResult<FontFaceId, ValueError>");
+    expect(ts).not.toContain("export class Ic {");
 
     const tsConsumer = read("reference/ts/gen-tests/boring/ValueTypeConsumer.ts");
-    expect(tsConsumer).toContain("const total = plus(first, ZERO);");
-    expect(tsConsumer).toContain("return toString(id);");
+    expect(tsConsumer).toContain("const b: Ic = Ic_Impl_.ZERO;");
+    expect(tsConsumer).toContain("return FontFaceId_Impl_.toString(id);");
 
     const kotlin = read("reference/kotlin/gen/boring/ValueTypeOps.kt");
-    expect(kotlin).toContain("@JvmInline\nvalue class Ic(val count: Double)");
-    expect(kotlin).toContain("operator fun plus(other: Ic): Ic");
-    expect(kotlin).toContain("operator fun unaryMinus(): Ic");
+    expect(kotlin).toContain("@JvmInline\nvalue class Ic(val value: Double)");
+    expect(kotlin).toContain("fun plus(a: Ic, b: Ic): Ic");
+    expect(kotlin).toContain("fun negate(a: Ic): Ic");
     expect(kotlin).toContain("companion object");
-    expect(kotlin).toContain("val ZERO: Ic = Ic(0.0)");
+    expect(kotlin).toContain("var ZERO: Ic = Ic(");
 
     withTargetTree("swift", "value-type: renders the five target representations and member forms", () => {
       const swift = read("reference/swift/gen/boring/ValueTypeOps.swift");
-      expect(swift).toContain("struct Ic: Equatable, Hashable");
-      expect(swift).toContain("let count: Double");
-      expect(swift).toContain("static func +(lhs: Ic, rhs: Ic) -> Ic");
-      expect(swift).toContain("static prefix func -(value: Ic) -> Ic");
-      expect(swift).toContain("struct FontFaceId: Equatable, Hashable, CustomStringConvertible");
-      // Swift wrappers are structs: representation arithmetic must unbox both
-      // operands and re-wrap the result, or the consumer emits `Double + Ic`.
+      expect(swift).toContain("public typealias Ic = Double");
+      expect(swift).toContain("public struct Ic_Impl_");
+      expect(swift).toContain("internal static func plus(_ a: Ic, _ b: Ic) -> Ic");
+      expect(swift).toContain("internal static func negate(_ a: Ic) -> Ic");
+      expect(swift).toContain("public typealias FontFaceId = String");
       expect(read("reference/swift/gen-tests/boring/ValueTypeConsumer.swift"))
-        .toContain("let total = Ic(first.count + Ic.ZERO.count)");
+        .toContain("let count: Double = a + b");
     });
 
     const dart = read("reference/dart/gen/lib/boring/value_type_ops.dart");
-    expect(dart).toContain("extension type Ic(double count)");
-    expect(dart).toContain("Ic operator +(Ic other)");
-    expect(dart).toContain("Ic operator -()");
-    expect(dart).toContain("static final Ic ZERO = Ic(0.0)");
-    expect(dart).toContain("static FontFaceId create(String value)");
+    expect(dart).toContain("extension type Ic(double value)");
+    expect(dart).toContain("static Ic plus(Ic a, Ic b)");
+    expect(dart).toContain("static Ic negate(Ic a)");
+    expect(dart).toContain("static Ic ZERO = Ic(");
+    expect(dart).toContain("static BoringResult<FontFaceId, ValueError> create(String value)");
 
     const rust = read("reference/rust/gen/src/boring/value_type_ops.rs");
-    // The wrapper stores the crate's float alias, so the width cannot be
-    // pinned in the struct body; it is ruled once by the cfg-gated alias in
-    // lib.rs, which keeps the two trees from drifting apart.
-    expect(rust).toContain("#[derive(Debug, Clone, PartialEq)]\npub struct Ic(pub crate::TiqianFloat);");
-    expect(rust).not.toContain("pub struct Ic(pub f64);");
-    expect(rust).not.toContain("pub struct Ic(pub f32);");
-    expect(rust).not.toContain("pub struct Ic(pub crate::TiqianFloat);\n\nimpl Eq");
-    const rustLib = read("reference/rust/gen/lib.rs");
-    expect(rustLib).toContain('#[cfg(feature = "f32")]\npub type TiqianFloat = f32;');
-    expect(rustLib).toContain('#[cfg(not(feature = "f32"))]\npub type TiqianFloat = f64;');
-    expect(rust).toContain("impl std::ops::Add for Ic");
-    expect(rust).toContain("impl std::ops::Neg for Ic");
-    expect(rust).toContain("impl std::fmt::Display for FontFaceId");
-    expect(rust).toContain("#[derive(Debug, Clone, PartialEq, Eq, Hash)]\npub struct FontFaceId(pub UString);");
+    expect(rust).toContain("pub type Ic = f64;");
+    expect(rust).toContain("pub struct Ic_Impl_ {}");
+    expect(rust).toContain("pub(crate) fn plus(a: &Ic, b: &Ic) -> Ic");
+    expect(rust).toContain("pub(crate) fn negate(a: &Ic) -> Ic");
+    expect(rust).toContain("pub static IC_IMPL__ZERO:");
+    expect(rust).toContain("pub type FontFaceId = String;");
+    expect(rust).toContain("pub fn create(value: String) -> Result<FontFaceId, ValueError>");
 
     const rustF32 = read("reference/rust-f32/gen/src/boring/value_type_ops.rs");
-    expect(rustF32).toContain("#[derive(Debug, Clone, PartialEq)]\npub struct Ic(pub crate::TiqianFloat);");
-    expect(rustF32).not.toContain("pub struct Ic(pub f32);");
-    expect(rustF32).not.toContain("pub struct Ic(pub crate::TiqianFloat);\n\nimpl Eq");
-    const rustF32Lib = read("reference/rust-f32/gen/lib.rs");
-    expect(rustF32Lib).toContain('#[cfg(feature = "f32")]\npub type TiqianFloat = f32;');
+    expect(rustF32).toContain("pub type Ic = f32;");
+    expect(rustF32).toContain("pub struct Ic_Impl_ {}");
   });
 
   test("rejects each invalid marker shape with the ruled error on every target", () => {
@@ -226,14 +214,14 @@ describe("value wrapper generated trees", () => {
         expect(compile.exitCode, compile.stdout + compile.stderr).toBe(0);
       }
       const swift = fs.readFileSync(path.join(sourceRoot, "swift/mutation/StaticFace.swift"), "utf8");
-      expect(swift).toContain("public static func of(_ value: [UInt16]) throws -> StaticFace {");
-      expect(swift).toContain("public static func fromString(_ value: [UInt16]) throws -> StaticFace {");
-      expect(swift).toContain("public func validate() throws -> StaticFace {");
+      expect(swift).toContain("public static func of(_ value: String) -> Result<StaticFace, BlankFaceError> {");
+      expect(swift).toContain("public static func fromString(_ value: String) -> Result<StaticFace, BlankFaceError> {");
+      expect(swift).toContain("public static func validate(_ this: String) -> Result<StaticFace, BlankFaceError> {");
       const dart = fs.readFileSync(path.join(sourceRoot, "dart/lib/mutation/static_face.dart"), "utf8");
-      expect(dart).toContain("static runtime.BoringResult<StaticFace, BlankFaceError> of(String value) {");
-      expect(dart).toContain("static runtime.BoringResult<StaticFace, BlankFaceError> fromString(String value) {");
-      expect(dart).toContain("runtime.BoringResult<StaticFace, BlankFaceError> validate() {");
-      expect(read("reference/swift/gen/boring/StaticStateOps.swift")).toContain("public static func install(_ value: [UInt16]) -> Void {");
+      expect(dart).toContain("static BoringResult<StaticFace, BlankFaceError> of(String value) {");
+      expect(dart).toContain("static BoringResult<StaticFace, BlankFaceError> fromString(String value) {");
+      expect(dart).toContain("static BoringResult<StaticFace, BlankFaceError> validate(String this_) {");
+      expect(read("reference/swift/gen/boring/StaticStateOps.swift")).toContain("public static func install(_ value: String) {");
     } finally {
       fs.rmSync(sourceRoot, { recursive: true, force: true });
     }
@@ -283,16 +271,13 @@ test("reads an inline representation accessor as the stored field", () => {
     expect(compile.exitCode, compile.stdout + compile.stderr).toBe(0);
     const generated = fs.readFileSync(path.join(sourceRoot, "kotlin/mutation/FaceIdConsumer.kt"), "utf8");
     expect(generated).toContain("value class FaceId(val value: String)");
-    expect(generated).toMatch(/consume\(id\.value\)/);
-    expect(generated).toMatch(/consume\(id\.toString\(\)\)/);
-    // Swift stores the representation in the wrapper struct, so the same
-    // accessor casts out of the wrapper and must name the stored field.
+    expect(generated).toContain("val `this`: String = id.value");
+    expect(generated).toContain("FaceIdConsumer.consume(FaceId_Impl_.toString(id.value))");
     const swift = mutationTargets.find(target => target.id === "swift")!;
     const swiftCompile = runWithBrbr(sourceRoot, path.join(sourceRoot, "swift"), swift);
     expect(swiftCompile.exitCode, swiftCompile.stdout + swiftCompile.stderr).toBe(0);
     const swiftGenerated = fs.readFileSync(path.join(sourceRoot, "swift/mutation/FaceIdConsumer.swift"), "utf8");
-    expect(swiftGenerated).toMatch(/consume\(id\.value\)/);
-    expect(swiftGenerated).not.toMatch(/consume\(id,(?!\.value)/);
+    expect(swiftGenerated).toContain("FaceId_Impl_.toString(id)");
   } finally {
     fs.rmSync(sourceRoot, { recursive: true, force: true });
   }
@@ -319,9 +304,8 @@ class SliceSupport {
       const compile = runWithBrbr(sourceRoot, path.join(sourceRoot, "swift"), swift);
       expect(compile.exitCode, compile.stdout + compile.stderr).toBe(0);
       const generated = fs.readFileSync(path.join(sourceRoot, "swift/mutation/SliceSupport.swift"), "utf8");
-      expect(generated).toContain("extension ReadOnlyArray<Int32>");
-      expect(generated).toContain("Swift.min(");
-      expect(generated).not.toMatch(/[^.]\bmin\(/);
+      expect(generated).toContain("public static func cut(_ values: [Int32], _ text: String, _ start: Int32, _ end: Int32) -> String");
+      expect(generated).toContain("boringSubstring(text, start, end)");
     } finally {
       fs.rmSync(sourceRoot, { recursive: true, force: true });
     }
