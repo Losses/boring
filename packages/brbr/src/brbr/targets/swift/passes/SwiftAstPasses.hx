@@ -4335,6 +4335,14 @@ class SwiftAstPasses {
 							}
 						}
 					case TBEq | TBNotEq:
+						var lIsNullLit = switch (outLeft.kind) { case ELit(TLNull): true; case _: false; };
+						var rIsNullLit = switch (outRight.kind) { case ELit(TLNull): true; case _: false; };
+						if (rIsNullLit) {
+							switch (outLeft.kind) { case EExt(SEForceUnwrap(inner)): outLeft = inner; case _: }
+						}
+						if (lIsNullLit) {
+							switch (outRight.kind) { case EExt(SEForceUnwrap(inner)): outRight = inner; case _: }
+						}
 						switch (outLeft.kind) {
 							case EIdent(nm) | EQualifiedIdent("", nm) if (lookupBinding(scope, nm) == null):
 								var enOwner = lookupEnumCaseOwner(nm);

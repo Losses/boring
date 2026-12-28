@@ -100,6 +100,7 @@ test("Swift read-only array boundary shares storage and preserves flow", async (
   const sources = [
     `${generated}/Runtime.swift`,
     `${generated}/TastHelpers.swift`,
+    `${generated}/std/FsError.swift`,
     `${generated}/std/UStringException.swift`,
     `${generated}/std/UStringFault.swift`,
     `${generated}/boring/ReadOnlyBoundaryOps.swift`,
