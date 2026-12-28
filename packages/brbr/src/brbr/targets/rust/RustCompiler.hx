@@ -901,6 +901,52 @@ path = "' + tmRel + '.rs"
 			libLines.push("pub mod beep_builtins;");
 			libLines.push("pub use beep_builtins::*;");
 		}
+		var needsStdFsError = false;
+		var hasStdFsErrorFile = false;
+		for (pf in printedFiles) {
+			if (pf.outputPath == "src/std/fs_error.rs") {
+				hasStdFsErrorFile = true;
+			}
+			if (pf.content.indexOf("crate::std::fs_error::FsError") >= 0) {
+				needsStdFsError = true;
+			}
+		}
+		if (needsStdFsError && !hasStdFsErrorFile) {
+			var fsErrLines:Array<String> = [
+				HEADER,
+				"#[derive(Clone, Debug, PartialEq, Eq, Hash)]",
+				"pub enum FsError {",
+				"    NotFound { operation: String, path: String, native_detail: String },",
+				"    PermissionDenied { operation: String, path: String, native_detail: String },",
+				"    NotDirectory { operation: String, path: String, native_detail: String },",
+				"    AlreadyExists { operation: String, path: String, native_detail: String },",
+				"    InvalidInput { operation: String, path: String, native_detail: String },",
+				"    IsDirectory { operation: String, path: String, native_detail: String },",
+				"    Unavailable { operation: String, path: String },",
+				"    Other { operation: String, path: String, native_detail: String },",
+				"}",
+				"",
+				"impl std::fmt::Display for FsError {",
+				"    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {",
+				"        write!(f, \"{:?}\", self)",
+				"    }",
+				"}",
+			];
+			sink.write("src/std/fs_error.rs", fsErrLines.join("\n") + "\n");
+			var hasStdDirChild = false;
+			for (dc in dirChildren) {
+				if (dc.dir == "std" && dc.child == "fs_error") {
+					hasStdDirChild = true;
+					break;
+				}
+			}
+			if (!hasStdDirChild) {
+				dirChildren.push({dir: "std", child: "fs_error"});
+			}
+			if (libLines.indexOf("pub mod std;") < 0) {
+				libLines.push("pub mod std;");
+			}
+		}
 		sink.write("src/lib.rs", libLines.join("\n") + "\n");
 
 		if (hasAnyMain) {
