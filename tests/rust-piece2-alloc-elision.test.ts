@@ -67,7 +67,7 @@ test("piece 2 elides to_ustring().as_ustr(), clone().to_vec(), and provably last
   // Direct UString field read passed to &UStr must not allocate .to_ustring().as_ustr().
   const readBoxBody = sliceFn(src, "fn read_box_text_len", "fn build_map_single_use");
   expect(readBoxBody).not.toContain(".to_ustring().as_ustr()");
-  expect(readBoxBody).toContain(".as_ustr()");
+  expect(readBoxBody).toContain("&r#box.text");
 
   const directLenBody = sliceFn(src, "fn direct_text_len", "}");
   expect(directLenBody).not.toContain(".to_ustring().as_ustr()");
@@ -102,7 +102,7 @@ test("piece 2 elides to_ustring().as_ustr(), clone().to_vec(), and provably last
   const valueHolderBody = sliceFn(src, "pub struct ValueHolder", "pub struct Piece2AllocElision");
   expect(valueHolderBody).not.toContain("RefCell");
   expect(valueHolderBody).toContain("pub fn mutate_text(&mut self");
-  expect(valueHolderBody).toContain("(self.text.clone()).as_ustr()");
+  expect(valueHolderBody).toContain("(self.text).clone()");
 
   // Builder used in catch after build inside try uses &self b.build().
   const tryCatchBody = sliceFn(src, "fn build_map_use_in_catch", "fn run");

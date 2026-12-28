@@ -1194,18 +1194,27 @@ class RustLowerDecl {
 				);
 				postStmts.push(renameSelfIdentInStmt(assignStmt, "self_val"));
 			}
+			var postLocals = new Map<String, Bool>();
 			for (es in extraStmts) {
 				var lowered = ctx.lowerStmts(es);
 				for (st in lowered) {
 					if (!isSuperCtorCallStmt(st)) {
 						var renamed = renameSelfIdentInStmt(st, "self_val");
-						var isPre = switch (renamed) {
-							case SLocal(_, _, _, init, _): init == null || !exprMentionsIdent(init, "self_val");
-							case _: false;
-						};
-						if (isPre) {
+						var mentionsSelf = stmtMentionsIdentLocal(renamed, "self_val");
+						var mentionsPostLocal = false;
+						for (pl in postLocals.keys()) {
+							if (stmtMentionsIdentLocal(renamed, pl)) {
+								mentionsPostLocal = true;
+								break;
+							}
+						}
+						if (!mentionsSelf && !mentionsPostLocal) {
 							preStmts.push(renamed);
 						} else {
+							switch (renamed) {
+								case SLocal(lname, _, _, _, _): postLocals.set(lname, true);
+								case _:
+							}
 							postStmts.push(renamed);
 						}
 					}
@@ -1302,6 +1311,41 @@ class RustLowerDecl {
 		return switch (stmt) {
 			case SExpr(e, _): exprMentionsSuperIdent(e);
 			case _: false;
+		};
+	}
+
+	static function stmtMentionsIdentLocal(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		if (stmt == null) return false;
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
+			case SExpr(e, _): exprMentionsIdent(e, name);
+			case SAssign(t, _, v, _): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
+			case SReturn(e, _): e != null && exprMentionsIdent(e, name);
+			case SThrow(e, _): exprMentionsIdent(e, name);
+			case SIf(cond, thenBody, elseBody, _):
+				if (exprMentionsIdent(cond, name)) return true;
+				for (s in thenBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				if (elseBody != null) for (s in elseBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SWhile(cond, body, _):
+				if (exprMentionsIdent(cond, name)) return true;
+				for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SForRange(_, start, end, _, body, _):
+				if (exprMentionsIdent(start, name) || exprMentionsIdent(end, name)) return true;
+				for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SBlock(body, _):
+				for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case STryCatch(tryBody, _, _, catchBody, _):
+				for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				for (s in catchBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SExt(_):
+				false;
+			case _:
+				false;
 		};
 	}
 

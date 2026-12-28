@@ -7,6 +7,7 @@ import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterDecl {
 	public static var emitBeepEnumImpl:Bool = false;
+	public static var compressStaticTables:Bool = true;
 	static var emptyStructs:Map<String, Bool> = new Map();
 	static var partialEqTypes:Map<String, Bool> = new Map();
 	static var partialEqTypesInitialized:Bool = false;
@@ -332,6 +333,29 @@ class RustPrinterDecl {
 				collectBoxedSelfFields(inner);
 			case _:
 		}
+	}
+
+	static function tryCompressStringTableInit(tyStr:String, initStr:String):Null<String> {
+		if (!compressStaticTables) return null;
+		if (tyStr != "Vec<String>") return null;
+		if (!StringTools.startsWith(initStr, "vec![") || !StringTools.endsWith(initStr, "]")) return null;
+		var inner = initStr.substr(5, initStr.length - 6);
+		var rawParts = inner.split(", ");
+		if (rawParts.length < 32) return null;
+		var parts:Array<String> = [];
+		for (rp in rawParts) {
+			var item = StringTools.trim(rp);
+			if (StringTools.endsWith(item, ".to_string()")) {
+				item = item.substr(0, item.length - 12);
+			} else if (StringTools.startsWith(item, "UString::from(") && StringTools.endsWith(item, ")")) {
+				item = item.substr(14, item.length - 15);
+			}
+			if (item.length < 2 || item.charAt(0) != "\"" || item.charAt(item.length - 1) != "\"") return null;
+			var unquoted = item.substr(1, item.length - 2);
+			if (unquoted.indexOf("|") >= 0 || unquoted.indexOf("\"") >= 0 || unquoted.indexOf("\\") >= 0) return null;
+			parts.push(unquoted);
+		}
+		return "\"" + parts.join("|") + "\"";
 	}
 
 	public static function printFile(file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):String {
@@ -1375,7 +1399,17 @@ class RustPrinterDecl {
 				}
 				switch (mode) {
 					case RSMImmutableLazy:
-						w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
+						var compressed = tryCompressStringTableInit(tyStr, initStr);
+						if (compressed != null) {
+							w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| {");
+							w.indent();
+							w.writeln("const __DATA: &str = " + compressed + ";");
+							w.writeln("__DATA.split('|').map(|s| s.to_string()).collect()");
+							w.dedent();
+							w.writeln("});");
+						} else {
+							w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
+						}
 						if (StringTools.endsWith(name, "_INSTANCE") && initStr == tyStr + "::new()" && emptyStructs.exists(tyStr)) {
 							w.newline();
 							w.writeln("impl " + tyStr + " {");

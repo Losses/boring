@@ -294,7 +294,9 @@ class RustCompiler {
 				detectRequestedShims(deps, allShimsUsed);
 			}
 			var prevEmitBeepEnum = RustPrinterDecl.emitBeepEnumImpl;
+			var prevCompressStaticTables = RustPrinterDecl.compressStaticTables;
 			RustPrinterDecl.emitBeepEnumImpl = (srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program));
+			RustPrinterDecl.compressStaticTables = ctx.definedValue("rust_static_table_compress") != "none";
 			var printed = RustPrinterDecl.printFile(f);
 			var extraDeps = collectAstQualDeps(printed, f.moduleName, typeNames, typeMods, modNames, f.imports);
 			if (extraDeps.length > 0) {
@@ -314,6 +316,7 @@ class RustCompiler {
 				printed = RustPrinterDecl.printFile(f);
 			}
 			RustPrinterDecl.emitBeepEnumImpl = prevEmitBeepEnum;
+			RustPrinterDecl.compressStaticTables = prevCompressStaticTables;
 			detectRuntimeShimsInSource(printed, allShimsUsed);
 			if (f.moduleName == "__beep_builtins__") {
 				printed = printed + "\npub use crate::beep_builtins::*;\n";
@@ -783,15 +786,122 @@ class RustCompiler {
 		var unitsDump = ctx.definedValue("compilation_units_dump");
 		if (unitsDump != null && unitsDump != "") {
 			var testOut = ctx.definedValue("rust-test-output");
+			var unitTestMods:Array<String> = [];
+			if (testOut != null && testOut != "") {
+				unitTestMods = computeRustTestUnitModules(sortedMods, testModules);
+			}
 			var unitLines:Array<String> = [];
 			for (m in sortedMods) {
-				var isTestMod = testModules.indexOf(m.name) >= 0;
+				var isTestMod = unitTestMods.indexOf(m.name) >= 0;
 				var unitKind = (isTestMod && testOut != null && testOut != "") ? "tests" : "main";
 				unitLines.push(m.name + "\t" + unitKind);
 			}
 			var relDump = brbr.targets.kotlin.KotlinCompiler.computeRelativePath(ctx.target.outDir != null ? ctx.target.outDir : "", unitsDump);
 			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
 		}
+	}
+
+	static function isTestSupportModule(module:String):Bool {
+		var segments = module.split(".");
+		if (segments.length == 0) return false;
+		if (StringTools.endsWith(segments[segments.length - 1], "TestSupport")) return true;
+		var i = 0;
+		while (i < segments.length - 1) {
+			if (segments[i] == "test") return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function moduleHasMainMethod(mod:IrModule):Bool {
+		for (d in mod.decls) {
+			switch (d) {
+				case IDClass(cls):
+					for (sf in cls.statics) {
+						if (sf.name == "main") {
+							switch (sf.kind) {
+								case IFKMethod(fn) if (fn.args.length == 0): return true;
+								case _:
+							}
+						}
+					}
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function computeReachableMods(roots:Array<String>, modNames:Array<String>, modDeps:Array<Array<String>>):Array<String> {
+		var visited:Array<String> = [];
+		var queue:Array<String> = [];
+		for (r in roots) {
+			if (visited.indexOf(r) < 0) {
+				visited.push(r);
+				queue.push(r);
+			}
+		}
+		var qi = 0;
+		while (qi < queue.length) {
+			var cur = queue[qi++];
+			var idx = modNames.indexOf(cur);
+			if (idx >= 0) {
+				for (dep in modDeps[idx]) {
+					if (visited.indexOf(dep) < 0) {
+						visited.push(dep);
+						queue.push(dep);
+					}
+				}
+			}
+		}
+		return visited;
+	}
+
+	static function computeRustTestUnitModules(mods:Array<IrModule>, baseTestModules:Array<String>):Array<String> {
+		var roots:Array<String> = [];
+		for (tm in baseTestModules) addUnique(roots, tm);
+		var typeNames:Array<String> = [];
+		var typeMods:Array<String> = [];
+		for (m in mods) {
+			if (isTestSupportModule(m.name)) addUnique(roots, m.name);
+			for (d in m.decls) {
+				var fn = switch (d) {
+					case IDClass(c): c.fullName;
+					case IDInterface(i): i.fullName;
+					case IDEnum(e): e.fullName;
+					case IDTypedef(t): t.fullName;
+					case IDAbstract(a): a.fullName;
+				};
+				if (fn != null && fn.length > 0 && typeNames.indexOf(fn) < 0) {
+					typeNames.push(fn);
+					typeMods.push(m.name);
+				}
+			}
+		}
+		if (roots.length == 0) return roots;
+		var modNames:Array<String> = [];
+		var modDeps:Array<Array<String>> = [];
+		for (m in mods) {
+			var deps:Array<String> = [];
+			collectModuleDeps(m, typeNames, typeMods, deps);
+			modNames.push(m.name);
+			modDeps.push(deps);
+		}
+		var testReachable = computeReachableMods(roots, modNames, modDeps);
+		var mainRoots:Array<String> = [];
+		for (m in mods) {
+			if (roots.indexOf(m.name) < 0 && (moduleHasMainMethod(m) || testReachable.indexOf(m.name) < 0)) {
+				addUnique(mainRoots, m.name);
+			}
+		}
+		var mainReachable = computeReachableMods(mainRoots, modNames, modDeps);
+		var result:Array<String> = [];
+		for (r in roots) addUnique(result, r);
+		for (m in mods) {
+			if (testReachable.indexOf(m.name) >= 0 && mainReachable.indexOf(m.name) < 0) {
+				addUnique(result, m.name);
+			}
+		}
+		return result;
 	}
 
 	static function hasImportPath(imports:Array<TImport>, canonicalPath:String):Bool {
