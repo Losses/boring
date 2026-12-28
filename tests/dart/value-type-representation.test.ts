@@ -50,7 +50,7 @@ describe("Dart value-type representation reads", () => {
     withTargetTree("dart", "tests/dart/value-type-representation.test.ts", () => {
       const ops = fs.readFileSync(path.join(root, "reference/dart/gen/lib/boring/value_type_ops.dart"), "utf8");
       const opsConsumer = fs.readFileSync(
-        path.join(root, "reference/dart/gen/lib/boring/value_type_consumer.dart"),
+        path.join(root, "reference/dart/gen-tests/boring/value_type_consumer.dart"),
         "utf8",
       );
       // The inlined operator body reads both operands as the representation...

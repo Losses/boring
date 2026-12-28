@@ -373,7 +373,7 @@ class ExprNorm {
 						validateStringToolsHexInClass(cls, ctx);
 						validateStaticFnFieldCapture(cls, view.symtab, ctx);
 						validateDataClassCtor(cls, ctx);
-						validateStaticPrivateSelfConstruction(cls, view.symtab, ctx);
+						validateStaticInitializers(cls, view.symtab, ctx);
 						validateSortedKeyEnums(cls, view.symtab, ctx);
 					case IDInterface(iface):
 						validateSealedClass(iface, true, ctx);
@@ -457,14 +457,14 @@ class ExprNorm {
 
 	public static inline final SORTED_KEY_PAYLOAD_ENUM:String = "enums with payloads are not keys";
 
-	static function validateStaticPrivateSelfConstruction(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+	static function validateStaticInitializers(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
 		var si = 0;
 		while (si < cls.statics.length) {
 			var sf = cls.statics[si];
 			switch (sf.kind) {
 				case IFKVar(_, _):
-					if (sf.init != null && sf.isFinal && isConstruction(sf.init) && !isSelfConstruction(sf, cls, symtab, sf.init) && isPrivateSelfConstruction(cls, symtab, sf.init)) {
-						ctx.error(STATIC_INVALID_INITIALIZER, sf.span);
+					if (sf.init != null) {
+						validatedStaticInitializer(sf, cls, symtab, ctx);
 					}
 				case _:
 			}

@@ -22,7 +22,7 @@ describe("constructed static initializer trees", () => {
         "static let weighted: FramePolicy = FramePolicy("
       );
     });
-    expect(read("reference/dart/gen/lib/boring/constructed_state_ops.dart")).toContain(
+    expect(read("reference/dart/gen-tests/boring/constructed_state_ops.dart")).toContain(
       "static final FramePolicy weighted = FramePolicy("
     );
     const rust = read("reference/rust/gen/src/boring/constructed_state_ops.rs");

@@ -24,7 +24,7 @@ describe("sorted dataClass key generated trees", () => {
     expect(read("rust/gen/src/boring/sorted_data_class_keys_ops.rs")).toContain(`pub fn get_is_empty(&self) -> bool {
         return self.start == self.end;
     }`);
-    expect(read("dart/gen/lib/boring/sorted_data_class_keys_ops.dart")).toContain(`bool get isEmpty => get_isEmpty();`);
+    expect(read("dart/gen-tests/boring/sorted_data_class_keys_ops.dart")).toContain(`bool get isEmpty => get_isEmpty();`);
   });
 
   test("pins nullable folded constructor defaults", () => {
@@ -33,7 +33,7 @@ describe("sorted dataClass key generated trees", () => {
     withTargetTree("swift", "sorted-dataclass-keys: pins nullable folded constructor defaults", () => {
       expect(read("swift/gen-tests/boring/SortedDataClassKeysOps.swift")).toContain("_ locale: [UInt16]? = nil");
     });
-    expect(read("dart/gen/lib/boring/sorted_data_class_keys_ops.dart")).toContain("[String? locale]");
+    expect(read("dart/gen-tests/boring/sorted_data_class_keys_ops.dart")).toContain("[String? locale]");
   });
 
   test("pins mutation evidence fixtures", () => {
@@ -42,13 +42,13 @@ describe("sorted dataClass key generated trees", () => {
     withTargetTree("swift", "sorted-dataclass-keys: pins mutation evidence fixtures (arrayMutations)", () => {
       expect(read("swift/gen-tests/boring/SortedDataClassKeysOps.swift")).toContain("arrayMutations");
     });
-    expect(read("dart/gen/lib/boring/sorted_data_class_keys_ops.dart")).toContain("arrayMutations");
+    expect(read("dart/gen-tests/boring/sorted_data_class_keys_ops.dart")).toContain("arrayMutations");
     expect(read("rust/gen/src/boring/sorted_data_class_keys_ops.rs")).toContain("array_mutations");
     for (const [target, file] of [
       ["ts", "ts/gen-tests/boring/SortedDataClassKeysOps.ts"],
       ["kotlin", "kotlin/gen-tests/boring/SortedDataClassKeysOps.kt"],
       ["swift", "swift/gen-tests/boring/SortedDataClassKeysOps.swift"],
-      ["dart", "dart/gen/lib/boring/sorted_data_class_keys_ops.dart"],
+      ["dart", "dart/gen-tests/boring/sorted_data_class_keys_ops.dart"],
       ["rust", "rust/gen/src/boring/sorted_data_class_keys_ops.rs"],
     ] as const) {
       withTargetTree(target, "sorted-dataclass-keys: pins mutation evidence fixtures (nullable mutation fixture)", () => {
@@ -67,7 +67,7 @@ describe("sorted dataClass key generated trees", () => {
       // post-dates this pin; the comparator is still resident and still
       // bound at every builder call site, so pin that exact symbol.
       ["swift", "swift/gen-tests/boring/SortedDataClassKeysOps.swift", "public func compareRecord_6_boring_22_SortedDataClassKeysOps_8_RubySpan"],
-      ["dart", "dart/gen/lib/boring/sorted_data_class_keys_ops.dart", "int compareRubySpan"]
+      ["dart", "dart/gen-tests/boring/sorted_data_class_keys_ops.dart", "int compareRubySpan"]
     ] as const;
     for (const [target, file, marker] of targets) {
       withTargetTree(target, "sorted-dataclass-keys: pins resident comparators", () => {
