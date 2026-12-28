@@ -1428,7 +1428,7 @@ public func boringToString<T>(_ value: T) -> String {
 }
 public func boringParseInt(_ text: String) -> Int32? {
   let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-  if trimmed.hasPrefix(\"0x\") || trimmed.hasPrefix(\"0X\") {
+  if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X") {
     return Int32(trimmed.dropFirst(2), radix: 16)
   }
   return Int32(trimmed)
@@ -1599,8 +1599,16 @@ public enum SortedTable {
 
 	static final ARRAY_MARKER = "/// Reference-semantics array:";
 	public static final ARRAY_CLASS = "BoringArray";
-	public static function arraySource():String {
-		return TEST_SOURCE.substr(TEST_SOURCE.indexOf(ARRAY_MARKER));
+	public static function arraySource(useF32:Bool = false):String {
+		var src = TEST_SOURCE.substr(TEST_SOURCE.indexOf(ARRAY_MARKER));
+		if (useF32) {
+			src = StringTools.replace(
+				src,
+				"public func boringParseFloat(_ text: String) -> Double {\n  return Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan\n}",
+				"public func boringParseFloat(_ text: String) -> Float {\n  return Float(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan\n}"
+			);
+		}
+		return src;
 	}
 	public static function testHostSource():String {
 		return TEST_SOURCE.substr(0, TEST_SOURCE.indexOf(ARRAY_MARKER));

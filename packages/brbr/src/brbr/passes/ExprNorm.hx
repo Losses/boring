@@ -333,6 +333,10 @@ class ExprNorm {
 
 	public static function validateStdStringType(ty:IrType, symtab:IrSymtab, ctx:CompileContext, span:IrSpan, inCollection:Bool):Void {
 		var followed = IrQueries.follow(ty, symtab);
+		switch (followed) {
+			case TError: return;
+			case _:
+		}
 		var cat = PolicyQueries.stdStringCategory(followed, symtab);
 		switch (cat) {
 			case IsNull:
@@ -806,6 +810,10 @@ class ExprNorm {
 										if (key == null || guarded.indexOf(key) == -1) {
 											ctx.error(STD_STRING_NULLABLE, args[0].span);
 										}
+									} else {
+										if (cls.fullName != "runtime.SortedMapTable" && cls.fullName != "runtime.SortedSetTable") {
+										validateStdStringType(args[0].ty, symtab, ctx, args[0].span, false);
+									}
 									}
 								case _:
 							}

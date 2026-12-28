@@ -2197,6 +2197,31 @@ class TsLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTStaticMethod("String", "fromCodePoint"), args), outTy, span);
 			}
 		}
+		if (ownerFullName == "StringTools" || ownerFullName == "std.StringTools") {
+			if (fieldName == "hex" && (args.length == 1 || args.length == 2)) {
+				var toStr = CoreAst.mkExpr(
+					ECall(TCTMethod(args[0], "toString"), [CoreAst.mkExpr(ELit(TLInt("16", 32, true)), CoreAst.int32Type(), span)]),
+					outTy,
+					span
+				);
+				var upper = CoreAst.mkExpr(ECall(TCTMethod(toStr, "toUpperCase"), []), outTy, span);
+				if (args.length == 1) {
+					return upper;
+				}
+				var isZeroDigits = switch (args[1].kind) {
+					case ELit(TLInt("0", _, _)): true;
+					case _: false;
+				};
+				if (isZeroDigits) {
+					return upper;
+				}
+				return CoreAst.mkExpr(
+					ECall(TCTMethod(upper, "padStart"), [args[1], CoreAst.mkExpr(ELit(TLString("0")), outTy, span)]),
+					outTy,
+					span
+				);
+			}
+		}
 		if (ownerFullName == "std.UString" || ownerFullName == "UString" || ownerFullName == "std.UStringRT" || ownerFullName == "UStringRT") {
 			if (fieldName == "count" && args.length == 1) {
 				var arrFrom = CoreAst.mkExpr(ECall(TCTStaticMethod("Array", "from"), args), TTyArray(CoreAst.stringType(), false), span);

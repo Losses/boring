@@ -593,7 +593,7 @@ class SwiftCompiler {
 				var residentBody = residentParts.length > 0 ? "\n" + residentParts.join("\n\n") + "\n" : "";
 				var rtContent = StringTools.trim(SwiftRuntime.SOURCE)
 					+ "\n\n"
-					+ StringTools.trim(SwiftRuntime.arraySource())
+					+ StringTools.trim(SwiftRuntime.arraySource(FloatPrecision.isF32(ctx)))
 					+ ustringPrelude
 					+ residentBody
 					+ "\n";
