@@ -1609,6 +1609,27 @@ class RustPrinterExpr {
 							}
 						case _:
 					}
+				} else {
+					switch (inner.kind) {
+						case EExt(REMatchArm(subj, arms)):
+							var optInner:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subj.kind) {
+								case EExt(REClone(ci)) if (isDirectPlaceExpr(ci) && !hasBoxedSelfField(ci)): ci;
+								case _ if (isDirectPlaceExpr(subj) && !hasBoxedSelfField(subj)): subj;
+								case _: null;
+							};
+							if (optInner != null && isOptionUnwrapMatch(arms)) {
+								var prevLV = inLValue;
+								inLValue = true;
+								var subjStr = printExpr(optInner, PSReceiver, POPostfix, null);
+								inLValue = prevLV;
+								var armParts:Array<String> = [];
+								for (arm in arms) {
+									armParts.push(printPattern(arm.pat) + " => " + printRootExpr(arm.value));
+								}
+								return "match " + subjStr + ".as_mut() { " + armParts.join(", ") + " }";
+							}
+						case _:
+					}
 				}
 				var refTarget = switch (inner.kind) {
 					case EExt(REClone(clonedInner)) if (isDirectPlaceExpr(clonedInner) && !hasBoxedSelfField(clonedInner)): clonedInner;

@@ -734,6 +734,9 @@ class RustMutInferPass {
 		var bodyIn = (!localsOnly && fn.params.length > 0 && fn.params[0].name == "self")
 			? rewriteSelfFieldOptionAliases(fn.body)
 			: fn.body;
+		if (!localsOnly) {
+			bodyIn = rewriteIndexedMutWritebacks(bodyIn);
+		}
 		var body = rewriteStmtList(bodyIn, scope);
 		localTypeMap = prevTypeMap;
 		var params:Array<TParam<RustTyExt>> = [];
@@ -1828,6 +1831,7 @@ class RustMutInferPass {
 						var rest = stmts.slice(i + 1);
 						if (!stmtsReassignIdent(rest, localName)
 							&& !stmtsReassignSelfField(rest, selfField.fieldName)
+							&& !stmtsCallOtherSelfMethod(rest)
 							&& stmtsHaveMutCallOnAlias(rest, localName)) {
 							aliases.set(localName, {fieldName: selfField.fieldName, selfFieldTy: selfField.fieldTy, span: sp});
 							promoted = true;
@@ -1846,6 +1850,122 @@ class RustMutInferPass {
 		return out;
 	}
 
+	static function cloneAliasMap(
+		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
+	):Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}> {
+		var out = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
+		for (k in aliases.keys()) {
+			out.set(k, aliases.get(k));
+		}
+		return out;
+	}
+
+	static function stripPatternShadows(
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
+	):Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}> {
+		var out = cloneAliasMap(aliases);
+		removePatternNames(pat, out);
+		return out;
+	}
+
+	static function removePatternNames(
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
+	):Void {
+		switch (pat) {
+			case PWildcard | PLit(_):
+			case PBind(name, _):
+				aliases.remove(name);
+			case PEnum(_, _, args):
+				for (a in args) removePatternNames(a, aliases);
+			case PRecord(fields):
+				for (f in fields) removePatternNames(f.pattern, aliases);
+			case _:
+		}
+	}
+
+	static function substAliasInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var cur = cloneAliasMap(aliases);
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(localName, _, _, _, _) if (cur.exists(localName)):
+					out.push(substAliasInStmt(s, cur));
+					cur.remove(localName);
+				case _:
+					out.push(Lambda.count(cur) > 0 ? substAliasInStmt(s, cur) : s);
+			}
+		}
+		return out;
+	}
+
+	static function stmtsCallOtherSelfMethod(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		for (s in stmts) {
+			if (stmtCallsOtherSelfMethod(s)) return true;
+		}
+		return false;
+	}
+
+	static function stmtCallsOtherSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprCallsOtherSelfMethod(init);
+			case SAssign(t, _, v, _): exprCallsOtherSelfMethod(t) || exprCallsOtherSelfMethod(v);
+			case SExpr(e, _): exprCallsOtherSelfMethod(e);
+			case SIf(c, tb, eb, _): exprCallsOtherSelfMethod(c) || stmtsCallOtherSelfMethod(tb) || (eb != null && stmtsCallOtherSelfMethod(eb));
+			case SWhile(c, b, _) | SDoWhile(b, c, _): exprCallsOtherSelfMethod(c) || stmtsCallOtherSelfMethod(b);
+			case SForIter(_, iter, b, _): exprCallsOtherSelfMethod(iter) || stmtsCallOtherSelfMethod(b);
+			case SForRange(_, st, en, _, b, _): exprCallsOtherSelfMethod(st) || exprCallsOtherSelfMethod(en) || stmtsCallOtherSelfMethod(b);
+			case SBlock(b, _) | SExt(RSLoop(b)): stmtsCallOtherSelfMethod(b);
+			case SSwitch(subj, arms, def, _):
+				if (exprCallsOtherSelfMethod(subj)) return true;
+				for (a in arms) if ((a.guard != null && exprCallsOtherSelfMethod(a.guard)) || stmtsCallOtherSelfMethod(a.body)) return true;
+				def != null && stmtsCallOtherSelfMethod(def);
+			case SReturn(v, _): v != null && exprCallsOtherSelfMethod(v);
+			case SThrow(v, _): exprCallsOtherSelfMethod(v);
+			case SExt(RSMutAssign(t, v)): exprCallsOtherSelfMethod(t) || exprCallsOtherSelfMethod(v);
+			case SExt(RSExprTail(e)): exprCallsOtherSelfMethod(e);
+			case SExt(RSLetElse(_, init, eb)): exprCallsOtherSelfMethod(init) || stmtsCallOtherSelfMethod(eb);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprCallsOtherSelfMethod(g)) || stmtsCallOtherSelfMethod(b);
+			case _: false;
+		};
+	}
+
+	static function exprCallsOtherSelfMethod(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod({kind: EIdent("self")}, _), _): true;
+			case ECall(TCTMethod(recv, _), args):
+				if (exprCallsOtherSelfMethod(recv)) return true;
+				for (a in args) if (exprCallsOtherSelfMethod(a)) return true;
+				false;
+			case ECall(TCTClosure(c), args):
+				if (exprCallsOtherSelfMethod(c)) return true;
+				for (a in args) if (exprCallsOtherSelfMethod(a)) return true;
+				false;
+			case ECall(_, args):
+				for (a in args) if (exprCallsOtherSelfMethod(a)) return true;
+				false;
+			case EField(r, _): exprCallsOtherSelfMethod(r);
+			case EIndex(r, idx): exprCallsOtherSelfMethod(r) || exprCallsOtherSelfMethod(idx);
+			case EUnary(_, o): exprCallsOtherSelfMethod(o);
+			case EBinary(_, l, r): exprCallsOtherSelfMethod(l) || exprCallsOtherSelfMethod(r);
+			case ECond(c, t, el) | EExt(REIfExpr(c, t, el)): exprCallsOtherSelfMethod(c) || exprCallsOtherSelfMethod(t) || exprCallsOtherSelfMethod(el);
+			case ECast(inner, _, _): exprCallsOtherSelfMethod(inner);
+			case EBlockExpr(ss, tail): stmtsCallOtherSelfMethod(ss) || (tail != null && exprCallsOtherSelfMethod(tail));
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsCallOtherSelfMethod(ss);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprCallsOtherSelfMethod(subj)) return true;
+				for (a in arms) if ((a.guard != null && exprCallsOtherSelfMethod(a.guard)) || exprCallsOtherSelfMethod(a.value)) return true;
+				false;
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
+				exprCallsOtherSelfMethod(inner);
+			case _: false;
+		};
+	}
+
 	static function stmtsReassignIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
 		for (s in stmts) {
 			if (stmtReassignsIdent(s, name)) return true;
@@ -1856,15 +1976,53 @@ class RustMutInferPass {
 	static function stmtReassignsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SAssign({kind: EIdent(n)}, _, _, _) if (n == name): true;
+			case SAssign(_, _, v, _): exprReassignsIdent(v, name);
 			case SExt(RSMutAssign({kind: EIdent(n)}, _)) if (n == name): true;
-			case SIf(_, tb, eb, _): stmtsReassignIdent(tb, name) || (eb != null && stmtsReassignIdent(eb, name));
-			case SWhile(_, b, _) | SDoWhile(b, _, _) | SBlock(b, _) | SExt(RSLoop(b)): stmtsReassignIdent(b, name);
-			case SForIter(it, _, b, _) if (it != name): stmtsReassignIdent(b, name);
-			case SForRange(it, _, _, _, b, _) if (it != name): stmtsReassignIdent(b, name);
-			case SSwitch(_, arms, def, _):
+			case SExt(RSMutAssign(_, v)): exprReassignsIdent(v, name);
+			case SLocal(_, _, _, init, _): init != null && exprReassignsIdent(init, name);
+			case SExpr(e, _) | SExt(RSExprTail(e)) | SThrow(e, _): exprReassignsIdent(e, name);
+			case SReturn(v, _): v != null && exprReassignsIdent(v, name);
+			case SIf(c, tb, eb, _): exprReassignsIdent(c, name) || stmtsReassignIdent(tb, name) || (eb != null && stmtsReassignIdent(eb, name));
+			case SWhile(c, b, _) | SDoWhile(b, c, _): exprReassignsIdent(c, name) || stmtsReassignIdent(b, name);
+			case SBlock(b, _) | SExt(RSLoop(b)): stmtsReassignIdent(b, name);
+			case SForIter(it, iter, b, _) if (it != name): exprReassignsIdent(iter, name) || stmtsReassignIdent(b, name);
+			case SForRange(it, st, en, _, b, _) if (it != name): exprReassignsIdent(st, name) || exprReassignsIdent(en, name) || stmtsReassignIdent(b, name);
+			case SSwitch(subj, arms, def, _):
+				if (exprReassignsIdent(subj, name)) return true;
 				var hit = false;
-				for (a in arms) if (stmtsReassignIdent(a.body, name)) { hit = true; break; }
+				for (a in arms) {
+					if ((a.guard != null && exprReassignsIdent(a.guard, name)) || stmtsReassignIdent(a.body, name)) { hit = true; break; }
+				}
 				hit || (def != null && stmtsReassignIdent(def, name));
+			case SExt(RSLetElse(_, init, eb)): exprReassignsIdent(init, name) || stmtsReassignIdent(eb, name);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprReassignsIdent(g, name)) || stmtsReassignIdent(b, name);
+			case _: false;
+		};
+	}
+
+	static function exprReassignsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EBlockExpr(ss, tail): stmtsReassignIdent(ss, name) || (tail != null && exprReassignsIdent(tail, name));
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsReassignIdent(ss, name);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprReassignsIdent(subj, name)) return true;
+				for (a in arms) if ((a.guard != null && exprReassignsIdent(a.guard, name)) || exprReassignsIdent(a.value, name)) return true;
+				false;
+			case EExt(REIfExpr(c, t, el)) | ECond(c, t, el): exprReassignsIdent(c, name) || exprReassignsIdent(t, name) || exprReassignsIdent(el, name);
+			case ECall(t, args):
+				var rHit = switch (t) {
+					case TCTMethod(r, _): exprReassignsIdent(r, name);
+					case TCTClosure(c): exprReassignsIdent(c, name);
+					case _: false;
+				};
+				if (rHit) return true;
+				for (a in args) if (exprReassignsIdent(a, name)) return true;
+				false;
+			case EBinary(_, l, r): exprReassignsIdent(l, name) || exprReassignsIdent(r, name);
+			case EUnary(_, o) | ECast(o, _, _) | EField(o, _): exprReassignsIdent(o, name);
+			case EIndex(r, idx): exprReassignsIdent(r, name) || exprReassignsIdent(idx, name);
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
+				exprReassignsIdent(inner, name);
 			case _: false;
 		};
 	}
@@ -1879,14 +2037,53 @@ class RustMutInferPass {
 	static function stmtReassignsSelfField(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
 		return switch (s) {
 			case SAssign({kind: EField({kind: EIdent("self")}, f)}, _, _, _) if (f == fieldName): true;
+			case SAssign(_, _, v, _): exprReassignsSelfField(v, fieldName);
 			case SExt(RSMutAssign({kind: EField({kind: EIdent("self")}, f)}, _)) if (f == fieldName): true;
-			case SIf(_, tb, eb, _): stmtsReassignSelfField(tb, fieldName) || (eb != null && stmtsReassignSelfField(eb, fieldName));
-			case SWhile(_, b, _) | SDoWhile(b, _, _) | SBlock(b, _) | SExt(RSLoop(b)): stmtsReassignSelfField(b, fieldName);
-			case SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _): stmtsReassignSelfField(b, fieldName);
-			case SSwitch(_, arms, def, _):
+			case SExt(RSMutAssign(_, v)): exprReassignsSelfField(v, fieldName);
+			case SLocal(_, _, _, init, _): init != null && exprReassignsSelfField(init, fieldName);
+			case SExpr(e, _) | SExt(RSExprTail(e)) | SThrow(e, _): exprReassignsSelfField(e, fieldName);
+			case SReturn(v, _): v != null && exprReassignsSelfField(v, fieldName);
+			case SIf(c, tb, eb, _): exprReassignsSelfField(c, fieldName) || stmtsReassignSelfField(tb, fieldName) || (eb != null && stmtsReassignSelfField(eb, fieldName));
+			case SWhile(c, b, _) | SDoWhile(b, c, _): exprReassignsSelfField(c, fieldName) || stmtsReassignSelfField(b, fieldName);
+			case SBlock(b, _) | SExt(RSLoop(b)): stmtsReassignSelfField(b, fieldName);
+			case SForIter(_, iter, b, _): exprReassignsSelfField(iter, fieldName) || stmtsReassignSelfField(b, fieldName);
+			case SForRange(_, st, en, _, b, _): exprReassignsSelfField(st, fieldName) || exprReassignsSelfField(en, fieldName) || stmtsReassignSelfField(b, fieldName);
+			case SSwitch(subj, arms, def, _):
+				if (exprReassignsSelfField(subj, fieldName)) return true;
 				var hit = false;
-				for (a in arms) if (stmtsReassignSelfField(a.body, fieldName)) { hit = true; break; }
+				for (a in arms) {
+					if ((a.guard != null && exprReassignsSelfField(a.guard, fieldName)) || stmtsReassignSelfField(a.body, fieldName)) { hit = true; break; }
+				}
 				hit || (def != null && stmtsReassignSelfField(def, fieldName));
+			case SExt(RSLetElse(_, init, eb)): exprReassignsSelfField(init, fieldName) || stmtsReassignSelfField(eb, fieldName);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprReassignsSelfField(g, fieldName)) || stmtsReassignSelfField(b, fieldName);
+			case _: false;
+		};
+	}
+
+	static function exprReassignsSelfField(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+		return switch (e.kind) {
+			case EBlockExpr(ss, tail): stmtsReassignSelfField(ss, fieldName) || (tail != null && exprReassignsSelfField(tail, fieldName));
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsReassignSelfField(ss, fieldName);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprReassignsSelfField(subj, fieldName)) return true;
+				for (a in arms) if ((a.guard != null && exprReassignsSelfField(a.guard, fieldName)) || exprReassignsSelfField(a.value, fieldName)) return true;
+				false;
+			case EExt(REIfExpr(c, t, el)) | ECond(c, t, el): exprReassignsSelfField(c, fieldName) || exprReassignsSelfField(t, fieldName) || exprReassignsSelfField(el, fieldName);
+			case ECall(t, args):
+				var rHit = switch (t) {
+					case TCTMethod(r, _): exprReassignsSelfField(r, fieldName);
+					case TCTClosure(c): exprReassignsSelfField(c, fieldName);
+					case _: false;
+				};
+				if (rHit) return true;
+				for (a in args) if (exprReassignsSelfField(a, fieldName)) return true;
+				false;
+			case EBinary(_, l, r): exprReassignsSelfField(l, fieldName) || exprReassignsSelfField(r, fieldName);
+			case EUnary(_, o) | ECast(o, _, _) | EField(o, _): exprReassignsSelfField(o, fieldName);
+			case EIndex(r, idx): exprReassignsSelfField(r, fieldName) || exprReassignsSelfField(idx, fieldName);
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
+				exprReassignsSelfField(inner, fieldName);
 			case _: false;
 		};
 	}
@@ -1964,26 +2161,29 @@ class RustMutInferPass {
 			case SExpr(e, sp):
 				SExpr(substAliasInExpr(e, aliases), sp);
 			case SIf(c, tb, eb, sp):
-				SIf(substAliasInExpr(c, aliases), tb.map(x -> substAliasInStmt(x, aliases)), eb != null ? eb.map(x -> substAliasInStmt(x, aliases)) : null, sp);
+				SIf(substAliasInExpr(c, aliases), substAliasInStmts(tb, aliases), eb != null ? substAliasInStmts(eb, aliases) : null, sp);
 			case SWhile(c, b, sp):
-				SWhile(substAliasInExpr(c, aliases), b.map(x -> substAliasInStmt(x, aliases)), sp);
+				SWhile(substAliasInExpr(c, aliases), substAliasInStmts(b, aliases), sp);
 			case SDoWhile(b, c, sp):
-				SDoWhile(b.map(x -> substAliasInStmt(x, aliases)), substAliasInExpr(c, aliases), sp);
+				SDoWhile(substAliasInStmts(b, aliases), substAliasInExpr(c, aliases), sp);
 			case SForIter(it, iter, b, sp):
-				var sub = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
-				for (k in aliases.keys()) if (k != it) sub.set(k, aliases.get(k));
-				SForIter(it, substAliasInExpr(iter, aliases), b.map(x -> substAliasInStmt(x, sub)), sp);
+				var sub = cloneAliasMap(aliases);
+				sub.remove(it);
+				SForIter(it, substAliasInExpr(iter, aliases), substAliasInStmts(b, sub), sp);
 			case SForRange(it, st, en, inc, b, sp):
-				var sub = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
-				for (k in aliases.keys()) if (k != it) sub.set(k, aliases.get(k));
-				SForRange(it, substAliasInExpr(st, aliases), substAliasInExpr(en, aliases), inc, b.map(x -> substAliasInStmt(x, sub)), sp);
+				var sub = cloneAliasMap(aliases);
+				sub.remove(it);
+				SForRange(it, substAliasInExpr(st, aliases), substAliasInExpr(en, aliases), inc, substAliasInStmts(b, sub), sp);
 			case SBlock(b, sp):
-				SBlock(b.map(x -> substAliasInStmt(x, aliases)), sp);
+				SBlock(substAliasInStmts(b, aliases), sp);
 			case SSwitch(subj, arms, def, sp):
 				SSwitch(
 					substAliasInExpr(subj, aliases),
-					arms.map(a -> {pattern: a.pattern, guard: a.guard != null ? substAliasInExpr(a.guard, aliases) : null, body: a.body.map(x -> substAliasInStmt(x, aliases))}),
-					def != null ? def.map(x -> substAliasInStmt(x, aliases)) : null,
+					arms.map(a -> {
+						var armAliases = stripPatternShadows(a.pattern, aliases);
+						{pattern: a.pattern, guard: a.guard != null ? substAliasInExpr(a.guard, armAliases) : null, body: substAliasInStmts(a.body, armAliases)};
+					}),
+					def != null ? substAliasInStmts(def, aliases) : null,
 					sp
 				);
 			case SReturn(v, sp):
@@ -1993,13 +2193,14 @@ class RustMutInferPass {
 			case SExt(RSMutAssign(t, v)):
 				SExt(RSMutAssign(substAliasInExpr(t, aliases), substAliasInExpr(v, aliases)));
 			case SExt(RSLoop(b)):
-				SExt(RSLoop(b.map(x -> substAliasInStmt(x, aliases))));
+				SExt(RSLoop(substAliasInStmts(b, aliases)));
 			case SExt(RSExprTail(e)):
 				SExt(RSExprTail(substAliasInExpr(e, aliases)));
 			case SExt(RSLetElse(pat, init, eb)):
-				SExt(RSLetElse(pat, substAliasInExpr(init, aliases), eb.map(x -> substAliasInStmt(x, aliases))));
+				SExt(RSLetElse(pat, substAliasInExpr(init, aliases), substAliasInStmts(eb, aliases)));
 			case SExt(RSMatchArmBlock(pat, g, b)):
-				SExt(RSMatchArmBlock(pat, g != null ? substAliasInExpr(g, aliases) : null, b.map(x -> substAliasInStmt(x, aliases))));
+				var armAliases = stripPatternShadows(pat, aliases);
+				SExt(RSMatchArmBlock(pat, g != null ? substAliasInExpr(g, armAliases) : null, substAliasInStmts(b, armAliases)));
 			case _: s;
 		};
 	}
@@ -2038,7 +2239,18 @@ class RustMutInferPass {
 			case ERecordLit(tn, fs):
 				CoreAst.mkExpr(ERecordLit(tn, fs.map(f -> {name: f.name, value: substAliasInExpr(f.value, aliases)})), e.ty, e.span);
 			case EBlockExpr(ss, tail):
-				CoreAst.mkExpr(EBlockExpr(ss.map(x -> substAliasInStmt(x, aliases)), tail != null ? substAliasInExpr(tail, aliases) : null), e.ty, e.span);
+				var cur = cloneAliasMap(aliases);
+				var outSs:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (st in ss) {
+					switch (st) {
+						case SLocal(localName, _, _, _, _) if (cur.exists(localName)):
+							outSs.push(substAliasInStmt(st, cur));
+							cur.remove(localName);
+						case _:
+							outSs.push(Lambda.count(cur) > 0 ? substAliasInStmt(st, cur) : st);
+					}
+				}
+				CoreAst.mkExpr(EBlockExpr(outSs, tail != null ? (Lambda.count(cur) > 0 ? substAliasInExpr(tail, cur) : tail) : null), e.ty, e.span);
 			case EExt(RERef(m, inner)):
 				CoreAst.mkExpr(EExt(RERef(m, substAliasInExpr(inner, aliases))), e.ty, e.span);
 			case EExt(REDeref(inner)):
@@ -2070,18 +2282,373 @@ class RustMutInferPass {
 			case EExt(REMatchArm(subj, arms)):
 				CoreAst.mkExpr(EExt(REMatchArm(
 					substAliasInExpr(subj, aliases),
-					arms.map(a -> {pat: a.pat, guard: a.guard != null ? substAliasInExpr(a.guard, aliases) : null, value: substAliasInExpr(a.value, aliases)})
+					arms.map(a -> {
+						var armAliases = stripPatternShadows(a.pat, aliases);
+						{pat: a.pat, guard: a.guard != null ? substAliasInExpr(a.guard, armAliases) : null, value: substAliasInExpr(a.value, armAliases)};
+					})
 				)), e.ty, e.span);
 			case EExt(REStructEnumMatch(subj, arms)):
 				CoreAst.mkExpr(EExt(REStructEnumMatch(
 					substAliasInExpr(subj, aliases),
-					arms.map(a -> {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: substAliasInExpr(a.value, aliases)})
+					arms.map(a -> {
+						var armAliases = cloneAliasMap(aliases);
+						for (f in a.fields) armAliases.remove(f.bind);
+						{enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: substAliasInExpr(a.value, armAliases)};
+					})
 				)), e.ty, e.span);
 			case EExt(REBlockUnit(ss)):
-				CoreAst.mkExpr(EExt(REBlockUnit(ss.map(x -> substAliasInStmt(x, aliases)))), e.ty, e.span);
+				CoreAst.mkExpr(EExt(REBlockUnit(substAliasInStmts(ss, aliases))), e.ty, e.span);
 			case EExt(REUnsafe(ss)):
-				CoreAst.mkExpr(EExt(REUnsafe(ss.map(x -> substAliasInStmt(x, aliases)))), e.ty, e.span);
+				CoreAst.mkExpr(EExt(REUnsafe(substAliasInStmts(ss, aliases))), e.ty, e.span);
 			case _: e;
+		};
+	}
+
+	/**
+	 * Preserves reference-mutation semantics when a non-Copy element is copied
+	 * out of an indexed container (`let x = arr[i]; ...`) and mutated through
+	 * field writes, index writes, or mutating method calls (e.g. `x.field = v`,
+	 * `x.items.push(v)`). Inserts owned writebacks `arr[i] = x.clone();` before
+	 * returns/breaks/continues (after mutation) and at block fallthrough so
+	 * Rust never silently drops edits while avoiding holding `&mut arr[i]`
+	 * across unrelated `&mut self` calls.
+	 */
+	static function rewriteIndexedMutWritebacks(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var rec:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			rec.push(switch (s) {
+				case SIf(c, tb, eb, sp):
+					SIf(c, rewriteIndexedMutWritebacks(tb), eb != null ? rewriteIndexedMutWritebacks(eb) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, rewriteIndexedMutWritebacks(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(rewriteIndexedMutWritebacks(b), c, sp);
+				case SForIter(it, iter, b, sp):
+					SForIter(it, iter, rewriteIndexedMutWritebacks(b), sp);
+				case SForRange(it, st, en, inc, b, sp):
+					SForRange(it, st, en, inc, rewriteIndexedMutWritebacks(b), sp);
+				case SBlock(b, sp):
+					SBlock(rewriteIndexedMutWritebacks(b), sp);
+				case SSwitch(subj, arms, def, sp):
+					SSwitch(
+						subj,
+						arms.map(a -> {pattern: a.pattern, guard: a.guard, body: rewriteIndexedMutWritebacks(a.body)}),
+						def != null ? rewriteIndexedMutWritebacks(def) : null,
+						sp
+					);
+				case SExt(RSLoop(b)):
+					SExt(RSLoop(rewriteIndexedMutWritebacks(b)));
+				case SExt(RSLetElse(pat, init, eb)):
+					SExt(RSLetElse(pat, init, rewriteIndexedMutWritebacks(eb)));
+				case SExt(RSMatchArmBlock(pat, g, b)):
+					SExt(RSMatchArmBlock(pat, g, rewriteIndexedMutWritebacks(b)));
+				case _: s;
+			});
+		}
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var i = 0;
+		while (i < rec.length) {
+			var s = rec[i];
+			out.push(s);
+			switch (s) {
+				case SLocal(localName, ty, _, init, sp) if (localName != "self" && init != null):
+					var elemTy = ty != null ? ty : init.ty;
+					var idxInfo = unwrapIndexedPlace(init);
+					if (idxInfo != null && isNonCopyCompositeTy(elemTy)) {
+						var recvRoot = extractRootIdent(idxInfo.recv);
+						var rest = rec.slice(i + 1);
+						if (recvRoot != null
+							&& recvRoot != localName
+							&& isSimplePureIndexExpr(idxInfo.index)
+							&& !stmtsReassignIdent(rest, localName)
+							&& !stmtsReassignIdent(rest, recvRoot)
+							&& !stmtsReassignAnyIdent(rest, collectExprIdents(idxInfo.index))
+							&& stmtsMutateThroughLocal(rest, localName)) {
+							var wbStmt = SAssign(
+								CoreAst.mkExpr(EIndex(idxInfo.recv, idxInfo.index), elemTy, sp),
+								null,
+								CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(localName), elemTy, sp))), elemTy, sp),
+								sp
+							);
+							var rwRest = insertWritebacksInStmts(rest, localName, wbStmt, false);
+							if (rwRest.mayHaveMutated && !stmtsAlwaysExit(rwRest.stmts)) {
+								pushWritebackOnce(rwRest.stmts, localName, wbStmt);
+							}
+							for (rs in rwRest.stmts) out.push(rs);
+							return out;
+						}
+					}
+				case _:
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function unwrapIndexedPlace(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Null<{recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>, index:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> {
+		var cur = switch (e.kind) {
+			case EExt(REClone(inner)): inner;
+			case _: e;
+		};
+		return switch (cur.kind) {
+			case EIndex(recv, idx) if (isDirectPlaceForWriteback(recv)): {recv: recv, index: idx};
+			case _: null;
+		};
+	}
+
+	static function isDirectPlaceForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_): true;
+			case EField(r, _): isDirectPlaceForWriteback(r);
+			case EIndex(r, _): isDirectPlaceForWriteback(r);
+			case EExt(REDeref(inner)): isDirectPlaceForWriteback(inner);
+			case _: false;
+		};
+	}
+
+	static function isSimplePureIndexExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_) | ELit(_): true;
+			case EField(r, _): isSimplePureIndexExpr(r);
+			case ECast(inner, _, _): isSimplePureIndexExpr(inner);
+			case _: false;
+		};
+	}
+
+	static function isNonCopyCompositeTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNamed(_, _, _) | TTyArray(_, _) | TTyNullable(_): true;
+			case _: false;
+		};
+	}
+
+	static function collectExprIdents(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
+		var out:Array<String> = [];
+		function walk(x:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+			switch (x.kind) {
+				case EIdent(n): out.push(n);
+				case EField(r, _): walk(r);
+				case ECast(inner, _, _): walk(inner);
+				case _:
+			}
+		}
+		walk(e);
+		return out;
+	}
+
+	static function stmtsReassignAnyIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		names:Array<String>
+	):Bool {
+		for (n in names) {
+			if (stmtsReassignIdent(stmts, n)) return true;
+		}
+		return false;
+	}
+
+	static function stmtsMutateThroughLocal(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			if (stmtMutatesThroughLocal(s, name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtMutatesThroughLocal(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (s) {
+			case SAssign(t, _, v, _):
+				var isFieldOrIdxWrite = switch (t.kind) {
+					case EField(_, _) | EIndex(_, _): extractRootIdent(t) == name;
+					case _: false;
+				};
+				isFieldOrIdxWrite || exprMutatesThroughLocal(t, name) || exprMutatesThroughLocal(v, name);
+			case SExt(RSMutAssign(t, v)):
+				var isFieldOrIdxWrite = switch (t.kind) {
+					case EField(_, _) | EIndex(_, _): extractRootIdent(t) == name;
+					case _: false;
+				};
+				isFieldOrIdxWrite || exprMutatesThroughLocal(t, name) || exprMutatesThroughLocal(v, name);
+			case SLocal(_, _, _, init, _): init != null && exprMutatesThroughLocal(init, name);
+			case SExpr(e, _) | SExt(RSExprTail(e)) | SThrow(e, _): exprMutatesThroughLocal(e, name);
+			case SReturn(v, _): v != null && exprMutatesThroughLocal(v, name);
+			case SIf(c, tb, eb, _):
+				exprMutatesThroughLocal(c, name) || stmtsMutateThroughLocal(tb, name) || (eb != null && stmtsMutateThroughLocal(eb, name));
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
+				exprMutatesThroughLocal(c, name) || stmtsMutateThroughLocal(b, name);
+			case SForIter(_, iter, b, _): exprMutatesThroughLocal(iter, name) || stmtsMutateThroughLocal(b, name);
+			case SForRange(_, st, en, _, b, _): exprMutatesThroughLocal(st, name) || exprMutatesThroughLocal(en, name) || stmtsMutateThroughLocal(b, name);
+			case SBlock(b, _) | SExt(RSLoop(b)): stmtsMutateThroughLocal(b, name);
+			case SSwitch(subj, arms, def, _):
+				if (exprMutatesThroughLocal(subj, name)) return true;
+				for (a in arms) if ((a.guard != null && exprMutatesThroughLocal(a.guard, name)) || stmtsMutateThroughLocal(a.body, name)) return true;
+				def != null && stmtsMutateThroughLocal(def, name);
+			case SExt(RSLetElse(_, init, eb)): exprMutatesThroughLocal(init, name) || stmtsMutateThroughLocal(eb, name);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprMutatesThroughLocal(g, name)) || stmtsMutateThroughLocal(b, name);
+			case _: false;
+		};
+	}
+
+	static function exprMutatesThroughLocal(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), args):
+				if (extractRootIdent(recv) == name && isMutatingMethodForRecv(recv, mName)) return true;
+				if (exprMutatesThroughLocal(recv, name)) return true;
+				for (a in args) if (exprMutatesThroughLocal(a, name)) return true;
+				false;
+			case ECall(TCTClosure(c), args):
+				if (exprMutatesThroughLocal(c, name)) return true;
+				for (a in args) if (exprMutatesThroughLocal(a, name)) return true;
+				false;
+			case ECall(_, args):
+				for (a in args) if (exprMutatesThroughLocal(a, name)) return true;
+				false;
+			case EBlockExpr(ss, tail): stmtsMutateThroughLocal(ss, name) || (tail != null && exprMutatesThroughLocal(tail, name));
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsMutateThroughLocal(ss, name);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprMutatesThroughLocal(subj, name)) return true;
+				for (a in arms) if ((a.guard != null && exprMutatesThroughLocal(a.guard, name)) || exprMutatesThroughLocal(a.value, name)) return true;
+				false;
+			case EExt(REIfExpr(c, t, el)) | ECond(c, t, el):
+				exprMutatesThroughLocal(c, name) || exprMutatesThroughLocal(t, name) || exprMutatesThroughLocal(el, name);
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
+				exprMutatesThroughLocal(inner, name);
+			case _: false;
+		};
+	}
+
+	static function pushWritebackOnce(
+		out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		localName:String,
+		wbStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>
+	):Void {
+		var k = out.length - 1;
+		while (k >= 0 && isAnyWritebackStmt(out[k])) {
+			if (isWritebackForLocal(out[k], localName)) {
+				return;
+			}
+			k = k - 1;
+		}
+		out.push(wbStmt);
+	}
+
+	static function isAnyWritebackStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (s) {
+			case SAssign({kind: EIndex(_, _)}, null, v, _):
+				switch (v.kind) {
+					case EIdent(_) | EExt(REClone({kind: EIdent(_)})): true;
+					case _: false;
+				};
+			case _: false;
+		};
+	}
+
+	static function isWritebackForLocal(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		localName:String
+	):Bool {
+		return switch (s) {
+			case SAssign({kind: EIndex(_, _)}, null, v, _):
+				switch (v.kind) {
+					case EIdent(n): n == localName;
+					case EExt(REClone({kind: EIdent(n)})): n == localName;
+					case _: false;
+				};
+			case _: false;
+		};
+	}
+
+	static function insertWritebacksInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		localName:String,
+		wbStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		mutIn:Bool
+	):{stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, mayHaveMutated:Bool} {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var mut = mutIn;
+		for (s in stmts) {
+			switch (s) {
+				case SReturn(_, _):
+					if (mut) pushWritebackOnce(out, localName, wbStmt);
+					out.push(s);
+				case SBreak(_) | SContinue(_):
+					if (mut) pushWritebackOnce(out, localName, wbStmt);
+					out.push(s);
+				case SIf(c, tb, eb, sp):
+					var rt = insertWritebacksInStmts(tb, localName, wbStmt, mut);
+					var re = eb != null ? insertWritebacksInStmts(eb, localName, wbStmt, mut) : null;
+					out.push(SIf(c, rt.stmts, re != null ? re.stmts : null, sp));
+					mut = mut || rt.mayHaveMutated || (re != null && re.mayHaveMutated);
+				case SWhile(c, b, sp):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut || stmtsMutateThroughLocal(b, localName));
+					out.push(SWhile(c, rb.stmts, sp));
+					mut = mut || rb.mayHaveMutated;
+				case SDoWhile(b, c, sp):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut || stmtsMutateThroughLocal(b, localName));
+					out.push(SDoWhile(rb.stmts, c, sp));
+					mut = mut || rb.mayHaveMutated;
+				case SForIter(it, iter, b, sp):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut || stmtsMutateThroughLocal(b, localName));
+					out.push(SForIter(it, iter, rb.stmts, sp));
+					mut = mut || rb.mayHaveMutated;
+				case SForRange(it, st, en, inc, b, sp):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut || stmtsMutateThroughLocal(b, localName));
+					out.push(SForRange(it, st, en, inc, rb.stmts, sp));
+					mut = mut || rb.mayHaveMutated;
+				case SBlock(b, sp):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut);
+					out.push(SBlock(rb.stmts, sp));
+					mut = mut || rb.mayHaveMutated;
+				case SSwitch(subj, arms, def, sp):
+					var anyArmMut = false;
+					var newArms = arms.map(a -> {
+						var ra = insertWritebacksInStmts(a.body, localName, wbStmt, mut);
+						if (ra.mayHaveMutated) anyArmMut = true;
+						{pattern: a.pattern, guard: a.guard, body: ra.stmts};
+					});
+					var newDef = def != null ? insertWritebacksInStmts(def, localName, wbStmt, mut) : null;
+					if (newDef != null && newDef.mayHaveMutated) anyArmMut = true;
+					out.push(SSwitch(subj, newArms, newDef != null ? newDef.stmts : null, sp));
+					mut = mut || anyArmMut;
+				case SExt(RSLoop(b)):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut || stmtsMutateThroughLocal(b, localName));
+					out.push(SExt(RSLoop(rb.stmts)));
+					mut = mut || rb.mayHaveMutated;
+				case SExt(RSLetElse(pat, init, eb)):
+					var re = insertWritebacksInStmts(eb, localName, wbStmt, mut);
+					out.push(SExt(RSLetElse(pat, init, re.stmts)));
+					mut = mut || re.mayHaveMutated;
+				case SExt(RSMatchArmBlock(pat, g, b)):
+					var rb = insertWritebacksInStmts(b, localName, wbStmt, mut);
+					out.push(SExt(RSMatchArmBlock(pat, g, rb.stmts)));
+					mut = mut || rb.mayHaveMutated;
+				case _:
+					out.push(s);
+					if (stmtMutatesThroughLocal(s, localName)) {
+						mut = true;
+					}
+			}
+		}
+		return {stmts: out, mayHaveMutated: mut};
+	}
+
+	static function stmtsAlwaysExit(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		if (stmts.length == 0) return false;
+		return switch (stmts[stmts.length - 1]) {
+			case SReturn(_, _) | SBreak(_) | SContinue(_) | SThrow(_, _): true;
+			case _: false;
 		};
 	}
 
