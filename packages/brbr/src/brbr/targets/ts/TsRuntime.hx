@@ -586,24 +586,33 @@ const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "graphem
 export const Graphemes = {
   count(s: string): number {
     let total = 0;
-    for (const _ of GRAPHEME_SEGMENTER.segment(s)) {
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
       total += 1;
+      step = iter.next();
     }
     return total;
   },
   parts(s: string): string[] {
     const out: string[] = [];
-    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
-      out.push(seg.segment);
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      out.push(step.value.segment);
+      step = iter.next();
     }
     return out;
   },
   at(s: string, index: number): string | null {
     if (index < 0) return null;
     let ordinal = 0;
-    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
-      if (ordinal === index) return seg.segment;
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (ordinal === index) return step.value.segment;
       ordinal += 1;
+      step = iter.next();
     }
     return null;
   },
@@ -616,7 +625,10 @@ export const Graphemes = {
     let utf16Start = s.length;
     let utf16End = s.length;
     let started = false;
-    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      const seg = step.value;
       if (!started && ordinal === start) {
         utf16Start = seg.index;
         started = true;
@@ -626,14 +638,19 @@ export const Graphemes = {
         break;
       }
       ordinal += 1;
+      step = iter.next();
     }
     return started ? s.slice(utf16Start, utf16End) : "";
   },
   boundaries(s: string): number[] {
     const out: number[] = [0];
-    for (const seg of GRAPHEME_SEGMENTER.segment(s)) {
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      const seg = step.value;
       const end = seg.index + seg.segment.length;
       out.push(end);
+      step = iter.next();
     }
     return out;
   }
@@ -973,46 +990,68 @@ export const Lambda = {
   },
   count<T>(it: Iterable<T>, pred?: (item: T) => boolean): number {
     let n = 0;
-    for (const item of it) {
-      if (pred === undefined || pred(item)) n += 1;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (pred === undefined || pred(step.value)) n += 1;
+      step = iter.next();
     }
     return n;
   },
   exists<T>(it: Iterable<T>, pred: (item: T) => boolean): boolean {
-    for (const item of it) {
-      if (pred(item)) return true;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (pred(step.value)) return true;
+      step = iter.next();
     }
     return false;
   },
   foreach<T>(it: Iterable<T>, pred: (item: T) => boolean): boolean {
-    for (const item of it) {
-      if (!pred(item)) return false;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (!pred(step.value)) return false;
+      step = iter.next();
     }
     return true;
   },
   has<T>(it: Iterable<T>, value: T): boolean {
-    for (const item of it) {
-      if (item === value) return true;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (step.value === value) return true;
+      step = iter.next();
     }
     return false;
   },
   filter<T>(it: Iterable<T>, pred: (item: T) => boolean): T[] {
     const out: T[] = [];
-    for (const item of it) {
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      const item = step.value;
       if (pred(item)) out.push(item);
+      step = iter.next();
     }
     return out;
   },
   map<T, R>(it: Iterable<T>, fn: (item: T) => R): R[] {
     const out: R[] = [];
-    for (const item of it) {
-      out.push(fn(item));
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      out.push(fn(step.value));
+      step = iter.next();
     }
     return out;
   },
   iter<T>(it: Iterable<T>, fn: (item: T) => void): void {
-    for (const item of it) {
-      fn(item);
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      fn(step.value);
+      step = iter.next();
     }
   }
 };

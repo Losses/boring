@@ -937,7 +937,7 @@ class RustBackendTests {
 			mkMethod("fillObj", [idxVar, itemVar], TVoid, objBody, true)
 		]);
 		var src = emitModSrc(mkMod("demo.GrowDemo", [IDClass(cls)]));
-		assert(contains(src, "slots.resize_with(__assign_idx, || None);"), "nullable Vec index assign auto-grows with None: " + src);
+		assert(contains(src, "while slots.len() < __assign_idx { slots.push(None); }"), "nullable Vec index assign auto-grows with None: " + src);
 		assert(contains(src, "slots.push(__assign_val);"), "nullable Vec index assign pushes value: " + src);
 		assert(contains(src, "nums.resize_with(__assign_idx, Default::default);"), "default Vec index assign auto-grows with Default::default: " + src);
 		assert(contains(src, "if __assign_idx == items.len() {"), "non-Default Vec index assign appends at len without requiring Default: " + src);

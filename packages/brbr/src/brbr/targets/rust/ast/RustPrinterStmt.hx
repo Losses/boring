@@ -575,7 +575,7 @@ class RustPrinterStmt {
 							if (isNullableElem) {
 								w.writeln("if __assign_idx >= " + recvStr + ".len() {");
 								w.indent();
-								w.writeln(recvStr + ".resize_with(__assign_idx, || None);");
+								w.writeln("while " + recvStr + ".len() < __assign_idx { " + recvStr + ".push(None); }");
 								w.writeln(recvStr + ".push(__assign_val);");
 								w.dedent();
 								w.writeln("} else {");

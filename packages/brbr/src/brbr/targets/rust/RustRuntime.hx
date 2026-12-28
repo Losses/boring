@@ -374,7 +374,7 @@ impl Process {
     pub fn args() -> Vec<UString> {
         let mut raw = std::env::args();
         raw.next();
-        raw.map(|argument| UString::from(argument.as_str())).collect()
+        let mut out = Vec::new(); for argument in raw { out.push(UString::from(argument.as_str())); } out
     }
 
     pub fn cwd() -> UString {
@@ -427,7 +427,7 @@ impl Process {
     pub fn args() -> Vec<UString> {
         let mut raw = std::env::args();
         raw.next();
-        raw.map(|argument| UString::from(argument.as_str())).collect()
+        let mut out = Vec::new(); for argument in raw { out.push(UString::from(argument.as_str())); } out
     }
 
     pub fn cwd() -> String {
@@ -1699,7 +1699,7 @@ impl UString {
         if index < 0 {
             return 0;
         }
-        s.as_slice().get(index as usize).copied().map(|u| u as i32).unwrap_or(0)
+        match s.as_slice().get(index as usize) { Some(&u) => u as i32, None => 0 }
     }
 }
 
@@ -2529,8 +2529,8 @@ impl<K, V> Clone for SortedMapTable<K, V> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            keys: self.keys.as_ref().map(Rc::clone),
-            values: self.values.as_ref().map(Rc::clone),
+            keys: match &self.keys { Some(k) => Some(Rc::clone(k)), None => None },
+            values: match &self.values { Some(v) => Some(Rc::clone(v)), None => None },
             compare: self.compare.clone(),
         }
     }
@@ -2955,7 +2955,7 @@ impl<K> Clone for SortedSetTable<K> {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            keys: self.keys.as_ref().map(Rc::clone),
+            keys: match &self.keys { Some(k) => Some(Rc::clone(k)), None => None },
             compare: self.compare.clone(),
         }
     }

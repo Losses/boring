@@ -913,7 +913,7 @@ class RustPrinterDecl {
 					w.indent();
 					w.writeln("let _guard = self.borrow_lock.try_write()?;");
 					if (isNullableBox) {
-						w.writeln("self." + escF + " = value.map(Box::new);");
+						w.writeln("self." + escF + " = match value { Some(__v) => Some(Box::new(__v)), None => None };");
 					} else if (isBoxedField) {
 						w.writeln("self." + escF + " = Box::new(value);");
 					} else {

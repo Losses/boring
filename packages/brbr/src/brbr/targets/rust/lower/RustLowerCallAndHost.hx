@@ -494,20 +494,11 @@ class RustLowerCallAndHost {
 					if (isStringVec) {
 						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "join"), [sepArg]), outTy, span);
 					} else {
-						var elemTy = switch (recvExpr.ty) {
-							case TTyArray(et, _): et;
-							case TTyExt(RTRef(_, _, TTyArray(et, _))): et;
-							case _: CoreAst.int32Type();
+						var refRecv = switch (recvExpr.ty) {
+							case TTyExt(RTRef(_, _, _)): recvExpr;
+							case _: CoreAst.mkExpr(EExt(RERef(false, recvExpr)), TTyExt(RTRef(false, null, recvExpr.ty)), span);
 						};
-						var refElemTy = TTyExt(RTRef(false, null, elemTy));
-						var iterCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "iter"), []), recvExpr.ty, span);
-						var xIdent = CoreAst.mkExpr(EIdent("__x"), refElemTy, span);
-						var toStr = CoreAst.mkExpr(ECall(TCTMethod(xIdent, "to_string"), []), CoreAst.stringType(), span);
-						var mapFn = CoreAst.mkExpr(ELambda([{name: "__x", label: null, ty: refElemTy, isOptional: false, isMutable: false, isInout: false, defaultExpr: null, span: span}], CoreAst.stringType(), TLBExpr(toStr)), CoreAst.stringType(), span);
-						var strArrTy = CoreAst.arrayType(CoreAst.stringType(), false);
-						var mapped = CoreAst.mkExpr(ECall(TCTMethod(iterCall, "map"), [mapFn]), strArrTy, span);
-						var collected = CoreAst.mkExpr(ECall(TCTMethod(mapped, "collect::<Vec<String>>"), []), strArrTy, span);
-						CoreAst.mkExpr(ECall(TCTMethod(collected, "join"), [sepArg]), outTy, span);
+						CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "vec_join_display"], [refRecv, sepArg])), outTy, span);
 					}
 				case "splice" if (args.length == 2):
 					var mutRecv = CoreAst.mkExpr(EExt(RERef(true, recvExpr)), TTyExt(RTRef(true, null, recvExpr.ty)), span);
@@ -547,14 +538,11 @@ class RustLowerCallAndHost {
 						case ELit(TLString(_)): args[0];
 						case _: CoreAst.mkExpr(ECall(TCTMethod(args[0], "as_str"), []), TTyExt(RTRef(false, null, TTyNamed("str", "str", []))), span);
 					};
-					var findCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "find"), [needleArg]), outTy, span);
-					var mapFn = CoreAst.mkExpr(ELambda(
-						[{name: "__i", label: null, ty: TTyNamed("usize", "usize", []), isMutable: false, isOptional: false, isInout: false, span: span}],
-						CoreAst.int32Type(),
-						TLBExpr(CoreAst.mkExpr(ECast(CoreAst.mkExpr(EIdent("__i"), TTyNamed("usize", "usize", []), span), CoreAst.int32Type(), TCNumeric), CoreAst.int32Type(), span))
-					), outTy, span);
-					var mapped = CoreAst.mkExpr(ECall(TCTMethod(findCall, "map"), [mapFn]), outTy, span);
-					CoreAst.mkExpr(ECall(TCTMethod(mapped, "unwrap_or"), [CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span)]), outTy, span);
+					var refRecv = switch (recvExpr.ty) {
+						case TTyExt(RTRef(_, _, _)): recvExpr;
+						case _: CoreAst.mkExpr(EExt(RERef(false, recvExpr)), TTyExt(RTRef(false, null, recvExpr.ty)), span);
+					};
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_index_of"], [refRecv, needleArg])), outTy, span);
 				case "split" if (args.length == 1):
 					var delimArg = switch (args[0].kind) {
 						case ELit(TLString(_)): args[0];

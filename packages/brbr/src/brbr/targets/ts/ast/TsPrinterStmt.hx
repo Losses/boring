@@ -90,7 +90,35 @@ class TsPrinterStmt {
 					}
 				}
 			case SExpr(expr, _):
-				writer.writeln(TsPrinterExpr.printExprStmtStart(expr, writer) + ";");
+				switch (expr.kind) {
+					case EBlockExpr(stmts, tail):
+						if (stmts.length == 1 && tail == null) {
+							printStmt(stmts[0], writer);
+						} else {
+							writer.writeln("{");
+							writer.indent();
+							printStmts(stmts, writer);
+							if (tail != null) {
+								writer.writeln(TsPrinterExpr.printExprStmtStart(tail, writer) + ";");
+							}
+							writer.dedent();
+							writer.writeln("}");
+						}
+					case ECall(callee, args) if (args.length == 1):
+						switch (args[0].kind) {
+							case EBlockExpr(stmts, tail) if (tail != null):
+								writer.writeln("{");
+								writer.indent();
+								printStmts(stmts, writer);
+								writer.writeln(TsPrinterExpr.printCall(callee, [tail], writer) + ";");
+								writer.dedent();
+								writer.writeln("}");
+							case _:
+								writer.writeln(TsPrinterExpr.printExprStmtStart(expr, writer) + ";");
+						}
+					case _:
+						writer.writeln(TsPrinterExpr.printExprStmtStart(expr, writer) + ";");
+				}
 			case SIf(cond, thenBranch, elseBranch, _):
 				writer.writeln("if (" + TsPrinterExpr.printExpr(cond, writer) + ") {");
 				writer.indent();
@@ -116,9 +144,19 @@ class TsPrinterStmt {
 				writer.dedent();
 				writer.writeln("} while (" + TsPrinterExpr.printExpr(cond, writer) + ");");
 			case SForIter(itemName, iter, body, _):
-				writer.writeln("for (const " + itemName + " of " + TsPrinterExpr.printExpr(iter, writer) + ") {");
+				var iterExpr = TsPrinterExpr.printExpr(iter, writer);
+				var srcName = "_for_src_" + itemName;
+				var idxName = "_for_i_" + itemName;
+				var lenName = "_for_n_" + itemName;
+				writer.writeln("{");
 				writer.indent();
+				writer.writeln("const " + srcName + " = " + iterExpr + ";");
+				writer.writeln("for (let " + idxName + " = 0, " + lenName + " = " + srcName + ".length; " + idxName + " < " + lenName + "; " + idxName + " += 1) {");
+				writer.indent();
+				writer.writeln("const " + itemName + " = " + srcName + "[" + idxName + "]!;");
 				printStmts(body, writer);
+				writer.dedent();
+				writer.writeln("}");
 				writer.dedent();
 				writer.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
@@ -254,9 +292,19 @@ class TsPrinterStmt {
 				writer.dedent();
 				writer.writeln("}");
 			case TSForOf(itemName, iter, body):
-				writer.writeln("for (const " + itemName + " of " + TsPrinterExpr.printExpr(iter, writer) + ") {");
+				var iterExpr = TsPrinterExpr.printExpr(iter, writer);
+				var srcName = "_for_src_" + itemName;
+				var idxName = "_for_i_" + itemName;
+				var lenName = "_for_n_" + itemName;
+				writer.writeln("{");
 				writer.indent();
+				writer.writeln("const " + srcName + " = " + iterExpr + ";");
+				writer.writeln("for (let " + idxName + " = 0, " + lenName + " = " + srcName + ".length; " + idxName + " < " + lenName + "; " + idxName + " += 1) {");
+				writer.indent();
+				writer.writeln("const " + itemName + " = " + srcName + "[" + idxName + "]!;");
 				printStmts(body, writer);
+				writer.dedent();
+				writer.writeln("}");
 				writer.dedent();
 				writer.writeln("}");
 			case TSStringBufReturnThread(varNames, callExpr):

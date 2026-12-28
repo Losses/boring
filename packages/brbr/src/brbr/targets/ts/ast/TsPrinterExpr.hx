@@ -323,7 +323,7 @@ class TsPrinterExpr {
 		return "<" + parts.join(", ") + ">";
 	}
 
-	static function printCall(
+	public static function printCall(
 		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
 		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
 		writer:Null<SourceWriter>
@@ -415,6 +415,13 @@ class TsPrinterExpr {
 	):String {
 		if (stmts.length == 0 && tail != null) {
 			return printExprInner(tail, writer);
+		}
+		if (stmts.length == 1 && tail == null) {
+			switch (stmts[0]) {
+				case SReturn(retVal, _) if (retVal != null):
+					return printExprInner(retVal, writer);
+				case _:
+			}
 		}
 		var blockWriter = new SourceWriter();
 		blockWriter.writeln("(() => {");
