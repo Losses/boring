@@ -592,7 +592,11 @@ class DartAstPasses {
 			case EBlockExpr(stmts, tail) if (stmts.length == 1 && tail != null):
 				switch ([stmts[0], tail.kind]) {
 					case [SLocal(lName, _, _, init, _), EIdent(rName)] if (lName == "this_" && rName == "this_" && init != null):
-						EField(transformExpr(init, scope, promoted), "value");
+						var outInit = transformExpr(init, scope, promoted);
+						switch (outInit.kind) {
+							case EField(_, "value"): outInit.kind;
+							case _: EField(outInit, "value");
+						}
 					case _:
 						var saved = scope.length;
 						var outStmts = transformBlock(stmts, scope, promoted);
