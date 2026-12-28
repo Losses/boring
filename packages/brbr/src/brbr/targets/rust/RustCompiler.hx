@@ -554,6 +554,10 @@ path = "' + tmRel + '.rs"
 			libLines.push("    pub fn array_slice<T: Clone>(a: &[T], pos: i32, end: i32) -> Vec<T> { let l = a.len() as i32; let s = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) }; let e = if end < 0 { (l + end).clamp(0, l) } else { end.clamp(0, l) }; let e = e.max(s); a[s as usize..e as usize].to_vec() }");
 			libLines.push("    pub fn array_insert<T>(a: &mut Vec<T>, pos: i32, x: T) { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; a.insert(p, x); }");
 			libLines.push("    pub fn lock_guard<'a, T>(m: &'a std::sync::Mutex<T>) -> std::sync::MutexGuard<'a, T> { match m.lock() { Ok(g) => g, Err(e) => e.into_inner() } }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_0<R>(f: fn() -> R) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_1<A, R>(f: fn(A) -> R, a: A) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a))) }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_2<A, B, R>(f: fn(A, B) -> R, a: A, b: B) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a, b))) }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_3<A, B, C, R>(f: fn(A, B, C) -> R, a: A, b: B, c: C) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a, b, c))) }");
 			libLines.push("    pub fn str_index_of(s: &str, needle: &str) -> i32 { match s.find(needle) { Some(i) => i as i32, None => -1 } }");
 			libLines.push("    pub trait BoringJoinDisplay { fn boring_join_display(&self, sep: &str) -> String; }");
 			libLines.push("    impl<T: std::fmt::Display> BoringJoinDisplay for [T] { fn boring_join_display(&self, sep: &str) -> String { let mut out = String::new(); let mut i = 0usize; while i < self.len() { if i > 0 { out.push_str(sep); } out.push_str(&self[i].to_string()); i += 1; } out } }");

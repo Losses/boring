@@ -5,6 +5,116 @@ import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterStmt {
+	static function formatCatchArg(arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
+		var rendered = RustPrinterExpr.printRootExpr(arg);
+		if (StringTools.startsWith(rendered, "&")) {
+			switch (arg.ty) {
+				case TTyScalar(TSString):
+					return "(" + rendered + ").as_str()";
+				case TTyExt(RTRef(_, _, TTyScalar(TSString))):
+					return "(" + rendered + ").as_str()";
+				case _:
+			}
+		}
+		return rendered;
+	}
+
+	static function extractSingleDirectCall(tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Null<{target:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, callee:String, args:Array<String>}> {
+		if (tryBody == null || tryBody.length != 1) {
+			return null;
+		}
+		var target:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		var callExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		switch (tryBody[0]) {
+			case SAssign(t, null, v, _):
+				target = t;
+				callExpr = v;
+			case SExt(RSMutAssign(t, v)):
+				target = t;
+				callExpr = v;
+			case SExpr(e, _):
+				callExpr = e;
+			case _:
+				return null;
+		}
+		if (callExpr == null) {
+			return null;
+		}
+		return switch (callExpr.kind) {
+			case ECall(TCTStaticMethod(owner, methodName), args) if (args.length <= 3):
+				{target: target, callee: owner + "::" + methodName, args: [for (a in args) formatCatchArg(a)]};
+			case ECall(TCTFreeFunc(fnName, _), args) if (args.length <= 3):
+				{target: target, callee: fnName, args: [for (a in args) formatCatchArg(a)]};
+			case EExt(REPathCall(segs, args)) if (args.length <= 3 && segs.length > 0):
+				{target: target, callee: segs.join("::"), args: [for (a in args) formatCatchArg(a)]};
+			case _:
+				null;
+		};
+	}
+
+	static function printCatchBranches(w:SourceWriter, catches:Array<{errName:String, errTyStr:String, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}>):Void {
+		var ci = 0;
+		while (ci < catches.length) {
+			var c = catches[ci];
+			var prefix = ci == 0 ? "if " : "} else if ";
+			w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<" + c.errTyStr + ">().cloned() {");
+			w.indent();
+			printStmts(w, c.body);
+			w.dedent();
+			ci++;
+		}
+		if (catches.length > 0) {
+			w.writeln("} else {");
+			w.indent();
+			w.writeln("std::panic::resume_unwind(__panic_payload);");
+			w.dedent();
+			w.writeln("}");
+		} else {
+			w.writeln("std::panic::resume_unwind(__panic_payload);");
+		}
+	}
+
+	static function printTryCatchCall(w:SourceWriter, tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, catches:Array<{errName:String, errTyStr:String, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}>):Void {
+		var direct = extractSingleDirectCall(tryBody);
+		if (direct != null) {
+			var callArgs = [direct.callee].concat(direct.args).join(", ");
+			var callExpr = "crate::boring_rt::catch_call_" + direct.args.length + "(" + callArgs + ")";
+			if (direct.target != null) {
+				w.writeln("match " + callExpr + " {");
+				w.indent();
+				w.writeln("Ok(__try_val) => {");
+				w.indent();
+				w.writeln(RustPrinterExpr.printLValueExpr(direct.target) + " = __try_val;");
+				w.dedent();
+				w.writeln("}");
+				w.writeln("Err(__panic_payload) => {");
+				w.indent();
+				printCatchBranches(w, catches);
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+				return;
+			}
+			w.writeln("if let Err(__panic_payload) = " + callExpr + " {");
+			w.indent();
+			printCatchBranches(w, catches);
+			w.dedent();
+			w.writeln("}");
+			return;
+		}
+		w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
+		w.indent();
+		printStmts(w, tryBody);
+		w.dedent();
+		w.writeln("})) {");
+		w.indent();
+		printCatchBranches(w, catches);
+		w.dedent();
+		w.writeln("}");
+	}
+
+
 	static function stmtAlwaysDiverges(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (stmt) {
 			case SReturn(_, _) | SThrow(_, _): true;
@@ -948,53 +1058,15 @@ class RustPrinterStmt {
 
 			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
 				var errTyStr = catchType == null ? "String" : RustPrinterType.printType(catchType);
-				w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
-				w.indent();
-				printStmts(w, tryBody);
-				w.dedent();
-				w.writeln("})) {");
-				w.indent();
-				w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
-				w.indent();
-				printStmts(w, catchBody);
-				w.dedent();
-				w.writeln("} else {");
-				w.indent();
-				w.writeln("std::panic::resume_unwind(__panic_payload);");
-				w.dedent();
-				w.writeln("}");
-				w.dedent();
-				w.writeln("}");
+				printTryCatchCall(w, tryBody, [{errName: errName, errTyStr: errTyStr, body: catchBody}]);
 
 			case RSTryCatchMultiPanic(tryBody, catches):
-				w.writeln("if let Err(__panic_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
-				w.indent();
-				printStmts(w, tryBody);
-				w.dedent();
-				w.writeln("})) {");
-				w.indent();
-				var ci = 0;
-				while (ci < catches.length) {
-					var c = catches[ci];
-					var prefix = ci == 0 ? "if " : "} else if ";
-					var errTyStr = c.catchType == null ? "String" : RustPrinterType.printType(c.catchType);
-					w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
-					w.indent();
-					printStmts(w, c.body);
-					w.dedent();
-					ci++;
-				}
-				if (catches.length > 0) {
-					w.writeln("} else {");
-					w.indent();
-					w.writeln("std::panic::resume_unwind(__panic_payload);");
-					w.dedent();
-					w.writeln("}");
-				} else {
-					w.writeln("std::panic::resume_unwind(__panic_payload);");
-				}
-				w.dedent();
-				w.writeln("}");
+				var printedCatches = [for (c in catches) {
+					errName: c.errName,
+					errTyStr: c.catchType == null ? "String" : RustPrinterType.printType(c.catchType),
+					body: c.body
+				}];
+				printTryCatchCall(w, tryBody, printedCatches);
 		}
 	}
 
