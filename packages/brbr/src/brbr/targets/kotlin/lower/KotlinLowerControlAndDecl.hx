@@ -3028,6 +3028,17 @@ class KotlinLowerControlAndDecl {
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var info = valueClassInfo(expectedTy, view, localValueClasses);
 		if (info == null) {
+			switch [expectedTy, expr.kind] {
+				case [TTyResult(okTy, errTy), ECall(TCTStaticMethod("BoringResult", variant), args)] if (args.length == 1 && (variant == "Ok" || variant == "Err")):
+					var innerTarget = variant == "Ok" ? okTy : errTy;
+					var wrappedArg = wrapIfValueClassMismatch(args[0], innerTarget, varTypes, view, localValueClasses);
+					return wrappedArg == args[0] ? expr : CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", variant), [wrappedArg]), expr.ty, expr.span);
+				case [TTyNamed(nm, _, typeArgs), ECall(TCTStaticMethod("BoringResult", variant), args)] if (args.length == 1 && typeArgs.length == 2 && (nm == "BoringResult" || nm == "std.Result") && (variant == "Ok" || variant == "Err")):
+					var innerTarget = variant == "Ok" ? typeArgs[0] : typeArgs[1];
+					var wrappedArg = wrapIfValueClassMismatch(args[0], innerTarget, varTypes, view, localValueClasses);
+					return wrappedArg == args[0] ? expr : CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", variant), [wrappedArg]), expr.ty, expr.span);
+				case _:
+			}
 			return expr;
 		}
 		switch (expr.kind) {

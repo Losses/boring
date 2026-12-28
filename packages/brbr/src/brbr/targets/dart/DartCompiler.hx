@@ -408,7 +408,17 @@ class DartCompiler {
 							}
 						}
 						var impPrefix = DartImports.importPrefixOf(impMod);
-						var usedPrefixed = body.indexOf(impPrefix + ".") >= 0;
+						var usedPrefixed = false;
+						if (impNames.length == 0) {
+							usedPrefixed = body.indexOf(impPrefix + ".") >= 0;
+						} else {
+							for (iname in impNames) {
+								if (containsWord(body, impPrefix + "." + iname)) {
+									usedPrefixed = true;
+									break;
+								}
+							}
+						}
 						var isImpUsed = impNames.length == 0;
 						for (iname in impNames) {
 							if (containsWord(body, iname)) {

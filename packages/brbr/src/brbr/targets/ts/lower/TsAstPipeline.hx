@@ -200,6 +200,10 @@ class TsAstPipeline {
 	static var runtimeTypeSet:Null<StringMap<Bool>> = null;
 	static var tsBuiltinSet:Null<StringMap<Bool>> = null;
 
+	static function isStdRuntimeExtern(cls:bir.IrAst.IrClassDecl):Bool {
+		return cls.pack.length == 1 && cls.pack[0] == "std" && RUNTIME_VALUE_SYMBOLS.indexOf(cls.name) >= 0;
+	}
+
 	static function buildStringSet(items:Array<String>):StringMap<Bool> {
 		var m = new StringMap<Bool>();
 		var i = 0;
@@ -653,7 +657,7 @@ class TsAstPipeline {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
-						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls)) {
+						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls) && !isStdRuntimeExtern(cls)) {
 							var refName = ExternBindings.referenceName(cls);
 							out.push({
 								fullName: cls.fullName,
@@ -2191,7 +2195,7 @@ class TsAstPipeline {
 				while (di < mod.decls.length) {
 					switch (mod.decls[di]) {
 						case IDClass(cls):
-							if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls)) {
+							if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls) && !isStdRuntimeExtern(cls)) {
 								var refName = ExternBindings.referenceName(cls);
 								if (refName != cls.name && !renames.exists(cls.name)) {
 									renames.set(cls.name, refName);
