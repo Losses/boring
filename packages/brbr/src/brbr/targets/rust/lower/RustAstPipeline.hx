@@ -1279,7 +1279,7 @@ class RustAstPipeline {
 							switch (sf.kind) {
 								case IFKVar(isFinal, isConst):
 									if (!sf.isFinal && !isFinal && !isConst) {
-										var key = (cls.name + "_" + sf.name).toUpperCase();
+										var key = RustImports.toScreamingSnakeCase(cls.name) + "_" + RustImports.toScreamingSnakeCase(sf.name);
 										if (out.indexOf(key) < 0) {
 											out.push(key);
 										}
@@ -1324,7 +1324,7 @@ class RustAstPipeline {
 					case _: "";
 				};
 				if (owner.length > 0) {
-					var key = (owner + "_" + fieldName).toUpperCase();
+					var key = RustImports.toScreamingSnakeCase(owner) + "_" + RustImports.toScreamingSnakeCase(fieldName);
 					mutableStatics.indexOf(key) >= 0 ? key : null;
 				} else {
 					null;

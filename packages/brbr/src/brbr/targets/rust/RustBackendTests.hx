@@ -971,8 +971,8 @@ class RustBackendTests {
 		var src = RustPrinterDecl.printFile(tastProg.files[0]);
 		assert(!contains(src, ".clone().len()"), "static Array length read emits no .clone().len(): " + src);
 		assert(!contains(src, ".clone()["), "static Array index read emits no .clone()[: " + src);
-		assert(contains(src, "STATICARRDEMO_UNITS.len()"), "static Array length read borrows static directly: " + src);
-		assert(contains(src, "STATICARRDEMO_UNITS[idx as usize]"), "static Array index read borrows static directly: " + src);
+		assert(contains(src, "STATIC_ARR_DEMO_UNITS.len()"), "static Array length read borrows static directly: " + src);
+		assert(contains(src, "STATIC_ARR_DEMO_UNITS[idx as usize]"), "static Array index read borrows static directly: " + src);
 	}
 
 	static function testClosureBorrowPass():Void {

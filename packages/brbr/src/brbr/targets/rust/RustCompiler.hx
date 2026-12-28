@@ -106,7 +106,10 @@ class RustCompiler {
 			return;
 		}
 		var isSharedStatic = function(_cls:IrClassDecl, f:IrField):Bool {
-			return f.isStatic && !f.isFinal && !f.isExtern;
+			if (!f.isStatic || f.isFinal || f.isExtern) {
+				return false;
+			}
+			return !isHandleClassStaticType(f.ty, view.symtab);
 		};
 		var checkHarnessSetting = ctx.definedValue("rust-test-threads");
 		for (m in view.program.modules) {
@@ -799,6 +802,29 @@ class RustCompiler {
 			var relDump = brbr.targets.kotlin.KotlinCompiler.computeRelativePath(ctx.target.outDir != null ? ctx.target.outDir : "", unitsDump);
 			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
 		}
+	}
+
+	static function isHandleClassStaticType(ty:IrType, symtab:bir.IrModule.IrSymtab):Bool {
+		return switch (ty) {
+			case TNull(inner):
+				isHandleClassStaticType(inner, symtab);
+			case TClass(tName, _):
+				switch (tName) {
+					case "Array" | "std.Array" | "ReadOnlyArray" | "std.ReadOnlyArray" | "haxe.ds.ReadOnlyArray"
+						| "String" | "std.String" | "haxe.Int64" | "Int64"
+						| "haxe.io.Bytes" | "std.Bytes" | "Bytes" | "std.BytesView" | "BytesView"
+						| "std.ReadOnlySlice" | "ReadOnlySlice" | "haxe.io.BytesBuffer"
+						| "haxe.ds.StringMap" | "haxe.ds.IntMap" | "std.HashMap" | "haxe.ds.Map" | "Map" | "std.Map" | "haxe.ds.HashMap"
+						| "std.SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder"
+						| "runtime.SortedMapTable" | "runtime.SortedMapTableBuilder" | "runtime.SortedSetTable" | "runtime.SortedSetTableBuilder":
+						false;
+					case _:
+						var sc = symtab.findClass(tName);
+						sc != null && sc.reprRole != RRDataClass && sc.reprRole != RRValueType && sc.reprRole != RRInterface;
+				}
+			case _:
+				false;
+		};
 	}
 
 	static function isTestSupportModule(module:String):Bool {

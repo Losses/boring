@@ -1708,7 +1708,7 @@ class RustLowerDecl {
 		var mode = ctx.staticMode != null
 			? ctx.staticMode
 			: (isConstOrFinal ? RSMImmutableLazy : RSMThreadSafeShared);
-		var staticName = ownerName != null ? (ownerName + "_" + field.name).toUpperCase() : field.name.toUpperCase();
+		var staticName = ownerName != null ? RustImports.toScreamingSnakeCase(ownerName) + "_" + RustImports.toScreamingSnakeCase(field.name) : RustImports.toScreamingSnakeCase(field.name);
 		return DExt(RDStaticLazyLock(staticName, ty, initExpr, mode, null));
 	}
 

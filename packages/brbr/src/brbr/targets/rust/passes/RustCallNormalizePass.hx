@@ -2246,18 +2246,18 @@ class RustCallNormalizePass {
 				}
 				e.kind;
 			case EQualifiedIdent(modName, ident):
-				var entry = staticLazyConsts.get(modName.toUpperCase() + "_" + ident.toUpperCase());
+				var entry = staticLazyConsts.get(RustImports.toScreamingSnakeCase(modName) + "_" + RustImports.toScreamingSnakeCase(ident));
 				if (entry == null) {
-					entry = staticLazyConsts.get(modName.toUpperCase() + "_IMPL__" + ident.toUpperCase());
+					entry = staticLazyConsts.get(RustImports.toScreamingSnakeCase(modName) + "_IMPL__" + RustImports.toScreamingSnakeCase(ident));
 				}
 				if (entry != null) {
 					threadLocalStatics.exists(entry.name)
 						? EExt(REStaticMutexGet(entry.name))
 						: EExt(REClone(CoreAst.mkExpr(EIdent(entry.name), entry.ty, sp)));
 				} else {
-					var mEntry = staticMutexConsts.get(modName.toUpperCase() + "_" + ident.toUpperCase());
+					var mEntry = staticMutexConsts.get(RustImports.toScreamingSnakeCase(modName) + "_" + RustImports.toScreamingSnakeCase(ident));
 					if (mEntry == null) {
-						mEntry = staticMutexConsts.get(modName.toUpperCase() + "_IMPL__" + ident.toUpperCase());
+						mEntry = staticMutexConsts.get(RustImports.toScreamingSnakeCase(modName) + "_IMPL__" + RustImports.toScreamingSnakeCase(ident));
 					}
 					if (mEntry != null) {
 						EExt(REStaticMutexGet(mEntry.name));
@@ -3168,7 +3168,7 @@ class RustCallNormalizePass {
 				if (clsName != null) {
 					var fMap = structFields.get(clsName);
 					if (fMap == null || !fMap.exists(n)) {
-						var lKey = clsName.toUpperCase() + "_" + n.toUpperCase();
+						var lKey = RustImports.toScreamingSnakeCase(clsName) + "_" + RustImports.toScreamingSnakeCase(n);
 						var lEntry = staticLazyConsts.get(lKey);
 						if (lEntry != null) {
 							threadLocalStatics.exists(lEntry.name)
@@ -4275,19 +4275,19 @@ class RustCallNormalizePass {
 		if (e == null) return null;
 		return switch (e.kind) {
 			case EQualifiedIdent(modName, ident):
-				var k1 = modName.toUpperCase() + "_" + ident.toUpperCase();
+				var k1 = RustImports.toScreamingSnakeCase(modName) + "_" + RustImports.toScreamingSnakeCase(ident);
 				if (staticLazyConsts.exists(k1)) k1
 				else {
-					var k2 = modName.toUpperCase() + "_IMPL__" + ident.toUpperCase();
+					var k2 = RustImports.toScreamingSnakeCase(modName) + "_IMPL__" + RustImports.toScreamingSnakeCase(ident);
 					staticLazyConsts.exists(k2) ? k2 : null;
 				}
 			case EField(recv, ident):
 				switch (recv.kind) {
 					case EIdent(modName):
-						var k1 = modName.toUpperCase() + "_" + ident.toUpperCase();
+						var k1 = RustImports.toScreamingSnakeCase(modName) + "_" + RustImports.toScreamingSnakeCase(ident);
 						if (staticLazyConsts.exists(k1)) k1
 						else {
-							var k2 = modName.toUpperCase() + "_IMPL__" + ident.toUpperCase();
+							var k2 = RustImports.toScreamingSnakeCase(modName) + "_IMPL__" + RustImports.toScreamingSnakeCase(ident);
 							staticLazyConsts.exists(k2) ? k2 : null;
 						}
 					case _: null;

@@ -836,7 +836,7 @@ class RustPrinterExpr {
 							}
 						}
 					case TCTStaticMethod(typeName, name):
-						var tlStaticFnKey = typeName.toUpperCase() + "_" + StringTools.replace(name, "_", "").toUpperCase();
+						var tlStaticFnKey = RustImports.toScreamingSnakeCase(typeName) + "_" + RustImports.toScreamingSnakeCase(name);
 						if (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(tlStaticFnKey)) {
 							return "{ let __f = " + tlStaticFnKey + ".with(|__s| __s.borrow().clone()); let mut __fg = __f.borrow_mut(); __fg(" + joined + ") }";
 						}
