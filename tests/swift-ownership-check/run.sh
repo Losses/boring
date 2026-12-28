@@ -26,6 +26,7 @@ const [repoRoot, genDir, testsDir] = process.argv.slice(1);
 const res = compileWithBrbr({
   sourceRoots: [`${repoRoot}/samples`, `${repoRoot}/tests/swift-pointer-check`, `${repoRoot}/tests/swift-ownership-check`],
   packages: ["own"],
+  excludes: ["BadBridgeCode", "BadBridgeName", "ReleaseNegative", "TakeRetainedNegative", "OutNegative"],
   target: "swift",
   outDir: genDir,
   defines: [

@@ -330,7 +330,7 @@ class TsPrinterTests {
 		assertContains(c, out, "switch (val.tag) {", "TSTaggedUnionSwitch header");
 		assertContains(c, out, "case \"Ok\": {", "TSTaggedUnionSwitch case");
 		assertContains(c, out, "default: {", "TSTaggedUnionSwitch default");
-		assertContains(c, out, "for (let _for_i_item = 0, _for_n_item = _for_src_item.length; _for_i_item < _for_n_item; _for_i_item += 1) {", "TSForOf");
+		assertContains(c, out, "for (let _for_step_item = _for_iter_item.next(); !_for_step_item.done; _for_step_item = _for_iter_item.next()) {", "TSForOf");
 		assertContains(c, out, "[out, buf] = writeAll;", "TSStringBufReturnThread");
 		assertContains(c, out, "({ p: q });", "SExpr wraps object literal");
 	}

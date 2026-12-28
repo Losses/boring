@@ -145,15 +145,14 @@ class TsPrinterStmt {
 				writer.writeln("} while (" + TsPrinterExpr.printExpr(cond, writer) + ");");
 			case SForIter(itemName, iter, body, _):
 				var iterExpr = TsPrinterExpr.printExpr(iter, writer);
-				var srcName = "_for_src_" + itemName;
-				var idxName = "_for_i_" + itemName;
-				var lenName = "_for_n_" + itemName;
+				var iterName = "_for_iter_" + itemName;
+				var stepName = "_for_step_" + itemName;
 				writer.writeln("{");
 				writer.indent();
-				writer.writeln("const " + srcName + " = " + iterExpr + ";");
-				writer.writeln("for (let " + idxName + " = 0, " + lenName + " = " + srcName + ".length; " + idxName + " < " + lenName + "; " + idxName + " += 1) {");
+				writer.writeln("const " + iterName + " = (" + iterExpr + ")[Symbol.iterator]();");
+				writer.writeln("for (let " + stepName + " = " + iterName + ".next(); !" + stepName + ".done; " + stepName + " = " + iterName + ".next()) {");
 				writer.indent();
-				writer.writeln("const " + itemName + " = " + srcName + "[" + idxName + "]!;");
+				writer.writeln("const " + itemName + " = " + stepName + ".value;");
 				printStmts(body, writer);
 				writer.dedent();
 				writer.writeln("}");
@@ -293,15 +292,14 @@ class TsPrinterStmt {
 				writer.writeln("}");
 			case TSForOf(itemName, iter, body):
 				var iterExpr = TsPrinterExpr.printExpr(iter, writer);
-				var srcName = "_for_src_" + itemName;
-				var idxName = "_for_i_" + itemName;
-				var lenName = "_for_n_" + itemName;
+				var iterName = "_for_iter_" + itemName;
+				var stepName = "_for_step_" + itemName;
 				writer.writeln("{");
 				writer.indent();
-				writer.writeln("const " + srcName + " = " + iterExpr + ";");
-				writer.writeln("for (let " + idxName + " = 0, " + lenName + " = " + srcName + ".length; " + idxName + " < " + lenName + "; " + idxName + " += 1) {");
+				writer.writeln("const " + iterName + " = (" + iterExpr + ")[Symbol.iterator]();");
+				writer.writeln("for (let " + stepName + " = " + iterName + ".next(); !" + stepName + ".done; " + stepName + " = " + iterName + ".next()) {");
 				writer.indent();
-				writer.writeln("const " + itemName + " = " + srcName + "[" + idxName + "]!;");
+				writer.writeln("const " + itemName + " = " + stepName + ".value;");
 				printStmts(body, writer);
 				writer.dedent();
 				writer.writeln("}");
