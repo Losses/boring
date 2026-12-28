@@ -18,6 +18,7 @@ private typedef ParamSig = {
  */
 class RustCallNormalizePass {
 	public static var threadLocalStatics:Map<String, Bool> = new Map();
+	public static var threadLocalDirectRcStatics:Map<String, Bool> = new Map();
 	public static var lazyLockStatics:Map<String, Bool> = new Map();
 	static var staticLazyConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
 	static var staticMutexConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
@@ -35,6 +36,7 @@ class RustCallNormalizePass {
 		var staticSigs = new Map<String, Array<ParamSig>>();
 		var methodSigs = new Map<String, Array<ParamSig>>();
 		threadLocalStatics = new Map();
+		threadLocalDirectRcStatics = new Map();
 		lazyLockStatics = new Map();
 		staticLazyConsts = new Map();
 		staticMutexConsts = new Map();
@@ -52,6 +54,11 @@ class RustCallNormalizePass {
 			var e = staticLazyConsts.get(k);
 			if (isTypeNonSend(e.ty, nonSendStructs)) {
 				threadLocalStatics.set(e.name, true);
+				switch (e.ty) {
+					case TTyExt(RTRcRefCell(_)):
+						threadLocalDirectRcStatics.set(e.name, true);
+					case _:
+				}
 			} else {
 				lazyLockStatics.set(e.name, true);
 			}
@@ -182,6 +189,14 @@ class RustCallNormalizePass {
 				staticLazyConsts.set(name.toUpperCase(), {name: name, ty: ty});
 			case DExt(RDStaticLazyLock(name, ty, _, mode, _)) if (mode == RSMThreadSafeShared):
 				staticMutexConsts.set(name.toUpperCase(), {name: name, ty: ty});
+			case DExt(RDStaticLazyLock(name, ty, _, mode, _)) if (mode == RSMThreadAffine):
+				staticMutexConsts.set(name.toUpperCase(), {name: name, ty: ty});
+				threadLocalStatics.set(name, true);
+				switch (ty) {
+					case TTyExt(RTRcRefCell(_)):
+						threadLocalDirectRcStatics.set(name, true);
+					case _:
+				}
 			case _:
 		}
 	}

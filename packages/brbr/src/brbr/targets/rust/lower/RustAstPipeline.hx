@@ -685,6 +685,9 @@ class RustAstPipeline {
 					depth = depth + 1;
 				}
 				return out;
+			},
+			isHandleClassType: function(t:Null<IrType>):Bool {
+				return t != null && brbr.targets.rust.RustCompiler.isHandleClassStaticType(t, view.symtab);
 			}
 		};
 	}

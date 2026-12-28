@@ -17,6 +17,7 @@ class RustPrinterExpr {
 	public static var borrowedOptStrParams:Map<String, Bool> = new Map();
 	public static var borrowedMutParams:Map<String, Bool> = new Map();
 	public static var refLocals:Map<String, Bool> = new Map();
+	public static var hoistedStaticReads:Map<String, String> = new Map();
 
 	static function isOwnedLocalStructField(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
@@ -390,9 +391,17 @@ class RustPrinterExpr {
 							var isBoxed = isBoxedSelfField(structNameOfType(effRecv.ty), name);
 							var proj = "." + escName + (isBoxed ? ".as_deref().cloned()" : (isKnownNonCopyType(expr.ty) ? ".clone()" : ""));
 							inLValue = prevLV;
-							return brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)
+							if (hoistedStaticReads.exists(smName)) {
+								var hName = hoistedStaticReads.get(smName);
+								return brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(smName)
+									? hName + ".borrow()" + proj
+									: hName + proj;
+							}
+							return brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(smName)
 								? smName + ".with(|__s| __s.borrow()" + proj + ")"
-								: smName + ".lock().unwrap_or_else(|e| e.into_inner())" + proj;
+								: (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)
+									? smName + ".with(|__s| __s.borrow()" + proj + ")"
+									: smName + ".lock().unwrap_or_else(|e| e.into_inner())" + proj);
 						case _:
 					}
 				}
@@ -422,7 +431,8 @@ class RustPrinterExpr {
 								}
 								"(match &" + subjStr + " { " + armParts.join(", ") + " })." + RustImports.escapeFieldName(name);
 							} else {
-								printExpr(effRecv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
+								var effIsRcRefCell = effRecv.ty != null && switch (effRecv.ty) { case TTyExt(RTRcRefCell(_)): true; case _: false; };
+								printExpr(effRecv, PSReceiver, POPostfix, null) + (effIsRcRefCell ? ".borrow()." : ".") + RustImports.escapeFieldName(name);
 							}
 						case _:
 							printExpr(effRecv, PSReceiver, POPostfix, null) + "." + RustImports.escapeFieldName(name);
@@ -2398,12 +2408,18 @@ class RustPrinterExpr {
 				}
 				"match " + subjStr + " { " + parts.join(", ") + " }";
 			case REStaticMutexGet(name):
-				brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
-					? name + ".with(|__s| __s.borrow().clone())"
-					: name + ".lock().unwrap_or_else(|e| e.into_inner()).clone()";
+				if (hoistedStaticReads.exists(name)) {
+					hoistedStaticReads.get(name) + ".clone()";
+				} else {
+					brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(name)
+						? name + ".with(|__ta| __ta.clone())"
+						: (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
+							? name + ".with(|__ta| __ta.borrow().clone())"
+							: name + ".lock().unwrap_or_else(|e| e.into_inner()).clone()");
+				}
 			case REStaticMutexSet(name, value):
 				brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
-					? "{ let __v = " + printRootExpr(value) + "; " + name + ".with(|__s| *__s.borrow_mut() = __v); }"
+					? "{ let __rhs_value = " + printRootExpr(value) + "; " + name + ".with(|c| *c.borrow_mut() = __rhs_value); }"
 					: "{ let __v = " + printRootExpr(value) + "; *(" + name + ".lock().unwrap_or_else(|e| e.into_inner())) = __v; }";
 			case REBlockUnit(stmts):
 				printInlineBlock(stmts);

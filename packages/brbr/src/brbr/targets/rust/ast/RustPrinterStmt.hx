@@ -270,6 +270,84 @@ class RustPrinterStmt {
 		};
 	}
 
+	static function collectStaticReadCounts(expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, counts:Map<String, Int>, order:Array<String>):Void {
+		if (expr == null) return;
+		switch (expr.kind) {
+			case EExt(REStaticMutexGet(name)):
+				if (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)) {
+					if (!counts.exists(name)) {
+						counts.set(name, 1);
+						order.push(name);
+					} else {
+						counts.set(name, counts.get(name) + 1);
+					}
+				}
+			case EExt(REClone(inner) | RERef(_, inner) | REDeref(inner) | RETryOp(inner) | REBoxNew(inner) | RERcRefCellNew(inner) | REVecWithCapacity(inner) | REBorrowCall(inner, _)):
+				collectStaticReadCounts(inner, counts, order);
+			case EExt(REMatchArm(subj, arms)):
+				collectStaticReadCounts(subj, counts, order);
+				for (a in arms) {
+					collectStaticReadCounts(a.guard, counts, order);
+					collectStaticReadCounts(a.value, counts, order);
+				}
+			case EExt(REIfExpr(c, t, f)):
+				collectStaticReadCounts(c, counts, order);
+				collectStaticReadCounts(t, counts, order);
+				collectStaticReadCounts(f, counts, order);
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args)):
+				for (a in args) collectStaticReadCounts(a, counts, order);
+			case EExt(REFormatMacro(_, args)):
+				for (a in args) collectStaticReadCounts(a, counts, order);
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) collectStaticReadCounts(f.value, counts, order);
+				collectStaticReadCounts(spread, counts, order);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, _): collectStaticReadCounts(recv, counts, order);
+					case _:
+				}
+				for (a in args) collectStaticReadCounts(a, counts, order);
+			case EBinary(_, l, r):
+				collectStaticReadCounts(l, counts, order);
+				collectStaticReadCounts(r, counts, order);
+			case EUnary(_, inner):
+				collectStaticReadCounts(inner, counts, order);
+			case EField(recv, _):
+				collectStaticReadCounts(recv, counts, order);
+			case EIndex(recv, idx):
+				collectStaticReadCounts(recv, counts, order);
+				collectStaticReadCounts(idx, counts, order);
+			case ECond(c, t, f):
+				collectStaticReadCounts(c, counts, order);
+				collectStaticReadCounts(t, counts, order);
+				collectStaticReadCounts(f, counts, order);
+			case ECast(inner, _):
+				collectStaticReadCounts(inner, counts, order);
+			case _:
+		}
+	}
+
+	static function buildStaticReadHoists(expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):{decls:Array<String>, map:Map<String, String>} {
+		var counts = new Map<String, Int>();
+		var order:Array<String> = [];
+		collectStaticReadCounts(expr, counts, order);
+		var decls:Array<String> = [];
+		var map = new Map<String, String>();
+		var idx = 0;
+		for (name in order) {
+			if (counts.get(name) >= 2) {
+				var localName = idx == 0 ? "__static_read" : "__static_read" + Std.string(idx);
+				idx++;
+				var readExpr = brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(name)
+					? name + ".with(|__ta| __ta.clone())"
+					: name + ".with(|__ta| __ta.borrow().clone())";
+				decls.push("let " + localName + " = { " + readExpr + " };");
+				map.set(name, localName);
+			}
+		}
+		return {decls: decls, map: map};
+	}
+
 	static function exprUsesIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, id:String):Bool {
 		return switch (expr.kind) {
 			case EIdent(name): name == id;
@@ -613,13 +691,22 @@ class RustPrinterStmt {
 				}
 
 			case SWhile(cond, body, _span):
+				var hoists = buildStaticReadHoists(cond);
+				var prevHoists = RustPrinterExpr.hoistedStaticReads;
+				if (hoists.decls.length > 0) {
+					RustPrinterExpr.hoistedStaticReads = hoists.map;
+				}
 				var condStr = RustPrinterExpr.printCondExpr(cond);
+				RustPrinterExpr.hoistedStaticReads = prevHoists;
 				var condIsOptBool = cond.ty != null && switch (cond.ty) {
 					case TTyNullable(TTyScalar(TSBool)): true;
 					case _: false;
 				};
 				if (condIsOptBool) {
 					condStr = condStr + ".unwrap_or(false)";
+				}
+				if (hoists.decls.length > 0) {
+					condStr = "{ " + hoists.decls.join(" ") + " " + condStr + " }";
 				}
 				printLoopWithUtf16Hoists(w, "while " + condStr + " ", condStr, body);
 
@@ -759,7 +846,15 @@ class RustPrinterStmt {
 						w.writeln(retExprStr + ";");
 					}
 				} else {
-					w.writeln("return " + RustPrinterExpr.printReturnExpr(value) + ";");
+					var hoists = buildStaticReadHoists(value);
+					var prevHoists = RustPrinterExpr.hoistedStaticReads;
+					if (hoists.decls.length > 0) {
+						for (hd in hoists.decls) w.writeln(hd);
+						RustPrinterExpr.hoistedStaticReads = hoists.map;
+					}
+					var retStr = RustPrinterExpr.printReturnExpr(value);
+					RustPrinterExpr.hoistedStaticReads = prevHoists;
+					w.writeln("return " + retStr + ";");
 				}
 
 			case SThrow(value, _span):

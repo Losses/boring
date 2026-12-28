@@ -47,7 +47,8 @@ typedef RustLowerDeclCtx = {
 	?isOrdType:Null<IrType->Bool>,
 	?isHashWithFloatBits:Null<IrType->Bool>,
 	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>,
-	?getSuperMethods:Null<String->Array<IrField>>
+	?getSuperMethods:Null<String->Array<IrField>>,
+	?isHandleClassType:Null<IrType->Bool>
 }
 
 /**
@@ -1702,19 +1703,42 @@ class RustLowerDecl {
 			case EConst(ICNull): true;
 			case _: false;
 		};
-		if (isNullInit && !(switch (ty) { case TTyNullable(_): true; case _: false; })) {
+		var isHandleStatic = ctx.isHandleClassType != null && ctx.isHandleClassType(field.ty);
+		if (isHandleStatic) {
+			var innerTy = switch (ty) {
+				case TTyNullable(inner): inner;
+				case _: ty;
+			};
+			var alreadyRc = switch (innerTy) {
+				case TTyExt(RTRcRefCell(_)): true;
+				case _: false;
+			};
+			var rcTy:TType<RustTyExt> = alreadyRc ? innerTy : TTyExt(RTRcRefCell(innerTy));
+			ty = (isNullInit || (switch (ty) { case TTyNullable(_): true; case _: false; }))
+				? CoreAst.nullableType(rcTy)
+				: rcTy;
+		} else if (isNullInit && !(switch (ty) { case TTyNullable(_): true; case _: false; })) {
 			ty = CoreAst.nullableType(ty);
 		}
 		var initExpr = field.init != null
 			? ctx.lowerExpr(field.init)
 			: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ty, field.span);
+		if (isHandleStatic && !isNullInit) {
+			var initAlreadyRc = initExpr.ty != null && switch (initExpr.ty) {
+				case TTyExt(RTRcRefCell(_)): true;
+				case _: false;
+			};
+			if (!initAlreadyRc) {
+				initExpr = CoreAst.mkExpr(EExt(RERcRefCellNew(initExpr)), ty, field.span);
+			}
+		}
 		var isConstOrFinal = field.isFinal || switch (field.kind) {
 			case IFKVar(isFinal, isConst): isFinal || isConst;
 			case IFKMethod(_): true;
 		};
 		var mode = ctx.staticMode != null
 			? ctx.staticMode
-			: (isConstOrFinal ? RSMImmutableLazy : RSMThreadSafeShared);
+			: (isHandleStatic ? RSMThreadAffine : (isConstOrFinal ? RSMImmutableLazy : RSMThreadSafeShared));
 		var staticName = ownerName != null ? RustImports.toScreamingSnakeCase(ownerName) + "_" + RustImports.toScreamingSnakeCase(field.name) : RustImports.toScreamingSnakeCase(field.name);
 		return DExt(RDStaticLazyLock(staticName, ty, initExpr, mode, null));
 	}

@@ -375,6 +375,15 @@ class RustPrinterDecl {
 		for (imp in file.imports) {
 			w.requireImport(imp);
 		}
+		for (d in file.decls) {
+			switch (d) {
+				case DExt(RDStaticLazyLock(_, TTyExt(RTRcRefCell(_)), _, RSMThreadAffine, _))
+				   | DExt(RDStaticLazyLock(_, TTyNullable(TTyExt(RTRcRefCell(_))), _, RSMThreadAffine, _)):
+					w.requireImport({kind: TIKModule, canonicalPath: "std::rc::Rc", sortKey: "std::rc::Rc", isTestOnly: false});
+					w.requireImport({kind: TIKModule, canonicalPath: "std::cell::RefCell", sortKey: "std::cell::RefCell", isTestOnly: false});
+				case _:
+			}
+		}
 		var sorted = w.sortedImports();
 		for (imp in sorted) {
 			printImport(w, imp);
@@ -1422,7 +1431,22 @@ class RustPrinterDecl {
 					case RSMThreadAffine:
 						w.writeln("thread_local! {");
 						w.indent();
-						w.writeln("pub static " + name + ": std::cell::RefCell<" + tyStr + "> = std::cell::RefCell::new(" + initStr + ");");
+						switch (ty) {
+							case TTyExt(RTRcRefCell(inner)):
+								var innerStr = RustPrinterType.printType(inner);
+								var rcInit = switch (init.kind) {
+									case EExt(RERcRefCellNew(raw)):
+										"Rc::new(RefCell::new(" + RustPrinterExpr.printRootExpr(raw) + "))";
+									case _:
+										initStr;
+								};
+								w.writeln("pub static " + name + ": Rc<RefCell<" + innerStr + ">> = " + rcInit + ";");
+							case TTyNullable(TTyExt(RTRcRefCell(inner))):
+								var innerStr = RustPrinterType.printType(inner);
+								w.writeln("pub static " + name + ": RefCell<Option<Rc<RefCell<" + innerStr + ">>>> = RefCell::new(" + initStr + ");");
+							case _:
+								w.writeln("pub static " + name + ": std::cell::RefCell<" + tyStr + "> = std::cell::RefCell::new(" + initStr + ");");
+						}
 						w.dedent();
 						w.writeln("}");
 					case RSMThreadSafeShared:

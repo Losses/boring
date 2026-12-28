@@ -804,7 +804,7 @@ class RustCompiler {
 		}
 	}
 
-	static function isHandleClassStaticType(ty:IrType, symtab:bir.IrModule.IrSymtab):Bool {
+	public static function isHandleClassStaticType(ty:IrType, symtab:bir.IrModule.IrSymtab):Bool {
 		return switch (ty) {
 			case TNull(inner):
 				isHandleClassStaticType(inner, symtab);
