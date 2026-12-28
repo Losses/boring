@@ -36,6 +36,7 @@ class RustSharedCellPass {
 			outFiles.push(rewriteFile(prog.files[i], cells));
 			i = i + 1;
 		}
+		outFiles = relaxSelfMutability(outFiles);
 		return {
 			target: prog.target,
 			files: outFiles,
@@ -47,15 +48,15 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function findCellByClass(cells:Array<SharedCellEntry>, name:String):Null<SharedCellEntry> {
+	static function hasCell(cells:Array<SharedCellEntry>, className:String, fieldName:String):Bool {
 		var i = 0;
 		while (i < cells.length) {
-			if (cells[i].className == name) {
-				return cells[i];
+			if (cells[i].className == className && cells[i].fieldName == fieldName) {
+				return true;
 			}
 			i = i + 1;
 		}
-		return null;
+		return false;
 	}
 
 	static function unwrapRefTypeName(ty:Null<TType<RustTyExt>>):Null<String> {
@@ -64,7 +65,7 @@ class RustSharedCellPass {
 		}
 		return switch (ty) {
 			case TTyNamed(_, name, _): name;
-			case TTyExt(RTRef(_, _, inner)): unwrapRefTypeName(inner);
+			case TTyExt(RTRef(_, _, inner) | RTBox(inner)): unwrapRefTypeName(inner);
 			case _: null;
 		};
 	}
@@ -78,9 +79,8 @@ class RustSharedCellPass {
 		if (clsName == null) {
 			return null;
 		}
-		var cell = findCellByClass(cells, clsName);
-		if (cell != null && cell.fieldName == fieldName) {
-			return cell;
+		if (hasCell(cells, clsName, fieldName)) {
+			return {className: clsName, fieldName: fieldName};
 		}
 		return null;
 	}
@@ -98,11 +98,14 @@ class RustSharedCellPass {
 				scanDeclForCandidates(decl, candidates, classNames, classCounts, hashDerived, false);
 			}
 		}
+		collectAliasedMutableScalarFields(prog, candidates, classNames, classCounts, hashDerived);
 
-		// Keep only unique, non-Hash candidates that are never directly referenced via `&`/`&mut` on the field
-		// and are actually mutated after a clone/copy in the program.
+		// Keep only unique, non-Hash candidates that are never directly referenced via `&`/`&mut` on the field.
 		var filtered:Array<SharedCellEntry> = [];
 		for (c in candidates) {
+			if (hasCell(filtered, c.className, c.fieldName)) {
+				continue;
+			}
 			var idx = classNames.indexOf(c.className);
 			if (idx >= 0 && classCounts[idx] > 1) {
 				continue;
@@ -119,6 +122,296 @@ class RustSharedCellPass {
 			filtered.push(c);
 		}
 		return filtered;
+	}
+
+	static function isScalarFieldType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyScalar(_) | TTyFloat(_, _): true;
+			case _: false;
+		};
+	}
+
+	static function collectAliasedMutableScalarFields(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		candidates:Array<SharedCellEntry>,
+		classNames:Array<String>,
+		classCounts:Array<Int>,
+		hashDerived:Array<String>
+	):Void {
+		var clonedClasses:Array<String> = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				collectClonedClassNamesInDecl(decl, clonedClasses);
+			}
+		}
+		if (clonedClasses.length == 0) {
+			return;
+		}
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				scanDeclForAliasedScalarFields(prog, decl, clonedClasses, candidates, classNames, classCounts, hashDerived);
+			}
+		}
+	}
+
+	static function scanDeclForAliasedScalarFields(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		clonedClasses:Array<String>,
+		candidates:Array<SharedCellEntry>,
+		classNames:Array<String>,
+		classCounts:Array<Int>,
+		hashDerived:Array<String>
+	):Void {
+		switch (decl) {
+			case DClass(c):
+				if (c.isValueType || c.isDataClass || c.superType != null || c.interfaces.length > 0) {
+					return;
+				}
+				var idx = classNames.indexOf(c.name);
+				if (idx >= 0 && classCounts[idx] > 1) {
+					return;
+				}
+				if (hashDerived.indexOf(c.name) >= 0) {
+					return;
+				}
+				if (clonedClasses.indexOf(c.name) < 0) {
+					return;
+				}
+				for (f in c.fields) {
+					if (
+						f.mutability == TMVar
+						&& f.init == null
+						&& !isAlreadyWrappedType(f.ty)
+						&& isScalarFieldType(f.ty)
+						&& classHasFieldAssignMethod(prog, c.name, f.name)
+					) {
+						if (!hasCell(candidates, c.name, f.name)) {
+							candidates.push({className: c.name, fieldName: f.name});
+						}
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				scanDeclForAliasedScalarFields(prog, inner, clonedClasses, candidates, classNames, classCounts, hashDerived);
+			case _:
+		}
+	}
+
+	static function collectClonedClassNamesInDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		out:Array<String>
+	):Void {
+		switch (decl) {
+			case DClass(c):
+				if (c.ctor != null && c.ctor.body != null) collectClonedClassNamesInStmts(c.ctor.body, out);
+				for (m in c.methods) if (m.body != null) collectClonedClassNamesInStmts(m.body, out);
+				for (sm in c.staticMethods) if (sm.body != null) collectClonedClassNamesInStmts(sm.body, out);
+			case DFunc(fn):
+				if (fn.body != null) collectClonedClassNamesInStmts(fn.body, out);
+			case DExt(RDAttr(_, inner)):
+				collectClonedClassNamesInDecl(inner, out);
+			case DExt(RDImplBlock(_, _, methods, _)) | DExt(RDTraitImpl(_, _, _, methods)):
+				for (m in methods) if (m.body != null) collectClonedClassNamesInStmts(m.body, out);
+			case _:
+		}
+	}
+
+	static function collectClonedClassNamesInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		out:Array<String>
+	):Void {
+		for (s in stmts) collectClonedClassNamesInStmt(s, out);
+	}
+
+	static function collectClonedClassNamesInStmt(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		out:Array<String>
+	):Void {
+		switch (stmt) {
+			case SLocal(_, _, _, init, _): if (init != null) collectClonedClassNamesInExpr(init, out);
+			case SAssign(t, _, v, _):
+				collectClonedClassNamesInExpr(t, out);
+				collectClonedClassNamesInExpr(v, out);
+			case SExpr(e, _) | SThrow(e, _): collectClonedClassNamesInExpr(e, out);
+			case SReturn(e, _): if (e != null) collectClonedClassNamesInExpr(e, out);
+			case SIf(c, tb, eb, _):
+				collectClonedClassNamesInExpr(c, out);
+				collectClonedClassNamesInStmts(tb, out);
+				if (eb != null) collectClonedClassNamesInStmts(eb, out);
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
+				collectClonedClassNamesInExpr(c, out);
+				collectClonedClassNamesInStmts(b, out);
+			case SForRange(_, st, en, _, b, _):
+				collectClonedClassNamesInExpr(st, out);
+				collectClonedClassNamesInExpr(en, out);
+				collectClonedClassNamesInStmts(b, out);
+			case SForIter(_, it, b, _):
+				collectClonedClassNamesInExpr(it, out);
+				collectClonedClassNamesInStmts(b, out);
+			case SBlock(st, _): collectClonedClassNamesInStmts(st, out);
+			case SSwitch(subj, arms, def, _):
+				collectClonedClassNamesInExpr(subj, out);
+				for (a in arms) {
+					if (a.guard != null) collectClonedClassNamesInExpr(a.guard, out);
+					collectClonedClassNamesInStmts(a.body, out);
+				}
+				if (def != null) collectClonedClassNamesInStmts(def, out);
+			case SExt(RSLoop(b)): collectClonedClassNamesInStmts(b, out);
+			case SExt(RSLetElse(_, init, eb)):
+				collectClonedClassNamesInExpr(init, out);
+				collectClonedClassNamesInStmts(eb, out);
+			case SExt(RSMatchArmBlock(_, g, b)):
+				if (g != null) collectClonedClassNamesInExpr(g, out);
+				collectClonedClassNamesInStmts(b, out);
+			case SExt(RSMutAssign(t, v)):
+				collectClonedClassNamesInExpr(t, out);
+				collectClonedClassNamesInExpr(v, out);
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): collectClonedClassNamesInExpr(e, out);
+			case _:
+		}
+	}
+
+	static function collectClonedClassNamesInExpr(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		out:Array<String>
+	):Void {
+		switch (expr.kind) {
+			case EExt(REClone(inner)):
+				var name = unwrapRefTypeName(inner.ty);
+				if (name != null && out.indexOf(name) < 0) {
+					out.push(name);
+				}
+				collectClonedClassNamesInExpr(inner, out);
+			case EExt(RERef(_, inner) | REDeref(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | RETryOp(inner) | REBorrowCall(inner, _) | REStaticMutexSet(_, inner)):
+				collectClonedClassNamesInExpr(inner, out);
+			case EExt(REIfExpr(c, t, f)):
+				collectClonedClassNamesInExpr(c, out);
+				collectClonedClassNamesInExpr(t, out);
+				collectClonedClassNamesInExpr(f, out);
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) collectClonedClassNamesInExpr(f.value, out);
+				if (spread != null) collectClonedClassNamesInExpr(spread, out);
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) collectClonedClassNamesInExpr(a, out);
+			case EExt(REMatchArm(subj, arms)):
+				collectClonedClassNamesInExpr(subj, out);
+				for (a in arms) {
+					if (a.guard != null) collectClonedClassNamesInExpr(a.guard, out);
+					collectClonedClassNamesInExpr(a.value, out);
+				}
+			case EField(recv, _): collectClonedClassNamesInExpr(recv, out);
+			case EIndex(recv, idx):
+				collectClonedClassNamesInExpr(recv, out);
+				collectClonedClassNamesInExpr(idx, out);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, _): collectClonedClassNamesInExpr(recv, out);
+					case TCTClosure(c): collectClonedClassNamesInExpr(c, out);
+					case _:
+				}
+				for (a in args) collectClonedClassNamesInExpr(a, out);
+			case EBinary(_, l, r):
+				collectClonedClassNamesInExpr(l, out);
+				collectClonedClassNamesInExpr(r, out);
+			case EUnary(_, inner) | ECast(inner, _, _): collectClonedClassNamesInExpr(inner, out);
+			case ECond(c, t, f):
+				collectClonedClassNamesInExpr(c, out);
+				collectClonedClassNamesInExpr(t, out);
+				collectClonedClassNamesInExpr(f, out);
+			case EBlockExpr(st, tail):
+				collectClonedClassNamesInStmts(st, out);
+				if (tail != null) collectClonedClassNamesInExpr(tail, out);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): collectClonedClassNamesInExpr(e, out);
+					case TLBBlock(st): collectClonedClassNamesInStmts(st, out);
+				}
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)):
+				collectClonedClassNamesInStmts(b, out);
+			case _:
+		}
+	}
+
+	static function classHasFieldAssignMethod(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		className:String,
+		fieldName:String
+	):Bool {
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				if (declHasFieldAssignMethod(decl, className, fieldName)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	static function declHasFieldAssignMethod(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		className:String,
+		fieldName:String
+	):Bool {
+		return switch (decl) {
+			case DClass(c) if (c.name == className):
+				for (m in c.methods) {
+					if (m.body != null && stmtsAssignSelfField(m.body, fieldName)) {
+						return true;
+					}
+				}
+				false;
+			case DExt(RDAttr(_, inner)):
+				declHasFieldAssignMethod(inner, className, fieldName);
+			case DExt(RDImplBlock(tn, _, methods, _)) if (tn == className):
+				for (m in methods) {
+					if (!m.isStatic && m.body != null && stmtsAssignSelfField(m.body, fieldName)) {
+						return true;
+					}
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function isSelfFieldExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+		return switch (e.kind) {
+			case EField({kind: EIdent("self" | "this")}, fName): fName == fieldName;
+			case _: false;
+		};
+	}
+
+	static function stmtsAssignSelfField(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		fieldName:String
+	):Bool {
+		for (s in stmts) {
+			if (stmtAssignsSelfField(s, fieldName)) return true;
+		}
+		return false;
+	}
+
+	static function stmtAssignsSelfField(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		fieldName:String
+	):Bool {
+		return switch (stmt) {
+			case SAssign(t, _, _, _): isSelfFieldExpr(t, fieldName);
+			case SExt(RSMutAssign(t, _)): isSelfFieldExpr(t, fieldName);
+			case SIf(_, tb, eb, _):
+				stmtsAssignSelfField(tb, fieldName) || (eb != null && stmtsAssignSelfField(eb, fieldName));
+			case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+				stmtsAssignSelfField(b, fieldName);
+			case SSwitch(_, arms, def, _):
+				for (a in arms) if (stmtsAssignSelfField(a.body, fieldName)) return true;
+				def != null && stmtsAssignSelfField(def, fieldName);
+			case SExt(RSLoop(b)): stmtsAssignSelfField(b, fieldName);
+			case SExt(RSLetElse(_, _, eb)): stmtsAssignSelfField(eb, fieldName);
+			case SExt(RSMatchArmBlock(_, _, b)): stmtsAssignSelfField(b, fieldName);
+			case _: false;
+		};
 	}
 
 	static function scanDeclForCandidates(
@@ -434,10 +727,9 @@ class RustSharedCellPass {
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
 			case DClass(c):
-				var cell = findCellByClass(cells, c.name);
 				var newFields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (f in c.fields) {
-					if (cell != null && f.name == cell.fieldName) {
+					if (hasCell(cells, c.name, f.name)) {
 						newFields.push({
 							name: f.name,
 							ty: TTyExt(RTRcRefCell(f.ty)),
@@ -590,11 +882,28 @@ class RustSharedCellPass {
 				var newValue = rewriteExpr(value, cells);
 				switch (target.kind) {
 					case EField(recv, fName) if (cellForExpr(cells, recv, fName) != null):
-						var newRecv = rewriteExpr(recv, cells);
-						var rawField = CoreAst.mkExpr(EField(newRecv, fName), TTyExt(RTRcRefCell(target.ty)), target.span);
-						var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawField, true)), target.ty, target.span);
-						var derefTarget = CoreAst.mkExpr(EExt(REDeref(borrowMut)), target.ty, target.span);
-						SAssign(derefTarget, op, newValue, span);
+						if (op != null) {
+							var readRecv = rewriteExpr(recv, cells);
+							var rawReadField = CoreAst.mkExpr(EField(readRecv, fName), TTyExt(RTRcRefCell(target.ty)), target.span);
+							var borrowRead = CoreAst.mkExpr(EExt(REBorrowCall(rawReadField, false)), target.ty, target.span);
+							var readClone = CoreAst.mkExpr(EExt(REClone(borrowRead)), target.ty, target.span);
+							var nextExpr = CoreAst.mkExpr(EBinary(op, readClone, newValue), target.ty, span);
+							var nextIdent = CoreAst.mkExpr(EIdent("__rc_next"), target.ty, span);
+							var writeRecv = rewriteExpr(recv, cells);
+							var rawWriteField = CoreAst.mkExpr(EField(writeRecv, fName), TTyExt(RTRcRefCell(target.ty)), target.span);
+							var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawWriteField, true)), target.ty, target.span);
+							var derefTarget = CoreAst.mkExpr(EExt(REDeref(borrowMut)), target.ty, target.span);
+							SBlock([
+								SLocal("__rc_next", target.ty, TMLet, nextExpr, span),
+								SAssign(derefTarget, null, nextIdent, span)
+							], span);
+						} else {
+							var newRecv = rewriteExpr(recv, cells);
+							var rawField = CoreAst.mkExpr(EField(newRecv, fName), TTyExt(RTRcRefCell(target.ty)), target.span);
+							var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawField, true)), target.ty, target.span);
+							var derefTarget = CoreAst.mkExpr(EExt(REDeref(borrowMut)), target.ty, target.span);
+							SAssign(derefTarget, null, newValue, span);
+						}
 					case _:
 						SAssign(rewriteExpr(target, cells), op, newValue, span);
 				}
@@ -683,11 +992,10 @@ class RustSharedCellPass {
 				}
 			case EExt(REStructLit(sName, fields, spread)):
 				var resolvedName = sName == "Self" && activeTypeName != null ? activeTypeName : sName;
-				var cell = findCellByClass(cells, resolvedName);
 				var nFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
 				for (f in fields) {
 					var fv = rewriteExpr(f.value, cells);
-					if (cell != null && f.name == cell.fieldName) {
+					if (hasCell(cells, resolvedName, f.name)) {
 						fv = CoreAst.mkExpr(EExt(RERcRefCellNew(fv)), TTyExt(RTRcRefCell(f.value.ty)), f.value.span);
 					}
 					nFields.push({name: f.name, value: fv});
@@ -2111,6 +2419,361 @@ class RustSharedCellPass {
 			case EExt(REIfExpr(c, t, f)):
 				CoreAst.mkExpr(EExt(REIfExpr(unwrapRefOfIdentInExpr(c, valName), unwrapRefOfIdentInExpr(t, valName), unwrapRefOfIdentInExpr(f, valName))), e.ty, e.span);
 			case _: e;
+		};
+	}
+
+	static function relaxSelfMutability(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
+		var relaxed:Array<String> = [];
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (file in files) {
+				for (decl in file.decls) {
+					if (relaxScanDecl(decl, relaxed)) {
+						changed = true;
+					}
+				}
+			}
+		}
+		if (relaxed.length == 0) {
+			return files;
+		}
+		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (file in files) {
+			var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (d in file.decls) {
+				outDecls.push(relaxRewriteDecl(d, relaxed));
+			}
+			outFiles.push({
+				moduleName: file.moduleName,
+				outputPath: file.outputPath,
+				isTest: file.isTest,
+				headerComments: file.headerComments,
+				imports: file.imports,
+				requiredHelpers: file.requiredHelpers,
+				decls: outDecls
+			});
+		}
+		return outFiles;
+	}
+
+	static function hasMutSelfParam(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		if (fn.isStatic || fn.params.length == 0) {
+			return false;
+		}
+		var p = fn.params[0];
+		if (p.name != "self") {
+			return false;
+		}
+		return switch (p.ty) {
+			case TTyExt(RTRef(isMut, _, _)): isMut || p.isMutable;
+			case _: false;
+		};
+	}
+
+	static function isSharedSelfMethod(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		className:String,
+		relaxed:Array<String>
+	):Bool {
+		if (fn.isStatic || fn.params.length == 0) {
+			return false;
+		}
+		var p = fn.params[0];
+		if (p.name != "self") {
+			return false;
+		}
+		return switch (p.ty) {
+			case TTyExt(RTRef(false, _, _)) if (!p.isMutable): true;
+			case TTyExt(RTRef(_, _, _)): relaxed.indexOf(className + "." + fn.name) >= 0;
+			case _: false;
+		};
+	}
+
+	static function relaxScanDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		relaxed:Array<String>
+	):Bool {
+		var changed = false;
+		switch (decl) {
+			case DClass(c):
+				for (m in c.methods) {
+					if (tryMarkMethodRelaxed(c.name, m, c.methods, relaxed)) {
+						changed = true;
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				if (relaxScanDecl(inner, relaxed)) {
+					changed = true;
+				}
+			case DExt(RDImplBlock(tn, _, methods, _)):
+				for (m in methods) {
+					if (tryMarkMethodRelaxed(tn, m, methods, relaxed)) {
+						changed = true;
+					}
+				}
+			case _:
+		}
+		return changed;
+	}
+
+	static function tryMarkMethodRelaxed(
+		className:String,
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		relaxed:Array<String>
+	):Bool {
+		var key = className + "." + fn.name;
+		if (relaxed.indexOf(key) >= 0) {
+			return false;
+		}
+		if (!hasMutSelfParam(fn) || fn.body == null) {
+			return false;
+		}
+		if (stmtsRequireMutSelf(fn.body, className, siblings, relaxed)) {
+			return false;
+		}
+		relaxed.push(key);
+		return true;
+	}
+
+	static function stmtsRequireMutSelf(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		className:String,
+		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		relaxed:Array<String>
+	):Bool {
+		for (s in stmts) {
+			if (stmtRequiresMutSelf(s, className, siblings, relaxed)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function isDirectSelfOrFieldExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent("self"): true;
+			case EField(recv, _): isDirectSelfOrFieldExpr(recv);
+			case EIndex(recv, _): isDirectSelfOrFieldExpr(recv);
+			case _: false;
+		};
+	}
+
+	static function isSharedMethodCallOnSelf(
+		className:String,
+		mName:String,
+		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		relaxed:Array<String>
+	):Bool {
+		if (relaxed.indexOf(className + "." + mName) >= 0) {
+			return true;
+		}
+		for (m in siblings) {
+			if (m.name == mName) {
+				return isSharedSelfMethod(m, className, relaxed);
+			}
+		}
+		return false;
+	}
+
+	static function stmtRequiresMutSelf(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		className:String,
+		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		relaxed:Array<String>
+	):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _):
+				init != null && exprRequiresMutSelf(init, className, siblings, relaxed);
+			case SAssign(t, _, v, _):
+				if (isDirectSelfOrFieldExpr(t)) return true;
+				exprRequiresMutSelf(t, className, siblings, relaxed) || exprRequiresMutSelf(v, className, siblings, relaxed);
+			case SExt(RSMutAssign(t, v)):
+				if (isDirectSelfOrFieldExpr(t)) return true;
+				exprRequiresMutSelf(t, className, siblings, relaxed) || exprRequiresMutSelf(v, className, siblings, relaxed);
+			case SExpr(e, _) | SThrow(e, _):
+				exprRequiresMutSelf(e, className, siblings, relaxed);
+			case SReturn(e, _):
+				e != null && exprRequiresMutSelf(e, className, siblings, relaxed);
+			case SIf(c, tb, eb, _):
+				exprRequiresMutSelf(c, className, siblings, relaxed)
+				|| stmtsRequireMutSelf(tb, className, siblings, relaxed)
+				|| (eb != null && stmtsRequireMutSelf(eb, className, siblings, relaxed));
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
+				exprRequiresMutSelf(c, className, siblings, relaxed) || stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case SForRange(_, st, en, _, b, _):
+				exprRequiresMutSelf(st, className, siblings, relaxed)
+				|| exprRequiresMutSelf(en, className, siblings, relaxed)
+				|| stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case SForIter(_, it, b, _):
+				exprRequiresMutSelf(it, className, siblings, relaxed) || stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case SBlock(st, _):
+				stmtsRequireMutSelf(st, className, siblings, relaxed);
+			case SSwitch(subj, arms, def, _):
+				if (exprRequiresMutSelf(subj, className, siblings, relaxed)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprRequiresMutSelf(a.guard, className, siblings, relaxed)) return true;
+					if (stmtsRequireMutSelf(a.body, className, siblings, relaxed)) return true;
+				}
+				def != null && stmtsRequireMutSelf(def, className, siblings, relaxed);
+			case SExt(RSLoop(b)):
+				stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case SExt(RSLetElse(_, init, eb)):
+				exprRequiresMutSelf(init, className, siblings, relaxed) || stmtsRequireMutSelf(eb, className, siblings, relaxed);
+			case SExt(RSMatchArmBlock(_, g, b)):
+				(g != null && exprRequiresMutSelf(g, className, siblings, relaxed)) || stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				exprRequiresMutSelf(e, className, siblings, relaxed);
+			case _: false;
+		};
+	}
+
+	static function exprRequiresMutSelf(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		className:String,
+		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
+		relaxed:Array<String>
+	):Bool {
+		return switch (expr.kind) {
+			case EExt(RERef(true, inner)):
+				isDirectSelfOrFieldExpr(inner) || exprRequiresMutSelf(inner, className, siblings, relaxed);
+			case EExt(RERef(false, inner) | REDeref(inner) | REClone(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | RETryOp(inner) | REBorrowCall(inner, _) | REStaticMutexSet(_, inner)):
+				exprRequiresMutSelf(inner, className, siblings, relaxed);
+			case ECall(target, args):
+				var badTarget = switch (target) {
+					case TCTMethod({kind: EIdent("self")}, mName):
+						!isSharedMethodCallOnSelf(className, mName, siblings, relaxed);
+					case TCTMethod(recv, _):
+						exprRequiresMutSelf(recv, className, siblings, relaxed);
+					case TCTClosure(c):
+						exprRequiresMutSelf(c, className, siblings, relaxed);
+					case _: false;
+				};
+				if (badTarget) return true;
+				for (a in args) {
+					if (exprRequiresMutSelf(a, className, siblings, relaxed)) return true;
+				}
+				false;
+			case EField(recv, _):
+				exprRequiresMutSelf(recv, className, siblings, relaxed);
+			case EIndex(recv, idx):
+				exprRequiresMutSelf(recv, className, siblings, relaxed) || exprRequiresMutSelf(idx, className, siblings, relaxed);
+			case EBinary(_, l, r):
+				exprRequiresMutSelf(l, className, siblings, relaxed) || exprRequiresMutSelf(r, className, siblings, relaxed);
+			case EUnary(_, inner) | ECast(inner, _, _):
+				exprRequiresMutSelf(inner, className, siblings, relaxed);
+			case ECond(c, t, f):
+				exprRequiresMutSelf(c, className, siblings, relaxed)
+				|| exprRequiresMutSelf(t, className, siblings, relaxed)
+				|| exprRequiresMutSelf(f, className, siblings, relaxed);
+			case EExt(REIfExpr(c, t, f)):
+				exprRequiresMutSelf(c, className, siblings, relaxed)
+				|| exprRequiresMutSelf(t, className, siblings, relaxed)
+				|| exprRequiresMutSelf(f, className, siblings, relaxed);
+			case EBlockExpr(st, tail):
+				stmtsRequireMutSelf(st, className, siblings, relaxed)
+				|| (tail != null && exprRequiresMutSelf(tail, className, siblings, relaxed));
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) {
+					if (exprRequiresMutSelf(a, className, siblings, relaxed)) return true;
+				}
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) {
+					if (exprRequiresMutSelf(f.value, className, siblings, relaxed)) return true;
+				}
+				spread != null && exprRequiresMutSelf(spread, className, siblings, relaxed);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprRequiresMutSelf(subj, className, siblings, relaxed)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprRequiresMutSelf(a.guard, className, siblings, relaxed)) return true;
+					if (exprRequiresMutSelf(a.value, className, siblings, relaxed)) return true;
+				}
+				false;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): exprRequiresMutSelf(e, className, siblings, relaxed);
+					case TLBBlock(st): stmtsRequireMutSelf(st, className, siblings, relaxed);
+				}
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)):
+				stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case _: false;
+		};
+	}
+
+	static function relaxMethodParam(
+		className:String,
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		relaxed:Array<String>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (relaxed.indexOf(className + "." + fn.name) < 0 || !hasMutSelfParam(fn)) {
+			return fn;
+		}
+		var newParams = fn.params.copy();
+		var p0 = newParams[0];
+		var newTy = switch (p0.ty) {
+			case TTyExt(RTRef(true, lt, inner)): TTyExt(RTRef(false, lt, inner));
+			case other: other;
+		};
+		newParams[0] = {
+			name: p0.name,
+			label: p0.label,
+			ty: newTy,
+			isMutable: false,
+			isOptional: p0.isOptional,
+			isInout: p0.isInout,
+			span: p0.span,
+			defaultExpr: p0.defaultExpr
+		};
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: newParams,
+			retType: fn.retType,
+			body: fn.body,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function relaxRewriteDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		relaxed:Array<String>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DClass(c):
+				var nm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in c.methods) nm.push(relaxMethodParam(c.name, m, relaxed));
+				DClass({
+					fullName: c.fullName,
+					name: c.name,
+					visibility: c.visibility,
+					isValueType: c.isValueType,
+					isDataClass: c.isDataClass,
+					isFinal: c.isFinal,
+					typeParams: c.typeParams,
+					superType: c.superType,
+					interfaces: c.interfaces,
+					ctor: c.ctor,
+					fields: c.fields,
+					methods: nm,
+					statics: c.statics,
+					staticMethods: c.staticMethods,
+					span: c.span
+				});
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, relaxRewriteDecl(inner, relaxed)));
+			case DExt(RDImplBlock(tn, tp, methods, consts)):
+				var nm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) nm.push(relaxMethodParam(tn, m, relaxed));
+				DExt(RDImplBlock(tn, tp, nm, consts));
+			case other: other;
 		};
 	}
 }
