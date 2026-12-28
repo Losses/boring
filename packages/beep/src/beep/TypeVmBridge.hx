@@ -235,7 +235,11 @@ class TypeVmBridge {
 				| VM_EXEC_DYN_METHOD_NOT_FOUND:
 				TYPE_VM_INVALID_OP;
 		};
-		return mkErr(code, VmExec.errorCodeName(err.code) + ": " + err.message);
+		var msg = VmExec.errorCodeName(err.code) + ": " + err.message;
+		if (err.code == VM_EXEC_MEMORY_ERROR && err.message.indexOf("node count") != -1) {
+			msg = "comptime literal node count exceeded " + MAX_LITERAL_NODES + " (" + msg + ")";
+		}
+		return mkErr(code, msg);
 	}
 
 	static function readSavedSlotAt(heap:VmSlabHeap, objRef:Int, baseOff:Int):Result<VmSavedSlot, TypeVmError> {
@@ -690,7 +694,7 @@ class TypeVmBridge {
 		cfg:Null<TypeVmConfig> = null
 	):Result<ComptimeEvalResult, TypeVmError> {
 		var opts = BbcReader.defaultLoadOptions();
-		opts.untrusted = true;
+		opts.untrusted = false;
 		var decodeRes = BbcReader.decodeWithOptions(bbcBytes, opts);
 		var dm = switch (decodeRes) {
 			case Err(de):
@@ -704,6 +708,22 @@ class TypeVmBridge {
 		switch (validatePureComptimeCapabilities(dm)) {
 			case Err(e): return Err(e);
 			case Ok(_):
+		}
+		if (fnIdx < 0 || fnIdx >= dm.functions.length) {
+			return Err(mkErr(TYPE_VM_INVALID_OP, "comptime fnIdx out of bounds: " + fnIdx));
+		}
+		var targetFnName = dm.functions[fnIdx].name;
+		var isListedTypeFn = false;
+		var tfi = 0;
+		while (tfi < dm.typeFns.length) {
+			if (dm.typeFns[tfi].name == targetFnName) {
+				isListedTypeFn = true;
+				break;
+			}
+			tfi = tfi + 1;
+		}
+		if (!isListedTypeFn) {
+			return Err(mkErr(TYPE_VM_FORBIDDEN_CAP, "function '" + targetFnName + "' (fnIdx=" + fnIdx + ") is not listed in META.typeFns"));
 		}
 		var lowerRes = VmLower.lowerModule(dm, VmLower.DEFAULT_MAX_COMPILED_BYTES);
 		var flatMod = switch (lowerRes) {

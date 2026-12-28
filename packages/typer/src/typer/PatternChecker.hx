@@ -156,6 +156,37 @@ class PatternChecker {
 				};
 			}
 		}
+		if (enumDecl == null && args.length == 0 && path.length >= 2) {
+			var fieldName = path[path.length - 1];
+			var ownerPath = path.slice(0, path.length - 1).join(".");
+			var fullName = ownerPath;
+			if (scope.currentImports != null) {
+				var resolved = scope.currentImports.directTypes.get(ownerPath);
+				if (resolved == null) {
+					resolved = scope.currentImports.localTypes.get(ownerPath);
+				}
+				if (resolved != null) {
+					fullName = resolved;
+				} else if (path.length == 2 && scope.currentImports.pack.length > 0) {
+					fullName = scope.currentImports.pack.join(".") + "." + ownerPath;
+				}
+			}
+			return {
+				kind: TypedExprKind.TField(
+					{
+						kind: TypedExprKind.TTypeExpr(fullName),
+						ty: Ty.TyTypeRef(Ty.TyClass(fullName, [])),
+						span: span,
+						floatRole: FloatRole.FRNone
+					},
+					fieldName,
+					true
+				),
+				ty: resolvedSubj,
+				span: span,
+				floatRole: FloatRole.FRNone
+			};
+		}
 		var bi = 0;
 		while (bi < args.length) {
 			var freshTy = scope.allocMono();

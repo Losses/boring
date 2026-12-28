@@ -375,7 +375,8 @@ class VmPluginInstance {
 		var entriesBase = metaBase + VmExecAgg.META_BYTES;
 		var payloadBytes = entriesBase + count * VmExecAgg.REC_ENTRY_BYTES;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(this.heap, fieldVals);
+		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlots(fieldVals);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -389,6 +390,7 @@ class VmPluginInstance {
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		this.heap.setGraphMetrics(recRef, metrics.depth, metrics.nodes);
 		var actualBytes = this.heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -487,7 +489,8 @@ class VmPluginInstance {
 		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
 		var payloadBytes = entriesBase + argCount * VmExecAgg2.ENUM_ENTRY_BYTES;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(this.heap, payload);
+		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlots(payload);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -501,6 +504,7 @@ class VmPluginInstance {
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		this.heap.setGraphMetrics(objRef, metrics.depth, metrics.nodes);
 		var actualBytes = this.heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -613,7 +617,8 @@ class VmPluginInstance {
 		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
 		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + 4;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlot(this.heap, inner);
+		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlot(inner);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -627,6 +632,7 @@ class VmPluginInstance {
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		this.heap.setGraphMetrics(objRef, metrics.depth, metrics.nodes);
 		var actualBytes = this.heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -698,7 +704,8 @@ class VmPluginInstance {
 		var entriesBase = metaBase + VmExecAgg.META_BYTES;
 		var payloadBytes = entriesBase + count * VmExecAgg.ARR_ENTRY_BYTES;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(this.heap, elems);
+		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlots(elems);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -712,6 +719,7 @@ class VmPluginInstance {
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		this.heap.setGraphMetrics(arrRef, metrics.depth, metrics.nodes);
 		var actualBytes = this.heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {

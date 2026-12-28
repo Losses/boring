@@ -208,6 +208,14 @@ class TyperTraits {
 					i = i + 1;
 				}
 				BTRecord(TyperRecords.canonicalizeFields(nextFields));
+			case BTUnion(members):
+				var nextMembers:Array<BeepType> = [];
+				var i = 0;
+				while (i < members.length) {
+					nextMembers.push(alphaRenameType(members[i], tpIds, subst));
+					i = i + 1;
+				}
+				BTUnion(nextMembers);
 			default:
 				r;
 		};
@@ -252,6 +260,13 @@ class TyperTraits {
 				var i = 0;
 				while (i < fields.length) {
 					if (alphaOccurs(id, fields[i].ty, env, depth + 1)) return true;
+					i = i + 1;
+				}
+				false;
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					if (alphaOccurs(id, members[i], env, depth + 1)) return true;
 					i = i + 1;
 				}
 				false;
@@ -615,10 +630,20 @@ class TyperTraits {
 		return switch (r) {
 			case BTUnit, BTBool, BTInt, BTInt8, BTInt16, BTInt64,
 				BTUInt8, BTUInt16, BTUInt32, BTUInt64,
-				BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes:
+				BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes,
+				BTLitStr(_), BTLitInt(_), BTLitBool(_):
 				true;
 			case BTFn(_, _, _), BTDyn(_, _, _), BTInout(_), BTVar(_), BTTypeParam(_, _), BTNever:
 				false;
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					if (!typeSatisfiesStructuralTrait(members[i], traitName, callerModule, subst, lookupType, depth + 1)) {
+						return false;
+					}
+					i = i + 1;
+				}
+				members.length > 0;
 			case BTTuple(items):
 				var i = 0;
 				while (i < items.length) {

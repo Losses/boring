@@ -107,11 +107,105 @@ class VmExecCtrl {
 		slots.f64[idx] = 0.0;
 	}
 
+	public static function measureSlot(heap:Null<VmSlabHeap>, val:VmSavedSlot):{depth:Int, nodes:Int} {
+		if (heap != null && val.tag == VmMemory.TAG_HEAP_REF && val.lo != VmSlabHeap.NULL_HEAP_REF) {
+			return {
+				depth: 1 + heap.getNestingDepth(val.lo),
+				nodes: 1 + heap.getNodeCount(val.lo)
+			};
+		}
+		return { depth: 1, nodes: 1 };
+	}
+
+	public static function measureSlots(heap:Null<VmSlabHeap>, vals:Array<VmSavedSlot>):{depth:Int, nodes:Int} {
+		var maxChildDepth = 0;
+		var sumChildNodes = 0;
+		if (heap != null) {
+			var i = 0;
+			while (i < vals.length) {
+				var v = vals[i];
+				if (v.tag == VmMemory.TAG_HEAP_REF && v.lo != VmSlabHeap.NULL_HEAP_REF) {
+					var cd = heap.getNestingDepth(v.lo);
+					if (cd > maxChildDepth) {
+						maxChildDepth = cd;
+					}
+					sumChildNodes = sumChildNodes + heap.getNodeCount(v.lo);
+				}
+				i = i + 1;
+			}
+		}
+		return { depth: 1 + maxChildDepth, nodes: 1 + sumChildNodes };
+	}
+
+	public static function measureSlotPairs(heap:Null<VmSlabHeap>, keys:Array<VmSavedSlot>, vals:Array<VmSavedSlot>):{depth:Int, nodes:Int} {
+		var maxChildDepth = 0;
+		var sumChildNodes = 0;
+		if (heap != null) {
+			var i = 0;
+			while (i < keys.length) {
+				var k = keys[i];
+				if (k.tag == VmMemory.TAG_HEAP_REF && k.lo != VmSlabHeap.NULL_HEAP_REF) {
+					var kd = heap.getNestingDepth(k.lo);
+					if (kd > maxChildDepth) {
+						maxChildDepth = kd;
+					}
+					sumChildNodes = sumChildNodes + heap.getNodeCount(k.lo);
+				}
+				i = i + 1;
+			}
+			var j = 0;
+			while (j < vals.length) {
+				var v = vals[j];
+				if (v.tag == VmMemory.TAG_HEAP_REF && v.lo != VmSlabHeap.NULL_HEAP_REF) {
+					var vd = heap.getNestingDepth(v.lo);
+					if (vd > maxChildDepth) {
+						maxChildDepth = vd;
+					}
+					sumChildNodes = sumChildNodes + heap.getNodeCount(v.lo);
+				}
+				j = j + 1;
+			}
+		}
+		return { depth: 1 + maxChildDepth, nodes: 1 + sumChildNodes };
+	}
+
 	public static function writeSlot(slots:VmL1Slots, idx:Int, val:VmSavedSlot):Void {
 		slots.tags[idx] = val.tag;
 		slots.lo[idx] = val.lo;
 		slots.hi[idx] = val.hi;
 		slots.f64[idx] = val.f64;
+	}
+
+	public static function pushSavedFast(slots:VmL1Slots, val:VmSavedSlot):Bool {
+		return if (val.tag == VmMemory.TAG_UNIT) {
+			slots.pushUnitFast();
+		} else if (val.tag == VmMemory.TAG_BOOL) {
+			slots.pushBoolFast(val.lo != 0);
+		} else if (val.tag == VmMemory.TAG_I32) {
+			slots.pushI32Fast(val.lo);
+		} else if (val.tag == VmMemory.TAG_I64) {
+			slots.pushI64Fast(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_U64) {
+			slots.pushU64Fast(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_F32) {
+			slots.pushF32Fast(FPHelper.i32ToFloat(val.lo));
+		} else if (val.tag == VmMemory.TAG_F64) {
+			slots.pushF64Fast(val.f64);
+		} else if (val.tag == VmMemory.TAG_HEAP_REF) {
+			slots.pushHeapRefFast(val.lo);
+		} else if (val.tag == VmMemory.TAG_ARENA_HANDLE) {
+			slots.pushArenaHandleFast(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_SLICE_VIEW) {
+			slots.pushSliceViewFast(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_EXTERNAL_BUF) {
+			slots.pushExternalBufFast(val.lo, val.hi);
+		} else if (val.tag == VmMemory.TAG_OPTION_NONE) {
+			slots.pushOptionNoneFast();
+		} else if (val.tag == VmMemory.TAG_OPTION_SOME) {
+			slots.pushOptionSomeFast(val.hi, val.lo, val.f64);
+		} else {
+			slots.pushUnitFast();
+		};
 	}
 
 	public static function pushSaved(slots:VmL1Slots, val:VmSavedSlot):Result<Bool, VmMemory.VmMemoryLimitError> {

@@ -781,10 +781,29 @@ class Parser {
 			}
 			if (_pe20 != null) return Err(_pe20);
 			// Allow predicate-style where bounds like `allFields<R>(Codec)`
-			if (!peek().lineBreakBefore && kindEq(peek().kind, TLParen)) {
-				skipBalancedParens();
-			}
 			var bounds:Array<TypeExpr> = [];
+			if (!peek().lineBreakBefore && kindEq(peek().kind, TLParen)) {
+				var isAllFields = switch (target) {
+					case TyNamed(p, a, _) if (p.length == 1 && p[0] == "allFields" && a.length == 1): true;
+					default: false;
+				};
+				if (isAllFields) {
+					advance();
+					while (!isAtEnd() && !kindEq(peek().kind, TRParen)) {
+						var _peAf:Null<ParseError> = null;
+						switch (parseTypeExpr()) {
+							case Ok(b): bounds.push(b);
+							case Err(e): _peAf = e;
+						}
+						if (_peAf != null) return Err(_peAf);
+						if (!eatKind(TComma)) break;
+					}
+					var _peRp:Null<ParseError> = errOf(expectKind(TRParen, "expected ')' after allFields bound"));
+					if (_peRp != null) return Err(_peRp);
+				} else {
+					skipBalancedParens();
+				}
+			}
 			if (eatKind(TColon)) {
 				var _pe21:Null<ParseError> = null;
 				switch (parseTypeExpr()) {

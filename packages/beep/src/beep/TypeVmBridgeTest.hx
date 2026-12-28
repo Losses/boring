@@ -447,7 +447,8 @@ class TypeVmBridgeTest {
 
 		// 11. End-to-end BirToBbc -> BbcReader -> VmLower -> VmExec via bridge
 		var pureProg = makeMinimalBirProg(makeIntExpr(42), 0);
-		switch (BirToBbc.emit(pureProg)) {
+		var runTypeFn = [{ name: "test.Mod.run", isExported: true, paramCount: 0, irCanonical: "test.Mod.run()->Int" }];
+		switch (BirToBbc.emit(pureProg, { typeFns: runTypeFn })) {
 			case Err(e): check(false, "BirToBbc pure emit: " + e.message);
 			case Ok(res):
 				switch (TypeVmBridge.evalBbcComptimeFnToLiteral(res.bytes, 0)) {
@@ -459,6 +460,16 @@ class TypeVmBridgeTest {
 							case CLUnit | CLBool(_) | CLInt64(_, _) | CLUInt64(_, _) | CLFloat32(_) | CLFloat64(_) | CLString(_) | CLBytes(_) | CLOptionNone | CLOptionSome(_) | CLArray(_) | CLRecord(_) | CLTuple(_) | CLVariant(_, _):
 								check(false, "bbc e2e expected CLInt(42)");
 						}
+				}
+		}
+
+		// 11b. Negative: fnIdx not listed in META.typeFns is rejected
+		switch (BirToBbc.emit(pureProg)) {
+			case Err(e): check(false, "BirToBbc unlisted emit: " + e.message);
+			case Ok(res):
+				switch (TypeVmBridge.evalBbcComptimeFnToLiteral(res.bytes, 0)) {
+					case Ok(_): check(false, "unlisted fnIdx must be rejected");
+					case Err(e2): check(e2.code == TYPE_VM_FORBIDDEN_CAP, "unlisted fnIdx returns TYPE_VM_FORBIDDEN_CAP");
 				}
 		}
 
@@ -941,7 +952,8 @@ class TypeVmBridgeTest {
 
 		// 35. Pure capability whitelist: CAP_SENDABLE | CAP_SEALED allowed; unknown/reserved bits rejected
 		var pureMarked = BbcWriter.CAP_SENDABLE | BbcWriter.CAP_SEALED;
-		switch (BirToBbc.emit(makeMinimalBirProg(makeIntExpr(5), pureMarked))) {
+		var runTypeFnMarked = [{ name: "test.Mod.run", isExported: true, paramCount: 0, irCanonical: "test.Mod.run()->Int" }];
+		switch (BirToBbc.emit(makeMinimalBirProg(makeIntExpr(5), pureMarked), { typeFns: runTypeFnMarked })) {
 			case Err(e): check(false, "BirToBbc pure marked emit: " + e.message);
 			case Ok(res):
 				switch (TypeVmBridge.evalBbcComptimeFnToLiteral(res.bytes, 0)) {

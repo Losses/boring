@@ -175,6 +175,11 @@ class VmSlabHeap {
 	public var pageMeta:Array<SlabPageMeta>;
 	public var classPages:Array<Array<Int>>;
 	public var worklist:Array<Int>;
+	var decFreeList:Array<Int>;
+	var decRollbackRefs:Array<Int>;
+	var decRollbackRcs:Array<Int>;
+	var objDepth:Map<Int, Int>;
+	var objNodes:Map<Int, Int>;
 
 	public var liveObjects:Int;
 	public var liveSlabPages:Int;
@@ -198,6 +203,11 @@ class VmSlabHeap {
 			i = i + 1;
 		}
 		this.worklist = [];
+		this.decFreeList = [];
+		this.decRollbackRefs = [];
+		this.decRollbackRcs = [];
+		this.objDepth = new Map<Int, Int>();
+		this.objNodes = new Map<Int, Int>();
 		this.liveObjects = 0;
 		this.liveSlabPages = 0;
 		this.liveLargePages = 0;
@@ -1190,7 +1200,28 @@ class VmSlabHeap {
 		};
 	}
 
+	public function getNestingDepth(heapRef:Int):Int {
+		var d = this.objDepth.get(heapRef);
+		return d != null ? d : 1;
+	}
+
+	public function getNodeCount(heapRef:Int):Int {
+		var n = this.objNodes.get(heapRef);
+		return n != null ? n : 1;
+	}
+
+	public function setGraphMetrics(heapRef:Int, depth:Int, nodes:Int):Void {
+		if (depth > 1) {
+			this.objDepth.set(heapRef, depth);
+		}
+		if (nodes > 1) {
+			this.objNodes.set(heapRef, nodes);
+		}
+	}
+
 	function freeResolvedImmediate(heapRef:Int, meta:SlabPageMeta, slotIdx:Int, baseOffset:Int, buf:Null<Bytes>):Void {
+		this.objDepth.remove(heapRef);
+		this.objNodes.remove(heapRef);
 		switch (meta.kind) {
 			case PK_SLAB:
 				if (buf != null) {
@@ -1258,12 +1289,75 @@ class VmSlabHeap {
 		};
 	}
 
+	function rollbackDecRefCounts(rollbackLen:Int):Void {
+		var rRefs = this.decRollbackRefs;
+		var rRcs = this.decRollbackRcs;
+		var i = rollbackLen - 1;
+		while (i >= 0) {
+			var rRef = rRefs[i];
+			var origRc = rRcs[i];
+			switch (this.resolveObjectAllowZeroRc(rRef)) {
+				case Ok(obj):
+					this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, origRc);
+				case Err(_):
+			}
+			i = i - 1;
+		}
+	}
+
+	function resolveObjectAllowZeroRc(heapRef:Int):Result<{ meta:SlabPageMeta, slotIdx:Int, baseOffset:Int, buf:Null<Bytes>, payloadLen:Int }, SlabError> {
+		if (heapRef == NULL_HEAP_REF) {
+			return Err(makeError(SLAB_INVALID_REF, "null HeapRef (0)", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+		}
+		var pageIdx = VmMemory.decodeHeapRef32Page(this.cfg, heapRef);
+		var offset = VmMemory.decodeHeapRef32Offset(this.cfg, heapRef);
+		if (pageIdx < 0 || pageIdx >= this.pageMeta.length) {
+			return Err(makeError(SLAB_INVALID_REF, "HeapRef page index out of range", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+		}
+		var meta = this.pageMeta[pageIdx];
+		return switch (meta.kind) {
+			case PK_FREE, PK_LARGE_CONT:
+				Err(makeError(SLAB_FREED_PAGE, "HeapRef targets non-head page", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+			case PK_LARGE_HEAD:
+				if (offset != meta.largeBaseOffset) {
+					return Err(makeError(SLAB_UNALIGNED_OFFSET, "large HeapRef offset mismatch", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+				}
+				Ok({
+					meta: meta,
+					slotIdx: 0,
+					baseOffset: offset,
+					buf: null,
+					payloadLen: Std.int(meta.largeByteLen) - HEADER_SIZE
+				});
+			case PK_SLAB:
+				if (meta.slotSize <= 0 || (offset % meta.slotSize) != 0) {
+					return Err(makeError(SLAB_UNALIGNED_OFFSET, "HeapRef offset unaligned", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+				}
+				var slotIdx = Std.int(offset / meta.slotSize);
+				if (slotIdx < 0 || slotIdx >= meta.slotCapacity || !this.mem.pageLive[pageIdx]) {
+					return Err(makeError(SLAB_INVALID_REF, "HeapRef slot out of range", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+				}
+				var pbuf = this.mem.pages[pageIdx];
+				if (pbuf == null) {
+					return Err(makeError(SLAB_FREED_PAGE, "Slab backing page buffer missing", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+				}
+				Ok({
+					meta: meta,
+					slotIdx: slotIdx,
+					baseOffset: offset,
+					buf: pbuf,
+					payloadLen: meta.slotSize - HEADER_SIZE
+				});
+		};
+	}
+
 	/**
-	 * Iterative worklist decRef (ZERO host recursion).
-	 * On refCount == 0xFFFFFFFF (RC_IMMORTAL), decRef is a no-op.
-	 * When refCount drops from 1 to 0, composite objects with FLAG_HAS_CHILD_REFS
-	 * enqueue all non-null child HeapRefs onto this.worklist before freeing.
-	 * Returns total number of objects freed during this call.
+	 * Two-phase iterative worklist decRef (ZERO host recursion, ZERO partial free,
+	 * ZERO per-call temporary array allocation).
+	 * Phase 1 validates every reachable live node and decrements refCounts
+	 * tentatively while recording rollback entries. On any error, all refCounts
+	 * are restored in reverse order and no objects are freed.
+	 * Phase 2 frees all nodes whose refCount reached 0.
 	 */
 	public function decRef(rootRef:Int):Result<Int, SlabError> {
 		if (rootRef == NULL_HEAP_REF) {
@@ -1293,34 +1387,70 @@ class VmSlabHeap {
 
 		var wl = this.worklist;
 		var wlTop = 0;
+		var freeList = this.decFreeList;
+		var freeTop = 0;
+		var rRefs = this.decRollbackRefs;
+		var rRcs = this.decRollbackRcs;
+		var rbTop = 0;
+
 		if (wlTop < wl.length) {
 			wl[wlTop] = rootRef;
 		} else {
 			wl.push(rootRef);
 		}
 		wlTop = wlTop + 1;
-		var freedCount = 0;
 
+		// Phase 1: validate and tentatively decrement refCounts without freeing.
+		var isRoot = true;
 		while (wlTop > 0) {
 			wlTop = wlTop - 1;
 			var curRef = wl[wlTop];
-			var obj = switch (this.resolveLiveObject(curRef)) {
-				case Ok(o): o;
-				case Err(e):
-					return Err(e);
+			var obj = if (isRoot) {
+				isRoot = false;
+				firstObj;
+			} else {
+				switch (this.resolveLiveObject(curRef)) {
+					case Ok(o): o;
+					case Err(e):
+						this.rollbackDecRefCounts(rbTop);
+						return Err(e);
+				}
 			};
 			var rc = this.readObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0);
 			if (rc == RC_IMMORTAL) {
 				continue;
 			}
+			if (rc == 0) {
+				this.rollbackDecRefCounts(rbTop);
+				return Err(makeError(
+					SLAB_DOUBLE_FREE,
+					"Slab object refCount is 0 during decRef",
+					curRef,
+					0.0,
+					this.mem.currentBytes(),
+					this.cfg.effectiveMaxBytes
+				));
+			}
+			if (rbTop < rRefs.length) {
+				rRefs[rbTop] = curRef;
+				rRcs[rbTop] = rc;
+			} else {
+				rRefs.push(curRef);
+				rRcs.push(rc);
+			}
+			rbTop = rbTop + 1;
+
 			if (rc != 1) {
 				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, rc - 1);
 				continue;
 			}
+			this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, 0);
+
 			var flags = this.readObjByte(obj.meta, obj.baseOffset, obj.buf, 5);
 			if ((flags & FLAG_HAS_CHILD_REFS) != 0) {
 				var childCount = this.readObjU16(obj.meta, obj.baseOffset, obj.buf, 6);
 				if ((childCount * 1.0) * 4.0 > obj.payloadLen * 1.0) {
+					this.rollbackDecRefCounts(rbTop);
 					return Err(makeError(
 						SLAB_OOB_ACCESS,
 						"composite childCount exceeds object payloadLen",
@@ -1345,10 +1475,62 @@ class VmSlabHeap {
 					c = c + 1;
 				}
 			}
-			this.freeResolvedImmediate(curRef, obj.meta, obj.slotIdx, obj.baseOffset, obj.buf);
-			freedCount = freedCount + 1;
+			if (freeTop < freeList.length) {
+				freeList[freeTop] = curRef;
+			} else {
+				freeList.push(curRef);
+			}
+			freeTop = freeTop + 1;
+		}
+
+		// Phase 2: all reachable nodes validated; free nodes whose rc reached 0.
+		var freedCount = 0;
+		var f = 0;
+		while (f < freeTop) {
+			var fRef = freeList[f];
+			switch (this.resolveObjectAllowZeroRc(fRef)) {
+				case Ok(fObj):
+					this.freeResolvedImmediate(fRef, fObj.meta, fObj.slotIdx, fObj.baseOffset, fObj.buf);
+					freedCount = freedCount + 1;
+				case Err(e):
+					return Err(e);
+			}
+			f = f + 1;
 		}
 		return Ok(freedCount);
+	}
+
+	/**
+	 * Controlled tagged child-slot write enforcing the No-L3-in-L2 invariant:
+	 * L3 Arena handles (`TAG_ARENA_HANDLE`) are strictly forbidden in L2 Slab slots.
+	 */
+	public function writeChildSlot(heapRef:Int, slotIdx:Int, tag:Int, lo:Int, hi:Int):Result<Bool, SlabError> {
+		if (tag == VmMemory.TAG_ARENA_HANDLE) {
+			return Err(makeError(
+				SLAB_INVALID_REF,
+				"L3 Arena handle cannot be stored in L2 Slab slot (No-L3-in-L2)",
+				heapRef,
+				0.0,
+				this.mem.currentBytes(),
+				this.cfg.effectiveMaxBytes
+			));
+		}
+		return switch (this.resolveLiveObject(heapRef)) {
+			case Ok(obj):
+				if (slotIdx < 0 || obj.payloadLen < 4 || slotIdx > ((obj.payloadLen - 4) >> 2)) {
+					return Err(makeError(
+						SLAB_OOB_ACCESS,
+						"child slot write out of bounds",
+						heapRef,
+						4.0,
+						this.mem.currentBytes(),
+						this.cfg.effectiveMaxBytes
+					));
+				}
+				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, HEADER_SIZE + (slotIdx * 4), lo);
+				Ok(true);
+			case Err(e): Err(e);
+		};
 	}
 
 	public function readPayloadI32LE(heapRef:Int, payloadOffset:Int):Result<Int, SlabError> {

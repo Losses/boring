@@ -903,8 +903,8 @@ pub fn mix(x: Float32, y: Float) -> Float {
 		// 2. Decimal128 literal isolation: body decimal stays in BODY.ConstPool, never POOL
 		var dLitA:IrExpr = {kind: EConst(ICString("123.45")), ty: bir.IrTypes.IrType.TString, span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
 		var dLitB:IrExpr = {kind: EConst(ICString("678.90")), ty: bir.IrTypes.IrType.TString, span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
-		var decA:IrExpr = {kind: EMeta({name: "beep.decimal128", params: []}, dLitA), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
-		var decB:IrExpr = {kind: EMeta({name: "beep.decimal128", params: []}, dLitB), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var decA:IrExpr = {kind: EMeta({name: bir.BirMeta.DECIMAL128, params: []}, dLitA), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var decB:IrExpr = {kind: EMeta({name: bir.BirMeta.DECIMAL128, params: []}, dLitB), ty: bir.IrTypes.IrType.TFloat(FRAccumulator), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
 		switch (BirToBbc.emit(makeMinimalProg(decA))) {
 			case Err(e): assertTrue("wu22 dec A emit", false, e.code);
 			case Ok(rDA):
@@ -1210,9 +1210,190 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
+	static function testRm22ThisAndReceiverCalls():Void {
+		var sp = zeroSpan();
+		var i32 = bir.IrTypes.IrType.TInt(32);
+		var clsTy = bir.IrTypes.IrType.TClass("test.Rm22Counter", []);
+		var mkThis = function():IrExpr {
+			return {kind: EConst(ICThis), ty: clsTy, span: sp, floatRole: FRNone, useMode: UMRead};
+		};
+		var mkInt = function(v:Int):IrExpr {
+			return {kind: EConst(ICInt(v)), ty: i32, span: sp, floatRole: FRNone, useMode: UMRead};
+		};
+		var mkGetX = function(recv:IrExpr):IrExpr {
+			return {kind: EField(recv, "x", false), ty: i32, span: sp, floatRole: FRNone, useMode: UMRead};
+		};
+		var mkAdd = function(a:IrExpr, b:IrExpr):IrExpr {
+			return {kind: EBinOp(BOAdd, a, b), ty: i32, span: sp, floatRole: FRNone, useMode: UMRead};
+		};
+		var mkMethod = function(name:String, isStatic:Bool, fn:IrFunc, retTy:bir.IrTypes.IrType, argTys:Array<bir.IrTypes.IrType>, order:Int):IrField {
+			return {
+				name: name,
+				meta: [],
+				isPublic: true,
+				isStatic: isStatic,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: bir.IrTypes.IrType.TFn(argTys, retTy),
+				kind: IFKMethod(fn),
+				init: null,
+				declOrder: order,
+				span: sp
+			};
+		};
+		var fieldX:IrField = {
+			name: "x",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: i32,
+			kind: IFKVar(false, false),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+		var deltaVar:IrVar = {id: 201, name: "delta", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp};
+		var objVar:IrVar = {id: 202, name: "obj", ty: clsTy, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp};
+
+		var mGetX:IrFunc = {args: [], retTy: i32, body: mkGetX(mkThis()), span: sp};
+		var mFoo:IrFunc = {args: [], retTy: clsTy, body: mkThis(), span: sp};
+		var mBar:IrFunc = {args: [], retTy: i32, body: mkAdd(mkGetX(mkThis()), mkInt(7)), span: sp};
+		var mChain:IrFunc = {
+			args: [],
+			retTy: i32,
+			body: {
+				kind: ECall(
+					{
+						kind: EField(
+							{
+								kind: ECall({kind: EField(mkThis(), "foo", false), ty: bir.IrTypes.IrType.TFn([], clsTy), span: sp, floatRole: FRNone, useMode: UMRead}, []),
+								ty: clsTy,
+								span: sp,
+								floatRole: FRNone,
+								useMode: UMRead
+							},
+							"bar",
+							false
+						),
+						ty: bir.IrTypes.IrType.TFn([], i32),
+						span: sp,
+						floatRole: FRNone,
+						useMode: UMRead
+					},
+					[]
+				),
+				ty: i32,
+				span: sp,
+				floatRole: FRNone,
+				useMode: UMRead
+			},
+			span: sp
+		};
+		var mAdd:IrFunc = {
+			args: [deltaVar],
+			retTy: i32,
+			body: mkAdd(mkGetX(mkThis()), {kind: ELocal(deltaVar), ty: i32, span: sp, floatRole: FRNone, useMode: UMRead}),
+			span: sp
+		};
+		var sCallAdd:IrFunc = {
+			args: [objVar],
+			retTy: i32,
+			body: {
+				kind: ECall(
+					{kind: EField({kind: ELocal(objVar), ty: clsTy, span: sp, floatRole: FRNone, useMode: UMRead}, "add", false), ty: bir.IrTypes.IrType.TFn([i32], i32), span: sp, floatRole: FRNone, useMode: UMRead},
+					[mkInt(10)]
+				),
+				ty: i32,
+				span: sp,
+				floatRole: FRNone,
+				useMode: UMRead
+			},
+			span: sp
+		};
+		var cls:IrClassDecl = {
+			typeId: 2,
+			fullName: "test.Rm22Counter",
+			pack: ["test"],
+			name: "Rm22Counter",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRDataClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				fieldX,
+				mkMethod("getX", false, mGetX, i32, [], 1),
+				mkMethod("foo", false, mFoo, clsTy, [], 2),
+				mkMethod("bar", false, mBar, i32, [], 3),
+				mkMethod("chain", false, mChain, i32, [], 4),
+				mkMethod("add", false, mAdd, i32, [i32], 5)
+			],
+			statics: [
+				mkMethod("callAdd", true, sCallAdd, i32, [clsTy], 6)
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "test",
+			fileIdx: 0,
+			filePath: "rm22.beep",
+			imports: [],
+			decls: [bir.IrAst.IrTypeDecl.IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [mod],
+			mainModule: "test",
+			mainType: "test.Rm22Counter"
+		};
+
+		switch (BirToBbc.emit(prog, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm22 emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				switch (BbcReader.decode(r.bytes)) {
+					case Err(e):
+						assertTrue("rm22 decode", false, e.code + ": " + e.message);
+					case Ok(dm):
+						assertTrue("rm22 decoded functions >= 6", dm.functions.length >= 6, "len=" + dm.functions.length);
+						var foundChain = false;
+						var foundCallAdd = false;
+						var fi = 0;
+						while (fi < dm.functions.length) {
+							var f = dm.functions[fi];
+							if (f.name == "test.Rm22Counter.chain") {
+								foundChain = true;
+								assertTrue("rm22 chain code non-empty", f.code.length > 0, "empty code");
+							}
+							if (f.name == "test.Rm22Counter.callAdd") {
+								foundCallAdd = true;
+								assertTrue("rm22 callAdd code non-empty", f.code.length > 0, "empty code");
+							}
+							fi = fi + 1;
+						}
+						assertTrue("rm22 chain function emitted", foundChain, "missing test.Rm22Counter.chain");
+						assertTrue("rm22 callAdd function emitted", foundCallAdd, "missing test.Rm22Counter.callAdd");
+				}
+		}
+	}
+
 	public static function main():Void {
 		testPositiveCases();
 		testVmExecution();
+		testRm22ThisAndReceiverCalls();
 		testNegativeCases();
 		testWu22IsolationAndDigests();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");

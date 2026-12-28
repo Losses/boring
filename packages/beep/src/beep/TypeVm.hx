@@ -214,6 +214,68 @@ class TypeVm {
 		return bytesToHex(digest, 8);
 	}
 
+	static function compareCanonicalNames(a:String, b:String):Int {
+		var lenA = a.length;
+		var lenB = b.length;
+		var limit = lenA < lenB ? lenA : lenB;
+		var i = 0;
+		while (i < limit) {
+			var ca = a.charCodeAt(i);
+			var cb = b.charCodeAt(i);
+			var va = ca != null ? ca : 0;
+			var vb = cb != null ? cb : 0;
+			if (va < vb) return -1;
+			if (va > vb) return 1;
+			i = i + 1;
+		}
+		if (lenA < lenB) return -1;
+		if (lenA > lenB) return 1;
+		return 0;
+	}
+
+	/**
+	 * Single shared canonical serialization for structural records used by both
+	 * TypeVm.preBakeRecord and TyperRecords.canonicalRecordName.
+	 * Fields are sorted lexicographically by name; private visibility appends |vis=<visTag>.
+	 */
+	public static function canonicalRecordKey(
+		entries:Array<{name:String, typeKey:String}>,
+		isPrivate:Bool = false,
+		visTag:String = ""
+	):String {
+		var sorted = entries.copy();
+		var i = 1;
+		while (i < sorted.length) {
+			var cur = sorted[i];
+			var j = i - 1;
+			while (j >= 0 && compareCanonicalNames(sorted[j].name, cur.name) > 0) {
+				sorted[j + 1] = sorted[j];
+				j = j - 1;
+			}
+			sorted[j + 1] = cur;
+			i = i + 1;
+		}
+		var parts:Array<String> = [];
+		var k = 0;
+		while (k < sorted.length) {
+			parts.push(sorted[k].name + ":" + sorted[k].typeKey);
+			k = k + 1;
+		}
+		var key = "R{" + parts.join(",") + "}";
+		return isPrivate ? (key + "|vis=" + visTag) : key;
+	}
+
+	/**
+	 * Canonical structural record name using SHA-256 (16 lowercase hex chars).
+	 */
+	public static function canonicalSynRecordName(
+		entries:Array<{name:String, typeKey:String}>,
+		isPrivate:Bool = false,
+		visTag:String = ""
+	):String {
+		return "SynRecord_" + sha256Hex16(canonicalRecordKey(entries, isPrivate, visTag));
+	}
+
 	public static function sha256Hex32(s:String):String {
 		var digest = Sha256.make(Bytes.ofString(s));
 		return bytesToHex(digest, 16);
@@ -270,7 +332,7 @@ class TypeVm {
 
 	public static function newContext(mod:ModuleDecl, cfg:Null<TypeVmConfig>):TypeVmContext {
 		var eff = cfg == null ? defaultConfig() : cfg;
-		var modName = mod.name == null ? "<anon>" : mod.name.join(".");
+		var modName = (mod.name == null || mod.name.length == 0) ? "<anon>" : mod.name.join(".");
 		var ctx:TypeVmContext = {
 			cfg: eff,
 			aliases: new HashMap<String, TypeAliasDecl>(),
@@ -607,7 +669,7 @@ class TypeVm {
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			if (f.isPrivate && f.originModule != "" && f.originModule != ctx.visibilityContext) {
+			if (f.isPrivate && (f.originModule == "" || f.originModule != ctx.visibilityContext)) {
 				return true;
 			}
 			i = i + 1;
@@ -616,7 +678,7 @@ class TypeVm {
 	}
 
 	static function isExternalPrivateField(ctx:TypeVmContext, f:TypeFieldInfo):Bool {
-		return f.isPrivate && f.originModule != "" && f.originModule != ctx.visibilityContext;
+		return f.isPrivate && (f.originModule == "" || f.originModule != ctx.visibilityContext);
 	}
 
 	static function checkKeyLength(ctx:TypeVmContext, key:String):Null<TypeVmError> {
@@ -1044,7 +1106,22 @@ class TypeVm {
 			case TyCall(name, args, _): evalCall(ctx, name, args, env);
 			case TyArrayLit(items, _): evalArrayLitExpr(ctx, items, env);
 			case TyMatch(scrutinee, arms, _): evalMatchExpr(ctx, scrutinee, arms, env);
-			case TyFn(_, _, _, _): Ok(TVNamed("Fn"));
+			case TyFn(params, ret, isFlow, _):
+				var pStrs:Array<String> = [];
+				var pi = 0;
+				while (pi < params.length) {
+					var pr = evalExpr(ctx, params[pi], env);
+					var pe = errOf(pr);
+					if (pe != null) return Err(pe);
+					pStrs.push(valToString(okOf(pr, TVNever)));
+					pi = pi + 1;
+				}
+				var rr = evalExpr(ctx, ret, env);
+				var re = errOf(rr);
+				if (re != null) return Err(re);
+				var rv = okOf(rr, TVNever);
+				var prefix = isFlow ? "flow " : "";
+				Ok(TVNamed(prefix + "(" + pStrs.join(", ") + ") -> " + valToString(rv)));
 			case TyTuple(items, _): evalTupleExpr(ctx, items, env);
 			case TyDyn(iface, _): evalDynExpr(ctx, iface, env);
 			case TyInout(inner, _): evalExpr(ctx, inner, env);
@@ -1292,30 +1369,51 @@ class TypeVm {
 			return Ok(flattenUnion(vals));
 		}
 
-		// Special case: mapFieldTypes(R, From -> To)
+		// Special case: mapFieldTypes(R, From -> To) or mapFieldTypes(R, TypeFn)
 		if (name == "mapFieldTypes") {
 			if (args.length != 2) return mkErr(TYPE_VM_ARITY_MISMATCH, "mapFieldTypes expects 2 arguments");
 			var rRes = evalExpr(ctx, args[0], env);
 			var _e_rVal = errOf(rRes);
 			if (_e_rVal != null) return Err(_e_rVal);
 			var rVal = okOf(rRes, TVNever);
-			var fnRes = evalMapFieldFn(ctx, args[1], env);
-			if (fnRes.err != null) return Err(fnRes.err);
-			if (!fnRes.isFn) return mkErr(TYPE_VM_INVALID_OP, "mapFieldTypes second argument must be From -> To");
 			var fs = asRecordFields(rVal);
 			if (fs == null) return mkErr(TYPE_VM_INVALID_OP, "mapFieldTypes expects a record");
 			if (hasExternalPrivateFields(ctx, fs)) {
 				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot mapFieldTypes on external record with private fields");
 			}
-			var out:Array<TypeFieldInfo> = [];
-			var i = 0;
-			while (i < fs.length) {
-				var f = fs[i];
-				var newTy = valsEqual(f.ty, fnRes.fromTy) ? fnRes.toTy : f.ty;
-				out.push({name: f.name, ty: newTy, isPrivate: f.isPrivate, declOrder: f.declOrder, originModule: f.originModule});
-				i = i + 1;
+			var fnRes = evalMapFieldFn(ctx, args[1], env);
+			if (fnRes.err != null) return Err(fnRes.err);
+			if (fnRes.isFn) {
+				var out:Array<TypeFieldInfo> = [];
+				var i = 0;
+				while (i < fs.length) {
+					var f = fs[i];
+					var newTy = valsEqual(f.ty, fnRes.fromTy) ? fnRes.toTy : f.ty;
+					out.push({name: f.name, ty: newTy, isPrivate: f.isPrivate, declOrder: f.declOrder, originModule: f.originModule});
+					i = i + 1;
+				}
+				return Ok(TVRecord(out));
 			}
-			return Ok(TVRecord(out));
+			var fnAliasName:Null<String> = switch (args[1]) {
+				case TyNamed(path, fArgs, _) if (fArgs.length == 0):
+					var qn = path.join(".");
+					ctx.aliases.exists(qn) ? qn : null;
+				case _: null;
+			};
+			if (fnAliasName != null) {
+				var out:Array<TypeFieldInfo> = [];
+				var i = 0;
+				while (i < fs.length) {
+					var f = fs[i];
+					var mappedRes = evalAlias(ctx, fnAliasName, [f.ty]);
+					var me = errOf(mappedRes);
+					if (me != null) return Err(me);
+					out.push({name: f.name, ty: okOf(mappedRes, f.ty), isPrivate: f.isPrivate, declOrder: f.declOrder, originModule: f.originModule});
+					i = i + 1;
+				}
+				return Ok(TVRecord(out));
+			}
+			return mkErr(TYPE_VM_INVALID_OP, "mapFieldTypes second argument must be From -> To or type alias function");
 		}
 
 		// Standard evaluated-args primitives and combinators
@@ -1624,8 +1722,13 @@ class TypeVm {
 			i = i + 1;
 		}
 		var visTag = ctx == null ? modName : ctx.visibilityContext;
-		var canon = hasPrivateFields(fields) ? (valToKey(val) + "|vis=" + visTag) : valToKey(val);
-		return PBSynthesized("SynRecord_" + sha256Hex16(canon));
+		var entries:Array<{name:String, typeKey:String}> = [];
+		var ei = 0;
+		while (ei < fields.length) {
+			entries.push({name: fields[ei].name, typeKey: valToKey(fields[ei].ty)});
+			ei = ei + 1;
+		}
+		return PBSynthesized(canonicalSynRecordName(entries, hasPrivateFields(fields), visTag));
 	}
 
 	static function preBakeUnion(val:TypeVal, members:Array<TypeVal>, modName:String, ctx:Null<TypeVmContext>):PreBakeTier {

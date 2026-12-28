@@ -1308,7 +1308,7 @@ class BirVerify {
 	}
 
 	static function verifyMetaExpr(name:String, params:Array<String>, inner:IrExpr, scope:VerifyScope):BirResult<Bool, String> {
-		if (name == "drop_local") {
+		if (name == BirMeta.DROP_LOCAL) {
 			switch (inner.kind) {
 				case ELocal(v):
 					if (containsInt(scope.movedVarIds, v.id)) {
@@ -1328,7 +1328,7 @@ class BirVerify {
 				case _:
 					return verifyExpr(inner, scope);
 			}
-		} else if (name == "move_local") {
+		} else if (name == BirMeta.MOVE_LOCAL) {
 			switch (inner.kind) {
 				case ELocal(v):
 					if (containsInt(scope.movedVarIds, v.id)) {
@@ -1340,12 +1340,15 @@ class BirVerify {
 					if (containsInt(scope.deferCapturedVarIds, v.id)) {
 						return Err("LIFECYCLE_PREMATURE_DROP_DEFER: var " + v.name + " (id=" + Std.string(v.id) + ") moved while live in active DeferStack");
 					}
+					if (containsInt(scope.flowFrameLiveVarIds, v.id)) {
+						return Err("LIFECYCLE_MOVE_FLOW_FRAME_LIVE: var " + v.name + " (id=" + Std.string(v.id) + ") moved while handed off to FlowFrame");
+					}
 					scope.movedVarIds.push(v.id);
 					return Ok(true);
 				case _:
 					return verifyExpr(inner, scope);
 			}
-		} else if (name == "match_variant") {
+		} else if (name == BirMeta.MATCH_VARIANT) {
 			// params: [enumFullName, ctorName, bindCount]
 			if (params.length < 3) {
 				return Err("RB02: match_variant metadata requires [enumFullName, ctorName, bindCount]");
@@ -1365,6 +1368,26 @@ class BirVerify {
 			if (bindCount != ctor.args.length) {
 				return Err("RB02: variant '" + params[1] + "' on enum " + params[0] + " expects " + Std.string(ctor.args.length) + " bindings, got " + Std.string(bindCount));
 			}
+			return verifyExpr(inner, scope);
+		} else if (name == BirMeta.MATCH_VARIANT_PARAM) {
+			// params: [enumFullName, ctorName, paramIndex]
+			if (params.length < 3) {
+				return Err("RB02: match_variant_param metadata requires [enumFullName, ctorName, paramIndex]");
+			}
+			var en = scope.symtab.findEnum(params[0]);
+			if (en == null) {
+				return Err("RB02: unresolved enum '" + params[0] + "' in match_variant_param");
+			}
+			var ctor = IrQueries.findEnumCtor(en, params[1]);
+			if (ctor == null) {
+				return Err("RB02: unknown enum variant '" + params[1] + "' on enum " + params[0]);
+			}
+			var paramIndex = Std.parseInt(params[2]);
+			if (paramIndex == null || paramIndex < 0 || paramIndex >= ctor.args.length) {
+				return Err("RB02: invalid paramIndex '" + params[2] + "' on match_variant_param for " + params[0] + "." + params[1]);
+			}
+			return verifyExpr(inner, scope);
+		} else if (name == BirMeta.PANIC_ARITH) {
 			return verifyExpr(inner, scope);
 		} else if (name == "suspend" || name == "await" || name == "checkpoint") {
 			if (scope.flowFrame != null && params.length >= 1) {

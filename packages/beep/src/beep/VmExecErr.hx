@@ -170,7 +170,8 @@ class VmExecErr {
 		var originBytes = includeOrigin ? RESULT_ORIGIN_BYTES : 0;
 		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + originBytes;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlot(heap, payload);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, fnIdx, pc, op));
@@ -184,6 +185,7 @@ class VmExecErr {
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(objRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {

@@ -655,6 +655,13 @@ class TyperNumerics {
 				false;
 			case BTInout(inner):
 				containsInt64OrUInt64(inner, subst, modules, visited, depth + 1);
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					if (containsInt64OrUInt64(members[i], subst, modules, visited, depth + 1)) return true;
+					i = i + 1;
+				}
+				false;
 			default:
 				false;
 		};

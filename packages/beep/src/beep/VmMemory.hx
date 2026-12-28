@@ -527,6 +527,7 @@ class VmPagedMemory {
 				REGION_L2_HEAP
 			));
 		}
+		this.pages[pageId] = null;
 		this.pageLive[pageId] = false;
 		this.livePageCount = this.livePageCount - 1;
 		this.freePages.push(pageId);
@@ -732,6 +733,79 @@ class VmL1Slots {
 		this.top = 0;
 		this.maxDepth = maxDepth;
 		this.pageSize = pageSize;
+	}
+
+	public inline function pushRawFast(tag:Int, loVal:Int, hiVal:Int, f64Val:Float):Bool {
+		if (this.top >= this.maxDepth) {
+			return false;
+		}
+		var idx = this.top;
+		if (idx < this.tags.length) {
+			this.tags[idx] = tag;
+			this.lo[idx] = loVal;
+			this.hi[idx] = hiVal;
+			this.f64[idx] = f64Val;
+		} else {
+			this.tags.push(tag);
+			this.lo.push(loVal);
+			this.hi.push(hiVal);
+			this.f64.push(f64Val);
+		}
+		this.top = idx + 1;
+		return true;
+	}
+
+	public function pushUnitFast():Bool {
+		return this.pushRawFast(VmMemory.TAG_UNIT, 0, 0, 0.0);
+	}
+
+	public function pushBoolFast(v:Bool):Bool {
+		return this.pushRawFast(VmMemory.TAG_BOOL, v ? 1 : 0, 0, 0.0);
+	}
+
+	public function pushI32Fast(v:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_I32, v, 0, 0.0);
+	}
+
+	public function pushI64Fast(loVal:Int, hiVal:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_I64, loVal, hiVal, 0.0);
+	}
+
+	public function pushU64Fast(loVal:Int, hiVal:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_U64, loVal, hiVal, 0.0);
+	}
+
+	public function pushF32Fast(v:Float):Bool {
+		var bits = FPHelper.floatToI32(v);
+		return this.pushRawFast(VmMemory.TAG_F32, bits, 0, 0.0);
+	}
+
+	public function pushF64Fast(v:Float):Bool {
+		return this.pushRawFast(VmMemory.TAG_F64, 0, 0, v);
+	}
+
+	public function pushHeapRefFast(ref32:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_HEAP_REF, ref32, 0, 0.0);
+	}
+
+	public function pushArenaHandleFast(index:Int, gen:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_ARENA_HANDLE, index, gen, 0.0);
+	}
+
+	public function pushSliceViewFast(sliceIdx:Int, sliceKind:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_SLICE_VIEW, sliceIdx, sliceKind, 0.0);
+	}
+
+	public function pushExternalBufFast(index:Int, gen:Int):Bool {
+		return this.pushRawFast(VmMemory.TAG_EXTERNAL_BUF, index, gen, 0.0);
+	}
+
+	public function pushOptionNoneFast():Bool {
+		return this.pushRawFast(VmMemory.TAG_OPTION_NONE, 0, 0, 0.0);
+	}
+
+	public function pushOptionSomeFast(payloadTag:Int, payloadLo:Int, payloadF64:Float):Bool {
+		return this.pushRawFast(VmMemory.TAG_OPTION_SOME, payloadLo, payloadTag, payloadF64);
 	}
 
 	public function pushRaw(tag:Int, loVal:Int, hiVal:Int, f64Val:Float):Result<Bool, VmMemoryLimitError> {

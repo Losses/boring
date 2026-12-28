@@ -207,7 +207,8 @@ class VmExecCtrl2 {
 		var payloadBytes = childCount * 4 + CLOSURE_META_BYTES + captureCount * CLOSURE_SLOT_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
 
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(heap, captures);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				VmExecCtrl.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, curFnIdx, pc, op));
@@ -222,6 +223,7 @@ class VmExecCtrl2 {
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, he.message, curFnIdx, pc, op));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(closureRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {

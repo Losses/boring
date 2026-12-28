@@ -432,6 +432,59 @@ class VmSlabHeapTest {
 		}
 	}
 
+	static function testRm34bAndRm34d():Void {
+		var rmCfg = VmMemory.defaultConfig();
+		rmCfg.maxPages = 16;
+		rmCfg.maxIslandPages = 16;
+		var h = makeHeap(rmCfg);
+		if (h == null) {
+			return;
+		}
+		// RM-34d: writeChildSlot rejects TAG_ARENA_HANDLE (No-L3-in-L2)
+		var slotObj = mustAlloc(h, VmSlabHeap.OBJ_RECORD, 16, "rm34d composite");
+		expectErr(h.writeChildSlot(slotObj, 0, VmMemory.TAG_ARENA_HANDLE, 1, 1), SLAB_INVALID_REF, "RM-34d rejects TAG_ARENA_HANDLE in L2 slot");
+		expectErr(h.writeChildSlot(slotObj, 4, VmMemory.TAG_HEAP_REF, 0, 0), SLAB_OOB_ACCESS, "RM-34d rejects OOB child slot");
+		var child = mustAlloc(h, VmSlabHeap.OBJ_BYTES, 8, "rm34b shared child");
+		assertTrue(switch (h.writeChildSlot(slotObj, 0, VmMemory.TAG_HEAP_REF, child, 0)) { case Ok(v): v; case Err(_): false; }, "RM-34d allows TAG_HEAP_REF");
+		h.decRef(child);
+		h.decRef(slotObj);
+
+		// RM-34b: shared child (rc=2) + malformed dangling ref => zero partial free and rc restored
+		var liveChild = mustAlloc(h, VmSlabHeap.OBJ_BYTES, 8, "rm34b live child");
+		h.incRef(liveChild);
+		var badRoot = switch (h.alloc(VmSlabHeap.OBJ_RECORD, 12, VmSlabHeap.FLAG_HAS_CHILD_REFS, 3)) {
+			case Ok(r): r;
+			case Err(e):
+				assertTrue(false, "RM-34b alloc badRoot: " + e.message);
+				return;
+		};
+		h.writePayloadI32LE(badRoot, 0, liveChild);
+		h.writePayloadI32LE(badRoot, 4, liveChild);
+		var badRef = switch (VmMemory.encodeHeapRef32(h.cfg, 99, 0)) {
+			case Ok(r): r;
+			case Err(e):
+				assertTrue(false, "RM-34b encode badRef: " + e.message);
+				return;
+		};
+		h.writePayloadI32LE(badRoot, 8, badRef);
+		var beforeLive = h.liveObjects;
+		expectErr(h.decRef(badRoot), SLAB_FREED_PAGE, "RM-34b decRef fails on malformed child");
+		assertTrue(h.liveObjects == beforeLive, "RM-34b zero partial free on error");
+		assertTrue(switch (h.getRefCount(badRoot)) { case Ok(rc): rc == 1; case Err(_): false; }, "RM-34b badRoot rc rolled back to 1");
+		assertTrue(switch (h.getRefCount(liveChild)) { case Ok(rc): rc == 2; case Err(_): false; }, "RM-34b shared liveChild rc rolled back to 2");
+
+		// Clean up validly
+		h.writePayloadI32LE(badRoot, 8, VmSlabHeap.NULL_HEAP_REF);
+		var freed = switch (h.decRef(badRoot)) {
+			case Ok(n): n;
+			case Err(e):
+				assertTrue(false, "RM-34b clean decRef: " + e.message);
+				-1;
+		};
+		assertTrue(freed == 2, "RM-34b valid shared-child DAG freed both root and child (got " + freed + ")");
+		assertTrue(h.liveObjects == 0, "RM-34b liveObjects == 0 after cleanup");
+	}
+
 	public static function main():Void {
 		testSizeClassesAndAlignment();
 		testDualListAndBitmapSignBit();
@@ -440,6 +493,7 @@ class VmSlabHeapTest {
 		testLargePage();
 		testHysteresisShrink();
 		testNegativeSafety();
+		testRm34bAndRm34d();
 
 		Console.log("VmSlabHeapTest: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

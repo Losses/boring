@@ -500,11 +500,42 @@ class VmMemoryTest {
 		assertTrue(frameA.f64[9] == 0.0, "popped slot f64[9] zeroed");
 	}
 
+	static function testRm34aFreePageReleasesBytes():Void {
+		var cfg = VmMemory.defaultConfig();
+		cfg.maxPages = 4;
+		cfg.maxIslandPages = 4;
+		var vcfg = switch (VmMemory.validateConfig(cfg)) {
+			case Ok(v): v;
+			case Err(e):
+				assertTrue(false, "RM-34a validate cfg: " + e.message);
+				return;
+		};
+		var mem = new VmPagedMemory(vcfg);
+		var p = switch (mem.allocPage()) {
+			case Ok(id): id;
+			case Err(e):
+				assertTrue(false, "RM-34a allocPage: " + e.message);
+				return;
+		};
+		assertTrue(mem.pages[p] != null, "RM-34a backing page allocated");
+		assertTrue(switch (mem.freePage(p)) { case Ok(v): v; case Err(_): false; }, "RM-34a freePage succeeds");
+		assertTrue(mem.pages[p] == null, "RM-34a freePage releases backing Bytes slot to null");
+		var p2 = switch (mem.allocPage()) {
+			case Ok(id): id;
+			case Err(e):
+				assertTrue(false, "RM-34a realloc page: " + e.message);
+				return;
+		};
+		assertTrue(p2 == p, "RM-34a recycled page id reused");
+		assertTrue(mem.pages[p2] != null, "RM-34a backing Bytes reallocated on reuse");
+	}
+
 	public static function main():Void {
 		testConfigValidation();
 		testHeapRefEncoding();
 		testPagedLinearMemory();
 		testL1UnboxedSlots();
+		testRm34aFreePageReleasesBytes();
 
 		Console.log("VmMemoryTest SUMMARY: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

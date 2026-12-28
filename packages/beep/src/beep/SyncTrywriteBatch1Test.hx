@@ -606,7 +606,7 @@ class SyncTrywriteBatch1Test {
 			if (a.tag == VmMemory.TAG_HEAP_REF && h != null) {
 				switch (h.incRef(a.lo)) {
 					case Ok(_):
-					case Err(e): return Err(VmExec.makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, 0));
+					case Err(e): return Err({ code: VM_EXEC_HEAP_ERROR, message: e.message, fnIdx: 0, pc: 0, opcode: 0 });
 				}
 			}
 			return Ok(a);
@@ -1091,10 +1091,6 @@ class SyncTrywriteBatch1Test {
 		};
 	}
 
-	static function mkHeapRefSlot(ref:Int):VmSavedSlot {
-		return { tag: VmMemory.TAG_HEAP_REF, lo: ref, hi: 0, f64: 0.0 };
-	}
-
 	static function runWithVmAssertions(
 		fname:String,
 		prog:IrProgram,
@@ -1211,7 +1207,7 @@ class SyncTrywriteBatch1Test {
 					var top = VmExecCtrl.popSaved(res.slots);
 					if (!selectCalled || top == null || top.lo != 77) {
 						failed = failed + 1;
-						Console.log("FAIL " + fname + " [vm-assert]: expected Html.select called and ret=77");
+						Console.log("FAIL " + fname + " [vm-assert]: expected Html.select called and expected pick id");
 						return;
 					}
 					var lblFnIdx = findFnIdx(flatMod, "label");
@@ -1346,7 +1342,7 @@ class SyncTrywriteBatch1Test {
 						lblOut = "lblA=" + rLblA + ";lblP=" + rLblP + ";lblR=" + rLblR + ";zhA=" + rZhA + ";prioJ=" + rPrioJ;
 					}
 					passed = passed + 1;
-					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " htmlSelect=parity parity=" + lblOut + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " htmlSelect=parity parity=" + lblOut + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
 		}

@@ -516,7 +516,13 @@ class VmExecDeferTest {
 			pc: 0,
 			opcode: BbcWriter.OP_PANIC
 		};
-		var rep = VmDefer.unwindTrap(err, fn, locals, [], [], new VmSliceTable(), heap, slots, 0, true, ds, ar.table, ar.arenaId);
+		var repKept = VmDefer.unwindTrap(err, fn, locals, [], [], new VmSliceTable(), heap, slots, 0, true, ds, ar.table, ar.arenaId, false);
+		check(!repKept.arenaDropped, "RM-34c dropArenaOnTrap=false preserves arena");
+		checkEqInt(ar.table.liveCount(ar.arenaId), 2, "RM-34c arena still holds 2 entries when preserved");
+		checkEqInt(repKept.clearedDefers, 2, "RM-34c report clearedDefers == 2 when arena preserved");
+		switch (ds.push(0, 1, [])) { case Ok(_): case Err(_): }
+		switch (ds.push(0, 2, [])) { case Ok(_): case Err(_): }
+		var rep = VmDefer.unwindTrap(err, fn, locals, [], [], new VmSliceTable(), heap, slots, 0, true, ds, ar.table, ar.arenaId, true);
 		checkEqInt(rep.unwoundFrames, 1, "report unwoundFrames == 1");
 		checkEqInt(rep.clearedDefers, 2, "report clearedDefers == 2");
 		check(rep.arenaDropped, "report arenaDropped == true");

@@ -586,6 +586,18 @@ class VmSandboxMeter {
 		return this.nativeEpoch;
 	}
 
+	public inline function chargeFuelFast(units:Int):Bool {
+		if (units < 0 || units > this.fuel) {
+			return false;
+		}
+		this.fuel = this.fuel - units;
+		return true;
+	}
+
+	public inline function checkEpochFast():Bool {
+		return this.nativeEpoch == this.observedEpoch;
+	}
+
 	public function chargeFuel(units:Int):Result<Int, SandboxError> {
 		if (units < 0) {
 			return Err(makeErr(VM_INVALID_CONFIG, "fuel charge must be >= 0", units, 0));

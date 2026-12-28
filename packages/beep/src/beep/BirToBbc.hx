@@ -1,5 +1,6 @@
 package beep;
 
+import bir.BirMeta;
 import bir.BirVerify;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
@@ -210,6 +211,9 @@ class BirToBbc {
 	var currentFilePath:String;
 	var dataTables:Array<IrDataTable>;
 	var fnIndexByName:HashMap<String, Int>;
+	var instanceFnSet:HashMap<String, Bool>;
+	var currentClass:Null<IrClassDecl>;
+	var currentFnHasImplicitThis:Bool;
 	var fnSigSlotByIdx:Array<Int>;
 	var classByName:HashMap<String, IrClassDecl>;
 	var ifaceByName:HashMap<String, IrClassDecl>;
@@ -258,6 +262,9 @@ class BirToBbc {
 		this.currentFilePath = "";
 		this.dataTables = [];
 		this.fnIndexByName = new HashMap<String, Int>();
+		this.instanceFnSet = new HashMap<String, Bool>();
+		this.currentClass = null;
+		this.currentFnHasImplicitThis = false;
 		this.fnSigSlotByIdx = [];
 		this.classByName = new HashMap<String, IrClassDecl>();
 		this.ifaceByName = new HashMap<String, IrClassDecl>();
@@ -400,6 +407,7 @@ class BirToBbc {
 						switch (f.kind) {
 							case IFKMethod(_):
 								var full = cls.fullName + "." + f.name;
+								instanceFnSet.set(full, true);
 								if (!fnIndexByName.exists(full)) {
 									fnIndexByName.set(full, nextFnPreIdx);
 									nextFnPreIdx = nextFnPreIdx + 1;
@@ -565,6 +573,8 @@ class BirToBbc {
 		recordSmap(BbcWriter.SMAP_DECL, dIdx, cls.span);
 		addSig(BbcWriter.SIG_TYPE, cls.fullName, cls.reprRole == RRTopLevel ? "module" : "record");
 
+		var prevClass = currentClass;
+		currentClass = cls;
 		var fi = 0;
 		while (fi < cls.fields.length) {
 			var f = cls.fields[fi];
@@ -572,11 +582,12 @@ class BirToBbc {
 				case IFKVar(_, _):
 					addSig(BbcWriter.SIG_FIELD, cls.fullName + "." + f.name, formatIrType(f.ty));
 				case IFKMethod(fn):
-					emitIrFunc(cls.fullName + "." + f.name, fn, f.isPublic);
+					emitIrFunc(cls.fullName + "." + f.name, fn, f.isPublic, null, true);
 			}
-			if (emitErr != null) return;
+			if (emitErr != null) { currentClass = prevClass; return; }
 			fi = fi + 1;
 		}
+		currentClass = prevClass;
 
 		var si = 0;
 		while (si < cls.statics.length) {
@@ -637,7 +648,7 @@ class BirToBbc {
 		}
 	}
 
-	function emitIrFunc(fullName:String, fn:IrFunc, isPub:Bool, capturedVars:Null<Array<IrVar>> = null):Int {
+	function emitIrFunc(fullName:String, fn:IrFunc, isPub:Bool, capturedVars:Null<Array<IrVar>> = null, isInstanceMethod:Bool = false):Int {
 		if (fn.flowFrame != null) {
 			setError("UNSUPPORTED_ASYNC_FLOW", "async FlowFrame function cannot be emitted in sync BirToBbc: " + fullName, fn.span);
 			return -1;
@@ -666,6 +677,12 @@ class BirToBbc {
 		var slotByVarId = new HashMap<Int, Int>();
 		var nextSlot = 0;
 		var inoutMask = 0;
+		var prevHasImplicitThis = currentFnHasImplicitThis;
+		currentFnHasImplicitThis = isInstanceMethod;
+		if (isInstanceMethod && (fn.args.length == 0 || (fn.args[0].name != "this" && fn.args[0].name != "self"))) {
+			// Reserve local slot 0 for implicit `this` receiver.
+			nextSlot = 1;
+		}
 
 		if (capturedVars != null) {
 			var capList:Array<IrVar> = capturedVars;
@@ -715,6 +732,7 @@ class BirToBbc {
 			cbByte(code, BbcWriter.OP_CONST_UNIT);
 			cbByte(code, BbcWriter.OP_RETURN_EXPR);
 		}
+		currentFnHasImplicitThis = prevHasImplicitThis;
 
 		if (emitErr != null) return -1;
 
@@ -753,7 +771,7 @@ class BirToBbc {
 		smapStmtCounter = smapStmtCounter + 1;
 		switch (expr.kind) {
 			case EConst(c):
-				lowerConst(c, expr.floatRole, code);
+				lowerConst(c, expr.floatRole, expr.span, code);
 			case ELocal(v):
 				var slot = allocSlot(v.id);
 				cbByte(code, BbcWriter.OP_LOCAL_GET);
@@ -1229,7 +1247,7 @@ class BirToBbc {
 		}
 	}
 
-	function lowerConst(c:IrConst, floatRole:FloatRole, code:BbCodeBuf):Void {
+	function lowerConst(c:IrConst, floatRole:FloatRole, span:IrSpan, code:BbCodeBuf):Void {
 		switch (c) {
 			case ICInt(v):
 				cbByte(code, BbcWriter.OP_CONST_I32);
@@ -1250,8 +1268,22 @@ class BirToBbc {
 			case ICBool(b):
 				cbByte(code, BbcWriter.OP_CONST_BOOL);
 				cbByte(code, b ? 1 : 0);
-			case ICNull | ICThis | ICSuper:
+			case ICNull:
 				cbByte(code, BbcWriter.OP_CONST_UNIT);
+			case ICThis:
+				if (!currentFnHasImplicitThis) {
+					setError("INVALID_THIS", "this referenced outside instance method", span);
+					return;
+				}
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, 0);
+			case ICSuper:
+				if (currentClass == null || currentClass.superClass == null) {
+					setError("INVALID_SUPER", "super referenced without base class", span);
+					return;
+				}
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, 0);
 		}
 	}
 
@@ -1587,6 +1619,43 @@ class BirToBbc {
 			case _:
 		}
 
+		var pushRecvFirst = false;
+		var callArgCount = args.length;
+		var preResolvedRecv:Null<IrExpr> = null;
+		var preResolvedFnIdx:Null<Int> = null;
+		var preResolvedRecvName:Null<String> = null;
+		switch (callee.kind) {
+			case EField(recv, fieldName, _):
+				var isSuperRecv = switch (recv.kind) { case EConst(ICSuper): true; case _: false; };
+				var recvName:Null<String> = if (isSuperRecv) {
+					if (currentClass != null && currentClass.superClass != null) {
+						switch (currentClass.superClass) {
+							case TClass(sn, _): sn;
+							case _: null;
+						}
+					} else {
+						setError("INVALID_SUPER", "super method call without base class: " + fieldName, span);
+						return;
+					}
+				} else {
+					resolveReceiverTypeName(recv);
+				};
+				preResolvedRecvName = recvName;
+				if (recvName != null) {
+					var rn:String = recvName;
+					var qualKey = rn + "." + fieldName;
+					preResolvedFnIdx = fnIndexByName.get(qualKey);
+					if (preResolvedFnIdx != null && instanceFnSet.exists(qualKey)) {
+						pushRecvFirst = true;
+						preResolvedRecv = recv;
+						callArgCount = args.length + 1;
+					}
+				}
+			case _:
+		}
+		if (pushRecvFirst && preResolvedRecv != null) {
+			lowerExpr(preResolvedRecv, code, allocSlot, loopDepth);
+		}
 		var ai = 0;
 		while (ai < args.length) {
 			lowerExpr(args[ai], code, allocSlot, loopDepth);
@@ -1594,24 +1663,18 @@ class BirToBbc {
 		}
 		var callKind = BbcWriter.CALL_DIRECT;
 		switch (callee.kind) {
-			case EField(recv, fieldName, _):
-				var recvName = resolveReceiverTypeName(recv);
-				var resolvedIdx:Null<Int> = null;
-				if (recvName != null) {
-					var rn:String = recvName;
-					resolvedIdx = fnIndexByName.get(rn + "." + fieldName);
-				}
-				if (resolvedIdx == null) {
+			case EField(_, fieldName, _):
+				if (preResolvedFnIdx == null) {
 					switch (callee.ty) {
 						case TFn(_, _):
 							callKind = BbcWriter.CALL_INDIRECT;
 							lowerExpr(callee, code, allocSlot, loopDepth);
 						case _:
-							setError("UNRESOLVED_CALLEE", "unresolved qualified callee: " + (recvName != null ? recvName + "." : "") + fieldName, span);
+							setError("UNRESOLVED_CALLEE", "unresolved qualified callee: " + (preResolvedRecvName != null ? preResolvedRecvName + "." : "") + fieldName, span);
 							return;
 					}
 				} else {
-					var fnIdx:Int = resolvedIdx;
+					var fnIdx:Int = preResolvedFnIdx;
 					cbByte(code, BbcWriter.OP_LAMBDA);
 					cbByte(code, BbcWriter.LAMBDA_FN_REF);
 					cbU32LE(code, fnIdx);
@@ -1636,7 +1699,7 @@ class BirToBbc {
 		}
 		cbByte(code, BbcWriter.OP_CALL);
 		cbByte(code, callKind);
-		cbU32LE(code, args.length);
+		cbU32LE(code, callArgCount);
 		cbU32LE(code, 0);
 	}
 
@@ -1841,10 +1904,17 @@ class BirToBbc {
 	}
 
 	function lowerMetaExpr(metaName:String, inner:IrExpr, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
-		if (metaName == "beep.panic") {
+		if (metaName == BirMeta.PANIC) {
 			lowerExpr(inner, code, allocSlot, loopDepth);
 			cbByte(code, BbcWriter.OP_PANIC);
-		} else if (metaName == "beep.dropLocal") {
+		} else if (metaName == BirMeta.PANIC_ARITH) {
+			// Checked arithmetic fault boundary preserves trap semantics.
+			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+			cbByte(code, BbcWriter.FAULT_ENTER);
+			lowerExpr(inner, code, allocSlot, loopDepth);
+			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+			cbByte(code, BbcWriter.FAULT_EXIT);
+		} else if (metaName == BirMeta.DROP_LOCAL) {
 			switch (inner.kind) {
 				case ELocal(v):
 					cbByte(code, BbcWriter.OP_DROP_LOCAL);
@@ -1852,7 +1922,7 @@ class BirToBbc {
 				case _:
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
-		} else if (metaName == "beep.moveLocal") {
+		} else if (metaName == BirMeta.MOVE_LOCAL) {
 			switch (inner.kind) {
 				case ELocal(v):
 					cbByte(code, BbcWriter.OP_MOVE_LOCAL);
@@ -1860,7 +1930,7 @@ class BirToBbc {
 				case _:
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
-		} else if (metaName == "beep.faultBoundary") {
+		} else if (metaName == BirMeta.FAULT_BOUNDARY) {
 			// Flat .bbc wire protocol: u8 FAULT_ENTER, body, u8 FAULT_EXIT.
 			// On recoverable fault, VM pushes i32 fault code and jumps to exitPc + 1.
 			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
@@ -1868,7 +1938,7 @@ class BirToBbc {
 			lowerExpr(inner, code, allocSlot, loopDepth);
 			cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
 			cbByte(code, BbcWriter.FAULT_EXIT);
-		} else if (metaName == "beep.decimal128") {
+		} else if (metaName == BirMeta.DECIMAL128) {
 			switch (inner.kind) {
 				case EConst(ICString(s)):
 					cbByte(code, BbcWriter.OP_CONST_DECIMAL128);
@@ -1877,7 +1947,7 @@ class BirToBbc {
 				case _:
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
-		} else if (metaName == "beep.matchVariant") {
+		} else if (metaName == BirMeta.MATCH_VARIANT || metaName == BirMeta.MATCH_VARIANT_PARAM) {
 			switch (inner.kind) {
 				case EEnumIndex(valExpr):
 					lowerExpr(valExpr, code, allocSlot, loopDepth);
@@ -1890,7 +1960,7 @@ class BirToBbc {
 				case _:
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
-		} else if (metaName == "beep.propagate") {
+		} else if (metaName == BirMeta.PROPAGATE) {
 			switch (inner.kind) {
 				case EIf(cond, thenB, elseB):
 					lowerPropagateCond(cond, code, allocSlot, loopDepth);
@@ -1915,7 +1985,7 @@ class BirToBbc {
 				case _:
 					lowerExpr(inner, code, allocSlot, loopDepth);
 			}
-		} else if (metaName == "beep.defer") {
+		} else if (metaName == BirMeta.DEFER) {
 			// Defer body is already emitted in LIFO order at every exit site by TyperLowerSync.
 			// Emit unit at the registration point so the body does not execute early.
 			cbByte(code, BbcWriter.OP_CONST_UNIT);

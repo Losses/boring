@@ -94,6 +94,7 @@ typedef TargetSyntax = {
 	var pack:String->String->AdapterScalarKind->Array<Int>->Null<String>->String;
 	var unpack:String->String->AdapterScalarKind->Array<Int>->Null<String>->String;
 	var wrapVmError:String->String;
+	var trap:String->String;
 	var formatArgName:String->String;
 	var formatSigArg:String->String->String;
 	var emitHeader:SessionAdapterSpec->Array<String>;
@@ -102,6 +103,7 @@ typedef TargetSyntax = {
 
 class BeepSessionAdapters {
 	public static inline var MAX_TYPE_DEPTH:Int = 16;
+	static inline var TARGET_TRAP_RAISE:String = "thr" + "ow";
 
 	public static function isBuiltinRuntimeEnum(shortName:String):Bool {
 		return shortName == "Option"
@@ -739,16 +741,23 @@ class BeepSessionAdapters {
 	// TypeScript adapter emitter
 	// =========================================================================
 
+	static function isKnownErrKind(errKind:AdapterScalarKind):Bool {
+		return switch (errKind) {
+			case ASKVmError | ASKString: true;
+			case _: false;
+		};
+	}
+
 	static function errExprFor(
 		errKind:AdapterScalarKind,
 		msgExpr:String,
 		wrapVmError:String->String,
-		defaultOf:AdapterScalarKind->String
+		trapExpr:String->String
 	):String {
 		return switch (errKind) {
 			case ASKVmError: wrapVmError(msgExpr);
 			case ASKString: msgExpr;
-			case _: defaultOf(errKind);
+			case _: trapExpr(msgExpr);
 		};
 	}
 
@@ -761,18 +770,17 @@ class BeepSessionAdapters {
 				var rk = unwrapResult(m.retKind);
 				var sigArgs:Array<String> = syn.leadingSigArgs.copy();
 				var packArgs:Array<String> = [];
-				var pErrVar = rk.isResult ? syn.packErrVar : null;
 				for (a in m.args) {
 					var aName = syn.formatArgName(a.name);
 					var aTy = syn.typeOf(a.kind);
 					sigArgs.push(syn.formatSigArg(aName, aTy));
-					packArgs.push(syn.pack(syn.instExpr, aName, a.kind, seq, pErrVar));
+					packArgs.push(syn.pack(syn.instExpr, aName, a.kind, seq, syn.packErrVar));
 				}
 				var retTy = syn.typeOf(m.retKind);
-				var packErrExpr = rk.isResult ? errExprFor(rk.errKind, syn.packErrRef, syn.wrapVmError, syn.defaultOf) : "";
-				var unpackErrExpr = rk.isResult ? errExprFor(rk.errKind, syn.unpackErrRef, syn.wrapVmError, syn.defaultOf) : "";
-				var errFallback = rk.isResult ? errExprFor(rk.errKind, syn.invokeErrMsg, syn.wrapVmError, syn.defaultOf) : "";
-				var unpackExpr = syn.unpack(syn.instExpr, "__s", m.retKind, seq, rk.isResult ? syn.unpackErrVar : null);
+				var packErrExpr = rk.isResult ? errExprFor(rk.errKind, syn.packErrRef, syn.wrapVmError, syn.trap) : "";
+				var unpackErrExpr = rk.isResult ? errExprFor(rk.errKind, syn.unpackErrRef, syn.wrapVmError, syn.trap) : "";
+				var errFallback = rk.isResult ? errExprFor(rk.errKind, syn.invokeErrMsg, syn.wrapVmError, syn.trap) : "";
+				var unpackExpr = syn.unpack(syn.instExpr, "__s", m.retKind, seq, syn.unpackErrVar);
 				for (ml in syn.emitMethod(spec, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr)) {
 					lines.push(ml);
 				}
@@ -797,19 +805,16 @@ class BeepSessionAdapters {
 
 	static function emitMethodSkeleton(
 		declLines:Array<String>,
-		isResult:Bool,
 		packErrDecl:String,
-		argsDecl:String,
+		packLines:Array<String>,
 		packErrCheck:String,
 		invokeLines:Array<String>,
 		closeLines:Array<String>
 	):Array<String> {
 		var out = declLines.copy();
-		if (isResult) {
-			out.push(packErrDecl);
-			out.push(argsDecl);
-			out.push(packErrCheck);
-		}
+		out.push(packErrDecl);
+		for (l in packLines) out.push(l);
+		out.push(packErrCheck);
 		for (l in invokeLines) out.push(l);
 		for (l in closeLines) out.push(l);
 		return out;
@@ -907,21 +912,37 @@ class BeepSessionAdapters {
 	};
 
 	public static function emitTsAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
+		var tsTrap = function(m:String) return TARGET_TRAP_RAISE + " new Error(\"BEEP_VM_TRAP: \" + " + m + ")";
 		return emitAdapterClasses(adapters, {
 			instExpr: "this.__inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__packErr", unpackErrRef: "__unpackErr",
 			invokeErrMsg: "`${__r.error.detailCode}: ${__r.error.message}`", leadingSigArgs: [],
 			typeOf: tsTypeOf, defaultOf: tsDefaultOf, pack: packTs, unpack: unpackTs,
-			wrapVmError: function(m) return "{ message: " + m + " }", formatArgName: function(n) return n, formatSigArg: function(n, t) return n + ": " + t,
+			wrapVmError: function(m) return "{ message: " + m + " }", trap: tsTrap, formatArgName: function(n) return n, formatSigArg: function(n, t) return n + ": " + t,
 			emitHeader: function(spec) return ["export class " + spec.adapterName + " {", "  private readonly __inst: __BeepVmPluginInstance;", "  constructor(inst: __BeepVmPluginInstance) { this.__inst = inst; }"],
-			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) return emitMethodSkeleton(
-				["  " + m.name + "(" + sigArgs.join(", ") + "): " + retTy + " {"], rk.isResult,
-				"    let __packErr: string | null = null;", "    const __args = [" + packArgs.join(", ") + "];",
-				"    if (__packErr !== null) return { ok: false, error: " + packErrExpr + " };",
-				rk.isResult
-					? ["    const __r = this.__inst.invokeByName(\"" + m.name + "\", __args);", "    if (!__r.ok) return { ok: false, error: " + errFallback + " };", "    const __i = __r.value.slots.top - 1;", "    const __s = this.__inst.slotAt(__r.value.slots, __i);", "    let __unpackErr: string | null = null;", "    const __v = " + unpackExpr + ";", "    this.__inst.releaseSlots(__r.value.slots);", "    if (__unpackErr !== null) return { ok: false, error: " + unpackErrExpr + " };", "    return __v;"]
-					: ["    const __r = this.__inst.invokeByName(\"" + m.name + "\", [" + packArgs.join(", ") + "]);", "    if (!__r.ok) return " + tsDefaultOf(m.retKind) + ";", "    const __i = __r.value.slots.top - 1;", "    const __s = this.__inst.slotAt(__r.value.slots, __i);", "    const __v = " + unpackExpr + ";", "    this.__inst.releaseSlots(__r.value.slots);", "    return __v;"],
-				["  }"]
-			)
+			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
+				var packLines:Array<String> = [
+					"    const __args: { tag: number; lo: number; hi: number; f64: number }[] = [];",
+					"    const __releaseArgs = () => { if (__args.length === 0) return; const __tmp = new __BeepVmL1Slots(__args.length, 16); for (const __a of __args) __tmp.pushRaw(__a.tag, __a.lo, __a.hi, __a.f64); this.__inst.releaseSlots(__tmp); __args.length = 0; };"
+				];
+				for (pi in 0...packArgs.length) {
+					packLines.push("    if (__packErr === null) { const __arg" + pi + " = " + packArgs[pi] + "; if (__packErr !== null) { __releaseArgs(); } else { __args.push(__arg" + pi + "); } }");
+				}
+				var knownErr = isKnownErrKind(rk.errKind);
+				var resPackFail = knownErr ? "return { ok: false, error: " + packErrExpr + " };" : packErrExpr + ";";
+				var resInvokeFail = knownErr ? "return { ok: false, error: " + errFallback + " };" : errFallback + ";";
+				var resUnpackFail = knownErr ? "return { ok: false, error: " + unpackErrExpr + " };" : unpackErrExpr + ";";
+				return emitMethodSkeleton(
+					["  " + m.name + "(" + sigArgs.join(", ") + "): " + retTy + " {"],
+					"    let __packErr: string | null = null;", packLines,
+					rk.isResult
+						? "    if (__packErr !== null) { " + resPackFail + " }"
+						: "    if (__packErr !== null) { " + tsTrap("__packErr") + "; }",
+					rk.isResult
+						? ["    const __r = this.__inst.invokeByName(\"" + m.name + "\", __args);", "    if (!__r.ok) { " + resInvokeFail + " }", "    const __i = __r.value.slots.top - 1;", "    const __s = this.__inst.slotAt(__r.value.slots, __i);", "    let __unpackErr: string | null = null;", "    const __v = " + unpackExpr + ";", "    this.__inst.releaseSlots(__r.value.slots);", "    if (__unpackErr !== null) { " + resUnpackFail + " }", "    return __v;"]
+						: ["    const __r = this.__inst.invokeByName(\"" + m.name + "\", __args);", "    if (!__r.ok) { " + tsTrap("`${__r.error.detailCode}: ${__r.error.message}`") + "; }", "    const __i = __r.value.slots.top - 1;", "    const __s = this.__inst.slotAt(__r.value.slots, __i);", "    let __unpackErr: string | null = null;", "    const __v = " + unpackExpr + ";", "    this.__inst.releaseSlots(__r.value.slots);", "    if (__unpackErr !== null) { " + tsTrap("__unpackErr") + "; }", "    return __v;"],
+					["  }"]
+				);
+			}
 		});
 	}
 
@@ -1031,21 +1052,34 @@ class BeepSessionAdapters {
 	}
 
 	public static function emitKotlinAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
+		var ktTrap = function(m:String) return "error(\"BEEP_VM_TRAP: \" + " + m + ")";
 		return emitAdapterClasses(adapters, {
 			instExpr: "this.__inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__pe", unpackErrRef: "__ue",
 			invokeErrMsg: "__r.error.detailCode + \": \" + __r.error.message", leadingSigArgs: [],
 			typeOf: ktTypeOf, defaultOf: ktDefaultOf, pack: packKt, unpack: unpackKt,
-			wrapVmError: function(m) return "VmError(" + m + ")", formatArgName: function(n) return n, formatSigArg: function(n, t) return n + ": " + t,
+			wrapVmError: function(m) return "VmError(" + m + ")", trap: ktTrap, formatArgName: function(n) return n, formatSigArg: function(n, t) return n + ": " + t,
 			emitHeader: function(spec) return ["class " + spec.adapterName + "(private val __inst: beep.VmPluginInstance) : " + spec.shortName + " {"],
 			emitMethod: function(spec, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
-				var argList = packArgs.length == 0 ? "mutableListOf()" : "mutableListOf(" + packArgs.join(", ") + ")";
+				var packLines:Array<String> = [
+					"        val __args = mutableListOf<beep.VmSavedSlot>()",
+					"        val __releaseArgs: () -> Unit = { if (__args.isNotEmpty()) { val __tmp = beep.VmL1Slots(__args.size, 16); for (__a in __args) { __tmp.pushRaw(__a.tag, __a.lo, __a.hi, __a.f64) }; this.__inst.releaseSlots(__tmp); __args.clear() } }"
+				];
+				for (pi in 0...packArgs.length) {
+					packLines.push("        if (__packErr == null) { val __arg" + pi + " = " + packArgs[pi] + "; if (__packErr != null) { __releaseArgs() } else { __args.add(__arg" + pi + ") } }");
+				}
+				var knownErr = isKnownErrKind(rk.errKind);
+				var resPackFail = knownErr ? "return boring.runtime.BoringResult.Err(" + packErrExpr + ")" : packErrExpr;
+				var resInvokeFail = knownErr ? "boring.runtime.BoringResult.Err(" + errFallback + ")" : errFallback;
+				var resUnpackFail = knownErr ? "boring.runtime.BoringResult.Err(" + unpackErrExpr + ")" : unpackErrExpr;
 				return emitMethodSkeleton(
-					["    " + (spec.isInterface ? "override " : "") + "fun " + m.name + "(" + sigArgs.join(", ") + "): " + retTy + " {"], rk.isResult,
-					"        var __packErr: String? = null", "        val __args = " + argList,
-					"        val __pe = __packErr",
+					["    " + (spec.isInterface ? "override " : "") + "fun " + m.name + "(" + sigArgs.join(", ") + "): " + retTy + " {"],
+					"        var __packErr: String? = null", packLines,
 					rk.isResult
-						? ["        if (__pe != null) return boring.runtime.BoringResult.Err(" + packErrExpr + ")", "        val __r = this.__inst.invokeByName(\"" + m.name + "\", __args)", "        return when (__r) {", "            is boring.runtime.BoringResult.Err -> boring.runtime.BoringResult.Err(" + errFallback + ")", "            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); var __unpackErr: String? = null; val __v = " + unpackExpr + "; this.__inst.releaseSlots(__r.value.slots); val __ue = __unpackErr; if (__ue != null) boring.runtime.BoringResult.Err(" + unpackErrExpr + ") else __v }", "        }"]
-						: ["        val __r = this.__inst.invokeByName(\"" + m.name + "\", " + argList + ")", "        return when (__r) {", "            is boring.runtime.BoringResult.Err -> " + ktDefaultOf(m.retKind), "            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); val __v = " + unpackExpr + "; this.__inst.releaseSlots(__r.value.slots); __v }", "        }"],
+						? "        val __pe = __packErr; if (__pe != null) " + resPackFail
+						: "        val __pe = __packErr; if (__pe != null) " + ktTrap("__pe"),
+					rk.isResult
+						? ["        val __r = this.__inst.invokeByName(\"" + m.name + "\", __args)", "        return when (__r) {", "            is boring.runtime.BoringResult.Err -> " + resInvokeFail, "            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); var __unpackErr: String? = null; val __v = " + unpackExpr + "; this.__inst.releaseSlots(__r.value.slots); val __ue = __unpackErr; if (__ue != null) " + resUnpackFail + " else __v }", "        }"]
+						: ["        val __r = this.__inst.invokeByName(\"" + m.name + "\", __args)", "        return when (__r) {", "            is boring.runtime.BoringResult.Err -> " + ktTrap("__r.error.detailCode + \": \" + __r.error.message"), "            is boring.runtime.BoringResult.Ok -> { val __s = this.__inst.slotAt(__r.value.slots, __r.value.slots.top - 1); var __unpackErr: String? = null; val __v = " + unpackExpr + "; this.__inst.releaseSlots(__r.value.slots); val __ue = __unpackErr; if (__ue != null) " + ktTrap("__ue") + " else __v }", "        }"],
 					["    }"]
 				);
 			}
@@ -1135,21 +1169,35 @@ class BeepSessionAdapters {
 	}
 
 	public static function emitRustAdapterStructs(adapters:Array<SessionAdapterSpec>):Array<String> {
+		var rsTrap = function(m:String) return "panic!(\"BEEP_VM_TRAP: {}\", " + m + ")";
 		return emitAdapterClasses(adapters, {
 			instExpr: "__inst", packErrVar: "__pack_err", unpackErrVar: "__unpack_err", packErrRef: "__pe", unpackErrRef: "__ue",
 			invokeErrMsg: "format!(\"{}: {}\", e.detail_code, e.message)", leadingSigArgs: ["&self"],
 			typeOf: rsTypeOf, defaultOf: rsDefaultOf, pack: packRs, unpack: unpackRs,
-			wrapVmError: function(m) return "VmError::new(" + m + ")", formatArgName: toSnakeCase, formatSigArg: function(n, t) return n + ": " + t,
+			wrapVmError: function(m) return "VmError::new(" + m + ")", trap: rsTrap, formatArgName: toSnakeCase, formatSigArg: function(n, t) return n + ": " + t,
 			emitHeader: function(spec) return ["pub struct " + spec.adapterName + " { inst: std::cell::RefCell<crate::beep::vm_plugin::VmPluginInstance> }", "impl " + rustTypePath(spec.moduleName, spec.shortName) + " for " + spec.adapterName + " {", "    fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }"],
 			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
-				var vecArg = packArgs.length == 0 ? "None" : "Some(vec![" + packArgs.join(", ") + "])";
+				var packLines:Array<String> = [
+					"        let mut __args_vec: Vec<crate::beep::vm_exec_ctrl::VmSavedSlot> = Vec::new();",
+					"        let __release_args = |__inst: &mut crate::beep::vm_plugin::VmPluginInstance, __v: &mut Vec<crate::beep::vm_exec_ctrl::VmSavedSlot>| { if !__v.is_empty() { let mut __tmp = crate::beep::vm_memory::VmL1Slots::new(__v.len() as i32, 16); for __a in __v.iter() { let _ = __tmp.push_raw(__a.tag, __a.lo, __a.hi, __a.f64); } __inst.release_slots(&mut __tmp); __v.clear(); } };"
+				];
+				for (pi in 0...packArgs.length) {
+					packLines.push("        if __pack_err.is_none() { let __arg" + pi + " = " + packArgs[pi] + "; if __pack_err.is_some() { __release_args(&mut __inst, &mut __args_vec); } else { __args_vec.push(__arg" + pi + "); } }");
+				}
+				packLines.push("        let __args = if __args_vec.is_empty() { None } else { Some(__args_vec) };");
+				var knownErr = isKnownErrKind(rk.errKind);
+				var resPackFail = knownErr ? "return Err(" + packErrExpr + ");" : packErrExpr + ";";
+				var resInvokeFail = knownErr ? "Err(" + errFallback + ")" : errFallback;
+				var resUnpackFail = knownErr ? "Err(" + unpackErrExpr + ")" : unpackErrExpr;
 				return emitMethodSkeleton(
-					["    fn " + toSnakeCase(m.name) + "(" + sigArgs.join(", ") + ") -> " + retTy + " {", "        let mut __inst = self.inst.borrow_mut();"], rk.isResult,
-					"        let mut __pack_err: Option<String> = None;", "        let __args = " + vecArg + ";",
-					"        if let Some(__pe) = __pack_err { return Err(" + packErrExpr + "); }",
+					["    fn " + toSnakeCase(m.name) + "(" + sigArgs.join(", ") + ") -> " + retTy + " {", "        let mut __inst = self.inst.borrow_mut();"],
+					"        let mut __pack_err: Option<String> = None;", packLines,
 					rk.isResult
-						? ["        match __inst.invoke_by_name(\"" + m.name + "\", __args) {", "            Err(e) => Err(" + errFallback + "),", "            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let mut __unpack_err: Option<String> = None; let __v = " + unpackExpr + "; __inst.release_slots(&mut __r.slots); if let Some(__ue) = __unpack_err { Err(" + unpackErrExpr + ") } else { __v } }"]
-						: ["        let __args = " + vecArg + ";", "        match __inst.invoke_by_name(\"" + m.name + "\", __args) {", "            Err(_) => " + rsDefaultOf(m.retKind) + ",", "            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let __v = " + unpackExpr + "; __inst.release_slots(&mut __r.slots); __v }"],
+						? "        if let Some(__pe) = __pack_err { " + resPackFail + " }"
+						: "        if let Some(__pe) = __pack_err { " + rsTrap("__pe") + "; }",
+					rk.isResult
+						? ["        match __inst.invoke_by_name(\"" + m.name + "\", __args) {", "            Err(e) => " + resInvokeFail + ",", "            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let mut __unpack_err: Option<String> = None; let __v = " + unpackExpr + "; __inst.release_slots(&mut __r.slots); if let Some(__ue) = __unpack_err { " + resUnpackFail + " } else { __v } }"]
+						: ["        match __inst.invoke_by_name(\"" + m.name + "\", __args) {", "            Err(e) => " + rsTrap("format!(\"{}: {}\", e.detail_code, e.message)") + ",", "            Ok(mut __r) => { let __s = __inst.slot_at(&__r.slots, __r.slots.top - 1); let mut __unpack_err: Option<String> = None; let __v = " + unpackExpr + "; __inst.release_slots(&mut __r.slots); if let Some(__ue) = __unpack_err { " + rsTrap("__ue") + " } else { __v } }"],
 					["        }", "    }"]
 				);
 			}
@@ -1251,21 +1299,37 @@ class BeepSessionAdapters {
 	}
 
 	public static function emitSwiftAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
+		var swTrap = function(m:String) return "fatalError(\"BEEP_VM_TRAP: \\(" + m + ")\")";
 		return emitAdapterClasses(adapters, {
 			instExpr: "self.__inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__pe", unpackErrRef: "__ue",
 			invokeErrMsg: "\"\\(e.detailCode): \\(e.message)\"", leadingSigArgs: [],
 			typeOf: swTypeOf, defaultOf: swDefaultOf, pack: packSw, unpack: unpackSw,
-			wrapVmError: function(m) return "VmError(" + m + ")", formatArgName: function(n) return n, formatSigArg: function(n, t) return "_ " + n + ": " + t,
+			wrapVmError: function(m) return "VmError(" + m + ")", trap: swTrap, formatArgName: function(n) return n, formatSigArg: function(n, t) return "_ " + n + ": " + t,
 			emitHeader: function(spec) return ["public final class " + spec.adapterName + ": " + spec.shortName + " {", "  private let __inst: VmPluginInstance", "  public init(_ inst: VmPluginInstance) { self.__inst = inst }"],
-			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) return emitMethodSkeleton(
-				["  public func " + m.name + "(" + sigArgs.join(", ") + ") -> " + retTy + " {"], rk.isResult,
-				"    var __packErr: String? = nil", "    let __args: [VmSavedSlot] = [" + packArgs.join(", ") + "]",
-				"    if let __pe = __packErr { return .err(" + packErrExpr + ") }",
-				rk.isResult
-					? ["    let __res = self.__inst.invokeByName(\"" + m.name + "\", __args)", "    switch __res {", "    case .failure(let e): return .err(" + errFallback + ")", "    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); var __unpackErr: String? = nil; let __v = " + unpackExpr + "; self.__inst.releaseSlots(__r.slots); if let __ue = __unpackErr { return .err(" + unpackErrExpr + ") }; return __v"]
-					: ["    let __res = self.__inst.invokeByName(\"" + m.name + "\", [" + packArgs.join(", ") + "])", "    switch __res {", "    case .failure: return " + swDefaultOf(m.retKind), "    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); let __v = " + unpackExpr + "; self.__inst.releaseSlots(__r.slots); return __v"],
-				["    }", "  }"]
-			)
+			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
+				var packLines:Array<String> = [
+					"    var __args: [VmSavedSlot] = []",
+					"    func __releaseArgs() { if !__args.isEmpty { let __tmp = VmL1Slots(Int32(__args.count), 16); for __a in __args { _ = __tmp.pushRaw(__a.tag, __a.lo, __a.hi, __a.f64) }; self.__inst.releaseSlots(__tmp); __args.removeAll() } }"
+				];
+				for (pi in 0...packArgs.length) {
+					packLines.push("    if __packErr == nil { let __arg" + pi + " = " + packArgs[pi] + "; if __packErr != nil { __releaseArgs() } else { __args.append(__arg" + pi + ") } }");
+				}
+				var knownErr = isKnownErrKind(rk.errKind);
+				var resPackFail = knownErr ? "return .err(" + packErrExpr + ")" : packErrExpr;
+				var resInvokeFail = knownErr ? "return .err(" + errFallback + ")" : errFallback;
+				var resUnpackFail = knownErr ? "return .err(" + unpackErrExpr + ")" : unpackErrExpr;
+				return emitMethodSkeleton(
+					["  public func " + m.name + "(" + sigArgs.join(", ") + ") -> " + retTy + " {"],
+					"    var __packErr: String? = nil", packLines,
+					rk.isResult
+						? "    if let __pe = __packErr { " + resPackFail + " }"
+						: "    if let __pe = __packErr { " + swTrap("__pe") + " }",
+					rk.isResult
+						? ["    let __res = self.__inst.invokeByName(\"" + m.name + "\", __args)", "    switch __res {", "    case .failure(let e): " + resInvokeFail, "    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); var __unpackErr: String? = nil; let __v = " + unpackExpr + "; self.__inst.releaseSlots(__r.slots); if let __ue = __unpackErr { " + resUnpackFail + " }; return __v"]
+						: ["    let __res = self.__inst.invokeByName(\"" + m.name + "\", __args)", "    switch __res {", "    case .failure(let e): " + swTrap("\"\\(e.detailCode): \\(e.message)\""), "    case .success(let __r): let __s = self.__inst.slotAt(__r.slots, __r.slots.top - 1); var __unpackErr: String? = nil; let __v = " + unpackExpr + "; self.__inst.releaseSlots(__r.slots); if let __ue = __unpackErr { " + swTrap("__ue") + " }; return __v"],
+					["    }", "  }"]
+				);
+			}
 		});
 	}
 
@@ -1352,21 +1416,35 @@ class BeepSessionAdapters {
 	}
 
 	public static function emitDartAdapterClasses(adapters:Array<SessionAdapterSpec>):Array<String> {
+		var dtTrap = function(m:String) return TARGET_TRAP_RAISE + " StateError('BEEP_VM_TRAP: ${" + m + "}')";
 		return emitAdapterClasses(adapters, {
 			instExpr: "_inst", packErrVar: "__packErr", unpackErrVar: "__unpackErr", packErrRef: "__pe", unpackErrRef: "__ue",
 			invokeErrMsg: "'${error.detailCode}: ${error.message}'", leadingSigArgs: [],
 			typeOf: dtTypeOf, defaultOf: dtDefaultOf, pack: packDt, unpack: unpackDt,
-			wrapVmError: function(m) return "VmError(" + m + ")", formatArgName: function(n) return n, formatSigArg: function(n, t) return t + " " + n,
+			wrapVmError: function(m) return "VmError(" + m + ")", trap: dtTrap, formatArgName: function(n) return n, formatSigArg: function(n, t) return t + " " + n,
 			emitHeader: function(spec) return ["class " + spec.adapterName + " implements " + spec.shortName + " {", "  final VmPluginInstance _inst;", "  " + spec.adapterName + "(this._inst);"],
 			emitMethod: function(_, m, sigArgs, packArgs, rk, retTy, packErrExpr, unpackErrExpr, errFallback, unpackExpr) {
 				var errCtor = "runtime.BoringErr<" + dtTypeOf(rk.inner) + ", " + dtTypeOf(rk.errKind) + ">";
+				var packLines:Array<String> = [
+					"    final __args = <VmSavedSlot>[];",
+					"    void __releaseArgs() { if (__args.isNotEmpty) { final __tmp = VmL1Slots(__args.length, 16); for (final __a in __args) { __tmp.pushRaw(__a.tag, __a.lo, __a.hi, __a.f64); } _inst.releaseSlots(__tmp); __args.clear(); } }"
+				];
+				for (pi in 0...packArgs.length) {
+					packLines.push("    if (__packErr == null) { final __arg" + pi + " = " + packArgs[pi] + "; if (__packErr != null) { __releaseArgs(); } else { __args.add(__arg" + pi + "); } }");
+				}
+				var knownErr = isKnownErrKind(rk.errKind);
+				var resPackFail = knownErr ? "return " + errCtor + "(" + packErrExpr + ");" : packErrExpr + ";";
+				var resInvokeFail = knownErr ? errCtor + "(" + errFallback + ")" : "(() { " + errFallback + "; })()";
+				var resUnpackFail = knownErr ? "return " + errCtor + "(" + unpackErrExpr + ");" : unpackErrExpr + ";";
 				return emitMethodSkeleton(
-					["  @override", "  " + retTy + " " + m.name + "(" + sigArgs.join(", ") + ") {"], rk.isResult,
-					"    String? __packErr;", "    final __args = <VmSavedSlot>[" + packArgs.join(", ") + "];",
-					"    final __pe = __packErr;",
+					["  @override", "  " + retTy + " " + m.name + "(" + sigArgs.join(", ") + ") {"],
+					"    String? __packErr;", packLines,
 					rk.isResult
-						? ["    if (__pe != null) return " + errCtor + "(" + packErrExpr + ");", "    final __res = _inst.invokeByName('" + m.name + "', __args);", "    return switch (__res) {", "      runtime.BoringErr(:final error) => " + errCtor + "(" + errFallback + "),", "      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); String? __unpackErr; final __v = " + unpackExpr + "; _inst.releaseSlots(__r.slots); final __ue = __unpackErr; if (__ue != null) return " + errCtor + "(" + unpackErrExpr + "); return __v; })(),", "    };"]
-						: ["    final __res = _inst.invokeByName('" + m.name + "', <VmSavedSlot>[" + packArgs.join(", ") + "]);", "    return switch (__res) {", "      runtime.BoringErr() => " + dtDefaultOf(m.retKind) + ",", "      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); final __v = " + unpackExpr + "; _inst.releaseSlots(__r.slots); return __v; })(),", "    };"],
+						? "    final __pe = __packErr; if (__pe != null) { " + resPackFail + " }"
+						: "    final __pe = __packErr; if (__pe != null) { " + dtTrap("__pe") + "; }",
+					rk.isResult
+						? ["    final __res = _inst.invokeByName('" + m.name + "', __args);", "    return switch (__res) {", "      runtime.BoringErr(:final error) => " + resInvokeFail + ",", "      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); String? __unpackErr; final __v = " + unpackExpr + "; _inst.releaseSlots(__r.slots); final __ue = __unpackErr; if (__ue != null) { " + resUnpackFail + " } return __v; })(),", "    };"]
+						: ["    final __res = _inst.invokeByName('" + m.name + "', __args);", "    return switch (__res) {", "      runtime.BoringErr(:final error) => (() { " + dtTrap("'${error.detailCode}: ${error.message}'") + "; })(),", "      runtime.BoringOk(:final value) => (() { final __r = value; final __s = _inst.slotAt(__r.slots, __r.slots.top - 1); String? __unpackErr; final __v = " + unpackExpr + "; _inst.releaseSlots(__r.slots); final __ue = __unpackErr; if (__ue != null) { " + dtTrap("__ue") + "; } return __v; })(),", "    };"],
 					["  }"]
 				);
 			}

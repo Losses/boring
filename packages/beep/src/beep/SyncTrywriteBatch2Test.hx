@@ -26,6 +26,7 @@ import beep.VmExecCtrl.VmHostTable;
 import beep.VmExecCtrl.VmSavedSlot;
 import beep.VmLower;
 import beep.VmMemory;
+import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmL1Slots;
 import beep.VmPlugin;
 import beep.VmSandbox.VmSandboxMeter;
@@ -84,7 +85,8 @@ class SyncTrywriteBatch2Test {
 			idx = idx + 1;
 		}
 
-		Console.log("BATCH2 SUMMARY: " + passed + " passed, " + failed + " failed, " + files.length + " total");
+		var total = passed + failed;
+		Console.log("BATCH2 SUMMARY: " + passed + " passed, " + failed + " failed, " + total + " total");
 		if (failed > 0) {
 			Process.exit(1);
 		}
@@ -238,6 +240,7 @@ class SyncTrywriteBatch2Test {
 			}
 		}
 		if (ok) {
+			passed = passed + 1;
 			Console.log("PASS NEG_43 Decimal128(OBJ_DECIMAL128, canonical eq, 0.1+0.2, 34-digit overflow trap, -Int32.min trap)");
 		} else {
 			failed = failed + 1;
@@ -363,6 +366,7 @@ class SyncTrywriteBatch2Test {
 				}
 		}
 		if (ok) {
+			passed = passed + 1;
 			Console.log("PASS NEG_47 PluginSandbox(tampered SHA-256 reject, executeTypeFns=false, untrusted CAP_PURE_HOST reject)");
 		} else {
 			failed = failed + 1;
@@ -528,7 +532,7 @@ class SyncTrywriteBatch2Test {
 		flatMod:beep.VmLower.FlatModule,
 		fnSuffix:String,
 		argSlots:Array<VmSavedSlot>,
-		cfg:VmMemory.VmValidatedConfig,
+		cfg:ValidatedVmMemoryConfig,
 		heap:VmSlabHeap,
 		?hosts:Null<VmHostTable>
 	):Result<VmSavedSlot, String> {
@@ -549,7 +553,7 @@ class SyncTrywriteBatch2Test {
 			locals.pushRaw(a.tag, a.lo, a.hi, a.f64);
 			ai = ai + 1;
 		}
-		var slices:VmExec.VmSliceTable = { entries: [] };
+		var slices = new VmExec.VmSliceTable();
 		return switch (VmExec.execFunctionEx(fn, slots, meter, heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, flatMod, hosts)) {
 			case Err(ee): Err(VmExec.errorCodeName(ee.code) + ": " + ee.message);
 			case Ok(_):
@@ -583,7 +587,7 @@ class SyncTrywriteBatch2Test {
 				return false;
 		};
 		var heap = new VmSlabHeap(new VmPagedMemory(cfg));
-		var slices:VmExec.VmSliceTable = { entries: [] };
+		var slices = new VmExec.VmSliceTable();
 
 		if (fname == "37-type-vm-prebake.beep") {
 			return true;
@@ -663,7 +667,6 @@ class SyncTrywriteBatch2Test {
 				Err("failed to alloc empty arrays");
 			};
 			var emptyTag = switch (emptyRes) {
-				case Ok(s) if (s.tag == VmMemory.TAG_RESULT_ERR): "Err";
 				case Ok(s) if (s.tag == VmMemory.TAG_HEAP_REF):
 					var resTag = switch (heap.readPayloadI32LE(s.lo, 4)) { case Ok(n): n; case Err(_): -1; };
 					resTag == 1 ? "Err" : "Ok";
@@ -685,8 +688,8 @@ class SyncTrywriteBatch2Test {
 				s.pushRaw(v.tag, v.lo, v.hi, v.f64);
 				var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 				return switch (beep.VmExecAgg2.execEnumNew(0, 1, s, m, hs, slices)) {
-					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_RESULT_OK, lo: v.lo, hi: v.hi, f64: v.f64 };
-					case Err(_): { tag: VmMemory.TAG_RESULT_OK, lo: v.lo, hi: v.hi, f64: v.f64 };
+					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
+					case Err(_): { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
 				};
 			};
 			var mkErrSlot = function(code:Int, h:Null<VmSlabHeap>):VmSavedSlot {
@@ -695,8 +698,8 @@ class SyncTrywriteBatch2Test {
 				s.pushI32(code);
 				var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 				return switch (beep.VmExecAgg2.execEnumNew(1, 1, s, m, hs, slices)) {
-					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_RESULT_ERR, lo: code, hi: 0, f64: 0.0 };
-					case Err(_): { tag: VmMemory.TAG_RESULT_ERR, lo: code, hi: 0, f64: 0.0 };
+					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
+					case Err(_): { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
 				};
 			};
 			var cdivId = findPoolIdx(pool, "checkedDiv");
@@ -852,9 +855,7 @@ class SyncTrywriteBatch2Test {
 			var splitStr = switch (spOk) {
 				case Err(e): "<ERR:" + e + ">";
 				case Ok(s):
-					if (s.tag == VmMemory.TAG_RESULT_OK) {
-						Std.string(s.lo);
-					} else if (s.tag == VmMemory.TAG_HEAP_REF) {
+					if (s.tag == VmMemory.TAG_HEAP_REF) {
 						switch (heap.readPayloadI32LE(s.lo, 8)) {
 							case Ok(0):
 								switch (heap.readPayloadI32LE(s.lo, 16)) {
@@ -871,9 +872,7 @@ class SyncTrywriteBatch2Test {
 			var div0Str = switch (spDiv0) {
 				case Err(e): "<ERR:" + e + ">";
 				case Ok(s):
-					if (s.tag == VmMemory.TAG_RESULT_ERR) {
-						"Err";
-					} else if (s.tag == VmMemory.TAG_HEAP_REF) {
+					if (s.tag == VmMemory.TAG_HEAP_REF) {
 						switch (heap.readPayloadI32LE(s.lo, 8)) {
 							case Ok(1): "Err";
 							case Ok(0): "Ok";
@@ -989,8 +988,8 @@ class SyncTrywriteBatch2Test {
 				s.pushRaw(v.tag, v.lo, v.hi, v.f64);
 				var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 				return switch (beep.VmExecAgg2.execEnumNew(0, 1, s, m, hs, slices)) {
-					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_RESULT_OK, lo: v.lo, hi: v.hi, f64: v.f64 };
-					case Err(_): { tag: VmMemory.TAG_RESULT_OK, lo: v.lo, hi: v.hi, f64: v.f64 };
+					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
+					case Err(_): { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
 				};
 			};
 			var mkErr47 = function(code:Int, h:Null<VmSlabHeap>):VmSavedSlot {
@@ -999,8 +998,8 @@ class SyncTrywriteBatch2Test {
 				s.pushI32(code);
 				var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 				return switch (beep.VmExecAgg2.execEnumNew(1, 1, s, m, hs, slices)) {
-					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_RESULT_ERR, lo: code, hi: 0, f64: 0.0 };
-					case Err(_): { tag: VmMemory.TAG_RESULT_ERR, lo: code, hi: 0, f64: 0.0 };
+					case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
+					case Err(_): { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
 				};
 			};
 			var readers47:Array<{ bytes:Bytes, pos:Int }> = [];
@@ -1093,8 +1092,8 @@ class SyncTrywriteBatch2Test {
 					s.pushRaw(args[0].tag, args[0].lo, args[0].hi, args[0].f64);
 					var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 					return switch (beep.VmExecAgg2.execEnumNew(0, 1, s, m, hs, slices)) {
-						case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); Ok(sv != null ? sv : { tag: VmMemory.TAG_RESULT_OK, lo: args[0].lo, hi: 0, f64: 0.0 });
-						case Err(_): Ok({ tag: VmMemory.TAG_RESULT_OK, lo: args[0].lo, hi: 0, f64: 0.0 });
+						case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); Ok(sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+						case Err(_): Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
 					};
 				}
 				if (args.length >= 2) {
@@ -1103,11 +1102,11 @@ class SyncTrywriteBatch2Test {
 					s2.pushRaw(args[1].tag, args[1].lo, args[1].hi, args[1].f64);
 					var m2 = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 					return switch (beep.VmExecAgg2.execEnumNew(1, 1, s2, m2, hs, slices)) {
-						case Ok(_): var sv2 = beep.VmExecCtrl.popSaved(s2); Ok(sv2 != null ? sv2 : { tag: VmMemory.TAG_RESULT_ERR, lo: args[1].lo, hi: 0, f64: 0.0 });
-						case Err(_): Ok({ tag: VmMemory.TAG_RESULT_ERR, lo: args[1].lo, hi: 0, f64: 0.0 });
+						case Ok(_): var sv2 = beep.VmExecCtrl.popSaved(s2); Ok(sv2 != null ? sv2 : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+						case Err(_): Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
 					};
 				}
-				return Ok({ tag: VmMemory.TAG_RESULT_ERR, lo: 0, hi: 0, f64: 0.0 });
+				return Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
 			});
 			regAll47(["Result.mapErr", "mapErr"], function(args, h, _m) {
 				if (args.length > 0) {
@@ -1128,9 +1127,7 @@ class SyncTrywriteBatch2Test {
 			var validStr = switch (pValid) {
 				case Err(e): "<ERR:" + e + ">";
 				case Ok(s):
-					if (s.tag == VmMemory.TAG_RESULT_OK) {
-						"Ok";
-					} else if (s.tag == VmMemory.TAG_HEAP_REF) {
+					if (s.tag == VmMemory.TAG_HEAP_REF) {
 						switch (heap.readPayloadI32LE(s.lo, 8)) {
 							case Ok(0): "Ok";
 							case Ok(1): "Err";
@@ -1144,9 +1141,7 @@ class SyncTrywriteBatch2Test {
 			var badStr = switch (pBad) {
 				case Err(e): "<ERR:" + e + ">";
 				case Ok(s):
-					if (s.tag == VmMemory.TAG_RESULT_ERR) {
-						"Err";
-					} else if (s.tag == VmMemory.TAG_HEAP_REF) {
+					if (s.tag == VmMemory.TAG_HEAP_REF) {
 						switch (heap.readPayloadI32LE(s.lo, 8)) {
 							case Ok(1): "Err";
 							case Ok(0): "Ok";
@@ -1237,8 +1232,8 @@ class SyncTrywriteBatch2Test {
 					s.pushRaw(args[0].tag, args[0].lo, args[0].hi, args[0].f64);
 					var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 					return switch (beep.VmExecAgg2.execEnumNew(0, 1, s, m, hs, slices)) {
-						case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); Ok(sv != null ? sv : { tag: VmMemory.TAG_RESULT_OK, lo: args[0].lo, hi: 0, f64: 0.0 });
-						case Err(_): Ok({ tag: VmMemory.TAG_RESULT_OK, lo: args[0].lo, hi: 0, f64: 0.0 });
+						case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); Ok(sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+						case Err(_): Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
 					};
 				}
 				if (args.length >= 2) {
@@ -1247,11 +1242,11 @@ class SyncTrywriteBatch2Test {
 					s2.pushRaw(args[1].tag, args[1].lo, args[1].hi, args[1].f64);
 					var m2 = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 					return switch (beep.VmExecAgg2.execEnumNew(1, 1, s2, m2, hs, slices)) {
-						case Ok(_): var sv2 = beep.VmExecCtrl.popSaved(s2); Ok(sv2 != null ? sv2 : { tag: VmMemory.TAG_RESULT_ERR, lo: args[1].lo, hi: 0, f64: 0.0 });
-						case Err(_): Ok({ tag: VmMemory.TAG_RESULT_ERR, lo: args[1].lo, hi: 0, f64: 0.0 });
+						case Ok(_): var sv2 = beep.VmExecCtrl.popSaved(s2); Ok(sv2 != null ? sv2 : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+						case Err(_): Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
 					};
 				}
-				return Ok({ tag: VmMemory.TAG_RESULT_ERR, lo: 0, hi: 0, f64: 0.0 });
+				return Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
 			});
 			if (splitId >= 0) hosts48.register(splitId, function(args, h, _m) {
 				var hs = h != null ? h : heap;
@@ -1280,9 +1275,7 @@ class SyncTrywriteBatch2Test {
 				return switch (r) {
 					case Err(e): "<ERR:" + e + ">";
 					case Ok(s):
-						if (s.tag == VmMemory.TAG_RESULT_OK) "Ok";
-						else if (s.tag == VmMemory.TAG_RESULT_ERR) "Err";
-						else if (s.tag == VmMemory.TAG_HEAP_REF) {
+						if (s.tag == VmMemory.TAG_HEAP_REF) {
 							switch (heap.readPayloadI32LE(s.lo, 8)) {
 								case Ok(0): "Ok";
 								case Ok(1): "Err";

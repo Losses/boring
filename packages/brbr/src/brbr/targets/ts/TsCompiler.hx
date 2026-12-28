@@ -813,6 +813,7 @@ class TsCompiler {
 			if (hasVmPluginMod) {
 				var tsAdapters = brbr.BeepSessionAdapters.collectAdapters(view != null ? view.program : null);
 				bbLines.push("import { VmPlugin as __BeepVmPlugin, VmPluginInstance as __BeepVmPluginInstance } from \"./beep/VmPlugin.ts\";");
+				bbLines.push("import { VmL1Slots as __BeepVmL1Slots } from \"./beep/VmMemory.ts\";");
 				bbLines.push("export class CompiledModule { readonly raw: Uint8Array; readonly instance: __BeepVmPluginInstance; constructor(raw: Uint8Array, instance: __BeepVmPluginInstance) { this.raw = raw; this.instance = instance; } }");
 				bbLines.push("export class VmFuel { readonly limit: bigint; constructor(limit: bigint = 100000n) { this.limit = limit; } }");
 				for (al in brbr.BeepSessionAdapters.emitTsAdapterClasses(tsAdapters)) {

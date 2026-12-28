@@ -547,6 +547,15 @@ class TyperOwnership {
 				return false;
 			case BTInout(inner):
 				return typeContainsCowContainer(inner, program, visiting, depth + 1);
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					if (typeContainsCowContainer(members[i], program, visiting, depth + 1)) {
+						return true;
+					}
+					i = i + 1;
+				}
+				return false;
 			default:
 				return false;
 		}

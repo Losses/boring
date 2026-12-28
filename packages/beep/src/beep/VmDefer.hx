@@ -339,8 +339,10 @@ class VmDefer {
 	 * forwarded inout bindings, releases all live L2 references via iterative
 	 * worklist decRef (inside VmSlabHeap.decRef), sweeps the operand stack down
 	 * to `entryStackBase`, clears pending defer entries (without guaranteeing
-	 * arbitrary user defer execution on panic or fuel exhaustion), and on fatal
-	 * trap (panic / fuel exhaustion) drops the VM instance's L3 arena in O(1).
+	 * arbitrary user defer execution on panic or fuel exhaustion), and on an
+	 * unrecovered fatal trap (when `dropArenaOnTrap` is true and no outer or
+	 * host handle retains the arena) drops the VM instance's L3 arena by
+	 * reclaiming its slot table entries linearly.
 	 */
 	public static function unwindTrap(
 		err:VmExecError,
@@ -355,7 +357,8 @@ class VmDefer {
 		ownsEntryLocals:Bool,
 		deferStack:Null<DeferStack> = null,
 		arena:Null<VmArenaTable> = null,
-		arenaId:Int = 0
+		arenaId:Int = 0,
+		dropArenaOnTrap:Bool = true
 	):VmTrapUnwindReport {
 		var inCallee = callStack.length > 0;
 		var unwoundFrames = callStack.length + 1;
@@ -369,7 +372,7 @@ class VmDefer {
 		}
 		var arenaDropped = false;
 		var arenaSlotsReclaimed = 0;
-		if (arena != null && arenaId >= 0 && isFatalTrapCode(err.code)) {
+		if (dropArenaOnTrap && arena != null && arenaId >= 0 && isFatalTrapCode(err.code)) {
 			switch (arena.dropArena(arenaId)) {
 				case Ok(reclaimed):
 					arenaDropped = true;

@@ -109,43 +109,79 @@ class TyperRecords {
 	}
 
 	/**
-	 * Deterministic 64-bit hash (two 32-bit FNV-1a words) yielding exactly
-	 * 16 lowercase hex characters. Independent of Int64 availability across targets.
+	 * Canonical type encoding matching TypeVm.valToKey for structural record hashing.
 	 */
-	public static function canonicalHash16(fields:Array<BeepRecordField>, subst:HashMap<Int, BeepType>):String {
-		var canon = canonicalizeFields(fields);
-		var hHi = 0x811c9dc5;
-		var hLo = 0x27d4eb2f;
-		var i = 0;
-		while (i < canon.length) {
-			var entry = canon[i].name + ":" + Typer.typeToString(canon[i].ty, subst) + ";";
-			var j = 0;
-			while (j < entry.length) {
-				var c = entry.charCodeAt(j);
-				var b = c != null ? (c & 255) : 0;
-				hHi = imul32(hHi ^ b, 0x01000193);
-				hLo = imul32(hLo ^ ((b + i * 31) & 255), 0x85ebca6b);
-				j = j + 1;
-			}
-			i = i + 1;
-		}
-		return hexU32(hHi) + hexU32(hLo);
+	public static function beepTypeToCanonicalKey(ty:BeepType, subst:HashMap<Int, BeepType>):String {
+		var r = Typer.resolve(ty, subst);
+		return switch (r) {
+			case BTUnit: "P:Unit";
+			case BTBool: "P:Bool";
+			case BTInt: "P:Int";
+			case BTInt8: "P:Int8";
+			case BTInt16: "P:Int16";
+			case BTInt64: "P:Int64";
+			case BTUInt8: "P:UInt8";
+			case BTUInt16: "P:UInt16";
+			case BTUInt32: "P:UInt32";
+			case BTUInt64: "P:UInt64";
+			case BTFloat: "P:Float";
+			case BTFloat32: "P:Float32";
+			case BTDecimal: "P:Decimal";
+			case BTString: "P:String";
+			case BTChar: "P:Char";
+			case BTBytes: "P:Bytes";
+			case BTNever: "NEVER";
+			case BTRecord(fields):
+				var entries:Array<{name:String, typeKey:String}> = [];
+				var i = 0;
+				while (i < fields.length) {
+					entries.push({name: fields[i].name, typeKey: beepTypeToCanonicalKey(fields[i].ty, subst)});
+					i = i + 1;
+				}
+				TypeVm.canonicalRecordKey(entries, false, "");
+			case BTNamed(_, name, args):
+				if (args.length == 0) {
+					"N:" + name;
+				} else {
+					var aParts:Array<String> = [];
+					var i = 0;
+					while (i < args.length) {
+						aParts.push(beepTypeToCanonicalKey(args[i], subst));
+						i = i + 1;
+					}
+					"N:" + name + "<" + aParts.join(",") + ">";
+				}
+			case BTTypeParam(_, _) | BTVar(_) | BTFn(_, _, _) | BTTuple(_) | BTInout(_) | BTDyn(_, _, _):
+				Typer.typeToString(r, subst);
+			case BTUnion(members):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < members.length) {
+					parts.push(beepTypeToCanonicalKey(members[i], subst));
+					i = i + 1;
+				}
+				"U:" + parts.join("|");
+			case BTLitStr(s):
+				"LS:" + s;
+			case BTLitInt(n):
+				"LI:" + Std.string(n);
+			case BTLitBool(b):
+				"LB:" + (b ? "1" : "0");
+		};
 	}
 
 	/**
 	 * Canonical structural name for an anonymous record:
-	 * Rec_<sorted_fields>_<16-hex-hash>.
+	 * SynRecord_<16-hex-sha256> matching TypeVm.preBakeRecord.
 	 */
 	public static function canonicalRecordName(fields:Array<BeepRecordField>, subst:HashMap<Int, BeepType>):String {
-		var canon = canonicalizeFields(fields);
-		var names:Array<String> = [];
+		var entries:Array<{name:String, typeKey:String}> = [];
 		var i = 0;
-		while (i < canon.length) {
-			names.push(canon[i].name);
+		while (i < fields.length) {
+			entries.push({name: fields[i].name, typeKey: beepTypeToCanonicalKey(fields[i].ty, subst)});
 			i = i + 1;
 		}
-		var joined = names.length > 0 ? names.join("_") : "empty";
-		return "Rec_" + joined + "_" + canonicalHash16(canon, subst);
+		return TypeVm.canonicalSynRecordName(entries, false, "");
 	}
 
 	/**
@@ -382,6 +418,12 @@ class TyperRecords {
 					visitFieldTypeForCycle(program, fields[i].ty, state, stack, span, errors);
 					i = i + 1;
 				}
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					visitFieldTypeForCycle(program, members[i], state, stack, span, errors);
+					i = i + 1;
+				}
 			default:
 		}
 	}
@@ -402,7 +444,8 @@ class TyperRecords {
 		return switch (r) {
 			case BTUnit, BTBool, BTInt, BTInt8, BTInt16, BTInt64,
 				BTUInt8, BTUInt16, BTUInt32, BTUInt64,
-				BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes, BTNever:
+				BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes, BTNever,
+				BTLitStr(_), BTLitInt(_), BTLitBool(_):
 				true;
 			case BTVar(_):
 				true;
@@ -433,6 +476,13 @@ class TyperRecords {
 				var i = 0;
 				while (i < fields.length) {
 					if (!typeSupportsEq(fields[i].ty, program, subst, visited, typeParamBounds)) return false;
+					i = i + 1;
+				}
+				true;
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					if (!typeSupportsEq(members[i], program, subst, visited, typeParamBounds)) return false;
 					i = i + 1;
 				}
 				true;

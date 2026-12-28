@@ -6,6 +6,7 @@ import beep.Typer;
 import beep.TyperEffects;
 import beep.TyperOwnership;
 import beep.TyperSymbols;
+import bir.BirMeta;
 import bir.BirVerify;
 import bir.analysis.LivenessMove;
 import bir.IrAst.IrBinOp;
@@ -209,9 +210,11 @@ class TyperLowerSync {
 			|| fullName == "std.bytes.ByteWriter"
 			|| fullName == "Html"
 			|| fullName == "Record"
+			|| fullName == "Enum"
 			|| fullName == "Union"
 			|| fullName == "std.Html"
 			|| fullName == "std.Record"
+			|| fullName == "std.Enum"
 			|| fullName == "std.time.Duration"
 			|| fullName == "std.typed.Float32Array"
 			|| fullName == "std.typed.Int32Array"
@@ -1490,7 +1493,7 @@ class TyperLowerSync {
 			default: "Target";
 		};
 		var targetTy = lowerTypeExpr(imp.target);
-		var metaEntries:Array<IrMetaEntry> = [{ name: "beep.impl", params: [targetName] }];
+		var metaEntries:Array<IrMetaEntry> = [{ name: BirMeta.IMPL, params: [targetName] }];
 		if (imp.iface != null) {
 			var ifaceIr = lowerTypeExpr(imp.iface);
 			switch (ifaceIr) {
@@ -1501,7 +1504,7 @@ class TyperLowerSync {
 					if (!isBuiltinOp) {
 						recordInterfaceIfNeeded(fn);
 					}
-					metaEntries.push({ name: "beep.impl_iface", params: [fn] });
+					metaEntries.push({ name: BirMeta.IMPL_IFACE, params: [fn] });
 				case TInterface(fn, args):
 					ifaceFull = fn;
 					var sn = shortNameOfModule(fn);
@@ -1509,7 +1512,7 @@ class TyperLowerSync {
 					if (!isBuiltinOp) {
 						recordInterfaceIfNeeded(fn);
 					}
-					metaEntries.push({ name: "beep.impl_iface", params: [fn] });
+					metaEntries.push({ name: BirMeta.IMPL_IFACE, params: [fn] });
 				default:
 			}
 		}
@@ -2819,6 +2822,44 @@ class TyperLowerSync {
 		};
 	}
 
+	function resolveEnumCtorArity(enumFull:String, ctorName:String):Int {
+		var en = knownEnumDecls.get(enumFull);
+		if (en != null) {
+			var i = 0;
+			while (i < en.variants.length) {
+				if (en.variants[i].name == ctorName) {
+					return switch (en.variants[i].payload) {
+						case PVUnit: 0;
+						case PVTuple(types): types.length;
+						case PVNamed(fields): fields.length;
+					};
+				}
+				i = i + 1;
+			}
+			if (ctorName == "Unknown" && TyperRecords.hasAttr(en.attrs, "open")) {
+				return 1;
+			}
+		}
+		if (enumFull == "Result" || shortNameOfModule(enumFull) == "Result") {
+			if (ctorName == "Ok" || ctorName == "Err") return 1;
+		}
+		if (enumFull == "Option" || shortNameOfModule(enumFull) == "Option") {
+			if (ctorName == "Some") return 1;
+			if (ctorName == "None") return 0;
+		}
+		if (enumFull == "std.bytes.ReadError" || shortNameOfModule(enumFull) == "ReadError") {
+			if (ctorName == "Truncated") return 2;
+			if (ctorName == "BadUtf8") return 1;
+		}
+		if (enumFull == "std.json.JsonError" || shortNameOfModule(enumFull) == "JsonError") {
+			if (ctorName == "Invalid") return 1;
+		}
+		if (enumFull == "std.arith.ArithErr" || shortNameOfModule(enumFull) == "ArithErr") {
+			if (ctorName == "Overflow" || ctorName == "DivByZero") return 0;
+		}
+		return 0;
+	}
+
 	function resolveEnumCtorIndex(enumFull:String, ctorName:String):Int {
 		var en = knownEnumDecls.get(enumFull);
 		if (en != null) {
@@ -3248,14 +3289,24 @@ class TyperLowerSync {
 				var vExpr = blkStmts[0];
 				var propMeta = blkStmts[1];
 				switch [vExpr.kind, propMeta.kind] {
-					case [EVar(tmp, init), EMeta(m, ifExpr)] if (m.name == "beep.propagate"):
+					case [EVar(tmp, init), EMeta(m, ifExpr)] if (m.name == BirMeta.PROPAGATE):
 						switch (ifExpr.kind) {
 							case EIf(cond, errBranch, okVal) if (okVal != null):
 								var hoistedInit = hoistPropagateExpr(init, out);
 								out.push({ kind: EVar(tmp, hoistedInit), ty: TVoid, span: vExpr.span, floatRole: FRNone, useMode: UMRead });
 								var guardIf:IrExpr = { kind: EIf(cond, errBranch, null), ty: TVoid, span: ifExpr.span, floatRole: FRNone, useMode: UMRead };
 								out.push({ kind: EMeta(m, guardIf), ty: TVoid, span: propMeta.span, floatRole: FRNone, useMode: UMRead });
-								{ kind: EMeta({ name: "beep.matchVariant", params: m.params }, okVal), ty: okVal.ty, span: okVal.span, floatRole: okVal.floatRole, useMode: okVal.useMode };
+								var okEnum = m.params.length > 0 ? m.params[0] : "";
+								var okCtor = (okEnum == "Option" || shortNameOfModule(okEnum) == "Option") ? "Some" : "Ok";
+								var okIdx = "0";
+								switch (okVal.kind) {
+									case EEnumParameter(_, eName, cName, pIdx):
+										okEnum = eName;
+										okCtor = cName;
+										okIdx = Std.string(pIdx);
+									case _:
+								}
+								{ kind: EMeta({ name: BirMeta.MATCH_VARIANT_PARAM, params: [okEnum, okCtor, okIdx] }, okVal), ty: okVal.ty, span: okVal.span, floatRole: okVal.floatRole, useMode: okVal.useMode };
 							case _: e;
 						}
 					case _:
@@ -3400,7 +3451,7 @@ class TyperLowerSync {
 	function exprHasPropagate(e:Null<IrExpr>):Bool {
 		if (e == null) return false;
 		return switch (e.kind) {
-			case EMeta(m, inner): m.name == "beep.propagate" || exprHasPropagate(inner);
+			case EMeta(m, inner): m.name == BirMeta.PROPAGATE || exprHasPropagate(inner);
 			case EBlock(stmts):
 				var found = false;
 				for (s in stmts) {
@@ -3515,7 +3566,7 @@ class TyperLowerSync {
 				};
 				if (isOptionNone) {
 					var rawTag = makeExpr(EEnumIndex(valExpr), TInt(32), pSpan);
-					var tagExpr = makeExpr(EMeta({ name: "beep.matchVariant", params: ["Option", "None"] }, rawTag), TInt(32), pSpan);
+					var tagExpr = makeExpr(EMeta({ name: BirMeta.MATCH_VARIANT, params: ["Option", "None", "0"] }, rawTag), TInt(32), pSpan);
 					makeExpr(EBinOp(BOEq, tagExpr, makeExpr(EConst(ICInt(1)), TInt(32), pSpan)), TBool, pSpan);
 				} else {
 					var constInit = knownConstInits.get(currentModName + "." + name);
@@ -3593,7 +3644,7 @@ class TyperLowerSync {
 					var idx = resolveEnumCtorIndex(enumFull, ctorName);
 					if (idx >= 0) {
 						var rawTag = makeExpr(EEnumIndex(valExpr), TInt(32), pSpan);
-						var tagExpr = makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName] }, rawTag), TInt(32), pSpan);
+						var tagExpr = makeExpr(EMeta({ name: BirMeta.MATCH_VARIANT, params: [enumFull, ctorName, Std.string(resolveEnumCtorArity(enumFull, ctorName))] }, rawTag), TInt(32), pSpan);
 						cond = makeExpr(EBinOp(BOEq, tagExpr, makeExpr(EConst(ICInt(idx)), TInt(32), pSpan)), TBool, pSpan);
 					}
 					var isBuiltinEnum = enumFull == "Result" || enumFull == "Option" || enumFull == "std.bytes.ReadError" || enumFull == "std.json.JsonError" || enumFull == "std.arith.ArithErr" || enumFull == "std.RoundingMode";
@@ -3603,7 +3654,7 @@ class TyperLowerSync {
 					while (pi < posPats.length) {
 						var pTy = resolveEnumPayloadType(enumFull, ctorName, pi, valExpr.ty);
 						var extExpr:IrExpr = canEmitEnumParam && resolveEnumCtorIndex(enumFull, ctorName) >= 0
-							? makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName, Std.string(pi)] }, makeExpr(EEnumParameter(valExpr, enumFull, ctorName, pi), pTy, pSpan)), pTy, pSpan)
+							? makeExpr(EMeta({ name: BirMeta.MATCH_VARIANT_PARAM, params: [enumFull, ctorName, Std.string(pi)] }, makeExpr(EEnumParameter(valExpr, enumFull, ctorName, pi), pTy, pSpan)), pTy, pSpan)
 							: makeExpr(EField(valExpr, "_" + Std.string(pi), false), pTy, pSpan);
 						var subCond = bindPatternIntoScope(posPats[pi], extExpr, pSpan, bindings);
 						if (subCond != null) {
@@ -3616,7 +3667,7 @@ class TyperLowerSync {
 						var nf = namedPats[ni];
 						var nTy = resolveEnumPayloadType(enumFull, ctorName, ni, valExpr.ty);
 						var extExpr:IrExpr = canEmitEnumParam && resolveEnumCtorIndex(enumFull, ctorName) >= 0
-							? makeExpr(EMeta({ name: "beep.matchVariant", params: [enumFull, ctorName, Std.string(ni)] }, makeExpr(EEnumParameter(valExpr, enumFull, ctorName, ni), nTy, nf.span)), nTy, nf.span)
+							? makeExpr(EMeta({ name: BirMeta.MATCH_VARIANT_PARAM, params: [enumFull, ctorName, Std.string(ni)] }, makeExpr(EEnumParameter(valExpr, enumFull, ctorName, ni), nTy, nf.span)), nTy, nf.span)
 							: makeExpr(EField(valExpr, nf.name, false), nTy, nf.span);
 						if (nf.pat != null) {
 							var subCond = bindPatternIntoScope(nf.pat, extExpr, nf.span, bindings);
@@ -3803,7 +3854,7 @@ class TyperLowerSync {
 					capturedVarIds: captured,
 					span: irSpan
 				});
-				makeExpr(EMeta({ name: "beep.defer", params: [Std.string(did)] }, loweredInner), TVoid, span);
+				makeExpr(EMeta({ name: BirMeta.DEFER, params: [Std.string(did)] }, loweredInner), TVoid, span);
 			case SLet(pat, ty, init, elseBlock, span):
 				var initExpr = lowerExpr(init);
 				var vTy = ty != null ? lowerTypeExpr(ty) : initExpr.ty;
@@ -3825,7 +3876,7 @@ class TyperLowerSync {
 						ei = ei + 1;
 					}
 					var seq:Array<IrExpr> = [makeExpr(EVar(tmp, initExpr), TVoid, span)];
-					var elseBody = makeExpr(EMeta({ name: "beep.let_else", params: [] }, makeExpr(EBlock(eb), TVoid, span)), TVoid, span);
+					var elseBody = makeExpr(EMeta({ name: BirMeta.LET_ELSE, params: [] }, makeExpr(EBlock(eb), TVoid, span)), TVoid, span);
 					if (matchCond != null) {
 						var negCond = makeExpr(EUnOp(UONot, false, matchCond), TBool, span);
 						seq.push(makeExpr(EIf(negCond, elseBody, null), TVoid, span));
@@ -4056,7 +4107,7 @@ class TyperLowerSync {
 				}
 				if (parsed.raw64 != null) {
 					var inner64 = makeExpr(EConst(ICInt(parsed.val)), TInt(64), span);
-					makeExpr(EMeta({ name: "beep.int64_lit", params: [parsed.raw64] }, inner64), TInt(64), span);
+					makeExpr(EMeta({ name: BirMeta.INT64_LIT, params: [parsed.raw64] }, inner64), TInt(64), span);
 				} else if (suffix == SDecimal) {
 					recordBuiltinIfNeeded("std.Decimal128");
 					var decTy = TClass("std.Decimal128", []);
@@ -4834,13 +4885,13 @@ class TyperLowerSync {
 							var idx = resolveEnumCtorIndex(enFull, ctorName);
 							if (idx >= 0) {
 								var rawIdx = makeExpr(EEnumIndex(ll), TInt(32), span);
-								var tagIdx = makeExpr(EMeta({ name: "beep.matchVariant", params: [enFull, ctorName] }, rawIdx), TInt(32), span);
+								var tagIdx = makeExpr(EMeta({ name: BirMeta.MATCH_VARIANT, params: [enFull, ctorName, Std.string(resolveEnumCtorArity(enFull, ctorName))] }, rawIdx), TInt(32), span);
 								makeExpr(EBinOp(BOEq, tagIdx, makeExpr(EConst(ICInt(idx)), TInt(32), span)), TBool, span);
 							} else {
-								makeExpr(EMeta({ name: "beep.is", params: [ctorName] }, makeExpr(EBlock([ll, lr]), TBool, span)), TBool, span);
+								makeExpr(EMeta({ name: BirMeta.IS, params: [ctorName] }, makeExpr(EBlock([ll, lr]), TBool, span)), TBool, span);
 							}
 						} else {
-							makeExpr(EMeta({ name: "beep.is", params: [] }, makeExpr(EBlock([ll, lr]), TBool, span)), TBool, span);
+							makeExpr(EMeta({ name: BirMeta.IS, params: [] }, makeExpr(EBlock([ll, lr]), TBool, span)), TBool, span);
 						}
 					case OpSpaceship:
 						var ll = lowerExpr(left);
@@ -4951,7 +5002,7 @@ class TyperLowerSync {
 								makeExpr(EBinOp(bop, ll, lr), resTy, span);
 							};
 							if (TyperEffects.isPanicArithBinOp(op)) {
-								makeExpr(EMeta({ name: "beep.panic_arith", params: [] }, binExpr), resTy, span);
+								makeExpr(EMeta({ name: BirMeta.PANIC_ARITH, params: [] }, binExpr), resTy, span);
 							} else {
 								binExpr;
 							}
@@ -4982,7 +5033,7 @@ class TyperLowerSync {
 					};
 					var errPayload = makeExpr(
 						EMeta(
-							{ name: "beep.matchVariant", params: [target.enumFull] },
+							{ name: BirMeta.MATCH_VARIANT_PARAM, params: [target.enumFull, "Err", "0"] },
 							makeExpr(EEnumParameter(tmpRef, target.enumFull, "Err", 0), errTy, span)
 						),
 						errTy,
@@ -5046,7 +5097,7 @@ class TyperLowerSync {
 				var okVal = makeExpr(EEnumParameter(tmpRef, target.enumFull, target.okCtor, 0), target.okTy, span);
 				makeExpr(EBlock([
 					makeExpr(EVar(tmp, lo), TVoid, span),
-					makeExpr(EMeta({ name: "beep.propagate", params: [target.enumFull] }, makeExpr(EIf(errCond, makeExpr(EBlock(errSeq), TVoid, span), okVal), target.okTy, span)), target.okTy, span)
+					makeExpr(EMeta({ name: BirMeta.PROPAGATE, params: [target.enumFull] }, makeExpr(EIf(errCond, makeExpr(EBlock(errSeq), TVoid, span), okVal), target.okTy, span)), target.okTy, span)
 				]), target.okTy, span);
 			case EBlock(stmts, tail, span):
 				if (stmts.length == 0 && tail == null) {
@@ -5719,7 +5770,7 @@ class TyperLowerSync {
 				}
 				recordBuiltinIfNeeded("std.Tuple");
 				recordBuiltinIfNeeded("std.Map");
-				makeExpr(EMeta({ name: "beep.map_literal", params: [] }, makeExpr(EArrayDecl(pairExprs), TClass("std.Map", []), span)), TClass("std.Map", []), span);
+				makeExpr(EMeta({ name: BirMeta.MAP_LITERAL, params: [] }, makeExpr(EArrayDecl(pairExprs), TClass("std.Map", []), span)), TClass("std.Map", []), span);
 			case EReturn(val, span):
 				lowerReturnWithDefers(val, span);
 			case EBreak(_, span):
@@ -5823,13 +5874,40 @@ class TyperLowerSync {
 			sorted[j + 1] = cur;
 			i = i + 1;
 		}
-		var joined = sorted.length > 0 ? sorted.join("_") : "empty";
-		var prefix = "Rec_" + joined + "_";
 		var oi = 0;
 		while (oi < typed.originCanonicalOrder.length) {
 			var canon = typed.originCanonicalOrder[oi];
-			if (canon.substr(0, prefix.length) == prefix && typed.originByCanonical.exists(canon)) {
-				return canon.substr(0, 10) == "SynRecord_" ? canon : ("SynRecord_" + canon);
+			if (canon.length == 26 && canon.substr(0, 10) == "SynRecord_" && typed.originByCanonical.exists(canon)) {
+				var fmap = knownRecordFields.get(canon);
+				if (fmap != null) {
+					var cFields:Array<String> = [];
+					for (k in fmap.keys()) {
+						cFields.push(k);
+					}
+					if (cFields.length == sorted.length) {
+						var fi = 1;
+						while (fi < cFields.length) {
+							var fc = cFields[fi];
+							var fj = fi - 1;
+							while (fj >= 0 && cFields[fj] > fc) {
+								cFields[fj + 1] = cFields[fj];
+								fj = fj - 1;
+							}
+							cFields[fj + 1] = fc;
+							fi = fi + 1;
+						}
+						var same = true;
+						var ci = 0;
+						while (ci < sorted.length) {
+							if (cFields[ci] != sorted[ci]) {
+								same = false;
+								break;
+							}
+							ci = ci + 1;
+						}
+						if (same) return canon;
+					}
+				}
 			}
 			oi = oi + 1;
 		}
@@ -6142,7 +6220,7 @@ class TyperLowerSync {
 						if (full == "ArithErr") full = "std.arith.ArithErr";
 						if (full == "RoundingMode" || full == "std.decimal.RoundingMode") full = "std.RoundingMode";
 						if (full == "Decimal") full = "std.Decimal128";
-						if (full == "Html" || full == "Record" || full == "std.EnumRecord") recordBuiltinIfNeeded(full);
+						if (full == "Html" || full == "Record" || full == "Enum" || full == "std.EnumRecord") recordBuiltinIfNeeded(full);
 						var resolved = knownTypeNames.get(full);
 						if (resolved != null) {
 							full = resolved;
@@ -6372,6 +6450,10 @@ class TyperLowerSync {
 					recordBuiltinIfNeeded("Union");
 					return TClass("Union", []);
 				}
+				if (name == "Enum") {
+					recordBuiltinIfNeeded("Enum");
+					return TClass("Enum", []);
+				}
 				if (full == "RoundingMode" || full == "std.decimal.RoundingMode") {
 					full = "std.RoundingMode";
 				}
@@ -6439,6 +6521,22 @@ class TyperLowerSync {
 				var tid = nextAnonId;
 				nextAnonId = nextAnonId + 1;
 				TAnon(tid, af);
+			case BTUnion(members):
+				if (members.length == 1) {
+					lowerBeepType(members[0]);
+				} else {
+					var la:Array<IrType> = [];
+					var i = 0;
+					while (i < members.length) {
+						la.push(lowerBeepType(members[i]));
+						i = i + 1;
+					}
+					recordBuiltinIfNeeded("Union");
+					TClass("Union", la);
+				}
+			case BTLitStr(_): TString;
+			case BTLitInt(_): TInt(32);
+			case BTLitBool(_): TBool;
 		};
 	}
 

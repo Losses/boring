@@ -841,6 +841,7 @@ class DartCompiler {
 				synthImports.push("import 'dart:typed_data';");
 				synthImports.push("import 'beep/vm_plugin.dart';");
 				synthImports.push("import 'beep/vm_exec_ctrl.dart';");
+				synthImports.push("import 'beep/vm_memory.dart';");
 				var seenSynthMods:Array<String> = [];
 				for (ad in dartAdapters) {
 					if (ad.moduleName != null && ad.moduleName != "" && seenSynthMods.indexOf(ad.moduleName) < 0) {

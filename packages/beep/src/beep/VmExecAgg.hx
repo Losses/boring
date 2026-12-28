@@ -319,7 +319,8 @@ class VmExecAgg {
 		var entriesBase = metaBase + META_BYTES;
 		var payloadBytes = entriesBase + fieldCount * REC_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -334,6 +335,7 @@ class VmExecAgg {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(recRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -685,7 +687,8 @@ class VmExecAgg {
 		var entriesBase = metaBase + META_BYTES;
 		var payloadBytes = entriesBase + count * ARR_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -700,6 +703,7 @@ class VmExecAgg {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(arrRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -971,7 +975,12 @@ class VmExecAgg {
 		};
 		var payloadBytes = entriesBase + count * ARR_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var newM = VmExecCtrl.measureSlot(heap, newVal);
+		var recvD = heap.getNestingDepth(recv.lo);
+		var recvN = heap.getNodeCount(recv.lo);
+		var cloneDepth = newM.depth > recvD ? newM.depth : recvD;
+		var cloneNodes = recvN + newM.nodes;
+		switch (meter.chargeAlloc(chargedBytes, cloneDepth, cloneNodes)) {
 			case Err(se):
 				releaseSaved(newVal, slices, heap);
 				releaseSaved(recv, slices, heap);
@@ -988,6 +997,7 @@ class VmExecAgg {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(cloneRef, cloneDepth, cloneNodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {

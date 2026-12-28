@@ -567,11 +567,65 @@ class VmSandboxTest {
 		assertTrue(tightMeter.allocBytes() == 0, "RM-31 heap.alloc failure rolls back currentAllocBytes to 0");
 	}
 
+	static function testRm32DepthNodesAndFastMeter():Void {
+		var mCfg = VmMemory.defaultConfig();
+		mCfg.maxPages = 8;
+		mCfg.maxIslandPages = 8;
+		var validMem = switch (VmMemory.validateConfig(mCfg)) {
+			case Ok(v): v;
+			case Err(e):
+				assertTrue(false, "RM-32 mem cfg: " + e.message);
+				return;
+		};
+		var mem = new VmPagedMemory(validMem);
+		var heap = new VmSlabHeap(mem);
+		var leaf = switch (heap.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
+			case Ok(r): r;
+			case Err(e):
+				assertTrue(false, "RM-32 leaf alloc: " + e.message);
+				return;
+		};
+		heap.setGraphMetrics(leaf, 3, 5);
+		assertTrue(heap.getNestingDepth(leaf) == 3, "RM-32 nestingDepth sidecar == 3");
+		assertTrue(heap.getNodeCount(leaf) == 5, "RM-32 nodeCount sidecar == 5");
+		var slot:beep.VmExecCtrl.VmSavedSlot = { tag: VmMemory.TAG_HEAP_REF, lo: leaf, hi: 0, f64: 0.0 };
+		var measured = VmExecCtrl.measureSlot(heap, slot);
+		assertTrue(measured.depth == 4 && measured.nodes == 6, "RM-32 measureSlot computes 1+max(depth) and 1+sum(nodes)");
+
+		var sCfg = VmSandboxMeter.defaultConfig(100);
+		sCfg.maxNestingDepth = 3;
+		sCfg.maxNodeCount = 5;
+		var meter = switch (VmSandboxMeter.create(sCfg)) {
+			case Ok(m): m;
+			case Err(e):
+				assertTrue(false, "RM-32 meter create: " + e.message);
+				return;
+		};
+		assertTrue(switch (meter.chargeAlloc(16, measured.depth, 1)) {
+			case Err(e): e.code == VM_ALLOC_DEPTH_EXCEEDED;
+			case Ok(_): false;
+		}, "RM-32 chargeAlloc rejects depth > maxNestingDepth");
+		assertTrue(switch (meter.chargeAlloc(16, 1, measured.nodes)) {
+			case Err(e): e.code == VM_ALLOC_NODE_LIMIT_EXCEEDED;
+			case Ok(_): false;
+		}, "RM-32 chargeAlloc rejects nodes > maxNodeCount");
+		assertTrue(meter.chargeFuelFast(10), "RM-37 chargeFuelFast deducts fuel");
+		assertTrue(meter.remainingFuel() == 90, "RM-37 remainingFuel == 90");
+		assertTrue(!meter.chargeFuelFast(91), "RM-37 chargeFuelFast rejects overflow without mutating fuel");
+		assertTrue(meter.remainingFuel() == 90, "RM-37 remainingFuel unchanged after failed fast charge");
+		assertTrue(meter.checkEpochFast(), "RM-32 checkEpochFast true initially");
+		meter.advanceEpoch();
+		assertTrue(!meter.checkEpochFast(), "RM-32 checkEpochFast false after bumpEpoch");
+		heap.decRef(leaf);
+		assertTrue(heap.getNestingDepth(leaf) == 1 && heap.getNodeCount(leaf) == 1, "RM-32 metrics cleaned up on free");
+	}
+
 	public static function main():Void {
 		testSipHashVectors();
 		testSipHashMap();
 		testSandboxMeter();
 		testRm31AllocAccounting();
+		testRm32DepthNodesAndFastMeter();
 		testExternalBufTable();
 
 		Console.log("VmSandboxTest: passed=" + Std.string(passed) + " failures=" + Std.string(failures));

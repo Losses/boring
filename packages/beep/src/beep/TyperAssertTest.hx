@@ -217,6 +217,12 @@ class TyperAssertTest {
 		};
 	}
 
+	static function mkMod(name:Array<String>, imports:Array<ImportDecl>, decls:Array<TopDecl>):ModuleInput {
+		var modName = name.join(".");
+		var pkg = name.length > 0 ? name[0] : "";
+		return mkInput(modName + ".beep", pkg, modName, imports, decls);
+	}
+
 	static function mkImportSyms(path:Array<String>, syms:Array<String>, file:String):ImportDecl {
 		var list:Array<ImportSymbol> = [];
 		var i = 0;
@@ -1039,6 +1045,8 @@ class TyperAssertTest {
 						pendingDynChecks: [],
 						pendingPropagationChecks: [],
 						typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
+						allFieldBounds: new HashMap<Int, Array<TraitBound>>(),
+						inferredVarBounds: new HashMap<Int, Array<TraitBound>>(),
 						activeTypeParams: new HashMap<String, GenericParamInfo>(),
 						activeTypeParamNames: [],
 						scopes: [],
@@ -1073,11 +1081,229 @@ class TyperAssertTest {
 		}
 	}
 
+	static function testRm12AliasExpansion():Void {
+		var f = "rm12_alias.beep";
+		var s = sp(f);
+		var mA = mkMod(["modA"], [], [
+			DTypeAlias({ attrs: [], isPublic: true, name: "AliasInt", typeParams: [], target: TyNamed(["Int"], [], s), span: s }),
+			DTypeAlias({ attrs: [], isPublic: true, name: "AliasChain", typeParams: [], target: TyNamed(["AliasInt"], [], s), span: s }),
+			DTypeAlias({ attrs: [], isPublic: true, name: "AliasFn", typeParams: [], target: TyFn([TyNamed(["Int"], [], s)], TyNamed(["String"], [], s), false, s), span: s }),
+			DTypeAlias({ attrs: [], isPublic: true, name: "Wrap", typeParams: [{ name: "T", bounds: [], defaultType: null, span: s }], target: TyNamed(["Array"], [TyNamed(["T"], [], s)], s), span: s }),
+			DTypeAlias({ attrs: [], isPublic: true, name: "SharedName", typeParams: [], target: TyNamed(["modB", "SharedName"], [], s), span: s }),
+			DTypeAlias({ attrs: [], isPublic: true, name: "CycA", typeParams: [], target: TyNamed(["CycB"], [], s), span: s }),
+			DTypeAlias({ attrs: [], isPublic: true, name: "CycB", typeParams: [], target: TyNamed(["CycA"], [], s), span: s })
+		]);
+		var mB = mkMod(["modB"], [], [
+			DTypeAlias({ attrs: [], isPublic: true, name: "SharedName", typeParams: [], target: TyNamed(["Bool"], [], s), span: s })
+		]);
+		switch (TyperSymbols.build([mA, mB])) {
+			case Ok(syms):
+				var dmA = syms.modules.get("modA");
+				var dmB = syms.modules.get("modB");
+				if (dmA != null && dmB != null) {
+					var tmA:TypedModule = {
+						moduleName: "modA",
+						file: "rm12a.beep",
+						typeSchemes: new HashMap<String, TypeDeclScheme>(),
+						typeOrder: [],
+						fnSchemes: new HashMap<String, FnScheme>(),
+						fnOrder: [],
+						typedFns: [],
+						constTypes: new HashMap<String, BeepType>()
+					};
+					var tmB:TypedModule = {
+						moduleName: "modB",
+						file: "rm12b.beep",
+						typeSchemes: new HashMap<String, TypeDeclScheme>(),
+						typeOrder: [],
+						fnSchemes: new HashMap<String, FnScheme>(),
+						fnOrder: [],
+						typedFns: [],
+						constTypes: new HashMap<String, BeepType>()
+					};
+					var mkAlias = function(modName:String, name:String, tps:Array<GenericParamInfo>, target:BeepType):TypeDeclScheme {
+						return {
+							moduleName: modName,
+							name: name,
+							isPublic: true,
+							isRecord: false,
+							isEnum: false,
+							isClass: false,
+							isInterface: false,
+							isAlias: true,
+							aliasTarget: target,
+							typeParams: tps,
+							fields: [],
+							variants: [],
+							span: s
+						};
+					};
+					tmA.typeSchemes.set("AliasInt", mkAlias("modA", "AliasInt", [], BTInt));
+					tmA.typeSchemes.set("AliasChain", mkAlias("modA", "AliasChain", [], BTNamed("modA", "AliasInt", [])));
+					tmA.typeSchemes.set("AliasFn", mkAlias("modA", "AliasFn", [], BTFn([BTInt], BTString, false)));
+					tmA.typeSchemes.set("Wrap", mkAlias("modA", "Wrap", [{ id: 901, name: "T", bounds: [], defaultType: null, span: s }], BTNamed("std", "Array", [BTTypeParam(901, "T")])));
+					tmA.typeSchemes.set("SharedName", mkAlias("modA", "SharedName", [], BTNamed("modB", "SharedName", [])));
+					tmA.typeSchemes.set("CycA", mkAlias("modA", "CycA", [], BTNamed("modA", "CycB", [])));
+					tmA.typeSchemes.set("CycB", mkAlias("modA", "CycB", [], BTNamed("modA", "CycA", [])));
+					tmB.typeSchemes.set("SharedName", mkAlias("modB", "SharedName", [], BTBool));
+					var modsMap = new HashMap<String, TypedModule>();
+					modsMap.set("modA", tmA);
+					modsMap.set("modB", tmB);
+					var prog12:TypedProgram = {
+						modules: modsMap,
+						moduleOrder: ["modA", "modB"],
+						impls: [],
+						vtables: new HashMap<String, VTableLayout>(),
+						vtableOrder: [],
+						originByCanonical: new HashMap<String, RecordOrigin>(),
+						originCanonicalOrder: [],
+						arithSemantics: [],
+						numericPolicy: TyperNumerics.defaultPolicy(),
+						floatRoles: [],
+						mathCalls: [],
+						canonicalFloatKeys: [],
+						hostInt64Abis: [],
+						ownershipReport: null
+					};
+					var uCtx:TypeCtx = {
+						symbols: syms,
+						program: prog12,
+						currentModule: dmA,
+						subst: new HashMap<Int, BeepType>(),
+						nextVarId: 1,
+						nextTypeParamId: 1,
+						pendingVars: [],
+						pendingBounds: [],
+						pendingDynChecks: [],
+						pendingPropagationChecks: [],
+						typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
+						allFieldBounds: new HashMap<Int, Array<TraitBound>>(),
+						inferredVarBounds: new HashMap<Int, Array<TraitBound>>(),
+						activeTypeParams: new HashMap<String, GenericParamInfo>(),
+						activeTypeParamNames: [],
+						scopes: [],
+						fnVars: [],
+						fnNextLocalId: 0,
+						currentRetType: BTUnit,
+						deferAliasExpansion: true,
+						varOrigins: new HashMap<Int, RecordOrigin>(),
+						lastExprOrigin: null,
+						comptimeCache: new ComptimeEvalCache(TypeVm.defaultConfig()),
+						vmCtx: null,
+						vmRegisteredModules: new HashMap<String, ModuleDecl>(),
+						errors: []
+					};
+
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "AliasChain", []), BTInt, s), "RM-12: alias->alias unifies with Int");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "AliasFn", []), BTFn([BTInt], BTString, false), s), "RM-12: alias->fn unifies with (Int)->String");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "Wrap", [BTString]), BTNamed("std", "Array", [BTString]), s), "RM-12: generic alias substitutes type args");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "SharedName", []), BTBool, s), "RM-12: cross-module same-name alias does not false-cycle");
+					var errBefore = uCtx.errors.length;
+					assertTrue(!Typer.unify(uCtx, BTNamed("modA", "CycA", []), BTInt, s), "RM-12: cyclic alias returns false");
+					assertTrue(uCtx.errors.length > errBefore, "RM-12: cyclic alias emits TEInfiniteType error");
+				} else {
+					assertTrue(false, "RM-12: modules missing");
+				}
+			case Err(_):
+				assertTrue(false, "RM-12: TyperSymbols.build failed");
+		}
+	}
+
+	static function testRm15bUnionAndLiteralTypes():Void {
+		var s:Span = { file: "rm15b.beep", line: 1, col: 1, endLine: 1, endCol: 1 };
+		var subst = new HashMap<Int, BeepType>();
+		var litA = BTLitStr("ok");
+		var litB = BTLitStr("err");
+		var lit42 = BTLitInt(42);
+		var litTrue = BTLitBool(true);
+		var uIntStr = BTUnion([BTInt, BTString]);
+		var uStrInt = BTUnion([BTString, BTInt]);
+		var uLits = BTUnion([litA, litB]);
+
+		// Positive: string formatting preserves union and literal types
+		assertTrue(Typer.typeToString(uIntStr, subst) == "Int | String", "RM-15b: union typeToString preserves members");
+		assertTrue(Typer.typeToString(litA, subst) == '"ok"', "RM-15b: BTLitStr typeToString preserves literal");
+		assertTrue(Typer.typeToString(lit42, subst) == "42", "RM-15b: BTLitInt typeToString preserves literal");
+		assertTrue(Typer.typeToString(litTrue, subst) == "true", "RM-15b: BTLitBool typeToString preserves literal");
+
+		// Positive: order-insensitive union equality
+		assertTrue(Typer.typesEqual(uIntStr, uStrInt, subst), "RM-15b: BTUnion equality is order-insensitive");
+		assertTrue(!Typer.typesEqual(litA, litB, subst), "RM-15b: distinct BTLitStr values are not equal");
+		assertTrue(!Typer.typesEqual(uIntStr, BTNamed("rm15b", "Union", []), subst), "RM-15b: BTUnion is not bare named Union");
+
+		// Positive/negative unify
+		var m = mkMod(["rm15b"], [], []);
+		switch (TyperSymbols.build([m])) {
+			case Ok(syms):
+				var dm = syms.modules.get("rm15b");
+				if (dm != null) {
+					var prog15:TypedProgram = {
+						modules: new HashMap<String, TypedModule>(),
+						moduleOrder: ["rm15b"],
+						impls: [],
+						vtables: new HashMap<String, VTableLayout>(),
+						vtableOrder: [],
+						originByCanonical: new HashMap<String, RecordOrigin>(),
+						originCanonicalOrder: [],
+						arithSemantics: [],
+						numericPolicy: TyperNumerics.defaultPolicy(),
+						floatRoles: [],
+						mathCalls: [],
+						canonicalFloatKeys: [],
+						hostInt64Abis: [],
+						ownershipReport: null
+					};
+					var ctx:TypeCtx = {
+						symbols: syms,
+						program: prog15,
+						currentModule: dm,
+						subst: new HashMap<Int, BeepType>(),
+						nextVarId: 1,
+						nextTypeParamId: 1,
+						pendingVars: [],
+						pendingBounds: [],
+						pendingDynChecks: [],
+						pendingPropagationChecks: [],
+						typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
+						allFieldBounds: new HashMap<Int, Array<TraitBound>>(),
+						inferredVarBounds: new HashMap<Int, Array<TraitBound>>(),
+						activeTypeParams: new HashMap<String, GenericParamInfo>(),
+						activeTypeParamNames: [],
+						scopes: [],
+						fnVars: [],
+						fnNextLocalId: 0,
+						currentRetType: BTUnit,
+						deferAliasExpansion: true,
+						varOrigins: new HashMap<Int, RecordOrigin>(),
+						lastExprOrigin: null,
+						comptimeCache: new ComptimeEvalCache(TypeVm.defaultConfig()),
+						vmCtx: null,
+						vmRegisteredModules: new HashMap<String, ModuleDecl>(),
+						errors: []
+					};
+					assertTrue(Typer.unify(ctx, litA, BTString, s), "RM-15b: BTLitStr widens to BTString");
+					assertTrue(Typer.unify(ctx, lit42, BTInt, s), "RM-15b: BTLitInt widens to BTInt");
+					assertTrue(Typer.unify(ctx, litTrue, BTBool, s), "RM-15b: BTLitBool widens to BTBool");
+					assertTrue(Typer.unify(ctx, BTInt, uIntStr, s), "RM-15b: member Int unifies into Int | String");
+					assertTrue(Typer.unify(ctx, litA, uLits, s), "RM-15b: literal member unifies into literal union");
+					var errBefore = ctx.errors.length;
+					assertTrue(!Typer.unify(ctx, BTBool, uIntStr, s), "RM-15b: Bool does not unify into Int | String");
+					assertTrue(ctx.errors.length > errBefore, "RM-15b: invalid union member emits error");
+				} else {
+					assertTrue(false, "RM-15b: module missing");
+				}
+			case Err(_):
+				assertTrue(false, "RM-15b: TyperSymbols.build failed");
+		}
+	}
+
 	public static function main():Void {
 		passed = 0;
 		failures = 0;
 		testPositiveCases();
 		testNegativeCases();
+		testRm12AliasExpansion();
+		testRm15bUnionAndLiteralTypes();
 		Console.log("TyperAssertTest: " + passed + " passed, " + failures + " failed");
 		if (failures > 0) {
 			Process.exit(1);

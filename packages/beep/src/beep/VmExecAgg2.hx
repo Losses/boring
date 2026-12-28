@@ -469,7 +469,8 @@ class VmExecAgg2 {
 		var entriesBase = metaBase + ENUM_META_BYTES;
 		var payloadBytes = entriesBase + argCount * ENUM_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -484,6 +485,7 @@ class VmExecAgg2 {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(objRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -647,7 +649,8 @@ class VmExecAgg2 {
 		var entriesBase = metaBase + TUPLE_META_BYTES;
 		var payloadBytes = entriesBase + elemCount * TUPLE_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -662,6 +665,7 @@ class VmExecAgg2 {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(tupRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
@@ -964,7 +968,8 @@ class VmExecAgg2 {
 		var payloadBytes = hashBase + capacity * 4;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
 
-		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
+		var metrics = VmExecCtrl.measureSlotPairs(heap, uniqKeys, uniqVals);
+		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(uniqKeys, slices, heap);
 				releaseSavedArray(uniqVals, slices, heap);
@@ -981,6 +986,7 @@ class VmExecAgg2 {
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		heap.setGraphMetrics(mapRef, metrics.depth, metrics.nodes);
 		var actualBytes = heap.lastAllocBytes;
 		if (actualBytes > chargedBytes) {
 			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {

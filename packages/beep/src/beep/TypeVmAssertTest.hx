@@ -680,10 +680,89 @@ class TypeVmAssertTest {
 		};
 	}
 
+	static function testRm15cAnd15d():Void {
+		var sp:beep.Ast.Span = { file: "rm15.beep", line: 1, col: 1, start: 0, end: 1 };
+		var mod:ModuleDecl = {
+			name: ["app"],
+			imports: [],
+			decls: [
+				DTypeAlias({
+					vis: VPublic,
+					attrs: [],
+					name: "WrapOpt",
+					typeParams: [{ name: "T", bounds: [], defaultType: null, span: sp }],
+					target: beep.Ast.TypeExpr.TyNamed(["Option"], [beep.Ast.TypeExpr.TyNamed(["T"], [], sp)], sp),
+					span: sp
+				}),
+				DRecord({
+					vis: VPublic,
+					attrs: [],
+					name: "Pair",
+					typeParams: [],
+					fields: [
+						{ vis: VPublic, attrs: [], name: "a", ty: beep.Ast.TypeExpr.TyNamed(["Int"], [], sp), defaultExpr: null, declOrder: 0, span: sp },
+						{ vis: VPublic, attrs: [], name: "b", ty: beep.Ast.TypeExpr.TyNamed(["String"], [], sp), defaultExpr: null, declOrder: 1, span: sp }
+					],
+					methods: [],
+					span: sp
+				})
+			],
+			span: sp
+		};
+		var ctx = TypeVm.newContext(mod, TypeVm.defaultConfig());
+		// 1. TyFn preserves parameter and return types
+		var fnExpr = beep.Ast.TypeExpr.TyFn(
+			[beep.Ast.TypeExpr.TyNamed(["Int"], [], sp), beep.Ast.TypeExpr.TyNamed(["String"], [], sp)],
+			beep.Ast.TypeExpr.TyNamed(["Bool"], [], sp),
+			false,
+			sp
+		);
+		switch (TypeVm.evalExpr(ctx, fnExpr, new std.HashMap<String, TypeVal>())) {
+			case Ok(v):
+				var s = TypeVm.valToString(v);
+				assertTrue(s == "(Int, String) -> Bool", "RM-15c: TyFn preserves signature (got " + s + ")");
+			case Err(e):
+				assertTrue(false, "RM-15c: TyFn failed: " + e.message);
+		}
+		// 2. evalNamed preserves cross-module generic arguments
+		var genExpr = beep.Ast.TypeExpr.TyNamed(["pkg", "Box"], [beep.Ast.TypeExpr.TyNamed(["Int"], [], sp)], sp);
+		switch (TypeVm.evalExpr(ctx, genExpr, new std.HashMap<String, TypeVal>())) {
+			case Ok(v):
+				var s = TypeVm.valToString(v);
+				assertTrue(s == "pkg.Box<Int>", "RM-15c: evalNamed preserves module + generic args (got " + s + ")");
+			case Err(e):
+				assertTrue(false, "RM-15c: evalNamed failed: " + e.message);
+		}
+		// 3. mapFieldTypes applies real TypeVm alias function
+		var mapExpr = beep.Ast.TypeExpr.TyCall(
+			"mapFieldTypes",
+			[beep.Ast.TypeExpr.TyNamed(["Pair"], [], sp), beep.Ast.TypeExpr.TyNamed(["WrapOpt"], [], sp)],
+			sp
+		);
+		switch (TypeVm.evalExpr(ctx, mapExpr, new std.HashMap<String, TypeVal>())) {
+			case Ok(v):
+				var s = TypeVm.valToString(v);
+				assertTrue(s.indexOf("Option<Int>") >= 0 && s.indexOf("Option<String>") >= 0, "RM-15c: mapFieldTypes applies alias fn (got " + s + ")");
+			case Err(e):
+				assertTrue(false, "RM-15c: mapFieldTypes failed: " + e.message);
+		}
+		// 4. RM-15d: originModule == "" private field must NOT bypass visibility check
+		var emptyOriginRec = TypeVal.TVRecord([
+			{ name: "secret", ty: TypeVal.TVPrim("String"), isPrivate: true, declOrder: 0, originModule: "" }
+		]);
+		switch (TypeVm.prebakeType(emptyOriginRec, "app", ctx)) {
+			case PBRejected(code, _):
+				assertTrue(code == PRIVATE_FIELD_VIOLATION, "RM-15d: empty originModule private field rejected with PRIVATE_FIELD_VIOLATION");
+			case _:
+				assertTrue(false, "RM-15d: empty originModule private field must be rejected");
+		}
+	}
+
 	public static function main():Void {
 		testTrywrite48();
 		testSameModulePrivateAndDagMemoAndHashes();
 		testMemoHitsAndRegisterModuleInvalidation();
+		testRm15cAnd15d();
 		testNegatives();
 		Console.log("TypeVmAssertTest: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

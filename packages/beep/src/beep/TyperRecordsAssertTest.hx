@@ -266,9 +266,25 @@ class TyperRecordsAssertTest {
 		var n1 = TyperRecords.canonicalRecordName(f1, subst);
 		var n2 = TyperRecords.canonicalRecordName(f2, subst);
 		assertTrue(n1 == n2, "canonical name identical regardless of field order: " + n1);
-		assertTrue(n1.indexOf("Rec_a_b_") == 0, "canonical name starts with Rec_a_b_: " + n1);
-		var hashPart = n1.substr(8);
+		assertTrue(n1.indexOf("SynRecord_") == 0, "canonical name starts with SynRecord_: " + n1);
+		var hashPart = n1.substr(10);
 		assertTrue(isHex16(hashPart), "canonical hash suffix is 16 lowercase hex chars: " + hashPart);
+		var fDiff:Array<BeepRecordField> = [
+			{ name: "a", ty: BTFloat, declOrder: 0 },
+			{ name: "b", ty: BTBool, declOrder: 1 }
+		];
+		var nDiff = TyperRecords.canonicalRecordName(fDiff, subst);
+		assertTrue(nDiff != n1, "different field types produce different SynRecord names");
+		var vmVal = beep.TypeVm.TypeVal.TVRecord([
+			{ name: "b", ty: beep.TypeVm.TypeVal.TVPrim("Int"), isPrivate: false, declOrder: 0, originModule: "app" },
+			{ name: "a", ty: beep.TypeVm.TypeVal.TVPrim("String"), isPrivate: false, declOrder: 1, originModule: "app" }
+		]);
+		switch (beep.TypeVm.prebakeType(vmVal, "app", null)) {
+			case PBSynthesized(vmName):
+				assertTrue(vmName == n1, "TyperRecords.canonicalRecordName matches TypeVm.prebakeType: " + vmName + " vs " + n1);
+			case _:
+				assertTrue(false, "expected PBSynthesized from TypeVm.prebakeType");
+		}
 		assertTrue(Typer.typesEqual(BTRecord(f1), BTRecord(f2), subst), "{ b: Int, a: String } equals { a: String, b: Int }");
 
 		var c1 = TyperRecords.canonicalizeFields(f1);
