@@ -515,8 +515,20 @@ class SwiftAstPipeline {
 			if (opaqueMethod == "passUnretained") {
 				var outTy = lowerTypeNullable(retTy);
 				var arg0 = lowerExprFn(args[0]);
+				var arg0IsNullable = switch (args[0].ty) {
+					case TNull(_): true;
+					case TAbstract(n, _, _): n == "Null" || n == "StdTypes.Null";
+					case _: false;
+				};
+				if (arg0IsNullable) {
+					var arg0Str = SwiftPrinterExpr.printRootExpr(arg0);
+					if (!StringTools.endsWith(arg0Str, "!")) {
+						arg0 = CoreAst.mkExpr(EIdent(arg0Str + "!"), arg0.ty, args[0].span);
+					}
+				}
 				var unmanagedCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged", "passUnretained"), [arg0]), outTy, span);
-				return CoreAst.mkExpr(ECall(TCTMethod(unmanagedCall, "toOpaque"), []), outTy, span);
+				var toOpaqueCall = CoreAst.mkExpr(ECall(TCTMethod(unmanagedCall, "toOpaque"), []), outTy, span);
+				return CoreAst.mkExpr(ECall(TCTFreeFunc("UnsafeRawPointer", null), [toOpaqueCall]), outTy, span);
 			}
 			if (opaqueMethod == "takeUnretained") {
 				var outTy = lowerTypeNullable(retTy);

@@ -10,6 +10,45 @@ import brbr.targets.ts.ast.TsExt.TsTyExt;
  * Prints TypeScript statements from the two-layer Target AST using SourceWriter.
  */
 class TsPrinterStmt {
+	static function isArrayLikeIter(ty:Null<TType<TsTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case TTyNamed(fullName, localName, _):
+				fullName == "Array" || fullName == "std.ReadOnlyArray" || fullName == "ReadOnlyArray"
+					|| localName == "Array" || localName == "ReadonlyArray";
+			case TTyNullable(inner): isArrayLikeIter(inner);
+			case _: false;
+		};
+	}
+
+	static function emitForIter(itemName:String, iter:TExpr<TsStmtExt, TsExprExt, TsTyExt>, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>, writer:SourceWriter):Void {
+		var iterExpr = TsPrinterExpr.printExpr(iter, writer);
+		writer.writeln("{");
+		writer.indent();
+		if (isArrayLikeIter(iter.ty)) {
+			var srcName = "_for_src_" + itemName;
+			var idxName = "_for_i_" + itemName;
+			var lenName = "_for_n_" + itemName;
+			writer.writeln("const " + srcName + " = " + iterExpr + ";");
+			writer.writeln("for (let " + idxName + " = 0, " + lenName + " = " + srcName + ".length; " + idxName + " < " + lenName + "; " + idxName + " += 1) {");
+			writer.indent();
+			writer.writeln("const " + itemName + " = " + srcName + "[" + idxName + "]!;");
+		} else {
+			var iterName = "_for_iter_" + itemName;
+			var stepName = "_for_step_" + itemName;
+			var doneName = "_for_done_" + itemName;
+			writer.writeln("const " + iterName + " = (" + iterExpr + ")[Symbol.iterator]();");
+			writer.writeln("for (let " + stepName + " = " + iterName + ".next(), " + doneName + " = " + stepName + ".done; !" + doneName + "; " + stepName + " = " + iterName + ".next(), " + doneName + " = " + stepName + ".done) {");
+			writer.indent();
+			writer.writeln("const " + itemName + " = " + stepName + ".value;");
+		}
+		printStmts(body, writer);
+		writer.dedent();
+		writer.writeln("}");
+		writer.dedent();
+		writer.writeln("}");
+	}
 	public static function printStmts(
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
 		writer:SourceWriter
@@ -144,20 +183,7 @@ class TsPrinterStmt {
 				writer.dedent();
 				writer.writeln("} while (" + TsPrinterExpr.printExpr(cond, writer) + ");");
 			case SForIter(itemName, iter, body, _):
-				var iterExpr = TsPrinterExpr.printExpr(iter, writer);
-				var iterName = "_for_iter_" + itemName;
-				var stepName = "_for_step_" + itemName;
-				writer.writeln("{");
-				writer.indent();
-				writer.writeln("const " + iterName + " = (" + iterExpr + ")[Symbol.iterator]();");
-				writer.writeln("for (let " + stepName + " = " + iterName + ".next(); !" + stepName + ".done; " + stepName + " = " + iterName + ".next()) {");
-				writer.indent();
-				writer.writeln("const " + itemName + " = " + stepName + ".value;");
-				printStmts(body, writer);
-				writer.dedent();
-				writer.writeln("}");
-				writer.dedent();
-				writer.writeln("}");
+				emitForIter(itemName, iter, body, writer);
 			case SForRange(itemName, start, end, inclusive, body, _):
 				var cmp = inclusive ? "<=" : "<";
 				var startText = TsPrinterExpr.printExpr(start, writer);
@@ -291,20 +317,7 @@ class TsPrinterStmt {
 				writer.dedent();
 				writer.writeln("}");
 			case TSForOf(itemName, iter, body):
-				var iterExpr = TsPrinterExpr.printExpr(iter, writer);
-				var iterName = "_for_iter_" + itemName;
-				var stepName = "_for_step_" + itemName;
-				writer.writeln("{");
-				writer.indent();
-				writer.writeln("const " + iterName + " = (" + iterExpr + ")[Symbol.iterator]();");
-				writer.writeln("for (let " + stepName + " = " + iterName + ".next(); !" + stepName + ".done; " + stepName + " = " + iterName + ".next()) {");
-				writer.indent();
-				writer.writeln("const " + itemName + " = " + stepName + ".value;");
-				printStmts(body, writer);
-				writer.dedent();
-				writer.writeln("}");
-				writer.dedent();
-				writer.writeln("}");
+				emitForIter(itemName, iter, body, writer);
 			case TSStringBufReturnThread(varNames, callExpr):
 				var callText = TsPrinterExpr.printExpr(callExpr, writer);
 				if (varNames.length == 0) {

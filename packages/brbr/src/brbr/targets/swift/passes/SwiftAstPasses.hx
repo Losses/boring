@@ -4531,6 +4531,8 @@ class SwiftAstPasses {
 				var savedTryDepth = inTryDepth;
 				if (retType != null) {
 					currentFnRetNullable = isNullableTy(retType) || isResultType(retType);
+				} else {
+					currentFnRetNullable = true;
 				}
 				currentFnRetType = retType;
 				fnHasPropagateThrow = false;
@@ -4700,6 +4702,8 @@ class SwiftAstPasses {
 				var savedTryDepth = inTryDepth;
 				if (retType != null) {
 					currentFnRetNullable = isNullableTy(retType) || isResultType(retType);
+				} else {
+					currentFnRetNullable = true;
 				}
 				currentFnRetType = retType;
 				fnHasPropagateThrow = false;
