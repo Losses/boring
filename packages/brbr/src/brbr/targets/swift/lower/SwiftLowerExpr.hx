@@ -1053,6 +1053,8 @@ class SwiftLowerExpr {
 		}
 		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
 			return switch (fieldName) {
+				case "enumConstructor" if (args.length == 1):
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnumConstructor", null), [args[0]]), CoreAst.stringType(), span);
 				case "allEnums" if (args.length == 1):
 					CoreAst.mkExpr(EField(args[0], "allCases"), outTy, span);
 				case "createEnum" if (args.length >= 2):

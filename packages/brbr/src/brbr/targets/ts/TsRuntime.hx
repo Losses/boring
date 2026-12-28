@@ -1058,7 +1058,13 @@ export function boringPathDirname(p: string): string {
 }
 
 export function boringPathJoin(...parts: string[]): string {
-  return boringPathNormalize(parts.filter((s) => s.length > 0).join("/"));
+  const nonEmpty: string[] = [];
+  const len = parts.length;
+  for (let i = 0; i < len; i += 1) {
+    const seg = parts[i] as string;
+    if (seg.length > 0) nonEmpty.push(seg);
+  }
+  return boringPathNormalize(nonEmpty.join("/"));
 }
 
 export function boringCharCodeAt(s: string, index: number): number | null {
