@@ -1343,8 +1343,32 @@ class RustLowerDecl {
 				for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
 				for (s in catchBody) if (stmtMentionsIdentLocal(s, name)) return true;
 				false;
-			case SExt(_):
-				false;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, elseBody):
+						if (exprMentionsIdent(init, name)) return true;
+						for (s in elseBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSMatchArmBlock(_, guard, body):
+						if (guard != null && exprMentionsIdent(guard, name)) return true;
+						for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSMutAssign(target, value):
+						exprMentionsIdent(target, name) || exprMentionsIdent(value, name);
+					case RSLoop(body):
+						for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSExprTail(expr) | RSThrowPanic(expr):
+						exprMentionsIdent(expr, name);
+					case RSTryCatchPanic(tryBody, _, _, catchBody):
+						for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						for (s in catchBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSTryCatchMultiPanic(tryBody, catches):
+						for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						for (c in catches) for (s in c.body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+				};
 			case _:
 				false;
 		};
@@ -1368,31 +1392,45 @@ class RustLowerDecl {
 				if (hit) return true;
 				for (a in args) if (exprMentionsIdent(a, name)) return true;
 				false;
+			case EArrayLit(elems):
+				for (el in elems) if (exprMentionsIdent(el, name)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
+				false;
 			case EBlockExpr(stmts, tail):
-				for (s in stmts) {
-					switch (s) {
-						case SLocal(_, _, _, init, _) if (init != null && exprMentionsIdent(init, name)): return true;
-						case SAssign(t, _, v, _) if (exprMentionsIdent(t, name) || exprMentionsIdent(v, name)): return true;
-						case SExpr(e, _) if (exprMentionsIdent(e, name)): return true;
-						case _:
-					}
-				}
+				for (s in stmts) if (stmtMentionsIdentLocal(s, name)) return true;
 				tail != null && exprMentionsIdent(tail, name);
 			case EExt(REBorrowCall(recv, _)): exprMentionsIdent(recv, name);
 			case EExt(REClone(inner)): exprMentionsIdent(inner, name);
 			case EExt(RERef(_, inner)): exprMentionsIdent(inner, name);
 			case EExt(REDeref(inner)): exprMentionsIdent(inner, name);
+			case EExt(RETryOp(inner)): exprMentionsIdent(inner, name);
+			case EExt(RERcRefCellNew(inner)): exprMentionsIdent(inner, name);
+			case EExt(REBoxNew(inner)): exprMentionsIdent(inner, name);
+			case EExt(REVecWithCapacity(cap)): exprMentionsIdent(cap, name);
+			case EExt(REStaticMutexSet(_, value)): exprMentionsIdent(value, name);
+			case EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)) | EExt(REFormatMacro(_, elems)) | EExt(REPathCall(_, elems)):
+				for (el in elems) if (exprMentionsIdent(el, name)) return true;
+				false;
+			case EExt(REBlockUnit(stmts)) | EExt(REUnsafe(stmts)) | EExt(REMoveClosure(_, _, stmts)) | EExt(REBorrowClosure(_, _, stmts)):
+				for (s in stmts) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
 			case EExt(REIfExpr(cond, thenExpr, elseExpr)):
 				exprMentionsIdent(cond, name) || exprMentionsIdent(thenExpr, name) || exprMentionsIdent(elseExpr, name);
 			case EExt(REMatchArm(subject, arms)):
 				if (exprMentionsIdent(subject, name)) return true;
-				for (a in arms) if (exprMentionsIdent(a.value, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMentionsIdent(a.guard, name)) return true;
+					if (exprMentionsIdent(a.value, name)) return true;
+				}
 				false;
 			case EExt(REStructEnumMatch(subject, arms)):
 				if (exprMentionsIdent(subject, name)) return true;
 				for (a in arms) if (exprMentionsIdent(a.value, name)) return true;
 				false;
-			case EExt(REStructLit(_, fields, _)):
+			case EExt(REStructLit(_, fields, spread)):
+				if (spread != null && exprMentionsIdent(spread, name)) return true;
 				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
 				false;
 			case _: false;

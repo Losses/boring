@@ -351,6 +351,11 @@ class KotlinLowerControlAndDecl {
 						CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinLowerExpr.rtHelper("SortedTable.compareLists"), null), [aField, bField]), CoreAst.int32Type(), sf.span);
 					case TNull(_):
 						CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinLowerExpr.rtHelper("SortedTable.compareNullable"), null), [aField, bField]), CoreAst.int32Type(), sf.span);
+					case TAbstract(absFullName, _, underlying) if (ctx.view != null && ctx.view.getAbstract(absFullName) != null && KotlinLowerType.isValueTypeAbstract(ctx.view.getAbstract(absFullName))):
+						var uTy = ctx.lowerType(underlying);
+						var aVal = CoreAst.mkExpr(EField(aField, "value"), uTy, sf.span);
+						var bVal = CoreAst.mkExpr(EField(bField, "value"), uTy, sf.span);
+						CoreAst.mkExpr(ECall(TCTMethod(aVal, "compareTo"), [bVal]), CoreAst.int32Type(), sf.span);
 					case _:
 						CoreAst.mkExpr(ECall(TCTMethod(aField, "compareTo"), [bField]), CoreAst.int32Type(), sf.span);
 				};

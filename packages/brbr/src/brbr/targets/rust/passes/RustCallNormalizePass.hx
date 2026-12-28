@@ -962,6 +962,20 @@ class RustCallNormalizePass {
 										var coerced = coerceValueToTarget(unwrapped, optInner);
 										rv = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [coerced]), currentRetTy, rv.span);
 								}
+							} else {
+								var rvEffOpt = effectiveTypeOfExpr(rv);
+								var optInnerIsRc = switch (optInner) { case TTyExt(RTRcRefCell(_)): true; case _: false; };
+								if (!optInnerIsRc && rvEffOpt != null && switch (unwrapRefType(rvEffOpt).inner) {
+									case TTyNullable(TTyExt(RTRcRefCell(_))): true;
+									case _: false;
+								}) {
+									var rcBind = CoreAst.mkExpr(EIdent("__opt_rc"), null, sp);
+									var borrowed = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(ECall(TCTMethod(rcBind, "borrow"), []), optInner, sp))), optInner, sp);
+									rv = CoreAst.mkExpr(EExt(REMatchArm(rv, [
+										{pat: PEnum("Option", "Some", [PBind("__opt_rc", false)]), guard: null, value: CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [borrowed]), currentRetTy, sp)},
+										{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(EIdent("None"), currentRetTy, sp)}
+									])), currentRetTy, sp);
+								}
 							}
 						case TTyResult(okTy, _):
 							switch (okTy) {
