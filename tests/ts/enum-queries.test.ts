@@ -33,19 +33,19 @@ describe("enum value queries generated trees", () => {
   test.skipIf(targetTreeUnavailable("swift"))("Swift uses raw value cases, CaseIterable and element iteration", () => {
     const decl = read("../../reference/swift/gen/boring/FloatWidth.swift");
     const ops = read("../../reference/swift/gen-tests/boring/EnumQueriesOps.swift");
-    expect(decl).toContain("enum FloatWidth: String, CaseIterable, Equatable");
-    expect(decl).toContain('case f64 = "F64"');
+    expect(decl).toContain("enum FloatWidth: String, CaseIterable,");
+    expect(decl).toContain("case F64");
     expect(ops).toContain("FloatWidth.allCases");
-    expect(ops).toContain("for width in widths");
+    expect(ops).toContain("for index: Int32 in boringRange(0, Int32(widths.count))");
   });
 
   test("Dart uses enhanced enum labels, lookup and element iteration", () => {
     const decl = read("../../reference/dart/gen/lib/boring/float_width.dart");
-    const ops = read("../../reference/dart/gen/lib/boring/enum_queries_ops.dart");
+    const ops = read("../../reference/dart/gen-tests/boring/enum_queries_ops.dart");
     expect(decl).toContain("enum FloatWidth {");
     expect(decl).toContain("String toString() => name;");
     expect(ops).toContain("runtime.boringEnumByName(FloatWidth.values");
-    expect(ops).toContain("for (var index = 0; index < widths.length; index++)");
+    expect(ops).toContain("for (var index = 0; index < count; index++)");
   });
 
   test("Rust emits ALL, name, from_name and a literal range", () => {

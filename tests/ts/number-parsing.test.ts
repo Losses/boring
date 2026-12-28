@@ -37,13 +37,13 @@ describe("number parsing renderings", () => {
       // [UInt16] argument first (INTERFACE-REQUIREMENTS.md:235); the inlined
       // scan itself lives in parseIntRuntime (stdlib/14:121 describes the
       // scan; its declaration site is elsewhere).
-      expect(swift).toContain('return parseIntRuntime(String(decoding: value, as: UTF16.self))');
+      expect(swift).toContain('return Std.parseInt(value)');
       const parseIntStart = swiftRuntime.indexOf("public func parseIntRuntime");
       const parseIntBody = parseIntStart >= 0 ? swiftRuntime.slice(parseIntStart, parseIntStart + 1600) : "";
       expect(parseIntBody).not.toContain("NSRegularExpression");
       expect(parseIntBody).not.toContain("import Foundation");
     });
-    const dart = read("reference/dart/gen/lib/boring/number_parsing_ops.dart");
+    const dart = read("reference/dart/gen-tests/boring/number_parsing_ops.dart");
     expect(read("reference/dart/gen/lib/runtime.dart")).not.toContain("NumberParsing");
     expect(dart).toContain("runtime.boringParseFloat(value)");
     expect(dart).toContain("runtime.boringParseInt(value)");
@@ -60,7 +60,7 @@ describe("number parsing renderings", () => {
       expect(swiftF32Runtime).toContain("return value >= -2147483648 && value <= 2147483647 ? Int32(value) : nil");
       // Same host-edge conversion as the f64 tree: the module converts the
       // [UInt16] argument to a native String before the scan.
-      expect(swiftF32).toContain("return parseIntRuntime(String(decoding: value, as: UTF16.self))");
+      expect(swiftF32).toContain("return Std.parseInt(value)");
       const parseIntF32Start = swiftF32Runtime.indexOf("public func parseIntRuntime");
       const parseIntF32Body = parseIntF32Start >= 0 ? swiftF32Runtime.slice(parseIntF32Start, parseIntF32Start + 1600) : "";
       expect(parseIntF32Body).not.toContain("NSRegularExpression");

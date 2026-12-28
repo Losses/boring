@@ -170,6 +170,12 @@ class SwiftLowerType {
 		if (isMapName(fullName) && params.length == 2) {
 			return TTyNamed(fullName, "Dictionary", [lowerType(params[0]), lowerType(params[1])]);
 		}
+		if ((fullName == "swift.Buffer" || fullName == "Buffer") && params.length == 1) {
+			return TTyNamed(fullName, "UnsafeMutablePointer", [lowerType(params[0])]);
+		}
+		if ((fullName == "swift.ConstBuffer" || fullName == "ConstBuffer") && params.length == 1) {
+			return TTyNamed(fullName, "UnsafePointer", [lowerType(params[0])]);
+		}
 		return switch (fullName) {
 			case "swift.RawPointer":
 				activeBeepFloatRoleMode
@@ -237,6 +243,12 @@ class SwiftLowerType {
 		if (isMapName(fullName) && params.length == 2) {
 			return TTyNamed(fullName, "Dictionary", [lowerType(params[0]), lowerType(params[1])]);
 		}
+		if ((fullName == "swift.Buffer" || fullName == "Buffer") && params.length == 1) {
+			return TTyNamed(fullName, "UnsafeMutablePointer", [lowerType(params[0])]);
+		}
+		if ((fullName == "swift.ConstBuffer" || fullName == "ConstBuffer") && params.length == 1) {
+			return TTyNamed(fullName, "UnsafePointer", [lowerType(params[0])]);
+		}
 		if (view != null) {
 			var absDecl = view.getAbstract(fullName);
 			if (absDecl != null) {
@@ -291,6 +303,12 @@ class SwiftLowerType {
 		}
 		if (isMapName(fullName) && params.length == 2) {
 			return TTyNamed(fullName, "Dictionary", [lowerType(params[0]), lowerType(params[1])]);
+		}
+		if ((fullName == "swift.Buffer" || fullName == "Buffer") && params.length == 1) {
+			return TTyNamed(fullName, "UnsafeMutablePointer", [lowerType(params[0])]);
+		}
+		if ((fullName == "swift.ConstBuffer" || fullName == "ConstBuffer") && params.length == 1) {
+			return TTyNamed(fullName, "UnsafePointer", [lowerType(params[0])]);
 		}
 		if (fullName == "std.FsError" || fullName == "std.Fs.FsError" || fullName == "__extern__.FsError" || fullName == "FsError") {
 			return TTyNamed("std.FsError", "FsError", []);

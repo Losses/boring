@@ -52,13 +52,15 @@ export function boringToString(v: unknown): string {
       const tag = obj[tagKey] as string;
       const keys = Object.keys(obj);
       const payloadKeys: string[] = [];
-      for (let i = 0; i < keys.length; i += 1) {
+      const keysLen = keys.length;
+      for (let i = 0; i < keysLen; i += 1) {
         const k = keys[i];
         if (k !== undefined && k !== tagKey) payloadKeys.push(k);
       }
       if (payloadKeys.length === 0) return tag;
       let out = tag + "(";
-      for (let i = 0; i < payloadKeys.length; i += 1) {
+      const payloadKeysLen = payloadKeys.length;
+      for (let i = 0; i < payloadKeysLen; i += 1) {
         if (i > 0) out += ", ";
         const pk = payloadKeys[i];
         out += pk !== undefined ? pk + "=" + boringToString(obj[pk]) : "undefined";
@@ -68,7 +70,8 @@ export function boringToString(v: unknown): string {
     if (v instanceof Map) return "{}";
     if (Array.isArray(v)) {
       let out = "[";
-      for (let i = 0; i < v.length; i += 1) {
+      const len = v.length;
+      for (let i = 0; i < len; i += 1) {
         if (i > 0) out += ", ";
         out += boringToString(v[i]);
       }
@@ -487,12 +490,14 @@ export function boringDeepFreeze<T>(value: T): T {
   if (Object.isFrozen(value)) return value;
   Object.freeze(value);
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
+    const len = value.length;
+    for (let i = 0; i < len; i += 1) {
       boringDeepFreeze(value[i]);
     }
   } else {
     const keys = Object.keys(value);
-    for (let i = 0; i < keys.length; i += 1) {
+    const len = keys.length;
+    for (let i = 0; i < len; i += 1) {
       boringDeepFreeze((value as Record<string, unknown>)[keys[i]!]);
     }
   }
@@ -508,7 +513,8 @@ export const UString = {
   },
   fromCodePoints(codes: number[]): string {
     let out = "";
-    for (let i = 0; i < codes.length; i += 1) {
+    const len = codes.length;
+    for (let i = 0; i < len; i += 1) {
       const code = codes[i];
       if (code !== undefined) out += String.fromCodePoint(code);
     }
@@ -714,7 +720,8 @@ export const Bytes = {
     const ab = typeof a === "string" ? new TextEncoder().encode(a) : a;
     const bb = typeof b === "string" ? new TextEncoder().encode(b) : b;
     if (ab.length !== bb.length) return false;
-    for (let i = 0; i < ab.length; i++) {
+    const len = ab.length;
+    for (let i = 0; i < len; i++) {
       if (ab[i] !== bb[i]) return false;
     }
     return true;
@@ -741,7 +748,8 @@ export class Sha256 {
   digest(): Uint8Array {
     const out = new Uint8Array(this.totalLen);
     let offset = 0;
-    for (let i = 0; i < this.chunks.length; i += 1) {
+    const chunksLen = this.chunks.length;
+    for (let i = 0; i < chunksLen; i += 1) {
       const chunk = this.chunks[i];
       if (chunk !== undefined) {
         out.set(chunk, offset);
@@ -940,7 +948,8 @@ export const Process = {
       throw new Error("node:child_process is not available in this runtime");
     }
     const merged: Record<string, string | undefined> = { ...(g.process?.env ?? {}) };
-    for (let i = 0; i < env.length; i += 1) {
+    const len = env.length;
+    for (let i = 0; i < len; i += 1) {
       const entry = env[i];
       if (entry !== undefined) {
         merged[entry.name] = entry.value;
@@ -1033,7 +1042,8 @@ export function boringPathNormalize(p: string): string {
   const isAbs = p.startsWith("/");
   const parts = p.split("/");
   const out: string[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
+  const len = parts.length;
+  for (let i = 0; i < len; i += 1) {
     const seg = parts[i] as string;
     if (seg === "" || seg === ".") continue;
     if (seg === "..") {
@@ -1439,7 +1449,8 @@ export function boringParseInt(s: string, base?: number): number | null {
   if (isHexPrefix && effectiveBase === 16) idx += 2;
   if (idx >= trimmed.length) return null;
   let acc = 0;
-  for (let i = idx; i < trimmed.length; i += 1) {
+  const len = trimmed.length;
+  for (let i = idx; i < len; i += 1) {
     const c = trimmed.charCodeAt(i);
     let digit = -1;
     if (c >= 48 && c <= 57) digit = c - 48;
@@ -2157,7 +2168,8 @@ export class Test {
 
   static formatBytes(b: Uint8Array): string {
     let out = "";
-    for (let i = 0; i < b.length; i += 1) {
+    const len = b.length;
+    for (let i = 0; i < len; i += 1) {
       const value = b[i] ?? 0;
       out += TestCore.hexDigit((value >> 4) & 0xF);
       out += TestCore.hexDigit(value & 0xF);
@@ -2167,7 +2179,8 @@ export class Test {
 
   static escapeJson(s: string): string {
     let out = "";
-    for (let i = 0; i < s.length; i += 1) {
+    const len = s.length;
+    for (let i = 0; i < len; i += 1) {
       const code = s.charCodeAt(i);
       if (code === 0x22) out += "\\\\\\"";
       else if (code === 0x5C) out += "\\\\\\\\";

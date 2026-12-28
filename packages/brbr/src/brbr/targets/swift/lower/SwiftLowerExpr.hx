@@ -942,6 +942,15 @@ class SwiftLowerExpr {
 		if (fullName == "std.UStringRT" || fullName == "UStringRT") {
 			return "UString";
 		}
+		if (fullName == "Console.log" || fullName == "std.Console.log") {
+			return "Console.log";
+		}
+		if (fullName == "Console.println" || fullName == "std.Console.println") {
+			return "Console.println";
+		}
+		if (fullName == "Console.error" || fullName == "std.Console.error") {
+			return "Console.error";
+		}
 		var owner = ownership.ownerOf(fullName);
 		if (owner != null) {
 			switch (owner) {

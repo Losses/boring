@@ -603,6 +603,18 @@ class SwiftAstPipeline {
 					var iStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
 					return CoreAst.mkExpr(EIdent(tStr + "[Int(" + iStr + ")]"), lowerTypeNullable(retTy), span);
 				}
+			case EField(target, "set", false) if (args.length == 2):
+				var tInner = unwrapIrNull(target.ty);
+				var isBuf = switch (tInner) {
+					case TClass(fn, _) | TAbstract(fn, _, _): fn == "swift.Buffer" || fn == "Buffer";
+					case _: false;
+				};
+				if (isBuf) {
+					var tStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(target));
+					var iStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
+					var vStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[1]));
+					return CoreAst.mkExpr(EIdent(tStr + "[Int(" + iStr + ")] = " + vStr), CoreAst.voidType(), span);
+				}
 			case EField(target, "free", false) if (args.length == 1):
 				var tInner = unwrapIrNull(target.ty);
 				var isBuf = switch (tInner) {
