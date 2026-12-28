@@ -2199,8 +2199,13 @@ class TsLowerExpr {
 		}
 		if (ownerFullName == "StringTools" || ownerFullName == "std.StringTools") {
 			if (fieldName == "hex" && (args.length == 1 || args.length == 2)) {
+				var unsignedArg = CoreAst.mkExpr(
+					EBinary(TBUShr, args[0], CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span)),
+					CoreAst.uint32Type(),
+					span
+				);
 				var toStr = CoreAst.mkExpr(
-					ECall(TCTMethod(args[0], "toString"), [CoreAst.mkExpr(ELit(TLInt("16", 32, true)), CoreAst.int32Type(), span)]),
+					ECall(TCTMethod(unsignedArg, "toString"), [CoreAst.mkExpr(ELit(TLInt("16", 32, true)), CoreAst.int32Type(), span)]),
 					outTy,
 					span
 				);

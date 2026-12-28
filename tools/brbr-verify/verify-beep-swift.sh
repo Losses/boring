@@ -41,7 +41,7 @@ echo "$TEST_OUT"
 echo "$TEST_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
 echo "=== [2/4] Static scan on emitted Swift sources ==="
-mapfile -t SWIFT_FILES < <(find "$TMPDIR/emit" -name '*.swift' | sort)
+mapfile -t SWIFT_FILES < <(find "$TMPDIR/emit" -name '*.swift' ! -name 'Package.swift' | sort)
 if [ "${#SWIFT_FILES[@]}" -eq 0 ]; then
   echo "error: no .swift files emitted" >&2
   exit 1
@@ -149,7 +149,7 @@ EOF
 swiftc "${SWIFT_FILES[@]}" "$TMPDIR/emit/main.swift" -o "$TMPDIR/beep_wu47_runner"
 run_swift_bin "$TMPDIR/beep_wu47_runner"
 
-mapfile -t MIXED_SWIFT_FILES < <(find "$TMPDIR/emit-mixed" -name '*.swift' | sort)
+mapfile -t MIXED_SWIFT_FILES < <(find "$TMPDIR/emit-mixed" -name '*.swift' ! -name 'Package.swift' | sort)
 cat > "$TMPDIR/emit-mixed/main.swift" << 'EOF'
 let f32Sum: Float = Core.f32Add(0.1, 0.2)
 if f32Sum != Float(0.1) + Float(0.2) { fatalError("mixed Core.f32Add mismatch") }
@@ -263,7 +263,7 @@ if f != Float(0.1) + Float(0.2) { fatalError("addF32 mismatch") }
 if addInt(19, 23) != 42 { fatalError("addInt mismatch") }
 print("BeepMathE2E swift binary: PASSED")
 EOF
-mapfile -t E2E1_FILES < <(find "$TMPDIR/e2e/out1" -name '*.swift' | sort)
+mapfile -t E2E1_FILES < <(find "$TMPDIR/e2e/out1" -name '*.swift' ! -name 'Package.swift' | sort)
 swiftc "${E2E1_FILES[@]}" -o "$TMPDIR/e2e/math_bin"
 run_swift_bin "$TMPDIR/e2e/math_bin"
 
@@ -273,7 +273,7 @@ if maxInt(99, 5) != 99 { fatalError("maxInt(99, 5) mismatch") }
 if mulAddInt(6, 7, 3) != 45 { fatalError("mulAddInt mismatch") }
 print("BeepLogicE2E swift binary: PASSED")
 EOF
-mapfile -t E2E2_FILES < <(find "$TMPDIR/e2e/out2" -name '*.swift' | sort)
+mapfile -t E2E2_FILES < <(find "$TMPDIR/e2e/out2" -name '*.swift' ! -name 'Package.swift' | sort)
 swiftc "${E2E2_FILES[@]}" -o "$TMPDIR/e2e/logic_bin"
 run_swift_bin "$TMPDIR/e2e/logic_bin"
 
