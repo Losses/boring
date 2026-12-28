@@ -213,12 +213,12 @@ class SwiftPrinterExpr {
 				if (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq) {
 					var lIsInt32 = switch (left.ty) { case TTyScalar(TSInt32): true; case _: false; };
 					var rIsInt32 = switch (right.ty) { case TTyScalar(TSInt32): true; case _: false; };
-					var lIsDouble = switch (left.ty) { case TTyFloat(64, _): true; case _: false; };
-					var rIsDouble = switch (right.ty) { case TTyFloat(64, _): true; case _: false; };
-					if (lIsInt32 && rIsDouble) {
-						leftText = "Double(" + leftText + ")";
-					} else if (lIsDouble && rIsInt32) {
-						rightText = "Double(" + rightText + ")";
+					var lFloatTy = switch (left.ty) { case TTyFloat(32, _): "Float"; case TTyFloat(64, _): "Double"; case _: null; };
+					var rFloatTy = switch (right.ty) { case TTyFloat(32, _): "Float"; case TTyFloat(64, _): "Double"; case _: null; };
+					if (lIsInt32 && rFloatTy != null) {
+						leftText = rFloatTy + "(" + leftText + ")";
+					} else if (lFloatTy != null && rIsInt32) {
+						rightText = lFloatTy + "(" + rightText + ")";
 					}
 				}
 				var printedBin = leftText

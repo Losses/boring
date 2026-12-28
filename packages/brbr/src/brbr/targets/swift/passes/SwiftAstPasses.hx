@@ -4163,8 +4163,13 @@ class SwiftAstPasses {
 				switch (outTarget) {
 					case TCTStaticMethod("Std", "isOfType") if (outArgs.length == 2):
 						switch (outArgs[1].kind) {
-							case EIdent(typeName) | EQualifiedIdent(_, typeName):
-								EExt(SEIsCheck(outArgs[0], TTyNamed(typeName, typeName, [])));
+							case EIdent(_) | EQualifiedIdent(_, _):
+								// Route through Std.isOfType<T, U>(_ value: T, _ type: U.Type)
+								// so Swift does not emit "'is' test is always true" or
+								// "cast from 'X' to unrelated type 'Y' always fails" warnings
+								// on concrete value-to-protocol or sibling-class checks.
+								var typeRef = CoreAst.mkExpr(EField(outArgs[1], "self"), outArgs[1].ty, outArgs[1].span);
+								ECall(outTarget, [outArgs[0], typeRef]);
 							case _:
 								ECall(outTarget, outArgs);
 						}

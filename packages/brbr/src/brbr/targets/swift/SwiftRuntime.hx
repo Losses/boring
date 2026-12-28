@@ -1398,6 +1398,20 @@ public func boringMathMax(_ a: Double, _ b: Double) -> Double {
     return a > b ? a : b
 }
 
+@inline(__always)
+public func boringMathMin(_ a: Float, _ b: Float) -> Float {
+    if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .minus ? a : b }
+    return a < b ? a : b
+}
+
+@inline(__always)
+public func boringMathMax(_ a: Float, _ b: Float) -> Float {
+    if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .plus ? a : b }
+    return a > b ? a : b
+}
+
 public func withoutDirectory(_ path: String) -> String {
     let slash = path.lastIndex(of: "/")
     let backslash = path.lastIndex(of: "\\\\")
