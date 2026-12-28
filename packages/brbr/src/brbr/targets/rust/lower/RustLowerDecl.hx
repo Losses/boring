@@ -1698,6 +1698,13 @@ class RustLowerDecl {
 		ctx:RustLowerDeclCtx
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var ty = ctx.lowerType(field.ty);
+		var isNullInit = field.init != null && switch (field.init.kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+		if (isNullInit && !(switch (ty) { case TTyNullable(_): true; case _: false; })) {
+			ty = CoreAst.nullableType(ty);
+		}
 		var initExpr = field.init != null
 			? ctx.lowerExpr(field.init)
 			: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ty, field.span);

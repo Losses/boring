@@ -2251,16 +2251,24 @@ class RustCallNormalizePass {
 					entry = staticLazyConsts.get(RustImports.toScreamingSnakeCase(modName) + "_IMPL__" + RustImports.toScreamingSnakeCase(ident));
 				}
 				if (entry != null) {
-					threadLocalStatics.exists(entry.name)
-						? EExt(REStaticMutexGet(entry.name))
-						: EExt(REClone(CoreAst.mkExpr(EIdent(entry.name), entry.ty, sp)));
+					return {
+						kind: threadLocalStatics.exists(entry.name)
+							? EExt(REStaticMutexGet(entry.name))
+							: EExt(REClone(CoreAst.mkExpr(EIdent(entry.name), entry.ty, sp))),
+						ty: entry.ty != null ? entry.ty : e.ty,
+						span: sp
+					};
 				} else {
 					var mEntry = staticMutexConsts.get(RustImports.toScreamingSnakeCase(modName) + "_" + RustImports.toScreamingSnakeCase(ident));
 					if (mEntry == null) {
 						mEntry = staticMutexConsts.get(RustImports.toScreamingSnakeCase(modName) + "_IMPL__" + RustImports.toScreamingSnakeCase(ident));
 					}
 					if (mEntry != null) {
-						EExt(REStaticMutexGet(mEntry.name));
+						return {
+							kind: EExt(REStaticMutexGet(mEntry.name)),
+							ty: mEntry.ty != null ? mEntry.ty : e.ty,
+							span: sp
+						};
 					} else {
 						var snakeIdent = RustImports.toSnakeCase(ident);
 						var resolvedFnName = if (snakeIdent != ident && staticSigs.exists(modName + "::" + snakeIdent)) {
@@ -3171,13 +3179,21 @@ class RustCallNormalizePass {
 						var lKey = RustImports.toScreamingSnakeCase(clsName) + "_" + RustImports.toScreamingSnakeCase(n);
 						var lEntry = staticLazyConsts.get(lKey);
 						if (lEntry != null) {
-							threadLocalStatics.exists(lEntry.name)
-								? EExt(REStaticMutexGet(lEntry.name))
-								: EExt(REClone(CoreAst.mkExpr(EIdent(lEntry.name), lEntry.ty, sp)));
+							return {
+								kind: threadLocalStatics.exists(lEntry.name)
+									? EExt(REStaticMutexGet(lEntry.name))
+									: EExt(REClone(CoreAst.mkExpr(EIdent(lEntry.name), lEntry.ty, sp))),
+								ty: lEntry.ty != null ? lEntry.ty : e.ty,
+								span: sp
+							};
 						} else {
 							var mEntry = staticMutexConsts.get(lKey);
 							if (mEntry != null) {
-								EExt(REStaticMutexGet(mEntry.name));
+								return {
+									kind: EExt(REStaticMutexGet(mEntry.name)),
+									ty: mEntry.ty != null ? mEntry.ty : e.ty,
+									span: sp
+								};
 							} else {
 								EField(rr, n);
 							}
@@ -3689,6 +3705,13 @@ class RustCallNormalizePass {
 						REFormatMacro(fmt, rf);
 					case RETryOp(inner):
 						RETryOp(rewriteExpr(inner, staticSigs, methodSigs));
+					case REStaticMutexGet(n):
+						var mEntry = staticMutexConsts.get(n.toUpperCase());
+						if (mEntry == null) mEntry = staticLazyConsts.get(n.toUpperCase());
+						if (mEntry != null && mEntry.ty != null) {
+							return {kind: EExt(REStaticMutexGet(n)), ty: mEntry.ty, span: sp};
+						}
+						REStaticMutexGet(n);
 					case REStaticMutexSet(n, v):
 						var rv = rewriteExpr(v, staticSigs, methodSigs);
 						var mEntry = staticMutexConsts.get(n.toUpperCase());
