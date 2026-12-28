@@ -735,9 +735,8 @@ class RustCompiler {
 				rsBb.push("        REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))");
 				rsBb.push("    }");
 				rsBb.push("    pub fn register_decoder<T: 'static, F: Fn(&str) -> Result<T, JsonError> + Send + Sync + 'static>(decoder: F) {");
-				rsBb.push("        if let Ok(mut map) = Self::decoder_registry().lock() {");
-				rsBb.push("            map.insert(std::any::TypeId::of::<T>(), std::sync::Arc::new(move |s: &str| decoder(s).map(|v| Box::new(v) as Box<dyn std::any::Any>)));");
-				rsBb.push("        }");
+				rsBb.push("        let mut map = match Self::decoder_registry().lock() { Ok(g) => g, Err(p) => p.into_inner() };");
+				rsBb.push("        map.insert(std::any::TypeId::of::<T>(), std::sync::Arc::new(move |s: &str| decoder(s).map(|v| Box::new(v) as Box<dyn std::any::Any>)));");
 				rsBb.push("    }");
 				rsBb.push("    pub fn decode_as<T: 'static>(doc: impl AsRef<str>) -> Result<T, JsonError> {");
 				rsBb.push("        let validated = Self::parse_json_strict(doc.as_ref().to_string(), 64)?;");
