@@ -180,7 +180,16 @@ class TsPrinterExpr {
 						case _:
 					}
 				}
-				leftText + " " + binOpText(op) + " " + rightText;
+				if (op == TBAdd) {
+					var folded = tryFoldStringConcat(left, right);
+					if (folded != null) {
+						printLit(TLString(folded));
+					} else {
+						leftText + " " + binOpText(op) + " " + rightText;
+					}
+				} else {
+					leftText + " " + binOpText(op) + " " + rightText;
+				}
 			case EArrayLit(elems):
 				"[" + joinExprs(elems, writer) + "]";
 			case ETupleLit(elems):
@@ -211,6 +220,26 @@ class TsPrinterExpr {
 			case EBinary(TBBitAnd | TBBitOr | TBBitXor, _, _): true;
 			case _: false;
 		};
+	}
+
+	static function tryStringLitValue(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		return switch (expr.kind) {
+			case ELit(TLString(value)): value;
+			case EBinary(TBAdd, left, right): tryFoldStringConcat(left, right);
+			case _: null;
+		};
+	}
+
+	static function tryFoldStringConcat(left:TExpr<TsStmtExt, TsExprExt, TsTyExt>, right:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		var ls = tryStringLitValue(left);
+		if (ls == null) {
+			return null;
+		}
+		var rs = tryStringLitValue(right);
+		if (rs == null) {
+			return null;
+		}
+		return ls + rs;
 	}
 
 	static function printLit(lit:TLit):String {

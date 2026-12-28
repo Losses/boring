@@ -123,11 +123,22 @@ class TsPrinterStmt {
 				writer.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
 				var cmp = inclusive ? "<=" : "<";
-				writer.writeln(
-					"for (let " + itemName + " = " + TsPrinterExpr.printExpr(start, writer)
-					+ "; " + itemName + " " + cmp + " " + TsPrinterExpr.printExpr(end, writer)
-					+ "; " + itemName + "++) {"
-				);
+				var startText = TsPrinterExpr.printExpr(start, writer);
+				var endText = TsPrinterExpr.printExpr(end, writer);
+				if (endText.indexOf(".") >= 0) {
+					var boundName = "_" + itemName + "_bound";
+					writer.writeln(
+						"for (let " + itemName + " = " + startText + ", " + boundName + " = " + endText
+						+ "; " + itemName + " " + cmp + " " + boundName
+						+ "; " + itemName + "++) {"
+					);
+				} else {
+					writer.writeln(
+						"for (let " + itemName + " = " + startText
+						+ "; " + itemName + " " + cmp + " " + endText
+						+ "; " + itemName + "++) {"
+					);
+				}
 				writer.indent();
 				printStmts(body, writer);
 				writer.dedent();

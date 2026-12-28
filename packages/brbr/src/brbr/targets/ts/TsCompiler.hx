@@ -420,7 +420,7 @@ class TsCompiler {
 				"  class _ByteWriter {",
 				"    readonly data: number[] = [];",
 				"    constructor(_cap = 64) {}",
-				"    bytes(b: Uint8Array | string) { const u = typeof b === \"string\" ? _enc.encode(b) : b; for (let i = 0; i < u.length; i++) this.data.push(u[i]!); }",
+				"    bytes(b: Uint8Array | string) { const u = typeof b === \"string\" ? _enc.encode(b) : b; const n = u.length; for (let i = 0; i < n; i++) this.data.push(u[i]!); }",
 				"    u8(v: number) { this.data.push(v & 0xFF); }",
 				"    u16le(v: number) { this.data.push(v & 0xFF, (v >>> 8) & 0xFF); }",
 				"    u32le(v: number) { this.data.push(v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF); }",
