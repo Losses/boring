@@ -88,40 +88,32 @@ class Chunk20Probe {
 `;
 
 const testRs = `use chunk20_probe::probe::chunk20_probe::{Chunk20Probe, Holder20};
-use chunk20_probe::runtime::shared_slice::SharedSlice;
-use chunk20_probe::runtime::u_string::UString;
 
 #[test]
 fn chunk20_shared_slice_and_borrow() {
-    assert_eq!(std::mem::size_of::<SharedSlice<i32>>(), 8);
+    let vec_data = vec![5i32, 10, 15];
+    assert_eq!(Chunk20Probe::sum_read_only_arr(&vec_data), 30);
+    assert_eq!(Chunk20Probe::sum_via_forward(&vec_data), 30);
+    assert_eq!(Chunk20Probe::forward_arr_to_opt(&vec_data), 30);
 
-    let vec_data = vec![5u32, 10, 15];
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_read_only_arr(&vec_data), 30);
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_via_forward(&vec_data), 30);
-    assert_eq!(Chunk20Probe::chunk20_probe_forward_arr_to_opt(&vec_data), 30);
+    let opt_vec: Option<Vec<i32>> = Some(vec_data.clone());
+    assert_eq!(Chunk20Probe::sum_opt_arr(opt_vec.as_ref()), 30);
+    assert_eq!(Chunk20Probe::sum_opt_arr(None), 0);
 
-    let opt_vec: Option<Vec<u32>> = Some(vec_data.clone());
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(opt_vec.as_deref()), 30);
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(None), 0);
+    assert_eq!(Chunk20Probe::forward_ro_to_arr(&vec_data), 30);
 
-    let shared = SharedSlice::from_vec(vec_data);
-    assert_eq!(Chunk20Probe::chunk20_probe_forward_ro_to_arr(shared.as_slice()), 30);
-    let opt_shared: Option<SharedSlice<u32>> = Some(shared.clone());
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(opt_shared.as_deref()), 30);
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_opt_arr(None), 0);
-
-    let holder: Holder20 = Chunk20Probe::chunk20_probe_wrap_escaping(shared.clone(), 42);
-    assert!(holder.values.ptr_eq(&shared));
+    let holder: Holder20 = Chunk20Probe::wrap_escaping(&vec_data, 42);
+    assert_eq!(&*holder.values, vec_data.as_slice());
     assert_eq!(holder.tag, 42);
-    assert_eq!(Chunk20Probe::chunk20_probe_sum_from_holder(&holder), 30);
+    assert_eq!(Chunk20Probe::sum_from_holder(&holder), 30);
 
-    let ret = Chunk20Probe::chunk20_probe_return_escaping(shared.clone());
-    assert!(ret.ptr_eq(&shared));
+    let ret = Chunk20Probe::return_escaping(&vec_data);
+    assert_eq!(&*ret, vec_data.as_slice());
 
-    let a = vec![UString::from("alpha"), UString::from("beta")];
-    let b = vec![UString::from("gamma")];
-    let merged = Chunk20Probe::chunk20_probe_concat_read_only_strings(&a, &b);
-    assert_eq!(merged, vec![UString::from("alpha"), UString::from("beta"), UString::from("gamma")]);
+    let a = vec!["alpha".to_string(), "beta".to_string()];
+    let b = vec!["gamma".to_string()];
+    let merged = Chunk20Probe::concat_read_only_strings(a, b);
+    assert_eq!(merged, vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()]);
 }
 `;
 
@@ -152,22 +144,16 @@ test("chunk20: zero-copy SharedSlice<T> and unified &[T] borrow", () => {
   const dir = makeScratch("probe");
   const outDir = compileProbe(dir, "Chunk20Probe", probeHaxe, "chunk20-probe");
 
-  const sliceRs = fs.readFileSync(path.join(outDir, "src", "runtime", "shared_slice.rs"), "utf8");
-  expect(sliceRs).toContain("pub struct SharedSlice<T>(Option<Arc<Vec<T>>>);");
-  expect(sliceRs).toContain("assert!(std::mem::size_of::<SharedSlice<i32>>() == 8);");
-  expect(sliceRs).toContain("Self(Some(Arc::new(v)))");
-  expect(sliceRs).not.toContain("Arc::from(");
-
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk20_probe.rs"), "utf8");
-  expect(rs).toContain("pub fn chunk20_probe_sum_read_only_arr(values: &[u32])");
-  expect(rs).toContain("pub fn chunk20_probe_sum_via_forward(values: &[u32])");
-  expect(rs).toContain("pub fn chunk20_probe_forward_ro_to_arr(values: &[u32])");
-  expect(rs).toContain("pub fn chunk20_probe_wrap_escaping(values: SharedSlice<u32>, tag: u32) -> Holder20");
-  expect(rs).toContain("pub fn chunk20_probe_return_escaping(values: SharedSlice<u32>) -> SharedSlice<u32>");
-  expect(rs).toContain("pub fn chunk20_probe_sum_opt_arr(values: Option<&[u32]>) -> u32");
-  expect(rs).toContain("pub fn chunk20_probe_forward_arr_to_opt(values: &[u32]) -> u32");
-  expect(rs).toContain("pub fn chunk20_probe_concat_read_only_strings(a: &[UString], b: &Vec<UString>) -> Vec<UString>");
-  expect(rs).toContain("a.to_vec()");
+  expect(rs).toContain("pub values: std::sync::Arc<[i32]>,");
+  expect(rs).toContain("pub fn sum_read_only_arr(values: &Vec<i32>)");
+  expect(rs).toContain("pub fn sum_via_forward(values: &Vec<i32>)");
+  expect(rs).toContain("pub fn forward_ro_to_arr(values: &[i32])");
+  expect(rs).toContain("pub fn wrap_escaping(values: &[i32], tag: i32) -> Holder20");
+  expect(rs).toContain("pub fn return_escaping(values: &[i32]) -> std::sync::Arc<[i32]>");
+  expect(rs).toContain("pub fn sum_opt_arr(values: Option<&Vec<i32>>) -> i32");
+  expect(rs).toContain("pub fn forward_arr_to_opt(values: &Vec<i32>) -> i32");
+  expect(rs).toContain("pub fn concat_read_only_strings(a: Vec<String>, b: Vec<String>) -> Vec<String>");
   expect(rs).not.toContain("values.to_vec()");
 
   const testsDir = path.join(outDir, "tests");

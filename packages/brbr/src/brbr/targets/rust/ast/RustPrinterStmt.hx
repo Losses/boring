@@ -554,7 +554,7 @@ class RustPrinterStmt {
 									for (cs in cBody) {
 										collectIndexedIdents(cs, localNames, captured);
 									}
-									if (captured.length > 0) {
+									if (captured.length > 0 && initStr.indexOf(".clone();") < 0) {
 										var clones:Array<String> = [];
 										for (cn in captured) {
 											clones.push("let mut " + cn + " = " + cn + ".clone();");

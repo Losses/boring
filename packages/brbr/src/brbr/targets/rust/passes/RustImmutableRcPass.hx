@@ -29,6 +29,7 @@ private typedef RcCandidateInfo = {
 class RustImmutableRcPass {
 	public static var lastWrappedCount:Int = 0;
 	public static var lastWrappedNames:Array<String> = [];
+	static var curMutSelfMethods:Map<String, Bool> = new Map();
 
 	static var mutatingMethods:Map<String, Bool> = [
 		"push" => true,
@@ -83,6 +84,15 @@ class RustImmutableRcPass {
 		}
 
 		var staticReachable = collectStaticReachableTypes(prog, allStructs);
+		curMutSelfMethods = new Map();
+		for (name in allStructs.keys()) {
+			var sd = allStructs.get(name);
+			if (sd != null) {
+				for (m in sd.methods) {
+					if (funcHasMutSelf(m)) curMutSelfMethods.set(name + "." + m.name, true);
+				}
+			}
+		}
 		var disqualified = new Map<String, Bool>();
 
 		for (file in prog.files) {
@@ -724,7 +734,8 @@ class RustImmutableRcPass {
 			case ECall(target, args):
 				switch (target) {
 					case TCTMethod(recv, methodName):
-						if (mutatingMethods.exists(methodName)) {
+						var recvStruct = unwrapStructName(recv.ty);
+						if (mutatingMethods.exists(methodName) || (recvStruct != null && curMutSelfMethods.exists(recvStruct + "." + methodName))) {
 							disqualifyFieldChain(recv, disqualified);
 						}
 						scanExprDisq(recv, disqualified, currentStruct);

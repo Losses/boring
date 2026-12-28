@@ -48,6 +48,7 @@ typedef RustLowerDeclCtx = {
 	?isHashWithFloatBits:Null<IrType->Bool>,
 	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>,
 	?getSuperMethods:Null<String->Array<IrField>>,
+	?getSuperFields:Null<String->Array<IrField>>,
 	?isHandleClassType:Null<IrType->Bool>
 }
 
@@ -234,6 +235,11 @@ class RustLowerDecl {
 			}
 			return a.origIdx - b.origIdx;
 		});
+		if (cls.superClass != null && ctx.getSuperFields != null) {
+			for (sf in ctx.getSuperFields(cls.fullName)) {
+				fields.push(lowerField(sf, false, ctx));
+			}
+		}
 		for (vf in varFields) {
 			fields.push(lowerField(vf.field, false, ctx));
 		}
@@ -1144,6 +1150,58 @@ class RustLowerDecl {
 			partitionCtorBody(func.body, hoistedFields, extraStmts);
 		}
 		var deferredSelfFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ty:TType<RustTyExt>, span:IrSpan}> = [];
+		if (cls.superClass != null && ctx.getSuperFields != null) {
+			var superArgs:Array<IrExpr> = [];
+			var hasSuperCall = false;
+			if (func.body != null) {
+				switch (func.body.kind) {
+					case EBlock(bStmts):
+						for (bs in bStmts) {
+							switch (bs.kind) {
+								case ECall({kind: EConst(ICSuper)}, sa):
+									superArgs = sa;
+									hasSuperCall = true;
+								case _:
+							}
+						}
+					case ECall({kind: EConst(ICSuper)}, sa):
+						superArgs = sa;
+						hasSuperCall = true;
+					case _:
+				}
+			}
+			var sFields = ctx.getSuperFields(cls.fullName);
+			var superRustTy = ctx.lowerType(cls.superClass);
+			var superTypeName:Null<String> = switch (superRustTy) {
+				case TTyNamed(_, sname, _): sname;
+				case _: null;
+			};
+			if (hasSuperCall && superTypeName != null) {
+				var loweredSuperArgs = [for (sa in superArgs) ctx.lowerExpr(sa)];
+				bodyStmts.push(SLocal(
+					"__super",
+					superRustTy,
+					TMLet,
+					CoreAst.mkExpr(EExt(REPathCall([superTypeName, "new"], loweredSuperArgs)), superRustTy, func.span),
+					func.span
+				));
+				for (sf in sFields) {
+					var sSnake = RustImports.toSnakeCase(sf.name);
+					var sfTy = ctx.lowerType(sf.ty);
+					var superIdent = CoreAst.mkExpr(EIdent("__super"), superRustTy, sf.span);
+					var fieldAccess = CoreAst.mkExpr(EField(superIdent, sSnake), sfTy, sf.span);
+					var clonedField = CoreAst.mkExpr(ECall(TCTMethod(fieldAccess, "clone"), []), sfTy, sf.span);
+					initFields.push({name: sSnake, value: clonedField});
+				}
+			} else {
+				for (sfi in 0...sFields.length) {
+					var sf = sFields[sfi];
+					var sSnake = RustImports.toSnakeCase(sf.name);
+					var sVal = sf.init != null ? ctx.lowerExpr(sf.init) : CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(sf.ty), sf.span);
+					initFields.push({name: sSnake, value: sVal});
+				}
+			}
+		}
 		var fi = 0;
 		while (fi < cls.fields.length) {
 			var cf = cls.fields[fi];
@@ -1168,8 +1226,39 @@ class RustLowerDecl {
 								: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(cf.ty), cf.span));
 						if (exprMentionsIdent(valExpr, "self")) {
 							var fieldTy = ctx.lowerType(cf.ty);
-							deferredSelfFields.push({name: snakeName, value: valExpr, ty: fieldTy, span: cf.span});
-							initFields.push({name: snakeName, value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span)});
+							var isVoidFnField = switch (cf.ty) {
+								case TFn(_, fnRet): switch (fnRet) { case TVoid: true; case _: false; };
+								case _: false;
+							};
+							var normalizedVal = if (isVoidFnField) {
+								switch (valExpr.kind) {
+									case EExt(RERcRefCellNew(cInner)):
+										switch (cInner.kind) {
+											case EExt(REMoveClosure(cps, _, cBody)):
+												var nb = cBody.copy();
+												if (nb.length > 0) {
+													switch (nb[nb.length - 1]) {
+														case SReturn(rv, rsp) if (rv != null): nb[nb.length - 1] = SExpr(rv, rsp);
+														case _:
+													}
+												}
+												CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(EExt(REMoveClosure(cps, CoreAst.unitType(), nb)), cInner.ty, cInner.span))), valExpr.ty, valExpr.span);
+											case _: valExpr;
+										}
+									case _: valExpr;
+								}
+							} else valExpr;
+							deferredSelfFields.push({name: snakeName, value: normalizedVal, ty: fieldTy, span: cf.span});
+							var placeholder = switch (cf.ty) {
+								case TFn(fnArgs, fnRet) if (switch (fnRet) { case TVoid: true; case _: false; }):
+									var pList:Array<TParam<RustTyExt>> = [for (pi in 0...fnArgs.length) {
+										name: "__p" + pi, label: null, ty: ctx.lowerType(fnArgs[pi].ty), isMutable: false, isOptional: false, isInout: false, span: cf.span
+									}];
+									CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(EExt(REMoveClosure(pList, CoreAst.unitType(), [])), fieldTy, cf.span))), fieldTy, cf.span);
+								case _:
+									CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span);
+							};
+							initFields.push({name: snakeName, value: placeholder});
 						} else {
 							initFields.push({name: snakeName, value: valExpr});
 						}

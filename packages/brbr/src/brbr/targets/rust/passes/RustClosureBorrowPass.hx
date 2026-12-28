@@ -214,6 +214,10 @@ class RustClosureBorrowPass {
 			}
 		}
 
+		var sharedVecCaptures = collectSharedMutVecCaptures(body, closures, eligible);
+		if (sharedVecCaptures.iterator().hasNext()) {
+			body = wrapSharedMutVecCaptures(body, sharedVecCaptures);
+		}
 		if (!eligible.iterator().hasNext()) {
 			return body;
 		}
@@ -2002,5 +2006,160 @@ class RustClosureBorrowPass {
 			case other: other;
 		};
 		return CoreAst.mkExpr(k, e.ty, e.span);
+	}
+
+	static function isMutatingVecMethod(m:String):Bool {
+		return m == "push" || m == "pop" || m == "insert" || m == "remove" || m == "swap_remove"
+			|| m == "clear" || m == "retain" || m == "truncate" || m == "sort" || m == "sort_by"
+			|| m == "reverse" || m == "append" || m == "extend" || m == "swap" || m == "resize"
+			|| m == "set" || m == "splice" || m == "reserve";
+	}
+
+	static function collectSharedMutVecCaptures(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		closures:Map<String, LocalClosureInfo>,
+		eligible:Map<String, LocalClosureInfo>
+	):Map<String, Bool> {
+		var vecLocals = new Map<String, Bool>();
+		for (s in body) {
+			switch (s) {
+				case SLocal(n, ty, _, init, _) if (init != null && ty != null):
+					switch (ty) {
+						case TTyArray(_, _): vecLocals.set(n, true);
+						case _:
+					}
+				case _:
+			}
+		}
+		var out = new Map<String, Bool>();
+		for (cname in closures.keys()) {
+			if (eligible.exists(cname)) continue;
+			var info = closures.get(cname);
+			var cMut = new Map<String, Bool>();
+			collectMutatedInStmts(info.body, cMut);
+			var fvs = collectFreeVarsInStmts(info.body, info.params);
+			for (fv in fvs.keys()) {
+				if (vecLocals.exists(fv) && cMut.exists(fv)) {
+					out.set(fv, true);
+				}
+			}
+		}
+		return out;
+	}
+
+	static function wrapSharedMutVecCaptures(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		names:Map<String, Bool>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return [for (s in stmts) wrapSharedVecStmt(s, names)];
+	}
+
+	static function wrapSharedVecBorrow(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, isMut:Bool):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return CoreAst.mkExpr(EExt(REBorrowCall(e, isMut)), e.ty, e.span);
+	}
+
+	static function wrapSharedVecStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		names:Map<String, Bool>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, mut, init, sp):
+				if (names.exists(n) && init != null) {
+					var newTy = ty != null ? TTyExt(RTRcRefCell(ty)) : null;
+					var newInit = CoreAst.mkExpr(EExt(RERcRefCellNew(wrapSharedVecExpr(init, names))), newTy, sp);
+					SLocal(n, newTy, TMLet, newInit, sp);
+				} else {
+					var nextInit = init;
+					if (init != null) {
+						switch (init.kind) {
+							case EIdent(id) | EExt(REClone({kind: EIdent(id)})) if (names.exists(id)):
+								var bareId = CoreAst.mkExpr(EIdent(id), null, init.span);
+								nextInit = CoreAst.mkExpr(EExt(REClone(wrapSharedVecBorrow(bareId, false))), ty, init.span);
+							case _:
+								nextInit = wrapSharedVecExpr(init, names);
+						}
+					}
+					SLocal(n, ty, mut, nextInit, sp);
+				}
+			case SAssign(lhs, op, rhs, sp):
+				var newLhs = switch (lhs.kind) {
+					case EIndex(r, idx):
+						var nr = switch (r.kind) {
+							case EIdent(id) if (names.exists(id)): wrapSharedVecBorrow(r, true);
+							case _: wrapSharedVecExpr(r, names);
+						};
+						CoreAst.mkExpr(EIndex(nr, wrapSharedVecExpr(idx, names)), lhs.ty, lhs.span);
+					case _: wrapSharedVecExpr(lhs, names);
+				};
+				SAssign(newLhs, op, wrapSharedVecExpr(rhs, names), sp);
+			case SExpr(e, sp): SExpr(wrapSharedVecExpr(e, names), sp);
+			case SReturn(e, sp): SReturn(e != null ? wrapSharedVecExpr(e, names) : null, sp);
+			case SIf(c, t, f, sp): SIf(wrapSharedVecExpr(c, names), wrapSharedMutVecCaptures(t, names), f != null ? wrapSharedMutVecCaptures(f, names) : null, sp);
+			case SWhile(c, b, sp): SWhile(wrapSharedVecExpr(c, names), wrapSharedMutVecCaptures(b, names), sp);
+			case SDoWhile(b, c, sp): SDoWhile(wrapSharedMutVecCaptures(b, names), wrapSharedVecExpr(c, names), sp);
+			case SForIter(v, it, b, sp): SForIter(v, wrapSharedVecExpr(it, names), wrapSharedMutVecCaptures(b, names), sp);
+			case SForRange(v, st, en, inc, b, sp): SForRange(v, wrapSharedVecExpr(st, names), wrapSharedVecExpr(en, names), inc, wrapSharedMutVecCaptures(b, names), sp);
+			case SBlock(b, sp): SBlock(wrapSharedMutVecCaptures(b, names), sp);
+			case SSwitch(subj, arms, def, sp):
+				SSwitch(wrapSharedVecExpr(subj, names), [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? wrapSharedVecExpr(a.guard, names) : null, body: wrapSharedMutVecCaptures(a.body, names)}], def != null ? wrapSharedMutVecCaptures(def, names) : null, sp);
+			case SExt(ext):
+				switch (ext) {
+					case RSExprTail(e): SExt(RSExprTail(wrapSharedVecExpr(e, names)));
+					case _: s;
+				}
+			case _: s;
+		};
+	}
+
+	static function wrapSharedVecExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		names:Map<String, Bool>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case ECall(target, args):
+				var na = [for (a in args) wrapSharedVecExpr(a, names)];
+				var nt = switch (target) {
+					case TCTMethod(recv, m):
+						var nr = switch (recv.kind) {
+							case EIdent(id) if (names.exists(id)):
+								wrapSharedVecBorrow(recv, isMutatingVecMethod(m));
+							case _: wrapSharedVecExpr(recv, names);
+						};
+						TCTMethod(nr, m);
+					case TCTClosure(cal): TCTClosure(wrapSharedVecExpr(cal, names));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nt, na), e.ty, e.span);
+			case EIndex(recv, idx):
+				var nr = switch (recv.kind) {
+					case EIdent(id) if (names.exists(id)): wrapSharedVecBorrow(recv, false);
+					case _: wrapSharedVecExpr(recv, names);
+				};
+				CoreAst.mkExpr(EIndex(nr, wrapSharedVecExpr(idx, names)), e.ty, e.span);
+			case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, wrapSharedVecExpr(l, names), wrapSharedVecExpr(r, names)), e.ty, e.span);
+			case EUnary(op, x): CoreAst.mkExpr(EUnary(op, wrapSharedVecExpr(x, names)), e.ty, e.span);
+			case ECond(c, t, f): CoreAst.mkExpr(ECond(wrapSharedVecExpr(c, names), wrapSharedVecExpr(t, names), wrapSharedVecExpr(f, names)), e.ty, e.span);
+			case ECast(x, ty, k): CoreAst.mkExpr(ECast(wrapSharedVecExpr(x, names), ty, k), e.ty, e.span);
+			case EBlockExpr(ss, tail): CoreAst.mkExpr(EBlockExpr(wrapSharedMutVecCaptures(ss, names), tail != null ? wrapSharedVecExpr(tail, names) : null), e.ty, e.span);
+			case EExt(ext):
+				var ne = switch (ext) {
+					case RERef(isMut, inner):
+						switch (inner.kind) {
+							case EIdent(id) if (names.exists(id)):
+								RERef(isMut, CoreAst.mkExpr(EExt(REDeref(wrapSharedVecBorrow(inner, isMut))), inner.ty, inner.span));
+							case _: RERef(isMut, wrapSharedVecExpr(inner, names));
+						}
+					case REClone(inner): REClone(wrapSharedVecExpr(inner, names));
+					case REBoxNew(inner): REBoxNew(wrapSharedVecExpr(inner, names));
+					case RERcRefCellNew(inner): RERcRefCellNew(wrapSharedVecExpr(inner, names));
+					case REBorrowCall(inner, isMut): REBorrowCall(wrapSharedVecExpr(inner, names), isMut);
+					case REMoveClosure(ps, rt, b): REMoveClosure(ps, rt, wrapSharedMutVecCaptures(b, names));
+					case REBorrowClosure(ps, rt, b): REBorrowClosure(ps, rt, wrapSharedMutVecCaptures(b, names));
+					case REBlockUnit(b): REBlockUnit(wrapSharedMutVecCaptures(b, names));
+					case _: ext;
+				};
+				CoreAst.mkExpr(EExt(ne), e.ty, e.span);
+			case _: e;
+		};
 	}
 }

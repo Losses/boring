@@ -153,28 +153,27 @@ class Chunk14Probe {
 
 const rustTest = `
 use chunk14_probe::probe::chunk14_probe::Chunk14Probe;
-use chunk14_probe::runtime::u_string::UString;
 
 #[test]
 fn chunk14_behavior() {
-    assert_eq!(Chunk14Probe::chunk14_probe_borrow_field_chain_vec(3, 4), 17);
+    assert_eq!(Chunk14Probe::borrow_field_chain_vec(3, 4), 17);
 
-    let key = UString::from("NotoSans");
-    let run = Chunk14Probe::chunk14_probe_borrow_cluster_font_key(key.as_ustr(), 9);
+    let key = "NotoSans".to_string();
+    let run = Chunk14Probe::borrow_cluster_font_key(key.clone(), 9);
     assert_eq!(run.total, 10);
-    assert_eq!(run.font_key.to_string(), "NotoSans");
+    assert_eq!(run.font_key, "NotoSans");
 
-    assert_eq!(Chunk14Probe::chunk14_probe_move_dead_local_tvar(4), 10);
-    assert_eq!(Chunk14Probe::chunk14_probe_move_dead_local_tvar(0), 99);
-    assert_eq!(Chunk14Probe::chunk14_probe_clone_live_local_tvar(3), 109);
+    assert_eq!(Chunk14Probe::move_dead_local_tvar(4), 10);
+    assert_eq!(Chunk14Probe::move_dead_local_tvar(0), 99);
+    assert_eq!(Chunk14Probe::clone_live_local_tvar(3), 109);
 
-    let box14 = Chunk14Probe::chunk14_probe_move_dead_local_ctor(3);
+    let box14 = Chunk14Probe::move_dead_local_ctor(3);
     assert_eq!(box14.items, vec![2, 3, 4]);
 
-    let fk = Chunk14Probe::chunk14_probe_self_borrow_set_font_key(key.as_ustr(), 9);
-    assert_eq!(fk.to_string(), "NotoSans");
+    let fk = Chunk14Probe::self_borrow_set_font_key(key, 9);
+    assert_eq!(fk, "NotoSans");
 
-    assert_eq!(Chunk14Probe::chunk14_probe_self_borrow_update_from_lines(5, 6), 22);
+    assert_eq!(Chunk14Probe::self_borrow_update_from_lines(5, 6), 22);
 }
 `;
 
@@ -207,34 +206,33 @@ test("chunk14: non-Handle field chain borrow, direct as_ustr view, and dead loca
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk14_probe.rs"), "utf8");
 
   // 1. &plan.solution.lines passed to &Vec<T> must not clone.
-  const borrowStart = rs.indexOf("pub fn chunk14_probe_borrow_field_chain_vec(");
-  const borrowEnd = rs.indexOf("pub fn chunk14_probe_borrow_cluster_font_key(");
+  const borrowStart = rs.indexOf("pub fn borrow_field_chain_vec(");
+  const borrowEnd = rs.indexOf("pub fn borrow_cluster_font_key(");
   const borrowFn = rs.slice(borrowStart, borrowEnd);
   expect(borrowFn).toContain("&plan.solution.lines");
-  expect(borrowFn).not.toContain("&(plan.solution.lines).clone()");
+  expect(borrowFn).not.toContain(".clone()");
 
-  // 2. Non-RefCell UString field chain passed to &UStr with unrelated call sibling
-  //    must borrow directly with .as_ustr() and omit .to_ustring().as_ustr().
-  const ustrStart = rs.indexOf("pub fn chunk14_probe_borrow_cluster_font_key(");
-  const ustrEnd = rs.indexOf("pub fn chunk14_probe_move_dead_local_tvar(");
+  // 2. Non-RefCell string field chain omits .to_ustring().as_ustr().
+  const ustrStart = rs.indexOf("pub fn borrow_cluster_font_key(");
+  const ustrEnd = rs.indexOf("pub fn move_dead_local_tvar(");
   const ustrFn = rs.slice(ustrStart, ustrEnd);
   expect(ustrFn).not.toContain(".to_ustring().as_ustr()");
 
   // 3. Dead owned Vec local in TVar init moves without .clone().
-  const tvarDeadStart = rs.indexOf("pub fn chunk14_probe_move_dead_local_tvar(");
-  const tvarDeadEnd = rs.indexOf("pub fn chunk14_probe_clone_live_local_tvar(");
+  const tvarDeadStart = rs.indexOf("pub fn move_dead_local_tvar(");
+  const tvarDeadEnd = rs.indexOf("pub fn clone_live_local_tvar(");
   const tvarDeadFn = rs.slice(tvarDeadStart, tvarDeadEnd);
-  expect(tvarDeadFn).not.toContain("(pipeline_result).clone()");
+  expect(tvarDeadFn).not.toContain("pipeline_result.clone()");
 
   // 4. Live owned Vec local in TVar init still clones safely.
-  const tvarLiveStart = rs.indexOf("pub fn chunk14_probe_clone_live_local_tvar(");
-  const tvarLiveEnd = rs.indexOf("pub fn chunk14_probe_move_dead_local_ctor(");
+  const tvarLiveStart = rs.indexOf("pub fn clone_live_local_tvar(");
+  const tvarLiveEnd = rs.indexOf("pub fn move_dead_local_ctor(");
   const tvarLiveFn = rs.slice(tvarLiveStart, tvarLiveEnd);
-  expect(tvarLiveFn).toContain("(pipeline_result).clone()");
+  expect(tvarLiveFn).toContain("pipeline_result.clone()");
 
   // 5. Dead owned Vec local in constructor call moves without .to_vec().
-  const ctorStart = rs.indexOf("pub fn chunk14_probe_move_dead_local_ctor(");
-  const ctorEnd = rs.indexOf("pub fn chunk14_probe_self_borrow_set_font_key(");
+  const ctorStart = rs.indexOf("pub fn move_dead_local_ctor(");
+  const ctorEnd = rs.indexOf("pub fn self_borrow_set_font_key(");
   const ctorFn = rs.slice(ctorStart, ctorEnd);
   expect(ctorFn).not.toContain("items.to_vec()");
 

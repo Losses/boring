@@ -837,7 +837,8 @@ class RustPrinterExpr {
 								var newArgs:Array<String> = [];
 								for (ai in 0...args.length) {
 									var aStr = argStrs[ai];
-									var isSelfCallArg = aStr.indexOf(recvRoot + ".") >= 0 && aStr.indexOf("(") >= 0;
+									var isSelfCallArg = (aStr.indexOf(recvRoot + ".") >= 0 && aStr.indexOf("(") >= 0)
+										|| (StringTools.startsWith(aStr, "&") && !StringTools.startsWith(aStr, "&mut ") && aStr.indexOf(recvRoot + ".") >= 0);
 									if (isSelfCallArg) {
 										var tmpName = "__arg_hoist_" + ai;
 										if (borrowedMutParams.exists("self") && aStr.indexOf("(&mut self)") >= 0) {
@@ -847,7 +848,8 @@ class RustPrinterExpr {
 											hoistStmts.push("let mut " + tmpName + " = " + aStr.substr(5) + ";");
 											newArgs.push("&mut " + tmpName);
 										} else if (StringTools.startsWith(aStr, "&")) {
-											hoistStmts.push("let " + tmpName + " = " + aStr.substr(1) + ";");
+											var rInner = aStr.substr(1);
+											hoistStmts.push("let " + tmpName + " = " + (rInner.indexOf("(") >= 0 ? rInner : "(" + rInner + ").clone()") + ";");
 											newArgs.push("&" + tmpName);
 										} else {
 											hoistStmts.push("let " + tmpName + " = " + aStr + ";");
@@ -1664,6 +1666,33 @@ class RustPrinterExpr {
 					}
 				}
 				var prevLV = inLValue;
+				if (!isMut) {
+					switch (refTarget.kind) {
+						case EIndex(idxRecv, idxExpr):
+							var irBase = idxRecv;
+							while (irBase != null) {
+								var nextIr = switch (irBase.kind) {
+									case EField(inner, _): inner;
+									case EExt(RERef(_, inner)): inner;
+									case EExt(REDeref(inner)): inner;
+									case _: null;
+								};
+								if (nextIr == null) break;
+								irBase = nextIr;
+							}
+							var irRoot = irBase != null ? (switch (irBase.kind) { case EIdent(id): id; case _: null; }) : null;
+							inLValue = false;
+							var idxPrinted = printRootExpr(idxExpr);
+							if (irRoot != null && idxPrinted.indexOf(irRoot + ".") >= 0 && idxPrinted.indexOf("(") >= 0) {
+								inLValue = true;
+								var recvPrinted = printExpr(idxRecv, PSReceiver, POPostfix, null);
+								inLValue = prevLV;
+								return "{ let __idx_hoist = " + idxPrinted + "; &" + recvPrinted + "[__idx_hoist] }";
+							}
+							inLValue = prevLV;
+						case _:
+					}
+				}
 				if (isDirectPlaceExpr(refTarget) && !hasBoxedSelfField(refTarget)) {
 					inLValue = true;
 				}
@@ -2544,6 +2573,7 @@ class RustPrinterExpr {
 				for (ai in 0...argStrs.length) {
 					var aStr = argStrs[ai];
 					var conflictsRecv = (aStr.indexOf(recvRoot + ".") >= 0 && aStr.indexOf("(") >= 0)
+						|| (StringTools.startsWith(aStr, "&") && !StringTools.startsWith(aStr, "&mut ") && aStr.indexOf(recvRoot + ".") >= 0)
 						|| aStr.indexOf("&mut " + recvRoot) >= 0
 						|| aStr.indexOf("(" + recvRoot + ")") >= 0
 						|| aStr.indexOf("(" + recvRoot + ",") >= 0
@@ -2554,10 +2584,12 @@ class RustPrinterExpr {
 							hoistStmts.push("let mut " + tmpName + " = " + aStr.substr(5) + ";");
 							outArgs.push("&mut " + tmpName);
 						} else if (StringTools.startsWith(aStr, "&(") && StringTools.endsWith(aStr, ")")) {
-							hoistStmts.push("let " + tmpName + " = " + aStr.substr(2, aStr.length - 3) + ";");
+							var pInner = aStr.substr(2, aStr.length - 3);
+							hoistStmts.push("let " + tmpName + " = " + (pInner.indexOf("(") >= 0 ? pInner : "(" + pInner + ").clone()") + ";");
 							outArgs.push("&" + tmpName);
 						} else if (StringTools.startsWith(aStr, "&")) {
-							hoistStmts.push("let " + tmpName + " = " + aStr.substr(1) + ";");
+							var rInner = aStr.substr(1);
+							hoistStmts.push("let " + tmpName + " = " + (rInner.indexOf("(") >= 0 ? rInner : "(" + rInner + ").clone()") + ";");
 							outArgs.push("&" + tmpName);
 						} else {
 							hoistStmts.push("let " + tmpName + " = " + aStr + ";");
@@ -2597,6 +2629,7 @@ class RustPrinterExpr {
 				if (j == i) continue;
 				var b = argStrs[j];
 				if (b == "&mut " + root || StringTools.startsWith(b, "&mut " + root + ".")
+					|| (b == root && borrowedMutParams.exists(root))
 					|| (b.indexOf(root + ".") >= 0 && b.indexOf("(") >= 0)) {
 					hasConflict = true;
 					break;

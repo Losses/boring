@@ -146,13 +146,13 @@ use chunk15_probe::probe::chunk15_probe::{Bag15, Chunk15Probe};
 
 #[test]
 fn chunk15_struct_shared_ref_behavior() {
-    assert_eq!(Chunk15Probe::chunk15_probe_call_with_owned_field(3, 4), 19);
-    assert_eq!(Chunk15Probe::chunk15_probe_call_mut_self_with_field(3, 4), 12);
-    assert_eq!(Chunk15Probe::chunk15_probe_call_interface_reader(1, 2), 42);
-    assert_eq!(Chunk15Probe::chunk15_probe_call_return_bag(1, 2), 9);
+    assert_eq!(Chunk15Probe::call_with_owned_field(3, 4), 19);
+    assert_eq!(Chunk15Probe::call_mut_self_with_field(3, 4), 12);
+    assert_eq!(Chunk15Probe::call_interface_reader(1, 2), 42);
+    assert_eq!(Chunk15Probe::call_return_bag(1, 2), 9);
 
     let b = Bag15::new(vec![5, 6], 8);
-    let out = Chunk15Probe::chunk15_probe_pass_borrowed_to_return(b);
+    let out = Chunk15Probe::pass_borrowed_to_return(b);
     assert_eq!(out.total, 8);
     assert_eq!(out.values, vec![5, 6]);
 
@@ -161,7 +161,7 @@ fn chunk15_struct_shared_ref_behavior() {
     assert_eq!(replaced.values, vec![5, 6]);
 
     let bags = vec![Bag15::new(vec![1, 2], 10), Bag15::new(vec![3, 4], 20)];
-    assert_eq!(Chunk15Probe::chunk15_probe_sum_bag_from_array(&bags, 1), 27);
+    assert_eq!(Chunk15Probe::sum_bag_from_array(&bags, 1), 27);
 }
 `;
 
@@ -194,22 +194,22 @@ test("chunk15: read-only non-Copy structs pass by SharedRef without cloning", ()
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk15_probe.rs"), "utf8");
 
   // 1. Read-only non-Copy struct params lower to &Bag15.
-  expect(rs).toContain("pub fn chunk15_probe_sum_bag(bag: &Bag15)");
-  expect(rs).toContain("pub fn chunk15_probe_nested_sum(bag: &Bag15)");
+  expect(rs).toContain("pub fn sum_bag(bag: &Bag15)");
+  expect(rs).toContain("pub fn nested_sum(bag: &Bag15)");
 
   // 2. Nested call forwards &Bag15 without cloning.
-  const nestedStart = rs.indexOf("pub fn chunk15_probe_nested_sum(");
-  const nestedEnd = rs.indexOf("pub fn chunk15_probe_return_bag(");
+  const nestedStart = rs.indexOf("pub fn nested_sum(");
+  const nestedEnd = rs.indexOf("pub fn return_bag(");
   const nestedFn = rs.slice(nestedStart, nestedEnd);
-  expect(nestedFn).toContain("chunk15_probe_sum_bag(bag)");
+  expect(nestedFn).toContain("Chunk15Probe::sum_bag(bag)");
   expect(nestedFn).not.toContain(".clone()");
 
   // 3. Returned struct stays owned.
-  expect(rs).toContain("pub fn chunk15_probe_return_bag(bag: Bag15)");
+  expect(rs).toContain("pub fn return_bag(bag: Bag15)");
 
   // 4. Call with field borrows &holder.bag without cloning.
-  const fieldStart = rs.indexOf("pub fn chunk15_probe_call_with_owned_field(");
-  const fieldEnd = rs.indexOf("pub fn chunk15_probe_call_mut_self_with_field(");
+  const fieldStart = rs.indexOf("pub fn call_with_owned_field(");
+  const fieldEnd = rs.indexOf("pub fn call_mut_self_with_field(");
   const fieldFn = rs.slice(fieldStart, fieldEnd);
   expect(fieldFn).toContain("&holder.bag");
   expect(fieldFn).not.toContain(".clone()");
@@ -218,35 +218,35 @@ test("chunk15: read-only non-Copy structs pass by SharedRef without cloning", ()
   expect(rs).toContain("fn read_total(&self, b: Bag15)");
 
   // 6. Forwarding to an owned sink keeps the parameter owned (does not turn it into &Bag15).
-  expect(rs).toContain("pub fn chunk15_probe_pass_borrowed_to_return(bag: Bag15)");
+  expect(rs).toContain("pub fn pass_borrowed_to_return(bag: Bag15)");
 
   // 7. Reading fields of x inside `new Bag15(...)` still lowers x to &Bag15 and passes self directly.
-  expect(rs).toContain("pub fn bag15_replace(x: &Bag15,");
+  expect(rs).toContain("pub fn replace(x: &Bag15,");
   const withStart = rs.indexOf("pub fn with_total(");
-  const withEnd = rs.indexOf("pub fn bag15_replace(");
+  const withEnd = rs.indexOf("pub fn to_string(", withStart);
   const withFn = rs.slice(withStart, withEnd);
-  expect(withFn).toContain("bag15_replace(self,");
+  expect(withFn).toContain("Bag15::replace(self,");
   expect(withFn).not.toContain(".clone()");
 
   // 8. Passing Vec element to &Bag15 borrows directly without .clone().
-  const arrStart = rs.indexOf("pub fn chunk15_probe_sum_bag_from_array(");
+  const arrStart = rs.indexOf("pub fn sum_bag_from_array(");
   const arrFn = rs.slice(arrStart);
   expect(arrFn).toContain("&bags[");
   expect(arrFn).not.toContain(".clone()");
 
   // 9. Nested field chain on &Struct param (including ReadOnlyArray .length and indexing)
   // emits zero .clone().
-  expect(rs).toContain("pub fn chunk15_probe_sum_line_count(plan: &Plan15)");
-  const lineStart = rs.indexOf("pub fn chunk15_probe_sum_line_count(");
-  const lineEnd = rs.indexOf("pub fn chunk15_probe_sum_lines_slice(");
+  expect(rs).toContain("pub fn sum_line_count(plan: &Plan15)");
+  const lineStart = rs.indexOf("pub fn sum_line_count(");
+  const lineEnd = rs.indexOf("pub fn sum_lines_slice(");
   const lineFn = rs.slice(lineStart, lineEnd);
   expect(lineFn).toContain("plan.solution.lines.len()");
   expect(lineFn).toContain("&plan.solution.lines[");
   expect(lineFn).not.toContain(".clone()");
 
-  expect(rs).toContain("pub fn chunk15_probe_nested_plan_call(plan: &Plan15)");
-  const nplanStart = rs.indexOf("pub fn chunk15_probe_nested_plan_call(");
-  const nplanEnd = rs.indexOf("pub fn chunk15_probe_nested_sum(");
+  expect(rs).toContain("pub fn nested_plan_call(plan: &Plan15)");
+  const nplanStart = rs.indexOf("pub fn nested_plan_call(");
+  const nplanEnd = rs.indexOf("pub fn nested_sum(");
   const nplanFn = rs.slice(nplanStart, nplanEnd);
   expect(nplanFn).toContain("&plan.solution.lines");
   expect(nplanFn).toContain("plan.solution.lines.len()");

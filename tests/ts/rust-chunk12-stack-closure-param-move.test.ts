@@ -86,28 +86,27 @@ class Chunk12Probe {
 
 const rustTest = `
 use chunk12_probe::probe::chunk12_probe::{Chunk12Probe, Item};
-use chunk12_probe::runtime::u_string::UString;
 
 #[test]
 fn chunk12_behavior() {
     let items = vec![
-        Item { value: 3, tag: UString::from("a") },
-        Item { value: 10, tag: UString::from("b") },
-        Item { value: 20, tag: UString::from("c") },
+        Item::new(3, "a".to_string()),
+        Item::new(10, "b".to_string()),
+        Item::new(20, "c".to_string()),
     ];
-    assert_eq!(Chunk12Probe::chunk12_probe_sum_with_stack_closure(&items, 10), 3003);
-    let adder = Chunk12Probe::chunk12_probe_make_escaping_adder(7);
+    assert_eq!(Chunk12Probe::sum_with_stack_closure(&items, 10), 3003);
+    let adder = Chunk12Probe::make_escaping_adder(7);
     assert_eq!(adder.borrow_mut()(5), 12);
 
-    let single = Item { value: 42, tag: UString::from("one") };
-    let out1 = Chunk12Probe::chunk12_probe_move_owned_param(single);
-    assert_eq!(out1.primary.as_ref().unwrap().value, 42);
+    let single = Item::new(42, "one".to_string());
+    let out1 = Chunk12Probe::move_owned_param(single);
+    assert_eq!(out1.primary.as_ref().map(|x| x.value), Some(42));
     assert!(out1.secondary.is_none());
 
-    let dual = Item { value: 9, tag: UString::from("two") };
-    let out2 = Chunk12Probe::chunk12_probe_clone_multi_use_param(dual);
-    assert_eq!(out2.primary.as_ref().unwrap().value, 9);
-    assert_eq!(out2.secondary.as_ref().unwrap().value, 9);
+    let dual = Item::new(9, "two".to_string());
+    let out2 = Chunk12Probe::clone_multi_use_param(dual);
+    assert_eq!(out2.primary.as_ref().map(|x| x.value), Some(9));
+    assert_eq!(out2.secondary.as_ref().map(|x| x.value), Some(9));
 }
 `;
 
@@ -140,8 +139,8 @@ test("chunk12: non-escaping stack closures and owned param last-use move", () =>
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk12_probe.rs"), "utf8");
 
   // 1. Non-escaping local closure with inline callback must not box or clone &Vec.
-  const sumFnStart = rs.indexOf("pub fn chunk12_probe_sum_with_stack_closure(");
-  const sumFnEnd = rs.indexOf("pub fn chunk12_probe_make_escaping_adder(");
+  const sumFnStart = rs.indexOf("pub fn sum_with_stack_closure(");
+  const sumFnEnd = rs.indexOf("pub fn make_escaping_adder(");
   const sumFn = rs.slice(sumFnStart, sumFnEnd);
   expect(sumFn).not.toContain("Rc::new(RefCell::new(");
   expect(sumFn).not.toContain(".to_vec()");
@@ -149,21 +148,21 @@ test("chunk12: non-escaping stack closures and owned param last-use move", () =>
   expect(sumFn).toContain("&mut dyn FnMut(");
 
   // 2. Escaping local closure must still box cleanly.
-  const escFnStart = rs.indexOf("pub fn chunk12_probe_make_escaping_adder(");
-  const escFnEnd = rs.indexOf("pub fn chunk12_probe_move_owned_param(");
+  const escFnStart = rs.indexOf("pub fn make_escaping_adder(");
+  const escFnEnd = rs.indexOf("pub fn move_owned_param(");
   const escFn = rs.slice(escFnStart, escFnEnd);
-  expect(escFn).toContain("Rc::new(RefCell::new(");
+  expect(escFn).toContain("std::rc::Rc::new(std::cell::RefCell::new(");
 
   // 3. Single-use owned non-Copy parameter moves without .clone().
-  const moveFnStart = rs.indexOf("pub fn chunk12_probe_move_owned_param(");
-  const moveFnEnd = rs.indexOf("pub fn chunk12_probe_clone_multi_use_param(");
+  const moveFnStart = rs.indexOf("pub fn move_owned_param(");
+  const moveFnEnd = rs.indexOf("pub fn clone_multi_use_param(");
   const moveFn = rs.slice(moveFnStart, moveFnEnd);
   expect(moveFn).toContain("Some(item)");
-  expect(moveFn).not.toContain("Some((item).clone())");
+  expect(moveFn).not.toContain("item.clone()");
 
   // 4. Multi-use owned parameter still clones.
   const cloneFn = rs.slice(moveFnEnd);
-  expect(cloneFn).toContain("Some((item).clone())");
+  expect(cloneFn).toContain("Some(item.clone())");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

@@ -651,6 +651,38 @@ class RustAstPipeline {
 			isOrdType: isOrdTypeFn,
 			isHashWithFloatBits: isHashWithFloatBitsFn,
 			resolveHashFieldTy: resolveHashFieldTyFn,
+			getSuperFields: function(classFullName:String):Array<bir.IrAst.IrField> {
+				var out:Array<bir.IrAst.IrField> = [];
+				var seen = new Map<String, Bool>();
+				var selfCls = view.getClass(classFullName);
+				if (selfCls == null) return out;
+				for (f in selfCls.fields) seen.set(f.name, true);
+				var curSuper:Null<String> = switch (selfCls.superClass) {
+					case TClass(sfn, _): sfn;
+					case _: null;
+				};
+				var depth = 0;
+				while (curSuper != null && depth < 16) {
+					var sc = view.getClass(curSuper);
+					if (sc == null) break;
+					for (sf in sc.fields) {
+						if (!sf.isExtern && !seen.exists(sf.name)) {
+							switch (sf.kind) {
+								case IFKVar(_, _):
+									seen.set(sf.name, true);
+									out.push(sf);
+								case IFKMethod(_):
+							}
+						}
+					}
+					curSuper = switch (sc.superClass) {
+						case TClass(sfn, _): sfn;
+						case _: null;
+					};
+					depth++;
+				}
+				return out;
+			},
 			getSuperMethods: function(classFullName:String):Array<bir.IrAst.IrField> {
 				var out:Array<bir.IrAst.IrField> = [];
 				var seen = new Map<String, Bool>();
