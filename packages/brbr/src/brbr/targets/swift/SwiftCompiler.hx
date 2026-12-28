@@ -600,7 +600,7 @@ class SwiftCompiler {
 
 				var testImportForRuntime = ctx.definedValue("swift-test-import");
 				var separateTestRuntime = testImportForRuntime != null && testImportForRuntime != "" && testOutput != null && testOutput != "" && testEntries.length > 0;
-				if (!separateTestRuntime && (anyRuntimeTest || testResidentParts.length > 0)) {
+				if (!separateTestRuntime && (anyRuntimeTest || testResidentParts.length > 0 || (testEntries.length > 0 && testOutput != null && testOutput != ""))) {
 					var testResBody = testResidentParts.length > 0 ? "\n" + testResidentParts.join("\n\n") + "\n" : defaultTestRuntimeBody();
 					var testRtContent = StringTools.trim(SwiftRuntime.testHostSource()) + testResBody;
 					sink.write(emitPath(emitDir, "Test.swift"), testRtContent);

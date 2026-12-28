@@ -887,7 +887,38 @@ path = "' + tmRel + '.rs"
 		}
 
 		if (collectedTests.length > 0) {
-			sink.write("tests/boring_generated_tests.rs", renderGeneratedTestsRs(crateName, collectedTests));
+			// Classes carrying `@:test` lower to `#[cfg(test)] mod tests` (`DTestSuite`)
+			// inside the lib crate with no `pub struct <Class>`, so external integration
+			// tests in `tests/boring_generated_tests.rs` cannot reference them. They run
+			// natively via `cargo test --lib`.
+			var testSuiteKeys = new Map<String, Bool>();
+			for (m in sortedMods) {
+				for (d in m.decls) {
+					switch (d) {
+						case IDClass(cls):
+							var isSuite = false;
+							for (me in cls.meta) {
+								if (me.name == ":test") {
+									isSuite = true;
+									break;
+								}
+							}
+							if (isSuite) {
+								testSuiteKeys.set(m.name + "::" + cls.name, true);
+							}
+						case _:
+					}
+				}
+			}
+			var integrationTests:Array<CollectedTest> = [];
+			for (ct in collectedTests) {
+				if (!testSuiteKeys.exists(ct.moduleName + "::" + ct.className)) {
+					integrationTests.push(ct);
+				}
+			}
+			if (integrationTests.length > 0) {
+				sink.write("tests/boring_generated_tests.rs", renderGeneratedTestsRs(crateName, integrationTests));
+			}
 		}
 
 		var dirs:Array<String> = [];
