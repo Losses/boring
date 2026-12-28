@@ -88,6 +88,9 @@ class RustMutInferPass {
 			}
 			files = alignedFiles;
 		}
+		if (!localsOnly) {
+			files = propagateMutParams(files);
+		}
 		var mutSliceMap = new Map<String, Array<Int>>();
 		for (f in files) {
 			for (d in f.decls) {
@@ -408,6 +411,12 @@ class RustMutInferPass {
 				case EExt(REDeref(inner)):
 					cur = inner;
 				case EExt(RERef(_, inner)):
+					cur = inner;
+				case EExt(REClone(inner)):
+					cur = inner;
+				case ECall(TCTFreeFunc("Some" | "Option::Some", _), [inner]):
+					cur = inner;
+				case EExt(REStructLit("Option::Some", [{value: inner}], null)):
 					cur = inner;
 				case _:
 					return null;
@@ -1256,6 +1265,343 @@ class RustMutInferPass {
 			case REBlockUnit(stmts):
 				REBlockUnit(rewriteStmtList(stmts, scope));
 		};
+	}
+
+	static function isMutPropCandidateType(ty:TType<RustTyExt>):Bool {
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case TTyNullable(inner): isMutPropCandidateType(inner);
+			case TTyNamed(_, name, _):
+				switch (name) {
+					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+						| "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+						| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat": false;
+					case _: true;
+				};
+			case _: false;
+		};
+	}
+
+	static function isMutPropCandidateParam(p:TParam<RustTyExt>):Bool {
+		if (p.name == "self" || p.isInout) {
+			return false;
+		}
+		return isMutPropCandidateType(p.ty);
+	}
+
+	static function isMutPropCalleeParam(p:TParam<RustTyExt>):Bool {
+		if (p.name == "self" || p.isInout) {
+			return false;
+		}
+		return switch (p.ty) {
+			case TTyExt(RTRef(true, _, _)): true;
+			case _: p.isMutable && isMutPropCandidateParam(p);
+		};
+	}
+
+	static function addMutParamIdx(map:Map<String, Array<Int>>, key:String, idx:Int):Bool {
+		var arr = map.get(key);
+		if (arr == null) {
+			map.set(key, [idx]);
+			return true;
+		}
+		for (existing in arr) {
+			if (existing == idx) {
+				return false;
+			}
+		}
+		arr.push(idx);
+		return true;
+	}
+
+	static function collectMutPropCalleeFunc(
+		key:String,
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		isStatic:Bool,
+		map:Map<String, Array<Int>>
+	):Void {
+		var off = (!isStatic && fn.params.length > 0 && fn.params[0].name == "self") ? 1 : 0;
+		var i = off;
+		while (i < fn.params.length) {
+			if (isMutPropCalleeParam(fn.params[i])) {
+				addMutParamIdx(map, key, i - off);
+			}
+			i++;
+		}
+	}
+
+	static function collectMutPropDecl(
+		moduleName:String,
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		map:Map<String, Array<Int>>
+	):Void {
+		switch (d) {
+			case DFunc(fn):
+				collectMutPropCalleeFunc(moduleName + "::" + fn.name, fn, true, map);
+			case DClass(sdecl):
+				for (sm in sdecl.staticMethods) {
+					collectMutPropCalleeFunc(sdecl.name + "." + sm.name, sm, true, map);
+				}
+			case DExt(RDImplBlock(typeName, _, methods, _)):
+				for (m in methods) {
+					if (m.isStatic) {
+						collectMutPropCalleeFunc(typeName + "." + m.name, m, true, map);
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				collectMutPropDecl(moduleName, inner, map);
+			case _:
+		}
+	}
+
+	static function propagateMutParams(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
+		var map = new Map<String, Array<Int>>();
+		for (f in files) {
+			for (d in f.decls) {
+				collectMutPropDecl(f.moduleName, d, map);
+			}
+		}
+		if (Lambda.count(map) == 0) {
+			return files;
+		}
+		function directIdentArg(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+			return switch (e.kind) {
+				case EIdent(n): n;
+				case EExt(RERef(_, inner)):
+					switch (inner.kind) {
+						case EIdent(n): n;
+						case _: null;
+					}
+				case _: null;
+			};
+		}
+		function findMutIdxsInBody(
+			moduleName:String,
+			body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+			paramNames:Map<String, Int>,
+			out:Map<String, Bool>
+		):Void {
+			var visitStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>->Void = null;
+			function checkArgs(key:Null<String>, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+				if (key == null) return;
+				var idxs = map.get(key);
+				if (idxs == null) return;
+				for (idx in idxs) {
+					if (idx >= 0 && idx < args.length) {
+						var nm = directIdentArg(args[idx]);
+						if (nm != null && paramNames.exists(nm)) {
+							out.set(nm, true);
+						}
+					}
+				}
+			}
+			function visitExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+				switch (e.kind) {
+					case ECall(target, args):
+						var key:Null<String> = switch (target) {
+							case TCTStaticMethod(tn, mn): tn + "." + mn;
+							case TCTFreeFunc(mn, modName): (modName != null ? modName : moduleName) + "::" + mn;
+							case TCTMethod(r, _):
+								visitExpr(r);
+								null;
+							case TCTClosure(c):
+								visitExpr(c);
+								null;
+							case TCTNew(_, _): null;
+						};
+						checkArgs(key, args);
+						for (a in args) visitExpr(a);
+					case EExt(ext):
+						switch (ext) {
+							case REPathCall(segments, args):
+								var key:Null<String> = if (segments.length == 2) {
+									segments[0] + "." + segments[1];
+								} else if (segments.length == 1) {
+									moduleName + "::" + segments[0];
+								} else null;
+								checkArgs(key, args);
+								for (a in args) visitExpr(a);
+							case RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner)
+								| RERcRefCellNew(inner) | REBorrowCall(inner, _) | REBoxNew(inner):
+								visitExpr(inner);
+							case REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss) | REUnsafe(ss) | REBlockUnit(ss):
+								for (s in ss) visitStmt(s);
+							case REVecMacro(el) | RESliceLit(el) | REFormatMacro(_, el):
+								for (elItem in el) visitExpr(elItem);
+							case REVecWithCapacity(cap): visitExpr(cap);
+							case REMatchArm(subj, arms):
+								visitExpr(subj);
+								for (arm in arms) {
+									if (arm.guard != null) visitExpr(arm.guard);
+									visitExpr(arm.value);
+								}
+							case REIfExpr(c, t, el):
+								visitExpr(c); visitExpr(t); visitExpr(el);
+							case REStructLit(_, fl, sp):
+								for (f in fl) visitExpr(f.value);
+								if (sp != null) visitExpr(sp);
+							case REStructEnumMatch(subj, arms):
+								visitExpr(subj);
+								for (arm in arms) visitExpr(arm.value);
+							case REStaticMutexSet(_, v): visitExpr(v);
+							case REStaticMutexGet(_):
+						}
+					case EField(r, _): visitExpr(r);
+					case EIndex(r, idx): visitExpr(r); visitExpr(idx);
+					case EUnary(_, o): visitExpr(o);
+					case EBinary(_, l, r): visitExpr(l); visitExpr(r);
+					case EArrayLit(el) | ETupleLit(el): for (x in el) visitExpr(x);
+					case ERecordLit(_, fl): for (f in fl) visitExpr(f.value);
+					case ECond(c, t, el): visitExpr(c); visitExpr(t); visitExpr(el);
+					case ECast(inner, _, _): visitExpr(inner);
+					case ELambda(_, _, TLBExpr(b)): visitExpr(b);
+					case ELambda(_, _, TLBBlock(ss)): for (s in ss) visitStmt(s);
+					case EBlockExpr(ss, tail):
+						for (s in ss) visitStmt(s);
+						if (tail != null) visitExpr(tail);
+					case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+				}
+			}
+			visitStmt = function(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
+				switch (s) {
+					case SLocal(_, _, _, init, _): if (init != null) visitExpr(init);
+					case SAssign(t, _, v, _): visitExpr(t); visitExpr(v);
+					case SExpr(e, _): visitExpr(e);
+					case SIf(c, tb, eb, _):
+						visitExpr(c);
+						for (x in tb) visitStmt(x);
+						if (eb != null) for (x in eb) visitStmt(x);
+					case SWhile(c, b, _): visitExpr(c); for (x in b) visitStmt(x);
+					case SDoWhile(b, c, _): for (x in b) visitStmt(x); visitExpr(c);
+					case SForIter(_, iter, b, _): visitExpr(iter); for (x in b) visitStmt(x);
+					case SForRange(_, st, en, _, b, _): visitExpr(st); visitExpr(en); for (x in b) visitStmt(x);
+					case SSwitch(subj, arms, def, _):
+						visitExpr(subj);
+						for (arm in arms) {
+							if (arm.guard != null) visitExpr(arm.guard);
+							for (x in arm.body) visitStmt(x);
+						}
+						if (def != null) for (x in def) visitStmt(x);
+					case STryCatch(tb, _, _, cb, fb, _):
+						for (x in tb) visitStmt(x);
+						for (x in cb) visitStmt(x);
+						if (fb != null) for (x in fb) visitStmt(x);
+					case SReturn(v, _): if (v != null) visitExpr(v);
+					case SThrow(v, _): visitExpr(v);
+					case SBlock(ss, _): for (x in ss) visitStmt(x);
+					case SBreak(_) | SContinue(_) | SComment(_):
+					case SExt(ext):
+						switch (ext) {
+							case RSLetElse(_, init, eb): visitExpr(init); for (x in eb) visitStmt(x);
+							case RSMatchArmBlock(_, g, b): if (g != null) visitExpr(g); for (x in b) visitStmt(x);
+							case RSMutAssign(t, v): visitExpr(t); visitExpr(v);
+							case RSLoop(b): for (x in b) visitStmt(x);
+							case RSExprTail(e): visitExpr(e);
+							case RSThrowPanic(v): visitExpr(v);
+							case RSTryCatchPanic(tb, _, _, cb): for (x in tb) visitStmt(x); for (x in cb) visitStmt(x);
+							case RSTryCatchMultiPanic(tb, cs):
+								for (x in tb) visitStmt(x);
+								for (c in cs) for (x in c.body) visitStmt(x);
+						}
+				}
+			};
+			for (s in body) visitStmt(s);
+		}
+		var changed = true;
+		var curFiles = files;
+		while (changed) {
+			changed = false;
+			var nextFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			function rewriteFn(
+				moduleName:String,
+				calleeKey:Null<String>,
+				isStatic:Bool,
+				fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+			):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+				if (fn.body == null) return fn;
+				var off = (!isStatic && fn.params.length > 0 && fn.params[0].name == "self") ? 1 : 0;
+				var candMap = new Map<String, Int>();
+				var i = off;
+				while (i < fn.params.length) {
+					var p = fn.params[i];
+					if (!p.isMutable && isMutPropCandidateParam(p)) {
+						candMap.set(p.name, i);
+					}
+					i++;
+				}
+				if (Lambda.count(candMap) == 0) return fn;
+				var mark = new Map<String, Bool>();
+				findMutIdxsInBody(moduleName, fn.body, candMap, mark);
+				if (Lambda.count(mark) == 0) return fn;
+				var newParams:Array<TParam<RustTyExt>> = [];
+				var pi = 0;
+				while (pi < fn.params.length) {
+					var p = fn.params[pi];
+					if (mark.exists(p.name) && pi >= off) {
+						changed = true;
+						if (calleeKey != null) {
+							addMutParamIdx(map, calleeKey, pi - off);
+						}
+						newParams.push({
+							name: p.name,
+							label: p.label,
+							ty: p.ty,
+							isMutable: true,
+							isOptional: p.isOptional,
+							isInout: p.isInout,
+							defaultExpr: p.defaultExpr,
+							span: p.span
+						});
+					} else {
+						newParams.push(p);
+					}
+					pi++;
+				}
+				return {
+					name: fn.name, visibility: fn.visibility, typeParams: fn.typeParams, params: newParams,
+					retType: fn.retType, body: fn.body, isStatic: fn.isStatic, isAsync: fn.isAsync,
+					isOverride: fn.isOverride, span: fn.span
+				};
+			}
+			function rewritePropDecl(
+				moduleName:String,
+				d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+			):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+				return switch (d) {
+					case DFunc(fn):
+						DFunc(rewriteFn(moduleName, moduleName + "::" + fn.name, true, fn));
+					case DClass(s):
+						DClass({
+							fullName: s.fullName, name: s.name, visibility: s.visibility, isValueType: s.isValueType,
+							isDataClass: s.isDataClass, isFinal: s.isFinal, typeParams: s.typeParams, superType: s.superType,
+							interfaces: s.interfaces, ctor: s.ctor != null ? rewriteFn(moduleName, null, false, s.ctor) : null,
+							fields: s.fields,
+							methods: s.methods.map(function(m) return rewriteFn(moduleName, null, false, m)),
+							statics: s.statics,
+							staticMethods: s.staticMethods.map(function(sm) return rewriteFn(moduleName, s.name + "." + sm.name, true, sm)),
+							span: s.span
+						});
+					case DExt(RDImplBlock(tn, tp, ms, wt)):
+						DExt(RDImplBlock(tn, tp, ms.map(function(m) return rewriteFn(moduleName, m.isStatic ? tn + "." + m.name : null, m.isStatic, m)), wt));
+					case DExt(RDTraitImpl(tr, tn, tp, ms)):
+						DExt(RDTraitImpl(tr, tn, tp, ms.map(function(m) return rewriteFn(moduleName, null, m.isStatic, m))));
+					case DExt(RDAttr(a, inner)):
+						DExt(RDAttr(a, rewritePropDecl(moduleName, inner)));
+					case _: d;
+				};
+			}
+			for (f in curFiles) {
+				nextFiles.push({
+					moduleName: f.moduleName, outputPath: f.outputPath, isTest: f.isTest,
+					headerComments: f.headerComments, imports: f.imports, requiredHelpers: f.requiredHelpers,
+					decls: f.decls.map(function(d) return rewritePropDecl(f.moduleName, d))
+				});
+			}
+			curFiles = nextFiles;
+		}
+		return curFiles;
 	}
 
 	static function collectMutSliceParams(

@@ -1521,6 +1521,7 @@ class RustBorrowRewritePass {
 	static function isMutRefCandidateType(ty:TType<RustTyExt>):Bool {
 		return switch (ty) {
 			case TTyArray(_, _): true;
+			case TTyNullable(inner): isMutRefCandidateType(inner);
 			case TTyNamed(_, name, _):
 				switch (name) {
 					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
@@ -1937,8 +1938,22 @@ class RustBorrowRewritePass {
 					for (s in ss) visitStmt(s);
 				case SExt(ext):
 					switch (ext) {
-						case RSLetElse(_, init, eb):
-							checkVal(init);
+						case RSLetElse(pat, init, eb):
+							var isOptionUnwrap = switch (init.kind) {
+								case EIdent(n) if (n == paramName):
+									switch (pat) {
+										case PEnum(_, "Some", args) if (args.length == 1):
+											switch (args[0]) {
+												case PBind(_, _): true;
+												case _: false;
+											}
+										case _: false;
+									}
+								case _: false;
+							};
+							if (!isOptionUnwrap) {
+								checkVal(init);
+							}
 							visitExpr(init);
 							for (s in eb) visitStmt(s);
 						case RSMatchArmBlock(_, g, b):
@@ -2159,34 +2174,65 @@ class RustBorrowRewritePass {
 			};
 			return {kind: kind, ty: e.ty, span: e.span};
 		}
+		function rwStmtList(ss:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+			var saved = mutRefNames.copy();
+			var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (s in ss) {
+				out.push(rwStmt(s));
+				switch (s) {
+					case SExt(RSLetElse(p, init, _)):
+						var isCloned = switch (init.kind) {
+							case EExt(REClone(_)): true;
+							case _: false;
+						};
+						if (isCloned) {
+							var i = mutRefNames.length - 1;
+							while (i >= 0) {
+								if (orPatternBinds(p, mutRefNames[i])) {
+									mutRefNames.splice(i, 1);
+								}
+								i--;
+							}
+						}
+					case SLocal(ln, _, _, _, _):
+						var idx = mutRefNames.indexOf(ln);
+						if (idx >= 0) {
+							mutRefNames.splice(idx, 1);
+						}
+					case _:
+				}
+			}
+			mutRefNames = saved;
+			return out;
+		}
 		rwStmt = function(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 			return switch (s) {
 				case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? rwExpr(init) : null, sp);
 				case SAssign(t, op, v, sp): SAssign(rwExpr(t), op, rwExpr(v), sp);
 				case SExpr(e, sp): SExpr(rwExpr(e), sp);
-				case SIf(c, t, el, sp): SIf(rwExpr(c), [for (x in t) rwStmt(x)], el != null ? [for (x in el) rwStmt(x)] : null, sp);
-				case SWhile(c, b, sp): SWhile(rwExpr(c), [for (x in b) rwStmt(x)], sp);
-				case SDoWhile(b, c, sp): SDoWhile([for (x in b) rwStmt(x)], rwExpr(c), sp);
-				case SForIter(n, it, b, sp): SForIter(n, rwExpr(it), [for (x in b) rwStmt(x)], sp);
-				case SForRange(n, st, en, inc, b, sp): SForRange(n, rwExpr(st), rwExpr(en), inc, [for (x in b) rwStmt(x)], sp);
+				case SIf(c, t, el, sp): SIf(rwExpr(c), rwStmtList(t), el != null ? rwStmtList(el) : null, sp);
+				case SWhile(c, b, sp): SWhile(rwExpr(c), rwStmtList(b), sp);
+				case SDoWhile(b, c, sp): SDoWhile(rwStmtList(b), rwExpr(c), sp);
+				case SForIter(n, it, b, sp): SForIter(n, rwExpr(it), rwStmtList(b), sp);
+				case SForRange(n, st, en, inc, b, sp): SForRange(n, rwExpr(st), rwExpr(en), inc, rwStmtList(b), sp);
 				case SSwitch(subj, arms, def, sp):
-					SSwitch(rwExpr(subj), [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? rwExpr(a.guard) : null, body: [for (x in a.body) rwStmt(x)]}], def != null ? [for (x in def) rwStmt(x)] : null, sp);
+					SSwitch(rwExpr(subj), [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? rwExpr(a.guard) : null, body: rwStmtList(a.body)}], def != null ? rwStmtList(def) : null, sp);
 				case STryCatch(tb, en, ct, cb, fb, sp):
-					STryCatch([for (x in tb) rwStmt(x)], en, ct, [for (x in cb) rwStmt(x)], fb != null ? [for (x in fb) rwStmt(x)] : null, sp);
+					STryCatch(rwStmtList(tb), en, ct, rwStmtList(cb), fb != null ? rwStmtList(fb) : null, sp);
 				case SReturn(v, sp): SReturn(v != null ? rwExpr(v) : null, sp);
 				case SThrow(v, sp): SThrow(rwExpr(v), sp);
 				case SBreak(_) | SContinue(_) | SComment(_): s;
-				case SBlock(ss, sp): SBlock([for (x in ss) rwStmt(x)], sp);
+				case SBlock(ss, sp): SBlock(rwStmtList(ss), sp);
 				case SExt(ext):
 					SExt(switch (ext) {
-						case RSLetElse(p, init, eb): RSLetElse(p, rwExpr(init), [for (x in eb) rwStmt(x)]);
-						case RSMatchArmBlock(p, g, b): RSMatchArmBlock(p, g != null ? rwExpr(g) : null, [for (x in b) rwStmt(x)]);
+						case RSLetElse(p, init, eb): RSLetElse(p, rwExpr(init), rwStmtList(eb));
+						case RSMatchArmBlock(p, g, b): RSMatchArmBlock(p, g != null ? rwExpr(g) : null, rwStmtList(b));
 						case RSMutAssign(t, v): RSMutAssign(rwExpr(t), rwExpr(v));
-						case RSLoop(b): RSLoop([for (x in b) rwStmt(x)]);
+						case RSLoop(b): RSLoop(rwStmtList(b));
 						case RSExprTail(e): RSExprTail(rwExpr(e));
 						case RSThrowPanic(v): RSThrowPanic(rwExpr(v));
-						case RSTryCatchPanic(tb, en, ct, cb): RSTryCatchPanic([for (x in tb) rwStmt(x)], en, ct, [for (x in cb) rwStmt(x)]);
-						case RSTryCatchMultiPanic(tb, cs): RSTryCatchMultiPanic([for (x in tb) rwStmt(x)], [for (c in cs) {errName: c.errName, catchType: c.catchType, body: [for (x in c.body) rwStmt(x)]}]);
+						case RSTryCatchPanic(tb, en, ct, cb): RSTryCatchPanic(rwStmtList(tb), en, ct, rwStmtList(cb));
+						case RSTryCatchMultiPanic(tb, cs): RSTryCatchMultiPanic(rwStmtList(tb), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: rwStmtList(c.body)}]);
 					});
 			};
 		}
@@ -2196,12 +2242,32 @@ class RustBorrowRewritePass {
 			typeParams: fn.typeParams,
 			params: outParams,
 			retType: fn.retType,
-			body: fn.body != null ? [for (s in fn.body) rwStmt(s)] : null,
+			body: fn.body != null ? rwStmtList(fn.body) : null,
 			isStatic: fn.isStatic,
 			isAsync: fn.isAsync,
 			isOverride: fn.isOverride,
 			span: fn.span
 		};
+	}
+
+	static function exprIsMutTargetOfIdent(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		var cur = e;
+		while (cur != null) {
+			switch (cur.kind) {
+				case EIdent(n):
+					return n == name;
+				case EExt(REDeref(inner)) | EExt(RERef(_, inner)) | EExt(REClone(inner)) | EExt(REBorrowCall(inner, _)):
+					cur = inner;
+				case EExt(REMatchArm(subj, _)):
+					cur = subj;
+				case _:
+					return false;
+			}
+		}
+		return false;
 	}
 
 	static function exprMutRefBorrowsIdent(
@@ -2211,7 +2277,20 @@ class RustBorrowRewritePass {
 		if (e == null) return false;
 		return switch (e.kind) {
 			case EExt(RERef(true, inner)):
-				switch (inner.kind) {
+				var cur = inner;
+				while (cur != null) {
+					switch (cur.kind) {
+						case EExt(REClone(x)) | EField(x, _):
+							cur = x;
+						case ECall(TCTFreeFunc(fn, _), args) if ((fn == "Some" || fn == "Option::Some") && args.length == 1):
+							cur = args[0];
+						case EExt(REStructLit("Option::Some", fs, null)) if (fs.length == 1):
+							cur = fs[0].value;
+						case _:
+							break;
+					}
+				}
+				switch (cur.kind) {
 					case EIdent(n) if (n == name): true;
 					case _: exprMutRefBorrowsIdent(inner, name);
 				}
@@ -2243,7 +2322,11 @@ class RustBorrowRewritePass {
 				exprMutRefBorrowsIdent(v, name);
 			case ECall(target, args):
 				var found = switch (target) {
-					case TCTMethod(r, _): exprMutRefBorrowsIdent(r, name);
+					case TCTMethod(r, mn):
+						exprMutRefBorrowsIdent(r, name) || (
+							RustMutInferPass.isAnyMutSelfMethodName(mn)
+							&& exprIsMutTargetOfIdent(r, name)
+						);
 					case TCTClosure(c): exprMutRefBorrowsIdent(c, name);
 					case _: false;
 				};
@@ -2317,7 +2400,7 @@ class RustBorrowRewritePass {
 		var outParams:Array<TParam<RustTyExt>> = [];
 		for (p in fn.params) {
 			switch (p.ty) {
-				case TTyExt(RTRef(false, lt, inner)) if (p.name != "self" && stmtsMutRefBorrowIdent(fn.body, p.name)):
+				case TTyExt(RTRef(false, lt, inner)) if (stmtsMutRefBorrowIdent(fn.body, p.name)):
 					changed = true;
 					outParams.push({
 						name: p.name,

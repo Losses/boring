@@ -25,6 +25,7 @@ import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustImmutableRcPass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
+import brbr.targets.rust.passes.RustSharedCapturePass;
 import brbr.targets.rust.passes.RustSharedCellPass;
 import brbr.targets.rust.passes.RustVecOptPass;
 
@@ -143,6 +144,7 @@ class RustAstPipeline {
 		RustMutInferPass.localsOnly = false;
 		p = RustCloneElidePass.run(p);
 		p = RustAutoClonePass.run(p);
+		p = RustBorrowRewritePass.syncMutRefCallArgs(p);
 		p = RustBorrowRewritePass.rewriteOptionRefParams(p);
 		p = RustBorrowRewritePass.rewriteLocalBorrows(p);
 		var postLocalBorrowIter = 0;
@@ -165,6 +167,7 @@ class RustAstPipeline {
 		p = RustConstPromotePass.run(p);
 		p = RustSharedCellPass.run(p);
 		p = RustImmutableRcPass.run(p);
+		p = RustSharedCapturePass.run(p);
 		return p;
 	}
 

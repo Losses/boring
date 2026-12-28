@@ -87,7 +87,9 @@ class RustPrinterStmt {
 						w.write("if let Some(" + mutKw + isSomeIdent + ") = " + rhs + " ");
 						var savedOpt = RustPrinterExpr.shadowBorrowedParams([isSomeIdent]);
 						var addedOpt = RustPrinterExpr.pushNarrowedOptions([isSomeIdent]);
+						var addedMutRefOpt = isMutRefOpt ? RustPrinterExpr.pushMutRefNarrowedOptions([isSomeIdent]) : [];
 						printBlock(w, thenBranch);
+						RustPrinterExpr.popMutRefNarrowedOptions(addedMutRefOpt);
 						RustPrinterExpr.popNarrowedOptions(addedOpt);
 						RustPrinterExpr.restoreBorrowedParams(savedOpt);
 						if (elseBranch != null) {
@@ -395,6 +397,12 @@ class RustPrinterStmt {
 				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
 				var lhsStr = RustPrinterExpr.printLValueExpr(target);
 				var valStr = RustPrinterExpr.printRootExpr(value);
+				if (op == null && (target.ty == null || !switch (target.ty) { case TTyExt(RTRef(_, _, _)): true; case _: false; }) && switch (value.kind) {
+					case EIdent(id) if (RustPrinterExpr.mutRefNarrowedOptions.exists(id)): true;
+					case _: false;
+				}) {
+					valStr = valStr + ".clone()";
+				}
 				if (op == null && StringTools.startsWith(valStr, "match " + lhsStr + " { Option::Some(")) {
 					valStr = "Some(" + valStr + ")";
 				}
@@ -650,6 +658,7 @@ class RustPrinterStmt {
 					RustPrinterExpr.collectNarrowedOptionBindings(arm.pattern, optBinds);
 					var saved = RustPrinterExpr.shadowBorrowedParams(binds);
 					var addedOpt = RustPrinterExpr.pushNarrowedOptions(optBinds);
+					var addedMutRefOpt = (smMutRefOptName != null) ? RustPrinterExpr.pushMutRefNarrowedOptions(optBinds) : [];
 					var guardStr = arm.guard == null ? "" : " if " + RustPrinterExpr.printCondExpr(arm.guard);
 					var armPat = (smMutRefOptName != null) ? switch (arm.pattern) {
 						case PEnum(en, "Some", [PBind(bn, true)]): PEnum(en, "Some", [PBind(bn, false)]);
@@ -657,6 +666,7 @@ class RustPrinterStmt {
 					} : arm.pattern;
 					w.write(RustPrinterExpr.printPattern(armPat) + guardStr + " => ");
 					printBlock(w, arm.body);
+					RustPrinterExpr.popMutRefNarrowedOptions(addedMutRefOpt);
 					RustPrinterExpr.popNarrowedOptions(addedOpt);
 					RustPrinterExpr.restoreBorrowedParams(saved);
 					w.newline();
@@ -756,14 +766,14 @@ class RustPrinterStmt {
 		switch (ext) {
 			case RSLetElse(pattern, init, elseBody):
 				var patToPrint = pattern;
-				var initIsMutRef = (init.ty != null && switch (init.ty) {
-					case TTyExt(RTRef(true, _, TTyNullable(_))): true;
+				var initIsRef = (init.ty != null && switch (init.ty) {
+					case TTyExt(RTRef(_, _, TTyNullable(_))): true;
 					case _: false;
 				}) || switch (init.kind) {
-					case EIdent(id): RustPrinterExpr.borrowedMutParams.exists(id);
+					case EIdent(id): RustPrinterExpr.borrowedMutParams.exists(id) || RustPrinterExpr.borrowedImmutParams.exists(id);
 					case _: false;
 				};
-				if (initIsMutRef) {
+				if (initIsRef) {
 					switch (pattern) {
 						case PEnum(en, vn, [PBind(b, true)]):
 							patToPrint = PEnum(en, vn, [PBind(b, false)]);
@@ -918,6 +928,36 @@ class RustPrinterStmt {
 			case SExt(RSMutAssign(lhs, rhs)):
 				collectIndexedIdentsInExpr(lhs, locals, out);
 				collectIndexedIdentsInExpr(rhs, locals, out);
+			case SExt(RSExprTail(e)):
+				collectIndexedIdentsInExpr(e, locals, out);
+			case SExt(RSLetElse(_, init, eb)):
+				collectIndexedIdentsInExpr(init, locals, out);
+				for (s in eb) collectIndexedIdents(s, locals, out);
+			case SExt(RSMatchArmBlock(_, g, b)):
+				if (g != null) collectIndexedIdentsInExpr(g, locals, out);
+				var subLocals = locals.copy();
+				for (s in b) collectIndexedIdents(s, subLocals, out);
+			case SSwitch(subj, arms, def, _):
+				collectIndexedIdentsInExpr(subj, locals, out);
+				for (a in arms) {
+					var subLocals = locals.copy();
+					if (a.guard != null) collectIndexedIdentsInExpr(a.guard, subLocals, out);
+					for (s in a.body) collectIndexedIdents(s, subLocals, out);
+				}
+				if (def != null) {
+					var subLocals = locals.copy();
+					for (s in def) collectIndexedIdents(s, subLocals, out);
+				}
+			case STryCatch(tb, errName, _, cb, fb, _):
+				var subT = locals.copy();
+				for (s in tb) collectIndexedIdents(s, subT, out);
+				var subC = locals.copy();
+				subC.push(errName);
+				for (s in cb) collectIndexedIdents(s, subC, out);
+				if (fb != null) {
+					var subF = locals.copy();
+					for (s in fb) collectIndexedIdents(s, subF, out);
+				}
 			case _:
 		}
 	}
@@ -942,7 +982,7 @@ class RustPrinterStmt {
 				collectIndexedIdentsInExpr(e, locals, out);
 			case ECall(target, args):
 				switch (target) {
-					case TCTMethod(recv, m) if (m == "push" || m == "pop" || m == "insert" || m == "remove" || m == "clear" || m == "extend" || m == "push_str" || m == "set"):
+					case TCTMethod(recv, m) if (m == "push" || m == "pop" || m == "insert" || m == "remove" || m == "clear" || m == "extend" || m == "push_str" || m == "set" || m == "borrow" || m == "borrow_mut"):
 						switch (recv.kind) {
 							case EIdent(name):
 								if (locals.indexOf(name) < 0 && out.indexOf(name) < 0) out.push(name);
@@ -951,20 +991,55 @@ class RustPrinterStmt {
 						}
 					case TCTMethod(recv, _):
 						collectIndexedIdentsInExpr(recv, locals, out);
+					case TCTClosure(c):
+						collectIndexedIdentsInExpr(c, locals, out);
 					case _:
 				}
 				for (a in args) collectIndexedIdentsInExpr(a, locals, out);
 			case EBinary(_, l, r):
 				collectIndexedIdentsInExpr(l, locals, out);
 				collectIndexedIdentsInExpr(r, locals, out);
+			case EUnary(_, inner):
+				collectIndexedIdentsInExpr(inner, locals, out);
+			case ECast(inner, _, _):
+				collectIndexedIdentsInExpr(inner, locals, out);
+			case EField(recv, _):
+				collectIndexedIdentsInExpr(recv, locals, out);
+			case ERecordLit(_, fs):
+				for (f in fs) collectIndexedIdentsInExpr(f.value, locals, out);
+			case EArrayLit(es) | ETupleLit(es):
+				for (el in es) collectIndexedIdentsInExpr(el, locals, out);
+			case EBlockExpr(stmts, tail):
+				var subLocals = locals.copy();
+				for (s in stmts) collectIndexedIdents(s, subLocals, out);
+				if (tail != null) collectIndexedIdentsInExpr(tail, subLocals, out);
 			case EExt(REIfExpr(c, t, e)):
 				collectIndexedIdentsInExpr(c, locals, out);
 				collectIndexedIdentsInExpr(t, locals, out);
 				collectIndexedIdentsInExpr(e, locals, out);
-			case EExt(REClone(inner)):
+			case EExt(REClone(inner)) | EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REBoxNew(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REVecWithCapacity(inner)):
 				collectIndexedIdentsInExpr(inner, locals, out);
-			case EExt(RERef(_, inner)):
-				collectIndexedIdentsInExpr(inner, locals, out);
+			case EExt(REStructLit(_, fs, sp)):
+				for (f in fs) collectIndexedIdentsInExpr(f.value, locals, out);
+				if (sp != null) collectIndexedIdentsInExpr(sp, locals, out);
+			case EExt(REVecMacro(es)) | EExt(RESliceLit(es)) | EExt(REFormatMacro(_, es)) | EExt(REPathCall(_, es)):
+				for (el in es) collectIndexedIdentsInExpr(el, locals, out);
+			case EExt(REMoveClosure(ps, _, b)) | EExt(REBorrowClosure(ps, _, b)):
+				var subLocals = locals.copy();
+				for (p in ps) subLocals.push(p.name);
+				for (s in b) collectIndexedIdents(s, subLocals, out);
+			case EExt(REBlockUnit(b)) | EExt(REUnsafe(b)):
+				var subLocals = locals.copy();
+				for (s in b) collectIndexedIdents(s, subLocals, out);
+			case EExt(REMatchArm(subj, arms)):
+				collectIndexedIdentsInExpr(subj, locals, out);
+				for (a in arms) {
+					if (a.guard != null) collectIndexedIdentsInExpr(a.guard, locals, out);
+					collectIndexedIdentsInExpr(a.value, locals, out);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				collectIndexedIdentsInExpr(subj, locals, out);
+				for (a in arms) collectIndexedIdentsInExpr(a.value, locals, out);
 			case _:
 		}
 	}

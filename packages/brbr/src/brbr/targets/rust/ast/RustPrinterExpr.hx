@@ -47,6 +47,7 @@ class RustPrinterExpr {
 		return printRootExpr(expr);
 	}
 	public static var narrowedOptionNames:Map<String, Bool> = new Map();
+	public static var mutRefNarrowedOptions:Map<String, Bool> = new Map();
 	public static var optionEnumRecordLocals:Map<String, Bool> = new Map();
 
 	public static function collectNarrowedOptionBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
@@ -73,6 +74,23 @@ class RustPrinterExpr {
 			narrowedOptionNames.remove(n);
 		}
 	}
+
+	public static function pushMutRefNarrowedOptions(names:Array<String>):Array<String> {
+		var added:Array<String> = [];
+		for (n in names) {
+			if (!mutRefNarrowedOptions.exists(n)) {
+				mutRefNarrowedOptions.set(n, true);
+				added.push(n);
+			}
+		}
+		return added;
+	}
+
+	public static function popMutRefNarrowedOptions(added:Array<String>):Void {
+		for (n in added) {
+			mutRefNarrowedOptions.remove(n);
+		}
+	}
 	public static var i32CharCodeLocals:Map<String, Bool> = new Map();
 	public static var lazyLockStaticMap:Map<String, String> = new Map();
 	public static var structPhantomFields:Map<String, Array<String>> = new Map();
@@ -91,13 +109,21 @@ class RustPrinterExpr {
 				saved.push(n);
 				borrowedImmutParams.remove(n);
 			}
+			if (borrowedMutParams.exists(n)) {
+				saved.push("\u0000mut:" + n);
+				borrowedMutParams.remove(n);
+			}
 		}
 		return saved;
 	}
 
 	public static function restoreBorrowedParams(saved:Array<String>):Void {
 		for (n in saved) {
-			borrowedImmutParams.set(n, true);
+			if (StringTools.startsWith(n, "\u0000mut:")) {
+				borrowedMutParams.set(n.substr(5), true);
+			} else {
+				borrowedImmutParams.set(n, true);
+			}
 		}
 	}
 
@@ -234,6 +260,50 @@ class RustPrinterExpr {
 		var s = printRootExpr(expr);
 		inLValue = prev;
 		return s;
+	}
+
+	static function resolveOptWbTarget(arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<{ exprStr:String, lhsStr:String }> {
+		var inner:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (arg.kind) {
+			case EExt(RERef(true, {kind: ECall(TCTFreeFunc("Some" | "Option::Some", _), [optInner])})): optInner;
+			case EExt(RERef(true, {kind: EExt(REStructLit("Option::Some", [{value: optInner}], null))})): optInner;
+			case _: null;
+		};
+		if (inner == null) return null;
+		var target = switch (inner.kind) {
+			case EExt(REClone(ci)): ci;
+			case _: inner;
+		};
+		return switch (target.kind) {
+			case EIdent(id):
+				if (borrowedImmutParams.exists(id)) {
+					null;
+				} else if (borrowedMutParams.exists(id) || mutRefNarrowedOptions.exists(id)) {
+					var s = printLValueExpr(target);
+					{ exprStr: s, lhsStr: "*" + s };
+				} else if (narrowedOptionNames.exists(id)) {
+					var s = printLValueExpr(target);
+					{ exprStr: s, lhsStr: s };
+				} else {
+					null;
+				}
+			case EField(recv, _) if (!hasBoxedSelfField(target) && isDirectPlaceExpr(recv)):
+				var rootId:Null<String> = null;
+				var cur = recv;
+				while (cur != null) {
+					switch (cur.kind) {
+						case EIdent(id): rootId = id; cur = null;
+						case EField(r, _): cur = r;
+						case _: cur = null;
+					}
+				}
+				if (rootId == null || borrowedImmutParams.exists(rootId) || (rootId == "self" && inImmutSelfMethod)) {
+					null;
+				} else {
+					var s = printLValueExpr(target);
+					{ exprStr: s, lhsStr: s };
+				}
+			case _: null;
+		};
 	}
 
 	static function isF64Type(ty:TType<RustTyExt>):Bool {
@@ -483,16 +553,24 @@ class RustPrinterExpr {
 					};
 					case _: false;
 				};
+				var optWbVars:Array<{ tmp:String, exprStr:String, lhsStr:String }> = [];
 				var argStrs:Array<String> = [];
 				for (arg in args) {
 					var effArg = isResultMapErr ? switch (arg.kind) {
 						case EExt(RERcRefCellNew(inner)): inner;
 						case _: arg;
 					} : arg;
-					argStrs.push(printExpr(effArg, PSArg, null, null));
+					var wbTarget = resolveOptWbTarget(effArg);
+					if (wbTarget != null) {
+						var tmp = "__opt_wb_" + optWbVars.length;
+						optWbVars.push({ tmp: tmp, exprStr: wbTarget.exprStr, lhsStr: wbTarget.lhsStr });
+						argStrs.push("&mut " + tmp);
+					} else {
+						argStrs.push(printExpr(effArg, PSArg, null, null));
+					}
 				}
 				var joined = argStrs.join(", ");
-				switch (target) {
+				var __callOut = switch (target) {
 					case TCTFreeFunc(name, moduleName):
 						if (moduleName != null && moduleName != "") {
 							moduleName + "::" + name + "(" + joined + ")";
@@ -1077,6 +1155,17 @@ class RustPrinterExpr {
 							}
 							qualNew + "::<" + tArgs.join(", ") + ">::new(" + joined + ")";
 						}
+				};
+				if (optWbVars.length > 0) {
+					var pre:Array<String> = [];
+					var post:Array<String> = [];
+					for (wb in optWbVars) {
+						pre.push("let mut " + wb.tmp + " = Some(" + wb.exprStr + ".clone());");
+						post.push("if let Some(__wb_v) = " + wb.tmp + " { " + wb.lhsStr + " = __wb_v; }");
+					}
+					"{ " + pre.join(" ") + " let __wb_r = " + __callOut + "; " + post.join(" ") + " __wb_r }";
+				} else {
+					__callOut;
 				}
 			case EUnary(op, operand):
 				printUnOp(op) + printExpr(operand, PSOperand, POUnary, op);
@@ -2756,7 +2845,14 @@ class RustPrinterExpr {
 
 	public static function exprMutatesIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
-			case EExt(RERef(true, inner)): isRootIdent(inner, name) || exprMutatesIdent(inner, name);
+			case EExt(RERef(true, inner)):
+				isRootIdent(inner, name)
+					|| (switch (inner.kind) {
+						case ECall(TCTFreeFunc("Some" | "Option::Some", _), [optInner]): isRootIdent(optInner, name);
+						case EExt(REStructLit("Option::Some", [{value: optInner}], null)): isRootIdent(optInner, name);
+						case _: false;
+					})
+					|| exprMutatesIdent(inner, name);
 			case EExt(REBorrowCall(recv, true)): isRootIdent(recv, name) || exprMutatesIdent(recv, name);
 			case EExt(RERef(false, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(REBoxNew(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, false)):
 				exprMutatesIdent(inner, name);
