@@ -994,13 +994,13 @@ class SwiftLowerExpr {
 		if (ownerFullName == "Std" || ownerFullName == "std.Std") {
 			return switch (fieldName) {
 				case "string" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), args), CoreAst.stringType(), span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "string"), args), CoreAst.stringType(), span);
 				case "int" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseFloat", null), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseFloat"), args), outTy, span);
 				case "parseInt" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseInt", null), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseInt"), args), outTy, span);
 				case _:
 					null;
 			};

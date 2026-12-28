@@ -811,9 +811,11 @@ class ExprNorm {
 											ctx.error(STD_STRING_NULLABLE, args[0].span);
 										}
 									} else {
-										if (cls.fullName != "runtime.SortedMapTable" && cls.fullName != "runtime.SortedSetTable") {
-										validateStdStringType(args[0].ty, symtab, ctx, args[0].span, false);
-									}
+										if (cls.fullName != "runtime.SortedMapTable"
+											&& cls.fullName != "runtime.SortedSetTable"
+											&& !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+											validateStdStringType(args[0].ty, symtab, ctx, args[0].span, false);
+										}
 									}
 								case _:
 							}
@@ -1073,12 +1075,30 @@ class ExprNorm {
 		};
 	}
 
+	static function isConstantNumericInit(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICInt(_)) | EConst(ICFloat(_)):
+				true;
+			case EUnOp(UONeg, false, inner):
+				isConstantNumericInit(inner);
+			case EBinOp(BOAdd | BOSub, lhs, rhs):
+				isConstantNumericInit(lhs) && isConstantNumericInit(rhs);
+			case _:
+				false;
+		};
+	}
+
 	public static function isSanctionedStaticInit(e:IrExpr):Bool {
 		return switch (stripWrap(e).kind) {
 			case EConst(ICNull) | EConst(ICBool(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICString(_)):
 				true;
+			case EUnOp(UONeg, false, inner):
+				isConstantNumericInit(inner);
 			case EBinOp(BOAdd, lhs, rhs):
-				isStringLiteralConcat(lhs) && isStringLiteralConcat(rhs);
+				(isStringLiteralConcat(lhs) && isStringLiteralConcat(rhs))
+					|| (isConstantNumericInit(lhs) && isConstantNumericInit(rhs));
+			case EBinOp(BOSub, lhs, rhs):
+				isConstantNumericInit(lhs) && isConstantNumericInit(rhs);
 			case EArrayDecl(elements):
 				elements.length == 0;
 			case EFunction(_):
