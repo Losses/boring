@@ -1654,12 +1654,13 @@ class RustBorrowRewritePass {
 			i = i + 1;
 		}
 		if (rewrittenParams.length > 0) {
+			var selfOff = (!isStatic && fn.params.length > 0 && fn.params[0].name == "self") ? 1 : 0;
 			entries.push({
 				moduleName: moduleName,
 				ownerName: ownerName,
 				isStatic: isStatic,
 				name: fn.name,
-				paramOffset: 0,
+				paramOffset: selfOff,
 				rewrittenParams: rewrittenParams
 			});
 		}
@@ -2087,7 +2088,7 @@ class RustBorrowRewritePass {
 					var ai = 0;
 					while (ai < args.length) {
 						var ra = rwExpr(args[ai]);
-						if (ce != null && containsInt(ce.rewrittenParams, ai)) {
+						if (ce != null && containsInt(ce.rewrittenParams, ai + ce.paramOffset)) {
 							outArgs.push(wrapMutRefArg(ra, mutRefNames));
 						} else {
 							outArgs.push(ra);
@@ -2203,37 +2204,241 @@ class RustBorrowRewritePass {
 		};
 	}
 
+	static function exprMutRefBorrowsIdent(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case EExt(RERef(true, inner)):
+				switch (inner.kind) {
+					case EIdent(n) if (n == name): true;
+					case _: exprMutRefBorrowsIdent(inner, name);
+				}
+			case EExt(RERef(false, inner)) | EExt(REDeref(inner)) | EExt(RETryOp(inner)) | EExt(REClone(inner)) | EExt(REBoxNew(inner)) | EExt(RERcRefCellNew(inner)):
+				exprMutRefBorrowsIdent(inner, name);
+			case EExt(REPathCall(_, args)) | EExt(REVecMacro(args)) | EExt(REFormatMacro(_, args)) | EArrayLit(args) | ETupleLit(args):
+				var found = false;
+				for (a in args) if (exprMutRefBorrowsIdent(a, name)) { found = true; break; }
+				found;
+			case EExt(REMatchArm(subj, arms)):
+				var found = exprMutRefBorrowsIdent(subj, name);
+				if (!found) for (a in arms) if (exprMutRefBorrowsIdent(a.value, name)) { found = true; break; }
+				found;
+			case EExt(REStructEnumMatch(subj, arms)):
+				var found = exprMutRefBorrowsIdent(subj, name);
+				if (!found) for (a in arms) if (exprMutRefBorrowsIdent(a.value, name)) { found = true; break; }
+				found;
+			case EExt(REIfExpr(c, t, el)):
+				exprMutRefBorrowsIdent(c, name) || exprMutRefBorrowsIdent(t, name) || (el != null && exprMutRefBorrowsIdent(el, name));
+			case EExt(REBlockUnit(ss)):
+				stmtsMutRefBorrowIdent(ss, name);
+			case EExt(REUnsafe(ss)):
+				stmtsMutRefBorrowIdent(ss, name);
+			case EExt(REStructLit(_, fs, sp)):
+				var found = sp != null && exprMutRefBorrowsIdent(sp, name);
+				if (!found) for (f in fs) if (exprMutRefBorrowsIdent(f.value, name)) { found = true; break; }
+				found;
+			case EExt(REStaticMutexSet(_, v)):
+				exprMutRefBorrowsIdent(v, name);
+			case ECall(target, args):
+				var found = switch (target) {
+					case TCTMethod(r, _): exprMutRefBorrowsIdent(r, name);
+					case TCTClosure(c): exprMutRefBorrowsIdent(c, name);
+					case _: false;
+				};
+				if (!found) for (a in args) if (exprMutRefBorrowsIdent(a, name)) { found = true; break; }
+				found;
+			case EField(r, _) | EUnary(_, r) | ECast(r, _, _): exprMutRefBorrowsIdent(r, name);
+			case EIndex(r, idx) | EBinary(_, r, idx): exprMutRefBorrowsIdent(r, name) || exprMutRefBorrowsIdent(idx, name);
+			case ECond(c, t, el): exprMutRefBorrowsIdent(c, name) || exprMutRefBorrowsIdent(t, name) || exprMutRefBorrowsIdent(el, name);
+			case ERecordLit(_, fs):
+				var found = false;
+				for (f in fs) if (exprMutRefBorrowsIdent(f.value, name)) { found = true; break; }
+				found;
+			case ELambda(_, _, bk):
+				switch (bk) {
+					case TLBExpr(x): exprMutRefBorrowsIdent(x, name);
+					case TLBBlock(ss): stmtsMutRefBorrowIdent(ss, name);
+				}
+			case EBlockExpr(ss, tail):
+				stmtsMutRefBorrowIdent(ss, name) || (tail != null && exprMutRefBorrowsIdent(tail, name));
+			case _: false;
+		};
+	}
+
+	static function stmtsMutRefBorrowIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			var hit = switch (s) {
+				case SLocal(_, _, _, init, _): init != null && exprMutRefBorrowsIdent(init, name);
+				case SAssign(t, _, v, _): exprMutRefBorrowsIdent(t, name) || exprMutRefBorrowsIdent(v, name);
+				case SExpr(e, _) | SThrow(e, _): exprMutRefBorrowsIdent(e, name);
+				case SReturn(v, _): v != null && exprMutRefBorrowsIdent(v, name);
+				case SIf(c, t, el, _): exprMutRefBorrowsIdent(c, name) || stmtsMutRefBorrowIdent(t, name) || (el != null && stmtsMutRefBorrowIdent(el, name));
+				case SWhile(c, b, _): exprMutRefBorrowsIdent(c, name) || stmtsMutRefBorrowIdent(b, name);
+				case SDoWhile(b, c, _): stmtsMutRefBorrowIdent(b, name) || exprMutRefBorrowsIdent(c, name);
+				case SForIter(_, it, b, _): exprMutRefBorrowsIdent(it, name) || stmtsMutRefBorrowIdent(b, name);
+				case SForRange(_, st, en, _, b, _): exprMutRefBorrowsIdent(st, name) || exprMutRefBorrowsIdent(en, name) || stmtsMutRefBorrowIdent(b, name);
+				case SSwitch(subj, arms, def, _):
+					var f = exprMutRefBorrowsIdent(subj, name);
+					if (!f) for (a in arms) if ((a.guard != null && exprMutRefBorrowsIdent(a.guard, name)) || stmtsMutRefBorrowIdent(a.body, name)) { f = true; break; }
+					f || (def != null && stmtsMutRefBorrowIdent(def, name));
+				case STryCatch(tb, _, _, cb, fb, _):
+					stmtsMutRefBorrowIdent(tb, name) || stmtsMutRefBorrowIdent(cb, name) || (fb != null && stmtsMutRefBorrowIdent(fb, name));
+				case SBlock(ss, _): stmtsMutRefBorrowIdent(ss, name);
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(_, init, eb): exprMutRefBorrowsIdent(init, name) || stmtsMutRefBorrowIdent(eb, name);
+						case RSMatchArmBlock(_, g, b): (g != null && exprMutRefBorrowsIdent(g, name)) || stmtsMutRefBorrowIdent(b, name);
+						case RSMutAssign(t, v): exprMutRefBorrowsIdent(t, name) || exprMutRefBorrowsIdent(v, name);
+						case RSLoop(b): stmtsMutRefBorrowIdent(b, name);
+						case RSExprTail(e) | RSThrowPanic(e): exprMutRefBorrowsIdent(e, name);
+						case RSTryCatchPanic(tb, _, _, cb): stmtsMutRefBorrowIdent(tb, name) || stmtsMutRefBorrowIdent(cb, name);
+						case RSTryCatchMultiPanic(tb, cs):
+							var f = stmtsMutRefBorrowIdent(tb, name);
+							if (!f) for (c in cs) if (stmtsMutRefBorrowIdent(c.body, name)) { f = true; break; }
+							f;
+					}
+				case SBreak(_) | SContinue(_) | SComment(_): false;
+			};
+			if (hit) return true;
+		}
+		return false;
+	}
+
+	static function upgradeImmutRefParamsInFn(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+	):{ fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>, changed:Bool } {
+		if (fn.body == null) return { fn: fn, changed: false };
+		var changed = false;
+		var outParams:Array<TParam<RustTyExt>> = [];
+		for (p in fn.params) {
+			switch (p.ty) {
+				case TTyExt(RTRef(false, lt, inner)) if (p.name != "self" && stmtsMutRefBorrowIdent(fn.body, p.name)):
+					changed = true;
+					outParams.push({
+						name: p.name,
+						label: p.label,
+						ty: TTyExt(RTRef(true, lt, inner)),
+						isMutable: true,
+						isOptional: p.isOptional,
+						isInout: p.isInout,
+						defaultExpr: p.defaultExpr,
+						span: p.span
+					});
+				case _:
+					outParams.push(p);
+			}
+		}
+		if (!changed) return { fn: fn, changed: false };
+		return {
+			fn: {
+				name: fn.name,
+				visibility: fn.visibility,
+				typeParams: fn.typeParams,
+				params: outParams,
+				retType: fn.retType,
+				body: fn.body,
+				isStatic: fn.isStatic,
+				isAsync: fn.isAsync,
+				isOverride: fn.isOverride,
+				span: fn.span
+			},
+			changed: true
+		};
+	}
+
+	static function upgradeImmutRefParamsInDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):{ decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>, changed:Bool } {
+		return switch (decl) {
+			case DFunc(fn):
+				var r = upgradeImmutRefParamsInFn(fn);
+				{ decl: DFunc(r.fn), changed: r.changed };
+			case DClass(c):
+				var ch = false;
+				var nm = [for (m in c.methods) { var r = upgradeImmutRefParamsInFn(m); if (r.changed) ch = true; r.fn; }];
+				var nsm = [for (m in c.staticMethods) { var r = upgradeImmutRefParamsInFn(m); if (r.changed) ch = true; r.fn; }];
+				{ decl: ch ? DClass({
+					name: c.name, fullName: c.fullName, visibility: c.visibility, typeParams: c.typeParams,
+					superType: c.superType, interfaces: c.interfaces, fields: c.fields, statics: c.statics,
+					ctor: c.ctor, methods: nm, staticMethods: nsm,
+					isValueType: c.isValueType, isDataClass: c.isDataClass, isFinal: c.isFinal, span: c.span
+				}) : decl, changed: ch };
+			case DExt(RDImplBlock(tn, tps, methods, w)):
+				var ch = false;
+				var nm = [for (m in methods) { var r = upgradeImmutRefParamsInFn(m); if (r.changed) ch = true; r.fn; }];
+				{ decl: ch ? DExt(RDImplBlock(tn, tps, nm, w)) : decl, changed: ch };
+			case DExt(RDAttr(attr, inner)):
+				var r = upgradeImmutRefParamsInDecl(inner);
+				{ decl: r.changed ? DExt(RDAttr(attr, r.decl)) : decl, changed: r.changed };
+			case _: { decl: decl, changed: false };
+		};
+	}
+
 	public static function syncMutRefCallArgs(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
-		var entries:Array<RewriteEntry> = [];
-		for (file in prog.files) {
-			for (decl in file.decls) {
-				collectExistingMutRefDecl(file.moduleName, decl, entries);
+		var curFiles = prog.files;
+		var iter = 0;
+		while (iter < 4) {
+			iter = iter + 1;
+			var entries:Array<RewriteEntry> = [];
+			for (file in curFiles) {
+				for (decl in file.decls) {
+					collectExistingMutRefDecl(file.moduleName, decl, entries);
+				}
 			}
-		}
-		if (entries.length == 0) {
-			return prog;
-		}
-		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
-		for (file in prog.files) {
-			var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
-			for (decl in file.decls) {
-				outDecls.push(applyMutRefDecl(file.moduleName, decl, entries, false));
+			if (entries.length == 0) {
+				break;
 			}
-			outFiles.push({
-				moduleName: file.moduleName,
-				outputPath: file.outputPath,
-				isTest: file.isTest,
-				headerComments: file.headerComments,
-				imports: file.imports,
-				requiredHelpers: file.requiredHelpers,
-				decls: outDecls
-			});
+			var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (file in curFiles) {
+				var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (decl in file.decls) {
+					outDecls.push(applyMutRefDecl(file.moduleName, decl, entries, false));
+				}
+				outFiles.push({
+					moduleName: file.moduleName,
+					outputPath: file.outputPath,
+					isTest: file.isTest,
+					headerComments: file.headerComments,
+					imports: file.imports,
+					requiredHelpers: file.requiredHelpers,
+					decls: outDecls
+				});
+			}
+			curFiles = outFiles;
+			var upgradedAny = false;
+			var nextFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (file in curFiles) {
+				var nextDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (decl in file.decls) {
+					var r = upgradeImmutRefParamsInDecl(decl);
+					if (r.changed) upgradedAny = true;
+					nextDecls.push(r.decl);
+				}
+				nextFiles.push({
+					moduleName: file.moduleName,
+					outputPath: file.outputPath,
+					isTest: file.isTest,
+					headerComments: file.headerComments,
+					imports: file.imports,
+					requiredHelpers: file.requiredHelpers,
+					decls: nextDecls
+				});
+			}
+			curFiles = nextFiles;
+			if (!upgradedAny) {
+				break;
+			}
 		}
 		return {
 			target: prog.target,
-			files: outFiles,
+			files: curFiles,
 			entryPoint: prog.entryPoint,
 			testEntries: prog.testEntries,
 			packageDeps: prog.packageDeps,
@@ -3279,9 +3484,9 @@ class RustBorrowRewritePass {
 		return switch (e.kind) {
 			case EIdent(n):
 				n != bound;
-			case ECall(TCTMethod(recv, _), args):
+			case ECall(TCTMethod(recv, mn), args):
 				var recvOk = switch (recv.kind) {
-					case EIdent(n) if (n == bound): true;
+					case EIdent(n) if (n == bound): !brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(mn);
 					case _: orExprAllowsBorrowedBinding(recv, bound);
 				};
 				if (!recvOk) return false;

@@ -764,14 +764,14 @@ class KotlinLowerExpr {
 		};
 	}
 
-	static function isIntTType(ty:TType<KotlinTyExt>):Bool {
+	public static function isIntTType(ty:TType<KotlinTyExt>):Bool {
 		return switch (ty) {
 			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
 			case _: false;
 		};
 	}
 
-	static function coerceExprToFloat(
+	public static function coerceExprToFloat(
 		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		bits:Int,
 		span:IrSpan
@@ -1122,6 +1122,9 @@ class KotlinLowerExpr {
 						switch (s.kind) {
 							case EVar(v, init):
 								var initExpr = init != null ? lowerExpr(init) : null;
+								if (initExpr != null && isFloatIrType(v.ty) && (isIntIrType(init.ty) || isIntTType(initExpr.ty))) {
+									initExpr = coerceExprToFloat(initExpr, floatBitsForType(v.ty, FRNone), init.span);
+								}
 								out.push(SLocal(KotlinNameEscape.escape(v.name), lowerType(v.ty), v.isMutable ? TMVar : TMLet, initExpr, s.span));
 							case _:
 								out.push(SExpr(lowerExpr(s), s.span));
@@ -1582,6 +1585,21 @@ class KotlinLowerExpr {
 			);
 			return CoreAst.mkExpr(EBlockExpr([SThrow(exExpr, span)], CoreAst.mkExpr(EIdent("Unit"), CoreAst.unitType(), span)), kTy, span);
 		}
+		switch (callee.kind) {
+			case ETypeExpr("Err") if (args.length == 1):
+				return CoreAst.mkExpr(
+					ECall(TCTFreeFunc("BoringResult.Err", null), [lowerExpr(args[0])]),
+					kTy,
+					span
+				);
+			case ELocal(v) if (v.name == "Err" && args.length == 1):
+				return CoreAst.mkExpr(
+					ECall(TCTFreeFunc("BoringResult.Err", null), [lowerExpr(args[0])]),
+					kTy,
+					span
+				);
+			case _:
+		}
 		var inoutMask = resolveInoutMask(callee, args, view);
 		var hasInoutArg = false;
 		var ci = 0;
@@ -1957,6 +1975,9 @@ class KotlinLowerExpr {
 				}
 			case EVar(v, init):
 				var initExpr = init != null ? lExpr(init) : null;
+				if (initExpr != null && isFloatIrType(v.ty) && (isIntIrType(init.ty) || isIntTType(initExpr.ty))) {
+					initExpr = coerceExprToFloat(initExpr, floatBitsForType(v.ty, FRNone), init.span);
+				}
 				CoreAst.mkExpr(
 					EBlockExpr(
 						[SLocal(KotlinNameEscape.escape(v.name), lType(v.ty), v.isMutable ? TMVar : TMLet, initExpr, expr.span)],
@@ -2227,6 +2248,41 @@ class KotlinLowerExpr {
 		};
 	}
 
+	static function coerceResultOkAnonStruct(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetTy:TType<KotlinTyExt>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var okTy:Null<TType<KotlinTyExt>> = switch (targetTy) {
+			case TTyResult(ok, _): ok;
+			case _: null;
+		};
+		var okName:Null<String> = okTy != null ? switch (okTy) {
+			case TTyNamed(_, ln, _) if (StringTools.startsWith(ln, "AnonStruct_")): ln;
+			case _: null;
+		} : null;
+		if (okName == null || okTy == null) return expr;
+		return switch (expr.kind) {
+			case EBlockExpr(stmts, tail) if (tail != null):
+				var nextTail = coerceResultOkAnonStruct(tail, targetTy);
+				nextTail == tail ? expr : CoreAst.mkExpr(EBlockExpr(stmts, nextTail), expr.ty, expr.span);
+			case ECall(TCTStaticMethod("BoringResult", "Ok"), args) if (args.length == 1):
+				switch (args[0].kind) {
+					case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && rn != okName):
+						var nextArg = CoreAst.mkExpr(ERecordLit(okName, rfields), okTy, args[0].span);
+						CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", "Ok"), [nextArg]), targetTy, expr.span);
+					case _: expr;
+				}
+			case ECall(TCTFreeFunc("BoringResult.Ok", _), args) if (args.length == 1):
+				switch (args[0].kind) {
+					case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && rn != okName):
+						var nextArg = CoreAst.mkExpr(ERecordLit(okName, rfields), okTy, args[0].span);
+						CoreAst.mkExpr(ECall(TCTFreeFunc("BoringResult.Ok", null), [nextArg]), targetTy, expr.span);
+					case _: expr;
+				}
+			case _: expr;
+		};
+	}
+
 	static function lowerSwitchExpr(
 		subject:IrExpr,
 		cases:Array<IrSwitchCase>,
@@ -2288,7 +2344,7 @@ class KotlinLowerExpr {
 				var ci = 0;
 				while (ci < cases.length && allMapped) {
 					var c = cases[ci];
-					var valExpr = lowerExpr(c.body);
+					var valExpr = coerceResultOkAnonStruct(lowerExpr(c.body), kTy);
 					var vi = 0;
 					while (vi < c.values.length && allMapped) {
 						var idx:Null<Int> = extractEnumIndexInt(c.values[vi]);
@@ -2945,7 +3001,25 @@ class KotlinLowerExpr {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "get"), kArgs), kTy, span);
 					}
 				case "sub":
-					CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), kArgs), kTy, span);
+					if (kArgs.length == 2) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), [kArgs[0], endExpr]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), kArgs), kTy, span);
+					}
+				case "set":
+					if (kArgs.length == 2) {
+						var bVal = CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], "toByte"), []), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "set"), [kArgs[0], bVal]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "set"), kArgs), kTy, span);
+					}
+				case "blit":
+					if (kArgs.length == 4) {
+						CoreAst.mkExpr(ECall(TCTFreeFunc("System.arraycopy", null), [kArgs[1], kArgs[2], recv, kArgs[0], kArgs[3]]), CoreAst.voidType(), span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "blit"), kArgs), kTy, span);
+					}
 				case "getString":
 					if (kArgs.length >= 2) {
 						var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.int32Type(), span);
@@ -3014,6 +3088,13 @@ class KotlinLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(floored, "toInt"), []), CoreAst.int32Type(), span);
 				} else {
 					CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", "round"), kArgs), kTy, span);
+				}
+			case "floor" | "ceil":
+				var fcCall = CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", methodName), kArgs), CoreAst.floatType(64, FRValue), span);
+				if (isIntTType(kTy)) {
+					CoreAst.mkExpr(ECall(TCTMethod(fcCall, "toInt"), []), kTy, span);
+				} else {
+					fcCall;
 				}
 			case "pow":
 				var dArgs:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
@@ -3461,7 +3542,7 @@ class KotlinLowerExpr {
 		};
 	}
 
-	static function isFloatIrType(ty:Null<IrType>):Bool {
+	public static function isFloatIrType(ty:Null<IrType>):Bool {
 		if (ty == null) {
 			return false;
 		}

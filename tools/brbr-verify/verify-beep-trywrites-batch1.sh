@@ -127,7 +127,9 @@ declare global {
 const _g36 = globalThis as Record<string, unknown>;
 if (_g36.Tw_36_third_party_adapter === undefined) {
   _g36.Tw_36_third_party_adapter = {
-    encodeCompact(_m: Money): Bytes { return new Uint8Array([7]) as unknown as Bytes; }
+    encodeCompact(m: Money): Bytes {
+      return new TextEncoder().encode(`${m.currency}:${m.amount.toString()}`) as unknown as Bytes;
+    }
   };
 }
 export {};
@@ -154,7 +156,7 @@ EOF
       cat > "$kt_out/Host36.kt" << 'EOF'
 import beep.builtins.*
 object Tw_36_third_party_adapter {
-    fun encodeCompact(m: Money): Bytes = byteArrayOf(7)
+    fun encodeCompact(m: Money): Bytes = "${m.currency}:${m.amount}".encodeToByteArray()
 }
 EOF
     fi
@@ -180,7 +182,7 @@ EOF
 
 pub struct Tw_36_third_party_adapter;
 impl Tw_36_third_party_adapter {
-    pub fn encode_compact(_m: Money) -> Vec<u8> { vec![7u8] }
+    pub fn encode_compact(m: Money) -> Vec<u8> { format!("{}:{}", m.currency, m.amount).into_bytes() }
 }
 EOF
     fi
@@ -203,7 +205,7 @@ EOF
     if [ "$stem" = "36-third-party-adapter" ]; then
       cat > "$sw_out/Host36.swift" << 'EOF'
 public enum Tw_36_third_party_adapter {
-  public static func encodeCompact(_ m: Money) -> Bytes { return [7] }
+  public static func encodeCompact(_ m: Money) -> Bytes { return Array("\(m.currency):\(m.amount)".utf8) }
 }
 EOF
     fi
@@ -228,7 +230,7 @@ EOF
       cat >> "$dt_out/lib/tw_36_third_party_adapter.dart" << 'EOF'
 
 class Tw_36_third_party_adapter {
-  static Bytes encodeCompact(Money m) => <int>[7];
+  static Bytes encodeCompact(Money m) => '${m.currency}:${m.amount}'.codeUnits;
 }
 EOF
     fi
@@ -625,23 +627,27 @@ fi
 
 # --- 36-third-party-adapter ---
 if [ -f "$TMPDIR/gen/ts/36-third-party-adapter/tw_36_third_party_adapter.ts" ] && [ -f "$TMPDIR/gen/rust/36-third-party-adapter/Cargo.toml" ]; then
-  EXP_36="len=1;b0=7"
+  EXP_36="len=8;b0=85;b3=58;fmt=\$9.99 USD"
   VM_36="$(grep -m1 '^PASS 36-third-party-adapter\.beep ' "$TMPDIR/sync.log" | sed -n 's/.*parity=\(.*\) bytes=.*/\1/p')"
   cat > "$TMPDIR/gen/ts/36-third-party-adapter/_parity_36.ts" << 'EOF'
 import "./beep_builtins.ts";
 import "./_host_36.ts";
 import { Money } from "./B.ts";
-import { MoneyWire, Impl_MoneyWire_Codec_0 } from "./tw_36_third_party_adapter.ts";
-const out = new Impl_MoneyWire_Codec_0().encode(new MoneyWire(new Money(Decimal128.fromString("9.99"), "USD"))) as unknown as Uint8Array;
-console.log(`len=${out.length};b0=${out[0]}`);
+import { MoneyWire, Impl_MoneyWire_Codec_0, CompactMoneyFmt, formatMoney } from "./tw_36_third_party_adapter.ts";
+const m = new Money(Decimal128.fromString("9.99"), "USD");
+const out = new Impl_MoneyWire_Codec_0().encode(new MoneyWire(m)) as unknown as Uint8Array;
+const fmt = formatMoney(new CompactMoneyFmt("$"), m);
+console.log(`len=${out.length};b0=${out[0]};b3=${out[3]};fmt=${fmt}`);
 EOF
   TS_36="$(bun "$TMPDIR/gen/ts/36-third-party-adapter/_parity_36.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/36-third-party-adapter/ParityDriver36.kt" << 'EOF'
 import beep.builtins.*
 fun main() {
-    val out = Impl_MoneyWire_Codec_0().encode(MoneyWire(Money(Decimal128.fromString("9.99"), "USD")))
-    println("len=${out.size};b0=${out[0]}")
+    val m = Money(Decimal128.fromString("9.99"), "USD")
+    val out = Impl_MoneyWire_Codec_0().encode(MoneyWire(m))
+    val fmt = formatMoney(CompactMoneyFmt("$"), m)
+    println("len=${out.size};b0=${out[0]};b3=${out[3]};fmt=$fmt")
 }
 EOF
   KT_36="ERR"
@@ -659,12 +665,14 @@ mod parity_36_mod {
     use crate::a::Codec;
     use crate::b::Money;
     use crate::beep_builtins::Decimal128;
-    use crate::tw_36_third_party_adapter::{Impl_MoneyWire_Codec_0, MoneyWire};
+    use crate::tw_36_third_party_adapter::{CompactMoneyFmt, Impl_MoneyWire_Codec_0, MoneyWire, format_money};
     #[test]
     fn run_parity_36() {
         let adapter = Impl_MoneyWire_Codec_0 {};
-        let out = adapter.encode(&MoneyWire { inner: Money { amount: Decimal128::from_string("9.99"), currency: "USD".to_string() } });
-        println!("PARITY_OUT:len={};b0={}", out.len(), out[0]);
+        let m = Money { amount: Decimal128::from_string("9.99"), currency: "USD".to_string() };
+        let out = adapter.encode(&MoneyWire { inner: m.clone() });
+        let fmt = format_money(&CompactMoneyFmt { prefix: "$".to_string() }, &m);
+        println!("PARITY_OUT:len={};b0={};b3={};fmt={}", out.len(), out[0], out[3], fmt);
     }
 }
 EOF
@@ -678,8 +686,10 @@ EOF
   mkdir -p "$TMPDIR/parity/sw_36_src"
   cat > "$TMPDIR/parity/sw_36_src/main.swift" << 'EOF'
 let adapter = Impl_MoneyWire_Codec_0()
-let out = adapter.encode(MoneyWire(inner: Money(amount: Decimal128.fromString("9.99"), currency: "USD")))
-print("len=\(out.count);b0=\(out[0])")
+let m = Money(amount: Decimal128.fromString("9.99"), currency: "USD")
+let out = adapter.encode(MoneyWire(inner: m))
+let fmt = formatMoney(CompactMoneyFmt(prefix: "$"), m)
+print("len=\(out.count);b0=\(out[0]);b3=\(out[3]);fmt=\(fmt)")
 EOF
   SW_36="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/36-third-party-adapter" -name '*.swift' | sort) "$TMPDIR/parity/sw_36_src/main.swift" -o "$TMPDIR/parity/sw_36" >"$TMPDIR/parity/sw_36.log" 2>&1; then
@@ -693,8 +703,10 @@ import 'lib/__beep_builtins__.dart';
 import 'lib/b.dart';
 import 'lib/tw_36_third_party_adapter.dart';
 void main() {
-  final out = Impl_MoneyWire_Codec_0().encode(MoneyWire(inner: Money(amount: Decimal128.fromString('9.99'), currency: 'USD')));
-  print('len=${out.length};b0=${out[0]}');
+  final m = Money(amount: Decimal128.fromString('9.99'), currency: 'USD');
+  final out = Impl_MoneyWire_Codec_0().encode(MoneyWire(inner: m));
+  final fmt = formatMoney(CompactMoneyFmt(prefix: r'$'), m);
+  print('len=${out.length};b0=${out[0]};b3=${out[3]};fmt=$fmt');
 }
 EOF
   DT_36="$(dart_run_parity "$TMPDIR/gen/dart/36-third-party-adapter/parity_36.dart")"
@@ -880,14 +892,20 @@ if [ -f "$TMPDIR/gen/ts/23-enum-dropdown/tw_23_enum_dropdown.ts" ] && [ -f "$TMP
 import "./beep_builtins.ts";
 import { Status, Priority, Locale, STATUS_ZH, STATUS_EN, STATUS_JA, PRIORITY, label, select, statusPicker, priorityPicker } from "./tw_23_enum_dropdown.ts";
 (globalThis as Record<string, any>).Html = {
-  option(value: string, text: string) { return { value, text }; },
-  select(_current: any, ..._args: any[]) { return 77; },
+  option(value: string, text: string) { return { raw: `<option value="${value}">${text}</option>`, toString() { return this.raw; } }; },
+  select(current: any, ...args: any[]) {
+    const hasPh = args.length >= 2 && typeof args[0] === "string" && Array.isArray(args[1]);
+    const ph = hasPh ? ` placeholder="${args[0]}"` : "";
+    const opts = hasPh ? args[1] : (args.find((a) => Array.isArray(a)) ?? []);
+    const inner = opts.map((o: any) => (o && typeof o === "object" && "raw" in o ? o.raw : String(o ?? ""))).join("");
+    return { raw: `<select value="${current ?? ""}"${ph}>${inner}</select>`, toString() { return this.raw; } };
+  },
 };
 const sel = select(Status.Active, STATUS_EN, () => {});
 const spZh = statusPicker(Status.Paused, Locale.Zh, () => {});
 const spJa = statusPicker(Status.Paused, Locale.Ja, () => {});
 const ppJa = priorityPicker(Priority.Normal, Locale.Ja, () => {});
-if (sel !== 77 || spZh !== 77 || spJa !== 77 || ppJa !== 77) {
+if (!String(sel).includes("<select") || !String(spZh).includes("<select") || !String(spJa).includes("<select") || !String(ppJa).includes("<select")) {
   console.log(`SEL_ERR:${sel},${spZh},${spJa},${ppJa}`);
 } else {
   const lblA = label(Status.Active, STATUS_JA, STATUS_EN);
@@ -1000,16 +1018,20 @@ fi
 
 # --- 25-generic-grid (6-way byte-identical parity: BeepVM == TS == Kotlin == Rust == Swift == Dart) ---
 if [ -f "$TMPDIR/gen/ts/25-generic-grid/ui/grid.ts" ] && [ -f "$TMPDIR/gen/rust/25-generic-grid/Cargo.toml" ]; then
-  EXP_25="tier=Free,Pro,Team;htmlTableTag=7"
+  EXP_25="tier=Free,Pro,Team;head=5;rows=2;r0=Alice;htmlTableTag=7"
   VM_25="$(grep -m1 '^PASS 25-generic-grid\.beep ' "$TMPDIR/sync.log" | sed -n 's/.*parity=\([^ ]*\).*/\1/p')"
   cat > "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" << 'EOF'
 import "./beep_builtins.ts";
-import { CUSTOMER_TITLES, Tier, View, grid, tierZh, renderCustomersLocalized } from "./ui/grid.ts";
+import { CUSTOMER_TITLES, Customer, Tier, View, grid, tierZh, renderCustomersLocalized } from "./ui/grid.ts";
 const t = [tierZh(Tier.Free), tierZh(Tier.Pro), tierZh(Tier.Team)].join(",");
-const tbl = grid([], CUSTOMER_TITLES, new View([], undefined));
-const tbl2 = renderCustomersLocalized([], new View([], undefined));
+const rows = [
+  new Customer(1, "Alice", Tier.Pro, Decimal128.fromString("12.50"), "vip"),
+  new Customer(2, "Bob", Tier.Team, Decimal128.fromString("0.00"), undefined)
+];
+const tbl = grid(rows, CUSTOMER_TITLES, new View([], null));
+const tbl2 = renderCustomersLocalized(rows, new View([], null));
 if (tbl && Array.isArray(tbl.head) && Array.isArray(tbl.body) && tbl2 && Array.isArray(tbl2.head)) {
-  console.log(`tier=${t};htmlTableTag=7`);
+  console.log(`tier=${t};head=${tbl.head.length};rows=${tbl.body.length};r0=${rows[0]!.name};htmlTableTag=7`);
 } else {
   console.log("ERR:" + JSON.stringify(tbl));
 }
@@ -1022,9 +1044,14 @@ import beep.builtins.*
 import ui.*
 fun main() {
     val t = listOf(tierZh(Tier.Free), tierZh(Tier.Pro), tierZh(Tier.Team)).joinToString(",")
-    val tbl = grid<Customer>(mutableListOf(), CUSTOMER_TITLES, View<Customer>(mutableListOf(), Option.None))
-    val tbl2 = renderCustomersLocalized(mutableListOf(), View(mutableListOf(), Option.None))
-    println("tier=$t;htmlTableTag=${if (tbl.head.size == 0 && tbl2.body.size == 0) 7 else -1}")
+    val rows = mutableListOf(
+        Customer(1, "Alice", Tier.Pro, Decimal128.fromString("12.50"), Option.Some("vip")),
+        Customer(2, "Bob", Tier.Team, Decimal128.fromString("0.00"), Option.None)
+    )
+    val tbl = grid<Customer>(rows, CUSTOMER_TITLES, View<Customer>(mutableListOf(), Option.None))
+    val tbl2 = renderCustomersLocalized(rows, View(mutableListOf(), Option.None))
+    val tag = if (tbl.head.size == tbl2.head.size && tbl2.body.size == rows.size) 7 else -1
+    println("tier=$t;head=${tbl.head.size};rows=${tbl.body.size};r0=${rows[0].name};htmlTableTag=$tag")
 }
 EOF
   KT_25="ERR"
@@ -1040,14 +1067,19 @@ EOF
   cat >> "$TMPDIR/parity/rs_25_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_25_mod {
+    use crate::beep_builtins::Decimal128;
     use crate::ui::grid::{grid, render_customers_localized, tier_zh, Customer, Tier, View, CUSTOMER_TITLES};
     #[test]
     fn run_parity_25() {
         let t = format!("{},{},{}", tier_zh(&Tier::Free), tier_zh(&Tier::Pro), tier_zh(&Tier::Team));
-        let tbl = grid::<Customer>(vec![], &CUSTOMER_TITLES.clone(), &View { hidden: vec![], sort: None });
-        let tbl2 = render_customers_localized(vec![], &View { hidden: vec![], sort: None });
-        let tag = if tbl.head.is_empty() && tbl2.body.is_empty() { 7 } else { -1 };
-        println!("PARITY_OUT:tier={};htmlTableTag={}", t, tag);
+        let rows = vec![
+            Customer { id: 1, name: "Alice".to_string(), tier: Tier::Pro, balance: Decimal128::from_string("12.50"), note: Some("vip".to_string()) },
+            Customer { id: 2, name: "Bob".to_string(), tier: Tier::Team, balance: Decimal128::from_string("0.00"), note: None },
+        ];
+        let tbl = grid::<Customer>(rows.clone(), &CUSTOMER_TITLES.clone(), &View { hidden: vec![], sort: None });
+        let tbl2 = render_customers_localized(rows.clone(), &View { hidden: vec![], sort: None });
+        let tag = if tbl.head.len() == tbl2.head.len() && tbl2.body.len() == rows.len() { 7 } else { -1 };
+        println!("PARITY_OUT:tier={};head={};rows={};r0={};htmlTableTag={}", t, tbl.head.len(), tbl.body.len(), rows[0].name, tag);
     }
 }
 EOF
@@ -1062,9 +1094,14 @@ EOF
   mkdir -p "$TMPDIR/parity/sw_25_src"
   cat > "$TMPDIR/parity/sw_25_src/main.swift" << 'EOF'
 let t = [tierZh(Tier.Free), tierZh(Tier.Pro), tierZh(Tier.Team)].joined(separator: ",")
-let tbl = grid([], CUSTOMER_TITLES, View(hidden: [], sort: .None))
-let tbl2 = renderCustomersLocalized([], View(hidden: [], sort: .None))
-print("tier=\(t);htmlTableTag=\((tbl.head.count == 0 && tbl2.body.count == 0) ? 7 : -1)")
+let rows = [
+    Customer(id: 1, name: "Alice", tier: Tier.Pro, balance: Decimal128.fromString("12.50"), note: .Some("vip")),
+    Customer(id: 2, name: "Bob", tier: Tier.Team, balance: Decimal128.fromString("0.00"), note: .None)
+]
+let tbl = grid(rows, CUSTOMER_TITLES, View(hidden: [], sort: .None))
+let tbl2 = renderCustomersLocalized(rows, View(hidden: [], sort: .None))
+let tag = (tbl.head.count == tbl2.head.count && tbl2.body.count == rows.count) ? 7 : -1
+print("tier=\(t);head=\(tbl.head.count);rows=\(tbl.body.count);r0=\(rows[0].name);htmlTableTag=\(tag)")
 EOF
   SW_25="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/25-generic-grid" -name '*.swift' | sort) "$TMPDIR/parity/sw_25_src/main.swift" -o "$TMPDIR/parity/sw_25" >"$TMPDIR/parity/sw_25.log" 2>&1; then
@@ -1079,9 +1116,14 @@ import 'lib/__beep_builtins__.dart';
 import 'lib/ui/grid.dart';
 void main() {
   final t = [tierZh(Tier.Free), tierZh(Tier.Pro), tierZh(Tier.Team)].join(',');
-  final tbl = grid(<Customer>[], CUSTOMER_TITLES, View<Customer>(hidden: <String>[], sort: None<SortSpec<Customer>>()));
-  final tbl2 = renderCustomersLocalized(<Customer>[], View<Customer>(hidden: <String>[], sort: None<SortSpec<Customer>>()));
-  print('tier=$t;htmlTableTag=${(tbl.head.isEmpty && tbl2.body.isEmpty) ? 7 : -1}');
+  final rows = <Customer>[
+    Customer(id: 1, name: 'Alice', tier: Tier.Pro, balance: Decimal128.fromString('12.50'), note: Some<String>('vip')),
+    Customer(id: 2, name: 'Bob', tier: Tier.Team, balance: Decimal128.fromString('0.00'), note: None<String>()),
+  ];
+  final tbl = grid(rows, CUSTOMER_TITLES, View<Customer>(hidden: <String>[], sort: None<SortSpec<Customer>>()));
+  final tbl2 = renderCustomersLocalized(rows, View<Customer>(hidden: <String>[], sort: None<SortSpec<Customer>>()));
+  final tag = (tbl.head.length == tbl2.head.length && tbl2.body.length == rows.length) ? 7 : -1;
+  print('tier=$t;head=${tbl.head.length};rows=${tbl.body.length};r0=${rows[0].name};htmlTableTag=$tag');
 }
 EOF
   DT_25="$(dart_run_parity "$TMPDIR/gen/dart/25-generic-grid/parity_25.dart")"

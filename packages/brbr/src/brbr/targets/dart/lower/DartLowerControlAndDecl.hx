@@ -49,6 +49,7 @@ typedef DartLowerCtx = {
  * `TStmt` / `ELambda`). Performs zero string emission.
  */
 class DartLowerControlAndDecl {
+	public static var canonicalStructTypedefs:Map<String, String> = new Map();
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -421,6 +422,20 @@ class DartLowerControlAndDecl {
 		var typeParams = lowerTypeParams(def.typeParams, ctx);
 		switch (def.target) {
 			case TAnon(_, anonFields) if (anonFields.length > 0):
+				var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
+				var existingCanon = canonicalStructTypedefs.get(sig);
+				if (existingCanon != null && existingCanon != def.name) {
+					return DTypeAlias(
+						def.name,
+						vis,
+						typeParams,
+						CoreAst.namedType(existingCanon, existingCanon, []),
+						def.span
+					);
+				}
+				if (existingCanon == null) {
+					canonicalStructTypedefs.set(sig, def.name);
+				}
 				var fields = new Array<TField<DartStmtExt, DartExprExt, DartTyExt>>();
 				var i = 0;
 				while (i < anonFields.length) {
@@ -1803,6 +1818,7 @@ class DartLowerControlAndDecl {
 				body = rewriteInoutParamsInStmts(body, inoutNames);
 			}
 			retTy = alignReturnedInoutFnType(retTy, body);
+			body = rewriteErrReturnsInBlockExprSwitches(body);
 		}
 		if (body != null && stmtsUseBoringThrownErr(body)) {
 			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
@@ -1841,6 +1857,137 @@ class DartLowerControlAndDecl {
 			isOverride: f.isOverride,
 			span: f.span
 		};
+	}
+
+	static function rewriteErrReturnsInBlockExprSwitches(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SLocal(n, ty, mut, init, sp) if (init != null):
+					SLocal(n, ty, mut, rewriteErrReturnsInExpr(init), sp);
+				case SAssign(t, op, v, sp):
+					SAssign(rewriteErrReturnsInExpr(t), op, rewriteErrReturnsInExpr(v), sp);
+				case SExpr(e, sp):
+					SExpr(rewriteErrReturnsInExpr(e), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, rewriteErrReturnsInBlockExprSwitches(tb), eb != null ? rewriteErrReturnsInBlockExprSwitches(eb) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, rewriteErrReturnsInBlockExprSwitches(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(rewriteErrReturnsInBlockExprSwitches(b), c, sp);
+				case SForIter(it, iter, b, sp):
+					SForIter(it, iter, rewriteErrReturnsInBlockExprSwitches(b), sp);
+				case SForRange(it, st, en, inc, b, sp):
+					SForRange(it, st, en, inc, rewriteErrReturnsInBlockExprSwitches(b), sp);
+				case SBlock(b, sp):
+					SBlock(rewriteErrReturnsInBlockExprSwitches(b), sp);
+				case SSwitch(subj, arms, def, sp):
+					var na = [];
+					for (a in arms) {
+						na.push({pattern: a.pattern, guard: a.guard, body: rewriteErrReturnsInBlockExprSwitches(a.body)});
+					}
+					SSwitch(subj, na, def != null ? rewriteErrReturnsInBlockExprSwitches(def) : null, sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var na = [];
+					for (a in arms) {
+						na.push({pattern: a.pattern, guard: a.guard, body: rewriteErrReturnsInBlockExprSwitches(a.body)});
+					}
+					SExt(DSSwitchPattern(subj, na, def != null ? rewriteErrReturnsInBlockExprSwitches(def) : null));
+				case _:
+					s;
+			});
+		}
+		return out;
+	}
+
+	static function rewriteErrReturnsInExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (expr.kind) {
+			case EBlockExpr(stmts, tail):
+				var newStmts = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (st in stmts) {
+					switch (st) {
+						case SExt(DSSwitchPattern(subj, arms, def)):
+							var na = [];
+							for (arm in arms) {
+								var isErrArm = switch (arm.pattern) {
+									case DPObject(_, "BoringErr", _): true;
+									case _: false;
+								};
+								var ab = isErrArm ? convertErrReturnToThrow(arm.body) : rewriteErrReturnsInBlockExprSwitches(arm.body);
+								na.push({pattern: arm.pattern, guard: arm.guard, body: ab});
+							}
+							var nd = def != null ? rewriteErrReturnsInBlockExprSwitches(def) : null;
+							newStmts.push(SExt(DSSwitchPattern(subj, na, nd)));
+						case _:
+							newStmts.push(rewriteErrReturnsInBlockExprSwitches([st])[0]);
+					}
+				}
+				CoreAst.mkExpr(EBlockExpr(newStmts, tail != null ? rewriteErrReturnsInExpr(tail) : null), expr.ty, expr.span);
+			case _:
+				expr;
+		};
+	}
+
+	static function convertErrReturnToThrow(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SReturn(val, rsp) if (val != null):
+					var isBoringErrCall = switch (val.kind) {
+						case ECall(TCTStaticMethod("runtime", "BoringErr"), rargs) if (rargs.length > 0): true;
+						case _: false;
+					};
+					if (isBoringErrCall) {
+						switch (val.kind) {
+							case ECall(_, rargs):
+								SThrow(CoreAst.mkExpr(
+									ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+										rargs[0],
+										CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+									]),
+									CoreAst.voidType(),
+									rsp
+								), rsp);
+							case _: s;
+						}
+					} else {
+						var isResultCall = switch (val.ty) {
+							case TTyResult(_, _): true;
+							case TTyNamed(_, local, args) if (args.length == 2 && (local == "BoringResult" || local == "Result" || local == "runtime.BoringResult")): true;
+							case _: switch (val.kind) {
+								case ECall(TCTStaticMethod(_, fnName), _) if (fnName == "unwindAndFail"): true;
+								case _: false;
+							};
+						};
+						if (isResultCall) {
+							var errPayload = CoreAst.mkExpr(EField(val, "err0"), val.ty, rsp);
+							SThrow(CoreAst.mkExpr(
+								ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+									errPayload,
+									CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+								]),
+								CoreAst.voidType(),
+								rsp
+							), rsp);
+						} else {
+							s;
+						}
+					}
+				case SBlock(inner, bsp):
+					SBlock(convertErrReturnToThrow(inner), bsp);
+				case SIf(c, tb, eb, isp):
+					SIf(c, convertErrReturnToThrow(tb), eb != null ? convertErrReturnToThrow(eb) : null, isp);
+				case _:
+					s;
+			});
+		}
+		return out;
 	}
 
 	static function rewriteStaticThisInExpr(

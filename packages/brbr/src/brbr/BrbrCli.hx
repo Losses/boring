@@ -40,6 +40,7 @@ class BrbrCli {
 		}
 
 		var birPath:Null<String> = null;
+		var beepVmBirPath:Null<String> = null;
 		var targetName:String = "ts";
 		var outDir:Null<String> = null;
 		var sourceRoots:Array<String> = [];
@@ -51,6 +52,9 @@ class BrbrCli {
 			if (a == "--bir" && i + 1 < args.length) {
 				i = i + 1;
 				birPath = args[i];
+			} else if (a == "--beep-vm-bir" && i + 1 < args.length) {
+				i = i + 1;
+				beepVmBirPath = args[i];
 			} else if (a == "--target" && i + 1 < args.length) {
 				i = i + 1;
 				targetName = args[i];
@@ -123,6 +127,14 @@ class BrbrCli {
 				HostIo.printLine("error: BIR verification failed: " + msg);
 				return 1;
 			case Ok(_):
+		}
+
+		switch (BeepVmAutoLink.maybeLink(program, beepVmBirPath)) {
+			case Err(msg):
+				HostIo.printLine("error: " + msg);
+				return 1;
+			case Ok(linked):
+				program = linked.program;
 		}
 
 		if (targetName != "ts") {

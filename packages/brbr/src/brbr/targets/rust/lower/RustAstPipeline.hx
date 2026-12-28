@@ -155,6 +155,10 @@ class RustAstPipeline {
 		}
 		if (postLocalBorrowIter > 0) {
 			p = RustAutoClonePass.run(p);
+			p = RustBorrowRewritePass.syncMutRefCallArgs(p);
+			RustMutInferPass.localsOnly = true;
+			p = RustMutInferPass.run(p);
+			RustMutInferPass.localsOnly = false;
 		}
 		p = RustBorrowRewritePass.rewriteTraitVecParams(p);
 		p = RustVecOptPass.run(p);

@@ -275,7 +275,17 @@ class DartPrinterExpr {
 							renderedArgs.push(printed);
 					}
 				}
-				printCallTarget(target) + "(" + joinStrings(renderedArgs, ", ") + ")";
+				var calleeStr = printCallTarget(target);
+				switch (target) {
+					case TCTStaticMethod("runtime", "BoringOk" | "BoringErr") if (e.ty != null):
+						switch (e.ty) {
+							case TTyResult(okTy, errTy):
+								calleeStr += "<" + DartPrinterType.printType(okTy) + ", " + DartPrinterType.printType(errTy) + ">";
+							case _:
+						}
+					case _:
+				}
+				calleeStr + "(" + joinStrings(renderedArgs, ", ") + ")";
 			case EUnary(op, operand):
 				var unaryPrec = PrecedenceTable.lookup(TTDart, POUnary);
 				var opStr = printUnOp(op);

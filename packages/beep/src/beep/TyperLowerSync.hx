@@ -692,6 +692,34 @@ class TyperLowerSync {
 				declOrder: 0,
 				span: sp
 			});
+			ctors.push({
+				name: "InvalidJson",
+				index: 1,
+				args: [
+					{ id: 2, name: "message", ty: TString, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp, ownership: OKOwned }
+				],
+				ty: TEnum("std.json.JsonError", []),
+				declOrder: 1,
+				span: sp
+			});
+			ctors.push({
+				name: "TypeMismatch",
+				index: 2,
+				args: [
+					{ id: 3, name: "message", ty: TString, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp, ownership: OKOwned }
+				],
+				ty: TEnum("std.json.JsonError", []),
+				declOrder: 2,
+				span: sp
+			});
+			ctors.push({
+				name: "DepthExceeded",
+				index: 3,
+				args: [],
+				ty: TEnum("std.json.JsonError", []),
+				declOrder: 3,
+				span: sp
+			});
 		} else if (name == "std.arith.ArithErr") {
 			ctors.push({
 				name: "Overflow",
@@ -3127,6 +3155,7 @@ class TyperLowerSync {
 				TVoid;
 			case TString:
 				if (fieldName == "utf8ByteLength") return TFn([], TInt(32));
+				if (fieldName == "trim" || fieldName == "toLowerCase" || fieldName == "toUpperCase" || fieldName == "toLowerAscii" || fieldName == "toUpperAscii") return TFn([], TString);
 				if (fieldName == "utf16ToCodePointOffset") return TFn([{ name: "at", ty: TClass("std.unicode.Utf16Offset", []), isOptional: false }], TInt(32));
 				if (fieldName == "codePointAt") {
 					recordBuiltinIfNeeded("Option");
@@ -3491,9 +3520,15 @@ class TyperLowerSync {
 					var tagExpr = makeExpr(EMeta({ name: "beep.matchVariant", params: ["Option", "None"] }, rawTag), TInt(32), pSpan);
 					makeExpr(EBinOp(BOEq, tagExpr, makeExpr(EConst(ICInt(1)), TInt(32), pSpan)), TBool, pSpan);
 				} else {
-					var v = allocVar(name, valExpr.ty, false, false, pSpan);
-					bindings.push(makeExpr(EVar(v, valExpr), TVoid, pSpan));
-					null;
+					var constInit = knownConstInits.get(currentModName + "." + name);
+					if (constInit != null) {
+						var lv = lowerExpr(constInit);
+						makeExpr(EBinOp(BOEq, valExpr, lv), TBool, pSpan);
+					} else {
+						var v = allocVar(name, valExpr.ty, false, false, pSpan);
+						bindings.push(makeExpr(EVar(v, valExpr), TVoid, pSpan));
+						null;
+					}
 				}
 			case PLit(lit, pSpan):
 				var ll = lowerExpr(lit);
@@ -4341,6 +4376,18 @@ class TyperLowerSync {
 						);
 					}
 				}
+				if (field == "message" && switch (lo.ty) {
+					case TEnum("std.json.JsonError" | "JsonError", _): true;
+					case TClass("std.json.JsonError" | "JsonError", _): true;
+					case _: false;
+				}) {
+					var msgFnTy:IrType = IrType.TFn([], IrType.TString);
+					return makeExpr(
+						ECall(makeExpr(EField(lo, "message", false), msgFnTy, span), []),
+						IrType.TString,
+						span
+					);
+				}
 				var fTy = resolveFieldType(lo.ty, field);
 				if (isVoidType(fTy)) {
 					switch (lo.ty) {
@@ -4586,8 +4633,33 @@ class TyperLowerSync {
 					recordBuiltinIfNeeded("Array");
 					recordBuiltinIfNeeded("std.EnumRecord");
 					var erType = makeExpr(ETypeExpr("std.EnumRecord"), TClass("std.EnumRecord", []), span);
-					var keysFn = makeExpr(EField(erType, "cases", true), TFn([], TClass("Array", [TString])), span);
-					makeExpr(ECall(keysFn, []), TClass("Array", [TString]), span);
+					var targetArg:Null<IrExpr> = null;
+					switch (args[0].value.kind) {
+						case EIdent(tpName, _) if (activeTypeParams.exists(tpName) || lookupVar(tpName) == null):
+							var si = scopes.length - 1;
+							while (si >= 0 && targetArg == null) {
+								var frame = scopes[si];
+								var ni = 0;
+								while (ni < frame.names.length) {
+									var sv = frame.vars.get(frame.names[ni]);
+									if (sv != null && isEnumRecordType(sv.ty)) {
+										targetArg = makeExpr(ELocal(sv), sv.ty, span);
+										break;
+									}
+									ni = ni + 1;
+								}
+								si = si - 1;
+							}
+						case _:
+							targetArg = lowerExpr(args[0].value);
+					}
+					if (targetArg != null) {
+						var keysFn = makeExpr(EField(erType, "keys", true), TFn([{ name: "rec", ty: targetArg.ty, isOptional: false }], TClass("Array", [TString])), span);
+						makeExpr(ECall(keysFn, [targetArg]), TClass("Array", [TString]), span);
+					} else {
+						var casesFn = makeExpr(EField(erType, "cases", true), TFn([], TClass("Array", [TString])), span);
+						makeExpr(ECall(casesFn, []), TClass("Array", [TString]), span);
+					}
 				} else {
 					var lc = lowerExpr(callee);
 					var expectedClosureArg0:Null<Array<IrType>> = switch (lc.kind) {
@@ -5130,7 +5202,7 @@ class TyperLowerSync {
 					var switchVal:Null<IrExpr> = null;
 					var isDefault = false;
 					switch (arm.pattern) {
-						case PWildcard(_), PIdent(_, _):
+						case PWildcard(_):
 							isDefault = true;
 							defCount = defCount + 1;
 							if (patCond != null && ai == arms.length - 1) {
@@ -5138,6 +5210,27 @@ class TyperLowerSync {
 							}
 							if (defCount > 1 || patCond != null) {
 								canUseSwitch = false;
+							}
+						case PIdent(name, _):
+							var constInit = knownConstInits.get(currentModName + "." + name);
+							if (constInit != null) {
+								var lv = lowerExpr(constInit);
+								switchVal = lv;
+								var lk = litSwitchKey(lv);
+								if (lk == null || seenLits.exists(lk)) {
+									canUseSwitch = false;
+								} else {
+									seenLits.set(lk, true);
+								}
+							} else {
+								isDefault = true;
+								defCount = defCount + 1;
+								if (patCond != null && ai == arms.length - 1) {
+									patCond = null;
+								}
+								if (defCount > 1 || patCond != null) {
+									canUseSwitch = false;
+								}
 							}
 						case PLit(lit, _):
 							var lv = lowerExpr(lit);

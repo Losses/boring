@@ -1506,7 +1506,23 @@ class VmLower {
 			));
 		}
 
-		return Ok(flatFn);
+		return Ok({
+			name: name,
+			fnIdx: fnIdx,
+			paramCount: paramCount,
+			localCount: localCount,
+			inoutMask: inoutMask,
+			ops: ops,
+			arg0: arg0,
+			arg1: arg1,
+			fuelCost: fuelCost,
+			pcMap: pcMap,
+			bodyConsts: resolvedConsts,
+			decPool: decPool,
+			recordLayouts: recordLayouts,
+			poolStrings: resolvedPool,
+			compiledBytes: compiledBytes
+		});
 	}
 
 	public static function lowerFunction(

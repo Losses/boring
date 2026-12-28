@@ -139,7 +139,8 @@ class KotlinEmissionState {
 		var i = 0;
 		while (i < structTypedefs.length) {
 			if (structTypedefs[i].signature == signature) {
-				structTypedefs[i].ref = {module: module, name: name};
+				// Keep the first registered canonical typedef for this structural signature
+				// so structurally identical typedefs (e.g. I64Pair / U64Pair) unify.
 				return;
 			}
 			i = i + 1;

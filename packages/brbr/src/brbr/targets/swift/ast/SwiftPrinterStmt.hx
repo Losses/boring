@@ -367,7 +367,7 @@ class SwiftPrinterStmt {
 			case SBlock(stmts, _):
 				w.writeln("do {");
 				w.withIndent(function() {
-					printStmts(w, stmts);
+					printStmts(w, stmts, returnTail);
 				});
 				w.writeln("}");
 			case SComment(text):

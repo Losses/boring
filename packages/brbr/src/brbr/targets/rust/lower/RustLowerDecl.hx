@@ -55,6 +55,7 @@ typedef RustLowerDeclCtx = {
  * (`TDecl` / `TFile`). Performs zero string emission.
  */
 class RustLowerDecl {
+	public static var canonicalStructTypedefs:Map<String, String> = new Map();
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -689,6 +690,22 @@ class RustLowerDecl {
 
 		return switch (def.target) {
 			case TAnon(_, anonFields):
+				if (anonFields.length > 0) {
+					var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
+					var existingCanon = canonicalStructTypedefs.get(sig);
+					if (existingCanon != null && existingCanon != def.name) {
+						return [DTypeAlias(
+							def.name,
+							vis,
+							typeParams,
+							CoreAst.namedType(existingCanon, existingCanon, []),
+							def.span
+						)];
+					}
+					if (existingCanon == null) {
+						canonicalStructTypedefs.set(sig, def.name);
+					}
+				}
 				var fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				var i = 0;
 				while (i < anonFields.length) {
@@ -2117,7 +2134,7 @@ class RustLowerDecl {
 	static function containsDynType(ty:TType<RustTyExt>):Bool {
 		return switch (ty) {
 			case TTyNamed(_, localName, typeArgs):
-				if (StringTools.startsWith(localName, "dyn ")) {
+				if (StringTools.startsWith(localName, "dyn ") || localName == "VmHostFn" || StringTools.endsWith(localName, "::VmHostFn")) {
 					true;
 				} else {
 					var found = false;

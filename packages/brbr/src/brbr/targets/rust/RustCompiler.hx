@@ -410,11 +410,14 @@ class RustCompiler {
 			libLines.push("pub mod " + tm + ";");
 		}
 		var hasRustBeepMod = false;
+		var hasRustVmPlugin = false;
 		if (view != null && view.program != null && view.program.modules != null) {
 			for (m in view.program.modules) {
 				if (m != null && (m.name == "__beep_builtins__" || (m.filePath != null && StringTools.endsWith(m.filePath.toLowerCase(), ".beep")))) {
 					hasRustBeepMod = true;
-					break;
+				}
+				if (m != null && (m.name == "beep.VmPlugin" || m.name == "VmPlugin")) {
+					hasRustVmPlugin = true;
 				}
 			}
 		}
@@ -428,15 +431,35 @@ class RustCompiler {
 				"pub struct VmError(pub String);",
 				"impl std::fmt::Display for VmError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.0) } }",
 				"#[derive(Debug, Clone, Default)]",
-				"pub struct CompiledModule;",
+				"pub struct CompiledModule { pub raw: Vec<u8> }",
 				"#[derive(Debug, Clone, Copy, Default)]",
-				"pub struct VmFuel { pub limit: i64 }",
-				"#[derive(Debug, Clone, Default)]",
-				"pub struct BeepVm;",
-				"impl BeepVm {",
-				"    pub fn load_bbc<R, M, P, B>(&self, _raw: R, _meta: M, _pool: P, _body: B) -> Result<CompiledModule, VmError> { Err(VmError(\"unimplemented\".to_string())) }",
-				"    pub fn instantiate_session<M, T>(&self, _mod: M, _fuel: VmFuel) -> Result<T, VmError> { Err(VmError(\"unimplemented\".to_string())) }",
-				"}",
+				"pub struct VmFuel { pub limit: i64 }"
+			];
+			if (hasRustVmPlugin) {
+				rsBb.push("#[derive(Debug, Clone, Default)]");
+				rsBb.push("pub struct BeepVm;");
+				rsBb.push("impl BeepVm {");
+				rsBb.push("    pub fn load_bbc<M, P, B>(&self, raw: impl AsRef<[u8]>, _meta: M, _pool: P, _body: B) -> Result<CompiledModule, VmError> {");
+				rsBb.push("        let raw_bytes = raw.as_ref();");
+				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, 100000, 16);");
+				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(raw_bytes, &cfg, &None, 1, None) {");
+				rsBb.push("            Ok(_inst) => Ok(CompiledModule { raw: raw_bytes.to_vec() }),");
+				rsBb.push("            Err(e) => Err(VmError(format!(\"{}: {}\", e.detail_code, e.message))),");
+				rsBb.push("        }");
+				rsBb.push("    }");
+				rsBb.push("    pub fn instantiate_session<S>(&self, compiled: impl std::borrow::Borrow<CompiledModule>, fuel: VmFuel) -> Result<S, VmError> {");
+				rsBb.push("        if fuel.limit <= 0 || fuel.limit > (i32::MAX as i64) {");
+				rsBb.push("            return Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\".to_string()));");
+				rsBb.push("        }");
+				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, fuel.limit as i32, 16);");
+				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, None) {");
+				rsBb.push("            Ok(_inst) => Err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: VmPluginInstance loaded, host trait adapter required\".to_string())),");
+				rsBb.push("            Err(e) => Err(VmError(format!(\"{}: {}\", e.detail_code, e.message))),");
+				rsBb.push("        }");
+				rsBb.push("    }");
+				rsBb.push("}");
+			}
+			rsBb = rsBb.concat([
 				"pub struct BeepCrypto;",
 				"impl BeepCrypto {",
 				"    fn sha256_first16_parts(parts: &[&[u8]]) -> Vec<u8> {",
@@ -470,7 +493,7 @@ class RustCompiler {
 				"pub struct Duration { pub ns: i64 }",
 				"#[derive(Debug, Clone, Default)]",
 				"pub struct Clock;",
-				"impl Clock { pub fn monotonic(&self) -> Instant { let ns = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(d) => d.as_nanos() as i64, Err(_) => 0 }; Instant { ns } } pub fn now(&self) -> Instant { let ns = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(d) => d.as_nanos() as i64, Err(_) => 0 }; Instant { ns } } }",
+				"impl Clock { pub fn monotonic(&self) -> Instant { static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); let base = START.get_or_init(std::time::Instant::now); Instant { ns: base.elapsed().as_nanos() as i64 } } pub fn now(&self) -> Instant { let ns = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(d) => d.as_nanos() as i64, Err(_) => 0 }; Instant { ns } } }",
 				"#[derive(Debug, Clone, PartialEq, Eq, Default)]",
 				"pub struct Path(pub String);",
 				"impl std::fmt::Display for Path { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.0) } }",
@@ -538,9 +561,15 @@ class RustCompiler {
 				"        }",
 				"        Err(\"Decimal128 non-terminating exact division\".to_string())",
 				"    }",
-				"    pub fn checked_add(self, other: Self) -> Result<Self, ArithErr> { let (a, b, sc) = Self::align(self, other); a.checked_add(b).map(|m| Self(m, sc)).ok_or(ArithErr::Overflow) }",
-				"    pub fn checked_sub(self, other: Self) -> Result<Self, ArithErr> { let (a, b, sc) = Self::align(self, other); a.checked_sub(b).map(|m| Self(m, sc)).ok_or(ArithErr::Overflow) }",
-				"    pub fn checked_mul(self, other: Self) -> Result<Self, ArithErr> { self.0.checked_mul(other.0).map(|m| Self(m, self.1 + other.1)).ok_or(ArithErr::Overflow) }",
+				"    fn fits_dec34(mut m: i128) -> bool { if m == 0 { return true; } while m % 10 == 0 { m /= 10; } m.unsigned_abs() < 10_000_000_000_000_000_000_000_000_000_000_000u128 }",
+				"    fn align_checked(a: Self, b: Self) -> Option<(i128, i128, i32)> {",
+				"        if a.1 == b.1 { Some((a.0, b.0, a.1)) }",
+				"        else if a.1 < b.1 { let p = 10i128.checked_pow((b.1 - a.1) as u32)?; Some((a.0.checked_mul(p)?, b.0, b.1)) }",
+				"        else { let p = 10i128.checked_pow((a.1 - b.1) as u32)?; Some((a.0, b.0.checked_mul(p)?, a.1)) }",
+				"    }",
+				"    pub fn checked_add(self, other: Self) -> Result<Self, ArithErr> { let (a, b, sc) = Self::align_checked(self, other).ok_or(ArithErr::Overflow)?; let m = a.checked_add(b).ok_or(ArithErr::Overflow)?; if Self::fits_dec34(m) { Ok(Self(m, sc)) } else { Err(ArithErr::Overflow) } }",
+				"    pub fn checked_sub(self, other: Self) -> Result<Self, ArithErr> { let (a, b, sc) = Self::align_checked(self, other).ok_or(ArithErr::Overflow)?; let m = a.checked_sub(b).ok_or(ArithErr::Overflow)?; if Self::fits_dec34(m) { Ok(Self(m, sc)) } else { Err(ArithErr::Overflow) } }",
+				"    pub fn checked_mul(self, other: Self) -> Result<Self, ArithErr> { let m = self.0.checked_mul(other.0).ok_or(ArithErr::Overflow)?; if Self::fits_dec34(m) { Ok(Self(m, self.1 + other.1)) } else { Err(ArithErr::Overflow) } }",
 				"    pub fn set_scale(self, scale: i32, mode: RoundingMode) -> Self {",
 				"        let target = if scale < 0 { 0 } else { scale };",
 				"        if self.1 == target { return self; }",
@@ -643,7 +672,7 @@ class RustCompiler {
 				"impl IntOps { pub fn from(v: impl Into<i32>) -> i32 { v.into() } pub fn try_from(v: i32) -> Option<i32> { if v >= 0 { Some(v) } else { None } } pub fn parse(s: impl AsRef<str>) -> Option<i32> { s.as_ref().parse().ok() } }",
 				"pub struct Int64Ops;",
 				"impl Int64Ops { pub fn from(v: impl Into<i64>) -> i64 { v.into() } pub fn try_from(v: i32) -> Option<i64> { if v >= 0 { Some(v as i64) } else { None } } pub fn parse(s: impl AsRef<str>) -> Option<i64> { s.as_ref().parse().ok() } }"
-			];
+			]);
 			var needEnumTrait = false;
 			var needEnumRecord = false;
 			var needHtml = false;
@@ -669,7 +698,8 @@ class RustCompiler {
 			}
 			if (needJsonError || needEnumRecord) {
 				rsBb.push("#[derive(Debug, Clone, PartialEq, Eq)] pub enum JsonError { Invalid { message: String }, InvalidJson { message: String }, TypeMismatch { message: String }, DepthExceeded }");
-				rsBb.push("impl std::fmt::Display for JsonError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{:?}\", self) } }");
+				rsBb.push("impl JsonError { pub fn message(&self) -> String { match self { Self::Invalid { message } | Self::InvalidJson { message } | Self::TypeMismatch { message } => message.clone(), Self::DepthExceeded => \"depth exceeded\".to_string() } } }");
+				rsBb.push("impl std::fmt::Display for JsonError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.message()) } }");
 			}
 			if (needEnumRecord) {
 				rsBb.push("#[derive(Clone, Debug, PartialEq)] pub struct EnumRecord<K, V> { pub data: Vec<(String, V)>, _phantom: std::marker::PhantomData<K> }");
@@ -678,24 +708,37 @@ class RustCompiler {
 				rsBb.push("    pub fn from_entries(entries: Vec<(String, V)>) -> Self { Self { data: entries, _phantom: std::marker::PhantomData } }");
 				rsBb.push("    pub fn from_keys(keys: Vec<K>, f: std::rc::Rc<std::cell::RefCell<dyn FnMut(K) -> V>>) -> Self where K: Clone + std::fmt::Debug { let mut data = Vec::with_capacity(keys.len()); for k in keys { let v = f.borrow_mut()(k.clone()); data.push((EnumRecord::<(), ()>::name(k), v)); } Self { data, _phantom: std::marker::PhantomData } }");
 				rsBb.push("    pub fn get<E: std::fmt::Debug>(rec: EnumRecord<K, V>, key: E) -> V where V: Default { let k = format!(\"{:?}\", key).to_lowercase(); for (ek, ev) in rec.data.iter() { if ek.to_lowercase() == k { return ev.clone(); } } V::default() }");
+				rsBb.push("    pub fn keys(rec: EnumRecord<K, V>) -> Vec<String> { rec.data.into_iter().map(|(k, _)| k).collect() }");
 				rsBb.push("}");
 				rsBb.push("impl EnumRecord<(), ()> {");
 				rsBb.push("    pub fn cases<E: Enum>() -> Vec<E> { E::cases() }");
 				rsBb.push("    pub fn name<E: std::fmt::Debug>(e: E) -> String { format!(\"{:?}\", e).to_lowercase() }");
 				rsBb.push("    pub fn from_name<E: Enum>(s: String) -> Option<E> { E::from_name(&s) }");
-				rsBb.push("    pub fn get_row<R: std::fmt::Debug, E: std::fmt::Debug>(rec: R, key: &E) -> String { let target = format!(\"{:?}\", key).to_lowercase(); let repr = format!(\"{:?}\", rec); let inner = match (repr.find('{'), repr.rfind('}')) { (Some(s), Some(e)) if s < e => &repr[s + 1..e], _ => return String::new() }; for part in inner.split(',') { let trimmed = part.trim(); if let Some(colon) = trimmed.find(':') { let fname = trimmed[..colon].trim().to_lowercase(); if fname == target { return trimmed[colon + 1..].trim().trim_matches('\"').to_string(); } } } String::new() }");
+				rsBb.push("    pub fn get_row<R: std::fmt::Debug, E: std::fmt::Debug>(rec: R, key: &E) -> String { let target = format!(\"{:?}\", key).trim_matches('\"').to_lowercase(); let repr = format!(\"{:?}\", rec); let inner = match (repr.find('{'), repr.rfind('}')) { (Some(s), Some(e)) if s < e => &repr[s + 1..e], _ => return String::new() }; for part in inner.split(',') { let trimmed = part.trim(); if let Some(colon) = trimmed.find(':') { let fname = trimmed[..colon].trim().to_lowercase(); if fname == target { return trimmed[colon + 1..].trim().trim_matches('\"').to_string(); } } } String::new() }");
 				rsBb.push("    pub fn fmt_cell<X: std::fmt::Debug>(x: X) -> String { format!(\"{:?}\", x) }");
 				rsBb.push("    pub fn compare_cell<X: std::fmt::Debug>(a: X, b: X) -> i32 { let sa = format!(\"{:?}\", a); let sb = format!(\"{:?}\", b); if sa < sb { -1 } else if sa > sb { 1 } else { 0 } }");
-				rsBb.push("    pub fn parse_json_strict(raw_json: String, _max_depth: i32) -> Result<String, JsonError> { Ok(raw_json) }");
-				rsBb.push("    pub fn decode_as<T>(_doc: String) -> Result<T, JsonError> { Err(JsonError::InvalidJson { message: \"unsupported\".to_string() }) }");
+				rsBb.push("    pub fn parse_json_strict(raw_json: String, max_depth: i32) -> Result<String, JsonError> {");
+				rsBb.push("        let b = raw_json.as_bytes();");
+				rsBb.push("        let mut i: usize = 0;");
+				rsBb.push("        fn ws(b: &[u8], i: &mut usize) { while *i < b.len() && matches!(b[*i], b' ' | b'\\t' | b'\\n' | b'\\r') { *i += 1; } }");
+				rsBb.push("        fn is_hex(c: u8) -> bool { c.is_ascii_hexdigit() }");
+				rsBb.push("        fn parse_str(b: &[u8], i: &mut usize) -> Result<(), JsonError> { if *i >= b.len() || b[*i] != b'\"' { return Err(JsonError::InvalidJson { message: \"expected quote\".to_string() }); } *i += 1; while *i < b.len() { let c = b[*i]; *i += 1; if c == b'\"' { return Ok(()); } if c < 32 { return Err(JsonError::InvalidJson { message: \"unescaped control character\".to_string() }); } if c == b'\\\\' { if *i >= b.len() { return Err(JsonError::InvalidJson { message: \"unterminated escape\".to_string() }); } let e = b[*i]; *i += 1; if matches!(e, b'\"' | b'\\\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') { continue; } if e == b'u' { if *i + 4 > b.len() { return Err(JsonError::InvalidJson { message: \"incomplete unicode escape\".to_string() }); } for k in 0..4 { if !is_hex(b[*i + k]) { return Err(JsonError::InvalidJson { message: \"invalid unicode escape\".to_string() }); } } *i += 4; continue; } return Err(JsonError::InvalidJson { message: \"invalid escape\".to_string() }); } } Err(JsonError::InvalidJson { message: \"unterminated string\".to_string() }) }");
+				rsBb.push("        fn parse_num(b: &[u8], i: &mut usize) -> Result<(), JsonError> { if *i < b.len() && b[*i] == b'-' { *i += 1; } if *i >= b.len() { return Err(JsonError::InvalidJson { message: \"invalid number\".to_string() }); } if b[*i] == b'0' { *i += 1; } else if (b'1'..=b'9').contains(&b[*i]) { while *i < b.len() && b[*i].is_ascii_digit() { *i += 1; } } else { return Err(JsonError::InvalidJson { message: \"invalid number\".to_string() }); } if *i < b.len() && b[*i] == b'.' { *i += 1; if *i >= b.len() || !b[*i].is_ascii_digit() { return Err(JsonError::InvalidJson { message: \"invalid fraction\".to_string() }); } while *i < b.len() && b[*i].is_ascii_digit() { *i += 1; } } if *i < b.len() && (b[*i] == b'e' || b[*i] == b'E') { *i += 1; if *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') { *i += 1; } if *i >= b.len() || !b[*i].is_ascii_digit() { return Err(JsonError::InvalidJson { message: \"invalid exponent\".to_string() }); } while *i < b.len() && b[*i].is_ascii_digit() { *i += 1; } } Ok(()) }");
+				rsBb.push("        fn parse_val(b: &[u8], i: &mut usize, depth: i32, max_depth: i32) -> Result<(), JsonError> { ws(b, i); if *i >= b.len() { return Err(JsonError::InvalidJson { message: \"unexpected end of input\".to_string() }); } match b[*i] { b'{' => { if depth >= max_depth { return Err(JsonError::DepthExceeded); } *i += 1; ws(b, i); if *i < b.len() && b[*i] == b'}' { *i += 1; return Ok(()); } loop { ws(b, i); parse_str(b, i)?; ws(b, i); if *i >= b.len() || b[*i] != b':' { return Err(JsonError::InvalidJson { message: \"expected colon\".to_string() }); } *i += 1; parse_val(b, i, depth + 1, max_depth)?; ws(b, i); if *i >= b.len() { return Err(JsonError::InvalidJson { message: \"unterminated object\".to_string() }); } if b[*i] == b',' { *i += 1; continue; } if b[*i] == b'}' { *i += 1; return Ok(()); } return Err(JsonError::InvalidJson { message: \"expected ',' or '}'\".to_string() }); } }, b'[' => { if depth >= max_depth { return Err(JsonError::DepthExceeded); } *i += 1; ws(b, i); if *i < b.len() && b[*i] == b']' { *i += 1; return Ok(()); } loop { parse_val(b, i, depth + 1, max_depth)?; ws(b, i); if *i >= b.len() { return Err(JsonError::InvalidJson { message: \"unterminated array\".to_string() }); } if b[*i] == b',' { *i += 1; continue; } if b[*i] == b']' { *i += 1; return Ok(()); } return Err(JsonError::InvalidJson { message: \"expected ',' or ']'\".to_string() }); } }, b'\"' => parse_str(b, i), b'-' | b'0'..=b'9' => parse_num(b, i), _ => { if b[*i..].starts_with(b\"true\") { *i += 4; Ok(()) } else if b[*i..].starts_with(b\"false\") { *i += 5; Ok(()) } else if b[*i..].starts_with(b\"null\") { *i += 4; Ok(()) } else { Err(JsonError::InvalidJson { message: \"unexpected token\".to_string() }) } } } }");
+				rsBb.push("        parse_val(b, &mut i, 0, max_depth)?;");
+				rsBb.push("        ws(b, &mut i);");
+				rsBb.push("        if i != b.len() { return Err(JsonError::InvalidJson { message: \"trailing characters\".to_string() }); }");
+				rsBb.push("        Ok(raw_json)");
+				rsBb.push("    }");
+				rsBb.push("    pub fn decode_as<T>(doc: String) -> Result<T, JsonError> { Self::parse_json_strict(doc, 64)?; Err(JsonError::TypeMismatch { message: \"schema decoder not registered\".to_string() }) }");
 				rsBb.push("}");
 			}
 			if (needHtml) {
 				rsBb.push("#[derive(Clone, Debug, PartialEq, Default)] pub struct Html { pub tag: String, pub text: String }");
 				rsBb.push("impl Html {");
-				rsBb.push("    pub fn option(value: String, label: String) -> Self { Self { tag: \"option\".to_string(), text: format!(\"{}:{}\", value, label) } }");
-				rsBb.push("    pub fn select(value: String, _options: Vec<Html>, _on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { Self { tag: \"select\".to_string(), text: value } }");
-				rsBb.push("    pub fn select_opt(value: String, _placeholder: String, _options: Vec<Html>, _on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { Self { tag: \"select\".to_string(), text: value } }");
+				rsBb.push("    pub fn option(value: String, label: String) -> Self { Self { tag: \"option\".to_string(), text: format!(\"<option value=\\\"{}\\\">{}</option>\", value, label) } }");
+				rsBb.push("    pub fn select(value: String, options: Vec<Html>, _on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { let inner: String = options.iter().map(|o| o.text.as_str()).collect(); Self { tag: \"select\".to_string(), text: format!(\"<select value=\\\"{}\\\">{}</select>\", value, inner) } }");
+				rsBb.push("    pub fn select_opt(value: String, placeholder: String, options: Vec<Html>, _on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { let inner: String = options.iter().map(|o| o.text.as_str()).collect(); Self { tag: \"select\".to_string(), text: format!(\"<select value=\\\"{}\\\" placeholder=\\\"{}\\\">{}</select>\", value, placeholder, inner) } }");
 				rsBb.push("}");
 			}
 			sink.write("src/beep_builtins.rs", rsBb.join("\n") + "\n");

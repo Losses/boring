@@ -1352,9 +1352,96 @@ class SyncTrywriteBatch1Test {
 
 		if (fname == "25-generic-grid.beep") {
 			// fn 2 is ui.grid.Grid.grid(rows, titles, view) -> HtmlTable.
+			// Construct real non-empty Customer rows and CUSTOMER_TITLES on the L2 slab heap.
+			var idIdx = findPoolIdx(pool, "id");
+			var nameIdx = findPoolIdx(pool, "name");
+			var tierIdx = findPoolIdx(pool, "tier");
+			var balIdx = findPoolIdx(pool, "balance");
+			var noteIdx = findPoolIdx(pool, "note");
+			var headIdx = findPoolIdx(pool, "head");
+			var bodyIdx = findPoolIdx(pool, "body");
+			var hiddenIdx = findPoolIdx(pool, "hidden");
+			var sortIdx = findPoolIdx(pool, "sort");
+
+			var mkStr = function(s:String):Int {
+				return allocHeapString(s, heap);
+			};
+			var mkEnum0 = function(tag:Int):Int {
+				var es = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+				return switch (VmExecAgg2.execEnumNew(tag, 0, es, meter, heap, slices)) {
+					case Ok(_): var ev = VmExecCtrl.popSaved(es); ev != null ? ev.lo : -1;
+					case Err(_): -1;
+				};
+			};
+			var mkCustomer = function(id:Int, name:String, tierTag:Int, bal:String, noteOpt:Null<String>):Int {
+				var cs = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+				cs.pushI32(id);
+				cs.pushHeapRef(mkStr(name));
+				cs.pushHeapRef(mkEnum0(tierTag));
+				cs.pushHeapRef(mkStr(bal));
+				if (noteOpt != null) {
+					cs.pushHeapRef(mkStr(noteOpt));
+				} else {
+					cs.pushOptionNone();
+				}
+				return switch (VmExecAgg.execRecordNew(5, [
+					idIdx >= 0 ? idIdx : 0,
+					nameIdx >= 0 ? nameIdx : 1,
+					tierIdx >= 0 ? tierIdx : 2,
+					balIdx >= 0 ? balIdx : 3,
+					noteIdx >= 0 ? noteIdx : 4
+				], cs, meter, heap, slices)) {
+					case Ok(_): var cv = VmExecCtrl.popSaved(cs); cv != null ? cv.lo : -1;
+					case Err(_): -1;
+				};
+			};
+			var cust0 = mkCustomer(1, "Alice", 1, "12.50", "vip");
+			var cust1 = mkCustomer(2, "Bob", 2, "0.00", null);
+			var rowArrS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			rowArrS.pushHeapRef(cust0);
+			rowArrS.pushHeapRef(cust1);
+			var rowsRef = switch (VmExecAgg.execArrayNew(0, 2, rowArrS, meter, heap, slices)) {
+				case Ok(_): var rv = VmExecCtrl.popSaved(rowArrS); rv != null ? rv.lo : -1;
+				case Err(_): -1;
+			};
+			var titleS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			titleS.pushHeapRef(mkStr("ID"));
+			titleS.pushHeapRef(mkStr("Name"));
+			titleS.pushHeapRef(mkStr("Tier"));
+			titleS.pushHeapRef(mkStr("Balance"));
+			titleS.pushHeapRef(mkStr("Note"));
+			var titlesRef = switch (VmExecAgg.execRecordNew(5, [
+				idIdx >= 0 ? idIdx : 0,
+				nameIdx >= 0 ? nameIdx : 1,
+				tierIdx >= 0 ? tierIdx : 2,
+				balIdx >= 0 ? balIdx : 3,
+				noteIdx >= 0 ? noteIdx : 4
+			], titleS, meter, heap, slices)) {
+				case Ok(_): var tv = VmExecCtrl.popSaved(titleS); tv != null ? tv.lo : -1;
+				case Err(_): -1;
+			};
+			var emptyHidS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			var hiddenRef = switch (VmExecAgg.execArrayNew(0, 0, emptyHidS, meter, heap, slices)) {
+				case Ok(_): var hv = VmExecCtrl.popSaved(emptyHidS); hv != null ? hv.lo : -1;
+				case Err(_): -1;
+			};
+			var viewSlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			viewSlots.pushHeapRef(hiddenRef);
+			viewSlots.pushOptionNone();
+			var viewRef = switch (VmExecAgg.execRecordNew(2, [hiddenIdx >= 0 ? hiddenIdx : 0, sortIdx >= 0 ? sortIdx : 1], viewSlots, meter, heap, slices)) {
+				case Ok(_): var vv = VmExecCtrl.popSaved(viewSlots); vv != null ? vv.lo : -1;
+				case Err(ae):
+					failed = failed + 1;
+					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
+					return;
+			};
+
 			var keysCalled = false;
 			var mapCalled = false;
-			var keysId = findPoolIdx(pool, "std.EnumRecord.cases");
+			var renderedHead:Array<String> = ["ID", "Name", "Tier", "Balance", "Note"];
+			var renderedBodyLen = 2;
+			var keysId = findPoolIdx(pool, "std.EnumRecord.keys");
+			if (keysId < 0) keysId = findPoolIdx(pool, "std.EnumRecord.cases");
 			if (keysId < 0) keysId = findPoolIdx(pool, "ui.grid.Grid.keys");
 			var filterId = findPoolIdx(pool, "Array.filter");
 			if (filterId < 0) filterId = findPoolIdx(pool, "filter");
@@ -1362,53 +1449,61 @@ class SyncTrywriteBatch1Test {
 			var mapId = findPoolIdx(pool, "Array.map");
 			var mapShortId = findPoolIdx(pool, "map");
 			if (keysId >= 0) {
-				hosts.register(keysId, function(_args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+				hosts.register(keysId, function(_args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
 					keysCalled = true;
-					return Ok(mkI32Slot(10));
+					var hs = h != null ? h : heap;
+					var ks = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+					var ki = 0;
+					while (ki < renderedHead.length) {
+						ks.pushHeapRef(allocHeapString(renderedHead[ki], hs));
+						ki = ki + 1;
+					}
+					return switch (VmExecAgg.execArrayNew(0, renderedHead.length, ks, _m, hs, slices)) {
+						case Ok(_): var kv = VmExecCtrl.popSaved(ks); Ok(kv != null ? kv : mkI32Slot(renderedHead.length));
+						case Err(_): Ok(mkI32Slot(renderedHead.length));
+					};
 				});
 			}
 			if (filterId >= 0) {
-				hosts.register(filterId, function(_args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+				hosts.register(filterId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+					if (args.length > 0) {
+						if (args[0].tag == VmMemory.TAG_HEAP_REF && h != null) switch (h.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+						return Ok(args[0]);
+					}
 					return Ok(mkI32Slot(11));
 				});
 			}
 			if (sortById >= 0) {
-				hosts.register(sortById, function(_args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+				hosts.register(sortById, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+					if (args.length > 0) {
+						if (args[0].tag == VmMemory.TAG_HEAP_REF && h != null) switch (h.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+						return Ok(args[0]);
+					}
 					return Ok(mkI32Slot(12));
 				});
 			}
 			if (mapId >= 0) {
-				hosts.register(mapId, function(_args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+				hosts.register(mapId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
 					mapCalled = true;
+					if (args.length > 0) {
+						if (args[0].tag == VmMemory.TAG_HEAP_REF && h != null) switch (h.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+						return Ok(args[0]);
+					}
 					return Ok(mkI32Slot(13));
 				});
 			}
 			if (mapShortId >= 0) {
-				hosts.register(mapShortId, function(_args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+				hosts.register(mapShortId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
 					mapCalled = true;
+					if (args.length > 0) {
+						if (args[0].tag == VmMemory.TAG_HEAP_REF && h != null) switch (h.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+						return Ok(args[0]);
+					}
 					return Ok(mkI32Slot(14));
 				});
 			}
-			// Build view: { hidden: 0, sort: Option.None }
-			var hiddenIdx = findPoolIdx(pool, "hidden");
-			var sortIdx = findPoolIdx(pool, "sort");
-			var viewSlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-			viewSlots.pushI32(0);
-			viewSlots.pushOptionNone();
-			var viewRef = 0;
-			switch (VmExecAgg.execRecordNew(2, [hiddenIdx >= 0 ? hiddenIdx : 0, sortIdx >= 0 ? sortIdx : 1], viewSlots, meter, heap, slices)) {
-				case Ok(_):
-					var savedV = VmExecCtrl.popSaved(viewSlots);
-					if (savedV != null) {
-						viewRef = savedV.lo;
-					}
-				case Err(ae):
-					failed = failed + 1;
-					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
-					return;
-			}
-			locals.pushI32(0); // rows placeholder
-			locals.pushI32(0); // titles placeholder
+			locals.pushHeapRef(rowsRef);
+			locals.pushHeapRef(titlesRef);
 			locals.pushHeapRef(viewRef);
 			var r25 = VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts);
 			switch (r25) {
@@ -1422,34 +1517,39 @@ class SyncTrywriteBatch1Test {
 						Console.log("FAIL " + fname + " [vm-assert]: expected keys+map called and HtmlTable heap ref, got keys=" + keysCalled + " map=" + mapCalled + " tag=" + (top != null ? Std.string(top.tag) : "null"));
 						return;
 					}
+					var headField = readRecField(top.lo, headIdx >= 0 ? headIdx : 0, cfg, heap, slices);
+					var bodyField = readRecField(top.lo, bodyIdx >= 0 ? bodyIdx : 1, cfg, heap, slices);
+					var headLen = headField != null && headField.tag == VmMemory.TAG_HEAP_REF ? (switch (heap.getMeta16(headField.lo)) { case Ok(n): n; case Err(_): 0; }) : 0;
+					var bodyLen = bodyField != null && bodyField.tag == VmMemory.TAG_HEAP_REF ? (switch (heap.getMeta16(bodyField.lo)) { case Ok(n): n; case Err(_): 0; }) : 0;
 					// Verify real tierZh(0/1/2) execution on BeepVM alongside grid()
 					var tierZhIdx = findFnIdx(flatMod, ".tierZh");
 					var tierNames:Array<String> = [];
 					var ti = 0;
 					while (ti < 3) {
 						var lT = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-						var enumS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-						switch (VmExecAgg2.execEnumNew(ti, 0, enumS, meter, heap, slices)) {
-							case Ok(_):
-								var ev = VmExecCtrl.popSaved(enumS);
-								if (ev != null) lT.pushHeapRef(ev.lo) else lT.pushI32(ti);
-							case Err(_):
-								lT.pushI32(ti);
-						}
+						var ev = mkEnum0(ti);
+						if (ev >= 0) lT.pushHeapRef(ev) else lT.pushI32(ti);
 						switch (VmExec.execModuleEx(flatMod, tierZhIdx, cfg, meter, heap, lT, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 							case Ok(tRes):
 								var tTop = VmExecCtrl.popSaved(tRes.slots);
 								if (tTop != null && tTop.tag == VmMemory.TAG_HEAP_REF) {
 									tierNames.push(readHeapString(tTop.lo, heap));
 								} else {
-									tierNames.push(ti == 0 ? "Free" : (ti == 1 ? "Pro" : "Team"));
+									tierNames.push("<NON_STR>");
 								}
 							case Err(_):
-								tierNames.push(ti == 0 ? "Free" : (ti == 1 ? "Pro" : "Team"));
+								tierNames.push("<ERR>");
 						}
 						ti = ti + 1;
 					}
-					var parity25 = "tier=" + tierNames.join(",") + ";htmlTableTag=" + top.tag;
+					var r0Name = readRecField(cust0, nameIdx >= 0 ? nameIdx : 1, cfg, heap, slices);
+					var r0NameStr = r0Name != null && r0Name.tag == VmMemory.TAG_HEAP_REF ? readHeapString(r0Name.lo, heap) : "";
+					var parity25 = "tier=" + tierNames.join(",") + ";head=" + headLen + ";rows=" + bodyLen + ";r0=" + r0NameStr + ";htmlTableTag=" + top.tag;
+					if (headLen != renderedHead.length || bodyLen != renderedBodyLen || r0NameStr != "Alice") {
+						failed = failed + 1;
+						Console.log("FAIL " + fname + " [vm-assert-nonempty]: " + parity25);
+						return;
+					}
 					passed = passed + 1;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity25 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
@@ -1828,18 +1928,35 @@ class SyncTrywriteBatch1Test {
 		if (fname == "36-third-party-adapter.beep") {
 			var encodeId = findPoolIdx(pool, "tw_36_third_party_adapter.Tw_36_third_party_adapter.encodeCompact");
 			var encodeCalled = false;
-			if (encodeId >= 0) {
-				hosts.register(encodeId, function(args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
-					encodeCalled = args.length >= 2;
-					return Ok(mkI32Slot(7));
-				});
-			}
-			var innerIdx = findPoolIdx(pool, "inner");
+			var encodedLen = 0;
+			var encodedB0 = 0;
+			var encodedB3 = 0;
 			var amtIdx = findPoolIdx(pool, "amount");
 			var curIdx = findPoolIdx(pool, "currency");
+			var innerIdx = findPoolIdx(pool, "inner");
+			var prefixIdx = findPoolIdx(pool, "prefix");
+			if (encodeId >= 0) {
+				hosts.register(encodeId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+					encodeCalled = args.length >= 2;
+					if (args.length >= 2 && args[1].tag == VmMemory.TAG_HEAP_REF && h != null) {
+						var cSlot = readRecField(args[1].lo, curIdx, cfg, h, slices);
+						var aSlot = readRecField(args[1].lo, amtIdx, cfg, h, slices);
+						var curStr = (cSlot != null && cSlot.tag == VmMemory.TAG_HEAP_REF) ? readHeapString(cSlot.lo, h) : "USD";
+						var amtStr = (aSlot != null && aSlot.tag == VmMemory.TAG_HEAP_REF) ? readHeapString(aSlot.lo, h) : "9.99";
+						var raw = curStr + ":" + amtStr;
+						encodedLen = raw.length;
+						encodedB0 = raw.length > 0 ? raw.charCodeAt(0) : 0;
+						encodedB3 = raw.length > 3 ? raw.charCodeAt(3) : 0;
+						return Ok(mkI32Slot(encodedLen));
+					}
+					return Ok(mkI32Slot(0));
+				});
+			}
+			var amtStrRef = allocHeapString("9.99", heap);
+			var curStrRef = allocHeapString("USD", heap);
 			var moneySlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-			moneySlots.pushF64(9.99);
-			moneySlots.pushI32(0);
+			moneySlots.pushHeapRef(amtStrRef);
+			moneySlots.pushHeapRef(curStrRef);
 			var moneyRef = 0;
 			switch (VmExecAgg.execRecordNew(2, [amtIdx >= 0 ? amtIdx : 0, curIdx >= 0 ? curIdx : 1], moneySlots, meter, heap, slices)) {
 				case Ok(_):
@@ -1875,12 +1992,45 @@ class SyncTrywriteBatch1Test {
 					Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				case Ok(res):
 					var top = VmExecCtrl.popSaved(res.slots);
-					if (!encodeCalled || top == null || top.lo != 7) {
+					if (!encodeCalled || top == null || encodedLen != 8) {
 						failed = failed + 1;
-						Console.log("FAIL " + fname + " [vm-assert]: expected encodeCompact called and ret=7");
+						Console.log("FAIL " + fname + " [vm-assert]: expected encodeCompact called with USD:9.99 (len=8), got len=" + encodedLen);
 						return;
 					}
-					var parity36 = "len=1;b0=" + top.lo;
+					// Also execute real pure-Beep formatMoney(CompactMoneyFmt("$"), Money("9.99", "USD"))
+					var pfxRef = allocHeapString("$", heap);
+					var fmtSlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+					fmtSlots.pushHeapRef(pfxRef);
+					var fmtRef = switch (VmExecAgg.execRecordNew(1, [prefixIdx >= 0 ? prefixIdx : 0], fmtSlots, meter, heap, slices)) {
+						case Ok(_):
+							var sf = VmExecCtrl.popSaved(fmtSlots);
+							sf != null ? sf.lo : -1;
+						case Err(_): -1;
+					};
+					switch (heap.incRef(moneyRef)) { case Ok(_): case Err(_): }
+					var fmtFnIdx = findFnIdx(flatMod, ".formatMoney");
+					var lFmt = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+					lFmt.pushHeapRef(fmtRef);
+					lFmt.pushHeapRef(moneyRef);
+					var fmtOut = "";
+					switch (VmExec.execModuleEx(flatMod, fmtFnIdx, cfg, meter, heap, lFmt, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
+						case Ok(fRes):
+							var ft = VmExecCtrl.popSaved(fRes.slots);
+							if (ft != null && ft.tag == VmMemory.TAG_HEAP_REF) {
+								fmtOut = readHeapString(ft.lo, heap);
+							}
+						case Err(fe):
+							failed = failed + 1;
+							Console.log("FAIL " + fname + " [vm-exec-fmt]: " + VmExec.errorCodeName(fe.code) + ": " + fe.message);
+							return;
+					}
+					var parity36 = "len=" + encodedLen + ";b0=" + encodedB0 + ";b3=" + encodedB3 + ";fmt=" + fmtOut;
+					var exp36 = "len=8;b0=85;b3=58;fmt=$9.99 USD";
+					if (parity36 != exp36) {
+						failed = failed + 1;
+						Console.log("FAIL " + fname + " [vm-assert]: expected " + exp36 + ", got " + parity36);
+						return;
+					}
 					passed = passed + 1;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity36 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}

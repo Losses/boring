@@ -1225,6 +1225,10 @@ class DartLowerExpr {
 				} else if (StringTools.startsWith(fullName, "SortedTable.")) {
 					var fn = fullName.substr("SortedTable.".length);
 					CoreAst.mkExpr(ECall(TCTStaticMethod("SortedTable", fn), dArgs), dTy, span);
+				} else if (fullName == "Err" || fullName == "err") {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), dArgs), dTy, span);
+				} else if (fullName == "Ok" || fullName == "ok") {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringOk"), dArgs), dTy, span);
 				} else {
 					var resolved = resolveCallSymbol(fullName, ownership);
 					CoreAst.mkExpr(ECall(TCTFreeFunc(resolved.name, resolved.module), dArgs), dTy, span);
@@ -1624,7 +1628,12 @@ class DartLowerExpr {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "getString"), dArgs), dTy, span);
 					}
 				case "sub":
-					CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), dArgs), dTy, span);
+					if (dArgs.length == 2) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [dArgs[0], endExpr]), dTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), dArgs), dTy, span);
+					}
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};

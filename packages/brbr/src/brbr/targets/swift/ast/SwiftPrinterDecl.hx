@@ -8,9 +8,21 @@ import brbr.targets.swift.ast.SwiftExt;
 import brbr.targets.swift.ast.SwiftPrinterExpr;
 
 class SwiftPrinterDecl {
+	public static var fnTypeAliases:Map<String, Bool> = new Map();
+
 	public static function printFile(
 		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):String {
+		for (d in file.decls) {
+			switch (d) {
+				case DTypeAlias(name, _, _, target, _):
+					switch (target) {
+						case TTyFn(_, _): fnTypeAliases.set(name, true);
+						case _:
+					}
+				case _:
+			}
+		}
 		var w = new SourceWriter("  ");
 		var i = 0;
 		while (i < file.headerComments.length) {
@@ -303,6 +315,7 @@ class SwiftPrinterDecl {
 						var cfName = SwiftNameEscape.escape(cf.name);
 						var escPrefix = switch (cf.ty) {
 							case TTyFn(_, _): "@escaping ";
+							case TTyNamed(_, ln, _) if (fnTypeAliases.exists(ln)): "@escaping ";
 							case _: "";
 						};
 						ctorParams.push(cfName + ": " + escPrefix + SwiftPrinterType.printType(cf.ty));
@@ -793,6 +806,7 @@ class SwiftPrinterDecl {
 			} else {
 				switch (p.ty) {
 					case TTyFn(_, _): buf.add("@escaping ");
+					case TTyNamed(_, ln, _) if (fnTypeAliases.exists(ln)): buf.add("@escaping ");
 					case _:
 				}
 			}

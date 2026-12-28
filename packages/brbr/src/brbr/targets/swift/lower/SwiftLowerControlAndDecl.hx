@@ -47,6 +47,7 @@ typedef SwiftLowerCtx = {
  * `TStmt` / `ELambda`). Performs zero string emission.
  */
 class SwiftLowerControlAndDecl {
+	public static var canonicalStructTypedefs:Map<String, String> = new Map();
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -190,7 +191,7 @@ class SwiftLowerControlAndDecl {
 			case IDInterface(iface):
 				lowerInterface(iface, ctx);
 			case IDEnum(en):
-				[lowerEnum(en, ctx)];
+				if (SwiftLowerType.isStdResultEnum(en.fullName)) [] else [lowerEnum(en, ctx)];
 			case IDTypedef(def):
 				[lowerTypedef(def, ctx)];
 			case IDAbstract(abs):
@@ -324,6 +325,20 @@ class SwiftLowerControlAndDecl {
 		var typeParams = lowerTypeParams(def.typeParams, ctx);
 		switch (def.target) {
 			case TAnon(_, anonFields) if (anonFields.length > 0):
+				var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
+				var existingCanon = canonicalStructTypedefs.get(sig);
+				if (existingCanon != null && existingCanon != def.name) {
+					return DTypeAlias(
+						def.name,
+						vis,
+						typeParams,
+						CoreAst.namedType(existingCanon, existingCanon, []),
+						def.span
+					);
+				}
+				if (existingCanon == null) {
+					canonicalStructTypedefs.set(sig, def.name);
+				}
 				var fields = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 				var i = 0;
 				while (i < anonFields.length) {

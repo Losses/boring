@@ -218,7 +218,19 @@ class DartAstPasses {
 		}
 		var outStatics = new Array<TField<DartStmtExt, DartExprExt, DartTyExt>>();
 		for (s in decl.statics) {
-			outStatics.push(transformField(s, false));
+			var tf = transformField(s, true);
+			if (tf.init != null && tf.mutability == TMVar && isPureConstScalar(tf.init) && StringTools.startsWith(tf.name, "DEFAULT_")) {
+				tf = {
+					name: tf.name,
+					ty: tf.ty,
+					visibility: tf.visibility,
+					mutability: TMConst,
+					isStatic: tf.isStatic,
+					init: tf.init,
+					span: tf.span
+				};
+			}
+			outStatics.push(tf);
 		}
 		var outStaticMethods = new Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>();
 		for (sm in decl.staticMethods) {
@@ -330,6 +342,23 @@ class DartAstPasses {
 			var nextStmt = switch (stmt) {
 				case SLocal(name, ty, mutability, init, span):
 					var outInit = init != null ? transformExpr(init, scope, promoted) : null;
+					if (outInit != null && ty != null) {
+						var targetIsFloat = switch (ty) {
+							case TTyFloat(_, _): true;
+							case _: false;
+						};
+						var initIsInt = switch (outInit.ty) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+							case _: false;
+						};
+						if (targetIsFloat && initIsInt) {
+							outInit = CoreAst.mkExpr(
+								ECall(TCTMethod(outInit, "toDouble"), []),
+								ty,
+								outInit.span
+							);
+						}
+					}
 					removeName(promoted, name);
 					binding = {name: name, assigned: false, nullable: ty != null && isNullableDartTy(ty)};
 					scope.push(binding);
@@ -558,6 +587,34 @@ class DartAstPasses {
 				var outArgs = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
 				for (arg in args) {
 					outArgs.push(transformExpr(arg, scope, promoted));
+				}
+				switch (outTarget) {
+					case TCTStaticMethod("runtime", "BoringOk") if (outArgs.length == 1):
+						switch [expr.ty, outArgs[0].kind] {
+							case [TTyNamed(_, local, targs), ERecordLit(rn, rfields)]
+								if ((local == "BoringResult" || local == "Result") && targs.length == 2 && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+								switch (targs[0]) {
+									case TTyNamed(_, okName, _) if (okName != rn):
+										outArgs[0] = CoreAst.mkExpr(ERecordLit(okName, rfields), targs[0], outArgs[0].span);
+									case _:
+								}
+							case [TTyResult(okTy, _), ERecordLit(rn, rfields)]
+								if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+								switch (okTy) {
+									case TTyNamed(_, okName, _) if (okName != rn):
+										outArgs[0] = CoreAst.mkExpr(ERecordLit(okName, rfields), okTy, outArgs[0].span);
+									case _:
+								}
+							case _:
+						}
+					case TCTMethod(recv, "add") if (outArgs.length == 1):
+						switch [recv.ty, outArgs[0].kind] {
+							case [TTyArray(TTyNamed(_, elemName, _), _), ERecordLit(rn, rfields)]
+								if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && elemName != rn):
+								outArgs[0] = CoreAst.mkExpr(ERecordLit(elemName, rfields), TTyNamed(elemName, elemName, []), outArgs[0].span);
+							case _:
+						}
+					case _:
 				}
 				ECall(outTarget, outArgs);
 			case EUnary(op, operand):

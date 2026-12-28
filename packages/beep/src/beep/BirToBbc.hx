@@ -212,6 +212,7 @@ class BirToBbc {
 	var fnIndexByName:HashMap<String, Int>;
 	var fnSigSlotByIdx:Array<Int>;
 	var classByName:HashMap<String, IrClassDecl>;
+	var ifaceByName:HashMap<String, IrClassDecl>;
 	var enumCtorTagByName:HashMap<String, Int>;
 	var nextFnPreIdx:Int;
 	var nextTempVarId:Int;
@@ -259,6 +260,7 @@ class BirToBbc {
 		this.fnIndexByName = new HashMap<String, Int>();
 		this.fnSigSlotByIdx = [];
 		this.classByName = new HashMap<String, IrClassDecl>();
+		this.ifaceByName = new HashMap<String, IrClassDecl>();
 		this.enumCtorTagByName = new HashMap<String, Int>();
 		this.nextFnPreIdx = 0;
 		this.nextTempVarId = -100000;
@@ -421,6 +423,12 @@ class BirToBbc {
 						si = si + 1;
 					}
 				case IDInterface(iface):
+					if (!ifaceByName.exists(iface.fullName)) {
+						ifaceByName.set(iface.fullName, iface);
+					}
+					if (!ifaceByName.exists(iface.name)) {
+						ifaceByName.set(iface.name, iface);
+					}
 					var fi = 0;
 					while (fi < iface.fields.length) {
 						var f = iface.fields[fi];
@@ -1379,6 +1387,8 @@ class BirToBbc {
 		switch (recv.kind) {
 			case ETypeExpr(fullName):
 				return fullName;
+			case EField(_, fname, true) if (isBuiltinHostTypeName(fname)):
+				return fname;
 			case _:
 		}
 		return switch (recv.ty) {
@@ -1409,108 +1419,46 @@ class BirToBbc {
 		return false;
 	}
 
-	static function isStdlibHostMethod(name:String):Bool {
-		return name == "push"
-			|| name == "freeze"
-			|| name == "length"
-			|| name == "fromInt"
-			|| name == "from"
-			|| name == "tryFrom"
-			|| name == "writer"
-			|| name == "bytes"
-			|| name == "u8"
-			|| name == "u16le"
-			|| name == "u32le"
-			|| name == "f32le"
-			|| name == "f64le"
-			|| name == "utf8"
-			|| name == "utf8ByteLength"
-			|| name == "writtenView"
-			|| name == "finish"
-			|| name == "sliceView"
-			|| name == "u32leAt"
-			|| name == "fromView"
-			|| name == "fromBytes"
-			|| name == "of"
-			|| name == "toI32Checked"
-			|| name == "utf16ToCodePointOffset"
-			|| name == "codePointAt"
-			|| name == "find"
-			|| name == "setScale"
-			|| name == "parse"
-			|| name == "okOr"
-			|| name == "mapErr"
-			|| name == "toF32"
-			|| name == "unwrapOr"
-			|| name == "map"
-			|| name == "mapWithIndex"
-			|| name == "andThen"
-			|| name == "fromName"
-			|| name == "cases"
-			|| name == "fromKeys"
-			|| name == "option"
-			|| name == "select"
-			|| name == "toString"
-			|| name == "toText"
-			|| name == "wireName"
-			|| name == "compare"
-			|| name == "ordinal"
-			|| name == "filter"
-			|| name == "contains"
-			|| name == "sortBy"
-			|| name == "parseJsonStrict"
-			|| name == "decodeAs"
-			|| name == "keys"
-			|| name == "fromUtf8"
-			|| name == "checkedAdd"
-			|| name == "checkedSub"
-			|| name == "checkedMul"
-			|| name == "checkedDiv"
-			|| name == "checkedRem"
-			|| name == "checkedNeg"
-			|| name == "checkedAbs"
-			|| name == "divExact"
-			|| name == "div"
-			|| name == "add"
-			|| name == "sub"
-			|| name == "mul"
-			|| name == "rem"
-			|| name == "insert"
-			|| name == "get"
-			|| name == "set"
-			|| name == "remove"
-			|| name == "append"
-			|| name == "advanceOf"
-			|| name == "recordLine"
-			|| name == "toLowerAscii"
-			|| name == "toLowerCase"
-			|| name == "trim"
-			|| name == "read"
-			|| name == "monotonic"
-			|| name == "now"
-			|| name == "loadBbc"
-			|| name == "instantiateSession"
-			|| name == "meta"
-			|| name == "id"
-			|| name == "shutdown"
-			|| name == "handleEvent"
-			|| name == "postJson"
-			|| name == "encodeJson"
-			|| name == "sliceCopy"
-			|| name == "lookupOrder"
-			|| name == "toSearchText"
-			|| name == "toF64"
-			|| name == "join"
-			|| name == "fields"
-			|| name == "sha256First16"
-			|| name == "sha256First16Pair"
-			|| name == "sha256First16Triple"
-			|| name == "splitText"
-			|| name == "isEmpty"
-			|| name == "stripPrefix"
-			|| name == "loadOrReload"
-			|| name == "dispatchJson"
-			|| name == "new";
+	static function isBuiltinHostTypeName(n:String):Bool {
+		return StringTools.startsWith(n, "std.")
+			|| n == "Array" || n == "MutArray" || n == "String" || n == "Bytes" || n == "BytesView" || n == "ByteWriter" || n == "ByteReader"
+			|| n == "Decimal128" || n == "Decimal"
+			|| n == "IntOps" || n == "Int64Ops" || n == "UIntOps" || n == "Float32Ops" || n == "Float64Ops"
+			|| n == "Float" || n == "Float32" || n == "Float64" || n == "Int" || n == "Int32" || n == "Int64"
+			|| n == "Int32Array" || n == "Float32Array" || n == "Map" || n == "HashMap" || n == "Set"
+			|| n == "Result" || n == "Option" || n == "Fs" || n == "Clock" || n == "Path"
+			|| n == "Json" || n == "Html" || n == "EnumRecord";
+	}
+
+	function isSymbolTableHostCall(recv:IrExpr, recvName:Null<String>, fieldName:String, qualName:String):Bool {
+		if (isExtraHostFn(fieldName, qualName)) return true;
+		if (recvName != null) {
+			if (StringTools.startsWith(recvName, "std.")) return true;
+			var cls = classByName.get(recvName);
+			if (cls != null && cls.isExtern) return true;
+			if (ifaceByName.exists(recvName)) return false;
+			if (isBuiltinHostTypeName(recvName)) return true;
+		}
+		var checkTy:IrType = switch (recv.ty) {
+			case TTypeRef(inner): inner;
+			case _: recv.ty;
+		};
+		return switch (checkTy) {
+			case TInterface(_, _):
+				false;
+			case TString | TArray(_, _) | TBytes | TInt(_) | TFloat(_) | TBool:
+				true;
+			case TClass(n, _):
+				var cls = classByName.get(n);
+				if (cls != null && cls.isExtern) return true;
+				isBuiltinHostTypeName(n);
+			case TEnum(_, _):
+				true;
+			case TAbstract(_, _, _):
+				true;
+			case _:
+				false;
+		};
 	}
 
 	function lowerCall(callee:IrExpr, args:Array<IrExpr>, span:IrSpan, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
@@ -1599,7 +1547,7 @@ class BirToBbc {
 					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, "length"));
 					return;
 				}
-				if ((isStdlibHostMethod(fieldName) || isExtraHostFn(fieldName, qualName)) && !fnIndexByName.exists(qualName)) {
+				if (isSymbolTableHostCall(recv, recvName, fieldName, qualName) && !fnIndexByName.exists(qualName)) {
 					var hostId = internPool(qualName);
 					lowerExpr(recv, code, allocSlot, loopDepth);
 					var bai = 0;

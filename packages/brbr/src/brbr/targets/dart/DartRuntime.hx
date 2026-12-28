@@ -120,6 +120,12 @@ final class BoringErr<T, E> extends BoringResult<T, E> {
   const BoringErr(this.error);
 }
 
+extension BoringUint8ListBlitExt on Uint8List {
+  void blit(int pos, Uint8List src, int srcPos, int len) {
+    setRange(pos, pos + len, src, srcPos);
+  }
+}
+
 /// Materializes a zero-allocation Result-returning call into BoringResult.
 /// Catches only BoringThrownErr so unrelated Dart Errors propagate untouched.
 BoringResult<T, E> boringCapture<T, E>(T Function() fn) {

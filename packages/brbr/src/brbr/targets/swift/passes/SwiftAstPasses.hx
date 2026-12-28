@@ -714,7 +714,7 @@ class SwiftAstPasses {
 
 	static function isMutatableInoutTType(ty:TType<SwiftTyExt>):Bool {
 		return switch (ty) {
-			case TTyArray(_): true;
+			case TTyArray(_) | TTyScalar(TSBytes): true;
 			case TTyNamed(fullName, localName, _):
 				localName == "Dictionary"
 				|| fullName == "std.HashMap"
@@ -722,6 +722,11 @@ class SwiftAstPasses {
 				|| fullName == "haxe.ds.StringMap"
 				|| fullName == "haxe.ds.IntMap"
 				|| fullName == "haxe.ds.ObjectMap"
+				|| fullName == "haxe.io.Bytes"
+				|| fullName == "std.Bytes"
+				|| fullName == "std.bytes.Bytes"
+				|| localName == "Bytes"
+				|| localName == "[UInt8]"
 				|| valueTypeNames.indexOf(localName) >= 0;
 			case TTyExt(STInOut(inner)): isMutatableInoutTType(inner);
 			case _: false;
@@ -1451,15 +1456,55 @@ class SwiftAstPasses {
 						changed ? CoreAst.mkExpr(EArrayLit(outElems), expr.ty, expr.span) : expr;
 					case _: expr;
 				}
-			case ECall(TCTClosure({kind: EQualifiedIdent("", "success")}), args) if (args.length == 1):
-				switch (unwrapped) {
-					case TTyResult(okTy, _):
-						var na = retargetExprToType(args[0], okTy);
-						na != args[0] ? CoreAst.mkExpr(ECall(TCTClosure({kind: EQualifiedIdent("", "success"), ty: expr.ty, span: expr.span}), [na]), expr.ty, expr.span) : expr;
-					case _: expr;
+			case ECall(TCTClosure({kind: EQualifiedIdent("", ctor)}), args) if (args.length == 1 && (ctor == "success" || ctor == "ok")):
+				var okTy:Null<TType<SwiftTyExt>> = switch (unwrapped) {
+					case TTyResult(ok, _): ok;
+					case TTyNamed(_, _, params) if (isResultType(unwrapped) && params.length >= 1): params[0];
+					case _: null;
+				};
+				if (okTy != null) {
+					var na = retargetExprToType(args[0], okTy);
+					na != args[0] ? CoreAst.mkExpr(ECall(TCTClosure({kind: EQualifiedIdent("", ctor), ty: expr.ty, span: expr.span}), [na]), expr.ty, expr.span) : expr;
+				} else {
+					expr;
 				}
 			case _: expr;
 		};
+	}
+
+	static function retargetStmtsToType(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		targetTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			var isLast = i == stmts.length - 1;
+			out.push(switch (s) {
+				case SReturn(v, sp) if (v != null):
+					SReturn(retargetExprToType(v, targetTy), sp);
+				case SExpr(v, sp) if (isLast):
+					SExpr(retargetExprToType(v, targetTy), sp);
+				case SBlock(body, sp):
+					SBlock(retargetStmtsToType(body, targetTy), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, retargetStmtsToType(tb, targetTy), eb != null ? retargetStmtsToType(eb, targetTy) : null, sp);
+				case SSwitch(subj, arms, def, sp):
+					var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+					for (a in arms) {
+						outArms.push({pattern: a.pattern, guard: a.guard, body: retargetStmtsToType(a.body, targetTy)});
+					}
+					SSwitch(subj, outArms, def != null ? retargetStmtsToType(def, targetTy) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, retargetStmtsToType(b, targetTy), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(retargetStmtsToType(b, targetTy), c, sp);
+				case _: s;
+			});
+			i = i + 1;
+		}
+		return out;
 	}
 
 	static function inferFinalClasses(
@@ -3219,7 +3264,17 @@ class SwiftAstPasses {
 								);
 								thenShadows.push(SLocal(nm, innerTy, TMLet, unwrapInit, span));
 							} else if (!stmtsAssignNull(thenBranch, nm)) {
-								ternaryUnwrapNames.push({name: nm, innerTy: innerTy});
+								if (isMutatableInoutTType(innerTy)) {
+									narrowedNames.push(nm);
+									var unwrapInit = CoreAst.mkExpr(
+										EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent(nm), CoreAst.nullableType(innerTy), span))),
+										innerTy,
+										span
+									);
+									thenShadows.push(SLocal(nm, innerTy, TMVar, unwrapInit, span));
+								} else {
+									ternaryUnwrapNames.push({name: nm, innerTy: innerTy});
+								}
 							}
 						}
 					}
@@ -3234,7 +3289,16 @@ class SwiftAstPasses {
 					while (ternaryUnwrapNames.length > savedThenMutUnwrap) ternaryUnwrapNames.pop();
 					while (narrowedNames.length > savedThenNarrow) narrowedNames.pop();
 					if (thenShadows.length > 0) {
-						outThen = thenShadows.concat(outThen);
+						var upgraded = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+						for (sh in thenShadows) {
+							switch (sh) {
+								case SLocal(sn, sty, TMLet, sinit, ssp) if (stmtsMutateParam(outThen, sn)):
+									upgraded.push(SLocal(sn, sty, TMVar, sinit, ssp));
+								case _:
+									upgraded.push(sh);
+							}
+						}
+						outThen = upgraded.concat(outThen);
 					}
 					var outElse:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = null;
 					if (elseBranch != null) {
@@ -4106,6 +4170,10 @@ class SwiftAstPasses {
 						}
 					}
 				}
+				if (isResultType(expr.ty)) {
+					outStmts = retargetStmtsToType(outStmts, expr.ty);
+					if (outTail != null) outTail = retargetExprToType(outTail, expr.ty);
+				}
 				var blockFloat = extractFloatTy(expr.ty);
 				if (blockFloat != null) {
 					outStmts = widenBlockReturnsToFloat(outStmts, blockFloat);
@@ -4273,6 +4341,7 @@ class SwiftAstPasses {
 				| "addBytes"
 				| "push"
 				| "set"
+				| "blit"
 				| "remove"
 				| "removeAll"
 				| "removeFirst"
@@ -4308,7 +4377,22 @@ class SwiftAstPasses {
 		}
 	}
 
-	static function isFailureReturnExpr(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+	static function isResultTType(ty:Null<TType<SwiftTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyResult(_, _): true;
+			case TTyNamed(_, localName, _): localName == "Result";
+			case _: false;
+		};
+	}
+
+	static function isFailureReturnExpr(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		?expectedTy:Null<TType<SwiftTyExt>>
+	):Bool {
+		if (expectedTy != null && !isResultTType(expectedTy) && isResultTType(expr.ty)) {
+			return true;
+		}
 		return switch (expr.kind) {
 			case ECall(TCTClosure(target), _):
 				switch (target.kind) {
@@ -4319,21 +4403,24 @@ class SwiftAstPasses {
 		};
 	}
 
-	static function stmtsHaveFailureReturn(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+	static function stmtsHaveFailureReturn(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		?expectedTy:Null<TType<SwiftTyExt>>
+	):Bool {
 		for (s in stmts) {
 			switch (s) {
-				case SReturn(val, _) if (val != null && isFailureReturnExpr(val)):
+				case SReturn(val, _) if (val != null && isFailureReturnExpr(val, expectedTy)):
 					return true;
 				case SSwitch(_, arms, defArm, _):
 					for (a in arms) {
-						if (stmtsHaveFailureReturn(a.body)) return true;
+						if (stmtsHaveFailureReturn(a.body, expectedTy)) return true;
 					}
-					if (defArm != null && stmtsHaveFailureReturn(defArm)) return true;
+					if (defArm != null && stmtsHaveFailureReturn(defArm, expectedTy)) return true;
 				case SIf(_, tBody, eBody, _):
-					if (stmtsHaveFailureReturn(tBody)) return true;
-					if (eBody != null && stmtsHaveFailureReturn(eBody)) return true;
+					if (stmtsHaveFailureReturn(tBody, expectedTy)) return true;
+					if (eBody != null && stmtsHaveFailureReturn(eBody, expectedTy)) return true;
 				case SBlock(inner, _):
-					if (stmtsHaveFailureReturn(inner)) return true;
+					if (stmtsHaveFailureReturn(inner, expectedTy)) return true;
 				case _:
 			}
 		}
@@ -4348,7 +4435,7 @@ class SwiftAstPasses {
 		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (s in stmts) {
 			out.push(switch (s) {
-				case SReturn(val, sp) if (val != null && !isFailureReturnExpr(val)):
+				case SReturn(val, sp) if (val != null && !isFailureReturnExpr(val, tmpTy)):
 					SAssign(CoreAst.mkExpr(EIdent(tmpName), tmpTy, sp), null, val, sp);
 				case SBlock(inner, sp):
 					SBlock(rewriteSwitchReturnsToAssign(inner, tmpName, tmpTy), sp);
@@ -4385,10 +4472,15 @@ class SwiftAstPasses {
 		prefix:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var newKind:TExprKind<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = switch (expr.kind) {
-			case EBlockExpr(stmts, tail) if (tail == null && stmts.length == 1 && stmtsHaveFailureReturn(stmts)):
-				var sw = stmts[0];
+			case EBlockExpr(stmts, tail) if (tail == null && stmts.length >= 1 && !isResultTType(expr.ty) && stmtsHaveFailureReturn(stmts, expr.ty)):
+				var sw = stmts[stmts.length - 1];
 				switch (sw) {
 					case SSwitch(subj, arms, defArm, sp):
+						var si = 0;
+						while (si < stmts.length - 1) {
+							prefix.push(stmts[si]);
+							si = si + 1;
+						}
 						var hSubj = hoistExpr(subj, prefix);
 						var tmpName = "__boring_try_" + Std.string(hoistCounter);
 						hoistCounter = hoistCounter + 1;

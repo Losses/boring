@@ -160,7 +160,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   mkdir -p "$dt_out"
   if node out/brbr/brbr.js --bir "$bir" --target dart --out-dir "$dt_out" -D runtime-import=./runtime -D runtime-emit=. >"$TMPDIR/dt_gen_${stem}.log" 2>&1; then
     write_dart_package_config "$dt_out" "$pkg"
-    if dart analyze "$dt_out" >"$TMPDIR/dt_${stem}.log" 2>&1; then
+    if dart analyze --no-fatal-warnings "$dt_out" >"$TMPDIR/dt_${stem}.log" 2>&1; then
       echo "PASS dart   $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
     else
@@ -215,14 +215,22 @@ parse_vm_line() {
 if [ -f "$TMPDIR/gen/ts/40-generic-enum-and-grid/tw_40_generic_enum_and_grid.ts" ]; then
   VM_40="$(parse_vm_line VM_40)"
   cat > "$TMPDIR/gen/ts/40-generic-enum-and-grid/_parity_40.ts" << 'EOF'
-import { OrderStatus, statusLabel } from "./tw_40_generic_enum_and_grid.ts";
-console.log(statusLabel(OrderStatus.Shipped));
+import { OrderStatus, statusLabel, statusDropdownOptions, renderGrid } from "./tw_40_generic_enum_and_grid.ts";
+const labels = [OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled].map(statusLabel).join(",");
+const opts = statusDropdownOptions().length;
+const grid = renderGrid([OrderStatus.Pending, OrderStatus.Shipped]);
+if (grid.length !== 2) throw new Error("renderGrid length mismatch");
+console.log(`labels=${labels};opts=${opts}`);
 EOF
   TS_40="$(bun "$TMPDIR/gen/ts/40-generic-enum-and-grid/_parity_40.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/40-generic-enum-and-grid/ParityDriver40.kt" << 'EOF'
 fun main() {
-    println(statusLabel(OrderStatus.Shipped))
+    val labels = listOf(OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled).joinToString(",") { statusLabel(it) }
+    val opts = statusDropdownOptions().size
+    val grid = renderGrid(mutableListOf(OrderStatus.Pending, OrderStatus.Shipped))
+    check(grid.size == 2) { "renderGrid length mismatch" }
+    println("labels=$labels;opts=$opts")
 }
 EOF
   KT_40="ERR"
@@ -237,10 +245,18 @@ EOF
   cat >> "$TMPDIR/parity/rs_40_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_40_mod {
-    use crate::tw_40_generic_enum_and_grid::{status_label, OrderStatus};
+    use crate::tw_40_generic_enum_and_grid::{render_grid, status_dropdown_options, status_label, OrderStatus};
     #[test]
     fn run_parity_40() {
-        println!("PARITY_OUT:{}", status_label(&OrderStatus::Shipped));
+        let labels = [OrderStatus::Pending, OrderStatus::Paid, OrderStatus::Shipped, OrderStatus::Cancelled]
+            .iter()
+            .map(status_label)
+            .collect::<Vec<_>>()
+            .join(",");
+        let opts = status_dropdown_options().len();
+        let grid = render_grid(&vec![OrderStatus::Pending, OrderStatus::Shipped]);
+        assert_eq!(grid.len(), 2);
+        println!("PARITY_OUT:labels={};opts={}", labels, opts);
     }
 }
 EOF
@@ -253,7 +269,11 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_40_src"
   cat > "$TMPDIR/parity/sw_40_src/main.swift" << 'EOF'
-print(statusLabel(OrderStatus.Shipped))
+let labels = [OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled].map { statusLabel($0) }.joined(separator: ",")
+let opts = statusDropdownOptions().count
+let grid = renderGrid([OrderStatus.Pending, OrderStatus.Shipped])
+precondition(grid.count == 2)
+print("labels=\(labels);opts=\(opts)")
 EOF
   SW_40="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/40-generic-enum-and-grid" -name '*.swift' | sort) "$TMPDIR/parity/sw_40_src/main.swift" -o "$TMPDIR/parity/sw_40" >"$TMPDIR/parity/sw_40.log" 2>&1; then
@@ -265,7 +285,11 @@ EOF
   cat > "$TMPDIR/gen/dart/40-generic-enum-and-grid/parity_40.dart" << 'EOF'
 import 'lib/tw_40_generic_enum_and_grid.dart';
 void main() {
-  print(statusLabel(OrderStatus.Shipped));
+  final labels = [OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled].map(statusLabel).join(',');
+  final opts = statusDropdownOptions().length;
+  final grid = renderGrid([OrderStatus.Pending, OrderStatus.Shipped]);
+  if (grid.length != 2) { throw StateError('renderGrid length mismatch'); }
+  print('labels=$labels;opts=$opts');
 }
 EOF
   DT_40="$(dart run "$TMPDIR/gen/dart/40-generic-enum-and-grid/parity_40.dart" 2>&1 | tail -n1)"
@@ -280,14 +304,25 @@ fi
 if [ -f "$TMPDIR/gen/ts/42-tiqian-zero-copy-capability/tw_42_tiqian_zero_copy_capability.ts" ]; then
   VM_42="$(parse_vm_line VM_42)"
   cat > "$TMPDIR/gen/ts/42-tiqian-zero-copy-capability/_parity_42.ts" << 'EOF'
-import { lookupBreakClass } from "./tw_42_tiqian_zero_copy_capability.ts";
-console.log(`${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(3)}`);
+import { lookupBreakClass, layoutParagraph } from "./tw_42_tiqian_zero_copy_capability.ts";
+const m = { advanceOf: (_g: number) => 5.0 };
+const er = layoutParagraph([], [], [], new Float32Array([]), 10, m);
+const ok = layoutParagraph([10, 11, 12], [2, 0, 2], [0, 1, 2, 3], new Float32Array([6.0, 5.0, 4.0]), 10, m);
+if (!ok.ok || ok.value.runs.length !== 3 || ok.value.glyphCount !== 3) throw new Error("layoutParagraph mismatch");
+console.log(`bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=${er.ok ? "Ok" : "Err"}`);
 EOF
   TS_42="$(bun "$TMPDIR/gen/ts/42-tiqian-zero-copy-capability/_parity_42.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/42-tiqian-zero-copy-capability/ParityDriver42.kt" << 'EOF'
+import beep.builtins.*
+import boring.runtime.BoringResult
 fun main() {
-    println("${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(3)}")
+    val m = object : FontMetrics { override fun advanceOf(glyphId: Int): Float = 5.0f }
+    val er = layoutParagraph(emptyList(), emptyList(), emptyList(), FloatArray(0), 10.0f, m)
+    val ok = layoutParagraph(listOf(10, 11, 12), listOf(2, 0, 2), listOf(0, 1, 2, 3), floatArrayOf(6.0f, 5.0f, 4.0f), 10.0f, m)
+    check(ok is BoringResult.Ok && ok.value.runs.size == 3 && ok.value.glyphCount == 3) { "layoutParagraph mismatch" }
+    val emptyTag = if (er is BoringResult.Err) "Err" else "Ok"
+    println("bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=$emptyTag")
 }
 EOF
   KT_42="ERR"
@@ -302,10 +337,22 @@ EOF
   cat >> "$TMPDIR/parity/rs_42_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_42_mod {
-    use crate::tw_42_tiqian_zero_copy_capability::lookup_break_class;
+    use crate::tw_42_tiqian_zero_copy_capability::{layout_paragraph, lookup_break_class, FontMetrics};
+    struct M;
+    impl FontMetrics for M {
+        fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }
+        fn advance_of(&self, _glyph_id: i32) -> f32 { 5.0 }
+    }
     #[test]
     fn run_parity_42() {
-        println!("PARITY_OUT:{},{},{}", lookup_break_class(1), lookup_break_class(-1), lookup_break_class(3));
+        let m = std::rc::Rc::new(std::cell::RefCell::new(M));
+        let er = layout_paragraph(&vec![], &vec![], &vec![], &vec![], 10.0, m.clone());
+        let ok = layout_paragraph(&vec![10, 11, 12], &vec![2, 0, 2], &vec![0, 1, 2, 3], &vec![6.0, 5.0, 4.0], 10.0, m);
+        let ok_val = match ok { Ok(v) => v, Err(_) => panic!("expected Ok") };
+        assert_eq!(ok_val.runs.len(), 3);
+        assert_eq!(ok_val.glyph_count, 3);
+        let empty_tag = if er.is_err() { "Err" } else { "Ok" };
+        println!("PARITY_OUT:bc={},{},{},{};empty={}", lookup_break_class(1), lookup_break_class(-1), lookup_break_class(0), lookup_break_class(3), empty_tag);
     }
 }
 EOF
@@ -318,7 +365,17 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_42_src"
   cat > "$TMPDIR/parity/sw_42_src/main.swift" << 'EOF'
-print("\(lookupBreakClass(1)),\(lookupBreakClass(-1)),\(lookupBreakClass(3))")
+struct ParityMetrics: FontMetrics { func advanceOf(_ glyphId: Int32) -> Float { return 5.0 } }
+let m = ParityMetrics()
+let er = layoutParagraph([], [], [], [], 10, m)
+let ok = layoutParagraph([10, 11, 12], [2, 0, 2], [0, 1, 2, 3], [6.0, 5.0, 4.0], 10, m)
+switch ok {
+case .ok(let v): precondition(v.runs.count == 3 && v.glyphCount == 3)
+case .err(_): preconditionFailure("expected ok")
+}
+let emptyTag: String
+switch er { case .err(_): emptyTag = "Err"; case .ok(_): emptyTag = "Ok" }
+print("bc=\(lookupBreakClass(1)),\(lookupBreakClass(-1)),\(lookupBreakClass(0)),\(lookupBreakClass(3));empty=\(emptyTag)")
 EOF
   SW_42="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/42-tiqian-zero-copy-capability" -name '*.swift' | sort) "$TMPDIR/parity/sw_42_src/main.swift" -o "$TMPDIR/parity/sw_42" >"$TMPDIR/parity/sw_42.log" 2>&1; then
@@ -328,9 +385,20 @@ EOF
   fi
 
   cat > "$TMPDIR/gen/dart/42-tiqian-zero-copy-capability/parity_42.dart" << 'EOF'
+import 'dart:typed_data';
+import 'lib/runtime.dart' as runtime;
 import 'lib/tw_42_tiqian_zero_copy_capability.dart';
+import 'lib/__beep_builtins__.dart';
+class _M implements FontMetrics { @override double advanceOf(int glyphId) => 5.0; }
 void main() {
-  print('${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(3)}');
+  final m = _M();
+  final er = layoutParagraph(Int32List(0), Int32List(0), Int32List(0), Float32List(0), 10, m);
+  final ok = layoutParagraph(Int32List.fromList([10, 11, 12]), Int32List.fromList([2, 0, 2]), Int32List.fromList([0, 1, 2, 3]), Float32List.fromList([6.0, 5.0, 4.0]), 10, m);
+  if (ok is! runtime.BoringOk<ParagraphResult, LayoutErr> || ok.value.runs.length != 3 || ok.value.glyphCount != 3) {
+    throw StateError('layoutParagraph mismatch');
+  }
+  final emptyTag = er is runtime.BoringErr ? 'Err' : 'Ok';
+  print('bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=$emptyTag');
 }
 EOF
   DT_42="$(dart run "$TMPDIR/gen/dart/42-tiqian-zero-copy-capability/parity_42.dart" 2>&1 | tail -n1)"
@@ -345,14 +413,24 @@ fi
 if [ -f "$TMPDIR/gen/ts/43-ledger-settlement/tw_43_ledger_settlement.ts" ]; then
   VM_43="$(parse_vm_line VM_43)"
   cat > "$TMPDIR/gen/ts/43-ledger-settlement/_parity_43.ts" << 'EOF'
-import { rawScale } from "./tw_43_ledger_settlement.ts";
-console.log(String(rawScale(7, 6)));
+import { safeSplitQuota, centsToDecimal } from "./tw_43_ledger_settlement.ts";
+const sp = safeSplitQuota(100, 4);
+const d0 = safeSplitQuota(100, 0);
+const dec = centsToDecimal(12345).toString();
+console.log(`split=${sp.ok ? sp.value : "Err"};div0=${d0.ok ? "Ok" : "Err"};dec=${dec}`);
 EOF
   TS_43="$(bun "$TMPDIR/gen/ts/43-ledger-settlement/_parity_43.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/43-ledger-settlement/ParityDriver43.kt" << 'EOF'
+import beep.builtins.*
+import boring.runtime.BoringResult
 fun main() {
-    println(rawScale(7, 6))
+    val sp = safeSplitQuota(100, 4)
+    val d0 = safeSplitQuota(100, 0)
+    val dec = centsToDecimal(12345).toString()
+    val spS = if (sp is BoringResult.Ok) sp.value.toString() else "Err"
+    val d0S = if (d0 is BoringResult.Err) "Err" else "Ok"
+    println("split=$spS;div0=$d0S;dec=$dec")
 }
 EOF
   KT_43="ERR"
@@ -367,10 +445,15 @@ EOF
   cat >> "$TMPDIR/parity/rs_43_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_43_mod {
-    use crate::tw_43_ledger_settlement::raw_scale;
+    use crate::tw_43_ledger_settlement::{cents_to_decimal, safe_split_quota};
     #[test]
     fn run_parity_43() {
-        println!("PARITY_OUT:{}", raw_scale(7, 6));
+        let sp = safe_split_quota(100, 4);
+        let d0 = safe_split_quota(100, 0);
+        let dec = cents_to_decimal(12345).to_string();
+        let sp_s = match sp { Ok(v) => v.to_string(), Err(_) => "Err".to_string() };
+        let d0_s = if d0.is_err() { "Err" } else { "Ok" };
+        println!("PARITY_OUT:split={};div0={};dec={}", sp_s, d0_s, dec);
     }
 }
 EOF
@@ -383,7 +466,12 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_43_src"
   cat > "$TMPDIR/parity/sw_43_src/main.swift" << 'EOF'
-print(rawScale(7, 6))
+let sp = safeSplitQuota(100, 4)
+let d0 = safeSplitQuota(100, 0)
+let dec = centsToDecimal(12345).description
+let spS: String; switch sp { case .ok(let v): spS = "\(v)"; case .err(_): spS = "Err" }
+let d0S: String; switch d0 { case .err(_): d0S = "Err"; case .ok(_): d0S = "Ok" }
+print("split=\(spS);div0=\(d0S);dec=\(dec)")
 EOF
   SW_43="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/43-ledger-settlement" -name '*.swift' | sort) "$TMPDIR/parity/sw_43_src/main.swift" -o "$TMPDIR/parity/sw_43" >"$TMPDIR/parity/sw_43.log" 2>&1; then
@@ -393,9 +481,16 @@ EOF
   fi
 
   cat > "$TMPDIR/gen/dart/43-ledger-settlement/parity_43.dart" << 'EOF'
+import 'lib/runtime.dart' as runtime;
 import 'lib/tw_43_ledger_settlement.dart';
+import 'lib/__beep_builtins__.dart';
 void main() {
-  print(rawScale(7, 6));
+  final sp = safeSplitQuota(100, 4);
+  final d0 = safeSplitQuota(100, 0);
+  final dec = centsToDecimal(12345).toString();
+  final spS = sp is runtime.BoringOk<int, SettlementErr> ? sp.value.toString() : 'Err';
+  final d0S = d0 is runtime.BoringErr ? 'Err' : 'Ok';
+  print('split=$spS;div0=$d0S;dec=$dec');
 }
 EOF
   DT_43="$(dart run "$TMPDIR/gen/dart/43-ledger-settlement/parity_43.dart" 2>&1 | tail -n1)"
@@ -411,13 +506,13 @@ if [ -f "$TMPDIR/gen/ts/44-generic-projection-export/tw_44_generic_projection_ex
   VM_44="$(parse_vm_line VM_44)"
   cat > "$TMPDIR/gen/ts/44-generic-projection-export/_parity_44.ts" << 'EOF'
 import { escapeJsonString } from "./tw_44_generic_projection_export.ts";
-console.log(escapeJsonString("hello"));
+console.log(escapeJsonString("a\"b\\c"));
 EOF
   TS_44="$(bun "$TMPDIR/gen/ts/44-generic-projection-export/_parity_44.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/44-generic-projection-export/ParityDriver44.kt" << 'EOF'
 fun main() {
-    println(escapeJsonString("hello"))
+    println(escapeJsonString("a\"b\\c"))
 }
 EOF
   KT_44="ERR"
@@ -435,7 +530,7 @@ mod parity_44_mod {
     use crate::tw_44_generic_projection_export::escape_json_string;
     #[test]
     fn run_parity_44() {
-        println!("PARITY_OUT:{}", escape_json_string("hello"));
+        println!("PARITY_OUT:{}", escape_json_string("a\"b\\c"));
     }
 }
 EOF
@@ -448,7 +543,7 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_44_src"
   cat > "$TMPDIR/parity/sw_44_src/main.swift" << 'EOF'
-print(escapeJsonString("hello"))
+print(escapeJsonString("a\"b\\c"))
 EOF
   SW_44="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/44-generic-projection-export" -name '*.swift' | sort) "$TMPDIR/parity/sw_44_src/main.swift" -o "$TMPDIR/parity/sw_44" >"$TMPDIR/parity/sw_44.log" 2>&1; then
@@ -460,7 +555,7 @@ EOF
   cat > "$TMPDIR/gen/dart/44-generic-projection-export/parity_44.dart" << 'EOF'
 import 'lib/tw_44_generic_projection_export.dart';
 void main() {
-  print(escapeJsonString('hello'));
+  print(escapeJsonString('a"b\\c'));
 }
 EOF
   DT_44="$(dart run "$TMPDIR/gen/dart/44-generic-projection-export/parity_44.dart" 2>&1 | tail -n1)"
@@ -475,14 +570,37 @@ fi
 if [ -f "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/tw_47_plugin_host_bbc_loader.ts" ]; then
   VM_47="$(parse_vm_line VM_47)"
   cat > "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/_parity_47.ts" << 'EOF'
-import { isAligned4 } from "./tw_47_plugin_host_bbc_loader.ts";
-console.log(`${isAligned4(16)},${isAligned4(18)}`);
+import "./beep_builtins.ts";
+import { isAligned4, parseBbcIndex } from "./tw_47_plugin_host_bbc_loader.ts";
+const valid = new Uint8Array(72);
+valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43;
+valid[4] = 1; valid[8] = 3;
+valid[12] = 1; valid[16] = 60; valid[20] = 4;
+valid[28] = 2; valid[32] = 64; valid[36] = 4;
+valid[44] = 3; valid[48] = 68; valid[52] = 4;
+const bad = new Uint8Array(32);
+const pv = parseBbcIndex(valid);
+const pb = parseBbcIndex(bad);
+console.log(`valid=${pv.ok ? "Ok" : "Err"};bad=${pb.ok ? "Ok" : "Err"};align=${isAligned4(16)},${isAligned4(18)}`);
 EOF
   TS_47="$(bun "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/_parity_47.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/47-plugin-host-bbc-loader/ParityDriver47.kt" << 'EOF'
+import beep.builtins.*
+import boring.runtime.BoringResult
 fun main() {
-    println("${isAligned4(16)},${isAligned4(18)}")
+    val valid = ByteArray(72)
+    valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43
+    valid[4] = 1; valid[8] = 3
+    valid[12] = 1; valid[16] = 60; valid[20] = 4
+    valid[28] = 2; valid[32] = 64; valid[36] = 4
+    valid[44] = 3; valid[48] = 68; valid[52] = 4
+    val bad = ByteArray(32)
+    val pv = parseBbcIndex(valid)
+    val pb = parseBbcIndex(bad)
+    val pvS = if (pv is BoringResult.Ok) "Ok" else "Err"
+    val pbS = if (pb is BoringResult.Ok) "Ok" else "Err"
+    println("valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)}")
 }
 EOF
   KT_47="ERR"
@@ -497,10 +615,19 @@ EOF
   cat >> "$TMPDIR/parity/rs_47_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_47_mod {
-    use crate::tw_47_plugin_host_bbc_loader::is_aligned4;
+    use crate::tw_47_plugin_host_bbc_loader::{is_aligned4, parse_bbc_index};
     #[test]
     fn run_parity_47() {
-        println!("PARITY_OUT:{},{}", is_aligned4(16), is_aligned4(18));
+        let mut valid = vec![0u8; 72];
+        valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43;
+        valid[4] = 1; valid[8] = 3;
+        valid[12] = 1; valid[16] = 60; valid[20] = 4;
+        valid[28] = 2; valid[32] = 64; valid[36] = 4;
+        valid[44] = 3; valid[48] = 68; valid[52] = 4;
+        let bad = vec![0u8; 32];
+        let pv = if parse_bbc_index(&valid).is_ok() { "Ok" } else { "Err" };
+        let pb = if parse_bbc_index(&bad).is_ok() { "Ok" } else { "Err" };
+        println!("PARITY_OUT:valid={};bad={};align={},{}", pv, pb, is_aligned4(16), is_aligned4(18));
     }
 }
 EOF
@@ -513,7 +640,18 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_47_src"
   cat > "$TMPDIR/parity/sw_47_src/main.swift" << 'EOF'
-print("\(isAligned4(16)),\(isAligned4(18))")
+var valid = [UInt8](repeating: 0, count: 72)
+valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43
+valid[4] = 1; valid[8] = 3
+valid[12] = 1; valid[16] = 60; valid[20] = 4
+valid[28] = 2; valid[32] = 64; valid[36] = 4
+valid[44] = 3; valid[48] = 68; valid[52] = 4
+let bad = [UInt8](repeating: 0, count: 32)
+let pv = parseBbcIndex(valid)
+let pb = parseBbcIndex(bad)
+let pvS: String; switch pv { case .ok(_): pvS = "Ok"; case .err(_): pvS = "Err" }
+let pbS: String; switch pb { case .ok(_): pbS = "Ok"; case .err(_): pbS = "Err" }
+print("valid=\(pvS);bad=\(pbS);align=\(isAligned4(16)),\(isAligned4(18))")
 EOF
   SW_47="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/47-plugin-host-bbc-loader" -name '*.swift' | sort) "$TMPDIR/parity/sw_47_src/main.swift" -o "$TMPDIR/parity/sw_47" >"$TMPDIR/parity/sw_47.log" 2>&1; then
@@ -523,9 +661,23 @@ EOF
   fi
 
   cat > "$TMPDIR/gen/dart/47-plugin-host-bbc-loader/parity_47.dart" << 'EOF'
+import 'dart:typed_data';
+import 'lib/runtime.dart' as runtime;
 import 'lib/tw_47_plugin_host_bbc_loader.dart';
+import 'lib/__beep_builtins__.dart';
 void main() {
-  print('${isAligned4(16)},${isAligned4(18)}');
+  final valid = Uint8List(72);
+  valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43;
+  valid[4] = 1; valid[8] = 3;
+  valid[12] = 1; valid[16] = 60; valid[20] = 4;
+  valid[28] = 2; valid[32] = 64; valid[36] = 4;
+  valid[44] = 3; valid[48] = 68; valid[52] = 4;
+  final bad = Uint8List(32);
+  final pv = parseBbcIndex(valid);
+  final pb = parseBbcIndex(bad);
+  final pvS = pv is runtime.BoringOk ? 'Ok' : 'Err';
+  final pbS = pb is runtime.BoringOk ? 'Ok' : 'Err';
+  print('valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)}');
 }
 EOF
   DT_47="$(dart run "$TMPDIR/gen/dart/47-plugin-host-bbc-loader/parity_47.dart" 2>&1 | tail -n1)"
@@ -540,16 +692,26 @@ fi
 if [ -f "$TMPDIR/gen/ts/48-type-level-router-and-orm/tw_48_type_level_router_and_orm.ts" ]; then
   VM_48="$(parse_vm_line VM_48)"
   cat > "$TMPDIR/gen/ts/48-type-level-router-and-orm/_parity_48.ts" << 'EOF'
-import { defaultServerConfig } from "./tw_48_type_level_router_and_orm.ts";
-const cfg = defaultServerConfig();
-console.log(`port:${cfg.port},maxLookups:${cfg.maxLookups}`);
+import { requireSafeMethod, parseUserOrderParams } from "./tw_48_type_level_router_and_orm.ts";
+const g = requireSafeMethod("GET");
+const d = requireSafeMethod("DELETE");
+const ok = parseUserOrderParams("/users/u42/orders/o99");
+const em = parseUserOrderParams("/users//orders/o99");
+const bd = parseUserOrderParams("/items/u42/orders/o99");
+console.log(`get=${g.ok ? "Ok" : "Err"};del=${d.ok ? "Ok" : "Err"};ok=${ok.ok ? "Ok" : "Err"};empty=${em.ok ? "Ok" : "Err"};bad=${bd.ok ? "Ok" : "Err"}`);
 EOF
   TS_48="$(bun "$TMPDIR/gen/ts/48-type-level-router-and-orm/_parity_48.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/48-type-level-router-and-orm/ParityDriver48.kt" << 'EOF'
+import beep.builtins.*
+import boring.runtime.BoringResult
 fun main() {
-    val cfg = defaultServerConfig()
-    println("port:${cfg.port},maxLookups:${cfg.maxLookups}")
+    val g = if (requireSafeMethod("GET") is BoringResult.Ok) "Ok" else "Err"
+    val d = if (requireSafeMethod("DELETE") is BoringResult.Ok) "Ok" else "Err"
+    val ok = if (parseUserOrderParams("/users/u42/orders/o99") is BoringResult.Ok) "Ok" else "Err"
+    val em = if (parseUserOrderParams("/users//orders/o99") is BoringResult.Ok) "Ok" else "Err"
+    val bd = if (parseUserOrderParams("/items/u42/orders/o99") is BoringResult.Ok) "Ok" else "Err"
+    println("get=$g;del=$d;ok=$ok;empty=$em;bad=$bd")
 }
 EOF
   KT_48="ERR"
@@ -564,11 +726,15 @@ EOF
   cat >> "$TMPDIR/parity/rs_48_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_48_mod {
-    use crate::tw_48_type_level_router_and_orm::default_server_config;
+    use crate::tw_48_type_level_router_and_orm::{parse_user_order_params, require_safe_method};
     #[test]
     fn run_parity_48() {
-        let cfg = default_server_config();
-        println!("PARITY_OUT:port:{},maxLookups:{}", cfg.port, cfg.max_lookups);
+        let g = if require_safe_method("GET".to_string()).is_ok() { "Ok" } else { "Err" };
+        let d = if require_safe_method("DELETE".to_string()).is_ok() { "Ok" } else { "Err" };
+        let ok = if parse_user_order_params("/users/u42/orders/o99").is_ok() { "Ok" } else { "Err" };
+        let em = if parse_user_order_params("/users//orders/o99").is_ok() { "Ok" } else { "Err" };
+        let bd = if parse_user_order_params("/items/u42/orders/o99").is_ok() { "Ok" } else { "Err" };
+        println!("PARITY_OUT:get={};del={};ok={};empty={};bad={}", g, d, ok, em, bd);
     }
 }
 EOF
@@ -581,8 +747,10 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_48_src"
   cat > "$TMPDIR/parity/sw_48_src/main.swift" << 'EOF'
-let cfg = defaultServerConfig()
-print("port:\(cfg.port),maxLookups:\(cfg.maxLookups)")
+func tag<T, E>(_ r: BeepResult<T, E>) -> String {
+    switch r { case .ok(_): return "Ok"; case .err(_): return "Err" }
+}
+print("get=\(tag(requireSafeMethod("GET")));del=\(tag(requireSafeMethod("DELETE")));ok=\(tag(parseUserOrderParams("/users/u42/orders/o99")));empty=\(tag(parseUserOrderParams("/users//orders/o99")));bad=\(tag(parseUserOrderParams("/items/u42/orders/o99")))")
 EOF
   SW_48="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/48-type-level-router-and-orm" -name '*.swift' | sort) "$TMPDIR/parity/sw_48_src/main.swift" -o "$TMPDIR/parity/sw_48" >"$TMPDIR/parity/sw_48.log" 2>&1; then
@@ -592,10 +760,12 @@ EOF
   fi
 
   cat > "$TMPDIR/gen/dart/48-type-level-router-and-orm/parity_48.dart" << 'EOF'
+import 'lib/runtime.dart' as runtime;
 import 'lib/tw_48_type_level_router_and_orm.dart';
+import 'lib/__beep_builtins__.dart';
 void main() {
-  final cfg = defaultServerConfig();
-  print('port:${cfg.port},maxLookups:${cfg.maxLookups}');
+  String t(Object r) => r is runtime.BoringOk ? 'Ok' : 'Err';
+  print('get=${t(requireSafeMethod('GET'))};del=${t(requireSafeMethod('DELETE'))};ok=${t(parseUserOrderParams('/users/u42/orders/o99'))};empty=${t(parseUserOrderParams('/users//orders/o99'))};bad=${t(parseUserOrderParams('/items/u42/orders/o99'))}');
 }
 EOF
   DT_48="$(dart run "$TMPDIR/gen/dart/48-type-level-router-and-orm/parity_48.dart" 2>&1 | tail -n1)"

@@ -633,15 +633,20 @@ class RustCallNormalizePass {
 					switch (targetTy) {
 						case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString) | TTyExt(RTRcRefCell(_)):
 							rv = coerceValueToTarget(rv, targetTy);
-						case TTyNamed(_, _, _):
-							var rvRaw = switch (rv.kind) { case EExt(REClone(i)) | EExt(RERef(_, i)): i; case _: rv; };
-							var rvTy = rvRaw.ty != null ? rvRaw.ty : effectiveTypeOfExpr(rv);
-							if (rvTy != null) {
-								switch (unwrapRefType(rvTy).inner) {
-									case TTyNullable(optIn) if (!isNarrowedIdent(rv)):
-										rv = unwrapOptionExpr(rv, optIn, rv.span);
-									case _:
-								}
+						case TTyNamed(_, targetSn, _):
+							switch (rv.kind) {
+								case EExt(REStructLit(sn, _, _)) if (sn != targetSn && (StringTools.startsWith(sn, "AnonStruct_") || !StringTools.startsWith(targetSn, "AnonStruct_"))):
+									rv = coerceElemToTarget(rv, targetTy);
+								case _:
+									var rvRaw = switch (rv.kind) { case EExt(REClone(i)) | EExt(RERef(_, i)): i; case _: rv; };
+									var rvTy = rvRaw.ty != null ? rvRaw.ty : effectiveTypeOfExpr(rv);
+									if (rvTy != null) {
+										switch (unwrapRefType(rvTy).inner) {
+											case TTyNullable(optIn) if (!isNarrowedIdent(rv)):
+												rv = unwrapOptionExpr(rv, optIn, rv.span);
+											case _:
+										}
+									}
 							}
 						case TTyNullable(optInner):
 							if (!isAlreadyOptionExpr(rv)) {
@@ -916,6 +921,8 @@ class RustCallNormalizePass {
 										case ECall(TCTStaticMethod("Result", "Ok"), [okArg]):
 											var cOk = coerceValueToTarget(okArg, okTy);
 											if (cOk != okArg) rv = CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "Ok"), [cOk]), currentRetTy, rv.span);
+										case EExt(REStructEnumMatch(_, _)) | EBlockExpr(_, _):
+											rv = coerceValueToTarget(rv, currentRetTy);
 										case _:
 									}
 								case _:
@@ -1399,6 +1406,14 @@ class RustCallNormalizePass {
 			}
 		}
 		switch (elemTy) {
+			case TTyResult(okTy, _):
+				return switch (el.kind) {
+					case ECall(TCTFreeFunc("Ok", mod), args) if (args.length == 1):
+						CoreAst.mkExpr(ECall(TCTFreeFunc("Ok", mod), [coerceElemToTarget(args[0], okTy)]), elemTy, el.span);
+					case EExt(REPathCall(segs, args)) if (args.length == 1 && segs.length > 0 && segs[segs.length - 1] == "Ok"):
+						CoreAst.mkExpr(EExt(REPathCall(segs, [coerceElemToTarget(args[0], okTy)])), elemTy, el.span);
+					case _: el;
+				};
 			case TTyNullable(optInner):
 				if (!isAlreadyOptionExpr(el)) {
 					var unwrapped = switch (el.kind) { case EExt(RERef(_, inner)): inner; case _: el; };
@@ -1976,10 +1991,35 @@ class RustCallNormalizePass {
 						case _: a;
 					}
 				}
-			case TTyNamed(_, targetSn, _) if (!StringTools.startsWith(targetSn, "AnonStruct_")):
+			case TTyResult(okTy, _):
+				switch (a.kind) {
+					case ECall(TCTFreeFunc("Ok", mod), args) if (args.length == 1):
+						CoreAst.mkExpr(ECall(TCTFreeFunc("Ok", mod), [coerceElemToTarget(args[0], okTy)]), targetTy, a.span);
+					case EExt(REPathCall(segs, args)) if (args.length == 1 && segs.length > 0 && segs[segs.length - 1] == "Ok"):
+						CoreAst.mkExpr(EExt(REPathCall(segs, [coerceElemToTarget(args[0], okTy)])), targetTy, a.span);
+					case EExt(REStructEnumMatch(subj, arms)):
+						var newArms = [for (arm in arms) {
+							enumName: arm.enumName,
+							variantName: arm.variantName,
+							fields: arm.fields,
+							isWildcard: arm.isWildcard,
+							value: coerceValueToTarget(arm.value, targetTy)
+						}];
+						CoreAst.mkExpr(EExt(REStructEnumMatch(subj, newArms)), targetTy, a.span);
+					case EBlockExpr(stmts, tail) if (tail != null):
+						CoreAst.mkExpr(EBlockExpr(stmts, coerceValueToTarget(tail, targetTy)), targetTy, a.span);
+					case _: a;
+				}
+			case TTyNamed(_, targetSn, _):
 				switch (a.kind) {
 					case EExt(REStructLit(sn, _, _)) if (StringTools.startsWith(sn, "AnonStruct_") && sn != targetSn):
 						coerceElemToTarget(a, targetTy);
+					case EBlockExpr(stmts, tail) if (tail != null):
+						switch (tail.kind) {
+							case EExt(REStructLit(sn, _, _)) if (StringTools.startsWith(sn, "AnonStruct_") && sn != targetSn):
+								CoreAst.mkExpr(EBlockExpr(stmts, coerceElemToTarget(tail, targetTy)), targetTy, a.span);
+							case _: a;
+						}
 					case _:
 						a;
 				}

@@ -516,9 +516,10 @@ class TyperSymbols {
 			], sp));
 		} else if (modName == "std.json") {
 			decls.push(mkBuiltinEnum("JsonError", [
-				{ attrs: [], name: "InvalidJson", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 0, span: sp },
-				{ attrs: [], name: "TypeMismatch", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 1, span: sp },
-				{ attrs: [], name: "DepthExceeded", payload: PVUnit, declOrder: 2, span: sp }
+				{ attrs: [], name: "Invalid", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 0, span: sp },
+				{ attrs: [], name: "InvalidJson", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 1, span: sp },
+				{ attrs: [], name: "TypeMismatch", payload: PVTuple([TyNamed(["String"], [], sp)]), declOrder: 2, span: sp },
+				{ attrs: [], name: "DepthExceeded", payload: PVUnit, declOrder: 3, span: sp }
 			], sp));
 			decls.push(mkBuiltinFn("parseJsonStrict", [
 				{ attrs: [], isInout: false, name: "raw", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },

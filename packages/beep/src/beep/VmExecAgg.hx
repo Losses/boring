@@ -459,6 +459,19 @@ class VmExecAgg {
 				case Ok(_): Ok(true);
 			};
 		}
+		if (objTag == VmSlabHeap.OBJ_BYTES || objTag == VmSlabHeap.OBJ_STRING) {
+			var byteLen = switch (heap.readPayloadI32LE(recv.lo, 0)) {
+				case Err(e):
+					releaseSaved(recv, slices, heap);
+					return Err(makeErr("HEAP_ERROR", e.message));
+				case Ok(n): n;
+			};
+			releaseSaved(recv, slices, heap);
+			return switch (pushSaved(slots, { tag: VmMemory.TAG_I32, lo: byteLen, hi: 0, f64: 0.0 })) {
+				case Err(e): Err(e);
+				case Ok(_): Ok(true);
+			};
+		}
 		if (objTag != VmSlabHeap.OBJ_RECORD) {
 			releaseSaved(recv, slices, heap);
 			return Err(makeErr("TYPE_ERROR", "field_get on L2 requires OBJ_RECORD, got tag " + objTag));

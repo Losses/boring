@@ -1279,7 +1279,8 @@ class VmExec {
 				if (!eq && heap != null) {
 					var lt = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
 					var rt = switch (heap.getObjTag(rLo)) { case Ok(t): t; case Err(_): -1; };
-					if (lt == rt && (lt == VmSlabHeap.OBJ_BYTES || lt == VmSlabHeap.OBJ_STRING)) {
+					if ((lt == VmSlabHeap.OBJ_BYTES || lt == VmSlabHeap.OBJ_STRING)
+						&& (rt == VmSlabHeap.OBJ_BYTES || rt == VmSlabHeap.OBJ_STRING)) {
 						var ll = switch (heap.readPayloadI32LE(lLo, 0)) { case Ok(n): n; case Err(_): -1; };
 						var rl = switch (heap.readPayloadI32LE(rLo, 0)) { case Ok(n): n; case Err(_): -1; };
 						if (ll >= 0 && ll == rl) {

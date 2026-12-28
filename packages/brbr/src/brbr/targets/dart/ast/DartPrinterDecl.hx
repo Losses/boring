@@ -287,6 +287,11 @@ class DartPrinterDecl {
 			w.writeln("return 0;");
 			w.dedent();
 			w.writeln("}");
+			var getterArms = new Array<String>();
+			for (fn in dataClassEqFields) {
+				getterArms.push("'" + fn + "' => " + fn);
+			}
+			w.writeln("Object? boringGetField(String name) => switch (name) { " + joinStrings(getterArms, ", ") + ", _ => null };");
 		}
 		w.dedent();
 		w.writeln("}");
@@ -340,13 +345,23 @@ class DartPrinterDecl {
 			w.indent();
 			w.writeln("const " + en.name + "();");
 			if (en.name != "Result" && en.name != "Option" && en.name != "ReadError" && en.variants.length > 0) {
-				var idxArms = new Array<String>();
-				var vi = 0;
+				var hasIndexField = false;
 				for (variant in en.variants) {
-					idxArms.push(variant.name + tp + "() => " + Std.string(vi));
-					vi = vi + 1;
+					for (vf in variant.fields) {
+						if (vf.name == "index") {
+							hasIndexField = true;
+						}
+					}
 				}
-				w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+				if (!hasIndexField) {
+					var idxArms = new Array<String>();
+					var vi = 0;
+					for (variant in en.variants) {
+						idxArms.push(variant.name + tp + "() => " + Std.string(vi));
+						vi = vi + 1;
+					}
+					w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+				}
 				var ai = 0;
 				while (ai < maxArgs) {
 					var argArms = new Array<String>();
@@ -718,13 +733,23 @@ class DartPrinterDecl {
 				w.indent();
 				w.writeln("const " + name + "();");
 				if (name != "Result" && name != "Option" && name != "ReadError" && variants.length > 0) {
-					var idxArms = new Array<String>();
-					var vi = 0;
+					var hasIndexField = false;
 					for (variant in variants) {
-						idxArms.push(variant.name + tp + "() => " + Std.string(vi));
-						vi = vi + 1;
+						for (vf in variant.fields) {
+							if (vf.name == "index") {
+								hasIndexField = true;
+							}
+						}
 					}
-					w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+					if (!hasIndexField) {
+						var idxArms = new Array<String>();
+						var vi = 0;
+						for (variant in variants) {
+							idxArms.push(variant.name + tp + "() => " + Std.string(vi));
+							vi = vi + 1;
+						}
+						w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+					}
 					var ai = 0;
 					while (ai < maxArgs) {
 						var argArms = new Array<String>();

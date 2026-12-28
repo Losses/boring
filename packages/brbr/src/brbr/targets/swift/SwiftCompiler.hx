@@ -510,14 +510,23 @@ class SwiftCompiler {
 		var hasOption = SwiftAstPipeline.programHasEnum(view.program, "Option");
 		var hasJsonError = SwiftAstPipeline.programHasEnum(view.program, "JsonError");
 		var hasArithErr = SwiftAstPipeline.programHasEnum(view.program, "ArithErr");
+		var hasVmPlugin = false;
+		if (view.program != null && view.program.modules != null) {
+			for (vmMod in view.program.modules) {
+				if (vmMod != null && (vmMod.name == "beep.VmPlugin" || vmMod.name == "VmPlugin")) {
+					hasVmPlugin = true;
+					break;
+				}
+			}
+		}
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
 			if (onlyBeepProgram) {
 				var hasFsType = SwiftAstPipeline.hasDeclaredShortType(view.program, "Fs") || tastHelpers.indexOf("enum Fs ") >= 0 || tastHelpers.indexOf("struct Fs ") >= 0 || tastHelpers.indexOf("class Fs ") >= 0;
 				var includeFs = !hasFsType;
-				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError, hasArithErr, includeFs, hasFsType));
+				sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(true, tastHelpers.length == 0, hasReadError, hasOption, hasJsonError, hasArithErr, includeFs, hasFsType, hasVmPlugin));
 			} else {
 				if (hasBeepProgram) {
-					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError, hasArithErr));
+					sink.write(emitPath(emitDir, "BeepRuntime.swift"), SwiftAstPipeline.emitBeepRuntimeSource(false, true, hasReadError, hasOption, hasJsonError, hasArithErr, false, false, hasVmPlugin));
 				}
 				var emittedStdUStringFault = emittedUStringFault;
 				if (!emittedUStringFault) {

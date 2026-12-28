@@ -60,6 +60,12 @@ class RustLowerCallAndHost {
 				var calleeExpr = CoreAst.mkExpr(EIdent(RustImports.toSnakeCase(v.name)), lowerType(v.ty), callee.span);
 				return lowerClosureCall(calleeExpr, loweredArgs, outTy, span);
 			case ETypeExpr(fullName):
+				if (fullName == "Err" || fullName == "err") {
+					return CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "Err"), loweredArgs), outTy, span);
+				}
+				if (fullName == "Ok" || fullName == "ok") {
+					return CoreAst.mkExpr(ECall(TCTStaticMethod("Result", "Ok"), loweredArgs), outTy, span);
+				}
 				var callTarget = resolveStaticCallTarget(fullName, "new", ownership);
 				return CoreAst.mkExpr(ECall(callTarget, loweredArgs), outTy, span);
 			case _:

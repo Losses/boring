@@ -656,6 +656,23 @@ class SwiftLowerExpr {
 		?calleeInoutMask:IrExpr->Int
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var outTy = lowerType(retTy);
+		switch (callee.kind) {
+			case ETypeExpr("Err") if (args.length == 1):
+				var errCtor = SwiftLowerType.activeBeepFloatRoleMode ? "err" : "failure";
+				return CoreAst.mkExpr(
+					ECall(TCTClosure(lowerLeadingDot(errCtor, outTy, span)), [lowerExpr(args[0])]),
+					outTy,
+					span
+				);
+			case ELocal(v) if (v.name == "Err" && args.length == 1):
+				var errCtor = SwiftLowerType.activeBeepFloatRoleMode ? "err" : "failure";
+				return CoreAst.mkExpr(
+					ECall(TCTClosure(lowerLeadingDot(errCtor, outTy, span)), [lowerExpr(args[0])]),
+					outTy,
+					span
+				);
+			case _:
+		}
 		var inoutMask = calleeInoutMask != null ? calleeInoutMask(callee) : 0;
 		var loweredArgs = lowerCallArgs(args, lowerExpr, inoutMask);
 		if (callee.ty != null) {

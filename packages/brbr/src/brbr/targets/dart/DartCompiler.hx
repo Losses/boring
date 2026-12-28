@@ -207,6 +207,13 @@ class DartCompiler {
 		var preparedEntries:Array<{mod:IrModule, route:brbr.pipeline.EmitPlan.ModuleRoute, body:String}> = [];
 		var emittedModNames:Array<String> = [];
 		var hasBeepBuiltinsMod = false;
+		var hasVmPluginMod = false;
+		for (leCheck in loweredEntries) {
+			if (leCheck.mod != null && (leCheck.mod.name == "beep.VmPlugin" || leCheck.mod.name == "VmPlugin")) {
+				hasVmPluginMod = true;
+				break;
+			}
+		}
 		var ppi = 0;
 		while (ppi < loweredEntries.length) {
 			var pEntry = loweredEntries[ppi];
@@ -278,15 +285,17 @@ class DartCompiler {
 					"    }",
 					"    return runtime.BoringErr('Decimal128 non-terminating exact division');",
 					"  }",
+					"  static final BigInt _decMax = BigInt.from(10).pow(34);",
+					"  static bool _fitsDec34(BigInt m) { var a = m.abs(); final ten = BigInt.from(10); while (a != BigInt.zero && a % ten == BigInt.zero) { a = a ~/ ten; } return a < _decMax; }",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<Decimal128, ArithErr> checkedAdd(Decimal128 o) => runtime.BoringOk(this + o);"
-						: "  runtime.BoringResult<Decimal128, Object> checkedAdd(Decimal128 o) => runtime.BoringOk(this + o);",
+						? "  runtime.BoringResult<Decimal128, ArithErr> checkedAdd(Decimal128 o) { final r = this + o; return _fitsDec34(r.mantissa) ? runtime.BoringOk(r) : runtime.BoringErr(ArithErr.Overflow); }"
+						: "  runtime.BoringResult<Decimal128, Object> checkedAdd(Decimal128 o) { final r = this + o; return _fitsDec34(r.mantissa) ? runtime.BoringOk(r) : runtime.BoringErr('Overflow'); }",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<Decimal128, ArithErr> checkedSub(Decimal128 o) => runtime.BoringOk(this - o);"
-						: "  runtime.BoringResult<Decimal128, Object> checkedSub(Decimal128 o) => runtime.BoringOk(this - o);",
+						? "  runtime.BoringResult<Decimal128, ArithErr> checkedSub(Decimal128 o) { final r = this - o; return _fitsDec34(r.mantissa) ? runtime.BoringOk(r) : runtime.BoringErr(ArithErr.Overflow); }"
+						: "  runtime.BoringResult<Decimal128, Object> checkedSub(Decimal128 o) { final r = this - o; return _fitsDec34(r.mantissa) ? runtime.BoringOk(r) : runtime.BoringErr('Overflow'); }",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<Decimal128, ArithErr> checkedMul(Decimal128 o) => runtime.BoringOk(this * o);"
-						: "  runtime.BoringResult<Decimal128, Object> checkedMul(Decimal128 o) => runtime.BoringOk(this * o);",
+						? "  runtime.BoringResult<Decimal128, ArithErr> checkedMul(Decimal128 o) { final r = this * o; return _fitsDec34(r.mantissa) ? runtime.BoringOk(r) : runtime.BoringErr(ArithErr.Overflow); }"
+						: "  runtime.BoringResult<Decimal128, Object> checkedMul(Decimal128 o) { final r = this * o; return _fitsDec34(r.mantissa) ? runtime.BoringOk(r) : runtime.BoringErr('Overflow'); }",
 					"  Decimal128 setScale(int target, Object? mode) {",
 					"    final t = target < 0 ? 0 : target;",
 					"    if (scale == t) return this;",
@@ -342,10 +351,10 @@ class DartCompiler {
 					"class CodePoint { final int value; const CodePoint(this.value); static CodePoint? tryFrom(int raw) => raw >= 0 && raw <= 0x10FFFF ? CodePoint(raw) : null; }",
 					"class Utf16Offset { final int value; const Utf16Offset(this.value); }",
 					"typedef BeepEnum = Object;",
-					"class EnumRecord<K, V> { final Map<String, V> data; const EnumRecord([this.data = const {}]); static String _keyOf(Object? k) => k is String ? k : (k?.toString() ?? ''); static String _low(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1); static List<E> cases<E>() => <E>[]; static String name(Object? e) => _keyOf(e); static dynamic fromName(String name) => null; static EnumRecord<K, V> fromKeys<K, V>(List<dynamic> keys, V Function(K) f) { final m = <String, V>{}; for (final k in keys) { m[_low(_keyOf(k))] = f(k as K); } return EnumRecord<K, V>(m); } static EnumRecord<K, V> fromEntries<K, V>(List<List<dynamic>> entries) { final m = <String, V>{}; for (final e in entries) { if (e.length >= 2) { m[_low(_keyOf(e[0]))] = e[1] as V; } } return EnumRecord<K, V>(m); } static dynamic get(Object? rec, Object? key) { final k = _keyOf(key); final m = rec is EnumRecord ? rec.data : (rec is Map ? rec : const {}); if (m.containsKey(k)) return m[k]; final l = _low(k); if (m.containsKey(l)) return m[l]; return m[k.toLowerCase()]; } static String fmtCell(Object? x) { if (x == null) return ''; if (x is bool) return x ? 'Yes' : 'No'; return x.toString(); } static int compareCell(Object? a, Object? b) { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is num && b is num) return a.compareTo(b); if (a is bool && b is bool) return a == b ? 0 : (!a ? -1 : 1); return a.toString().compareTo(b.toString()); } static dynamic parseJsonStrict(String raw, int maxDepth) => runtime.BoringOk<String, dynamic>(raw); static dynamic decodeAs<T>(String doc) => runtime.BoringErr<T, dynamic>(doc); }",
+					"class EnumRecord<K, V> { final Map<String, V> data; const EnumRecord([this.data = const {}]); static String _keyOf(Object? k) => k is String ? k : (k?.toString() ?? ''); static String _low(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1); static List<E> cases<E>() => <E>[]; static List<String> keys(Object? rec) { if (rec is EnumRecord) return rec.data.keys.toList(); if (rec is Map) return rec.keys.map((e) => e.toString()).toList(); return <String>[]; } static String name(Object? e) => _keyOf(e); static dynamic fromName(String name) => null; static EnumRecord<K, V> fromKeys<K, V>(List<dynamic> keys, V Function(K) f) { final m = <String, V>{}; for (final k in keys) { m[_low(_keyOf(k))] = f(k as K); } return EnumRecord<K, V>(m); } static EnumRecord<K, V> fromEntries<K, V>(List<List<dynamic>> entries) { final m = <String, V>{}; for (final e in entries) { if (e.length >= 2) { m[_low(_keyOf(e[0]))] = e[1] as V; } } return EnumRecord<K, V>(m); } static dynamic get(Object? rec, Object? key) { final k = _keyOf(key); final l = _low(k); if (rec is EnumRecord) { final m = rec.data; if (m.containsKey(k)) return m[k]; if (m.containsKey(l)) return m[l]; return m[k.toLowerCase()]; } if (rec is Map) { if (rec.containsKey(k)) return rec[k]; if (rec.containsKey(l)) return rec[l]; return rec[k.toLowerCase()]; } if (rec is runtime.BoringComparable) { final d = rec as dynamic; final v1 = d.boringGetField(k); if (v1 != null) return v1; final v2 = d.boringGetField(l); if (v2 != null) return v2; return d.boringGetField(k.toLowerCase()); } return null; } static String fmtCell(Object? x) { if (x == null) return ''; if (x is bool) return x ? 'Yes' : 'No'; return x.toString(); } static int compareCell(Object? a, Object? b) { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is num && b is num) return a.compareTo(b); if (a is bool && b is bool) return a == b ? 0 : (!a ? -1 : 1); return a.toString().compareTo(b.toString()); } static dynamic parseJsonStrict(String raw, int maxDepth) { final n = raw.length; var i = 0; void ws() { while (i < n) { final c = raw.codeUnitAt(i); if (c == 32 || c == 9 || c == 10 || c == 13) { i++; } else { break; } } } bool isHex(int c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); String? parseStr() { if (i >= n || raw.codeUnitAt(i) != 34) return 'expected quote'; i++; while (i < n) { final c = raw.codeUnitAt(i++); if (c == 34) return null; if (c < 32) return 'unescaped control character'; if (c == 92) { if (i >= n) return 'unterminated escape'; final e = raw.codeUnitAt(i++); if (e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116) continue; if (e == 117) { if (i + 4 > n) return 'incomplete unicode escape'; for (var k = 0; k < 4; k++) { if (!isHex(raw.codeUnitAt(i + k))) return 'invalid unicode escape'; } i += 4; continue; } return 'invalid escape'; } } return 'unterminated string'; } String? parseNum() { if (i < n && raw.codeUnitAt(i) == 45) i++; if (i >= n) return 'invalid number'; final c0 = raw.codeUnitAt(i); if (c0 == 48) { i++; } else if (c0 >= 49 && c0 <= 57) { while (i < n && raw.codeUnitAt(i) >= 48 && raw.codeUnitAt(i) <= 57) { i++; } } else { return 'invalid number'; } if (i < n && raw.codeUnitAt(i) == 46) { i++; if (i >= n || raw.codeUnitAt(i) < 48 || raw.codeUnitAt(i) > 57) return 'invalid fraction'; while (i < n && raw.codeUnitAt(i) >= 48 && raw.codeUnitAt(i) <= 57) { i++; } } if (i < n && (raw.codeUnitAt(i) == 101 || raw.codeUnitAt(i) == 69)) { i++; if (i < n && (raw.codeUnitAt(i) == 43 || raw.codeUnitAt(i) == 45)) i++; if (i >= n || raw.codeUnitAt(i) < 48 || raw.codeUnitAt(i) > 57) return 'invalid exponent'; while (i < n && raw.codeUnitAt(i) >= 48 && raw.codeUnitAt(i) <= 57) { i++; } } return null; } String? parseVal(int depth) { ws(); if (i >= n) return 'unexpected end of input'; final ch = raw.codeUnitAt(i); if (ch == 123) { if (depth >= maxDepth) return 'DEPTH_EXCEEDED'; i++; ws(); if (i < n && raw.codeUnitAt(i) == 125) { i++; return null; } while (true) { ws(); final ke = parseStr(); if (ke != null) return ke; ws(); if (i >= n || raw.codeUnitAt(i) != 58) return 'expected colon'; i++; final ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return 'unterminated object'; final sep = raw.codeUnitAt(i); if (sep == 44) { i++; continue; } if (sep == 125) { i++; return null; } return 'expected comma or closing brace'; } } if (ch == 91) { if (depth >= maxDepth) return 'DEPTH_EXCEEDED'; i++; ws(); if (i < n && raw.codeUnitAt(i) == 93) { i++; return null; } while (true) { final ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return 'unterminated array'; final sep = raw.codeUnitAt(i); if (sep == 44) { i++; continue; } if (sep == 93) { i++; return null; } return 'expected comma or closing bracket'; } } if (ch == 34) return parseStr(); if (ch == 45 || (ch >= 48 && ch <= 57)) return parseNum(); if (raw.startsWith('true', i)) { i += 4; return null; } if (raw.startsWith('false', i)) { i += 5; return null; } if (raw.startsWith('null', i)) { i += 4; return null; } return 'unexpected token'; } final err = parseVal(0); if (err != null) return runtime.BoringErr<String, dynamic>(err); ws(); if (i != n) return runtime.BoringErr<String, dynamic>('trailing characters'); return runtime.BoringOk<String, dynamic>(raw); } static dynamic decodeAs<T>(String doc) { final p = parseJsonStrict(doc, 64); if (p is runtime.BoringErr) return runtime.BoringErr<T, dynamic>(p.error); return runtime.BoringErr<T, dynamic>('schema decoder not registered'); } }",
 					"class Record {}",
 					"typedef Union = Object?;",
-					"class Html { final String raw; const Html([this.raw = '']); static Html option(String v, String l) => Html(l); static Html select(Object? c, [Object? a, Object? b, Object? d]) => const Html(); }",
+					"class Html { final String raw; const Html([this.raw = '']); static Html option(String v, String l) => Html('<option value=\"$v\">$l</option>'); static Html select(Object? c, [Object? a, Object? b, Object? d]) { final hasPh = a is String && b is List; final ph = hasPh ? ' placeholder=\"$a\"' : ''; final List<dynamic> opts = hasPh ? b : (a is List ? a : const <dynamic>[]); final inner = opts.map((o) => o is Html ? o.raw : o.toString()).join(''); return Html('<select value=\"${c ?? ''}\"$ph>$inner</select>'); } @override String toString() => raw; }",
 					"class IntOps { static int from(Object? v) => v is int ? v : 0; static int? tryFrom(Object? v) => v is int && v >= 0 ? v : null; static int? parse(String s) => int.tryParse(s); }",
 					"class Int64Ops { static fixnum.Int64 from(Object? v) => v is fixnum.Int64 ? v : (v is int ? fixnum.Int64(v) : fixnum.Int64.ZERO); static fixnum.Int64? tryFrom(Object? v) { final x = from(v); return x >= fixnum.Int64.ZERO ? x : null; } static fixnum.Int64? parse(String s) { final p = int.tryParse(s); return p == null ? null : fixnum.Int64(p); } }",
 					"extension BeepOptionExt<T extends Object> on T? { runtime.BoringResult<T, E> okOr<E>(E err) => this != null ? runtime.BoringOk(this as T) : runtime.BoringErr(err); }",
@@ -360,12 +369,14 @@ class DartCompiler {
 					"class Duration { final int ns; const Duration({this.ns = 0}); }",
 					"typedef Iso<T> = T;",
 					"extension BeepInt64CheckedExt on fixnum.Int64 {",
+					"  static final BigInt _i64Min = BigInt.parse('-9223372036854775808');",
+					"  static final BigInt _i64Max = BigInt.parse('9223372036854775807');",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); return runtime.BoringOk(this + o); }"
-						: "  runtime.BoringResult<fixnum.Int64, Object> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); return runtime.BoringOk(this + o); }",
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) + BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(this + o); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) + BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr('Overflow') : runtime.BoringOk(this + o); }",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); return runtime.BoringOk(this * o); }"
-						: "  runtime.BoringResult<fixnum.Int64, Object> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); return runtime.BoringOk(this * o); }",
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) * BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(this * o); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) * BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr('Overflow') : runtime.BoringOk(this * o); }",
 					"  runtime.BoringResult<int, String> toI32Checked() { final n = toInt(); return (n < -2147483648 || n > 2147483647) ? runtime.BoringErr('overflow') : runtime.BoringOk(n); }",
 					"}",
 					"extension BeepIntCheckedExt on int {",
@@ -401,25 +412,25 @@ class DartCompiler {
 					bbExtra.push("class VmError { final String message; const VmError([this.message = '']); @override String toString() => message; }");
 				}
 				if (body.indexOf("class CompiledModule") < 0) {
-					bbExtra.push("class CompiledModule { const CompiledModule(); }");
+					bbExtra.push("class CompiledModule { final List<int> raw; const CompiledModule([this.raw = const []]); }");
 				}
 				if (body.indexOf("class VmFuel") < 0) {
 					bbExtra.push("class VmFuel { final int limit; const VmFuel([this.limit = 0]); }");
 				}
-				if (body.indexOf("class BeepVm") < 0) {
-					bbExtra.push("class BeepVm { const BeepVm(); runtime.BoringResult<CompiledModule, VmError> loadBbc(Object? raw, Object? meta, Object? pool, Object? body) => runtime.BoringErr(const VmError('not implemented')); runtime.BoringResult<T, VmError> instantiateSession<T>(CompiledModule mod, VmFuel fuel) => runtime.BoringErr(const VmError('not implemented')); }");
+				if (body.indexOf("class BeepVm") < 0 && (body.indexOf("class VmPlugin") >= 0 || hasVmPluginMod)) {
+					bbExtra.push("class BeepVm { const BeepVm(); runtime.BoringResult<CompiledModule, VmError> loadBbc(List<int> raw, Object? meta, Object? pool, Object? body) { final bytes = Uint8List.fromList(raw); final cfg = VmPlugin.defaultConfig(true, 100000, 16); final r = VmPlugin.loadFromBbc(bytes, cfg); return switch (r) { runtime.BoringOk() => runtime.BoringOk<CompiledModule, VmError>(CompiledModule(bytes)), runtime.BoringErr(:final error) => runtime.BoringErr<CompiledModule, VmError>(VmError('${error.detailCode}: ${error.message}')) }; } runtime.BoringResult<S, VmError> instantiateSession<S>(CompiledModule mod, VmFuel fuel) { if (fuel.limit <= 0 || fuel.limit > 0x7FFFFFFF) return runtime.BoringErr<S, VmError>(const VmError('INVALID_LIMIT: fuel limit must be > 0')); final cfg = VmPlugin.defaultConfig(true, fuel.limit, 16); final r = VmPlugin.loadFromBbc(Uint8List.fromList(mod.raw), cfg); return switch (r) { runtime.BoringOk() => runtime.BoringErr<S, VmError>(const VmError('PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter')), runtime.BoringErr(:final error) => runtime.BoringErr<S, VmError>(VmError('${error.detailCode}: ${error.message}')) }; } }");
 				}
 				if (body.indexOf("class BeepCrypto") < 0) {
 					bbExtra.push("class BeepCrypto { static List<int> sha256First16(List<int> a) => _sha256First16([a]); static List<int> sha256First16Pair(List<int> a, List<int> b) => _sha256First16([a, b]); static List<int> sha256First16Triple(List<int> a, List<int> b, List<int> c) => _sha256First16([a, b, c]); static List<int> _sha256First16(List<List<int>> parts) { final h = <int>[0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]; final total = <int>[]; for (final p in parts) { total.addAll(p); } final bitLen = total.length * 8; total.add(0x80); while ((total.length % 64) != 56) { total.add(0); } for (var i = 7; i >= 0; i--) { total.add((bitLen >> (i * 8)) & 0xFF); } const k = <int>[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]; int rr(int x, int n) => ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF; final w = List<int>.filled(64, 0); for (var off = 0; off < total.length; off += 64) { for (var i = 0; i < 16; i++) { w[i] = ((total[off + i * 4] & 0xFF) << 24) | ((total[off + i * 4 + 1] & 0xFF) << 16) | ((total[off + i * 4 + 2] & 0xFF) << 8) | (total[off + i * 4 + 3] & 0xFF); } for (var i = 16; i < 64; i++) { final s0 = rr(w[i - 15], 7) ^ rr(w[i - 15], 18) ^ (w[i - 15] >> 3); final s1 = rr(w[i - 2], 17) ^ rr(w[i - 2], 19) ^ (w[i - 2] >> 10); w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF; } var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7]; for (var i = 0; i < 64; i++) { final S1 = rr(e, 6) ^ rr(e, 11) ^ rr(e, 25); final ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g); final t1 = (hh + S1 + ch + k[i] + w[i]) & 0xFFFFFFFF; final S0 = rr(a, 2) ^ rr(a, 13) ^ rr(a, 22); final maj = (a & b) ^ (a & c) ^ (b & c); final t2 = (S0 + maj) & 0xFFFFFFFF; hh = g; g = f; f = e; e = (d + t1) & 0xFFFFFFFF; d = c; c = b; b = a; a = (t1 + t2) & 0xFFFFFFFF; } h[0] = (h[0] + a) & 0xFFFFFFFF; h[1] = (h[1] + b) & 0xFFFFFFFF; h[2] = (h[2] + c) & 0xFFFFFFFF; h[3] = (h[3] + d) & 0xFFFFFFFF; h[4] = (h[4] + e) & 0xFFFFFFFF; h[5] = (h[5] + f) & 0xFFFFFFFF; h[6] = (h[6] + g) & 0xFFFFFFFF; h[7] = (h[7] + hh) & 0xFFFFFFFF; } final out = <int>[]; for (var i = 0; i < 4; i++) { out.add((h[i] >> 24) & 0xFF); out.add((h[i] >> 16) & 0xFF); out.add((h[i] >> 8) & 0xFF); out.add(h[i] & 0xFF); } return out; } }");
 				}
 				if (body.indexOf("class Clock") < 0) {
-					bbExtra.push("class Clock { const Clock(); Instant monotonic() => Instant(DateTime.now().microsecondsSinceEpoch * 1000); Instant now() => Instant(DateTime.now().microsecondsSinceEpoch * 1000); }");
+					bbExtra.push("class Clock { static final Stopwatch _sw = Stopwatch()..start(); const Clock(); Instant monotonic() => Instant(_sw.elapsedMicroseconds * 1000); Instant now() => Instant(DateTime.now().microsecondsSinceEpoch * 1000); }");
 				}
 				if (body.indexOf("class Path") < 0) {
 					bbExtra.push("class Path { final String raw; const Path([this.raw = '']); @override String toString() => raw; }");
 				}
 				if (body.indexOf("sealed class JsonError") >= 0) {
-					bbExtra.push("extension BeepJsonErrorExt on JsonError { String get message => switch (this) { Invalid(:final message) => message }; }");
+					bbExtra.push("extension BeepJsonErrorExt on JsonError { String message() => switch (this) { Invalid(:final message) => message, InvalidJson(:final message) => message, TypeMismatch(:final message) => message, DepthExceeded() => 'depth exceeded' }; }");
 				}
 				if (body.indexOf("sealed class ReadError") >= 0) {
 					bbExtra.push("class ByteReader {");
@@ -433,7 +444,7 @@ class DartCompiler {
 					bbExtra.push("  runtime.BoringResult<int, ReadError> u32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final v = (_data[_pos] & 0xFF) | ((_data[_pos + 1] & 0xFF) << 8) | ((_data[_pos + 2] & 0xFF) << 16) | ((_data[_pos + 3] & 0xFF) << 24); _pos += 4; return runtime.BoringOk((v & 0xFFFFFFFF).toSigned(32)); }");
 					bbExtra.push("  runtime.BoringResult<double, ReadError> f32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final bd = ByteData(4); for (var i = 0; i < 4; i++) { bd.setUint8(i, _data[_pos + i]); } _pos += 4; return runtime.BoringOk(bd.getFloat32(0, Endian.little)); }");
 					bbExtra.push("  runtime.BoringResult<double, ReadError> f64le() { if (_pos + 8 > _data.length) return runtime.BoringErr(Truncated(_pos, 8)); final bd = ByteData(8); for (var i = 0; i < 8; i++) { bd.setUint8(i, _data[_pos + i]); } _pos += 8; return runtime.BoringOk(bd.getFloat64(0, Endian.little)); }");
-					bbExtra.push("  runtime.BoringResult<String, ReadError> utf8(int n) { if (_pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n)); final out = String.fromCharCodes(_data.sublist(_pos, _pos + n)); _pos += n; return runtime.BoringOk(out); }");
+					bbExtra.push("  runtime.BoringResult<String, ReadError> utf8(int n) { if (_pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n)); final start = _pos; final end = _pos + n; final cps = <int>[]; var i = start; while (i < end) { final b0 = _data[i] & 0xFF; if (b0 < 0x80) { cps.add(b0); i += 1; } else if ((b0 & 0xE0) == 0xC0) { if (i + 1 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; if ((b1 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F); if (cp < 0x80) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 2; } else if ((b0 & 0xF0) == 0xE0) { if (i + 2 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; final b2 = _data[i + 2] & 0xFF; if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F); if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 3; } else if ((b0 & 0xF8) == 0xF0) { if (i + 3 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; final b2 = _data[i + 2] & 0xFF; final b3 = _data[i + 3] & 0xFF; if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F); if (cp < 0x10000 || cp > 0x10FFFF) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 4; } else { return runtime.BoringErr(BadUtf8(i)); } } _pos = end; return runtime.BoringOk(String.fromCharCodes(cps)); }");
 					bbExtra.push("}");
 					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int end) => sublist(start, end); List<int> sliceCopy(int start, int len) => sublist(start, (start + len).clamp(0, length)); runtime.BoringResult<int, ReadError> u32leAt(int at) { if (at < 0 || at + 4 > length) return runtime.BoringErr(Truncated(at, 4)); final v = (this[at] & 0xFF) | ((this[at + 1] & 0xFF) << 8) | ((this[at + 2] & 0xFF) << 16) | ((this[at + 3] & 0xFF) << 24); return runtime.BoringOk((v & 0xFFFFFFFF).toSigned(32)); } }");
 					bbExtra.push("extension BeepReadErrorExt on ReadError { int get index => this is Truncated ? 0 : 1; int get arg0 => switch (this) { Truncated(:final at) => at, BadUtf8(:final at) => at }; int get arg1 => switch (this) { Truncated(:final need) => need, BadUtf8() => 0 }; }");
@@ -490,6 +501,17 @@ class DartCompiler {
 				}
 				impIdx = impIdx + 1;
 			}
+			if (mod.name == "__beep_builtins__" && hasVmPluginMod && body.indexOf("class VmPlugin") < 0) {
+				var tdImpLine = "import 'dart:typed_data';";
+				if (moduleImportLines.indexOf(tdImpLine) < 0) {
+					moduleImportLines.push(tdImpLine);
+				}
+				var vpTargetPath = dartOutput + "/lib/" + DartImports.libraryPathOf("beep.VmPlugin");
+				var vpImpLine = "import '" + importSpecifier(filePath, vpTargetPath) + "';";
+				if (moduleImportLines.indexOf(vpImpLine) < 0) {
+					moduleImportLines.push(vpImpLine);
+				}
+			}
 			if (hasBeepBuiltinsMod && mod.name != "__beep_builtins__") {
 				var needsBb = containsWord(body, "Decimal128")
 					|| containsWord(body, "Bytes")
@@ -511,6 +533,8 @@ class DartCompiler {
 					|| containsWord(body, "FsError")
 					|| containsWord(body, "VmError")
 					|| containsWord(body, "CompiledModule")
+					|| containsWord(body, "BeepVm")
+					|| containsWord(body, "VmFuel")
 					|| containsWord(body, "Record")
 					|| containsWord(body, "Enum");
 				if (needsBb) {

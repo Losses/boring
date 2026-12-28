@@ -94,11 +94,14 @@ class TsCompiler {
 		var needsFsError = false;
 		var needsUStringFault = false;
 		var hasBeepMod = false;
+		var hasVmPluginMod = false;
 		if (view != null && view.program != null && view.program.modules != null) {
 			for (m in view.program.modules) {
 				if (m != null && (m.name == "__beep_builtins__" || (m.filePath != null && StringTools.endsWith(m.filePath.toLowerCase(), ".beep")))) {
 					hasBeepMod = true;
-					break;
+				}
+				if (m != null && (m.name == "beep.VmPlugin" || m.name == "VmPlugin")) {
+					hasVmPluginMod = true;
 				}
 			}
 		}
@@ -121,7 +124,17 @@ class TsCompiler {
 					}
 					relBb = prefixes.join("/") + "/" + beepBuiltinsOutPath;
 				}
-				rendered = 'import "' + relBb + '";\n' + rendered;
+				var bbSyms:Array<String> = [];
+				if (hasVmPluginMod) {
+					if (rendered.indexOf("BeepVm") >= 0) bbSyms.push("BeepVm");
+					if (rendered.indexOf("CompiledModule") >= 0) bbSyms.push("CompiledModule");
+					if (rendered.indexOf("VmFuel") >= 0) bbSyms.push("VmFuel");
+				}
+				if (bbSyms.length > 0) {
+					rendered = 'import { ' + bbSyms.join(", ") + ' } from "' + relBb + '";\n' + rendered;
+				} else {
+					rendered = 'import "' + relBb + '";\n' + rendered;
+				}
 			}
 			sink.write(file.outputPath, rendered);
 			emittedPaths.push(file.outputPath);
@@ -201,9 +214,6 @@ class TsCompiler {
 				"  type Instant = { readonly ns: bigint } | number;",
 				"  type Duration = { readonly ns: bigint } | number;",
 				"  type VmError = { readonly message: string } | string;",
-				"  class CompiledModule {}",
-				"  class VmFuel {}",
-				"  class BeepVm { loadBbc(raw: Uint8Array | string, meta: unknown, pool: unknown, body: unknown): Result<CompiledModule, VmError>; instantiateSession(mod: CompiledModule, fuel: VmFuel): Result<any, VmError>; }",
 				"  class BeepCrypto { static sha256First16(a: BytesView): Uint8Array; static sha256First16Pair(a: BytesView, b: BytesView): Uint8Array; static sha256First16Triple(a: BytesView, b: BytesView, c: BytesView): Uint8Array; }",
 				"  class Clock { monotonic(): { readonly ns: bigint }; now(): { readonly ns: bigint }; }",
 				"  class Path { toString(): string; }",
@@ -298,13 +308,14 @@ class TsCompiler {
 				"  interface Set<T> { readonly length: number; contains(value: T): boolean; insert(value: T): Set<T>; }",
 				"  interface Map<K, V> { insert(key: K, value: V): Map<K, V>; }",
 				"  type ReadError = { readonly tag: \"Truncated\"; readonly at: number; readonly need: number } | { readonly tag: \"BadUtf8\"; readonly at: number };",
-				"  type JsonError = { readonly tag: \"Invalid\"; readonly message: string };",
+				"  type JsonError = ({ readonly tag: \"Invalid\" | \"InvalidJson\" | \"TypeMismatch\"; message(): string } | { readonly tag: \"DepthExceeded\"; message(): string });",
 				"  type ArithErr = { readonly tag: \"Overflow\" } | { readonly tag: \"DivByZero\" };",
 				"  const ArithErr: { readonly Overflow: ArithErr; readonly DivByZero: ArithErr };",
 				"  type Iso<T> = T;",
 				"  const Iso: { new<T>(v: T): T };",
 				"  const EnumRecord: {",
 				"    cases<E = any>(): E[];",
+				"    keys(rec: unknown): string[];",
 				"    name<E = any>(e: E): string;",
 				"    fromName<E = any>(name: string): Option<E>;",
 				"    fromKeys<K = any, V = any>(keys: readonly K[], f: (k: K) => V): EnumRecord<K, V>;",
@@ -341,6 +352,7 @@ class TsCompiler {
 				"    readonly m: bigint;",
 				"    readonly scale: number;",
 				"    constructor(m: bigint, scale: number = 0) { this.m = m; this.scale = scale; }",
+				"    private static _fitsDec34(m: bigint): boolean { let a = m < 0n ? -m : m; while (a !== 0n && a % 10n === 0n) a /= 10n; return a < 10000000000000000000000000000000000n; }",
 				"    static fromInt(v: number): _Decimal128 { return new _Decimal128(BigInt(Math.trunc(v)), 0); }",
 				"    static parse(s: string): _Decimal128 | null {",
 				"      const t = s.trim();",
@@ -419,9 +431,9 @@ class TsCompiler {
 				"      }",
 				"      return { ok: false, error: \"Decimal128 non-terminating exact division\" };",
 				"    }",
-				"    checkedAdd(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { return { ok: true, value: this.add(other) }; }",
-				"    checkedSub(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { return { ok: true, value: this.sub(other) }; }",
-				"    checkedMul(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { return { ok: true, value: this.mul(other) }; }",
+				"    checkedAdd(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { const r = this.add(other); return _Decimal128._fitsDec34(r.m) ? { ok: true, value: r } : { ok: false, error: ArithErr.Overflow }; }",
+				"    checkedSub(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { const r = this.sub(other); return _Decimal128._fitsDec34(r.m) ? { ok: true, value: r } : { ok: false, error: ArithErr.Overflow }; }",
+				"    checkedMul(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { const r = this.mul(other); return _Decimal128._fitsDec34(r.m) ? { ok: true, value: r } : { ok: false, error: ArithErr.Overflow }; }",
 				"    valueOf(): number { return Number(this.toString()); }",
 				"    toString(): string {",
 				"      if (this.scale <= 0) return this.m.toString();",
@@ -486,7 +498,8 @@ class TsCompiler {
 				"  if (_buf.writer === undefined) _buf.writer = (cap = 64) => new _ByteWriter(cap);",
 				"  if (_buf.fromUtf8 === undefined) _buf.fromUtf8 = (s: string) => _enc.encode(s);",
 				"  _g.Buffer = _buf;",
-				"  if (_g.BeepCrypto === undefined) {",
+				"}",
+				"if (_g.BeepCrypto === undefined) {",
 				"    const _shaK = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];",
 				"    const _sha16 = (...parts: Uint8Array[]): Uint8Array => {",
 				"      const h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);",
@@ -511,11 +524,20 @@ class TsCompiler {
 				"  if (!(String.prototype as any).sliceCopy) { (String.prototype as any).sliceCopy = function(s: number, len: number) { return new TextEncoder().encode(this).slice(s, s + len); }; }",
 				"  if (!(Uint8Array.prototype as any).u32leAt) { (Uint8Array.prototype as any).u32leAt = function(at: number) { if (at < 0 || at + 4 > this.length) return { ok: false, error: { tag: \"Truncated\", at, need: 4 } }; return { ok: true, value: new DataView(this.buffer, this.byteOffset + at, 4).getUint32(0, true) | 0 }; }; }",
 				"  if (!(Number.prototype as any).toI32Checked) { (Number.prototype as any).toI32Checked = function() { const n = Number(this); return n >= 0 && n <= 0x7FFFFFFF ? { ok: true, value: n | 0 } : { ok: false, error: \"overflow\" }; }; }",
+				"  if (!(Number.prototype as any).toF32) { (Number.prototype as any).toF32 = function() { return Math.fround(Number(this)); }; }",
+				"  if (!(Number.prototype as any).toF64) { (Number.prototype as any).toF64 = function() { return Number(this); }; }",
+				"  if (!_g.ArithErr) { _g.ArithErr = { Overflow: { tag: \"Overflow\" }, DivByZero: { tag: \"DivByZero\" } }; }",
+				"  const _ArithErr = _g.ArithErr as { readonly Overflow: ArithErr; readonly DivByZero: ArithErr };",
+				"  if (!(Number.prototype as any).checkedAdd) { (Number.prototype as any).checkedAdd = function(o: number) { const r = (Number(this) + Number(o)) | 0; const a = Number(this) | 0; const b = Number(o) | 0; return ((a ^ r) & (b ^ r)) < 0 ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: r }; }; }",
+				"  if (!(Number.prototype as any).checkedSub) { (Number.prototype as any).checkedSub = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; const r = (a - b) | 0; return ((a ^ b) & (a ^ r)) < 0 ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: r }; }; }",
+				"  if (!(Number.prototype as any).checkedMul) { (Number.prototype as any).checkedMul = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; const r = BigInt(a) * BigInt(b); return r < -2147483648n || r > 2147483647n ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: Number(r) | 0 }; }; }",
+				"  if (!(Number.prototype as any).checkedDiv) { (Number.prototype as any).checkedDiv = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; if (b === 0) return { ok: false, error: _ArithErr.DivByZero }; if (a === -2147483648 && b === -1) return { ok: false, error: _ArithErr.Overflow }; return { ok: true, value: Math.trunc(a / b) | 0 }; }; }",
+				"  if (!(Number.prototype as any).checkedRem) { (Number.prototype as any).checkedRem = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; if (b === 0) return { ok: false, error: _ArithErr.DivByZero }; if (a === -2147483648 && b === -1) return { ok: false, error: _ArithErr.Overflow }; return { ok: true, value: (a % b) | 0 }; }; }",
 				"  if (!(BigInt.prototype as any).toI32Checked) { (BigInt.prototype as any).toI32Checked = function() { const n = Number(this); return n >= 0 && n <= 0x7FFFFFFF ? { ok: true, value: n | 0 } : { ok: false, error: \"overflow\" }; }; }",
-				"  if (!(BigInt.prototype as any).checkedAdd) { (BigInt.prototype as any).checkedAdd = function(o: bigint | number) { return { ok: true, value: BigInt(this) + BigInt(o) }; }; }",
-				"  if (!(BigInt.prototype as any).checkedMul) { (BigInt.prototype as any).checkedMul = function(o: bigint | number) { return { ok: true, value: BigInt(this) * BigInt(o) }; }; }",
+				"  if (!(BigInt.prototype as any).checkedAdd) { (BigInt.prototype as any).checkedAdd = function(o: bigint | number) { const r = BigInt(this) + BigInt(o); return r < -9223372036854775808n || r > 9223372036854775807n ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: r }; }; }",
+				"  if (!(BigInt.prototype as any).checkedMul) { (BigInt.prototype as any).checkedMul = function(o: bigint | number) { const r = BigInt(this) * BigInt(o); return r < -9223372036854775808n || r > 9223372036854775807n ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: r }; }; }",
 				"  if (!(String.prototype as any).toLowerAscii) { (String.prototype as any).toLowerAscii = function() { return String(this).toLowerCase(); }; }",
-				"  if (!(String.prototype as any).utf8ByteLength) { (String.prototype as any).utf8ByteLength = function() { return _enc.encode(String(this)).length; }; }",
+				"  if (!(String.prototype as any).utf8ByteLength) { (String.prototype as any).utf8ByteLength = function() { return new TextEncoder().encode(String(this)).length; }; }",
 				"  if (!(String.prototype as any).utf16ToCodePointOffset) { (String.prototype as any).utf16ToCodePointOffset = function(at: { value: number }) { return Array.from(String(this).slice(0, at.value)).length; }; }",
 				"  if (!(Set as any).new) { (Set as any).new = function() { return new Set(); }; }",
 				"  if (!(Map as any).new) { (Map as any).new = function() { return new Map(); }; }",
@@ -523,6 +545,16 @@ class TsCompiler {
 				"  if (!(Set.prototype as any).insert) { (Set.prototype as any).insert = function(v: unknown) { this.add(v); return this; }; }",
 				"  if (!Object.getOwnPropertyDescriptor(Set.prototype, \"length\")) { Object.defineProperty(Set.prototype, \"length\", { get() { return this.size; } }); }",
 				"  if (!(Map.prototype as any).insert) { (Map.prototype as any).insert = function(k: unknown, v: unknown) { this.set(k, v); return this; }; }",
+				"if (_g.Clock === undefined) {",
+				"  class _Clock {",
+				"    monotonic(): { readonly ns: bigint } { const p = (_g as any).process; if (p && p.hrtime && typeof p.hrtime.bigint === \"function\") return { ns: p.hrtime.bigint() }; return { ns: BigInt(Math.trunc(performance.now() * 1e6)) }; }",
+				"    now(): { readonly ns: bigint } { return { ns: BigInt(Date.now()) * 1000000n }; }",
+				"  }",
+				"  _g.Clock = _Clock;",
+				"}",
+				"if (_g.Path === undefined) {",
+				"  class _Path { readonly raw: string; constructor(raw = \"\") { this.raw = raw; } toString(): string { return this.raw; } }",
+				"  _g.Path = _Path;",
 				"}",
 				"if (_g.EnumRecord === undefined) {",
 				"  const _erKey = (k: unknown): string => {",
@@ -536,8 +568,9 @@ class TsCompiler {
 				"  };",
 				"  _g.EnumRecord = {",
 				"    cases() { return []; },",
+				"    keys(rec: unknown): string[] { if (rec && typeof rec === \"object\") { const d = (rec as any).data; if (d instanceof Map) return Array.from(d.keys()).map(String); if (d && typeof d === \"object\") return Object.keys(d); return Object.keys(rec); } return []; },",
 				"    name(e: unknown): string { return _erKey(e); },",
-				"    fromName(name: string) { return { tag: name, name }; },",
+				"    fromName(_name: string) { return null; },",
 				"    fromKeys(keys: readonly unknown[], f: (k: unknown) => unknown) {",
 				"      const out: Record<string, unknown> = {};",
 				"      for (const k of keys) { const key = _erKey(k); out[key.charAt(0).toLowerCase() + key.slice(1)] = f(k); }",
@@ -568,11 +601,101 @@ class TsCompiler {
 				"      const sa = String(a); const sb = String(b);",
 				"      return sa < sb ? -1 : (sa > sb ? 1 : 0);",
 				"    },",
-				"    parseJsonStrict(raw: string, _maxDepth: number) {",
-				"      return { ok: true, value: raw };",
+				"    parseJsonStrict(raw: string, maxDepth: number) {",
+				"      const s = String(raw ?? \"\");",
+				"      let i = 0;",
+				"      const n = s.length;",
+				"      const ws = () => { while (i < n && (s.charCodeAt(i) === 32 || s.charCodeAt(i) === 9 || s.charCodeAt(i) === 10 || s.charCodeAt(i) === 13)) i++; };",
+				"      const fail = (tag: string, msg: string) => ({ ok: false, error: { tag, message: msg } });",
+				"      const isHex = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);",
+				"      const parseStr = (): string | null => {",
+				"        if (i >= n || s.charCodeAt(i) !== 34) return \"expected quote\";",
+				"        i++;",
+				"        while (i < n) {",
+				"          const ch = s.charCodeAt(i++);",
+				"          if (ch === 34) return null;",
+				"          if (ch < 32) return \"unescaped control character\";",
+				"          if (ch === 92) {",
+				"            if (i >= n) return \"unterminated escape\";",
+				"            const e = s.charCodeAt(i++);",
+				"            if (e === 34 || e === 92 || e === 47 || e === 98 || e === 102 || e === 110 || e === 114 || e === 116) continue;",
+				"            if (e === 117) {",
+				"              if (i + 4 > n) return \"incomplete unicode escape\";",
+				"              for (let k = 0; k < 4; k++) { if (!isHex(s.charCodeAt(i + k))) return \"invalid unicode escape\"; }",
+				"              i += 4;",
+				"              continue;",
+				"            }",
+				"            return \"invalid escape sequence\";",
+				"          }",
+				"        }",
+				"        return \"unterminated string\";",
+				"      };",
+				"      const parseNum = (): string | null => {",
+				"        if (i < n && s.charCodeAt(i) === 45) i++;",
+				"        if (i >= n) return \"invalid number\";",
+				"        if (s.charCodeAt(i) === 48) { i++; }",
+				"        else if (s.charCodeAt(i) >= 49 && s.charCodeAt(i) <= 57) { while (i < n && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) i++; }",
+				"        else return \"invalid number\";",
+				"        if (i < n && s.charCodeAt(i) === 46) {",
+				"          i++;",
+				"          if (i >= n || s.charCodeAt(i) < 48 || s.charCodeAt(i) > 57) return \"invalid fraction\";",
+				"          while (i < n && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) i++;",
+				"        }",
+				"        if (i < n && (s.charCodeAt(i) === 101 || s.charCodeAt(i) === 69)) {",
+				"          i++;",
+				"          if (i < n && (s.charCodeAt(i) === 43 || s.charCodeAt(i) === 45)) i++;",
+				"          if (i >= n || s.charCodeAt(i) < 48 || s.charCodeAt(i) > 57) return \"invalid exponent\";",
+				"          while (i < n && s.charCodeAt(i) >= 48 && s.charCodeAt(i) <= 57) i++;",
+				"        }",
+				"        return null;",
+				"      };",
+				"      const parseVal = (depth: number): { ok: true } | { ok: false; error: { tag: string; message: string } } => {",
+				"        ws();",
+				"        if (i >= n) return fail(\"InvalidJson\", \"unexpected end of input\") as any;",
+				"        const ch = s.charCodeAt(i);",
+				"        if (ch === 123) {",
+				"          if (depth >= maxDepth) return fail(\"DepthExceeded\", \"max depth exceeded\") as any;",
+				"          i++; ws();",
+				"          if (i < n && s.charCodeAt(i) === 125) { i++; return { ok: true }; }",
+				"          while (true) {",
+				"            ws(); const ke = parseStr(); if (ke !== null) return fail(\"InvalidJson\", ke) as any;",
+				"            ws(); if (i >= n || s.charCodeAt(i) !== 58) return fail(\"InvalidJson\", \"expected ':'\") as any;",
+				"            i++; const vr = parseVal(depth + 1); if (!vr.ok) return vr;",
+				"            ws(); if (i >= n) return fail(\"InvalidJson\", \"unterminated object\") as any;",
+				"            if (s.charCodeAt(i) === 44) { i++; continue; }",
+				"            if (s.charCodeAt(i) === 125) { i++; return { ok: true }; }",
+				"            return fail(\"InvalidJson\", \"expected ',' or '}'\") as any;",
+				"          }",
+				"        }",
+				"        if (ch === 91) {",
+				"          if (depth >= maxDepth) return fail(\"DepthExceeded\", \"max depth exceeded\") as any;",
+				"          i++; ws();",
+				"          if (i < n && s.charCodeAt(i) === 93) { i++; return { ok: true }; }",
+				"          while (true) {",
+				"            const vr = parseVal(depth + 1); if (!vr.ok) return vr;",
+				"            ws(); if (i >= n) return fail(\"InvalidJson\", \"unterminated array\") as any;",
+				"            if (s.charCodeAt(i) === 44) { i++; continue; }",
+				"            if (s.charCodeAt(i) === 93) { i++; return { ok: true }; }",
+				"            return fail(\"InvalidJson\", \"expected ',' or ']'\") as any;",
+				"          }",
+				"        }",
+				"        if (ch === 34) { const se = parseStr(); return se === null ? { ok: true } : fail(\"InvalidJson\", se) as any; }",
+				"        if (ch === 45 || (ch >= 48 && ch <= 57)) { const ne = parseNum(); return ne === null ? { ok: true } : fail(\"InvalidJson\", ne) as any; }",
+				"        if (s.startsWith(\"true\", i)) { i += 4; return { ok: true }; }",
+				"        if (s.startsWith(\"false\", i)) { i += 5; return { ok: true }; }",
+				"        if (s.startsWith(\"null\", i)) { i += 4; return { ok: true }; }",
+				"        return fail(\"InvalidJson\", \"unexpected token\") as any;",
+				"      };",
+				"      const r = parseVal(0);",
+				"      if (!r.ok) return r;",
+				"      ws();",
+				"      if (i !== n) return fail(\"InvalidJson\", \"trailing characters\");",
+				"      return { ok: true, value: s };",
 				"    },",
 				"    decodeAs(doc: string) {",
-				"      return { ok: false, error: { tag: \"Invalid\", message: doc } };",
+				"      const p = (_g.EnumRecord as { parseJsonStrict: (r: string, d: number) => any }).parseJsonStrict(doc, 64);",
+				"      if (!p.ok) return p;",
+				"      return { ok: false, error: { tag: \"TypeMismatch\", message: \"schema decoder not registered\" } };",
 				"    }",
 				"  };",
 				"}",
@@ -580,12 +703,39 @@ class TsCompiler {
 				"  _g.Html = {",
 				"    option(value: string, label: string): string { return `<option value=\"${value}\">${label}</option>`; },",
 				"    select(current: unknown, ...args: unknown[]): string {",
-				"      const opts = args.find((a) => Array.isArray(a)) as string[] | undefined;",
-				"      return `<select value=\"${String(current)}\">${opts ? opts.join(\"\") : \"\"}</select>`;",
+				"      const hasPlaceholder = args.length >= 2 && typeof args[0] === \"string\" && Array.isArray(args[1]);",
+				"      const placeholderAttr = hasPlaceholder ? ` placeholder=\"${args[0] as string}\"` : \"\";",
+				"      const opts = (hasPlaceholder ? args[1] : args.find((a) => Array.isArray(a))) as string[] | undefined;",
+				"      return `<select value=\"${String(current)}\"${placeholderAttr}>${opts ? opts.join(\"\") : \"\"}</select>`;",
 				"    }",
 				"  };",
 				"}"
 			];
+			if (hasVmPluginMod) {
+				bbLines.push("import { VmPlugin as __BeepVmPlugin, VmPluginInstance as __BeepVmPluginInstance } from \"./beep/VmPlugin.ts\";");
+				bbLines.push("export class CompiledModule { readonly raw: Uint8Array; readonly instance: __BeepVmPluginInstance; constructor(raw: Uint8Array, instance: __BeepVmPluginInstance) { this.raw = raw; this.instance = instance; } }");
+				bbLines.push("export class VmFuel { readonly limit: bigint; constructor(limit: bigint = 100000n) { this.limit = limit; } }");
+				bbLines.push("export class BeepVm {");
+				bbLines.push("  loadBbc(raw: Uint8Array | string, _meta: unknown, _pool: unknown, _body: unknown): { readonly ok: true; readonly value: CompiledModule } | { readonly ok: false; readonly error: { readonly message: string } } {");
+				bbLines.push("    const bytes = typeof raw === \"string\" ? new TextEncoder().encode(raw) : raw;");
+				bbLines.push("    const cfg = __BeepVmPlugin.defaultConfig(true, 100000, 16);");
+				bbLines.push("    const res = __BeepVmPlugin.loadFromBbc(bytes, cfg);");
+				bbLines.push("    if (res.ok) return { ok: true, value: new CompiledModule(bytes, res.value) };");
+				bbLines.push("    return { ok: false, error: { message: `${res.error.detailCode}: ${res.error.message}` } };");
+				bbLines.push("  }");
+				bbLines.push("  instantiateSession<S>(mod: CompiledModule, fuel: VmFuel): { readonly ok: true; readonly value: S } | { readonly ok: false; readonly error: { readonly message: string } } {");
+				bbLines.push("    const limit = Number(fuel.limit);");
+				bbLines.push("    if (!Number.isFinite(limit) || limit <= 0 || limit > 0x7fffffff) return { ok: false, error: { message: \"INVALID_LIMIT: fuel limit must be > 0\" } };");
+				bbLines.push("    const cfg = __BeepVmPlugin.defaultConfig(true, limit, 16);");
+				bbLines.push("    const res = __BeepVmPlugin.loadFromBbc(mod.raw, cfg);");
+				bbLines.push("    if (res.ok) return { ok: false, error: { message: \"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\" } };");
+				bbLines.push("    return { ok: false, error: { message: `${res.error.detailCode}: ${res.error.message}` } };");
+				bbLines.push("  }");
+				bbLines.push("}");
+				bbLines.push("if (_g.CompiledModule === undefined) _g.CompiledModule = CompiledModule;");
+				bbLines.push("if (_g.VmFuel === undefined) _g.VmFuel = VmFuel;");
+				bbLines.push("if (_g.BeepVm === undefined) _g.BeepVm = BeepVm;");
+			}
 			sink.write(emitDir != null ? emitPath(emitDir, "beep_builtins.ts") : "beep_builtins.ts", bbLines.join("\n") + "\n");
 		}
 		if (ctx != null && resolvePackageShell(ctx)) {

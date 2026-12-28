@@ -270,20 +270,42 @@ class DartAstPipeline {
 									loweredStmts[loweredStmts.length - 1] = SIf(cond, newTb, newEb, sp);
 								}
 							case SExt(DSSwitchPattern(swSubj, swArms, swDef)) if (!isVoid):
-								var newArms = [];
-								var changedSw = false;
-								for (arm in swArms) {
-									var ab = arm.body.copy();
-									var isErrArm = switch (arm.pattern) {
-										case DPObject(_, "BoringErr", _): true;
-										case _: false;
+								function returnifySwBranch(branch:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
+									if (branch.length == 0) return false;
+									var idx = branch.length - 1;
+									return switch (branch[idx]) {
+										case SExpr(bLast, bSp):
+											branch[idx] = SReturn(bLast, bSp);
+											true;
+										case SIf(iCond, iTb, iEb, iSp):
+											var cTb = iTb.copy();
+											var cEb = iEb != null ? iEb.copy() : null;
+											var ch1 = returnifySwBranch(cTb);
+											var ch2 = cEb != null ? returnifySwBranch(cEb) : false;
+											if (ch1 || ch2) {
+												branch[idx] = SIf(iCond, cTb, cEb, iSp);
+												true;
+											} else {
+												false;
+											}
+										case SBlock(inner, bSp):
+											var ci = inner.copy();
+											if (returnifySwBranch(ci)) {
+												branch[idx] = SBlock(ci, bSp);
+												true;
+											} else {
+												false;
+											}
+										case _:
+											false;
 									};
-									if (ab.length > 0) {
-										switch (ab[ab.length - 1]) {
-											case SExpr(aLast, aSp):
-												ab[ab.length - 1] = SReturn(aLast, aSp);
-												changedSw = true;
-											case SReturn(val, rsp) if (isErrArm && val != null):
+								}
+								function rewriteErrRetToThrow(branch:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
+									if (branch.length == 0) return false;
+									var changed = false;
+									for (bi in 0...branch.length) {
+										switch (branch[bi]) {
+											case SReturn(val, rsp) if (val != null):
 												switch (val.kind) {
 													case ECall(TCTStaticMethod("runtime", "BoringErr"), rargs) if (rargs.length > 0):
 														var thrown = CoreAst.mkExpr(
@@ -294,23 +316,67 @@ class DartAstPipeline {
 															CoreAst.voidType(),
 															rsp
 														);
-														ab[ab.length - 1] = SThrow(thrown, rsp);
-														changedSw = true;
+														branch[bi] = SThrow(thrown, rsp);
+														changed = true;
 													case _:
+														var isResRet = switch (val.ty) {
+															case TTyResult(_, _): true;
+															case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2): true;
+															case _: false;
+														};
+														if (isResRet) {
+															var errPayload = CoreAst.mkExpr(EField(val, "err0"), val.ty, rsp);
+															var thrown = CoreAst.mkExpr(
+																ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+																	errPayload,
+																	CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+																]),
+																CoreAst.voidType(),
+																rsp
+															);
+															branch[bi] = SThrow(thrown, rsp);
+															changed = true;
+														}
+												}
+											case SBlock(inner, bSp):
+												var ci = inner.copy();
+												if (rewriteErrRetToThrow(ci)) {
+													branch[bi] = SBlock(ci, bSp);
+													changed = true;
+												}
+											case SIf(iCond, iTb, iEb, iSp):
+												var cTb = iTb.copy();
+												var cEb = iEb != null ? iEb.copy() : null;
+												var ch1 = rewriteErrRetToThrow(cTb);
+												var ch2 = cEb != null ? rewriteErrRetToThrow(cEb) : false;
+												if (ch1 || ch2) {
+													branch[bi] = SIf(iCond, cTb, cEb, iSp);
+													changed = true;
 												}
 											case _:
 										}
 									}
+									return changed;
+								}
+								var newArms = [];
+								var changedSw = false;
+								for (arm in swArms) {
+									var ab = arm.body.copy();
+									var isErrArm = switch (arm.pattern) {
+										case DPObject(_, "BoringErr", _): true;
+										case _: false;
+									};
+									if (isErrArm && rewriteErrRetToThrow(ab)) {
+										changedSw = true;
+									}
+									if (returnifySwBranch(ab)) {
+										changedSw = true;
+									}
 									newArms.push({pattern: arm.pattern, guard: arm.guard, body: ab});
 								}
 								var newDef = swDef != null ? swDef.copy() : null;
-								if (newDef != null && newDef.length > 0) {
-									switch (newDef[newDef.length - 1]) {
-										case SExpr(dLast, dSp):
-											newDef[newDef.length - 1] = SReturn(dLast, dSp);
-											changedSw = true;
-										case _:
-									}
+								if (newDef != null && returnifySwBranch(newDef)) {
+									changedSw = true;
 								}
 								if (changedSw) {
 									loweredStmts[loweredStmts.length - 1] = SExt(DSSwitchPattern(swSubj, newArms, newDef));
@@ -324,8 +390,10 @@ class DartAstPipeline {
 						e.span
 					);
 				case ESwitch(swSubj, swCases, swDef, _):
+					var swStmt = DartLowerControlAndDecl.lowerSwitchImpl(swSubj, swCases, swDef, e.span, ctx, true);
+					swStmt = rewriteSwitchExprStmt(swStmt);
 					CoreAst.mkExpr(
-						EBlockExpr([DartLowerControlAndDecl.lowerSwitchImpl(swSubj, swCases, swDef, e.span, ctx, true)], null),
+						EBlockExpr([swStmt], null),
 						lowerTypeNonNull(e.ty),
 						e.span
 					);
@@ -347,6 +415,70 @@ class DartAstPipeline {
 		};
 
 		return ctx;
+	}
+
+	static function rewriteSwitchExprStmt(
+		swStmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>
+	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (swStmt) {
+			case SExt(DSSwitchPattern(swSubj, swArms, swDef)):
+				var newArms = [];
+				var changed = false;
+				for (arm in swArms) {
+					var ab = arm.body.copy();
+					var isErrArm = switch (arm.pattern) {
+						case DPObject(_, "BoringErr", _): true;
+						case _: false;
+					};
+					if (isErrArm) {
+						for (bi in 0...ab.length) {
+							switch (ab[bi]) {
+								case SReturn(val, rsp) if (val != null):
+									var isResRet = switch (val.ty) {
+										case TTyResult(_, _): true;
+										case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2): true;
+										case _: false;
+									};
+									switch (val.kind) {
+										case ECall(TCTStaticMethod("runtime", "BoringErr"), rargs) if (rargs.length > 0):
+											ab[bi] = SThrow(
+												CoreAst.mkExpr(
+													ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+														rargs[0],
+														CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+													]),
+													CoreAst.voidType(),
+													rsp
+												),
+												rsp
+											);
+											changed = true;
+										case _ if (isResRet):
+											var errPayload = CoreAst.mkExpr(EField(val, "err0"), val.ty, rsp);
+											ab[bi] = SThrow(
+												CoreAst.mkExpr(
+													ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
+														errPayload,
+														CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
+													]),
+													CoreAst.voidType(),
+													rsp
+												),
+												rsp
+											);
+											changed = true;
+										case _:
+									}
+								case _:
+							}
+						}
+					}
+					newArms.push({pattern: arm.pattern, guard: arm.guard, body: ab});
+				}
+				changed ? SExt(DSSwitchPattern(swSubj, newArms, swDef)) : swStmt;
+			case _:
+				swStmt;
+		};
 	}
 
 	static function collectProgramSealedEnums(view:IrView):Array<String> {

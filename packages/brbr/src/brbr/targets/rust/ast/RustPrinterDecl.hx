@@ -643,6 +643,8 @@ class RustPrinterDecl {
 				switch (p.ty) {
 					case TTyExt(RTRef(false, lt, inner)) if (p.isMutable):
 						paramParts.push(p.name + ": " + RustPrinterType.printType(TTyExt(RTRef(true, lt, inner))));
+					case TTyExt(RTSlice(false, inner)) if (p.isMutable):
+						paramParts.push(p.name + ": " + RustPrinterType.printType(TTyExt(RTSlice(true, inner))));
 					case _:
 						var mutPrefix = p.isMutable ? "mut " : "";
 						paramParts.push(mutPrefix + p.name + ": " + RustPrinterType.printType(p.ty));
@@ -674,9 +676,13 @@ class RustPrinterDecl {
 							case TTyScalar(TSString): nextBorrowedStr.set(p.name, true);
 							case _:
 						}
+					case TTyExt(RTRef(false, _, _)) if (p.isMutable):
+						nextBorrowedMut.set(p.name, true);
 					case TTyNullable(TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, [])))) if (!p.isMutable):
 						nextBorrowedOptStr.set(p.name, true);
 					case TTyExt(RTRef(true, _, _)):
+						nextBorrowedMut.set(p.name, true);
+					case _ if (p.isInout):
 						nextBorrowedMut.set(p.name, true);
 					case _:
 				}

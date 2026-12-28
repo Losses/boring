@@ -50,6 +50,7 @@ typedef KotlinLowerCtx = {
  * `TStmt` / `ELambda`). Performs zero string emission.
  */
 class KotlinLowerControlAndDecl {
+	public static var structTypedefLookup:Null<String->Null<{module:String, name:String}>> = null;
 	static var activeRetIrType:Null<IrType> = null;
 
 	public static function setActiveRetIrType(ty:Null<IrType>):Null<IrType> {
@@ -120,10 +121,13 @@ class KotlinLowerControlAndDecl {
 		}
 		var i = 0;
 		while (i < mod.decls.length) {
-			var skipBeepBuiltinOption = mod.name == "__beep_builtins__" && switch (mod.decls[i]) {
-				case IDEnum(en) if (en.fullName == "Option"): true;
+			var skipBeepBuiltinOption = (mod.name == "__beep_builtins__" && switch (mod.decls[i]) {
+				case IDEnum(en) if (en.fullName == "Option" || en.fullName == "Result" || en.fullName == "std.Result"): true;
 				case _: false;
-			};
+			}) || (mod.name == "__extern__" && switch (mod.decls[i]) {
+				case IDEnum(en) if (en.fullName == "Result" || en.fullName == "std.Result" || en.fullName == "FsError"): true;
+				case _: false;
+			});
 			if (!skipBeepBuiltinOption) {
 				var lowered = lowerTypeDecl(mod.decls[i], effectiveCtx);
 				var j = 0;
@@ -473,6 +477,18 @@ class KotlinLowerControlAndDecl {
 		var typeParams = lowerTypeParams(def.typeParams, ctx);
 		switch (def.target) {
 			case TAnon(_, anonFields) if (anonFields.length > 0):
+				var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
+				var canonical = structTypedefLookup != null ? structTypedefLookup(sig) : null;
+				if (canonical != null && canonical.name != def.name) {
+					var canonFull = canonical.module + "." + canonical.name;
+					return DTypeAlias(
+						KotlinNameEscape.escape(def.name),
+						vis,
+						typeParams,
+						CoreAst.namedType(canonFull, KotlinNameEscape.escape(canonical.name), []),
+						def.span
+					);
+				}
 				var fields = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 				var i = 0;
 				while (i < anonFields.length) {
@@ -793,6 +809,8 @@ class KotlinLowerControlAndDecl {
 		}
 		if (loweredInit != null && KotlinLowerExpr.isFloat32(v.ty, v.floatRole)) {
 			loweredInit = KotlinLowerExpr.maybeWrapToFloat(loweredInit, ty, span);
+		} else if (loweredInit != null && KotlinLowerExpr.isFloatIrType(v.ty) && KotlinLowerExpr.isIntTType(loweredInit.ty)) {
+			loweredInit = KotlinLowerExpr.coerceExprToFloat(loweredInit, KotlinLowerExpr.floatBitsForType(v.ty, v.floatRole), span);
 		}
 		if (!v.isInout && KotlinLowerExpr.isInoutLocal(v.name)) {
 			KotlinLowerExpr.shadowInoutName(v.name);
