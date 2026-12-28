@@ -1,6 +1,7 @@
 package beep;
 
 import haxe.io.Bytes;
+import haxe.io.FPHelper;
 import std.HashMap;
 import std.Result;
 import beep.BbcReader.BbcDecodedModule;
@@ -11,10 +12,13 @@ import beep.VmDefer.DeferStack;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecStats;
 import beep.VmExec.VmSliceTable;
+import beep.VmExecAgg;
 import beep.VmExecAgg.VmClassFieldTable;
+import beep.VmExecAgg2;
 import beep.VmExecCtrl.VmHostTable;
 import beep.VmExecCtrl.VmSavedSlot;
 import beep.VmExecDyn.VmDynVtableTable;
+import beep.VmExecErr;
 import beep.VmLower.FlatModule;
 import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmL1Slots;
@@ -174,6 +178,489 @@ class VmPluginInstance {
 
 	public function releaseSlots(slots:VmL1Slots):Void {
 		VmExecCtrl.sweepOperandStack(slots, 0, this.slices, this.heap);
+	}
+
+	public function slotAt(slots:VmL1Slots, idx:Int):VmSavedSlot {
+		if (idx < 0 || idx >= slots.top) {
+			return { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
+		}
+		return {
+			tag: slots.tags[idx],
+			lo: slots.lo[idx],
+			hi: slots.hi[idx],
+			f64: slots.f64[idx]
+		};
+	}
+
+	public function findPoolStringIdx(name:String):Int {
+		var pool = this.bbcModule.poolStrings;
+		var i = 0;
+		while (i < pool.length) {
+			if (pool[i] == name) {
+				return i;
+			}
+			i = i + 1;
+		}
+		return -1;
+	}
+
+	function ownedRefOf(slot:VmSavedSlot):Int {
+		if (slot.tag == VmMemory.TAG_HEAP_REF) {
+			return slot.lo;
+		}
+		if (slot.tag == VmMemory.TAG_SLICE_VIEW) {
+			var view = this.slices.get(slot.lo);
+			if (view != null && view.kind == VmLower.SLICE_KIND_HEAP_BYTES) {
+				return view.backingId;
+			}
+		}
+		return VmSlabHeap.NULL_HEAP_REF;
+	}
+
+	function writeSavedAt(objRef:Int, offset:Int, val:VmSavedSlot):Result<Bool, VmPluginError> {
+		var fBits = FPHelper.doubleToI64(val.f64);
+		switch (this.heap.writePayloadI32LE(objRef, offset, val.tag)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, offset + 4, val.lo)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, offset + 8, val.hi)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, offset + 12, fBits.low)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, offset + 16, fBits.high)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		return Ok(true);
+	}
+
+	function readSavedAt(objRef:Int, offset:Int):Result<VmSavedSlot, VmPluginError> {
+		var tag = switch (this.heap.readPayloadI32LE(objRef, offset)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(v): v;
+		};
+		var lo = switch (this.heap.readPayloadI32LE(objRef, offset + 4)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(v): v;
+		};
+		var hi = switch (this.heap.readPayloadI32LE(objRef, offset + 8)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(v): v;
+		};
+		var fLo = switch (this.heap.readPayloadI32LE(objRef, offset + 12)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(v): v;
+		};
+		var fHi = switch (this.heap.readPayloadI32LE(objRef, offset + 16)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(v): v;
+		};
+		return Ok({
+			tag: tag,
+			lo: lo,
+			hi: hi,
+			f64: FPHelper.i64ToDouble(fLo, fHi)
+		});
+	}
+
+	public function allocStringSlot(s:String):Result<VmSavedSlot, VmPluginError> {
+		var raw = Bytes.ofString(s);
+		var payloadBytes = 4 + raw.length;
+		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+			case Err(se):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var objRef = switch (this.heap.alloc(VmSlabHeap.OBJ_STRING, payloadBytes, 0, 0)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(r): r;
+		};
+		switch (this.heap.writePayloadI32LE(objRef, 0, raw.length)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		if (raw.length > 0) {
+			switch (this.heap.writePayloadBytes(objRef, 4, raw, 0, raw.length)) {
+				case Err(e):
+					this.heap.free(objRef);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+				case Ok(_):
+			}
+		}
+		return Ok({ tag: VmMemory.TAG_HEAP_REF, lo: objRef, hi: 0, f64: 0.0 });
+	}
+
+	public function readStringSlot(slot:VmSavedSlot):Result<String, VmPluginError> {
+		if (slot.tag != VmMemory.TAG_HEAP_REF) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for string", "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		var objTag = switch (this.heap.getObjTag(slot.lo)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(t): t;
+		};
+		if (objTag != VmSlabHeap.OBJ_STRING && objTag != VmSlabHeap.OBJ_BYTES) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected OBJ_STRING, got tag " + objTag, "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		var byteLen = switch (this.heap.readPayloadI32LE(slot.lo, 0)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(n): n;
+		};
+		if (byteLen <= 0) {
+			return Ok("");
+		}
+		var raw = switch (this.heap.readPayloadBytes(slot.lo, 4, byteLen)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(b): b;
+		};
+		return Ok(raw.getString(0, byteLen));
+	}
+
+	public function allocRecordSlot(fieldNames:Array<String>, fieldVals:Array<VmSavedSlot>):Result<VmSavedSlot, VmPluginError> {
+		if (fieldNames.length != fieldVals.length) {
+			return Err(VmPlugin.makeError(PLUGIN_ARG_MISMATCH, "record fieldNames/fieldVals length mismatch", "ARG_MISMATCH", -1, 0, 0));
+		}
+		var count = fieldNames.length;
+		var metaBase = count * 4;
+		var entriesBase = metaBase + VmExecAgg.META_BYTES;
+		var payloadBytes = entriesBase + count * VmExecAgg.REC_ENTRY_BYTES;
+		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+			case Err(se):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_FROZEN;
+		var recRef = switch (this.heap.alloc(VmSlabHeap.OBJ_RECORD, payloadBytes, flags, count)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(r): r;
+		};
+		switch (this.heap.writePayloadI32LE(recRef, metaBase, count)) {
+			case Err(e):
+				this.heap.free(recRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(recRef, metaBase + 4, VmExecAgg.AGG_KIND_RECORD)) {
+			case Err(e):
+				this.heap.free(recRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var i = 0;
+		while (i < count) {
+			var childRef = this.ownedRefOf(fieldVals[i]);
+			switch (this.heap.writePayloadI32LE(recRef, i * 4, childRef)) {
+				case Err(e):
+					this.heap.free(recRef);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+				case Ok(_):
+			}
+			var eBase = entriesBase + i * VmExecAgg.REC_ENTRY_BYTES;
+			var poolIdx = this.findPoolStringIdx(fieldNames[i]);
+			switch (this.heap.writePayloadI32LE(recRef, eBase, poolIdx)) {
+				case Err(e):
+					this.heap.free(recRef);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+				case Ok(_):
+			}
+			switch (this.writeSavedAt(recRef, eBase + 4, fieldVals[i])) {
+				case Err(e):
+					this.heap.free(recRef);
+					return Err(e);
+				case Ok(_):
+			}
+			i = i + 1;
+		}
+		return Ok({ tag: VmMemory.TAG_HEAP_REF, lo: recRef, hi: 0, f64: 0.0 });
+	}
+
+	public function readRecordField(slot:VmSavedSlot, fieldName:String):Result<VmSavedSlot, VmPluginError> {
+		if (slot.tag != VmMemory.TAG_HEAP_REF) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for record", "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		var objTag = switch (this.heap.getObjTag(slot.lo)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(t): t;
+		};
+		if (objTag != VmSlabHeap.OBJ_RECORD) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected OBJ_RECORD, got tag " + objTag, "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		var count = switch (this.heap.getMeta16(slot.lo)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(m): m;
+		};
+		var entriesBase = count * 4 + VmExecAgg.META_BYTES;
+		var pool = this.bbcModule.poolStrings;
+		var i = 0;
+		while (i < count) {
+			var eBase = entriesBase + i * VmExecAgg.REC_ENTRY_BYTES;
+			var fIdx = switch (this.heap.readPayloadI32LE(slot.lo, eBase)) {
+				case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+				case Ok(v): v;
+			};
+			if (fIdx >= 0 && fIdx < pool.length && pool[fIdx] == fieldName) {
+				return this.readSavedAt(slot.lo, eBase + 4);
+			}
+			i = i + 1;
+		}
+		return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "record field not found: " + fieldName, "VM_FIELD_NOT_FOUND", -1, 0, 0));
+	}
+
+	public function allocEnumSlot(variantIdx:Int, payload:Array<VmSavedSlot>):Result<VmSavedSlot, VmPluginError> {
+		var argCount = payload.length;
+		var metaBase = argCount * 4;
+		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
+		var payloadBytes = entriesBase + argCount * VmExecAgg2.ENUM_ENTRY_BYTES;
+		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+			case Err(se):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var flags = (argCount > 0 ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0) | VmSlabHeap.FLAG_FROZEN;
+		var objRef = switch (this.heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, argCount)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(r): r;
+		};
+		switch (this.heap.writePayloadI32LE(objRef, metaBase, argCount)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, metaBase + 4, variantIdx)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var i = 0;
+		while (i < argCount) {
+			var childRef = this.ownedRefOf(payload[i]);
+			switch (this.heap.writePayloadI32LE(objRef, i * 4, childRef)) {
+				case Err(e):
+					this.heap.free(objRef);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+				case Ok(_):
+			}
+			switch (this.writeSavedAt(objRef, entriesBase + i * VmExecAgg2.ENUM_ENTRY_BYTES, payload[i])) {
+				case Err(e):
+					this.heap.free(objRef);
+					return Err(e);
+				case Ok(_):
+			}
+			i = i + 1;
+		}
+		return Ok({ tag: VmMemory.TAG_HEAP_REF, lo: objRef, hi: 0, f64: 0.0 });
+	}
+
+	public function readEnumTag(slot:VmSavedSlot):Result<Int, VmPluginError> {
+		if (slot.tag != VmMemory.TAG_HEAP_REF) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for enum", "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		return switch (VmExecAgg2.readEnumTag(slot.lo, this.heap)) {
+			case Err(e): Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_TYPE_ERROR", -1, 0, 0));
+			case Ok(t): Ok(t);
+		};
+	}
+
+	public function readEnumPayload(slot:VmSavedSlot, idx:Int):Result<VmSavedSlot, VmPluginError> {
+		if (slot.tag != VmMemory.TAG_HEAP_REF) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for enum", "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		return switch (VmExecAgg2.readEnumPayload(slot.lo, idx, this.heap)) {
+			case Err(e): Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_TYPE_ERROR", -1, 0, 0));
+			case Ok(v): Ok(v);
+		};
+	}
+
+	public function allocOptionNoneSlot():VmSavedSlot {
+		return { tag: VmMemory.TAG_OPTION_NONE, lo: 0, hi: 0, f64: 0.0 };
+	}
+
+	public function allocOptionSomeSlot(inner:VmSavedSlot):Result<VmSavedSlot, VmPluginError> {
+		if (
+			inner.tag == VmMemory.TAG_UNIT
+			|| inner.tag == VmMemory.TAG_BOOL
+			|| inner.tag == VmMemory.TAG_I32
+			|| inner.tag == VmMemory.TAG_F32
+		) {
+			return Ok({ tag: VmMemory.TAG_OPTION_SOME, lo: inner.lo, hi: inner.tag, f64: inner.f64 });
+		}
+		return this.allocEnumSlot(VmExecErr.VARIANT_OPTION_SOME, [inner]);
+	}
+
+	public function isOptionNoneSlot(slot:VmSavedSlot):Bool {
+		if (slot.tag == VmMemory.TAG_OPTION_NONE) {
+			return true;
+		}
+		if (slot.tag == VmMemory.TAG_HEAP_REF) {
+			return switch (VmExecAgg2.readEnumTag(slot.lo, this.heap)) {
+				case Ok(t): t == VmExecErr.VARIANT_OPTION_NONE;
+				case Err(_): false;
+			};
+		}
+		return false;
+	}
+
+	public function readOptionSomeSlot(slot:VmSavedSlot):Result<VmSavedSlot, VmPluginError> {
+		if (slot.tag == VmMemory.TAG_OPTION_SOME) {
+			return Ok({ tag: slot.hi, lo: slot.lo, hi: 0, f64: slot.f64 });
+		}
+		return this.readEnumPayload(slot, 0);
+	}
+
+	public function allocResultSlot(isErr:Bool, inner:VmSavedSlot):Result<VmSavedSlot, VmPluginError> {
+		var metaBase = 4;
+		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
+		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + 4;
+		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+			case Err(se):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_FROZEN;
+		var objRef = switch (this.heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, 1)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(r): r;
+		};
+		switch (this.heap.writePayloadI32LE(objRef, 0, this.ownedRefOf(inner))) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, metaBase, 1)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var vTag = isErr ? VmExecErr.VARIANT_RESULT_ERR : VmExecErr.VARIANT_RESULT_OK;
+		switch (this.heap.writePayloadI32LE(objRef, metaBase + 4, vTag)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.writeSavedAt(objRef, entriesBase, inner)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(e);
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(objRef, entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES, 0)) {
+			case Err(e):
+				this.heap.free(objRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		return Ok({ tag: VmMemory.TAG_HEAP_REF, lo: objRef, hi: 0, f64: 0.0 });
+	}
+
+	public function isResultErrSlot(slot:VmSavedSlot):Result<Bool, VmPluginError> {
+		return switch (this.readEnumTag(slot)) {
+			case Err(e): Err(e);
+			case Ok(t): Ok(t == VmExecErr.VARIANT_RESULT_ERR);
+		};
+	}
+
+	public function readResultPayload(slot:VmSavedSlot):Result<VmSavedSlot, VmPluginError> {
+		return this.readEnumPayload(slot, 0);
+	}
+
+	public function allocArraySlot(elems:Array<VmSavedSlot>, collKind:Int = 0):Result<VmSavedSlot, VmPluginError> {
+		var count = elems.length;
+		var metaBase = count * 4;
+		var entriesBase = metaBase + VmExecAgg.META_BYTES;
+		var payloadBytes = entriesBase + count * VmExecAgg.ARR_ENTRY_BYTES;
+		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+			case Err(se):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_CONTAINS_COW;
+		var arrRef = switch (this.heap.alloc(VmSlabHeap.OBJ_ARRAY, payloadBytes, flags, count)) {
+			case Err(e):
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(r): r;
+		};
+		switch (this.heap.writePayloadI32LE(arrRef, metaBase, count)) {
+			case Err(e):
+				this.heap.free(arrRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		switch (this.heap.writePayloadI32LE(arrRef, metaBase + 4, collKind)) {
+			case Err(e):
+				this.heap.free(arrRef);
+				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(_):
+		}
+		var i = 0;
+		while (i < count) {
+			var childRef = this.ownedRefOf(elems[i]);
+			switch (this.heap.writePayloadI32LE(arrRef, i * 4, childRef)) {
+				case Err(e):
+					this.heap.free(arrRef);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+				case Ok(_):
+			}
+			switch (this.writeSavedAt(arrRef, entriesBase + i * VmExecAgg.ARR_ENTRY_BYTES, elems[i])) {
+				case Err(e):
+					this.heap.free(arrRef);
+					return Err(e);
+				case Ok(_):
+			}
+			i = i + 1;
+		}
+		return Ok({ tag: VmMemory.TAG_HEAP_REF, lo: arrRef, hi: 0, f64: 0.0 });
+	}
+
+	public function readArrayLen(slot:VmSavedSlot):Result<Int, VmPluginError> {
+		if (slot.tag != VmMemory.TAG_HEAP_REF) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for array", "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		var objTag = switch (this.heap.getObjTag(slot.lo)) {
+			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(t): t;
+		};
+		if (objTag != VmSlabHeap.OBJ_ARRAY) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected OBJ_ARRAY, got tag " + objTag, "VM_TYPE_ERROR", -1, 0, 0));
+		}
+		return switch (this.heap.getMeta16(slot.lo)) {
+			case Err(e): Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
+			case Ok(n): Ok(n);
+		};
+	}
+
+	public function readArrayElem(slot:VmSavedSlot, idx:Int):Result<VmSavedSlot, VmPluginError> {
+		var len = switch (this.readArrayLen(slot)) {
+			case Err(e): return Err(e);
+			case Ok(n): n;
+		};
+		if (idx < 0 || idx >= len) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "array index out of bounds: " + idx, "VM_INDEX_OOB", -1, 0, 0));
+		}
+		var entriesBase = len * 4 + VmExecAgg.META_BYTES;
+		return this.readSavedAt(slot.lo, entriesBase + idx * VmExecAgg.ARR_ENTRY_BYTES);
 	}
 
 	public function shutdown():Int {

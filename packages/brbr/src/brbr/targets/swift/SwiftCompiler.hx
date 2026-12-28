@@ -670,7 +670,7 @@ class SwiftCompiler {
 						if (em == null || em.decls == null || em.name == "__beep_builtins__") continue;
 						for (ed in em.decls) {
 							switch (ed) {
-								case IDEnum(en) if (en.typeParams.length == 0 && en.ctors.length > 0 && en.name != "Option" && en.name != "Result" && en.name != "ArithErr" && en.name != "JsonError" && en.name != "ReadError" && en.name != "FsError" && en.name != "VmError"):
+								case IDEnum(en) if (en.typeParams.length == 0 && en.ctors.length > 0 && !brbr.BeepSessionAdapters.isBuiltinRuntimeEnum(en.name)):
 									var allUnit = true;
 									for (ct in en.ctors) {
 										if (ct.args.length > 0) {

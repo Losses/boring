@@ -141,7 +141,7 @@ class TsCompiler {
 				for (decl in file.decls) {
 					switch (decl) {
 						case DExt(TDTaggedUnionDecl(eName, eTps, eVars)):
-							if (eTps.length == 0 && eVars.length > 0 && eName != "Option" && eName != "Result" && eName != "ArithErr" && eName != "JsonError" && eName != "ReadError" && eName != "FsError" && eName != "VmError") {
+							if (eTps.length == 0 && eVars.length > 0 && !brbr.BeepSessionAdapters.isBuiltinRuntimeEnum(eName)) {
 								var allUnit = true;
 								var evRefs:Array<String> = [];
 								for (ev in eVars) {

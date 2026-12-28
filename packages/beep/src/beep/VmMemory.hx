@@ -489,6 +489,7 @@ class VmPagedMemory {
 					existing.set(z, 0);
 					z = z + 1;
 				}
+				this.pages[recycled] = existing;
 			}
 			this.pageLive[recycled] = true;
 			this.livePageCount = this.livePageCount + 1;
@@ -582,6 +583,7 @@ class VmPagedMemory {
 		return switch (this.resolveLivePage(pageId, offset, 1)) {
 			case Ok(b):
 				b.set(offset, val & 0xFF);
+				this.pages[pageId] = b;
 				Ok(true);
 			case Err(e): Err(e);
 		};
@@ -603,6 +605,7 @@ class VmPagedMemory {
 				b.set(offset + 1, (val >>> 8) & 0xFF);
 				b.set(offset + 2, (val >>> 16) & 0xFF);
 				b.set(offset + 3, (val >>> 24) & 0xFF);
+				this.pages[pageId] = b;
 				Ok(true);
 			case Err(e): Err(e);
 		};
@@ -636,6 +639,7 @@ class VmPagedMemory {
 				b.set(offset + 5, (hi >>> 8) & 0xFF);
 				b.set(offset + 6, (hi >>> 16) & 0xFF);
 				b.set(offset + 7, (hi >>> 24) & 0xFF);
+				this.pages[pageId] = b;
 				Ok(true);
 			case Err(e): Err(e);
 		};
@@ -699,6 +703,7 @@ class VmPagedMemory {
 			case Ok(b):
 				if (len > 0) {
 					b.blit(offset, src, srcOffset, len);
+					this.pages[pageId] = b;
 				}
 				Ok(true);
 			case Err(e): Err(e);

@@ -324,21 +324,26 @@ class VmSlabHeap {
 		meta.largeHeadPage = -1;
 		meta.largeBaseOffset = 0;
 		meta.largeSpanPageIds = [];
-		this.classPages[classIdx].push(pageIdx);
+		this.pageMeta[pageIdx] = meta;
+		var cp = this.classPages[classIdx];
+		cp.push(pageIdx);
+		this.classPages[classIdx] = cp;
 		this.liveSlabPages = this.liveSlabPages + 1;
 		return meta;
 	}
 
-	function tryPopSlotFromPage(meta:SlabPageMeta):Int {
+	function tryPopSlotFromPage(pageIdx:Int):Int {
+		var meta = this.pageMeta[pageIdx];
 		if (meta.freeHead != -1) {
 			var slotIdx = meta.freeHead;
 			var slotOffset = slotIdx * meta.slotSize;
-			var nextRes = this.mem.readI32LE(meta.pageIdx, slotOffset + HEADER_SIZE);
+			var nextRes = this.mem.readI32LE(pageIdx, slotOffset + HEADER_SIZE);
 			var nextSlot = switch (nextRes) {
 				case Ok(v): v;
 				case Err(_): -1;
 			};
 			meta.freeHead = nextSlot;
+			this.pageMeta[pageIdx] = meta;
 			return slotIdx;
 		}
 		if (meta.localFreeHead != -1) {
@@ -348,17 +353,19 @@ class VmSlabHeap {
 			this.totalRotations = this.totalRotations + 1;
 			var slotIdx = meta.freeHead;
 			var slotOffset = slotIdx * meta.slotSize;
-			var nextRes = this.mem.readI32LE(meta.pageIdx, slotOffset + HEADER_SIZE);
+			var nextRes = this.mem.readI32LE(pageIdx, slotOffset + HEADER_SIZE);
 			var nextSlot = switch (nextRes) {
 				case Ok(v): v;
 				case Err(_): -1;
 			};
 			meta.freeHead = nextSlot;
+			this.pageMeta[pageIdx] = meta;
 			return slotIdx;
 		}
 		if (meta.bumpCursor < meta.slotCapacity) {
 			var slotIdx = meta.bumpCursor;
 			meta.bumpCursor = meta.bumpCursor + 1;
+			this.pageMeta[pageIdx] = meta;
 			return slotIdx;
 		}
 		return -1;
@@ -403,6 +410,7 @@ class VmSlabHeap {
 		var pbuf = this.mem.pages[pid];
 		if (pbuf != null) {
 			pbuf.set(pageOff, val & 0xFF);
+			this.mem.pages[pid] = pbuf;
 		}
 	}
 
@@ -443,6 +451,7 @@ class VmSlabHeap {
 			var pbuf = this.mem.pages[pid];
 			if (pbuf != null) {
 				pbuf.blit(pageOff, src, curSrc, chunk);
+				this.mem.pages[pid] = pbuf;
 			}
 			curPos = curPos + chunk;
 			curSrc = curSrc + chunk;
@@ -489,6 +498,7 @@ class VmSlabHeap {
 					pbuf.set(z, 0);
 					z = z + 1;
 				}
+				this.mem.pages[pid] = pbuf;
 			}
 			curPos = curPos + chunk;
 			remaining = remaining - chunk;
@@ -497,14 +507,19 @@ class VmSlabHeap {
 
 	function readObjByte(meta:SlabPageMeta, baseOffset:Int, buf:Null<Bytes>, relOff:Int):Int {
 		if (buf != null) {
-			return buf.get(baseOffset + relOff);
+			var pbuf = this.mem.pages[meta.pageIdx];
+			return pbuf != null ? pbuf.get(baseOffset + relOff) : 0;
 		}
 		return this.readSpanByte(meta, baseOffset + relOff);
 	}
 
 	function writeObjByte(meta:SlabPageMeta, baseOffset:Int, buf:Null<Bytes>, relOff:Int, val:Int):Void {
 		if (buf != null) {
-			buf.set(baseOffset + relOff, val & 0xFF);
+			var pbuf = this.mem.pages[meta.pageIdx];
+			if (pbuf != null) {
+				pbuf.set(baseOffset + relOff, val & 0xFF);
+				this.mem.pages[meta.pageIdx] = pbuf;
+			}
 		} else {
 			this.writeSpanByte(meta, baseOffset + relOff, val);
 		}
@@ -512,14 +527,19 @@ class VmSlabHeap {
 
 	function readObjI32LE(meta:SlabPageMeta, baseOffset:Int, buf:Null<Bytes>, relOff:Int):Int {
 		if (buf != null) {
-			return this.readI32FromBytes(buf, baseOffset + relOff);
+			var pbuf = this.mem.pages[meta.pageIdx];
+			return pbuf != null ? this.readI32FromBytes(pbuf, baseOffset + relOff) : 0;
 		}
 		return this.readSpanI32LE(meta, baseOffset + relOff);
 	}
 
 	function writeObjI32LE(meta:SlabPageMeta, baseOffset:Int, buf:Null<Bytes>, relOff:Int, val:Int):Void {
 		if (buf != null) {
-			this.writeI32ToBytes(buf, baseOffset + relOff, val);
+			var pbuf = this.mem.pages[meta.pageIdx];
+			if (pbuf != null) {
+				this.writeI32ToBytes(pbuf, baseOffset + relOff, val);
+				this.mem.pages[meta.pageIdx] = pbuf;
+			}
 		} else {
 			this.writeSpanI32LE(meta, baseOffset + relOff, val);
 		}
@@ -540,14 +560,16 @@ class VmSlabHeap {
 		return (meta.bitmap[wordIdx] & bit) != 0;
 	}
 
-	function setSlotOccupied(meta:SlabPageMeta, slotIdx:Int, occupied:Bool):Void {
+	function setSlotOccupied(pageIdx:Int, slotIdx:Int, occupied:Bool):Void {
 		var wordIdx = slotIdx >>> 5;
 		var bit = 1 << (slotIdx & 31);
+		var m = this.pageMeta[pageIdx];
 		if (occupied) {
-			meta.bitmap[wordIdx] = meta.bitmap[wordIdx] | bit;
+			m.bitmap[wordIdx] = m.bitmap[wordIdx] | bit;
 		} else {
-			meta.bitmap[wordIdx] = meta.bitmap[wordIdx] & (~bit);
+			m.bitmap[wordIdx] = m.bitmap[wordIdx] & (~bit);
 		}
+		this.pageMeta[pageIdx] = m;
 	}
 
 	/**
@@ -608,29 +630,29 @@ class VmSlabHeap {
 		}
 
 		var pages = this.classPages[classIdx];
-		var chosenMeta:Null<SlabPageMeta> = null;
+		var chosenPageIdx = -1;
 		var chosenSlot = -1;
 		var i = 0;
 		while (i < pages.length) {
 			var pIdx = pages[i];
-			var m = this.pageMeta[pIdx];
-			var slot = this.tryPopSlotFromPage(m);
+			var slot = this.tryPopSlotFromPage(pIdx);
 			if (slot != -1) {
-				chosenMeta = m;
+				chosenPageIdx = pIdx;
 				chosenSlot = slot;
 				break;
 			}
 			i = i + 1;
 		}
-		if (chosenMeta == null) {
+		if (chosenPageIdx == -1) {
 			var newPageRes = this.mem.allocPage();
 			var newPageIdx = switch (newPageRes) {
 				case Ok(id): id;
 				case Err(e):
 					return Err(this.mapMemErr(e, NULL_HEAP_REF, totalBytesF));
 			};
-			chosenMeta = this.initSlabPage(newPageIdx, classIdx);
-			chosenSlot = this.tryPopSlotFromPage(chosenMeta);
+			this.initSlabPage(newPageIdx, classIdx);
+			chosenPageIdx = newPageIdx;
+			chosenSlot = this.tryPopSlotFromPage(chosenPageIdx);
 			if (chosenSlot == -1) {
 				return Err(makeError(
 					SLAB_INTERNAL_STATE,
@@ -643,8 +665,9 @@ class VmSlabHeap {
 			}
 		}
 
+		var chosenMeta = this.pageMeta[chosenPageIdx];
 		var slotOffset = chosenSlot * chosenMeta.slotSize;
-		var pageBytes = this.mem.pages[chosenMeta.pageIdx];
+		var pageBytes = this.mem.pages[chosenPageIdx];
 		if (pageBytes == null) {
 			return Err(makeError(
 				SLAB_FREED_PAGE,
@@ -663,12 +686,15 @@ class VmSlabHeap {
 			z = z + 1;
 		}
 		this.writeHeaderBytes(pageBytes, slotOffset, 1, objTag, flags & (~FLAG_LARGE), meta16);
-		this.setSlotOccupied(chosenMeta, chosenSlot, true);
+		this.mem.pages[chosenPageIdx] = pageBytes;
+		this.setSlotOccupied(chosenPageIdx, chosenSlot, true);
+		chosenMeta = this.pageMeta[chosenPageIdx];
 		chosenMeta.usedCount = chosenMeta.usedCount + 1;
 		chosenMeta.idleTicks = 0;
+		this.pageMeta[chosenPageIdx] = chosenMeta;
 		this.liveObjects = this.liveObjects + 1;
 
-		return switch (VmMemory.encodeHeapRef32(this.cfg, chosenMeta.pageIdx, slotOffset)) {
+		return switch (VmMemory.encodeHeapRef32(this.cfg, chosenPageIdx, slotOffset)) {
 			case Ok(r): Ok(r);
 			case Err(e): Err(this.mapMemErr(e, NULL_HEAP_REF, totalBytesF));
 		};
@@ -801,6 +827,7 @@ class VmSlabHeap {
 		headMeta.largeHeadPage = headPage;
 		headMeta.largeBaseOffset = largeBaseOffset;
 		headMeta.largeSpanPageIds = spanIds;
+		this.pageMeta[headPage] = headMeta;
 
 		var c = 1;
 		while (c < spanIds.length) {
@@ -817,6 +844,7 @@ class VmSlabHeap {
 			cm.largeBaseOffset = 0;
 			cm.largeSpanPages = 0;
 			cm.largeSpanPageIds = [];
+			this.pageMeta[cid] = cm;
 			c = c + 1;
 		}
 
@@ -1137,16 +1165,22 @@ class VmSlabHeap {
 		switch (meta.kind) {
 			case PK_SLAB:
 				if (buf != null) {
-					this.setSlotOccupied(meta, slotIdx, false);
-					this.writeI32ToBytes(buf, baseOffset, 0);
-					// Push onto localFreeHead using intrusive 4-byte next pointer in payload bytes 0..3
-					this.writeI32ToBytes(buf, baseOffset + HEADER_SIZE, meta.localFreeHead);
-					meta.localFreeHead = slotIdx;
-					meta.usedCount = meta.usedCount - 1;
-					this.liveObjects = this.liveObjects - 1;
-					if (meta.usedCount == 0) {
-						meta.idleTicks = 0;
+					this.setSlotOccupied(meta.pageIdx, slotIdx, false);
+					var pm = this.pageMeta[meta.pageIdx];
+					var pbuf = this.mem.pages[meta.pageIdx];
+					if (pbuf != null) {
+						this.writeI32ToBytes(pbuf, baseOffset, 0);
+						// Push onto localFreeHead using intrusive 4-byte next pointer in payload bytes 0..3
+						this.writeI32ToBytes(pbuf, baseOffset + HEADER_SIZE, pm.localFreeHead);
+						this.mem.pages[meta.pageIdx] = pbuf;
 					}
+					pm.localFreeHead = slotIdx;
+					pm.usedCount = pm.usedCount - 1;
+					this.liveObjects = this.liveObjects - 1;
+					if (pm.usedCount == 0) {
+						pm.idleTicks = 0;
+					}
+					this.pageMeta[meta.pageIdx] = pm;
 				}
 			case PK_LARGE_HEAD:
 				this.writeSpanI32LE(meta, baseOffset, 0);
@@ -1163,6 +1197,7 @@ class VmSlabHeap {
 					pm.largeHeadPage = -1;
 					pm.largeBaseOffset = 0;
 					pm.largeSpanPageIds = [];
+					this.pageMeta[pid] = pm;
 					this.mem.freePage(pid);
 					i = i + 1;
 				}
@@ -1342,7 +1377,11 @@ class VmSlabHeap {
 				if (len > 0) {
 					var b = obj.buf;
 					if (b != null) {
-						b.blit(obj.baseOffset + HEADER_SIZE + payloadOffset, src, srcOffset, len);
+						var pbuf = this.mem.pages[obj.meta.pageIdx];
+						if (pbuf != null) {
+							pbuf.blit(obj.baseOffset + HEADER_SIZE + payloadOffset, src, srcOffset, len);
+							this.mem.pages[obj.meta.pageIdx] = pbuf;
+						}
 					} else {
 						this.writeSpanBytes(obj.meta, obj.baseOffset + HEADER_SIZE + payloadOffset, src, srcOffset, len);
 					}
@@ -1400,6 +1439,7 @@ class VmSlabHeap {
 				var lastIdx = list.length - 1;
 				list[i] = list[lastIdx];
 				list.pop();
+				this.classPages[classIdx] = list;
 				return;
 			}
 			i = i + 1;
@@ -1437,6 +1477,7 @@ class VmSlabHeap {
 				var pm = this.pageMeta[r];
 				if (pm.idleTicks != 0) {
 					pm.idleTicks = 0;
+					this.pageMeta[r] = pm;
 				}
 				r = r + 1;
 			}
@@ -1454,6 +1495,7 @@ class VmSlabHeap {
 					} else {
 						tm.idleTicks = 0;
 					}
+					this.pageMeta[t] = tm;
 				case PK_FREE:
 				case PK_LARGE_HEAD:
 				case PK_LARGE_CONT:
@@ -1486,6 +1528,7 @@ class VmSlabHeap {
 						m.localFreeHead = -1;
 						m.bitmap = [];
 						m.idleTicks = 0;
+						this.pageMeta[i] = m;
 						this.mem.freePage(m.pageIdx);
 						this.liveSlabPages = this.liveSlabPages - 1;
 						managed = managed - 1;

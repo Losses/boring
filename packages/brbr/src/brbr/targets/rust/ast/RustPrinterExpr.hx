@@ -1412,11 +1412,19 @@ class RustPrinterExpr {
 				var opStr = isMut ? "&mut " : "&";
 				switch (inner.kind) {
 					case ECall(TCTFreeFunc(fnName, _), [arg]) if (fnName == "Some" || fnName == "Option::Some"):
-						if (isBorrowedRefExpr(arg)) {
+						var argIsNarrowed = switch (arg.kind) {
+							case EIdent(id): narrowedOptionNames.exists(id);
+							case _: false;
+						};
+						if (isBorrowedRefExpr(arg) || argIsNarrowed) {
 							return opStr + fnName + "(" + printRootExpr(arg) + ".clone())";
 						}
 					case EExt(REStructLit("Option::Some", [{value: arg}], null)):
-						if (isBorrowedRefExpr(arg)) {
+						var argIsNarrowed = switch (arg.kind) {
+							case EIdent(id): narrowedOptionNames.exists(id);
+							case _: false;
+						};
+						if (isBorrowedRefExpr(arg) || argIsNarrowed) {
 							return opStr + "Option::Some(" + printRootExpr(arg) + ".clone())";
 						}
 					case _:
