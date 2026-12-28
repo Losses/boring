@@ -329,7 +329,7 @@ class SwiftCompiler {
 			var content = fileContent(rec, rec.content, ctx);
 			var modHelpers = SwiftAstPipeline.emitScopedTastHelpers(view.program, function(m:String):Bool {
 				return m == rec.moduleName;
-			});
+			}, FloatPrecision.isF32(ctx));
 			if (modHelpers.length > 0) {
 				var helperLines = modHelpers.split("\n");
 				var stripped:Array<String> = [];
@@ -382,7 +382,7 @@ class SwiftCompiler {
 			? ""
 			: SwiftAstPipeline.emitTastHelpers(view.program, function(_:String):Bool {
 				return false;
-			});
+			}, FloatPrecision.isF32(ctx));
 		if (tastHelpers.length > 0) {
 			sink.write("TastHelpers.swift", tastHelpers + "\n");
 		}

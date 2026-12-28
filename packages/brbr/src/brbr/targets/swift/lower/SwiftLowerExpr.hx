@@ -1299,19 +1299,23 @@ class SwiftLowerExpr {
 		outTy:TType<SwiftTyExt>,
 		span:IrSpan
 	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var floatTyName = switch (outTy) {
+			case TTyFloat(32, _): "Float";
+			case _: "Double";
+		};
 		return switch (fieldName) {
 			case "PI":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "pi"), outTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatTyName, "pi"), outTy, span);
 			case "NEGATIVE_INFINITY":
 				CoreAst.mkExpr(
-					EUnary(TUNeg, CoreAst.mkExpr(EQualifiedIdent("Double", "infinity"), outTy, span)),
+					EUnary(TUNeg, CoreAst.mkExpr(EQualifiedIdent(floatTyName, "infinity"), outTy, span)),
 					outTy,
 					span
 				);
 			case "POSITIVE_INFINITY":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "infinity"), outTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatTyName, "infinity"), outTy, span);
 			case "NaN":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "nan"), outTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatTyName, "nan"), outTy, span);
 			case _:
 				null;
 		};
