@@ -108,7 +108,7 @@ function targetFile(importing: string, module: string): string | null {
 
 describe("type-only import forms in the generated tree", () => {
   test("an interface target binds with the inline type modifier", () => {
-    const source = readFileSync(join(GEN, "driver/CommandStep.ts"), "utf8");
+    const source = readFileSync(resolve(import.meta.dir, "../../reference/ts/gen-tests/driver/CommandStep.ts"), "utf8");
     expect(source).toContain('import type { EnvVar } from "./EnvVar.ts";');
   });
 
