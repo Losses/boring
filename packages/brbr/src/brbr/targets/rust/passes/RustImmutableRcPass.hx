@@ -608,7 +608,7 @@ class RustImmutableRcPass {
 			case SLocal(_, _, _, init, _):
 				if (init != null) scanExprDisq(init, disqualified, currentStruct);
 			case SAssign(target, _, val, _):
-				disqualifyFieldChain(target, disqualified);
+				disqualifyFieldChain(target, disqualified, currentStruct);
 				scanExprDisq(target, disqualified, currentStruct);
 				scanExprDisq(val, disqualified, currentStruct);
 			case SExpr(e, _) | SReturn(e, _) | SThrow(e, _):
@@ -643,7 +643,7 @@ class RustImmutableRcPass {
 				scanStmtsDisq(body, disqualified, currentStruct);
 			case SBreak(_) | SContinue(_) | SComment(_):
 			case SExt(RSMutAssign(target, val)):
-				disqualifyFieldChain(target, disqualified);
+				disqualifyFieldChain(target, disqualified, currentStruct);
 				scanExprDisq(target, disqualified, currentStruct);
 				scanExprDisq(val, disqualified, currentStruct);
 			case SExt(RSLetElse(pat, init, elseBody)):
@@ -686,13 +686,15 @@ class RustImmutableRcPass {
 
 	static function disqualifyFieldChain(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
-		disqualified:Map<String, Bool>
+		disqualified:Map<String, Bool>,
+		currentStruct:String = ""
 	):Void {
 		var cur = expr;
 		while (cur != null) {
 			switch (cur.kind) {
 				case EField(obj, _):
 					var tn = unwrapStructName(obj.ty);
+					if (tn == "Self" && currentStruct != "") tn = currentStruct;
 					if (tn != null) disqualified.set(tn, true);
 					cur = obj;
 				case EIndex(recv, _):
@@ -736,7 +738,7 @@ class RustImmutableRcPass {
 					case TCTMethod(recv, methodName):
 						var recvStruct = unwrapStructName(recv.ty);
 						if (mutatingMethods.exists(methodName) || (recvStruct != null && curMutSelfMethods.exists(recvStruct + "." + methodName))) {
-							disqualifyFieldChain(recv, disqualified);
+							disqualifyFieldChain(recv, disqualified, currentStruct);
 						}
 						scanExprDisq(recv, disqualified, currentStruct);
 					case TCTClosure(callee):
@@ -769,7 +771,7 @@ class RustImmutableRcPass {
 				if (tail != null) scanExprDisq(tail, disqualified, currentStruct);
 			case EExt(RERef(isMut, inner)):
 				if (isMut) {
-					disqualifyFieldChain(inner, disqualified);
+					disqualifyFieldChain(inner, disqualified, currentStruct);
 				}
 				scanExprDisq(inner, disqualified, currentStruct);
 			case EExt(REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REVecWithCapacity(inner)):

@@ -218,6 +218,10 @@ class RustClosureBorrowPass {
 		if (sharedVecCaptures.iterator().hasNext()) {
 			body = wrapSharedMutVecCaptures(body, sharedVecCaptures);
 		}
+		var sharedScalarCaptures = collectSharedMutScalarCaptures(body, closures, eligible);
+		if (sharedScalarCaptures.iterator().hasNext()) {
+			body = wrapSharedMutScalarCaptures(body, sharedScalarCaptures);
+		}
 		if (!eligible.iterator().hasNext()) {
 			return body;
 		}
@@ -2013,6 +2017,183 @@ class RustClosureBorrowPass {
 			|| m == "clear" || m == "retain" || m == "truncate" || m == "sort" || m == "sort_by"
 			|| m == "reverse" || m == "append" || m == "extend" || m == "swap" || m == "resize"
 			|| m == "set" || m == "splice" || m == "reserve";
+	}
+
+	static function isCopyScalarType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyFloat(_, _): true;
+			case TTyScalar(TSString | TSBytes | TSVoid): false;
+			case TTyScalar(_): true;
+			case _: false;
+		};
+	}
+
+	static function collectSharedMutScalarCaptures(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		closures:Map<String, LocalClosureInfo>,
+		eligible:Map<String, LocalClosureInfo>
+	):Map<String, Bool> {
+		var scalarLocals = new Map<String, Bool>();
+		for (s in body) {
+			switch (s) {
+				case SLocal(n, ty, _, init, _) if (init != null && isCopyScalarType(ty)):
+					scalarLocals.set(n, true);
+				case _:
+			}
+		}
+		if (!scalarLocals.iterator().hasNext()) return new Map<String, Bool>();
+		var out = new Map<String, Bool>();
+		for (cname in closures.keys()) {
+			if (eligible.exists(cname)) continue;
+			var info = closures.get(cname);
+			var cMut = new Map<String, Bool>();
+			collectMutatedInStmts(info.body, cMut);
+			var fvs = collectFreeVarsInStmts(info.body, info.params);
+			for (fv in fvs.keys()) {
+				if (scalarLocals.exists(fv) && cMut.exists(fv)) {
+					out.set(fv, true);
+				}
+			}
+		}
+		return out;
+	}
+
+	static function wrapSharedMutScalarCaptures(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		names:Map<String, Bool>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return [for (s in stmts) wrapSharedScalarStmt(s, names)];
+	}
+
+	static function wrapSharedScalarStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		names:Map<String, Bool>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, mut, init, sp):
+				if (names.exists(n) && init != null) {
+					var newTy = ty != null ? TTyExt(RTRcRefCell(ty)) : null;
+					var newInit = CoreAst.mkExpr(EExt(RERcRefCellNew(wrapSharedScalarExpr(init, names))), newTy, sp);
+					SLocal(n, newTy, TMLet, newInit, sp);
+				} else {
+					SLocal(n, ty, mut, init != null ? wrapSharedScalarExpr(init, names) : null, sp);
+				}
+			case SAssign(lhs, op, rhs, sp):
+				var newLhs = switch (lhs.kind) {
+					case EIdent(id) if (names.exists(id)):
+						CoreAst.mkExpr(EExt(REDeref(wrapSharedVecBorrow(lhs, true))), lhs.ty, lhs.span);
+					case _:
+						wrapSharedScalarExpr(lhs, names);
+				};
+				SAssign(newLhs, op, wrapSharedScalarExpr(rhs, names), sp);
+			case SExpr(e, sp): SExpr(wrapSharedScalarExpr(e, names), sp);
+			case SReturn(e, sp): SReturn(e != null ? wrapSharedScalarExpr(e, names) : null, sp);
+			case SIf(c, t, f, sp): SIf(wrapSharedScalarExpr(c, names), wrapSharedMutScalarCaptures(t, names), f != null ? wrapSharedMutScalarCaptures(f, names) : null, sp);
+			case SWhile(c, b, sp): SWhile(wrapSharedScalarExpr(c, names), wrapSharedMutScalarCaptures(b, names), sp);
+			case SDoWhile(b, c, sp): SDoWhile(wrapSharedMutScalarCaptures(b, names), wrapSharedScalarExpr(c, names), sp);
+			case SForIter(v, it, b, sp): SForIter(v, wrapSharedScalarExpr(it, names), wrapSharedMutScalarCaptures(b, names), sp);
+			case SForRange(v, st, en, inc, b, sp): SForRange(v, wrapSharedScalarExpr(st, names), wrapSharedScalarExpr(en, names), inc, wrapSharedMutScalarCaptures(b, names), sp);
+			case SBlock(b, sp): SBlock(wrapSharedMutScalarCaptures(b, names), sp);
+			case SSwitch(subj, arms, def, sp):
+				SSwitch(wrapSharedScalarExpr(subj, names), [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? wrapSharedScalarExpr(a.guard, names) : null, body: wrapSharedMutScalarCaptures(a.body, names)}], def != null ? wrapSharedMutScalarCaptures(def, names) : null, sp);
+			case SExt(ext):
+				switch (ext) {
+					case RSExprTail(e): SExt(RSExprTail(wrapSharedScalarExpr(e, names)));
+					case RSLetElse(p, init, eb): SExt(RSLetElse(p, wrapSharedScalarExpr(init, names), wrapSharedMutScalarCaptures(eb, names)));
+					case RSMatchArmBlock(p, g, b): SExt(RSMatchArmBlock(p, g != null ? wrapSharedScalarExpr(g, names) : null, wrapSharedMutScalarCaptures(b, names)));
+					case RSMutAssign(t, v):
+						var nt = switch (t.kind) {
+							case EIdent(id) if (names.exists(id)):
+								CoreAst.mkExpr(EExt(REDeref(wrapSharedVecBorrow(t, true))), t.ty, t.span);
+							case _: wrapSharedScalarExpr(t, names);
+						};
+						SExt(RSMutAssign(nt, wrapSharedScalarExpr(v, names)));
+					case RSLoop(b): SExt(RSLoop(wrapSharedMutScalarCaptures(b, names)));
+					case RSThrowPanic(e): SExt(RSThrowPanic(wrapSharedScalarExpr(e, names)));
+					case _: s;
+				}
+			case _: s;
+		};
+	}
+
+	static function wrapSharedScalarExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		names:Map<String, Bool>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(id) if (names.exists(id)):
+				CoreAst.mkExpr(EExt(REDeref(wrapSharedVecBorrow(e, false))), e.ty, e.span);
+			case ECall(target, args):
+				var na = [for (a in args) wrapSharedScalarExpr(a, names)];
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(wrapSharedScalarExpr(recv, names), m);
+					case TCTClosure(cal): TCTClosure(wrapSharedScalarExpr(cal, names));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nt, na), e.ty, e.span);
+			case EField(recv, field):
+				CoreAst.mkExpr(EField(wrapSharedScalarExpr(recv, names), field), e.ty, e.span);
+			case EIndex(recv, idx):
+				CoreAst.mkExpr(EIndex(wrapSharedScalarExpr(recv, names), wrapSharedScalarExpr(idx, names)), e.ty, e.span);
+			case EArrayLit(elems):
+				CoreAst.mkExpr(EArrayLit([for (el in elems) wrapSharedScalarExpr(el, names)]), e.ty, e.span);
+			case ETupleLit(elems):
+				CoreAst.mkExpr(ETupleLit([for (el in elems) wrapSharedScalarExpr(el, names)]), e.ty, e.span);
+			case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, wrapSharedScalarExpr(l, names), wrapSharedScalarExpr(r, names)), e.ty, e.span);
+			case EUnary(op, x): CoreAst.mkExpr(EUnary(op, wrapSharedScalarExpr(x, names)), e.ty, e.span);
+			case ECond(c, t, f): CoreAst.mkExpr(ECond(wrapSharedScalarExpr(c, names), wrapSharedScalarExpr(t, names), wrapSharedScalarExpr(f, names)), e.ty, e.span);
+			case ECast(x, ty, k): CoreAst.mkExpr(ECast(wrapSharedScalarExpr(x, names), ty, k), e.ty, e.span);
+			case EBlockExpr(ss, tail): CoreAst.mkExpr(EBlockExpr(wrapSharedMutScalarCaptures(ss, names), tail != null ? wrapSharedScalarExpr(tail, names) : null), e.ty, e.span);
+			case ERecordLit(tn, fs): CoreAst.mkExpr(ERecordLit(tn, [for (f in fs) {name: f.name, value: wrapSharedScalarExpr(f.value, names)}]), e.ty, e.span);
+			case EExt(ext):
+				var ne = switch (ext) {
+					case RERef(isMut, inner): RERef(isMut, wrapSharedScalarExpr(inner, names));
+					case REDeref(inner): REDeref(wrapSharedScalarExpr(inner, names));
+					case REClone(inner): REClone(wrapSharedScalarExpr(inner, names));
+					case RETryOp(inner): RETryOp(wrapSharedScalarExpr(inner, names));
+					case REVecWithCapacity(inner): REVecWithCapacity(wrapSharedScalarExpr(inner, names));
+					case REBoxNew(inner): REBoxNew(wrapSharedScalarExpr(inner, names));
+					case RERcRefCellNew(inner): RERcRefCellNew(wrapSharedScalarExpr(inner, names));
+					case REBorrowCall(inner, isMut): REBorrowCall(wrapSharedScalarExpr(inner, names), isMut);
+					case REPathCall(segs, args): REPathCall(segs, [for (a in args) wrapSharedScalarExpr(a, names)]);
+					case REVecMacro(args): REVecMacro([for (a in args) wrapSharedScalarExpr(a, names)]);
+					case RESliceLit(args): RESliceLit([for (a in args) wrapSharedScalarExpr(a, names)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) wrapSharedScalarExpr(a, names)]);
+					case REStructLit(tn, fs, sp): REStructLit(tn, [for (f in fs) {name: f.name, value: wrapSharedScalarExpr(f.value, names)}], sp != null ? wrapSharedScalarExpr(sp, names) : null);
+					case REMatchArm(subj, arms): REMatchArm(wrapSharedScalarExpr(subj, names), [for (a in arms) {pat: a.pat, guard: a.guard != null ? wrapSharedScalarExpr(a.guard, names) : null, value: wrapSharedScalarExpr(a.value, names)}]);
+					case REStructEnumMatch(subj, arms): REStructEnumMatch(wrapSharedScalarExpr(subj, names), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: wrapSharedScalarExpr(a.value, names)}]);
+					case REIfExpr(c, t, f): REIfExpr(wrapSharedScalarExpr(c, names), wrapSharedScalarExpr(t, names), wrapSharedScalarExpr(f, names));
+					case REMoveClosure(ps, rt, b):
+						var fvs = collectFreeVarsInStmts(b, ps);
+						var clones:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						var innerNames = new Map<String, Bool>();
+						for (k in names.keys()) {
+							var shadowed = false;
+							for (p in ps) if (p.name == k) { shadowed = true; break; }
+							if (!shadowed) innerNames.set(k, true);
+						}
+						var clo = CoreAst.mkExpr(EExt(REMoveClosure(ps, rt, wrapSharedMutScalarCaptures(b, innerNames))), e.ty, e.span);
+						for (fv in fvs.keys()) {
+							if (innerNames.exists(fv)) {
+								clones.push(SLocal(fv, null, TMLet, CoreAst.mkExpr(EExt(REPathCall(["std::rc::Rc", "clone"], [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent(fv), null, e.span))), null, e.span)])), null, e.span), e.span));
+							}
+						}
+						return clones.length > 0 ? CoreAst.mkExpr(EBlockExpr(clones, clo), e.ty, e.span) : clo;
+					case REBorrowClosure(ps, rt, b):
+						var innerNames = new Map<String, Bool>();
+						for (k in names.keys()) {
+							var shadowed = false;
+							for (p in ps) if (p.name == k) { shadowed = true; break; }
+							if (!shadowed) innerNames.set(k, true);
+						}
+						REBorrowClosure(ps, rt, wrapSharedMutScalarCaptures(b, innerNames));
+					case REBlockUnit(b): REBlockUnit(wrapSharedMutScalarCaptures(b, names));
+					case _: ext;
+				};
+				CoreAst.mkExpr(EExt(ne), e.ty, e.span);
+			case _: e;
+		};
 	}
 
 	static function collectSharedMutVecCaptures(
