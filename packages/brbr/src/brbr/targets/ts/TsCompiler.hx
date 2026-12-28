@@ -520,7 +520,21 @@ class TsCompiler {
 			sink.write(emitDir != null ? emitPath(emitDir, "beep_builtins.ts") : "beep_builtins.ts", bbLines.join("\n") + "\n");
 		}
 		if (ctx != null && resolvePackageShell(ctx)) {
-			sink.write("package.json", renderPackageJson(ctx, emittedPaths, emittedRuntimePath));
+			var pkgJson = renderPackageJson(ctx, emittedPaths, emittedRuntimePath);
+			sink.write("package.json", pkgJson);
+			if (brbr.PackageArtifacts.enabled(ctx)) {
+				var excluded:Array<String> = [];
+				if (emitDir != null) {
+					excluded.push(emitPath(emitDir, "runtime/test.ts"));
+				}
+				excluded.push("runtime/test.ts");
+				brbr.PackageArtifacts.emitNpmTarGz(
+					ctx,
+					sink.files,
+					brbr.PackageArtifacts.retargetNpmManifest(pkgJson),
+					excluded
+				);
+			}
 		} else if (emittedPaths.length > 0) {
 			var manifestPaths = emittedPaths.copy();
 			manifestPaths.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));

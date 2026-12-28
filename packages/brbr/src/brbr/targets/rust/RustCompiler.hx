@@ -980,6 +980,12 @@ path = "' + tmRel + '.rs"
 			var relDump = brbr.targets.kotlin.KotlinCompiler.computeRelativePath(ctx.target.outDir != null ? ctx.target.outDir : "", unitsDump);
 			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
 		}
+		if (brbr.PackageArtifacts.enabled(ctx)) {
+			var rustShell = ctx.definedValue("package-shell");
+			if (brbr.PackageArtifacts.requireShell(ctx, rustShell != "none")) {
+				brbr.PackageArtifacts.emitTarGz(ctx, sink.files, ".crate", null, true);
+			}
+		}
 	}
 
 	public static function isHandleClassStaticType(ty:IrType, symtab:bir.IrModule.IrSymtab):Bool {

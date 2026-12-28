@@ -728,6 +728,13 @@ class DartCompiler {
 				sink.write(testRel + "/test_helper.dart", helperSrc);
 			}
 		}
+		if (brbr.PackageArtifacts.enabled(ctx)) {
+			var shellOk = shellVal != "none";
+			if (brbr.PackageArtifacts.requireShell(ctx, shellOk)) {
+				var pubName = brbr.PackageArtifacts.artifactStem(ctx);
+				brbr.PackageArtifacts.emitTarGz(ctx, sink.files, ".tar.gz", pubName, false);
+			}
+		}
 	}
 
 	static function collectTestMethods(cls:IrClassDecl):Array<DartMethodDeclPair> {

@@ -737,6 +737,11 @@ class KotlinCompiler {
 				}
 			}
 		}
+		if (brbr.PackageArtifacts.enabled(ctx)) {
+			if (brbr.PackageArtifacts.requireShell(ctx, shellVal != "none")) {
+				brbr.PackageArtifacts.emitMaven(ctx, sink.files);
+			}
+		}
 	}
 
 	function emitShim(

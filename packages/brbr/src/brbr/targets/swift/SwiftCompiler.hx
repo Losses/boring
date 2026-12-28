@@ -436,7 +436,8 @@ class SwiftCompiler {
 			}
 		}
 
-		var emitPackageShell = ctx.definedValue("package-shell") == "emit";
+		var swiftShellVal = ctx.definedValue("package-shell");
+		var emitPackageShell = swiftShellVal == null || swiftShellVal == "" || swiftShellVal == "emit";
 		var swiftPkgDeps = collectSwiftDependencies(ctx);
 		if (emitPackageShell) {
 			var pkgLines:Array<String> = [
@@ -690,6 +691,11 @@ class SwiftCompiler {
 					selectedMain.className + ".main()",
 					""
 				].join("\n"));
+			}
+		}
+		if (brbr.PackageArtifacts.enabled(ctx)) {
+			if (brbr.PackageArtifacts.requireShell(ctx, emitPackageShell)) {
+				brbr.PackageArtifacts.emitZip(ctx, sink.files);
 			}
 		}
 	}
