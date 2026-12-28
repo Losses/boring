@@ -10,6 +10,7 @@ import brbr.pipeline.CompileContext.DefineEntry;
 import brbr.pipeline.Pipeline;
 import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.targets.dart.DartCompiler;
+import brbr.targets.dart.lower.DartLowerType;
 import brbr.targets.kotlin.KotlinCompiler;
 import brbr.targets.rust.RustCompiler;
 import brbr.targets.swift.SwiftCompiler;
@@ -165,6 +166,21 @@ class BrbrCli {
 			},
 			defines
 		);
+
+		if (targetName == "dart" && !DartLowerType.checkFloatPrecision(ctx)) {
+			var di0 = 0;
+			while (di0 < ctx.diagnostics.length) {
+				var d0 = ctx.diagnostics[di0];
+				var prefix0 = switch (d0.level) {
+					case DLWarning: "warning: ";
+					case DLError: "error: ";
+					case DLFatal: "fatal: ";
+				};
+				HostIo.printLine(prefix0 + d0.message);
+				di0 = di0 + 1;
+			}
+			return 1;
+		}
 
 		var result = Pipeline.run(
 			program,

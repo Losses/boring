@@ -3565,7 +3565,7 @@ class SwiftAstPasses {
 						var useStdString = isNullableTy(outValue.ty) || extractFloatTy(outValue.ty) != null;
 						outValue = useStdString
 							? CoreAst.mkExpr(
-								ECall(TCTMethod(CoreAst.mkExpr(EIdent("Std"), CoreAst.voidType(), outValue.span), "string"), [outValue]),
+								ECall(TCTFreeFunc("boringToString", null), [outValue]),
 								CoreAst.stringType(),
 								outValue.span
 							)
@@ -4164,7 +4164,7 @@ class SwiftAstPasses {
 					case TCTStaticMethod("Std", "isOfType") if (outArgs.length == 2):
 						switch (outArgs[1].kind) {
 							case EIdent(typeName) | EQualifiedIdent(_, typeName):
-								ECall(outTarget, [outArgs[0], CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent(typeName), TTyNamed(typeName, typeName, []), outArgs[1].span), "self"), outArgs[1].ty, outArgs[1].span)]);
+								EExt(SEIsCheck(outArgs[0], TTyNamed(typeName, typeName, [])));
 							case _:
 								ECall(outTarget, outArgs);
 						}

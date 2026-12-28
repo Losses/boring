@@ -994,13 +994,13 @@ class SwiftLowerExpr {
 		if (ownerFullName == "Std" || ownerFullName == "std.Std") {
 			return switch (fieldName) {
 				case "string" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "string"), args), CoreAst.stringType(), span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), args), CoreAst.stringType(), span);
 				case "int" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseFloat"), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseFloat", null), args), outTy, span);
 				case "parseInt" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseInt"), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseInt", null), args), outTy, span);
 				case _:
 					null;
 			};
@@ -1259,7 +1259,7 @@ class SwiftLowerExpr {
 							};
 							addArgs = [
 								useStdString
-									? CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("Std"), CoreAst.voidType(), args[0].span), "string"), [args[0]]), TTyScalar(TSString), args[0].span)
+									? CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), [args[0]]), TTyScalar(TSString), args[0].span)
 									: CoreAst.mkExpr(
 										EExt(SELabeledCall(TCTFreeFunc("String", null), [{label: "describing", value: args[0]}])),
 										TTyScalar(TSString),
@@ -1331,7 +1331,7 @@ class SwiftLowerExpr {
 		};
 		if (useStdString) {
 			return CoreAst.mkExpr(
-				ECall(TCTMethod(CoreAst.mkExpr(EIdent("Std"), CoreAst.voidType(), span), "string"), [inner]),
+				ECall(TCTFreeFunc("boringToString", null), [inner]),
 				CoreAst.stringType(),
 				span
 			);
