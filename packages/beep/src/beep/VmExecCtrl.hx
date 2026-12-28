@@ -20,7 +20,7 @@ typedef VmSavedSlot = {
 
 typedef VmInoutBinding = {
 	calleeParam:Int,
-	callerLocals:VmL1Slots,
+	callerDepth:Int,
 	callerSlot:Int
 }
 
@@ -230,6 +230,7 @@ class VmExecCtrl {
 	public static function writeBackInout(
 		bindings:Array<VmInoutBinding>,
 		calleeLocals:VmL1Slots,
+		callStack:Array<VmCallFrame>,
 		slices:VmSliceTable,
 		heap:Null<VmSlabHeap>
 	):Void {
@@ -238,10 +239,46 @@ class VmExecCtrl {
 			var b = bindings[i];
 			var val = readSlot(calleeLocals, b.calleeParam);
 			clearSlot(calleeLocals, b.calleeParam);
-			var prevTag = b.callerLocals.tags[b.callerSlot];
-			var prevLo = b.callerLocals.lo[b.callerSlot];
-			writeSlot(b.callerLocals, b.callerSlot, val);
-			releaseSlotRaw(prevTag, prevLo, slices, heap);
+			if (b.callerDepth >= 0 && b.callerDepth < callStack.length) {
+				var callerFrame = callStack[b.callerDepth];
+				var prevTag = callerFrame.locals.tags[b.callerSlot];
+				var prevLo = callerFrame.locals.lo[b.callerSlot];
+				writeSlot(callerFrame.locals, b.callerSlot, val);
+				callStack[b.callerDepth] = callerFrame;
+				releaseSlotRaw(prevTag, prevLo, slices, heap);
+			} else {
+				releaseSlotRaw(val.tag, val.lo, slices, heap);
+			}
+			i = i + 1;
+		}
+	}
+
+	public static function writeBackInoutWithLocal(
+		bindings:Array<VmInoutBinding>,
+		calleeLocals:VmL1Slots,
+		localCaller:VmL1Slots,
+		callStack:Array<VmCallFrame>,
+		slices:VmSliceTable,
+		heap:Null<VmSlabHeap>
+	):Void {
+		var i = 0;
+		while (i < bindings.length) {
+			var b = bindings[i];
+			var val = readSlot(calleeLocals, b.calleeParam);
+			clearSlot(calleeLocals, b.calleeParam);
+			if (b.callerDepth >= 0 && b.callerDepth < callStack.length) {
+				var callerFrame = callStack[b.callerDepth];
+				var prevTag = callerFrame.locals.tags[b.callerSlot];
+				var prevLo = callerFrame.locals.lo[b.callerSlot];
+				writeSlot(callerFrame.locals, b.callerSlot, val);
+				callStack[b.callerDepth] = callerFrame;
+				releaseSlotRaw(prevTag, prevLo, slices, heap);
+			} else {
+				var prevTag = localCaller.tags[b.callerSlot];
+				var prevLo = localCaller.lo[b.callerSlot];
+				writeSlot(localCaller, b.callerSlot, val);
+				releaseSlotRaw(prevTag, prevLo, slices, heap);
+			}
 			i = i + 1;
 		}
 	}
@@ -382,7 +419,7 @@ class VmExecCtrl {
 		ownsEntryLocals:Bool = false
 	):Void {
 		if (callStack.length > 0) {
-			writeBackInout(curBindings, curLocals, slices, heap);
+			writeBackInout(curBindings, curLocals, callStack, slices, heap);
 			releaseFrameLocals(curLocals, curFn.localCount, slices, heap);
 		} else if (ownsEntryLocals) {
 			releaseFrameLocals(curLocals, curFn.localCount, slices, heap);
@@ -391,10 +428,12 @@ class VmExecCtrl {
 		while (idx >= 0) {
 			var frame = callStack[idx];
 			if (idx > 0) {
-				writeBackInout(frame.inoutBindings, frame.locals, slices, heap);
+				writeBackInout(frame.inoutBindings, frame.locals, callStack, slices, heap);
 				releaseFrameLocals(frame.locals, frame.fn.localCount, slices, heap);
+				callStack[idx] = frame;
 			} else if (ownsEntryLocals) {
 				releaseFrameLocals(frame.locals, frame.fn.localCount, slices, heap);
+				callStack[idx] = frame;
 			}
 			idx = idx - 1;
 		}

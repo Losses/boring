@@ -11,6 +11,22 @@ class RustPrinterStmt {
 		var addedNarrowedOpts:Array<String> = [];
 		var savedNarrowedOuters:Array<String> = [];
 		var savedMutOptOuters:Array<{ name:String, prev:Null<String> }> = [];
+		var restoreScope = function():Void {
+			var oi = savedMutOptOuters.length - 1;
+			while (oi >= 0) {
+				var entry = savedMutOptOuters[oi];
+				if (entry.prev == null) {
+					RustPrinterExpr.mutOptLetElseOuter.remove(entry.name);
+				} else {
+					RustPrinterExpr.mutOptLetElseOuter.set(entry.name, entry.prev);
+				}
+				oi = oi - 1;
+			}
+			RustPrinterExpr.popNarrowedOptions(addedNarrowedOpts);
+			for (n in savedNarrowedOuters) RustPrinterExpr.narrowedOptionNames.set(n, true);
+			for (n in addedRefLocals) RustPrinterExpr.refLocals.remove(n);
+			RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+		};
 		var i = 0;
 		while (i < stmts.length) {
 			var stmt = stmts[i];
@@ -138,7 +154,7 @@ class RustPrinterStmt {
 								newRest.push(substIdentWithExprInStmt(stmts[j], name, aliasSrc.src));
 							}
 							printStmts(w, newRest);
-							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+							restoreScope();
 							return;
 						}
 					} else if (mut == TMVar && !isOwnedStringType(ty)) {
@@ -153,7 +169,7 @@ class RustPrinterStmt {
 							var restLazy:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 							for (j in (i + 1)...stmts.length) restLazy.push(stmts[j]);
 							printStmtsWithLazyInit(w, restLazy, name, lazyInitLine);
-							RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+							restoreScope();
 							return;
 						}
 					}
@@ -257,20 +273,7 @@ class RustPrinterStmt {
 			}
 			i = i + 1;
 		}
-		var oi = savedMutOptOuters.length - 1;
-		while (oi >= 0) {
-			var entry = savedMutOptOuters[oi];
-			if (entry.prev == null) {
-				RustPrinterExpr.mutOptLetElseOuter.remove(entry.name);
-			} else {
-				RustPrinterExpr.mutOptLetElseOuter.set(entry.name, entry.prev);
-			}
-			oi = oi - 1;
-		}
-		RustPrinterExpr.popNarrowedOptions(addedNarrowedOpts);
-		for (n in savedNarrowedOuters) RustPrinterExpr.narrowedOptionNames.set(n, true);
-		for (n in addedRefLocals) RustPrinterExpr.refLocals.remove(n);
-		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
+		restoreScope();
 	}
 
 	static function cloneReusedStringArgsInInit(
