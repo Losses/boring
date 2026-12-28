@@ -1062,10 +1062,23 @@ class ExprNorm {
 		};
 	}
 
+	static function isStringLiteralConcat(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICString(_)):
+				true;
+			case EBinOp(BOAdd, lhs, rhs):
+				isStringLiteralConcat(lhs) && isStringLiteralConcat(rhs);
+			case _:
+				false;
+		};
+	}
+
 	public static function isSanctionedStaticInit(e:IrExpr):Bool {
 		return switch (stripWrap(e).kind) {
 			case EConst(ICNull) | EConst(ICBool(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICString(_)):
 				true;
+			case EBinOp(BOAdd, lhs, rhs):
+				isStringLiteralConcat(lhs) && isStringLiteralConcat(rhs);
 			case EArrayDecl(elements):
 				elements.length == 0;
 			case EFunction(_):
