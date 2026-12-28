@@ -17,20 +17,41 @@ private typedef ParamSig = {
  *   3. Converts `Vec<T>` / `vec![...]` arguments passed to `Arc<[T]>` parameters (`E0308`).
  */
 class RustCallNormalizePass {
-	public static var threadLocalStatics:Map<String, Bool> = new Map();
-	public static var threadLocalDirectRcStatics:Map<String, Bool> = new Map();
-	public static var lazyLockStatics:Map<String, Bool> = new Map();
-	static var staticLazyConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
-	static var staticMutexConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
-	static var promotedMutexStatics:Map<String, Bool> = new Map();
-	static var structFields:Map<String, Map<String, TType<RustTyExt>>> = new Map();
-	static var mutSelfMethods:Map<String, Bool> = new Map();
-	static var currentStructName:Null<String> = null;
-	static var localTypes:Map<String, TType<RustTyExt>> = new Map();
-	static var coalescedParamDefaults:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
-	static var narrowedLocals:Map<String, Bool> = new Map();
+	public var threadLocalStatics:Map<String, Bool> = new Map();
+	public var threadLocalDirectRcStatics:Map<String, Bool> = new Map();
+	public var lazyLockStatics:Map<String, Bool> = new Map();
+	var staticLazyConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
+	var staticMutexConsts:Map<String, {name:String, ty:TType<RustTyExt>}> = new Map();
+	var promotedMutexStatics:Map<String, Bool> = new Map();
+	var structFields:Map<String, Map<String, TType<RustTyExt>>> = new Map();
+	var mutSelfMethods:Map<String, Bool> = new Map();
+	var currentStructName:Null<String> = null;
+	var localTypes:Map<String, TType<RustTyExt>> = new Map();
+	var coalescedParamDefaults:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
+	var narrowedLocals:Map<String, Bool> = new Map();
+
+	public function new() {}
 
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustCallNormalizePass();
+		if (state != null) {
+			pass.threadLocalStatics = state.threadLocalStatics;
+			pass.threadLocalDirectRcStatics = state.threadLocalDirectRcStatics;
+			pass.lazyLockStatics = state.lazyLockStatics;
+		}
+		var res = pass.runImpl(prog);
+		if (state != null) {
+			state.threadLocalStatics = pass.threadLocalStatics;
+			state.threadLocalDirectRcStatics = pass.threadLocalDirectRcStatics;
+			state.lazyLockStatics = pass.lazyLockStatics;
+		}
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var staticSigs = new Map<String, Array<ParamSig>>();
@@ -96,7 +117,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function isMutSelfFunc(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isMutSelfFunc(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		if (fn.params.length > 0 && fn.params[0].name == "self") {
 			var p = fn.params[0];
 			if (p.isMutable) return true;
@@ -108,7 +129,7 @@ class RustCallNormalizePass {
 		return false;
 	}
 
-	static function sigOfParams(params:Array<TParam<RustTyExt>>):Array<ParamSig> {
+	function sigOfParams(params:Array<TParam<RustTyExt>>):Array<ParamSig> {
 		var out:Array<ParamSig> = [];
 		for (p in params) {
 			if (p.name == "self") continue;
@@ -117,7 +138,7 @@ class RustCallNormalizePass {
 		return out;
 	}
 
-	static function collectDecl(
+	function collectDecl(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -201,7 +222,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -281,7 +302,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function computeNonSendStructs():Map<String, Bool> {
+	function computeNonSendStructs():Map<String, Bool> {
 		var nonSend = new Map<String, Bool>();
 		var changed = true;
 		var guard = 0;
@@ -303,7 +324,7 @@ class RustCallNormalizePass {
 		return nonSend;
 	}
 
-	static function isTypeNonSend(ty:Null<TType<RustTyExt>>, nonSendStructs:Map<String, Bool>):Bool {
+	function isTypeNonSend(ty:Null<TType<RustTyExt>>, nonSendStructs:Map<String, Bool>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyExt(RTRcRefCell(_)): true;
@@ -331,7 +352,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function rewriteFields(
+	function rewriteFields(
 		fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -341,7 +362,7 @@ class RustCallNormalizePass {
 		return out;
 	}
 
-	static function rewriteField(
+	function rewriteField(
 		f:TField<RustStmtExt, RustExprExt, RustTyExt>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -361,9 +382,9 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static var currentRetTy:Null<TType<RustTyExt>> = null;
+	var currentRetTy:Null<TType<RustTyExt>> = null;
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -396,7 +417,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function extractOptionGuardIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, methodName:String):Null<String> {
+	function extractOptionGuardIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, methodName:String):Null<String> {
 		return switch (e.kind) {
 			case ECall(TCTMethod(recv, m), []) if (m == methodName):
 				switch (unwrapCloneRef(recv).kind) {
@@ -419,7 +440,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function collectOrDisjuncts(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	function collectOrDisjuncts(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		switch (e.kind) {
 			case EBinary(TBBoolOr, l, r):
 				collectOrDisjuncts(l, out);
@@ -429,7 +450,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function collectIsNoneOrChain(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Bool {
+	function collectIsNoneOrChain(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Bool {
 		return switch (e.kind) {
 			case EBinary(TBBoolOr, l, r):
 				collectIsNoneOrChain(l, out) && collectIsNoneOrChain(r, out);
@@ -444,7 +465,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function collectAndConjuncts(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	function collectAndConjuncts(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		switch (e.kind) {
 			case EBinary(TBBoolAnd, l, r):
 				collectAndConjuncts(l, out);
@@ -454,7 +475,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function markNarrowed(n:String):Void {
+	function markNarrowed(n:String):Void {
 		narrowedLocals.set(n, true);
 		if (localTypes.exists(n)) {
 			switch (localTypes.get(n)) {
@@ -465,7 +486,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function isOptionLocal(n:String):Bool {
+	function isOptionLocal(n:String):Bool {
 		if (narrowedLocals.exists(n)) return false;
 		if (!localTypes.exists(n)) return true;
 		return switch (unwrapRefType(localTypes.get(n)).inner) {
@@ -474,13 +495,13 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function copyMapExpr(m:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+	function copyMapExpr(m:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
 		for (k in m.keys()) out.set(k, m.get(k));
 		return out;
 	}
 
-	static function recordCoalescedParamDefault(e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	function recordCoalescedParamDefault(e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		if (e == null) return;
 		switch (e.kind) {
 			case EExt(REMatchArm(subj, arms)) if (arms.length == 2 && arms[0].guard == null && arms[1].guard == null):
@@ -504,19 +525,19 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function copyMapBool(m:Map<String, Bool>):Map<String, Bool> {
+	function copyMapBool(m:Map<String, Bool>):Map<String, Bool> {
 		var out = new Map<String, Bool>();
 		for (k in m.keys()) out.set(k, m.get(k));
 		return out;
 	}
 
-	static function copyMapTy(m:Map<String, TType<RustTyExt>>):Map<String, TType<RustTyExt>> {
+	function copyMapTy(m:Map<String, TType<RustTyExt>>):Map<String, TType<RustTyExt>> {
 		var out = new Map<String, TType<RustTyExt>>();
 		for (k in m.keys()) out.set(k, m.get(k));
 		return out;
 	}
 
-	static function extractPatternBindings(p:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
+	function extractPatternBindings(p:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
 		switch (p) {
 			case PBind(n, _): out.push(n);
 			case PEnum(_, _, args): for (a in args) extractPatternBindings(a, out);
@@ -526,7 +547,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function rewriteStmts(
+	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -610,7 +631,7 @@ class RustCallNormalizePass {
 		return out;
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -1152,14 +1173,14 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function unwrapRefType(ty:TType<RustTyExt>):{isRef:Bool, isMut:Bool, inner:TType<RustTyExt>} {
+	function unwrapRefType(ty:TType<RustTyExt>):{isRef:Bool, isMut:Bool, inner:TType<RustTyExt>} {
 		return switch (ty) {
 			case TTyExt(RTRef(isMut, _, inner)): {isRef: true, isMut: isMut, inner: inner};
 			case _: {isRef: false, isMut: false, inner: ty};
 		};
 	}
 
-	static function lowerDefaultExpr(
+	function lowerDefaultExpr(
 		def:Null<bir.IrAst.IrExpr>,
 		ty:TType<RustTyExt>,
 		sp:bir.IrAst.IrSpan
@@ -1220,7 +1241,7 @@ class RustCallNormalizePass {
 		return u.isRef ? CoreAst.mkExpr(EExt(RERef(u.isMut, wrapped)), ty, sp) : wrapped;
 	}
 
-	static function defaultExprForOptional(ty:TType<RustTyExt>, sp:bir.IrAst.IrSpan):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+	function defaultExprForOptional(ty:TType<RustTyExt>, sp:bir.IrAst.IrSpan):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
 		var u = unwrapRefType(ty);
 		var base:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (u.inner) {
 			case TTyNullable(_):
@@ -1249,7 +1270,7 @@ class RustCallNormalizePass {
 		return u.isRef ? CoreAst.mkExpr(EExt(RERef(u.isMut, base)), ty, sp) : base;
 	}
 
-	static function isNarrowedIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isNarrowedIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case EIdent(n): narrowedLocals.exists(n) || StringTools.startsWith(n, "__opt_");
 			case EExt(REClone(inner)) | EExt(RERef(_, inner)): isNarrowedIdent(inner);
@@ -1257,7 +1278,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function effectiveTypeOfExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TType<RustTyExt>> {
+	function effectiveTypeOfExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TType<RustTyExt>> {
 		return switch (e.kind) {
 			case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _))
 				| EExt(REPathCall(["crate", "runtime", "u_string", "UString", "at"], _))
@@ -1298,7 +1319,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function unwrapOptionExpr(
+	function unwrapOptionExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		innerTy:TType<RustTyExt>,
 		sp:bir.IrAst.IrSpan
@@ -1325,7 +1346,7 @@ class RustCallNormalizePass {
 		])), innerTy, sp);
 	}
 
-	static function isAlreadyOptionExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isAlreadyOptionExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		switch (e.kind) {
 			case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], _))
 				| EExt(REPathCall(["crate", "runtime", "u_string", "UString", "at"], _))
@@ -1401,7 +1422,7 @@ class RustCallNormalizePass {
 		return false;
 	}
 
-	static function isDivergingExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isDivergingExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case ECall(TCTFreeFunc("panic!", _), _) | EExt(REPathCall(["panic!"], _)): true;
 			case EBlockExpr(stmts, tail):
@@ -1416,7 +1437,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function inferFloatType(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TType<RustTyExt>> {
+	function inferFloatType(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TType<RustTyExt>> {
 		if (e.ty != null) {
 			switch (e.ty) {
 				case TTyFloat(_, _): return e.ty;
@@ -1442,7 +1463,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function coerceStructFields(
+	function coerceStructFields(
 		fields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>,
 		fMap:Map<String, TType<RustTyExt>>
 	):Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> {
@@ -1471,7 +1492,7 @@ class RustCallNormalizePass {
 		return rf;
 	}
 
-	static function coerceElemToTarget(
+	function coerceElemToTarget(
 		el:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		elemTy:TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -1519,7 +1540,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function coerceValueToTarget(
+	function coerceValueToTarget(
 		a:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		targetTy:TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -2121,7 +2142,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function normalizeArgs(
+	function normalizeArgs(
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		sig:Null<Array<ParamSig>>,
 		sp:bir.IrAst.IrSpan
@@ -2272,7 +2293,7 @@ class RustCallNormalizePass {
 		return out;
 	}
 
-	static function rewriteExpr(
+	function rewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		staticSigs:Map<String, Array<ParamSig>>,
 		methodSigs:Map<String, Array<ParamSig>>
@@ -3839,7 +3860,7 @@ class RustCallNormalizePass {
 		return {kind: kind, ty: e.ty, span: sp};
 	}
 
-	static function extractRootIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function extractRootIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		var cur = e;
 		while (true) {
 			switch (cur.kind) {
@@ -3853,14 +3874,14 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function stmtsAssignToIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, target:String):Bool {
+	function stmtsAssignToIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, target:String):Bool {
 		for (s in stmts) {
 			if (stmtAssignsToIdent(s, target)) return true;
 		}
 		return false;
 	}
 
-	static function stmtAssignsToIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, target:String):Bool {
+	function stmtAssignsToIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, target:String):Bool {
 		return switch (s) {
 			case SAssign(lhs, _, _, _):
 				switch (lhs.kind) {
@@ -3891,7 +3912,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function substReadIdentInStmts(
+	function substReadIdentInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		fromName:String,
 		toName:String
@@ -3901,7 +3922,7 @@ class RustCallNormalizePass {
 		return out;
 	}
 
-	static function substReadIdentInStmt(
+	function substReadIdentInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		fromName:String,
 		toName:String
@@ -3957,7 +3978,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function substReadIdentInExpr(
+	function substReadIdentInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		fromName:String,
 		toName:String
@@ -4032,7 +4053,7 @@ class RustCallNormalizePass {
 		return {kind: kind, ty: e.ty, span: e.span};
 	}
 
-	static function cloneSelfInReturnExpr(
+	function cloneSelfInReturnExpr(
 		rv:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		retTy:TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -4051,7 +4072,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function exprReturnsNone(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function exprReturnsNone(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case ELit(TLNull) | EIdent("None"): true;
 			case ECond(_, t, f) | EExt(REIfExpr(_, t, f)): exprReturnsNone(t) || exprReturnsNone(f);
@@ -4065,7 +4086,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function unwrapCloneRef(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+	function unwrapCloneRef(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var cur = e;
 		while (true) {
 			switch (cur.kind) {
@@ -4076,7 +4097,7 @@ class RustCallNormalizePass {
 		return cur;
 	}
 
-	static function tryRewriteOptionIfExpr(
+	function tryRewriteOptionIfExpr(
 		rc:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		t:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		f:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
@@ -4202,7 +4223,7 @@ class RustCallNormalizePass {
 		return null;
 	}
 
-	static function isFieldAccessMatch(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, objName:String, fieldName:String):Bool {
+	function isFieldAccessMatch(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, objName:String, fieldName:String):Bool {
 		var cur = e;
 		while (true) {
 			switch (cur.kind) {
@@ -4217,7 +4238,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function substFieldInStmts(
+	function substFieldInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		objName:String,
 		fieldName:String,
@@ -4228,7 +4249,7 @@ class RustCallNormalizePass {
 		return out;
 	}
 
-	static function substFieldInStmt(
+	function substFieldInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		objName:String,
 		fieldName:String,
@@ -4267,7 +4288,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function substFieldInExpr(
+	function substFieldInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		objName:String,
 		fieldName:String,
@@ -4344,7 +4365,7 @@ class RustCallNormalizePass {
 		return {kind: kind, ty: e.ty, span: e.span};
 	}
 
-	static function isMutableCollectionType(ty:Null<TType<RustTyExt>>):Bool {
+	function isMutableCollectionType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyArray(_, isReadOnly): !isReadOnly;
@@ -4366,7 +4387,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function isMutatingCollectionMethod(name:String):Bool {
+	function isMutatingCollectionMethod(name:String):Bool {
 		return name == "push"
 			|| name == "pop"
 			|| name == "shift"
@@ -4393,7 +4414,7 @@ class RustCallNormalizePass {
 			|| name == "append";
 	}
 
-	static function staticLazyKeyForExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function staticLazyKeyForExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		if (e == null) return null;
 		return switch (e.kind) {
 			case EQualifiedIdent(modName, ident):
@@ -4421,7 +4442,7 @@ class RustCallNormalizePass {
 		};
 	}
 
-	static function promoteStaticLazyKey(key:Null<String>):Void {
+	function promoteStaticLazyKey(key:Null<String>):Void {
 		if (key == null) return;
 		var entry = staticLazyConsts.get(key);
 		if (entry != null && isMutableCollectionType(entry.ty)) {
@@ -4431,7 +4452,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function promoteMutatedStaticCollections(
+	function promoteMutatedStaticCollections(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):Void {
 		for (f in prog.files) {
@@ -4441,7 +4462,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function scanDeclForStaticMutation(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
+	function scanDeclForStaticMutation(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
 		switch (d) {
 			case DClass(sdecl):
 				if (sdecl.ctor != null && sdecl.ctor.body != null) scanStmtsForStaticMutation(sdecl.ctor.body);
@@ -4463,7 +4484,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function scanStmtsForStaticMutation(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	function scanStmtsForStaticMutation(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		for (s in stmts) {
 			switch (s) {
 				case SLocal(_, _, _, init, _):
@@ -4512,7 +4533,7 @@ class RustCallNormalizePass {
 		}
 	}
 
-	static function scanExprForStaticMutation(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+	function scanExprForStaticMutation(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
 		if (e == null) return;
 		switch (e.kind) {
 			case ECall(target, args):

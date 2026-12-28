@@ -35,19 +35,57 @@ private enum RewriteStmtKind {
  * bindings that are never mutated.
  */
 class RustMutInferPass {
-	public static var mutSelfMethods:Map<String, Bool> = new Map();
-	public static var localsOnly:Bool = false;
+	public var mutSelfMethods:Map<String, Bool> = new Map();
+	public var localsOnly:Bool = false;
 
-	public static function isAnyMutSelfMethodName(name:String):Bool {
+	public static function isAnyMutSelfMethodName(name:String, ?mutSelfMap:Map<String, Bool>):Bool {
 		if (isMutatingMethod(name)) return true;
+		if (mutSelfMap == null) return false;
 		var suffix = "." + name;
-		for (k in mutSelfMethods.keys()) {
+		for (k in mutSelfMap.keys()) {
 			if (StringTools.endsWith(k, suffix)) return true;
 		}
 		return false;
 	}
 
+	public function new(?localsOnly:Bool) {
+		if (localsOnly != null) this.localsOnly = localsOnly;
+	}
+
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState,
+		localsOnly:Bool = false
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustMutInferPass(localsOnly);
+		if (state != null) pass.mutSelfMethods = state.mutSelfMethods;
+		var res = pass.runImpl(prog);
+		if (state != null) state.mutSelfMethods = pass.mutSelfMethods;
+		return res;
+	}
+
+	public static function runFile(
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState,
+		localsOnly:Bool = false
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustMutInferPass(localsOnly);
+		if (state != null) pass.mutSelfMethods = state.mutSelfMethods;
+		var res = pass.runFileImpl(file);
+		if (state != null) state.mutSelfMethods = pass.mutSelfMethods;
+		return res;
+	}
+
+	public static function runStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		?mutSelfMap:Map<String, Bool>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var pass = new RustMutInferPass();
+		if (mutSelfMap != null) pass.mutSelfMethods = mutSelfMap;
+		return pass.runStmtsImpl(stmts);
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		mutSelfMethods = new Map();
@@ -128,7 +166,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function collectMutSelfMethods(
+	function collectMutSelfMethods(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):Void {
 		switch (d) {
@@ -174,9 +212,9 @@ class RustMutInferPass {
 		}
 	}
 
-	static var localTypeMap:Map<String, String> = new Map();
+	var localTypeMap:Map<String, String> = new Map();
 
-	static function isMutatingMethodForRecv(
+	function isMutatingMethodForRecv(
 		recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -204,7 +242,7 @@ class RustMutInferPass {
 		return rName != null && mutSelfMethods.exists(rName + "." + name);
 	}
 
-	static function collectTraitInfo(
+	function collectTraitInfo(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		definedTraits:Map<String, Bool>,
 		traitMethodMut:Map<String, Bool>
@@ -233,7 +271,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function alignTraitMethodSelf(
+	function alignTraitMethodSelf(
 		m:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		wantMut:Bool
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
@@ -273,7 +311,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function alignTraitDecl(
+	function alignTraitDecl(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		definedTraits:Map<String, Bool>,
 		traitMethodMut:Map<String, Bool>
@@ -309,7 +347,7 @@ class RustMutInferPass {
 		};
 	}
 
-	public static function runFile(
+	public function runFileImpl(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -327,32 +365,32 @@ class RustMutInferPass {
 		};
 	}
 
-	public static function runStmts(
+	public function runStmtsImpl(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var scope:Array<ScopeFrame> = [];
 		return rewriteStmtList(stmts, scope);
 	}
 
-	static function pushFrame(scope:Array<ScopeFrame>):ScopeFrame {
+	function pushFrame(scope:Array<ScopeFrame>):ScopeFrame {
 		var frame:ScopeFrame = {bindings: []};
 		scope.push(frame);
 		return frame;
 	}
 
-	static function popFrame(scope:Array<ScopeFrame>):Void {
+	function popFrame(scope:Array<ScopeFrame>):Void {
 		if (scope.length > 0) {
 			scope.pop();
 		}
 	}
 
-	static function bind(frame:ScopeFrame, name:String):BindingCell {
+	function bind(frame:ScopeFrame, name:String):BindingCell {
 		var cell:BindingCell = {name: name, mutated: false};
 		frame.bindings.push(cell);
 		return cell;
 	}
 
-	static function lookup(scope:Array<ScopeFrame>, name:String):Null<BindingCell> {
+	function lookup(scope:Array<ScopeFrame>, name:String):Null<BindingCell> {
 		var i = scope.length - 1;
 		while (i >= 0) {
 			var bindings = scope[i].bindings;
@@ -368,7 +406,7 @@ class RustMutInferPass {
 		return null;
 	}
 
-	static function markMutatedRoot(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, scope:Array<ScopeFrame>):Void {
+	function markMutatedRoot(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, scope:Array<ScopeFrame>):Void {
 		var root = extractRootIdent(expr);
 		if (root == null) {
 			return;
@@ -398,7 +436,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function extractRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function extractRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		var cur = expr;
 		while (true) {
 			switch (cur.kind) {
@@ -462,7 +500,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
@@ -542,7 +580,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteDeclExt(ext:RustDeclExt):RustDeclExt {
+	function rewriteDeclExt(ext:RustDeclExt):RustDeclExt {
 		return switch (ext) {
 			case RDAttr(attr, inner):
 				RDAttr(attr, rewriteDecl(inner));
@@ -573,7 +611,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteFields(
+	function rewriteFields(
 		fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TField<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -583,7 +621,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function rewriteField(
+	function rewriteField(
 		field:TField<RustStmtExt, RustExprExt, RustTyExt>
 	):TField<RustStmtExt, RustExprExt, RustTyExt> {
 		var scope:Array<ScopeFrame> = [];
@@ -599,7 +637,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function propagateMutSelfMethods(methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	function propagateMutSelfMethods(methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		var changed = true;
 		while (changed) {
 			changed = false;
@@ -647,14 +685,14 @@ class RustMutInferPass {
 		}
 	}
 
-	static function stmtsCallSelfMethod(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, mutNames:Array<String>):Bool {
+	function stmtsCallSelfMethod(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, mutNames:Array<String>):Bool {
 		for (s in stmts) {
 			if (stmtCallsSelfMethod(s, mutNames)) return true;
 		}
 		return false;
 	}
 
-	static function stmtCallsSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, mutNames:Array<String>):Bool {
+	function stmtCallsSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, mutNames:Array<String>):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprCallsSelfMethod(init, mutNames);
 			case SAssign(t, _, v, _): exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(v, mutNames);
@@ -676,7 +714,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprCallsSelfMethod(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, mutNames:Array<String>):Bool {
+	function exprCallsSelfMethod(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, mutNames:Array<String>):Bool {
 		return switch (e.kind) {
 			case ECall(TCTMethod(recv, name), args):
 				var isSelf = switch (recv.kind) {
@@ -706,7 +744,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function recordLocalType(name:String, ty:Null<TType<RustTyExt>>):Void {
+	function recordLocalType(name:String, ty:Null<TType<RustTyExt>>):Void {
 		if (ty == null) return;
 		var n:Null<String> = switch (ty) {
 			case TTyNamed(_, tn, _): tn;
@@ -718,7 +756,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) {
@@ -776,7 +814,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteStmtList(
+	function rewriteStmtList(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		scope:Array<ScopeFrame>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -834,7 +872,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		scope:Array<ScopeFrame>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -925,7 +963,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteStmtExt(ext:RustStmtExt, scope:Array<ScopeFrame>):RustStmtExt {
+	function rewriteStmtExt(ext:RustStmtExt, scope:Array<ScopeFrame>):RustStmtExt {
 		return switch (ext) {
 			case RSLetElse(pattern, init, elseBody):
 				var rInit = rewriteExpr(init, scope);
@@ -977,7 +1015,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function collectPatternBindings(
+	function collectPatternBindings(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		frame:ScopeFrame,
 		out:Array<BindingCell>
@@ -1001,7 +1039,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function applyPatternBindings(
+	function applyPatternBindings(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<BindingCell>,
 		cursor:{idx:Int},
@@ -1040,7 +1078,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteExpr(
+	function rewriteExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		scope:Array<ScopeFrame>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -1176,7 +1214,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteExprExt(ext:RustExprExt, scope:Array<ScopeFrame>):RustExprExt {
+	function rewriteExprExt(ext:RustExprExt, scope:Array<ScopeFrame>):RustExprExt {
 		return switch (ext) {
 			case RERef(isMut, inner):
 				if (isMut) {
@@ -1318,7 +1356,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isMutPropCandidateType(ty:TType<RustTyExt>):Bool {
+	function isMutPropCandidateType(ty:TType<RustTyExt>):Bool {
 		return switch (ty) {
 			case TTyArray(_, _): true;
 			case TTyNullable(inner): isMutPropCandidateType(inner);
@@ -1333,14 +1371,14 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isMutPropCandidateParam(p:TParam<RustTyExt>):Bool {
+	function isMutPropCandidateParam(p:TParam<RustTyExt>):Bool {
 		if (p.name == "self" || p.isInout) {
 			return false;
 		}
 		return isMutPropCandidateType(p.ty);
 	}
 
-	static function isMutPropCalleeParam(p:TParam<RustTyExt>):Bool {
+	function isMutPropCalleeParam(p:TParam<RustTyExt>):Bool {
 		if (p.name == "self" || p.isInout) {
 			return false;
 		}
@@ -1350,7 +1388,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function addMutParamIdx(map:Map<String, Array<Int>>, key:String, idx:Int):Bool {
+	function addMutParamIdx(map:Map<String, Array<Int>>, key:String, idx:Int):Bool {
 		var arr = map.get(key);
 		if (arr == null) {
 			map.set(key, [idx]);
@@ -1365,7 +1403,7 @@ class RustMutInferPass {
 		return true;
 	}
 
-	static function collectMutPropCalleeFunc(
+	function collectMutPropCalleeFunc(
 		key:String,
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		isStatic:Bool,
@@ -1381,7 +1419,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function collectMutPropDecl(
+	function collectMutPropDecl(
 		moduleName:String,
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		map:Map<String, Array<Int>>
@@ -1405,7 +1443,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function propagateMutParams(
+	function propagateMutParams(
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
 		var map = new Map<String, Array<Int>>();
@@ -1655,7 +1693,7 @@ class RustMutInferPass {
 		return curFiles;
 	}
 
-	static function collectMutSliceParams(
+	function collectMutSliceParams(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		out:Map<String, Array<Int>>
 	):Void {
@@ -1707,7 +1745,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function upgradeMutSliceCallsInFile(
+	function upgradeMutSliceCallsInFile(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		mutSliceMap:Map<String, Array<Int>>
 	):{file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>, changed:Bool} {
@@ -1820,7 +1858,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteSelfFieldOptionAliases(
+	function rewriteSelfFieldOptionAliases(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -1859,7 +1897,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function cloneAliasMap(
+	function cloneAliasMap(
 		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
 	):Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}> {
 		var out = new Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>();
@@ -1869,7 +1907,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function stripPatternShadows(
+	function stripPatternShadows(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
 	):Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}> {
@@ -1878,7 +1916,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function removePatternNames(
+	function removePatternNames(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
 	):Void {
@@ -1896,7 +1934,7 @@ class RustMutInferPass {
 		}
 	}
 
-	static function substAliasInStmts(
+	function substAliasInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -1914,14 +1952,14 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function stmtsCallOtherSelfMethod(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+	function stmtsCallOtherSelfMethod(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
 		for (s in stmts) {
 			if (stmtCallsOtherSelfMethod(s)) return true;
 		}
 		return false;
 	}
 
-	static function stmtCallsOtherSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function stmtCallsOtherSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprCallsOtherSelfMethod(init);
 			case SAssign(t, _, v, _): exprCallsOtherSelfMethod(t) || exprCallsOtherSelfMethod(v);
@@ -1945,7 +1983,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprCallsOtherSelfMethod(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function exprCallsOtherSelfMethod(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case ECall(TCTMethod({kind: EIdent("self")}, _), _): true;
 			case ECall(TCTMethod(recv, _), args):
@@ -1977,14 +2015,14 @@ class RustMutInferPass {
 		};
 	}
 
-	static function stmtsReassignIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+	function stmtsReassignIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
 		for (s in stmts) {
 			if (stmtReassignsIdent(s, name)) return true;
 		}
 		return false;
 	}
 
-	static function stmtReassignsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtReassignsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SAssign({kind: EIdent(n)}, _, _, _) if (n == name): true;
 			case SAssign(_, _, v, _): exprReassignsIdent(v, name);
@@ -2011,7 +2049,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprReassignsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprReassignsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EBlockExpr(ss, tail): stmtsReassignIdent(ss, name) || (tail != null && exprReassignsIdent(tail, name));
 			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsReassignIdent(ss, name);
@@ -2054,14 +2092,14 @@ class RustMutInferPass {
 		};
 	}
 
-	static function stmtsReassignSelfField(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, fieldName:String):Bool {
+	function stmtsReassignSelfField(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, fieldName:String):Bool {
 		for (s in stmts) {
 			if (stmtReassignsSelfField(s, fieldName)) return true;
 		}
 		return false;
 	}
 
-	static function stmtReassignsSelfField(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+	function stmtReassignsSelfField(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
 		return switch (s) {
 			case SAssign({kind: EField({kind: EIdent("self")}, f)}, _, _, _) if (f == fieldName): true;
 			case SAssign(_, _, v, _): exprReassignsSelfField(v, fieldName);
@@ -2088,7 +2126,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprReassignsSelfField(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+	function exprReassignsSelfField(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
 		return switch (e.kind) {
 			case EBlockExpr(ss, tail): stmtsReassignSelfField(ss, fieldName) || (tail != null && exprReassignsSelfField(tail, fieldName));
 			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsReassignSelfField(ss, fieldName);
@@ -2131,14 +2169,14 @@ class RustMutInferPass {
 		};
 	}
 
-	static function stmtsHaveMutCallOnAlias(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+	function stmtsHaveMutCallOnAlias(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
 		for (s in stmts) {
 			if (stmtHasMutCallOnAlias(s, name)) return true;
 		}
 		return false;
 	}
 
-	static function stmtHasMutCallOnAlias(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtHasMutCallOnAlias(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprHasMutCallOnAlias(init, name);
 			case SAssign(t, _, v, _): exprHasMutCallOnAlias(t, name) || exprHasMutCallOnAlias(v, name);
@@ -2162,7 +2200,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprHasMutCallOnAlias(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprHasMutCallOnAlias(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case ECall(TCTMethod(recv, mName), args):
 				if (extractRootIdent(recv) == name && isMutatingMethodForRecv(recv, mName)) return true;
@@ -2192,7 +2230,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function substAliasInStmt(
+	function substAliasInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -2248,7 +2286,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function substAliasInExpr(
+	function substAliasInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		aliases:Map<String, {fieldName:String, selfFieldTy:TType<RustTyExt>, span:bir.IrAst.IrSpan}>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -2356,7 +2394,7 @@ class RustMutInferPass {
 	 * Rust never silently drops edits while avoiding holding `&mut arr[i]`
 	 * across unrelated `&mut self` calls.
 	 */
-	static function rewriteIndexedMutWritebacks(
+	function rewriteIndexedMutWritebacks(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var rec:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -2434,7 +2472,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function unwrapIndexedPlace(
+	function unwrapIndexedPlace(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):Null<{recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>, index:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> {
 		var cur = switch (e.kind) {
@@ -2447,7 +2485,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isDirectPlaceForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isDirectPlaceForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case EIdent(_): true;
 			case EField(r, _): isDirectPlaceForWriteback(r);
@@ -2457,7 +2495,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isSimplePureIndexExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isSimplePureIndexExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case EIdent(_) | ELit(_): true;
 			case EField(r, _): isSimplePureIndexExpr(r);
@@ -2466,7 +2504,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isNonCopyCompositeTy(ty:Null<TType<RustTyExt>>):Bool {
+	function isNonCopyCompositeTy(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyNamed(_, _, _) | TTyArray(_, _) | TTyNullable(_): true;
@@ -2474,7 +2512,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function collectExprIdents(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
+	function collectExprIdents(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
 		var out:Array<String> = [];
 		function walk(x:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
 			switch (x.kind) {
@@ -2488,7 +2526,7 @@ class RustMutInferPass {
 		return out;
 	}
 
-	static function stmtsReassignAnyIdent(
+	function stmtsReassignAnyIdent(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		names:Array<String>
 	):Bool {
@@ -2498,7 +2536,7 @@ class RustMutInferPass {
 		return false;
 	}
 
-	static function stmtsMutateThroughLocal(
+	function stmtsMutateThroughLocal(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
 	):Bool {
@@ -2508,7 +2546,7 @@ class RustMutInferPass {
 		return false;
 	}
 
-	static function stmtMutatesThroughLocal(
+	function stmtMutatesThroughLocal(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -2545,7 +2583,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprMutatesThroughLocal(
+	function exprMutatesThroughLocal(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -2576,7 +2614,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function pushWritebackOnce(
+	function pushWritebackOnce(
 		out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		localName:String,
 		wbStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>
@@ -2591,7 +2629,7 @@ class RustMutInferPass {
 		out.push(wbStmt);
 	}
 
-	static function isAnyWritebackStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isAnyWritebackStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (s) {
 			case SAssign({kind: EIndex(_, _)}, null, v, _):
 				switch (v.kind) {
@@ -2602,7 +2640,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function exprKeyForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function exprKeyForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
 			case EField(r, f):
@@ -2624,7 +2662,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function patternBindsIdent(
+	function patternBindsIdent(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -2643,7 +2681,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function stmtsShadowIdent(
+	function stmtsShadowIdent(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
 	):Bool {
@@ -2658,7 +2696,7 @@ class RustMutInferPass {
 		return false;
 	}
 
-	static function stmtsShadowAnyIdent(
+	function stmtsShadowAnyIdent(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		names:Array<String>
 	):Bool {
@@ -2668,7 +2706,7 @@ class RustMutInferPass {
 		return false;
 	}
 
-	static function stmtsHaveMutCallOnPlace(
+	function stmtsHaveMutCallOnPlace(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		place:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):Bool {
@@ -2680,7 +2718,7 @@ class RustMutInferPass {
 		return false;
 	}
 
-	static function stmtHasMutCallOnPlace(
+	function stmtHasMutCallOnPlace(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		key:String
 	):Bool {
@@ -2705,7 +2743,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function stmtsHaveMutCallOnPlaceKey(
+	function stmtsHaveMutCallOnPlaceKey(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		key:String
 	):Bool {
@@ -2713,7 +2751,7 @@ class RustMutInferPass {
 		return false;
 	}
 
-	static function exprHasMutCallOnPlace(
+	function exprHasMutCallOnPlace(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		key:String
 	):Bool {
@@ -2763,7 +2801,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isWritebackForLocal(
+	function isWritebackForLocal(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		localName:String,
 		expectedWb:TStmt<RustStmtExt, RustExprExt, RustTyExt>
@@ -2785,7 +2823,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function insertWritebacksInStmts(
+	function insertWritebacksInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		localName:String,
 		wbStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
@@ -2872,7 +2910,7 @@ class RustMutInferPass {
 		return {stmts: out, mayHaveMutated: mut, shadowed: shadowed};
 	}
 
-	static function stmtsAlwaysExit(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+	function stmtsAlwaysExit(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
 		if (stmts.length == 0) return false;
 		return switch (stmts[stmts.length - 1]) {
 			case SReturn(_, _) | SBreak(_) | SContinue(_) | SThrow(_, _): true;
@@ -2882,7 +2920,7 @@ class RustMutInferPass {
 		};
 	}
 
-	static function rewriteExprList(
+	function rewriteExprList(
 		exprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		scope:Array<ScopeFrame>
 	):Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {

@@ -508,7 +508,7 @@ class VmExec {
 		return { lo: (hi >>> (s - 32)) | 0, hi: 0 };
 	}
 
-	static function allocLengthPrefixed(
+	public static function allocLengthPrefixed(
 		heap:Null<VmSlabHeap>,
 		meter:VmSandboxMeter,
 		objTag:Int,
@@ -527,7 +527,8 @@ class VmExec {
 			));
 		}
 		var totalLen = 4 + payload.length;
-		switch (meter.chargeAlloc(totalLen, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(totalLen);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				return Err(mapFuelErr(se, fnIdx, pc, op));
 			case Ok(_):
@@ -535,9 +536,26 @@ class VmExec {
 		var refRes = heap.alloc(objTag, totalLen, 0, 0);
 		var heapRef = switch (refRes) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(heapRef);
+					heap.onFreeBytes = prevCb;
+					if (prevCb != null) {
+						meter.releaseAlloc(chargedBytes);
+					}
+					return Err(mapFuelErr(se, fnIdx, pc, op));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		var buf = Bytes.alloc(totalLen);
 		var pLen = payload.length;
 		buf.set(0, pLen & 0xFF);

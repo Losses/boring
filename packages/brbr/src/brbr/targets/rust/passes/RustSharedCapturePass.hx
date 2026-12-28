@@ -11,9 +11,25 @@ import brbr.targets.rust.ast.RustPrinterStmt;
  * underlying storage directly.
  */
 class RustSharedCapturePass {
-	public static var lastPromotedCount:Int = 0;
+	public var lastPromotedCount:Int = 0;
+
+	var passState:Null<RustPassState>;
+
+	public function new(?state:RustPassState) {
+		this.passState = state;
+	}
 
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustSharedCapturePass(state);
+		var res = pass.runImpl(prog);
+		if (state != null) state.lastSharedCapturePromotedCount = pass.lastPromotedCount;
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		lastPromotedCount = 0;
@@ -32,7 +48,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function rewriteFile(
+	function rewriteFile(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -50,7 +66,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
@@ -109,7 +125,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) return fn;
@@ -127,7 +143,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function isEligibleType(ty:Null<TType<RustTyExt>>):Bool {
+	function isEligibleType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyExt(RTRcRefCell(_)) | TTyExt(RTRef(_, _, _)) | TTyExt(RTSlice(_, _)): false;
@@ -137,7 +153,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function isCopyType(ty:Null<TType<RustTyExt>>):Bool {
+	function isCopyType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyScalar(TSString): false;
@@ -146,7 +162,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function rewriteStmtList(
+	function rewriteStmtList(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		// First recursively transform nested blocks / closures bottom-up.
@@ -197,7 +213,7 @@ class RustSharedCapturePass {
 		return out;
 	}
 
-	static function rewriteNestedStmt(
+	function rewriteNestedStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (s) {
@@ -250,7 +266,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function rewriteNestedExpr(
+	function rewriteNestedExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (e.kind) {
@@ -344,7 +360,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function scanStmtForCapture(
+	function scanStmtForCapture(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		stats:{closureMutCount:Int, closureUseCount:Int, outerUseAfterFirstClosure:Bool, seenClosure:Bool}
@@ -408,7 +424,7 @@ class RustSharedCapturePass {
 		}
 	}
 
-	static function scanExprForCapture(
+	function scanExprForCapture(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		stats:{closureMutCount:Int, closureUseCount:Int, outerUseAfterFirstClosure:Bool, seenClosure:Bool}
@@ -492,7 +508,7 @@ class RustSharedCapturePass {
 		}
 	}
 
-	static function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+	function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
 		for (s in stmts) {
 			switch (s) {
 				case SLocal(n, _, _, init, _) if (n == name):
@@ -504,7 +520,7 @@ class RustSharedCapturePass {
 		return false;
 	}
 
-	static function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
 			case SAssign(t, _, v, _): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
@@ -531,7 +547,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(id): id == name;
 			case EField(r, _): exprMentionsIdent(r, name);
@@ -574,20 +590,20 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function cloneMap(m:Map<String, TType<RustTyExt>>):Map<String, TType<RustTyExt>> {
+	function cloneMap(m:Map<String, TType<RustTyExt>>):Map<String, TType<RustTyExt>> {
 		var out = new Map<String, TType<RustTyExt>>();
 		for (k in m.keys()) out.set(k, m.get(k));
 		return out;
 	}
 
-	static function mkBorrow(name:String, innerTy:TType<RustTyExt>, isMut:Bool, span:bir.IrAst.IrSpan):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+	function mkBorrow(name:String, innerTy:TType<RustTyExt>, isMut:Bool, span:bir.IrAst.IrSpan):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var cellTy:TType<RustTyExt> = TTyExt(RTRcRefCell(innerTy));
 		var idExpr = CoreAst.mkExpr(EIdent(name), cellTy, span);
 		var mName = isMut ? "borrow_mut" : "borrow";
 		return CoreAst.mkExpr(ECall(TCTMethod(idExpr, mName), []), TTyExt(RTRef(isMut, null, innerTy)), span);
 	}
 
-	static function rewriteStmts(
+	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		active:Map<String, TType<RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -615,7 +631,7 @@ class RustSharedCapturePass {
 		return out;
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		active:Map<String, TType<RustTyExt>>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -746,7 +762,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	static function unshadowPattern(
+	function unshadowPattern(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		active:Map<String, TType<RustTyExt>>
 	):Void {
@@ -759,7 +775,7 @@ class RustSharedCapturePass {
 		}
 	}
 
-	static function rewriteExpr(
+	function rewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		active:Map<String, TType<RustTyExt>>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -774,7 +790,7 @@ class RustSharedCapturePass {
 			case ECall(TCTMethod({kind: EIdent(name)}, m), args) if (active.exists(name)):
 				var innerTy = active.get(name);
 				var isMut = m != "clone" && m != "len" && m != "is_empty" && m != "get" && m != "contains_key"
-					&& (RustMutInferPass.isMutatingMethod(m) || RustMutInferPass.isAnyMutSelfMethodName(m));
+					&& (RustMutInferPass.isMutatingMethod(m) || RustMutInferPass.isAnyMutSelfMethodName(m, passState != null ? passState.mutSelfMethods : null));
 				var preArgs:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				var rArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				var lastSelfRefIdx = -1;

@@ -353,6 +353,60 @@ class BbcReader {
 		return validateCodeStreamWithLimits(code, baseOffset, poolStrings, bodyConsts, localCount, DEFAULT_MAX_TLV_DEPTH, 0);
 	}
 
+	static function isValidDecimalLiteral(s:String):Bool {
+		if (s.length == 0) return false;
+		var i = 0;
+		var n = s.length;
+		var c0 = s.charCodeAt(i);
+		if (c0 == 45 || c0 == 43) {
+			i = i + 1;
+			if (i >= n) return false;
+		}
+		var digits = 0;
+		while (i < n) {
+			var c = s.charCodeAt(i);
+			if (c >= 48 && c <= 57) {
+				digits = digits + 1;
+				i = i + 1;
+			} else {
+				break;
+			}
+		}
+		if (i < n && s.charCodeAt(i) == 46) {
+			i = i + 1;
+			while (i < n) {
+				var c = s.charCodeAt(i);
+				if (c >= 48 && c <= 57) {
+					digits = digits + 1;
+					i = i + 1;
+				} else {
+					break;
+				}
+			}
+		}
+		if (digits == 0) return false;
+		if (i < n) {
+			var ec = s.charCodeAt(i);
+			if (ec != 101 && ec != 69) return false;
+			i = i + 1;
+			if (i < n && (s.charCodeAt(i) == 45 || s.charCodeAt(i) == 43)) {
+				i = i + 1;
+			}
+			var expDigits = 0;
+			while (i < n) {
+				var c = s.charCodeAt(i);
+				if (c >= 48 && c <= 57) {
+					expDigits = expDigits + 1;
+					i = i + 1;
+				} else {
+					break;
+				}
+			}
+			if (expDigits == 0) return false;
+		}
+		return i == n;
+	}
+
 	public static function validateCodeStreamWithLimits(
 		code:Bytes,
 		baseOffset:Int,
@@ -360,11 +414,16 @@ class BbcReader {
 		bodyConsts:Null<Array<BbcDecodedConst>>,
 		localCount:Int,
 		maxDepth:Int,
-		baseDepth:Int
+		baseDepth:Int,
+		fnCount:Int = -1,
+		ifaceCount:Int = -1,
+		ifaceMethodCount:Int = -1
 	):Null<BbcError> {
 		var pc = 0;
 		var len = code.length;
 		var faultDepth = 0;
+		var validOpStarts = new Map<Int, Bool>();
+		var jumpTargets:Array<{target:Int, offset:Int}> = [];
 		if (maxDepth >= 0 && baseDepth > maxDepth) {
 			return {
 				code: "MAX_TLV_DEPTH_EXCEEDED",
@@ -374,6 +433,7 @@ class BbcReader {
 		}
 		while (pc < len) {
 			var opPc = pc;
+			validOpStarts.set(opPc, true);
 			var op = code.get(pc);
 			if (!BbcWriter.isCanonicalOpcode(op)) {
 				return {
@@ -409,6 +469,11 @@ class BbcReader {
 						}
 						if (bodyConsts[dIdx].kind != BbcWriter.CONST_DECIMAL128) {
 							return {code: "BODY_CONST_KIND_MISMATCH", message: "const_decimal128 index points to non-decimal BODY.ConstPool entry", offset: baseOffset + pc};
+						}
+						var decData = bodyConsts[dIdx].data;
+						var decStr = decData.getString(0, decData.length);
+						if (!isValidDecimalLiteral(decStr)) {
+							return {code: "INVALID_DECIMAL_CONST", message: "const_decimal128 BODY.ConstPool entry is not a valid decimal literal: " + decStr, offset: baseOffset + pc};
 						}
 					}
 					pc = pc + 4;
@@ -511,12 +576,20 @@ class BbcReader {
 				if (isU32HighBitSet(code, pc + 1) || target < 0 || target > len) {
 					return {code: "INVALID_JUMP_TARGET", message: "if_expr jump target out of bounds: " + target + " (len=" + len + ")", offset: baseOffset + pc + 1};
 				}
+				jumpTargets.push({target: target, offset: baseOffset + pc + 1});
 				pc = pc + 5;
 			} else if (op == BbcWriter.OP_LAMBDA) {
 				if (pc + 5 > len) return {code: "TRUNCATED_OPCODE", message: "lambda operand truncated", offset: baseOffset + opPc};
 				var lKind = code.get(pc);
 				if (lKind > BbcWriter.LAMBDA_CLOSURE) {
 					return {code: "INVALID_LAMBDA_KIND", message: "lambda kind must be 0 or 1, got " + lKind, offset: baseOffset + pc};
+				}
+				var lamFnIdx = readU32LE(code, pc + 1);
+				if (isU32HighBitSet(code, pc + 1) || lamFnIdx < 0) {
+					return {code: "LAMBDA_FN_INDEX_OOB", message: "lambda fnIdx invalid: " + lamFnIdx, offset: baseOffset + pc + 1};
+				}
+				if (fnCount >= 0 && lamFnIdx >= fnCount) {
+					return {code: "LAMBDA_FN_INDEX_OOB", message: "lambda fnIdx out of bounds: " + lamFnIdx + " (fnCount=" + fnCount + ")", offset: baseOffset + pc + 1};
 				}
 				pc = pc + 5;
 			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
@@ -537,6 +610,21 @@ class BbcReader {
 							return {code: "BODY_CONST_KIND_MISMATCH", message: BbcWriter.opcodeName(op) + " field name index points to non-string BODY.ConstPool entry", offset: baseOffset + pc + 4};
 						}
 					}
+				} else {
+					var ifaceIdx = readU32LE(code, pc);
+					var methodIdx = readU32LE(code, pc + 4);
+					if (isU32HighBitSet(code, pc) || ifaceIdx < 0) {
+						return {code: "INTERFACE_CALL_INDEX_OOB", message: "interface_call ifaceIdx invalid: " + ifaceIdx, offset: baseOffset + pc};
+					}
+					if (isU32HighBitSet(code, pc + 4) || methodIdx < 0) {
+						return {code: "INTERFACE_CALL_METHOD_OOB", message: "interface_call methodIdx invalid: " + methodIdx, offset: baseOffset + pc + 4};
+					}
+					if (ifaceCount >= 0 && ifaceIdx >= ifaceCount) {
+						return {code: "INTERFACE_CALL_INDEX_OOB", message: "interface_call ifaceIdx out of bounds: " + ifaceIdx + " (ifaceCount=" + ifaceCount + ")", offset: baseOffset + pc};
+					}
+					if (ifaceMethodCount >= 0 && methodIdx >= ifaceMethodCount) {
+						return {code: "INTERFACE_CALL_METHOD_OOB", message: "interface_call methodIdx out of bounds: " + methodIdx + " (ifaceMethodCount=" + ifaceMethodCount + ")", offset: baseOffset + pc + 4};
+					}
 				}
 				pc = pc + 8;
 			} else if (op == BbcWriter.OP_CALL) {
@@ -544,6 +632,9 @@ class BbcReader {
 				var callKind = code.get(pc);
 				if (callKind > BbcWriter.CALL_TAIL) {
 					return {code: "INVALID_CALL_KIND", message: "call callKind must be 0..3, got " + callKind, offset: baseOffset + pc};
+				}
+				if (isU32HighBitSet(code, pc + 1) || isU32HighBitSet(code, pc + 5)) {
+					return {code: "INVALID_CALL_OPERAND", message: "call operand reserved high bit set", offset: baseOffset + pc + 1};
 				}
 				pc = pc + 9;
 			} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
@@ -567,6 +658,18 @@ class BbcReader {
 				}
 				pc = pc + fCount * 4;
 			}
+		}
+		var ji = 0;
+		while (ji < jumpTargets.length) {
+			var jt = jumpTargets[ji];
+			if (jt.target != len && !validOpStarts.exists(jt.target)) {
+				return {
+					code: "INVALID_JUMP_TARGET",
+					message: "if_expr jump target " + jt.target + " does not land on an instruction boundary",
+					offset: jt.offset
+				};
+			}
+			ji = ji + 1;
 		}
 		return null;
 	}
@@ -1032,12 +1135,20 @@ class BbcReader {
 		// Build fn sig lookup from POOL.sigDescs (SIG_FN entries appear in fnIdx order)
 		var fnSigNames:Array<String> = [];
 		var fnSigParams:Array<Int> = [];
+		var ifaceCount = 0;
+		var ifaceMethodCount = 0;
 		i = 0;
 		while (i < poolSigs.length) {
 			var sd = poolSigs[i];
 			if (sd.kind == BbcWriter.SIG_FN) {
 				fnSigNames.push(poolStrings[sd.nameIdx]);
 				fnSigParams.push(countFnParams(poolStrings[sd.detailIdx]));
+				ifaceMethodCount = ifaceMethodCount + 1;
+			} else if (sd.kind == BbcWriter.SIG_TYPE) {
+				var detail = poolStrings[sd.detailIdx];
+				if (detail == "interface" || detail == "extern_interface") {
+					ifaceCount = ifaceCount + 1;
+				}
 			}
 			i = i + 1;
 		}
@@ -1063,6 +1174,9 @@ class BbcReader {
 				return mkErr("BODY_TRUNCATED", "BODY const entry truncated", bodyEntry.offset + bCur);
 			}
 			var cKind = bodyBytes.get(bCur);
+			if (cKind < BbcWriter.CONST_STRING || cKind > BbcWriter.CONST_BYTES) {
+				return mkErr("BODY_BAD_CONST_KIND", "BODY const kind must be in 1..3, got " + cKind, bodyEntry.offset + bCur);
+			}
 			var cLen = readU32LE(bodyBytes, bCur + 1);
 			if (cLen < 0 || isU32HighBitSet(bodyBytes, bCur + 1) || cLen > bodyBytes.length - (bCur + 5)) {
 				return mkErr("BODY_OOB", "BODY const exceeds section bounds", bodyEntry.offset + bCur);
@@ -1095,6 +1209,7 @@ class BbcReader {
 		tlvNodeCount = tlvNodeCount + fnCount;
 		var totalCodeBytes = 0;
 		var functions:Array<BbcDecodedFn> = [];
+		var seenFnIdx = new Map<Int, Bool>();
 		i = 0;
 		while (i < fnCount) {
 			if (bCur + 16 > bodyBytes.length) {
@@ -1107,6 +1222,10 @@ class BbcReader {
 			if (fnIdx < 0 || isU32HighBitSet(bodyBytes, bCur)) {
 				return mkErr("BODY_BAD_FN_INDEX", "BODY fnIdx out of range (bit 31 set)", bodyEntry.offset + bCur);
 			}
+			if (seenFnIdx.exists(fnIdx)) {
+				return mkErr("BODY_DUPLICATE_FN_INDEX", "duplicate BODY fnIdx: " + fnIdx, bodyEntry.offset + bCur);
+			}
+			seenFnIdx.set(fnIdx, true);
 			if (localCount < 0 || isU32HighBitSet(bodyBytes, bCur + 4)) {
 				return mkErr("BODY_BAD_LOCAL_COUNT", "BODY localCount out of range (bit 31 set)", bodyEntry.offset + bCur + 4);
 			}
@@ -1122,13 +1241,16 @@ class BbcReader {
 			}
 			totalCodeBytes = totalCodeBytes + codeLen;
 			var codeBytes = bodyBytes.sub(bCur, codeLen);
-			var opErr = validateCodeStreamWithLimits(codeBytes, bodyEntry.offset + bCur, poolStrings, bodyConsts, localCount, maxTlvDepth, 2);
+			var opErr = validateCodeStreamWithLimits(codeBytes, bodyEntry.offset + bCur, poolStrings, bodyConsts, localCount, maxTlvDepth, 2, fnCount, ifaceCount, ifaceMethodCount);
 			if (opErr != null) {
 				return Err(opErr);
 			}
 			bCur = bCur + codeLen;
-			var fnName = (fnIdx >= 0 && fnIdx < fnSigNames.length) ? fnSigNames[fnIdx] : ("fn_" + fnIdx);
-			var paramCount = (fnIdx >= 0 && fnIdx < fnSigParams.length) ? fnSigParams[fnIdx] : 0;
+			if (fnIdx < 0 || fnIdx >= fnSigNames.length) {
+				return mkErr("BODY_FN_SIG_MISSING", "missing POOL SIG_FN entry for fnIdx: " + fnIdx, bodyEntry.offset + bCur);
+			}
+			var fnName = fnSigNames[fnIdx];
+			var paramCount = fnSigParams[fnIdx];
 			functions.push({
 				name: fnName,
 				fnIdx: fnIdx,
@@ -1268,7 +1390,9 @@ class BbcReader {
 			dataTableCount = tblCount;
 		}
 
-		// 7. Compute incremental SHA-256 hashes (first 16 bytes / 32 hex chars)
+		// 7. Compute incremental SHA-256 hashes (first 16 bytes / 32 hex chars).
+		// In untrustedPlugin mode, signatureHash hashes the raw wire META+POOL bytes
+		// prior to stripping META.typeFns so host signature checks remain invariant.
 		var signatureHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes]);
 		var bodyHash = BbcWriter.sha256Prefix16Hex([bodyBytes]);
 		var contentHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes, bodyBytes]);

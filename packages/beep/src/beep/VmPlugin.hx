@@ -297,16 +297,32 @@ class VmPluginInstance {
 	public function allocStringSlot(s:String):Result<VmSavedSlot, VmPluginError> {
 		var raw = Bytes.ofString(s);
 		var payloadBytes = 4 + raw.length;
-		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
+		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
 			case Ok(_):
 		}
 		var objRef = switch (this.heap.alloc(VmSlabHeap.OBJ_STRING, payloadBytes, 0, 0)) {
 			case Err(e):
+				this.meter.releaseAlloc(chargedBytes);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		var actualBytes = this.heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = this.heap.onFreeBytes;
+					this.heap.onFreeBytes = null;
+					this.heap.free(objRef);
+					this.heap.onFreeBytes = prevCb;
+					this.meter.releaseAlloc(chargedBytes);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		switch (this.heap.writePayloadI32LE(objRef, 0, raw.length)) {
 			case Err(e):
 				this.heap.free(objRef);
@@ -358,7 +374,8 @@ class VmPluginInstance {
 		var metaBase = count * 4;
 		var entriesBase = metaBase + VmExecAgg.META_BYTES;
 		var payloadBytes = entriesBase + count * VmExecAgg.REC_ENTRY_BYTES;
-		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
+		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				this.releaseOwnedSlots(fieldVals);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -367,10 +384,26 @@ class VmPluginInstance {
 		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_FROZEN;
 		var recRef = switch (this.heap.alloc(VmSlabHeap.OBJ_RECORD, payloadBytes, flags, count)) {
 			case Err(e):
+				this.meter.releaseAlloc(chargedBytes);
 				this.releaseOwnedSlots(fieldVals);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		var actualBytes = this.heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = this.heap.onFreeBytes;
+					this.heap.onFreeBytes = null;
+					this.heap.free(recRef);
+					this.heap.onFreeBytes = prevCb;
+					this.meter.releaseAlloc(chargedBytes);
+					this.releaseOwnedSlots(fieldVals);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		switch (this.heap.writePayloadI32LE(recRef, metaBase, count)) {
 			case Err(e):
 				this.heap.free(recRef);
@@ -453,7 +486,8 @@ class VmPluginInstance {
 		var metaBase = argCount * 4;
 		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
 		var payloadBytes = entriesBase + argCount * VmExecAgg2.ENUM_ENTRY_BYTES;
-		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
+		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				this.releaseOwnedSlots(payload);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -462,10 +496,26 @@ class VmPluginInstance {
 		var flags = (argCount > 0 ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0) | VmSlabHeap.FLAG_FROZEN;
 		var objRef = switch (this.heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, argCount)) {
 			case Err(e):
+				this.meter.releaseAlloc(chargedBytes);
 				this.releaseOwnedSlots(payload);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		var actualBytes = this.heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = this.heap.onFreeBytes;
+					this.heap.onFreeBytes = null;
+					this.heap.free(objRef);
+					this.heap.onFreeBytes = prevCb;
+					this.meter.releaseAlloc(chargedBytes);
+					this.releaseOwnedSlots(payload);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		switch (this.heap.writePayloadI32LE(objRef, metaBase, argCount)) {
 			case Err(e):
 				this.heap.free(objRef);
@@ -562,7 +612,8 @@ class VmPluginInstance {
 		var metaBase = 4;
 		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
 		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + 4;
-		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
+		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				this.releaseOwnedSlot(inner);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -571,10 +622,26 @@ class VmPluginInstance {
 		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_FROZEN;
 		var objRef = switch (this.heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, 1)) {
 			case Err(e):
+				this.meter.releaseAlloc(chargedBytes);
 				this.releaseOwnedSlot(inner);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		var actualBytes = this.heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = this.heap.onFreeBytes;
+					this.heap.onFreeBytes = null;
+					this.heap.free(objRef);
+					this.heap.onFreeBytes = prevCb;
+					this.meter.releaseAlloc(chargedBytes);
+					this.releaseOwnedSlot(inner);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		switch (this.heap.writePayloadI32LE(objRef, 0, this.ownedRefOf(inner))) {
 			case Err(e):
 				this.heap.free(objRef);
@@ -630,7 +697,8 @@ class VmPluginInstance {
 		var metaBase = count * 4;
 		var entriesBase = metaBase + VmExecAgg.META_BYTES;
 		var payloadBytes = entriesBase + count * VmExecAgg.ARR_ENTRY_BYTES;
-		switch (this.meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
+		switch (this.meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				this.releaseOwnedSlots(elems);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
@@ -639,10 +707,26 @@ class VmPluginInstance {
 		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_CONTAINS_COW;
 		var arrRef = switch (this.heap.alloc(VmSlabHeap.OBJ_ARRAY, payloadBytes, flags, count)) {
 			case Err(e):
+				this.meter.releaseAlloc(chargedBytes);
 				this.releaseOwnedSlots(elems);
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(r): r;
 		};
+		var actualBytes = this.heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (this.meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = this.heap.onFreeBytes;
+					this.heap.onFreeBytes = null;
+					this.heap.free(arrRef);
+					this.heap.onFreeBytes = prevCb;
+					this.meter.releaseAlloc(chargedBytes);
+					this.releaseOwnedSlots(elems);
+					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, se.message, "VM_ALLOC_ERROR", -1, 0, 0));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		switch (this.heap.writePayloadI32LE(arrRef, metaBase, count)) {
 			case Err(e):
 				this.heap.free(arrRef);
@@ -1056,21 +1140,6 @@ class VmPlugin {
 		}
 		decoded.executeTypeFns = false;
 
-		var flatMod:FlatModule;
-		switch (VmLower.lowerModule(decoded, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
-			case Err(lErr):
-				return Err(makeError(
-					PLUGIN_LOWER_FAILED,
-					lErr.message,
-					VmLower.errorCodeName(lErr.code),
-					lErr.fnIdx,
-					lErr.byteOffset,
-					lErr.opcode
-				));
-			case Ok(fm):
-				flatMod = fm;
-		}
-
 		if (cfg.maxFrameBytes <= 0 || cfg.maxCallDepth <= 0) {
 			return Err(makeError(
 				PLUGIN_CONFIG_INVALID,
@@ -1090,6 +1159,21 @@ class VmPlugin {
 				validMemCfg = vc;
 		}
 
+		var flatMod:FlatModule;
+		switch (VmLower.lowerModule(decoded, validMemCfg.config.maxCompiledBytes)) {
+			case Err(lErr):
+				return Err(makeError(
+					PLUGIN_LOWER_FAILED,
+					lErr.message,
+					VmLower.errorCodeName(lErr.code),
+					lErr.fnIdx,
+					lErr.byteOffset,
+					lErr.opcode
+				));
+			case Ok(fm):
+				flatMod = fm;
+		}
+
 		var meter:VmSandboxMeter;
 		switch (VmSandboxMeter.create(cfg.sandboxConfig)) {
 			case Err(se):
@@ -1100,6 +1184,12 @@ class VmPlugin {
 
 		var memory = new VmPagedMemory(validMemCfg);
 		var heap = new VmSlabHeap(memory);
+		heap.onFreeBytes = function(bytes:Int):Void {
+			switch (meter.releaseAlloc(bytes)) {
+				case Ok(_):
+				case Err(_):
+			}
+		};
 
 		var arena:VmArenaTable;
 		switch (VmArenaTable.create(cfg.arenaConfig, heap)) {

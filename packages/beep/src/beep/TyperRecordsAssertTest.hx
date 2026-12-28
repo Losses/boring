@@ -856,6 +856,130 @@ class TyperRecordsAssertTest {
 		}
 	}
 
+	static function testNestedVariantExhaustiveness():Void {
+		var f = "nested_exhaust.beep";
+		var s = sp(f);
+
+		// 1. Some(true) + None MUST report TENonExhaustiveMatch
+		var optEnum:TypeDeclScheme = {
+			moduleName: "app",
+			name: "Option",
+			typeParams: [],
+			isRecord: false,
+			isEnum: true,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [
+				{ name: "Some", payload: BVPTuple([BTBool]), declOrder: 0, span: s },
+				{ name: "None", payload: BVPUnit, declOrder: 1, span: s }
+			],
+			ifaceMethods: [],
+			span: s
+		};
+		var errs1:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(optEnum, [
+			{ pattern: PVariant(["Some"], [PLit(EBool(true, s), s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["None"], [], [], s), guard: null, body: EInt("0", SNone, s), span: s }
+		], s, errs1);
+		assertTrue(countErrors(errs1, TENonExhaustiveMatch) == 1, "RM-11(1): Some(true) + None must report TENonExhaustiveMatch");
+
+		// 2. Some(true) + Some(false) + None MUST pass with 0 errors and 0 unreachable warnings
+		var errs2:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(optEnum, [
+			{ pattern: PVariant(["Some"], [PLit(EBool(true, s), s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["Some"], [PLit(EBool(false, s), s)], [], s), guard: null, body: EInt("2", SNone, s), span: s },
+			{ pattern: PVariant(["None"], [], [], s), guard: null, body: EInt("0", SNone, s), span: s }
+		], s, errs2);
+		assertTrue(errs2.length == 0, "RM-11(2): Some(true) + Some(false) + None must pass with 0 errors, got " + errs2.length);
+
+		// 3. Nested constructors: Ok(Some(true)) + Ok(Some(false)) + Ok(None) + Err(_)
+		var resEnum:TypeDeclScheme = {
+			moduleName: "app",
+			name: "Result",
+			typeParams: [],
+			isRecord: false,
+			isEnum: true,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [
+				{ name: "Ok", payload: BVPTuple([BTNamed("std", "Option", [BTBool])]), declOrder: 0, span: s },
+				{ name: "Err", payload: BVPTuple([BTString]), declOrder: 1, span: s }
+			],
+			ifaceMethods: [],
+			span: s
+		};
+		var errs3ok:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(resEnum, [
+			{ pattern: PVariant(["Ok"], [PVariant(["Some"], [PLit(EBool(true, s), s)], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["Ok"], [PVariant(["Some"], [PLit(EBool(false, s), s)], [], s)], [], s), guard: null, body: EInt("2", SNone, s), span: s },
+			{ pattern: PVariant(["Ok"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("3", SNone, s), span: s },
+			{ pattern: PVariant(["Err"], [PWildcard(s)], [], s), guard: null, body: EInt("0", SNone, s), span: s }
+		], s, errs3ok);
+		assertTrue(errs3ok.length == 0, "RM-11(3a): nested Ok(Some(true/false)) + Ok(None) + Err(_) must pass, got " + errs3ok.length);
+
+		var errs3bad:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(resEnum, [
+			{ pattern: PVariant(["Ok"], [PVariant(["Some"], [PLit(EBool(true, s), s)], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["Ok"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("3", SNone, s), span: s },
+			{ pattern: PVariant(["Err"], [PWildcard(s)], [], s), guard: null, body: EInt("0", SNone, s), span: s }
+		], s, errs3bad);
+		assertTrue(countErrors(errs3bad, TENonExhaustiveMatch) == 1, "RM-11(3b): nested missing Ok(Some(false)) must report TENonExhaustiveMatch");
+
+		// 4. Guarded arms do NOT count toward coverage
+		var errs4:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(optEnum, [
+			{ pattern: PVariant(["Some"], [PWildcard(s)], [], s), guard: EBool(true, s), body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["None"], [], [], s), guard: null, body: EInt("0", SNone, s), span: s }
+		], s, errs4);
+		assertTrue(countErrors(errs4, TENonExhaustiveMatch) == 1, "RM-11(4): guarded Some(_) arm must not count toward coverage");
+
+		// 5. Named sub-patterns
+		var pairEnum:TypeDeclScheme = {
+			moduleName: "app",
+			name: "Flagged",
+			typeParams: [],
+			isRecord: false,
+			isEnum: true,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [
+				{ name: "Pair", payload: BVPNamed([
+					{ name: "a", ty: BTBool, declOrder: 0 },
+					{ name: "b", ty: BTInt, declOrder: 1 }
+				]), declOrder: 0, span: s }
+			],
+			ifaceMethods: [],
+			span: s
+		};
+		var errs5ok:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(pairEnum, [
+			{ pattern: PVariant(["Pair"], [], [{ name: "a", pat: PLit(EBool(true, s), s), span: s }, { name: "b", pat: PWildcard(s), span: s }], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["Pair"], [], [{ name: "a", pat: PLit(EBool(false, s), s), span: s }, { name: "b", pat: PWildcard(s), span: s }], s), guard: null, body: EInt("2", SNone, s), span: s }
+		], s, errs5ok);
+		assertTrue(errs5ok.length == 0, "RM-11(5a): named sub-patterns covering bool field must pass, got " + errs5ok.length);
+
+		var errs5bad:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(pairEnum, [
+			{ pattern: PVariant(["Pair"], [], [{ name: "a", pat: PLit(EBool(true, s), s), span: s }, { name: "b", pat: PWildcard(s), span: s }], s), guard: null, body: EInt("1", SNone, s), span: s }
+		], s, errs5bad);
+		assertTrue(countErrors(errs5bad, TENonExhaustiveMatch) == 1, "RM-11(5b): named sub-patterns missing a:false must report TENonExhaustiveMatch");
+	}
+
 	public static function main():Void {
 		passed = 0;
 		failures = 0;
@@ -877,6 +1001,7 @@ class TyperRecordsAssertTest {
 		testVariantPayloadArityAndType();
 		testTypeParamEqBound();
 		testUnreachableMatchArms();
+		testNestedVariantExhaustiveness();
 		Console.log("TyperRecordsAssertTest: " + passed + " passed, " + failures + " failed");
 		if (failures > 0) {
 			Process.exit(1);

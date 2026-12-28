@@ -14,7 +14,7 @@ class RustPrinterExpr {
 		return switch (e.kind) {
 			case EField(recv, name):
 				switch (recv.kind) {
-					case EIdent(id) if (id != "self" && name != "length" && !ctx.borrowedImmutParams.exists(id) && !ctx.borrowedMutParams.exists(id) && !ctx.refLocals.exists(id) && !brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(id)):
+					case EIdent(id) if (id != "self" && name != "length" && !ctx.borrowedImmutParams.exists(id) && !ctx.borrowedMutParams.exists(id) && !ctx.refLocals.exists(id) && !ctx.lazyLockStatics.exists(id)):
 						var isOwnedNamed = recv.ty != null && switch (recv.ty) {
 							case TTyNamed(_, _, _): true;
 							case _: false;
@@ -252,13 +252,13 @@ class RustPrinterExpr {
 		};
 	}
 
-	static function isMutSelfMethodForOptionUnwrap(recvTy:Null<TType<RustTyExt>>, name:String):Bool {
+	static function isMutSelfMethodForOptionUnwrap(ctx:RustPrintContext, recvTy:Null<TType<RustTyExt>>, name:String):Bool {
 		if (brbr.targets.rust.passes.RustMutInferPass.isMutatingMethod(name)) return true;
 		var sn = structNameOfType(recvTy);
 		if (sn != "") {
-			return brbr.targets.rust.passes.RustMutInferPass.mutSelfMethods.exists(sn + "." + name);
+			return ctx.mutSelfMethods.exists(sn + "." + name);
 		}
-		return brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(name);
+		return brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(name, ctx.mutSelfMethods);
 	}
 
 	static function extractOptionUnwrapPlace(ctx:RustPrintContext, 
@@ -510,13 +510,13 @@ class RustPrinterExpr {
 							ctx.inLValue = prevLV;
 							if (ctx.hoistedStaticReads.exists(smName)) {
 								var hName = ctx.hoistedStaticReads.get(smName);
-								return brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(smName)
+								return ctx.threadLocalDirectRcStatics.exists(smName)
 									? hName + ".borrow()" + proj
 									: hName + proj;
 							}
-							return brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(smName)
+							return ctx.threadLocalDirectRcStatics.exists(smName)
 								? smName + ".with(|__s| __s.borrow()" + proj + ")"
-								: (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)
+								: (ctx.threadLocalStatics.exists(smName)
 									? smName + ".with(|__s| __s.borrow()" + proj + ")"
 									: "crate::boring_rt::lock_guard(&" + smName + ")" + proj);
 						case _:
@@ -527,7 +527,7 @@ class RustPrinterExpr {
 				} else if (isArrLen) {
 					switch (effRecv.kind) {
 						case EExt(REStaticMutexGet(smName)):
-							brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)
+							ctx.threadLocalStatics.exists(smName)
 								? smName + ".with(|__s| __s.borrow().len()) as i32"
 								: "crate::boring_rt::lock_guard(&" + smName + ").len() as i32";
 						case _:
@@ -566,7 +566,7 @@ class RustPrinterExpr {
 					isOpt ? (fieldBase + ".as_deref().cloned()") : ("(*" + fieldBase + ").clone()");
 				} else {
 					var isLazyStaticRecv = switch (effRecv.kind) {
-						case EIdent(sn) if (brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(sn)): true;
+						case EIdent(sn) if (ctx.lazyLockStatics.exists(sn)): true;
 						case _: false;
 					};
 					var needsCloneField = isKnownNonCopyType(expr.ty) || (isLazyStaticRecv && expr.ty == null) || (isLazyStaticRecv && switch (expr.ty) {
@@ -592,7 +592,7 @@ class RustPrinterExpr {
 							ctx.inLValue = false;
 							var smIdxStr = printRootExpr(ctx, index);
 							ctx.inLValue = prevLV;
-							return brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)
+							return ctx.threadLocalStatics.exists(smName)
 								? smName + ".with(|__s| __s.borrow()[" + smIdxStr + "]" + cloneSuffix + ")"
 								: "crate::boring_rt::lock_guard(&" + smName + ")[" + smIdxStr + "]" + cloneSuffix;
 						case _:
@@ -669,7 +669,7 @@ class RustPrinterExpr {
 							name + "(" + joined + ")";
 						}
 					case TCTMethod(recv, name):
-						var unwrapMut = isMutSelfMethodForOptionUnwrap(recv.ty, name) ? extractOptionUnwrapPlace(ctx, recv) : null;
+						var unwrapMut = isMutSelfMethodForOptionUnwrap(ctx, recv.ty, name) ? extractOptionUnwrapPlace(ctx, recv) : null;
 						var unwrapRootId = unwrapMut != null ? rootIdentOfPlace(unwrapMut.place) : null;
 						var isKnownMutUnwrapPlace = unwrapMut != null && unwrapRootId != null && switch (unwrapMut.place.kind) {
 							case EIdent(id): ctx.borrowedMutParams.exists(id) || ctx.mutRefNarrowedOptions.exists(id);
@@ -698,7 +698,7 @@ class RustPrinterExpr {
 							var bn = unwrapMut.bindName;
 							"(match " + placeStr + ".as_mut() { " + ep + "Some(" + bn + ") => " + bn + ", " + ep + "None => unreachable!() })";
 						} else switch (effRecv.kind) {
-							case EExt(REStaticMutexGet(smName)) if (!brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)):
+							case EExt(REStaticMutexGet(smName)) if (!ctx.threadLocalStatics.exists(smName)):
 								"crate::boring_rt::lock_guard(&" + smName + ")";
 							case EExt(REPathCall(segs, innerArgs)) if (
 								segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt"
@@ -1047,7 +1047,7 @@ class RustPrinterExpr {
 						}
 					case TCTStaticMethod(typeName, name):
 						var tlStaticFnKey = RustImports.toScreamingSnakeCase(typeName) + "_" + RustImports.toScreamingSnakeCase(name);
-						if (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(tlStaticFnKey)) {
+						if (ctx.threadLocalStatics.exists(tlStaticFnKey)) {
 							return "{ let __f = " + tlStaticFnKey + ".with(|__s| __s.clone()); let mut __fg = __f.borrow_mut(); __fg(" + joined + ") }";
 						}
 						if (typeName == "Plan" && name == "forward_haxe_class_paths" && argStrs.length == 3 && StringTools.startsWith(argStrs[2], "&") && !StringTools.startsWith(argStrs[2], "&mut ")) {
@@ -1517,12 +1517,12 @@ class RustPrinterExpr {
 					|| op == TBAdd || op == TBSub || op == TBMul || op == TBDiv || op == TBMod);
 				if (isEqOp) {
 					switch (effLeft.kind) {
-						case EIdent(staticName) if (brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(staticName) && !StringTools.startsWith(leftStr, "*")):
+						case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName) && !StringTools.startsWith(leftStr, "*")):
 							leftStr = "*" + leftStr;
 						case _:
 					}
 					switch (effRight.kind) {
-						case EIdent(staticName) if (brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(staticName) && !StringTools.startsWith(rightStr, "*")):
+						case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName) && !StringTools.startsWith(rightStr, "*")):
 							rightStr = "*" + rightStr;
 						case _:
 					}
@@ -1921,7 +1921,7 @@ class RustPrinterExpr {
 				};
 				if (!isMut) {
 					switch (refTarget.kind) {
-						case EIdent(staticName) if (brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(staticName)):
+						case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
 							return "&*" + staticName;
 						case _:
 					}
@@ -2454,7 +2454,7 @@ class RustPrinterExpr {
 						};
 						if (!hasBoxedSelfField(ctx, innerArg)) {
 							switch (innerArg.kind) {
-								case EIdent(staticName) if (brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(staticName)):
+								case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
 									parts.push("&*" + staticName);
 									continue;
 								case _:
@@ -2645,7 +2645,7 @@ class RustPrinterExpr {
 									tParts.push("_");
 								} else {
 									var escB = RustImports.escapeFieldName(f.bind);
-									var needMut = !subjIsRef && exprMutatesIdent(arm.value, f.bind);
+									var needMut = !subjIsRef && exprMutatesIdent(arm.value, f.bind, ctx.mutSelfMethods);
 									tParts.push(needMut ? ("mut " + escB) : escB);
 								}
 							}
@@ -2779,14 +2779,14 @@ class RustPrinterExpr {
 				if (ctx.hoistedStaticReads.exists(name)) {
 					ctx.hoistedStaticReads.get(name) + ".clone()";
 				} else {
-					brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(name)
+					ctx.threadLocalDirectRcStatics.exists(name)
 						? name + ".with(|__ta| __ta.clone())"
-						: (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
+						: (ctx.threadLocalStatics.exists(name)
 							? name + ".with(|__ta| __ta.borrow().clone())"
 							: "crate::boring_rt::lock_guard(&" + name + ").clone()");
 				}
 			case REStaticMutexSet(name, value):
-				brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
+				ctx.threadLocalStatics.exists(name)
 					? "{ let __rhs_value = " + printRootExpr(ctx, value) + "; " + name + ".with(|c| *c.borrow_mut() = __rhs_value); }"
 					: "{ let __v = " + printRootExpr(ctx, value) + "; *(crate::boring_rt::lock_guard(&" + name + ")) = __v; }";
 			case REBlockUnit(stmts):
@@ -3538,7 +3538,7 @@ class RustPrinterExpr {
 		}
 	}
 
-	public static function exprMutatesIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	public static function exprMutatesIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String, ?mutSelfMap:Map<String, Bool>):Bool {
 		return switch (e.kind) {
 			case EExt(RERef(true, inner)):
 				isRootIdent(inner, name)
@@ -3557,7 +3557,7 @@ class RustPrinterExpr {
 			case ECall(target, args):
 				var tMut = switch (target) {
 					case TCTMethod(r, mn):
-						(isRootIdent(r, name) && brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(mn))
+						(isRootIdent(r, name) && brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(mn, mutSelfMap))
 							|| exprMutatesIdent(r, name);
 					case TCTClosure(c): exprMutatesIdent(c, name);
 					case _: false;

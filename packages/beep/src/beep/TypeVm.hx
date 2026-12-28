@@ -95,6 +95,7 @@ typedef TypeVmContext = {
 	visibilityContext:String,
 	memo:HashMap<String, TypeVal>,
 	memoCount:Int,
+	memoHits:Int,
 	preBakeMemo:HashMap<String, PreBakeTier>,
 	preBakeMemoCount:Int,
 	preBakeHits:Int,
@@ -281,6 +282,7 @@ class TypeVm {
 			visibilityContext: modName,
 			memo: new HashMap<String, TypeVal>(),
 			memoCount: 0,
+			memoHits: 0,
 			preBakeMemo: new HashMap<String, PreBakeTier>(),
 			preBakeMemoCount: 0,
 			preBakeHits: 0,
@@ -297,6 +299,7 @@ class TypeVm {
 	}
 
 	public static function registerModule(ctx:TypeVmContext, mod:ModuleDecl, modName:String):Void {
+		var changed = false;
 		var i = 0;
 		while (i < mod.decls.length) {
 			var d = mod.decls[i];
@@ -304,10 +307,12 @@ class TypeVm {
 				case DTypeAlias(a):
 					ctx.aliases.set(a.name, a);
 					ctx.aliasModule.set(a.name, modName);
+					changed = true;
 					noop();
 				case DRecord(r):
 					ctx.records.set(r.name, r);
 					ctx.recordModule.set(r.name, modName);
+					changed = true;
 					noop();
 				case DEnum(e):
 					var caseNames:Array<String> = [];
@@ -319,11 +324,18 @@ class TypeVm {
 						vi = vi + 1;
 					}
 					ctx.enumCases.set(e.name, caseNames);
+					changed = true;
 					noop();
 				case DFn(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
 				noop();
 			}
 			i = i + 1;
+		}
+		if (changed) {
+			ctx.memo = new HashMap<String, TypeVal>();
+			ctx.memoCount = 0;
+			ctx.preBakeMemo = new HashMap<String, PreBakeTier>();
+			ctx.preBakeMemoCount = 0;
 		}
 	}
 
@@ -860,7 +872,10 @@ class TypeVm {
 		if (keyErr != null) return Err(keyErr);
 		if (ctx.memo.exists(memoKey)) {
 			var cached = ctx.memo.get(memoKey);
-			if (cached != null) return Ok(cached);
+			if (cached != null) {
+				ctx.memoHits = ctx.memoHits + 1;
+				return Ok(cached);
+			}
 		}
 		var decl = ctx.aliases.get(name);
 		if (decl == null) return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown type alias: " + name);

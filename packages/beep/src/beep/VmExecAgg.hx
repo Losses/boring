@@ -318,7 +318,8 @@ class VmExecAgg {
 		var metaBase = fieldCount * 4;
 		var entriesBase = metaBase + META_BYTES;
 		var payloadBytes = entriesBase + fieldCount * REC_ENTRY_BYTES;
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -328,10 +329,26 @@ class VmExecAgg {
 		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_FROZEN;
 		var recRef = switch (heap.alloc(VmSlabHeap.OBJ_RECORD, payloadBytes, flags, fieldCount)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(recRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					releaseSavedArray(vals, slices, heap);
+					return Err(makeErr("FUEL_OR_ALLOC", se.message));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		switch (heap.writePayloadI32LE(recRef, metaBase, fieldCount)) {
 			case Err(e):
@@ -667,7 +684,8 @@ class VmExecAgg {
 		var metaBase = count * 4;
 		var entriesBase = metaBase + META_BYTES;
 		var payloadBytes = entriesBase + count * ARR_ENTRY_BYTES;
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -677,10 +695,26 @@ class VmExecAgg {
 		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_CONTAINS_COW;
 		var arrRef = switch (heap.alloc(VmSlabHeap.OBJ_ARRAY, payloadBytes, flags, count)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(arrRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					releaseSavedArray(vals, slices, heap);
+					return Err(makeErr("FUEL_OR_ALLOC", se.message));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		switch (heap.writePayloadI32LE(arrRef, metaBase, count)) {
 			case Err(e):
@@ -936,7 +970,8 @@ class VmExecAgg {
 			case Ok(ck): ck;
 		};
 		var payloadBytes = entriesBase + count * ARR_ENTRY_BYTES;
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				releaseSaved(newVal, slices, heap);
 				releaseSaved(recv, slices, heap);
@@ -947,11 +982,28 @@ class VmExecAgg {
 		var cloneFlags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_CONTAINS_COW;
 		var cloneRef = switch (heap.alloc(VmSlabHeap.OBJ_ARRAY, payloadBytes, cloneFlags, count)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				releaseSaved(newVal, slices, heap);
 				releaseSaved(recv, slices, heap);
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(cloneRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					releaseSaved(newVal, slices, heap);
+					releaseSaved(recv, slices, heap);
+					return Err(makeErr("FUEL_OR_ALLOC", se.message));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		switch (heap.writePayloadI32LE(cloneRef, metaBase, count)) {
 			case Err(e):

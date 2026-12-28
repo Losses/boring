@@ -14,12 +14,13 @@ import brbr.targets.rust.ast.RustExt;
  */
 class RustConstPromotePass {
 	public static function run(
-		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var i = 0;
 		while (i < prog.files.length) {
-			files.push(runFile(prog.files[i]));
+			files.push(runFile(prog.files[i], state));
 			i = i + 1;
 		}
 		return {
@@ -34,12 +35,13 @@ class RustConstPromotePass {
 	}
 
 	public static function runFile(
-		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var i = 0;
 		while (i < file.decls.length) {
-			decls.push(promoteDecl(file.decls[i]));
+			decls.push(promoteDecl(file.decls[i], state));
 			i = i + 1;
 		}
 		return {
@@ -138,18 +140,19 @@ class RustConstPromotePass {
 	}
 
 	static function promoteDecl(
-		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
 			case DExt(RDStaticLazyLock(name, ty, init, mode, _)):
 				if (mode == RSMImmutableLazy && isConstType(ty) && isConstExpr(init)) {
-					RustCallNormalizePass.lazyLockStatics.remove(name);
+					if (state != null) state.lazyLockStatics.remove(name);
 					DExt(RDConstDecl(name, ty, init, TVPublic));
 				} else {
 					decl;
 				}
 			case DExt(RDAttr(attr, inner)):
-				DExt(RDAttr(attr, promoteDecl(inner)));
+				DExt(RDAttr(attr, promoteDecl(inner, state)));
 			case _:
 				decl;
 		};

@@ -49,7 +49,9 @@ typedef RustLowerDeclCtx = {
 	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>,
 	?getSuperMethods:Null<String->Array<IrField>>,
 	?getSuperFields:Null<String->Array<IrField>>,
-	?isHandleClassType:Null<IrType->Bool>
+	?isHandleClassType:Null<IrType->Bool>,
+	?canonicalStructTypedefs:Null<Map<String, String>>,
+	?activeBeepFloatRoleMode:Null<Bool>
 }
 
 /**
@@ -57,7 +59,6 @@ typedef RustLowerDeclCtx = {
  * (`TDecl` / `TFile`). Performs zero string emission.
  */
 class RustLowerDecl {
-	public static var canonicalStructTypedefs:Map<String, String> = new Map();
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -262,7 +263,7 @@ class RustLowerDecl {
 			&& !isDataClass
 			&& !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.INTERFACE)
 			&& ((isHostClass && (hasWritesCap || hasMutMeta || hasMutableVar))
-				|| (RustLowerType.activeBeepFloatRoleMode && (hasWritesCap || hasMutMeta)));
+				|| ((ctx.activeBeepFloatRoleMode == true) && (hasWritesCap || hasMutMeta)));
 		if (needsBorrowLock) {
 			fields.push({
 				name: "borrow_lock",
@@ -708,18 +709,20 @@ class RustLowerDecl {
 			case TAnon(_, anonFields):
 				if (anonFields.length > 0) {
 					var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
-					var existingCanon = canonicalStructTypedefs.get(sig);
-					if (existingCanon != null && existingCanon != def.name) {
-						return [DTypeAlias(
-							def.name,
-							vis,
-							typeParams,
-							CoreAst.namedType(existingCanon, existingCanon, []),
-							def.span
-						)];
-					}
-					if (existingCanon == null) {
-						canonicalStructTypedefs.set(sig, def.name);
+					if (ctx.canonicalStructTypedefs != null) {
+						var existingCanon = ctx.canonicalStructTypedefs.get(sig);
+						if (existingCanon != null && existingCanon != def.name) {
+							return [DTypeAlias(
+								def.name,
+								vis,
+								typeParams,
+								CoreAst.namedType(existingCanon, existingCanon, []),
+								def.span
+							)];
+						}
+						if (existingCanon == null) {
+							ctx.canonicalStructTypedefs.set(sig, def.name);
+						}
 					}
 				}
 				var fields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];

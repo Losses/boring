@@ -30,9 +30,21 @@ private typedef BorrowFnMethodInfo = {
 }
 
 class RustClosureBorrowPass {
-	public static var lastRewrittenCount:Int = 0;
+	public var lastRewrittenCount:Int = 0;
+
+	public function new() {}
 
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustClosureBorrowPass();
+		var res = pass.runImpl(prog);
+		if (state != null) state.lastClosureBorrowRewrittenCount = pass.lastRewrittenCount;
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		lastRewrittenCount = 0;
@@ -52,7 +64,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteFile(
+	function rewriteFile(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -70,7 +82,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
@@ -134,7 +146,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) {
@@ -155,7 +167,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteFuncBody(
+	function rewriteFuncBody(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var closures = new Map<String, LocalClosureInfo>();
@@ -228,7 +240,7 @@ class RustClosureBorrowPass {
 		return rewriteStmtsTop(body, eligible);
 	}
 
-	static function extractRcDynFnInner(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
+	function extractRcDynFnInner(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
 		if (ty == null) {
 			return null;
 		}
@@ -243,7 +255,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function collectTopLevelLocalClosures(
+	function collectTopLevelLocalClosures(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		closures:Map<String, LocalClosureInfo>,
 		localCounts:Map<String, Int>
@@ -296,7 +308,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function collectLocalCounts(
+	function collectLocalCounts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		counts:Map<String, Int>
 	):Void {
@@ -333,7 +345,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function callTargetCalleeName(target:TCallTarget<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function callTargetCalleeName(target:TCallTarget<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (target) {
 			case TCTFreeFunc(n, _): n;
 			case TCTClosure(callee):
@@ -345,7 +357,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function isFnGuardCallBlock(
+	function isFnGuardCallBlock(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		targetName:String
 	):Bool {
@@ -377,7 +389,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function isOnlyCalledInStmts(
+	function isOnlyCalledInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		targetName:String,
 		eligible:Map<String, LocalClosureInfo>
@@ -390,7 +402,7 @@ class RustClosureBorrowPass {
 		return true;
 	}
 
-	static function isOnlyCalledInStmt(
+	function isOnlyCalledInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		targetName:String,
 		eligible:Map<String, LocalClosureInfo>
@@ -453,7 +465,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function isOnlyCalledInExpr(
+	function isOnlyCalledInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		targetName:String,
 		eligible:Map<String, LocalClosureInfo>
@@ -602,7 +614,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function isInlineMoveClosureSafe(
+	function isInlineMoveClosureSafe(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		targetName:String,
 		eligible:Map<String, LocalClosureInfo>
@@ -620,7 +632,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function isNonEscapingClosure(
+	function isNonEscapingClosure(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String,
 		eligible:Map<String, LocalClosureInfo>
@@ -640,7 +652,7 @@ class RustClosureBorrowPass {
 		return true;
 	}
 
-	static function isClosureBodyReadOnly(
+	function isClosureBodyReadOnly(
 		params:Array<TParam<RustTyExt>>,
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		eligible:Map<String, LocalClosureInfo>
@@ -656,7 +668,7 @@ class RustClosureBorrowPass {
 		return true;
 	}
 
-	static function rewriteStmtsTop(
+	function rewriteStmtsTop(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		eligible:Map<String, LocalClosureInfo>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -696,7 +708,7 @@ class RustClosureBorrowPass {
 		return out;
 	}
 
-	static function rewriteStmtsInner(
+	function rewriteStmtsInner(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		eligible:Map<String, LocalClosureInfo>,
 		directCalls:Map<String, Bool>
@@ -708,7 +720,7 @@ class RustClosureBorrowPass {
 		return out;
 	}
 
-	static function rewriteStmtInner(
+	function rewriteStmtInner(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		eligible:Map<String, LocalClosureInfo>,
 		directCalls:Map<String, Bool>
@@ -776,7 +788,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteInlineClosureToRefBorrow(
+	function rewriteInlineClosureToRefBorrow(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		eligible:Map<String, LocalClosureInfo>,
 		directCalls:Map<String, Bool>
@@ -794,7 +806,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteExprInner(
+	function rewriteExprInner(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		eligible:Map<String, LocalClosureInfo>,
 		directCalls:Map<String, Bool>
@@ -947,7 +959,7 @@ class RustClosureBorrowPass {
 		return CoreAst.mkExpr(kind, e.ty, e.span);
 	}
 
-	static function collectMutatedInStmts(
+	function collectMutatedInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		mutated:Map<String, Bool>
 	):Void {
@@ -1025,7 +1037,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function collectMutatedInExpr(
+	function collectMutatedInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		mutated:Map<String, Bool>
 	):Void {
@@ -1109,7 +1121,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function isKnownMutatingMethod(name:String):Bool {
+	function isKnownMutatingMethod(name:String):Bool {
 		return name == "push" || name == "pop" || name == "shift" || name == "unshift" || name == "insert" || name == "remove"
 			|| name == "clear" || name == "sort" || name == "sort_by" || name == "reverse"
 			|| name == "retain" || name == "truncate" || name == "extend" || name == "swap"
@@ -1117,7 +1129,7 @@ class RustClosureBorrowPass {
 			|| name == "push_str" || name == "append" || name == "resize";
 	}
 
-	static function collectFreeVarsInStmts(
+	function collectFreeVarsInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		params:Array<TParam<RustTyExt>>
 	):Map<String, Bool> {
@@ -1134,7 +1146,7 @@ class RustClosureBorrowPass {
 		return free;
 	}
 
-	static function collectReadsAndDecls(
+	function collectReadsAndDecls(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		reads:Map<String, Bool>,
 		declared:Map<String, Bool>
@@ -1220,7 +1232,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function collectPatternBinds(
+	function collectPatternBinds(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		declared:Map<String, Bool>
 	):Void {
@@ -1237,7 +1249,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function collectReadsInExpr(
+	function collectReadsInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		reads:Map<String, Bool>,
 		declared:Map<String, Bool>
@@ -1314,7 +1326,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function rootIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function rootIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
 			case EField(inner, _): rootIdent(inner);
@@ -1324,14 +1336,14 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function containsInt(arr:Array<Int>, val:Int):Bool {
+	function containsInt(arr:Array<Int>, val:Int):Bool {
 		for (v in arr) {
 			if (v == val) return true;
 		}
 		return false;
 	}
 
-	static function rewriteBorrowFnStaticMethods(
+	function rewriteBorrowFnStaticMethods(
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
 		var candidates = new Map<String, BorrowFnMethodInfo>();
@@ -1388,7 +1400,7 @@ class RustClosureBorrowPass {
 		return outFiles;
 	}
 
-	static function collectBorrowFnCandidatesInDecl(
+	function collectBorrowFnCandidatesInDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		ambiguous:Map<String, Bool>
@@ -1414,7 +1426,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function maybeAddBorrowFnCandidate(
+	function maybeAddBorrowFnCandidate(
 		className:String,
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
@@ -1447,7 +1459,7 @@ class RustClosureBorrowPass {
 		});
 	}
 
-	static function validateBorrowFnCallsInDecl(
+	function validateBorrowFnCallsInDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		seenCalls:Map<String, Bool>,
@@ -1478,7 +1490,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function validateBorrowFnCallsInStmts(
+	function validateBorrowFnCallsInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		seenCalls:Map<String, Bool>,
@@ -1487,7 +1499,7 @@ class RustClosureBorrowPass {
 		for (s in stmts) validateBorrowFnCallsInStmt(s, candidates, seenCalls, emptyEligible);
 	}
 
-	static function validateBorrowFnCallsInStmt(
+	function validateBorrowFnCallsInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		seenCalls:Map<String, Bool>,
@@ -1561,7 +1573,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function matchStaticCallKey(
+	function matchStaticCallKey(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>
 	):Null<String> {
@@ -1576,7 +1588,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function validateCallArgsForCandidate(
+	function validateCallArgsForCandidate(
 		key:String,
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		candidates:Map<String, BorrowFnMethodInfo>,
@@ -1607,7 +1619,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function validateBorrowFnCallsInExpr(
+	function validateBorrowFnCallsInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		seenCalls:Map<String, Bool>,
@@ -1685,7 +1697,7 @@ class RustClosureBorrowPass {
 		}
 	}
 
-	static function applyBorrowFnMethodRewriteInDecl(
+	function applyBorrowFnMethodRewriteInDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		emptyEligible:Map<String, LocalClosureInfo>,
@@ -1754,7 +1766,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function applyBorrowFnMethodRewriteInFunc(
+	function applyBorrowFnMethodRewriteInFunc(
 		ownerClass:Null<String>,
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
@@ -1811,7 +1823,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteCallSitesInStmts(
+	function rewriteCallSitesInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		emptyEligible:Map<String, LocalClosureInfo>,
@@ -1822,7 +1834,7 @@ class RustClosureBorrowPass {
 		return out;
 	}
 
-	static function rewriteCallSitesInStmt(
+	function rewriteCallSitesInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		emptyEligible:Map<String, LocalClosureInfo>,
@@ -1893,7 +1905,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function rewriteCallArgsForCandidate(
+	function rewriteCallArgsForCandidate(
 		key:Null<String>,
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		candidates:Map<String, BorrowFnMethodInfo>,
@@ -1916,7 +1928,7 @@ class RustClosureBorrowPass {
 		return out;
 	}
 
-	static function rewriteCallSitesInExpr(
+	function rewriteCallSitesInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Map<String, BorrowFnMethodInfo>,
 		emptyEligible:Map<String, LocalClosureInfo>,
@@ -2008,14 +2020,14 @@ class RustClosureBorrowPass {
 		return CoreAst.mkExpr(k, e.ty, e.span);
 	}
 
-	static function isMutatingVecMethod(m:String):Bool {
+	function isMutatingVecMethod(m:String):Bool {
 		return m == "push" || m == "pop" || m == "insert" || m == "remove" || m == "swap_remove"
 			|| m == "clear" || m == "retain" || m == "truncate" || m == "sort" || m == "sort_by"
 			|| m == "reverse" || m == "append" || m == "extend" || m == "swap" || m == "resize"
 			|| m == "set" || m == "splice" || m == "reserve";
 	}
 
-	static function collectSharedMutVecCaptures(
+	function collectSharedMutVecCaptures(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		closures:Map<String, LocalClosureInfo>,
 		eligible:Map<String, LocalClosureInfo>
@@ -2047,18 +2059,18 @@ class RustClosureBorrowPass {
 		return out;
 	}
 
-	static function wrapSharedMutVecCaptures(
+	function wrapSharedMutVecCaptures(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		names:Map<String, Bool>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		return [for (s in stmts) wrapSharedVecStmt(s, names)];
 	}
 
-	static function wrapSharedVecBorrow(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, isMut:Bool):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+	function wrapSharedVecBorrow(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, isMut:Bool):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return CoreAst.mkExpr(EExt(REBorrowCall(e, isMut)), e.ty, e.span);
 	}
 
-	static function wrapSharedVecStmt(
+	function wrapSharedVecStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		names:Map<String, Bool>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -2111,7 +2123,7 @@ class RustClosureBorrowPass {
 		};
 	}
 
-	static function wrapSharedVecExpr(
+	function wrapSharedVecExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		names:Map<String, Bool>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {

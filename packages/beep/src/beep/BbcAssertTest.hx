@@ -1498,9 +1498,210 @@ class BbcAssertTest {
 				}
 		}
 
-		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 failures=" + failures);
+		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm29Neg=" + runRm29Suite() + "/7 failures=" + failures);
 		if (failures > 0) {
 			Process.exit(1);
 		}
+	}
+
+	static function buildMinimalRm29Bbc(
+		consts:Array<{kind:Int, data:Bytes}>,
+		fns:Array<{fnIdx:Int, localCount:Int, code:Bytes}>,
+		includeSigFn:Bool,
+		extraInterfaceCount:Int
+	):Bytes {
+		var pool = new BytesBuffer();
+		var strs:Array<String> = ["test_mod", "main", "() -> Int"];
+		if (extraInterfaceCount > 0) {
+			strs.push("IFoo");
+			strs.push("interface");
+		}
+		BbcWriter.writeU32LE(pool, strs.length);
+		var si = 0;
+		while (si < strs.length) {
+			BbcWriter.writeLengthPrefixedString(pool, strs[si]);
+			si = si + 1;
+		}
+		var sigCount = (includeSigFn ? 1 : 0) + extraInterfaceCount;
+		BbcWriter.writeU32LE(pool, sigCount);
+		if (includeSigFn) {
+			pool.addByte(BbcWriter.SIG_FN);
+			BbcWriter.writeU32LE(pool, 1);
+			BbcWriter.writeU32LE(pool, 2);
+		}
+		var ii = 0;
+		while (ii < extraInterfaceCount) {
+			pool.addByte(BbcWriter.SIG_TYPE);
+			BbcWriter.writeU32LE(pool, 3);
+			BbcWriter.writeU32LE(pool, 4);
+			ii = ii + 1;
+		}
+		var poolBytes = pool.getBytes();
+
+		var meta = new BytesBuffer();
+		BbcWriter.writeU32LE(meta, 0);
+		BbcWriter.writeU32LE(meta, 0);
+		var z16 = Bytes.alloc(16);
+		meta.add(z16);
+		meta.add(z16);
+		BbcWriter.writeU32LE(meta, 0);
+		BbcWriter.writeU32LE(meta, 0);
+		var metaBytes = meta.getBytes();
+
+		var body = new BytesBuffer();
+		BbcWriter.writeU32LE(body, consts.length);
+		var ci = 0;
+		while (ci < consts.length) {
+			body.addByte(consts[ci].kind);
+			BbcWriter.writeU32LE(body, consts[ci].data.length);
+			body.add(consts[ci].data);
+			ci = ci + 1;
+		}
+		BbcWriter.writeU32LE(body, fns.length);
+		var fi = 0;
+		while (fi < fns.length) {
+			var fn = fns[fi];
+			BbcWriter.writeU32LE(body, fn.fnIdx);
+			BbcWriter.writeU32LE(body, fn.localCount);
+			BbcWriter.writeU32LE(body, 0);
+			BbcWriter.writeU32LE(body, fn.code.length);
+			body.add(fn.code);
+			fi = fi + 1;
+		}
+		var bodyBytes = body.getBytes();
+
+		var secIds:Array<Int> = [BbcWriter.SEC_META, BbcWriter.SEC_POOL, BbcWriter.SEC_BODY];
+		var secPayloads:Array<Bytes> = [metaBytes, poolBytes, bodyBytes];
+		var dirEnd = BbcWriter.HEADER_SIZE + secIds.length * BbcWriter.DIR_ENTRY_SIZE;
+		var cur = dirEnd;
+		var offs:Array<Int> = [];
+		var di = 0;
+		while (di < secIds.length) {
+			offs.push(cur);
+			var next = cur + secPayloads[di].length;
+			while ((next & 3) != 0) next = next + 1;
+			cur = next;
+			di = di + 1;
+		}
+		var out = new BytesBuffer();
+		out.addByte(BbcWriter.MAGIC_0);
+		out.addByte(BbcWriter.MAGIC_1);
+		out.addByte(BbcWriter.MAGIC_2);
+		out.addByte(BbcWriter.MAGIC_3);
+		BbcWriter.writeU16LE(out, BbcWriter.FORMAT_VERSION);
+		BbcWriter.writeU16LE(out, 0);
+		BbcWriter.writeU16LE(out, secIds.length);
+		BbcWriter.writeU16LE(out, 0);
+		di = 0;
+		while (di < secIds.length) {
+			BbcWriter.writeU16LE(out, secIds[di]);
+			BbcWriter.writeU16LE(out, 0);
+			BbcWriter.writeU32LE(out, offs[di]);
+			BbcWriter.writeU32LE(out, secPayloads[di].length);
+			BbcWriter.writeU32LE(out, 0);
+			di = di + 1;
+		}
+		var written = dirEnd;
+		di = 0;
+		while (di < secIds.length) {
+			out.add(secPayloads[di]);
+			written = written + secPayloads[di].length;
+			var target = (di + 1 < secIds.length) ? offs[di + 1] : cur;
+			while (written < target) {
+				out.addByte(0);
+				written = written + 1;
+			}
+			di = di + 1;
+		}
+		return out.getBytes();
+	}
+
+	static function runRm29Suite():Int {
+		var negPassed = 0;
+		// Positive baseline: valid OP_IF_EXPR jumping to instruction boundary + valid OP_CONST_DECIMAL128
+		var goodCode = new BytesBuffer();
+		goodCode.addByte(BbcWriter.OP_IF_EXPR);
+		goodCode.addByte(BbcWriter.IF_JUMP);
+		BbcWriter.writeU32LE(goodCode, 6);
+		goodCode.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		goodCode.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+		BbcWriter.writeU32LE(goodCode, 0);
+		goodCode.addByte(BbcWriter.OP_CONST_UNIT);
+		var goodBbc = buildMinimalRm29Bbc(
+			[{kind: BbcWriter.CONST_DECIMAL128, data: Bytes.ofString("123.45e-2")}],
+			[{fnIdx: 0, localCount: 0, code: goodCode.getBytes()}],
+			true,
+			0
+		);
+		switch (BbcReader.decode(goodBbc)) {
+			case Ok(_):
+				Console.log("RM29 POS OK [valid jump boundary + valid decimal128 literal]");
+			case Err(e):
+				failures = failures + 1;
+				Console.log("RM29 POS FAIL: " + e.code + " " + e.message);
+		}
+
+		// Case 1: jump into operand middle (target = 2 inside OP_IF_EXPR)
+		var badJump = new BytesBuffer();
+		badJump.addByte(BbcWriter.OP_IF_EXPR);
+		badJump.addByte(BbcWriter.IF_JUMP);
+		BbcWriter.writeU32LE(badJump, 2);
+		badJump.addByte(BbcWriter.OP_CONST_UNIT);
+		var bbc1 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badJump.getBytes()}], true, 0);
+		if (checkDecodeErr(bbc1, "INVALID_JUMP_TARGET", "rm29_01_jump_into_operand_middle")) negPassed = negPassed + 1;
+
+		// Case 2: BODY.ConstPool cKind = 99
+		var unitCode = Bytes.alloc(1);
+		unitCode.set(0, BbcWriter.OP_CONST_UNIT);
+		var bbc2 = buildMinimalRm29Bbc(
+			[{kind: 99, data: Bytes.ofString("x")}],
+			[{fnIdx: 0, localCount: 0, code: unitCode}],
+			true,
+			0
+		);
+		if (checkDecodeErr(bbc2, "BODY_BAD_CONST_KIND", "rm29_02_bad_const_kind_99")) negPassed = negPassed + 1;
+
+		// Case 3: duplicate fnIdx
+		var bbc3 = buildMinimalRm29Bbc([], [
+			{fnIdx: 0, localCount: 0, code: unitCode},
+			{fnIdx: 0, localCount: 0, code: unitCode}
+		], true, 0);
+		if (checkDecodeErr(bbc3, "BODY_DUPLICATE_FN_INDEX", "rm29_03_duplicate_fn_idx")) negPassed = negPassed + 1;
+
+		// Case 4: out-of-bounds OP_LAMBDA fnIdx
+		var badLam = new BytesBuffer();
+		badLam.addByte(BbcWriter.OP_LAMBDA);
+		badLam.addByte(BbcWriter.LAMBDA_CLOSURE);
+		BbcWriter.writeU32LE(badLam, 5);
+		var bbc4 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badLam.getBytes()}], true, 0);
+		if (checkDecodeErr(bbc4, "LAMBDA_FN_INDEX_OOB", "rm29_04_oob_op_lambda")) negPassed = negPassed + 1;
+
+		// Case 5: out-of-bounds OP_INTERFACE_CALL ifaceIdx
+		var badIc = new BytesBuffer();
+		badIc.addByte(BbcWriter.OP_INTERFACE_CALL);
+		BbcWriter.writeU32LE(badIc, 3);
+		BbcWriter.writeU32LE(badIc, 0);
+		var bbc5 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badIc.getBytes()}], true, 1);
+		if (checkDecodeErr(bbc5, "INTERFACE_CALL_INDEX_OOB", "rm29_05_oob_op_interface_call")) negPassed = negPassed + 1;
+
+		// Case 6: invalid decimal ConstPool literal
+		var badDecCode = new BytesBuffer();
+		badDecCode.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		badDecCode.addByte(BbcWriter.DEC128_TAG_POOL_STR);
+		BbcWriter.writeU32LE(badDecCode, 0);
+		var bbc6 = buildMinimalRm29Bbc(
+			[{kind: BbcWriter.CONST_DECIMAL128, data: Bytes.ofString("12.34.56")}],
+			[{fnIdx: 0, localCount: 0, code: badDecCode.getBytes()}],
+			true,
+			0
+		);
+		if (checkDecodeErr(bbc6, "INVALID_DECIMAL_CONST", "rm29_06_invalid_decimal_const")) negPassed = negPassed + 1;
+
+		// Case 7: missing SIG_FN rejected (no fallback name)
+		var bbc7 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: unitCode}], false, 0);
+		if (checkDecodeErr(bbc7, "BODY_FN_SIG_MISSING", "rm29_07_missing_sig_fn")) negPassed = negPassed + 1;
+
+		assertTrue(negPassed == 7, "RM-29 negative suite passed 7/7 (got " + negPassed + ")");
+		return negPassed;
 	}
 }

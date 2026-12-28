@@ -205,8 +205,9 @@ class VmExecCtrl2 {
 			return Err(makeErr(VM_EXEC_MEMORY_ERROR, "closure payload size overflow", curFnIdx, pc, op));
 		}
 		var payloadBytes = childCount * 4 + CLOSURE_META_BYTES + captureCount * CLOSURE_SLOT_BYTES;
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
 
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				VmExecCtrl.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, curFnIdx, pc, op));
@@ -216,10 +217,26 @@ class VmExecCtrl2 {
 		var flags = childCount > 0 ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0;
 		var closureRef = switch (heap.alloc(VmSlabHeap.OBJ_CLOSURE, payloadBytes, flags, childCount)) {
 			case Err(he):
+				meter.releaseAlloc(chargedBytes);
 				VmExecCtrl.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, he.message, curFnIdx, pc, op));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(closureRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					VmExecCtrl.releaseArgs(captures, slices, heap);
+					return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, curFnIdx, pc, op));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		var buf = Bytes.alloc(payloadBytes);
 		var ri = 0;

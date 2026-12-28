@@ -305,6 +305,8 @@ typedef TypeCtx = {
 	varOrigins:HashMap<Int, RecordOrigin>,
 	lastExprOrigin:Null<RecordOrigin>,
 	comptimeCache:ComptimeEvalCache,
+	vmCtx:Null<TypeVmContext>,
+	vmRegisteredModules:HashMap<String, ModuleDecl>,
 	errors:Array<BeepTypeError>
 }
 
@@ -1100,18 +1102,16 @@ class Typer {
 						}
 					case BTNamed(modB, nameB, argsB):
 						if (modA == modB && nameA == nameB) {
-							if (argsA.length == 0 || argsB.length == 0) {
-								return true;
+							if (argsA.length != argsB.length) {
+								return false;
 							}
-							if (argsA.length == argsB.length) {
-								var ok = true;
-								var i = 0;
-								while (i < argsA.length) {
-									if (!unify(ctx, argsA[i], argsB[i], span)) ok = false;
-									i = i + 1;
-								}
-								return ok;
+							var ok = true;
+							var i = 0;
+							while (i < argsA.length) {
+								if (!unify(ctx, argsA[i], argsB[i], span)) ok = false;
+								i = i + 1;
 							}
+							return ok;
 						}
 						if (nameB == "Cell") {
 							var tsEnum = lookupTypeScheme(ctx, modA, nameA);
@@ -1791,13 +1791,22 @@ class Typer {
 	}
 
 	static function evalTypeExprWithVm(ctx:TypeCtx, tyExpr:TypeExpr, span:Span):BeepType {
-		var vmCtx = TypeVm.newContext(ctx.currentModule.ast, null);
+		var vmCtx = ctx.vmCtx;
+		if (vmCtx == null) {
+			vmCtx = TypeVm.newContext(ctx.currentModule.ast, null);
+			ctx.vmCtx = vmCtx;
+			ctx.vmRegisteredModules.set(ctx.currentModule.moduleName, ctx.currentModule.ast);
+		}
 		var mIdx = 0;
 		while (mIdx < ctx.symbols.moduleOrder.length) {
 			var mName = ctx.symbols.moduleOrder[mIdx];
 			var mTab = ctx.symbols.modules.get(mName);
 			if (mTab != null) {
-				TypeVm.registerModule(vmCtx, mTab.ast, mName);
+				var prevAst = ctx.vmRegisteredModules.get(mName);
+				if (prevAst == null || prevAst != mTab.ast) {
+					TypeVm.registerModule(vmCtx, mTab.ast, mName);
+					ctx.vmRegisteredModules.set(mName, mTab.ast);
+				}
 			}
 			mIdx = mIdx + 1;
 		}
@@ -5968,6 +5977,8 @@ class Typer {
 			varOrigins: new HashMap<Int, RecordOrigin>(),
 			lastExprOrigin: null,
 			comptimeCache: new ComptimeEvalCache(TypeVm.defaultConfig()),
+			vmCtx: null,
+			vmRegisteredModules: new HashMap<String, ModuleDecl>(),
 			errors: []
 		};
 

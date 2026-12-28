@@ -483,11 +483,11 @@ class RustPrinterStmt {
 		};
 	}
 
-	static function collectStaticReadCounts(expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, counts:Map<String, Int>, order:Array<String>):Void {
+	static function collectStaticReadCounts(ctx:RustPrintContext, expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, counts:Map<String, Int>, order:Array<String>):Void {
 		if (expr == null) return;
 		switch (expr.kind) {
 			case EExt(REStaticMutexGet(name)):
-				if (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)) {
+				if (ctx.threadLocalStatics.exists(name)) {
 					if (!counts.exists(name)) {
 						counts.set(name, 1);
 						order.push(name);
@@ -496,54 +496,54 @@ class RustPrinterStmt {
 					}
 				}
 			case EExt(REClone(inner) | RERef(_, inner) | REDeref(inner) | RETryOp(inner) | REBoxNew(inner) | RERcRefCellNew(inner) | REVecWithCapacity(inner) | REBorrowCall(inner, _)):
-				collectStaticReadCounts(inner, counts, order);
+				collectStaticReadCounts(ctx, inner, counts, order);
 			case EExt(REMatchArm(subj, arms)):
-				collectStaticReadCounts(subj, counts, order);
+				collectStaticReadCounts(ctx, subj, counts, order);
 				for (a in arms) {
-					collectStaticReadCounts(a.guard, counts, order);
-					collectStaticReadCounts(a.value, counts, order);
+					collectStaticReadCounts(ctx, a.guard, counts, order);
+					collectStaticReadCounts(ctx, a.value, counts, order);
 				}
 			case EExt(REIfExpr(c, t, f)):
-				collectStaticReadCounts(c, counts, order);
-				collectStaticReadCounts(t, counts, order);
-				collectStaticReadCounts(f, counts, order);
+				collectStaticReadCounts(ctx, c, counts, order);
+				collectStaticReadCounts(ctx, t, counts, order);
+				collectStaticReadCounts(ctx, f, counts, order);
 			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args)):
-				for (a in args) collectStaticReadCounts(a, counts, order);
+				for (a in args) collectStaticReadCounts(ctx, a, counts, order);
 			case EExt(REFormatMacro(_, args)):
-				for (a in args) collectStaticReadCounts(a, counts, order);
+				for (a in args) collectStaticReadCounts(ctx, a, counts, order);
 			case EExt(REStructLit(_, fields, spread)):
-				for (f in fields) collectStaticReadCounts(f.value, counts, order);
-				collectStaticReadCounts(spread, counts, order);
+				for (f in fields) collectStaticReadCounts(ctx, f.value, counts, order);
+				collectStaticReadCounts(ctx, spread, counts, order);
 			case ECall(target, args):
 				switch (target) {
-					case TCTMethod(recv, _): collectStaticReadCounts(recv, counts, order);
+					case TCTMethod(recv, _): collectStaticReadCounts(ctx, recv, counts, order);
 					case _:
 				}
-				for (a in args) collectStaticReadCounts(a, counts, order);
+				for (a in args) collectStaticReadCounts(ctx, a, counts, order);
 			case EBinary(_, l, r):
-				collectStaticReadCounts(l, counts, order);
-				collectStaticReadCounts(r, counts, order);
+				collectStaticReadCounts(ctx, l, counts, order);
+				collectStaticReadCounts(ctx, r, counts, order);
 			case EUnary(_, inner):
-				collectStaticReadCounts(inner, counts, order);
+				collectStaticReadCounts(ctx, inner, counts, order);
 			case EField(recv, _):
-				collectStaticReadCounts(recv, counts, order);
+				collectStaticReadCounts(ctx, recv, counts, order);
 			case EIndex(recv, idx):
-				collectStaticReadCounts(recv, counts, order);
-				collectStaticReadCounts(idx, counts, order);
+				collectStaticReadCounts(ctx, recv, counts, order);
+				collectStaticReadCounts(ctx, idx, counts, order);
 			case ECond(c, t, f):
-				collectStaticReadCounts(c, counts, order);
-				collectStaticReadCounts(t, counts, order);
-				collectStaticReadCounts(f, counts, order);
+				collectStaticReadCounts(ctx, c, counts, order);
+				collectStaticReadCounts(ctx, t, counts, order);
+				collectStaticReadCounts(ctx, f, counts, order);
 			case ECast(inner, _):
-				collectStaticReadCounts(inner, counts, order);
+				collectStaticReadCounts(ctx, inner, counts, order);
 			case _:
 		}
 	}
 
-	static function buildStaticReadHoists(expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):{decls:Array<String>, map:Map<String, String>} {
+	static function buildStaticReadHoists(ctx:RustPrintContext, expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):{decls:Array<String>, map:Map<String, String>} {
 		var counts = new Map<String, Int>();
 		var order:Array<String> = [];
-		collectStaticReadCounts(expr, counts, order);
+		collectStaticReadCounts(ctx, expr, counts, order);
 		var decls:Array<String> = [];
 		var map = new Map<String, String>();
 		var idx = 0;
@@ -551,7 +551,7 @@ class RustPrinterStmt {
 			if (counts.get(name) >= 2) {
 				var localName = idx == 0 ? "__static_read" : "__static_read" + Std.string(idx);
 				idx++;
-				var readExpr = brbr.targets.rust.passes.RustCallNormalizePass.threadLocalDirectRcStatics.exists(name)
+				var readExpr = ctx.threadLocalDirectRcStatics.exists(name)
 					? name + ".with(|__ta| __ta.clone())"
 					: name + ".with(|__ta| __ta.borrow().clone())";
 				decls.push("let " + localName + " = { " + readExpr + " };");
@@ -931,7 +931,7 @@ class RustPrinterStmt {
 				}
 
 			case SWhile(cond, body, _span):
-				var hoists = buildStaticReadHoists(cond);
+				var hoists = buildStaticReadHoists(ctx, cond);
 				var prevHoists = ctx.hoistedStaticReads;
 				if (hoists.decls.length > 0) {
 					ctx.hoistedStaticReads = hoists.map;
@@ -948,7 +948,7 @@ class RustPrinterStmt {
 				if (hoists.decls.length > 0) {
 					condStr = "{ " + hoists.decls.join(" ") + " " + condStr + " }";
 				}
-				printLoopWithUtf16Hoists(ctx, w, "while " + condStr + " ", condStr, body);
+				printWhileWithUtf16AstHoists(ctx, w, cond, condStr, condIsOptBool, hoists.decls, body);
 
 			case SDoWhile(body, cond, _span):
 				w.writeln("loop {");
@@ -976,7 +976,7 @@ class RustPrinterStmt {
 					case _:
 				}
 				var hdrExprs = startStr + dots + endStr;
-				printLoopWithUtf16Hoists(ctx, w, "for " + itemName + " in " + hdrExprs + " ", hdrExprs, body);
+				printForRangeWithUtf16AstHoists(ctx, w, itemName, start, end, inclusive, hdrExprs, body);
 
 			case SSwitch(subject, arms, defaultArm, _span):
 				var ccSubjName:Null<String> = switch (subject.kind) {
@@ -1124,7 +1124,7 @@ class RustPrinterStmt {
 						w.writeln(retExprStr + ";");
 					}
 				} else {
-					var hoists = buildStaticReadHoists(value);
+					var hoists = buildStaticReadHoists(ctx, value);
 					var prevHoists = ctx.hoistedStaticReads;
 					if (hoists.decls.length > 0) {
 						for (hd in hoists.decls) w.writeln(hd);
@@ -2293,274 +2293,329 @@ class RustPrinterStmt {
 		return {safe: true, used: used};
 	}
 
-	static function stmtsHaveCharCodeAt(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
-		for (s in stmts) if (stmtHasCharCodeAt(s)) return true;
+
+	static function matchUtf16CountIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case ECast(
+				{kind: ECall(TCTMethod({kind: ECall(TCTMethod({kind: EIdent(id)}, "encode_utf16"), [])}, "count"), [])},
+				_, _
+			) if (id != "self"): id;
+			case _: null;
+		};
+	}
+
+	static function matchCharCodeAtIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<{name:String, idx:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> {
+		return switch (e.kind) {
+			case EExt(REPathCall(["crate", "boring_rt", "str_char_code_at"], [{kind: EExt(RERef(false, {kind: EIdent(id)}))}, idx])) if (id != "self"):
+				{name: id, idx: idx};
+			case _: null;
+		};
+	}
+
+	static function collectUtf16AstUsesExpr(
+		e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		counts:Map<String, Bool>,
+		views:Map<String, Bool>
+	):Void {
+		if (e == null) return;
+		var cid = matchUtf16CountIdent(e);
+		if (cid != null) {
+			counts.set(cid, true);
+			return;
+		}
+		var cc = matchCharCodeAtIdent(e);
+		if (cc != null) {
+			views.set(cc.name, true);
+			collectUtf16AstUsesExpr(cc.idx, counts, views);
+			return;
+		}
+		switch (e.kind) {
+			case ECall(t, args):
+				switch (t) {
+					case TCTMethod(r, _): collectUtf16AstUsesExpr(r, counts, views);
+					case TCTClosure(c): collectUtf16AstUsesExpr(c, counts, views);
+					case _:
+				}
+				for (a in args) collectUtf16AstUsesExpr(a, counts, views);
+			case EExt(REPathCall(_, args)):
+				for (a in args) collectUtf16AstUsesExpr(a, counts, views);
+			case EBinary(_, l, r):
+				collectUtf16AstUsesExpr(l, counts, views);
+				collectUtf16AstUsesExpr(r, counts, views);
+			case EUnary(_, inner) | ECast(inner, _, _) | EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(REBoxNew(inner)) | EExt(RETryOp(inner)):
+				collectUtf16AstUsesExpr(inner, counts, views);
+			case ECond(c, t, el) | EExt(REIfExpr(c, t, el)):
+				collectUtf16AstUsesExpr(c, counts, views);
+				collectUtf16AstUsesExpr(t, counts, views);
+				collectUtf16AstUsesExpr(el, counts, views);
+			case EIndex(a, i):
+				collectUtf16AstUsesExpr(a, counts, views);
+				collectUtf16AstUsesExpr(i, counts, views);
+			case EField(r, _):
+				collectUtf16AstUsesExpr(r, counts, views);
+			case EBlockExpr(stmts, tail):
+				collectUtf16AstUsesStmts(stmts, counts, views);
+				collectUtf16AstUsesExpr(tail, counts, views);
+			case EExt(REMatchArm(subj, arms)):
+				collectUtf16AstUsesExpr(subj, counts, views);
+				for (a in arms) {
+					collectUtf16AstUsesExpr(a.guard, counts, views);
+					collectUtf16AstUsesExpr(a.value, counts, views);
+				}
+			case _:
+		}
+	}
+
+	static function collectUtf16AstUsesStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		counts:Map<String, Bool>,
+		views:Map<String, Bool>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _): collectUtf16AstUsesExpr(init, counts, views);
+				case SAssign(lhs, _, rhs, _):
+					collectUtf16AstUsesExpr(lhs, counts, views);
+					collectUtf16AstUsesExpr(rhs, counts, views);
+				case SReturn(e, _): collectUtf16AstUsesExpr(e, counts, views);
+				case SExpr(e, _): collectUtf16AstUsesExpr(e, counts, views);
+				case SIf(c, t, el, _):
+					collectUtf16AstUsesExpr(c, counts, views);
+					collectUtf16AstUsesStmts(t, counts, views);
+					if (el != null) collectUtf16AstUsesStmts(el, counts, views);
+				case SWhile(c, b, _):
+					collectUtf16AstUsesExpr(c, counts, views);
+					collectUtf16AstUsesStmts(b, counts, views);
+				case SDoWhile(b, c, _):
+					collectUtf16AstUsesStmts(b, counts, views);
+					collectUtf16AstUsesExpr(c, counts, views);
+				case SForRange(_, st, en, _, b, _):
+					collectUtf16AstUsesExpr(st, counts, views);
+					collectUtf16AstUsesExpr(en, counts, views);
+					collectUtf16AstUsesStmts(b, counts, views);
+				case SForIter(_, it, b, _):
+					collectUtf16AstUsesExpr(it, counts, views);
+					collectUtf16AstUsesStmts(b, counts, views);
+				case SSwitch(subj, arms, def, _):
+					collectUtf16AstUsesExpr(subj, counts, views);
+					for (a in arms) {
+						collectUtf16AstUsesExpr(a.guard, counts, views);
+						collectUtf16AstUsesStmts(a.body, counts, views);
+					}
+					if (def != null) collectUtf16AstUsesStmts(def, counts, views);
+				case _:
+			}
+		}
+	}
+
+	static function stmtsShadowIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, _, _) if (n == name): return true;
+				case SIf(_, t, el, _):
+					if (stmtsShadowIdent(t, name)) return true;
+					if (el != null && stmtsShadowIdent(el, name)) return true;
+				case SWhile(_, b, _) | SDoWhile(b, _, _):
+					if (stmtsShadowIdent(b, name)) return true;
+				case SForRange(n, _, _, _, b, _) | SForIter(n, _, b, _):
+					if (n == name || stmtsShadowIdent(b, name)) return true;
+				case SSwitch(_, arms, def, _):
+					for (a in arms) if (stmtsShadowIdent(a.body, name)) return true;
+					if (def != null && stmtsShadowIdent(def, name)) return true;
+				case _:
+			}
+		}
 		return false;
 	}
 
-	static function stmtHasCharCodeAt(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
-		return switch (stmt) {
-			case SLocal(_, _, _, init, _): init != null && exprHasCharCodeAt(init);
-			case SAssign(lhs, _, rhs, _): exprHasCharCodeAt(lhs) || exprHasCharCodeAt(rhs);
-			case SReturn(e, _): e != null && exprHasCharCodeAt(e);
-			case SExpr(e, _): exprHasCharCodeAt(e);
-			case SIf(c, t, e, _): exprHasCharCodeAt(c) || stmtsHaveCharCodeAt(t) || (e != null && stmtsHaveCharCodeAt(e));
-			case SWhile(c, b, _): exprHasCharCodeAt(c) || stmtsHaveCharCodeAt(b);
-			case SDoWhile(b, c, _): exprHasCharCodeAt(c) || stmtsHaveCharCodeAt(b);
-			case SForRange(_, st, en, _, b, _): exprHasCharCodeAt(st) || exprHasCharCodeAt(en) || stmtsHaveCharCodeAt(b);
-			case SForIter(_, it, b, _): exprHasCharCodeAt(it) || stmtsHaveCharCodeAt(b);
-			case SSwitch(subj, arms, def, _):
-				if (exprHasCharCodeAt(subj)) return true;
-				for (a in arms) if ((a.guard != null && exprHasCharCodeAt(a.guard)) || stmtsHaveCharCodeAt(a.body)) return true;
-				def != null && stmtsHaveCharCodeAt(def);
-			case _: false;
-		};
-	}
-
-	static function exprHasCharCodeAt(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
-		return switch (expr.kind) {
-			case EExt(REPathCall(segs, args)):
-				if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && segs[2] == "str_char_code_at") return true;
-				for (a in args) if (exprHasCharCodeAt(a)) return true;
-				false;
-			case ECall(t, args):
-				var tHit = switch (t) {
-					case TCTMethod(r, _): exprHasCharCodeAt(r);
-					case TCTClosure(f): exprHasCharCodeAt(f);
-					case _: false;
-				};
-				if (tHit) return true;
-				for (a in args) if (exprHasCharCodeAt(a)) return true;
-				false;
-			case EBinary(_, l, r): exprHasCharCodeAt(l) || exprHasCharCodeAt(r);
-			case EUnary(_, inner) | ECast(inner, _, _) | EField(inner, _) | EExt(REClone(inner)) | EExt(RERef(_, inner)):
-				exprHasCharCodeAt(inner);
-			case ECond(c, t, e): exprHasCharCodeAt(c) || exprHasCharCodeAt(t) || exprHasCharCodeAt(e);
-			case EIndex(a, i): exprHasCharCodeAt(a) || exprHasCharCodeAt(i);
-			case EBlockExpr(stmts, tail): stmtsHaveCharCodeAt(stmts) || (tail != null && exprHasCharCodeAt(tail));
-			case EExt(REMatchArm(subj, arms)):
-				if (exprHasCharCodeAt(subj)) return true;
-				for (a in arms) if ((a.guard != null && exprHasCharCodeAt(a.guard)) || exprHasCharCodeAt(a.value)) return true;
-				false;
-			case _: false;
-		};
-	}
-
-	static function findCharCodeAtIdents(code:String):Array<String> {
-		var prefix = "crate::boring_rt::str_char_code_at(&";
-		var out:Array<String> = [];
-		var seen = new Map<String, Bool>();
-		var pos = 0;
-		while (true) {
-			var idx = code.indexOf(prefix, pos);
-			if (idx < 0) break;
-			var p = idx + prefix.length;
-			var paren = p < code.length && code.charCodeAt(p) == 40;
-			if (paren) p++;
-			var start = p;
-			while (p < code.length && isIdentCharCode(code.charCodeAt(p))) p++;
-			if (p > start) {
-				var endOk = paren
-					? (p + 2 < code.length && code.charCodeAt(p) == 41 && code.charCodeAt(p + 1) == 44)
-					: (p < code.length && code.charCodeAt(p) == 44);
-				if (endOk) {
-					var id = code.substr(start, p - start);
-					if (id != "self" && !seen.exists(id)) {
-						seen.set(id, true);
-						out.push(id);
-					}
-				}
+	static function rewriteUtf16ExprAst(
+		e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		views:Map<String, String>,
+		lens:Map<String, String>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (e == null) return null;
+		var cid = matchUtf16CountIdent(e);
+		if (cid != null) {
+			if (views.exists(cid)) {
+				return CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent(views.get(cid)), e.ty, e.span), "len"), []), e.ty, e.span);
 			}
-			pos = idx + prefix.length;
+			if (lens.exists(cid)) {
+				return CoreAst.mkExpr(EIdent(lens.get(cid)), e.ty, e.span);
+			}
+		}
+		var cc = matchCharCodeAtIdent(e);
+		if (cc != null && views.exists(cc.name)) {
+			var rIdx = rewriteUtf16ExprAst(cc.idx, views, lens);
+			return CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent(views.get(cc.name)), e.ty, e.span), "char_code_at"), [rIdx]), e.ty, e.span);
+		}
+		return switch (e.kind) {
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, rewriteUtf16ExprAst(l, views, lens), rewriteUtf16ExprAst(r, views, lens)), e.ty, e.span);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, rewriteUtf16ExprAst(inner, views, lens)), e.ty, e.span);
+			case ECast(inner, toTy, mode):
+				CoreAst.mkExpr(ECast(rewriteUtf16ExprAst(inner, views, lens), toTy, mode), e.ty, e.span);
+			case ECall(t, args):
+				var nt = switch (t) {
+					case TCTMethod(r, mn): TCTMethod(rewriteUtf16ExprAst(r, views, lens), mn);
+					case TCTClosure(c): TCTClosure(rewriteUtf16ExprAst(c, views, lens));
+					case other: other;
+				};
+				CoreAst.mkExpr(ECall(nt, [for (a in args) rewriteUtf16ExprAst(a, views, lens)]), e.ty, e.span);
+			case EExt(REPathCall(seg, args)):
+				CoreAst.mkExpr(EExt(REPathCall(seg, [for (a in args) rewriteUtf16ExprAst(a, views, lens)])), e.ty, e.span);
+			case EExt(REClone(inner)):
+				CoreAst.mkExpr(EExt(REClone(rewriteUtf16ExprAst(inner, views, lens))), e.ty, e.span);
+			case EExt(RERef(m, inner)):
+				CoreAst.mkExpr(EExt(RERef(m, rewriteUtf16ExprAst(inner, views, lens))), e.ty, e.span);
+			case EExt(REDeref(inner)):
+				CoreAst.mkExpr(EExt(REDeref(rewriteUtf16ExprAst(inner, views, lens))), e.ty, e.span);
+			case ECond(c, t, el):
+				CoreAst.mkExpr(ECond(rewriteUtf16ExprAst(c, views, lens), rewriteUtf16ExprAst(t, views, lens), rewriteUtf16ExprAst(el, views, lens)), e.ty, e.span);
+			case EExt(REIfExpr(c, t, el)):
+				CoreAst.mkExpr(EExt(REIfExpr(rewriteUtf16ExprAst(c, views, lens), rewriteUtf16ExprAst(t, views, lens), rewriteUtf16ExprAst(el, views, lens))), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	static function rewriteUtf16StmtsAst(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		views:Map<String, String>,
+		lens:Map<String, String>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, rewriteUtf16ExprAst(init, views, lens), sp);
+				case SAssign(lhs, op, rhs, sp): SAssign(rewriteUtf16ExprAst(lhs, views, lens), op, rewriteUtf16ExprAst(rhs, views, lens), sp);
+				case SReturn(e, sp): SReturn(rewriteUtf16ExprAst(e, views, lens), sp);
+				case SExpr(e, sp): SExpr(rewriteUtf16ExprAst(e, views, lens), sp);
+				case SIf(c, t, el, sp): SIf(rewriteUtf16ExprAst(c, views, lens), rewriteUtf16StmtsAst(t, views, lens), el != null ? rewriteUtf16StmtsAst(el, views, lens) : null, sp);
+				case SWhile(c, b, sp): SWhile(rewriteUtf16ExprAst(c, views, lens), rewriteUtf16StmtsAst(b, views, lens), sp);
+				case SDoWhile(b, c, sp): SDoWhile(rewriteUtf16StmtsAst(b, views, lens), rewriteUtf16ExprAst(c, views, lens), sp);
+				case SForRange(n, st, en, inc, b, sp): SForRange(n, rewriteUtf16ExprAst(st, views, lens), rewriteUtf16ExprAst(en, views, lens), inc, rewriteUtf16StmtsAst(b, views, lens), sp);
+				case SForIter(n, it, b, sp): SForIter(n, rewriteUtf16ExprAst(it, views, lens), rewriteUtf16StmtsAst(b, views, lens), sp);
+				case SSwitch(subj, arms, def, sp):
+					SSwitch(
+						rewriteUtf16ExprAst(subj, views, lens),
+						[for (a in arms) {pattern: a.pattern, guard: rewriteUtf16ExprAst(a.guard, views, lens), body: rewriteUtf16StmtsAst(a.body, views, lens)}],
+						def != null ? rewriteUtf16StmtsAst(def, views, lens) : null,
+						sp
+					);
+				case other: other;
+			});
 		}
 		return out;
 	}
 
-	static function printLoopWithUtf16Hoists(ctx:RustPrintContext, 
+	static function printWhileWithUtf16AstHoists(
+		ctx:RustPrintContext,
 		w:SourceWriter,
-		headerPrefix:String,
-		headerScan:String,
+		cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		origCondStr:String,
+		condIsOptBool:Bool,
+		hoistDecls:Array<String>,
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Void {
-		var lenIdents = findUtf16CountIdents(headerScan);
-		if (lenIdents.length == 0 && !stmtsHaveCharCodeAt(body)) {
-			w.write(headerPrefix);
+		var counts = new Map<String, Bool>();
+		var views = new Map<String, Bool>();
+		collectUtf16AstUsesExpr(cond, counts, views);
+		collectUtf16AstUsesStmts(body, counts, views);
+		var viewMap = new Map<String, String>();
+		var lenMap = new Map<String, String>();
+		var decls:Array<String> = [];
+		for (id in counts.keys()) {
+			if (stmtsShadowIdent(body, id) || stmtsMutateIdent(body, id) || RustPrinterExpr.exprMutatesIdent(cond, id, ctx.mutSelfMethods)) continue;
+			if (views.exists(id)) {
+				var v = "__utf16_" + id;
+				viewMap.set(id, v);
+				decls.push("let " + v + " = crate::boring_rt::Utf16View::new(&(" + id + "));");
+			} else {
+				var l = "__utf16_len_" + id;
+				lenMap.set(id, l);
+				decls.push("let " + l + ": i32 = " + id + ".encode_utf16().count() as i32;");
+			}
+		}
+		for (id in views.keys()) {
+			if (viewMap.exists(id)) continue;
+			if (stmtsShadowIdent(body, id) || stmtsMutateIdent(body, id) || RustPrinterExpr.exprMutatesIdent(cond, id, ctx.mutSelfMethods)) continue;
+			var v = "__utf16_" + id;
+			viewMap.set(id, v);
+			decls.push("let " + v + " = crate::boring_rt::Utf16View::new(&(" + id + "));");
+		}
+		if (decls.length == 0) {
+			w.write("while " + origCondStr + " ");
 			printBlock(ctx, w, body);
 			w.newline();
 			return;
 		}
-		var bw = new SourceWriter("    ");
-		printBlock(ctx, bw, body);
-		var bodyStr = bw.finish();
-		var seen = new Map<String, Bool>();
-		var candidates:Array<String> = [];
-		for (id in lenIdents) {
-			if (!seen.exists(id)) {
-				seen.set(id, true);
-				candidates.push(id);
-			}
-		}
-		for (id in findCharCodeAtIdents(headerScan)) {
-			if (!seen.exists(id)) {
-				seen.set(id, true);
-				candidates.push(id);
-			}
-		}
-		for (id in findCharCodeAtIdents(bodyStr)) {
-			if (!seen.exists(id)) {
-				seen.set(id, true);
-				candidates.push(id);
-			}
-		}
-		var safeHoists:Array<{name:String, useView:Bool}> = [];
-		for (id in candidates) {
-			if (id == "self") continue;
-			if (isStringIdentMutatedOrShadowed(headerScan, id)) continue;
-			if (isStringIdentMutatedOrShadowed(bodyStr, id)) continue;
-			var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + id + "), ";
-			var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + id + ", ";
-			var useView = headerScan.indexOf(ccNeedleParen) >= 0 || bodyStr.indexOf(ccNeedleParen) >= 0
-				|| headerScan.indexOf(ccNeedleBare) >= 0 || bodyStr.indexOf(ccNeedleBare) >= 0;
-			safeHoists.push({name: id, useView: useView});
-		}
-		if (safeHoists.length == 0) {
-			w.write(headerPrefix);
-			printBlock(ctx, w, body);
-			w.newline();
-			return;
-		}
-		var hdrOut = headerPrefix;
+		var newCond = rewriteUtf16ExprAst(cond, viewMap, lenMap);
+		var newBody = rewriteUtf16StmtsAst(body, viewMap, lenMap);
+		var cStr = RustPrinterExpr.printRootExpr(ctx, newCond);
+		if (condIsOptBool) cStr = cStr + ".unwrap_or(false)";
+		if (hoistDecls.length > 0) cStr = "{ " + hoistDecls.join(" ") + " " + cStr + " }";
 		w.writeln("{");
 		w.indent();
-		for (h in safeHoists) {
-			var lenNeedle = h.name + ".encode_utf16().count() as i32";
-			if (h.useView) {
-				var viewVar = "__utf16_" + h.name;
-				var ccNeedleParen = "crate::boring_rt::str_char_code_at(&(" + h.name + "), ";
-				var ccNeedleBare = "crate::boring_rt::str_char_code_at(&" + h.name + ", ";
-				w.writeln("let " + viewVar + " = crate::boring_rt::Utf16View::new(&(" + h.name + "));");
-				hdrOut = replaceExactUtf16Needle(hdrOut, lenNeedle, viewVar + ".len()");
-				bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, viewVar + ".len()");
-				hdrOut = hdrOut.split(ccNeedleParen).join(viewVar + ".char_code_at(");
-				bodyStr = bodyStr.split(ccNeedleParen).join(viewVar + ".char_code_at(");
-				hdrOut = hdrOut.split(ccNeedleBare).join(viewVar + ".char_code_at(");
-				bodyStr = bodyStr.split(ccNeedleBare).join(viewVar + ".char_code_at(");
-			} else {
-				var lenVar = "__utf16_len_" + h.name;
-				w.writeln("let " + lenVar + ": i32 = " + lenNeedle + ";");
-				hdrOut = replaceExactUtf16Needle(hdrOut, lenNeedle, lenVar);
-				bodyStr = replaceExactUtf16Needle(bodyStr, lenNeedle, lenVar);
-			}
-		}
-		w.write(hdrOut);
-		var bodyLines = bodyStr.split("\n");
-		for (li in 0...bodyLines.length) {
-			if (li == 0) {
-				w.writeln(bodyLines[li]);
-			} else if (li < bodyLines.length - 1 || bodyLines[li].length > 0) {
-				w.writeln(bodyLines[li]);
-			}
-		}
+		for (d in decls) w.writeln(d);
+		w.write("while " + cStr + " ");
+		printBlock(ctx, w, newBody);
+		w.newline();
 		w.dedent();
 		w.writeln("}");
 	}
 
-	static function isIdentCharCode(c:Int):Bool {
-		return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
-	}
-
-	static function findUtf16CountIdents(condStr:String):Array<String> {
-		var suffix = ".encode_utf16().count() as i32";
-		var out:Array<String> = [];
-		var seen = new Map<String, Bool>();
-		var pos = 0;
-		while (true) {
-			var idx = condStr.indexOf(suffix, pos);
-			if (idx < 0) break;
-			var end = idx;
-			var start = end;
-			while (start > 0 && isIdentCharCode(condStr.charCodeAt(start - 1))) {
-				start--;
-			}
-			if (start < end) {
-				var precededBySingleDot = start > 0 && condStr.charCodeAt(start - 1) == 46 && !(start > 1 && condStr.charCodeAt(start - 2) == 46);
-				var first = condStr.charCodeAt(start);
-				var validStart = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95;
-				if (!precededBySingleDot && validStart) {
-					var id = condStr.substr(start, end - start);
-					if (!seen.exists(id)) {
-						seen.set(id, true);
-						out.push(id);
-					}
-				}
-			}
-			pos = idx + suffix.length;
+	static function printForRangeWithUtf16AstHoists(
+		ctx:RustPrintContext,
+		w:SourceWriter,
+		itemName:String,
+		start:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		end:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		inclusive:Bool,
+		origHdrExprs:String,
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Void {
+		var counts = new Map<String, Bool>();
+		var views = new Map<String, Bool>();
+		collectUtf16AstUsesExpr(start, counts, views);
+		collectUtf16AstUsesExpr(end, counts, views);
+		collectUtf16AstUsesStmts(body, counts, views);
+		var viewMap = new Map<String, String>();
+		var lenMap = new Map<String, String>();
+		var decls:Array<String> = [];
+		for (id in views.keys()) {
+			if (id == itemName || stmtsShadowIdent(body, id) || stmtsMutateIdent(body, id)) continue;
+			var v = "__utf16_" + id;
+			viewMap.set(id, v);
+			decls.push("let " + v + " = crate::boring_rt::Utf16View::new(&(" + id + "));");
 		}
-		return out;
-	}
-
-	static function replaceExactUtf16Needle(src:String, needle:String, repl:String):String {
-		var out = new StringBuf();
-		var pos = 0;
-		while (true) {
-			var idx = src.indexOf(needle, pos);
-			if (idx < 0) {
-				out.add(src.substr(pos));
-				break;
-			}
-			var leftOk = idx == 0 || (!isIdentCharCode(src.charCodeAt(idx - 1)) && (src.charCodeAt(idx - 1) != 46 || (idx > 1 && src.charCodeAt(idx - 2) == 46)));
-			if (leftOk) {
-				out.add(src.substr(pos, idx - pos));
-				out.add(repl);
-				pos = idx + needle.length;
-			} else {
-				out.add(src.substr(pos, idx + 1 - pos));
-				pos = idx + 1;
-			}
+		for (id in counts.keys()) {
+			if (viewMap.exists(id) || id == itemName || stmtsShadowIdent(body, id) || stmtsMutateIdent(body, id)) continue;
+			var l = "__utf16_len_" + id;
+			lenMap.set(id, l);
+			decls.push("let " + l + ": i32 = " + id + ".encode_utf16().count() as i32;");
 		}
-		return out.toString();
-	}
-
-	static function isStringIdentMutatedOrShadowed(code:String, name:String):Bool {
-		var n = name.length;
-		var len = code.length;
-		var pos = 0;
-		while (true) {
-			var idx = code.indexOf(name, pos);
-			if (idx < 0) break;
-			var leftOk = idx == 0 || (!isIdentCharCode(code.charCodeAt(idx - 1)) && code.charCodeAt(idx - 1) != 46);
-			var rightPos = idx + n;
-			var rightOk = rightPos >= len || !isIdentCharCode(code.charCodeAt(rightPos));
-			if (leftOk && rightOk) {
-				// Check for shadowing: `let <name>` or `let mut <name>`
-				var before = code.substr(0, idx);
-				var bEnd = before.length;
-				while (bEnd > 0 && (before.charCodeAt(bEnd - 1) == 32 || before.charCodeAt(bEnd - 1) == 9 || before.charCodeAt(bEnd - 1) == 10)) bEnd--;
-				var bTrim = before.substr(0, bEnd);
-				if (StringTools.endsWith(bTrim, "let") && (bTrim.length == 3 || !isIdentCharCode(bTrim.charCodeAt(bTrim.length - 4)))) return true;
-				if (StringTools.endsWith(bTrim, "mut") && (bTrim.length == 3 || !isIdentCharCode(bTrim.charCodeAt(bTrim.length - 4)))) return true;
-				if (StringTools.endsWith(bTrim, "&mut")) return true;
-				if (StringTools.endsWith(bTrim, "& mut")) return true;
-				if (StringTools.endsWith(bTrim, "for") && (bTrim.length == 3 || !isIdentCharCode(bTrim.charCodeAt(bTrim.length - 4)))) return true;
-				// Check for assignment or mutating method call after <name>
-				var aPos = rightPos;
-				while (aPos < len && (code.charCodeAt(aPos) == 32 || code.charCodeAt(aPos) == 9)) aPos++;
-				if (aPos < len) {
-					var ch = code.charCodeAt(aPos);
-					if (ch == 61 && (aPos + 1 >= len || code.charCodeAt(aPos + 1) != 61)) return true; // `=` not `==`
-					if ((ch == 43 || ch == 45 || ch == 42 || ch == 47 || ch == 37) && aPos + 1 < len && code.charCodeAt(aPos + 1) == 61) return true; // +=, -=, etc.
-					if (ch == 46) {
-						var rest = code.substr(aPos + 1);
-						var mutMethods = ["push(", "push_str(", "clear(", "truncate(", "insert(", "insert_str(", "pop(", "remove(", "retain(", "drain(", "replace_range(", "split_off("];
-						for (m in mutMethods) {
-							if (StringTools.startsWith(rest, m)) return true;
-						}
-					}
-				}
-			}
-			pos = idx + 1;
+		if (decls.length == 0) {
+			w.write("for " + itemName + " in " + origHdrExprs + " ");
+			printBlock(ctx, w, body);
+			w.newline();
+			return;
 		}
-		return false;
+		var newStart = rewriteUtf16ExprAst(start, viewMap, lenMap);
+		var newEnd = rewriteUtf16ExprAst(end, viewMap, lenMap);
+		var newBody = rewriteUtf16StmtsAst(body, viewMap, lenMap);
+		var dots = inclusive ? "..=" : "..";
+		var sStr = RustPrinterExpr.printRootExpr(ctx, newStart);
+		var eStr = RustPrinterExpr.printRootExpr(ctx, newEnd);
+		switch (newStart.kind) { case EBlockExpr(_, _): sStr = "(" + sStr + ")"; case _: }
+		switch (newEnd.kind) { case EBlockExpr(_, _): eStr = "(" + eStr + ")"; case _: }
+		w.writeln("{");
+		w.indent();
+		for (d in decls) w.writeln(d);
+		w.write("for " + itemName + " in " + sStr + dots + eStr + " ");
+		printBlock(ctx, w, newBody);
+		w.newline();
+		w.dedent();
+		w.writeln("}");
 	}
 
 	static function isDirectRootField(src:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {

@@ -77,10 +77,11 @@ class RustCompiler {
 		view:IrView,
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
-		useF32:Bool = false
+		useF32:Bool = false,
+		?passState:brbr.targets.rust.passes.RustPassState
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var lowered = RustAstPipeline.lowerProgram(view, ownership, plan, useF32);
-		return RustAstPipeline.optimizeProgram(lowered);
+		return RustAstPipeline.optimizeProgram(lowered, passState);
 	}
 
 	public static function emitModuleViaTast(
@@ -211,7 +212,8 @@ class RustCompiler {
 
 		var plan = planBuilder.build();
 		var isF32 = FloatPrecision.isF32(ctx);
-		var tastProg = emitProgramViaTast(view, ownership, plan, isF32);
+		var passState = new brbr.targets.rust.passes.RustPassState();
+		var tastProg = emitProgramViaTast(view, ownership, plan, isF32, passState);
 		var crateName = resolveCrateName(ctx);
 		var packageName = resolvePackageName(ctx);
 		var allShimsUsed:Array<String> = [];
@@ -239,6 +241,7 @@ class RustCompiler {
 		var pkgDeps = new PackageDependencies();
 		pkgDeps.load(ctx);
 		var printCtx = RustPrintContext.create();
+		printCtx.applyPassState(passState);
 		RustPrinterDecl.computePartialEqTypes(printCtx, tastProg.files);
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;

@@ -1,6 +1,7 @@
 package beep;
 
 import haxe.io.Bytes;
+import haxe.io.BytesBuffer;
 import std.Console;
 import std.Process;
 import std.Result;
@@ -359,12 +360,16 @@ class VmPluginSandboxTest {
 		}
 		var codeBytes = codeBuf.getBytes();
 
-		// POOL: stringCount=2 (modName, "main"), sigCount=0
+		// POOL: stringCount=3 (modName, "main", "() -> Int"), sigCount=1 (SIG_FN for fnIdx=0)
 		var poolBuf = new haxe.io.BytesBuffer();
-		BbcWriter.writeU32LE(poolBuf, 2);
+		BbcWriter.writeU32LE(poolBuf, 3);
 		BbcWriter.writeLengthPrefixedString(poolBuf, modName);
 		BbcWriter.writeLengthPrefixedString(poolBuf, "main");
-		BbcWriter.writeU32LE(poolBuf, 0);
+		BbcWriter.writeLengthPrefixedString(poolBuf, "() -> Int");
+		BbcWriter.writeU32LE(poolBuf, 1);
+		poolBuf.addByte(BbcWriter.SIG_FN);
+		BbcWriter.writeU32LE(poolBuf, 1);
+		BbcWriter.writeU32LE(poolBuf, 2);
 		var poolBytes = poolBuf.getBytes();
 
 		// META: moduleNameIdx=0, declCount=1, declOrder=0, kind=0 (fn), nameIdx=1, capFlags, isPub=1
@@ -670,11 +675,15 @@ class VmPluginSandboxTest {
 
 		// 3. Build a BBC with a META.typeFns entry; verify untrusted strips it and executeTypeFns == false
 		var poolBuf = new haxe.io.BytesBuffer();
-		BbcWriter.writeU32LE(poolBuf, 3);
+		BbcWriter.writeU32LE(poolBuf, 4);
 		BbcWriter.writeLengthPrefixedString(poolBuf, "tf_mod");
 		BbcWriter.writeLengthPrefixedString(poolBuf, "main");
 		BbcWriter.writeLengthPrefixedString(poolBuf, "comptimeHelper");
-		BbcWriter.writeU32LE(poolBuf, 0);
+		BbcWriter.writeLengthPrefixedString(poolBuf, "() -> Int");
+		BbcWriter.writeU32LE(poolBuf, 1);
+		poolBuf.addByte(BbcWriter.SIG_FN);
+		BbcWriter.writeU32LE(poolBuf, 1);
+		BbcWriter.writeU32LE(poolBuf, 3);
 		var poolBytes = poolBuf.getBytes();
 
 		var metaBuf = new haxe.io.BytesBuffer();
@@ -948,6 +957,132 @@ class VmPluginSandboxTest {
 		instB.shutdown();
 	}
 
+	static function wU16LEBuf(b:BytesBuffer, v:Int):Void {
+		b.addByte(v & 0xFF);
+		b.addByte((v >>> 8) & 0xFF);
+	}
+
+	static function wU32LEBuf(b:BytesBuffer, v:Int):Void {
+		b.addByte(v & 0xFF);
+		b.addByte((v >>> 8) & 0xFF);
+		b.addByte((v >>> 16) & 0xFF);
+		b.addByte((v >>> 24) & 0xFF);
+	}
+
+	static function wStrBuf(b:BytesBuffer, s:String):Void {
+		var raw = Bytes.ofString(s);
+		wU32LEBuf(b, raw.length);
+		b.add(raw);
+	}
+
+	static function buildMinimalBbcForTest(fnCode:Bytes):Bytes {
+		var pool = new BytesBuffer();
+		var strs:Array<String> = ["test_mod", "main", "() -> Int"];
+		wU32LEBuf(pool, strs.length);
+		for (s in strs) wStrBuf(pool, s);
+		wU32LEBuf(pool, 1);
+		pool.addByte(BbcWriter.SIG_FN);
+		wU32LEBuf(pool, 1);
+		wU32LEBuf(pool, 2);
+		var poolBytes = pool.getBytes();
+
+		var meta = new BytesBuffer();
+		wU32LEBuf(meta, 0);
+		wU32LEBuf(meta, 0);
+		var z16 = Bytes.alloc(16);
+		meta.add(z16);
+		meta.add(z16);
+		wU32LEBuf(meta, 0);
+		wU32LEBuf(meta, 0);
+		var metaBytes = meta.getBytes();
+
+		var body = new BytesBuffer();
+		wU32LEBuf(body, 0);
+		wU32LEBuf(body, 1);
+		wU32LEBuf(body, 0);
+		wU32LEBuf(body, 0);
+		wU32LEBuf(body, 0);
+		wU32LEBuf(body, fnCode.length);
+		body.add(fnCode);
+		var bodyBytes = body.getBytes();
+
+		var secs = [
+			{id: BbcWriter.SEC_META, payload: metaBytes},
+			{id: BbcWriter.SEC_POOL, payload: poolBytes},
+			{id: BbcWriter.SEC_BODY, payload: bodyBytes}
+		];
+		var dirEnd = 12 + secs.length * 16;
+		var cur = dirEnd;
+		var offs:Array<Int> = [];
+		for (sec in secs) {
+			offs.push(cur);
+			var next = cur + sec.payload.length;
+			while ((next & 3) != 0) next = next + 1;
+			cur = next;
+		}
+		var out = new BytesBuffer();
+		out.addByte(BbcWriter.MAGIC_0);
+		out.addByte(BbcWriter.MAGIC_1);
+		out.addByte(BbcWriter.MAGIC_2);
+		out.addByte(BbcWriter.MAGIC_3);
+		wU16LEBuf(out, BbcWriter.FORMAT_VERSION);
+		wU16LEBuf(out, 0);
+		wU16LEBuf(out, secs.length);
+		wU16LEBuf(out, 0);
+		for (si in 0...secs.length) {
+			wU16LEBuf(out, secs[si].id);
+			wU16LEBuf(out, 0);
+			wU32LEBuf(out, offs[si]);
+			wU32LEBuf(out, secs[si].payload.length);
+			wU32LEBuf(out, 0);
+		}
+		var written = dirEnd;
+		for (si in 0...secs.length) {
+			out.add(secs[si].payload);
+			written = written + secs[si].payload.length;
+			var target = (si + 1 < secs.length) ? offs[si + 1] : cur;
+			while (written < target) {
+				out.addByte(0);
+				written = written + 1;
+			}
+		}
+		return out.getBytes();
+	}
+
+	static function testMaxCompiledBytesLimits():Void {
+		// (a) maxCompiledBytes < 65536 returns PLUGIN_CONFIG_INVALID (before lowerModule)
+		var unitCode = Bytes.alloc(1);
+		unitCode.set(0, BbcWriter.OP_CONST_UNIT);
+		var smallBbc = buildMinimalBbcForTest(unitCode);
+		var badCfg = VmPlugin.defaultConfig(true, 1000, 4);
+		badCfg.memConfig.maxCompiledBytes = 1024;
+		switch (VmPlugin.loadFromBbc(smallBbc, badCfg, null, 90)) {
+			case Ok(_):
+				check(false, "RM-33a maxCompiledBytes < 65536 must fail");
+			case Err(e):
+				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_CONFIG_INVALID", "RM-33a returns PLUGIN_CONFIG_INVALID");
+		}
+
+		// (b) valid small cap 65536 loading > 64 KiB module returns PLUGIN_LOWER_FAILED
+		// Each OP_CONST_UNIT lowers to 1 flat instruction (BYTES_PER_INSN >= 16), so 5000 ops > 64 KiB
+		var bigCode = new BytesBuffer();
+		var i = 0;
+		while (i < 5000) {
+			bigCode.addByte(BbcWriter.OP_CONST_UNIT);
+			i = i + 1;
+		}
+		var bigBbc = buildMinimalBbcForTest(bigCode.getBytes());
+		var smallCapCfg = VmPlugin.defaultConfig(true, 1000, 4);
+		smallCapCfg.memConfig.maxCompiledBytes = 65536;
+		switch (VmPlugin.loadFromBbc(bigBbc, smallCapCfg, null, 91)) {
+			case Ok(_):
+				check(false, "RM-33b >64 KiB module under 65536 cap must fail");
+			case Err(e):
+				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_LOWER_FAILED", "RM-33b returns PLUGIN_LOWER_FAILED");
+				check(e.message.indexOf("maxCompiledBytes") >= 0, "RM-33b error mentions maxCompiledBytes: " + e.message);
+		}
+	}
+
 	public static function main():Void {
 		testMultiInstanceIsolation();
 		testHostCapabilityAllowlist();
@@ -959,6 +1094,7 @@ class VmPluginSandboxTest {
 		testArgCountMismatchUsesParamCount();
 		testDefaultSipKeyPerInstance();
 		testOomIsolation();
+		testMaxCompiledBytesLimits();
 
 		Console.log("VmPluginSandboxTest: passed=" + passed + " failed=" + failed);
 		if (failed > 0) {

@@ -26,7 +26,7 @@ private typedef LowerTypeParamBinding = {
  * without emitting target source strings.
  */
 class RustLowerType {
-	public static var activeBeepFloatRoleMode:Bool = false;
+	public var activeBeepFloatRoleMode:Bool = false;
 
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;

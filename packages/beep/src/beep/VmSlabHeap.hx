@@ -182,6 +182,8 @@ class VmSlabHeap {
 	public var shrinkReleasedPages:Int;
 	public var consecutiveShrinkTicks:Int;
 	public var totalRotations:Int;
+	public var onFreeBytes:Null<Int->Void>;
+	public var lastAllocBytes:Int;
 
 	public function new(mem:VmPagedMemory) {
 		this.mem = mem;
@@ -202,6 +204,31 @@ class VmSlabHeap {
 		this.shrinkReleasedPages = 0;
 		this.consecutiveShrinkTicks = 0;
 		this.totalRotations = 0;
+		this.onFreeBytes = null;
+		this.lastAllocBytes = 0;
+	}
+
+	/**
+	 * Exact byte footprint charged by the heap for a payload of payloadBytes:
+	 * slab allocations charge slotSize; large allocations charge spanPages * pageSize.
+	 */
+	public function allocBytesForPayload(payloadBytes:Int):Int {
+		if (payloadBytes < 0) {
+			return 0;
+		}
+		var totalBytesF:Float = (HEADER_SIZE * 1.0) + (payloadBytes * 1.0);
+		var pageSize = this.cfg.config.pageSize;
+		if (payloadBytes > this.maxSlabSlotSize - HEADER_SIZE) {
+			var spanPages = Std.int(Math.ceil(totalBytesF / (pageSize * 1.0)));
+			return spanPages * pageSize;
+		}
+		var totalBytes = HEADER_SIZE + payloadBytes;
+		var classIdx = this.selectSizeClass(totalBytes);
+		if (classIdx < 0) {
+			var spanPages = Std.int(Math.ceil(totalBytesF / (pageSize * 1.0)));
+			return spanPages * pageSize;
+		}
+		return this.sizeClasses[classIdx];
 	}
 
 	function ensurePageMetaCapacity(pageIdx:Int):Void {
@@ -694,6 +721,7 @@ class VmSlabHeap {
 		this.pageMeta[chosenPageIdx] = chosenMeta;
 		this.liveObjects = this.liveObjects + 1;
 
+		this.lastAllocBytes = chosenMeta.slotSize;
 		return switch (VmMemory.encodeHeapRef32(this.cfg, chosenPageIdx, slotOffset)) {
 			case Ok(r): Ok(r);
 			case Err(e): Err(this.mapMemErr(e, NULL_HEAP_REF, totalBytesF));
@@ -853,6 +881,7 @@ class VmSlabHeap {
 
 		this.liveLargePages = this.liveLargePages + finalSpanPages;
 		this.liveObjects = this.liveObjects + 1;
+		this.lastAllocBytes = finalSpanPages * pageSize;
 
 		return Ok(heapRef);
 	}
@@ -1176,11 +1205,15 @@ class VmSlabHeap {
 					}
 					pm.localFreeHead = slotIdx;
 					pm.usedCount = pm.usedCount - 1;
+					var freedSlabBytes = meta.slotSize;
 					this.liveObjects = this.liveObjects - 1;
 					if (pm.usedCount == 0) {
 						pm.idleTicks = 0;
 					}
 					this.pageMeta[meta.pageIdx] = pm;
+					if (this.onFreeBytes != null && freedSlabBytes > 0) {
+						this.onFreeBytes(freedSlabBytes);
+					}
 				}
 			case PK_LARGE_HEAD:
 				this.writeSpanI32LE(meta, baseOffset, 0);
@@ -1203,6 +1236,10 @@ class VmSlabHeap {
 				}
 				this.liveLargePages = this.liveLargePages - spanCount;
 				this.liveObjects = this.liveObjects - 1;
+				var freedLargeBytes = spanCount * this.cfg.config.pageSize;
+				if (this.onFreeBytes != null && freedLargeBytes > 0) {
+					this.onFreeBytes(freedLargeBytes);
+				}
 			case PK_FREE:
 			case PK_LARGE_CONT:
 		};

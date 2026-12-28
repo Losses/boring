@@ -636,9 +636,54 @@ class TypeVmAssertTest {
 		}
 	}
 
+	static function testMemoHitsAndRegisterModuleInvalidation():Void {
+		var modV1 = parseSource("memo_mod_v1.beep", "module memoMod\npub type MyAlias = String\n");
+		var modV2 = parseSource("memo_mod_v2.beep", "module memoMod\npub type MyAlias = Int\n");
+		if (modV1 == null || modV2 == null) return;
+
+		var ctx = TypeVm.newContext(modV1, null);
+		assertTrue(ctx.memoHits == 0, "memoHits starts at 0 before alias evaluation");
+
+		var firstRes = TypeVm.evalAlias(ctx, "MyAlias", []);
+		var _s1:Int = switch (firstRes) {
+			case Ok(v):
+				assertTrue(TypeVm.valsEqual(v, TVPrim("String")), "first evalAlias(MyAlias) returns String (got " + TypeVm.valToString(v) + ")");
+				0;
+			case Err(e):
+				assertTrue(false, "first evalAlias(MyAlias) failed: " + TypeVm.errorCodeName(e.code) + ": " + e.message);
+				0;
+		};
+		assertTrue(ctx.memoHits == 0, "first evalAlias(MyAlias) misses memo cache (hits=" + ctx.memoHits + ")");
+
+		var secondRes = TypeVm.evalAlias(ctx, "MyAlias", []);
+		var _s2:Int = switch (secondRes) {
+			case Ok(v):
+				assertTrue(TypeVm.valsEqual(v, TVPrim("String")), "second evalAlias(MyAlias) returns cached String (got " + TypeVm.valToString(v) + ")");
+				0;
+			case Err(e):
+				assertTrue(false, "second evalAlias(MyAlias) failed: " + TypeVm.errorCodeName(e.code) + ": " + e.message);
+				0;
+		};
+		assertTrue(ctx.memoHits > 0, "second evalAlias(MyAlias) hits memo cache (memoHits=" + ctx.memoHits + ")");
+
+		TypeVm.registerModule(ctx, modV2, "memoMod");
+		assertTrue(ctx.memoCount == 0, "registerModule invalidates old memo cache (memoCount=" + ctx.memoCount + ")");
+
+		var updatedRes = TypeVm.evalAlias(ctx, "MyAlias", []);
+		var _s3:Int = switch (updatedRes) {
+			case Ok(v):
+				assertTrue(TypeVm.valsEqual(v, TVPrim("Int")), "evalAlias(MyAlias) after registerModule returns updated Int (got " + TypeVm.valToString(v) + ")");
+				0;
+			case Err(e):
+				assertTrue(false, "evalAlias(MyAlias) after registerModule failed: " + TypeVm.errorCodeName(e.code) + ": " + e.message);
+				0;
+		};
+	}
+
 	public static function main():Void {
 		testTrywrite48();
 		testSameModulePrivateAndDagMemoAndHashes();
+		testMemoHitsAndRegisterModuleInvalidation();
 		testNegatives();
 		Console.log("TypeVmAssertTest: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

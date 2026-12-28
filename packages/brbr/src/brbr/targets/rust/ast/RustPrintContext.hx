@@ -39,8 +39,20 @@ class RustPrintContext {
 	public var partialEqTypes:Map<String, Bool> = new Map();
 	public var partialEqTypesInitialized:Bool = false;
 	public var displayTypes:Map<String, Bool> = new Map();
+	public var threadLocalStatics:Map<String, Bool> = new Map();
+	public var threadLocalDirectRcStatics:Map<String, Bool> = new Map();
+	public var lazyLockStatics:Map<String, Bool> = new Map();
+	public var mutSelfMethods:Map<String, Bool> = new Map();
 
 	public function new() {}
+
+	public function applyPassState(state:brbr.targets.rust.passes.RustPassState):Void {
+		if (state == null) return;
+		threadLocalStatics = state.threadLocalStatics;
+		threadLocalDirectRcStatics = state.threadLocalDirectRcStatics;
+		lazyLockStatics = state.lazyLockStatics;
+		mutSelfMethods = state.mutSelfMethods;
+	}
 
 	public static function create():RustPrintContext {
 		return new RustPrintContext();

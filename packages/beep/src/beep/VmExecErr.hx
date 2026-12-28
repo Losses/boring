@@ -169,7 +169,8 @@ class VmExecErr {
 		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
 		var originBytes = includeOrigin ? RESULT_ORIGIN_BYTES : 0;
 		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + originBytes;
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, fnIdx, pc, op));
@@ -178,10 +179,26 @@ class VmExecErr {
 		var flags = VmSlabHeap.FLAG_HAS_CHILD_REFS | VmSlabHeap.FLAG_FROZEN;
 		var objRef = switch (heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, 1)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(objRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+					return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, fnIdx, pc, op));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 		switch (heap.writePayloadI32LE(objRef, 0, ownedHeapRef(payload, slices))) {
 			case Err(e):
 				heap.free(objRef);

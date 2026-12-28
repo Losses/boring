@@ -27,10 +27,70 @@ private typedef DisqualState = {
  * `RERef(false, REClone(x))` and double shared-borrow patterns everywhere.
  */
 class RustBorrowRewritePass {
-	public static var lastRewrittenCount:Int = 0;
-	static var activeTraitMethodNames:Map<String, Bool> = new Map();
+	public var lastRewrittenCount:Int = 0;
+	var activeTraitMethodNames:Map<String, Bool> = new Map();
+
+	var passState:RustPassState;
+
+	public function new(?state:RustPassState) {
+		this.passState = state != null ? state : new RustPassState();
+	}
 
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustBorrowRewritePass(state);
+		var res = pass.runImpl(prog);
+		if (state != null) state.lastBorrowRewrittenCount = pass.lastRewrittenCount;
+		return res;
+	}
+
+	public static function runFile(
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustBorrowRewritePass(state);
+		var res = pass.runFileImpl(file);
+		if (state != null) state.lastBorrowRewrittenCount = pass.lastRewrittenCount;
+		return res;
+	}
+
+	public static function syncMutRefCallArgs(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return new RustBorrowRewritePass(state).syncMutRefCallArgsImpl(prog);
+	}
+
+	public static function rewriteLocalBorrows(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustBorrowRewritePass(state);
+		var res = pass.rewriteLocalBorrowsImpl(prog);
+		if (state != null) state.lastLocalBorrowCount = pass.lastLocalBorrowCount;
+		return res;
+	}
+
+	public static function rewriteOptionRefParams(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return new RustBorrowRewritePass(state).rewriteOptionRefParamsImpl(prog);
+	}
+
+	public static function rewriteTraitVecParams(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustBorrowRewritePass(state);
+		var res = pass.rewriteTraitVecParamsImpl(prog);
+		if (state != null) state.lastTraitVecBorrowCount = pass.lastTraitVecBorrowCount;
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		activeTraitMethodNames = collectTraitMethodNames(prog);
@@ -61,7 +121,7 @@ class RustBorrowRewritePass {
 		return rewriteMutRefParams(readOnlyProg);
 	}
 
-	public static function runFile(
+	public function runFileImpl(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var entries:Array<RewriteEntry> = [];
@@ -69,14 +129,14 @@ class RustBorrowRewritePass {
 		return rewriteFile(file, entries);
 	}
 
-	static function isInternalVisibility(vis:TVisibility):Bool {
+	function isInternalVisibility(vis:TVisibility):Bool {
 		return switch (vis) {
 			case TVPrivate | TVInternal | TVPackage: true;
 			case TVPublic: false;
 		};
 	}
 
-	static function isNonCopyCandidateType(ty:TType<RustTyExt>):Bool {
+	function isNonCopyCandidateType(ty:TType<RustTyExt>):Bool {
 		return switch (ty) {
 			case TTyScalar(scalar):
 				switch (scalar) {
@@ -119,7 +179,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function collectFileCandidates(
+	function collectFileCandidates(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
 	):Void {
@@ -130,7 +190,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function collectDeclCandidates(
+	function collectDeclCandidates(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -177,7 +237,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function collectTraitMethodNames(
+	function collectTraitMethodNames(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):Map<String, Bool> {
 		var names:Map<String, Bool> = new Map();
@@ -198,7 +258,7 @@ class RustBorrowRewritePass {
 		return names;
 	}
 
-	static function collectTraitMethodNamesFromDecl(
+	function collectTraitMethodNamesFromDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		names:Map<String, Bool>
 	):Void {
@@ -217,7 +277,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function filterUniquePublicMethodEntries(
+	function filterUniquePublicMethodEntries(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
 	):Array<RewriteEntry> {
@@ -240,7 +300,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function countInstanceMethodsInDecl(
+	function countInstanceMethodsInDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		counts:Map<String, Int>
 	):Void {
@@ -261,7 +321,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function maybeRecordFunc(
+	function maybeRecordFunc(
 		moduleName:String,
 		ownerName:Null<String>,
 		isStatic:Bool,
@@ -300,7 +360,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function isParamDisqualified(
+	function isParamDisqualified(
 		paramName:String,
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Bool {
@@ -312,7 +372,7 @@ class RustBorrowRewritePass {
 		return state.disqualified;
 	}
 
-	static function checkStmts(
+	function checkStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		state:DisqualState
 	):Void {
@@ -323,7 +383,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function checkStmt(
+	function checkStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		state:DisqualState
 	):Void {
@@ -439,7 +499,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function checkExpr(
+	function checkExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		state:DisqualState
 	):Void {
@@ -622,7 +682,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function checkCallArg(
+	function checkCallArg(
 		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		state:DisqualState
 	):Void {
@@ -633,7 +693,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function checkValueMoveOrStore(
+	function checkValueMoveOrStore(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		state:DisqualState
 	):Void {
@@ -672,7 +732,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function isDirectParamIdent(
+	function isDirectParamIdent(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		paramName:String
 	):Bool {
@@ -682,7 +742,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function isConsumingMethod(methodName:String):Bool {
+	function isConsumingMethod(methodName:String):Bool {
 		return switch (methodName) {
 			case "map" | "and_then" | "or_else" | "unwrap" | "unwrap_or" | "unwrap_or_else"
 				| "ok_or" | "ok_or_else" | "into_iter" | "into_vec" | "into_boxed_slice"
@@ -693,7 +753,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function exprRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function exprRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (expr.kind) {
 			case EIdent(name): name;
 			case EField(recv, _): exprRootIdent(recv);
@@ -704,7 +764,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function stmtsMentionIdent(
+	function stmtsMentionIdent(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
 	):Bool {
@@ -718,7 +778,7 @@ class RustBorrowRewritePass {
 		return false;
 	}
 
-	static function stmtMentionsIdent(
+	function stmtMentionsIdent(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -797,7 +857,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function exprMentionsIdent(
+	function exprMentionsIdent(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -892,7 +952,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function exprsMentionIdent(
+	function exprsMentionIdent(
 		exprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
 	):Bool {
@@ -906,7 +966,7 @@ class RustBorrowRewritePass {
 		return false;
 	}
 
-	static function findEntry(
+	function findEntry(
 		entries:Array<RewriteEntry>,
 		moduleName:Null<String>,
 		ownerName:Null<String>,
@@ -926,7 +986,7 @@ class RustBorrowRewritePass {
 		return null;
 	}
 
-	static function findUniqueMethodEntry(
+	function findUniqueMethodEntry(
 		entries:Array<RewriteEntry>,
 		name:String
 	):Null<RewriteEntry> {
@@ -945,7 +1005,7 @@ class RustBorrowRewritePass {
 		return found;
 	}
 
-	static function findFreeFuncEntry(
+	function findFreeFuncEntry(
 		entries:Array<RewriteEntry>,
 		modName:Null<String>,
 		callerModule:String,
@@ -970,7 +1030,7 @@ class RustBorrowRewritePass {
 		return found;
 	}
 
-	static function containsInt(arr:Array<Int>, value:Int):Bool {
+	function containsInt(arr:Array<Int>, value:Int):Bool {
 		var i = 0;
 		while (i < arr.length) {
 			if (arr[i] == value) {
@@ -981,7 +1041,7 @@ class RustBorrowRewritePass {
 		return false;
 	}
 
-	static function rewriteFile(
+	function rewriteFile(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
@@ -1002,7 +1062,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -1126,7 +1186,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteField(
+	function rewriteField(
 		field:TField<RustStmtExt, RustExprExt, RustTyExt>,
 		moduleName:String,
 		entries:Array<RewriteEntry>
@@ -1142,7 +1202,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entry:Null<RewriteEntry>,
 		moduleName:String,
@@ -1181,7 +1241,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteStmts(
+	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		moduleName:String,
 		entries:Array<RewriteEntry>
@@ -1195,7 +1255,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		moduleName:String,
 		entries:Array<RewriteEntry>
@@ -1302,7 +1362,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteExpr(
+	function rewriteExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		moduleName:String,
 		entries:Array<RewriteEntry>
@@ -1382,7 +1442,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteExtExpr(
+	function rewriteExtExpr(
 		ext:RustExprExt,
 		moduleName:String,
 		entries:Array<RewriteEntry>
@@ -1488,7 +1548,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteExprs(
+	function rewriteExprs(
 		exprs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		moduleName:String,
 		entries:Array<RewriteEntry>
@@ -1502,7 +1562,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function rewriteCallArgs(
+	function rewriteCallArgs(
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		entry:Null<RewriteEntry>,
 		moduleName:String,
@@ -1522,7 +1582,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function borrowArg(
+	function borrowArg(
 		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (arg.kind) {
@@ -1543,7 +1603,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function isMutRefCandidateType(ty:TType<RustTyExt>):Bool {
+	function isMutRefCandidateType(ty:TType<RustTyExt>):Bool {
 		return switch (ty) {
 			case TTyArray(_, _): true;
 			case TTyNullable(inner): isMutRefCandidateType(inner);
@@ -1558,7 +1618,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function rewriteMutRefParams(
+	function rewriteMutRefParams(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var entries:Array<RewriteEntry> = [];
@@ -1625,7 +1685,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function mutEntriesCount(entries:Array<RewriteEntry>):Int {
+	function mutEntriesCount(entries:Array<RewriteEntry>):Int {
 		var total = 0;
 		for (e in entries) {
 			total = total + e.rewrittenParams.length;
@@ -1633,7 +1693,7 @@ class RustBorrowRewritePass {
 		return total;
 	}
 
-	static function collectMutRefDecl(
+	function collectMutRefDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -1660,7 +1720,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function maybeRecordMutRefFunc(
+	function maybeRecordMutRefFunc(
 		moduleName:String,
 		ownerName:Null<String>,
 		isStatic:Bool,
@@ -1692,7 +1752,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function filterMutRefDecl(
+	function filterMutRefDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -1735,7 +1795,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function filterMutRefFunc(
+	function filterMutRefFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entry:RewriteEntry,
 		moduleName:String,
@@ -1764,7 +1824,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function isMutRefParamValid(
+	function isMutRefParamValid(
 		paramName:String,
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		moduleName:String,
@@ -2017,7 +2077,7 @@ class RustBorrowRewritePass {
 		return ok;
 	}
 
-	static function applyMutRefDecl(
+	function applyMutRefDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>,
@@ -2066,7 +2126,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function applyMutRefFunc(
+	function applyMutRefFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entry:Null<RewriteEntry>,
 		moduleName:String,
@@ -2275,7 +2335,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function exprIsMutTargetOfIdent(
+	function exprIsMutTargetOfIdent(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -2295,7 +2355,7 @@ class RustBorrowRewritePass {
 		return false;
 	}
 
-	static function exprMutRefBorrowsIdent(
+	function exprMutRefBorrowsIdent(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -2349,7 +2409,7 @@ class RustBorrowRewritePass {
 				var found = switch (target) {
 					case TCTMethod(r, mn):
 						exprMutRefBorrowsIdent(r, name) || (
-							RustMutInferPass.isAnyMutSelfMethodName(mn)
+							RustMutInferPass.isAnyMutSelfMethodName(mn, passState.mutSelfMethods)
 							&& exprIsMutTargetOfIdent(r, name)
 						);
 					case TCTClosure(c): exprMutRefBorrowsIdent(c, name);
@@ -2375,7 +2435,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function stmtsMutRefBorrowIdent(
+	function stmtsMutRefBorrowIdent(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
 	):Bool {
@@ -2417,7 +2477,7 @@ class RustBorrowRewritePass {
 		return false;
 	}
 
-	static function upgradeImmutRefParamsInFn(
+	function upgradeImmutRefParamsInFn(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):{ fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>, changed:Bool } {
 		if (fn.body == null) return { fn: fn, changed: false };
@@ -2459,7 +2519,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function upgradeImmutRefParamsInDecl(
+	function upgradeImmutRefParamsInDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):{ decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>, changed:Bool } {
 		return switch (decl) {
@@ -2487,7 +2547,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	public static function syncMutRefCallArgs(
+	public function syncMutRefCallArgsImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var curFiles = prog.files;
@@ -2555,7 +2615,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function collectExistingMutRefDecl(
+	function collectExistingMutRefDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -2599,7 +2659,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function wrapMutRefArg(
+	function wrapMutRefArg(
 		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		mutRefNames:Array<String>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -2634,9 +2694,9 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	public static var lastLocalBorrowCount:Int = 0;
+	public var lastLocalBorrowCount:Int = 0;
 
-	public static function rewriteLocalBorrows(
+	public function rewriteLocalBorrowsImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		lastLocalBorrowCount = 0;
@@ -2667,7 +2727,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbRewriteDecl(
+	function lbRewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
@@ -2710,7 +2770,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbRewriteFunc(
+	function lbRewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) return fn;
@@ -2733,7 +2793,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbIsEligibleType(ty:Null<TType<RustTyExt>>):Bool {
+	function lbIsEligibleType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyScalar(TSString | TSBytes): true;
@@ -2743,7 +2803,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbUnwrapClone(
+	function lbUnwrapClone(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (e.kind) {
@@ -2752,13 +2812,13 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbPurePlaceRoot(
+	function lbPurePlaceRoot(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n):
-				if (brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists(n)
-					|| brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(n)) {
+				if (passState.lazyLockStatics.exists(n)
+					|| passState.threadLocalStatics.exists(n)) {
 					null;
 				} else {
 					n;
@@ -2774,7 +2834,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbIsReadOnlyMethod(m:String):Bool {
+	function lbIsReadOnlyMethod(m:String):Bool {
 		return switch (m) {
 			case "len" | "size" | "is_empty" | "is_some" | "is_none"
 				| "has" | "get" | "at" | "key_at" | "value_at"
@@ -2787,7 +2847,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbIsRootMutatedInStmts(
+	function lbIsRootMutatedInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		root:String
 	):Bool {
@@ -2797,7 +2857,7 @@ class RustBorrowRewritePass {
 		return false;
 	}
 
-	static function lbIsBareRootMove(
+	function lbIsBareRootMove(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		root:String
 	):Bool {
@@ -2807,7 +2867,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbIsRootMutatedInStmt(
+	function lbIsRootMutatedInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		root:String
 	):Bool {
@@ -2849,7 +2909,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbIsRootMutatedInExpr(
+	function lbIsRootMutatedInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		root:String
 	):Bool {
@@ -2920,7 +2980,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbIsLocalDisqualifiedInStmts(
+	function lbIsLocalDisqualifiedInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
 	):Bool {
@@ -2934,7 +2994,7 @@ class RustBorrowRewritePass {
 		return state.disqualified;
 	}
 
-	static function lbHasBareCloneInStmt(
+	function lbHasBareCloneInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -2981,7 +3041,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbHasBareCloneInExpr(
+	function lbHasBareCloneInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String
 	):Bool {
@@ -3047,7 +3107,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbRewriteStmts(
+	function lbRewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		inScope:Map<String, Bool>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -3136,7 +3196,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function lbRewriteExpr(
+	function lbRewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		inScope:Map<String, Bool>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -3186,7 +3246,7 @@ class RustBorrowRewritePass {
 		return { kind: kind, ty: e.ty, span: e.span };
 	}
 
-	static function lbRewriteBorrowUsesInStmts(
+	function lbRewriteBorrowUsesInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String,
 		refTy:TType<RustTyExt>
@@ -3208,7 +3268,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function lbRewriteBorrowUsesInStmt(
+	function lbRewriteBorrowUsesInStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		refTy:TType<RustTyExt>
@@ -3256,7 +3316,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function lbRewriteBorrowUsesInExpr(
+	function lbRewriteBorrowUsesInExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		refTy:TType<RustTyExt>
@@ -3369,7 +3429,7 @@ class RustBorrowRewritePass {
 	 * Inside the callee, strips redundant `(*p).clone()` / `*p` / `p.clone()` in
 	 * `match` / `let ... else` scrutinees since `Option<&T>` is `Copy`.
 	 */
-	public static function rewriteOptionRefParams(
+	public function rewriteOptionRefParamsImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var entries:Array<RewriteEntry> = [];
@@ -3430,7 +3490,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orOptionRefInner(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
+	function orOptionRefInner(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
 		if (ty == null) {
 			return null;
 		}
@@ -3442,7 +3502,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orCollectDecl(
+	function orCollectDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -3467,7 +3527,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function orMaybeRecordFunc(
+	function orMaybeRecordFunc(
 		moduleName:String,
 		ownerName:Null<String>,
 		isStatic:Bool,
@@ -3499,7 +3559,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function orFilterDecl(
+	function orFilterDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -3530,7 +3590,7 @@ class RustBorrowRewritePass {
 		return changed;
 	}
 
-	static function orFilterFunc(
+	function orFilterFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entry:RewriteEntry,
 		moduleName:String,
@@ -3555,7 +3615,7 @@ class RustBorrowRewritePass {
 		return removed;
 	}
 
-	static function orPatternBinds(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function orPatternBinds(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (pat) {
 			case PBind(bn, _): bn == name;
 			case PEnum(_, _, args):
@@ -3578,7 +3638,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orPatternBoundNames(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
+	function orPatternBoundNames(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
 		switch (pat) {
 			case PBind(n, _):
 				if (n != "_" && out.indexOf(n) < 0) out.push(n);
@@ -3590,7 +3650,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function orExprAllowsBorrowedBinding(
+	function orExprAllowsBorrowedBinding(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		bound:String
 	):Bool {
@@ -3599,7 +3659,7 @@ class RustBorrowRewritePass {
 				n != bound;
 			case ECall(TCTMethod(recv, mn), args):
 				var recvOk = switch (recv.kind) {
-					case EIdent(n) if (n == bound): !brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(mn);
+					case EIdent(n) if (n == bound): !brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(mn, passState.mutSelfMethods);
 					case _: orExprAllowsBorrowedBinding(recv, bound);
 				};
 				if (!recvOk) return false;
@@ -3685,7 +3745,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orStmtsAllowBorrowedBinding(
+	function orStmtsAllowBorrowedBinding(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		bound:String
 	):Bool {
@@ -3734,7 +3794,7 @@ class RustBorrowRewritePass {
 		return true;
 	}
 
-	static function orIsParamOrUnwrappedScrutinee(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function orIsParamOrUnwrappedScrutinee(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n == name;
 			case EExt(REDeref(inner)) | EExt(REClone(inner)):
@@ -3744,7 +3804,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orStmtsAllowOptionRef(
+	function orStmtsAllowOptionRef(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String,
 		moduleName:String,
@@ -3763,7 +3823,7 @@ class RustBorrowRewritePass {
 		return true;
 	}
 
-	static function orStmtAllowsOptionRef(
+	function orStmtAllowsOptionRef(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		moduleName:String,
@@ -3852,7 +3912,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orCheckCallArgs(
+	function orCheckCallArgs(
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		entry:Null<RewriteEntry>,
 		name:String,
@@ -3870,7 +3930,7 @@ class RustBorrowRewritePass {
 		return true;
 	}
 
-	static function orExprAllowsOptionRef(
+	function orExprAllowsOptionRef(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		moduleName:String,
@@ -4001,7 +4061,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orRewriteDecl(
+	function orRewriteDecl(
 		moduleName:String,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Array<RewriteEntry>
@@ -4074,7 +4134,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orRewriteFunc(
+	function orRewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entry:Null<RewriteEntry>,
 		moduleName:String,
@@ -4107,7 +4167,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orUnwrapScrutinee(
+	function orUnwrapScrutinee(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		optRefParams:Array<String>
 	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -4125,7 +4185,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orShadowNames(names:Array<String>, pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
+	function orShadowNames(names:Array<String>, pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Array<String> {
 		if (names == null || names.length == 0) return names;
 		var next:Array<String> = [];
 		for (n in names) {
@@ -4134,7 +4194,7 @@ class RustBorrowRewritePass {
 		return next;
 	}
 
-	static function orAddBorrowed(
+	function orAddBorrowed(
 		existing:Array<String>,
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>
 	):Array<String> {
@@ -4148,7 +4208,7 @@ class RustBorrowRewritePass {
 		return next;
 	}
 
-	static function orIsOptRefIdent(
+	function orIsOptRefIdent(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		optRefParams:Array<String>
 	):Bool {
@@ -4158,7 +4218,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orRewriteOptionArg(
+	function orRewriteOptionArg(
 		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		moduleName:String,
 		entries:Array<RewriteEntry>,
@@ -4193,7 +4253,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function orBorrowOptionInner(
+	function orBorrowOptionInner(
 		val:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (val.kind) {
@@ -4211,7 +4271,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orRewriteStmts(
+	function orRewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		moduleName:String,
 		entries:Array<RewriteEntry>,
@@ -4244,7 +4304,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function orRewriteStmt(
+	function orRewriteStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		moduleName:String,
 		entries:Array<RewriteEntry>,
@@ -4315,7 +4375,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function orRewriteCallArgs(
+	function orRewriteCallArgs(
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		entry:Null<RewriteEntry>,
 		moduleName:String,
@@ -4336,7 +4396,7 @@ class RustBorrowRewritePass {
 		return out;
 	}
 
-	static function orRewriteExpr(
+	function orRewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		moduleName:String,
 		entries:Array<RewriteEntry>,
@@ -4446,9 +4506,9 @@ class RustBorrowRewritePass {
 
 	// ---- Closed-world trait method Vec<T> parameter borrowing ----
 
-	public static var lastTraitVecBorrowCount:Int = 0;
+	public var lastTraitVecBorrowCount:Int = 0;
 
-	public static function rewriteTraitVecParams(
+	public function rewriteTraitVecParamsImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		lastTraitVecBorrowCount = 0;
@@ -4565,7 +4625,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function tvCollectDecl(
+	function tvCollectDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		traitDefs:Map<String, TInterfaceDecl<RustStmtExt, RustExprExt, RustTyExt>>,
 		traitImpls:Map<String, Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>>,
@@ -4606,7 +4666,7 @@ class RustBorrowRewritePass {
 		}
 	}
 
-	static function tvRewriteDecl(
+	function tvRewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Map<String, {
 			traitName:String,
@@ -4688,7 +4748,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function tvRewriteTraitSig(
+	function tvRewriteTraitSig(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		rewrittenParams:Array<Int>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
@@ -4726,7 +4786,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function tvRewriteTraitImplMethod(
+	function tvRewriteTraitImplMethod(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		rewrittenParams:Array<Int>,
 		origTys:Map<Int, TType<RustTyExt>>,
@@ -4799,7 +4859,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function tvRewriteFuncCalls(
+	function tvRewriteFuncCalls(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Map<String, {
 			traitName:String,
@@ -4823,7 +4883,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function tvRewriteStmts(
+	function tvRewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		entries:Map<String, {
 			traitName:String,
@@ -4836,7 +4896,7 @@ class RustBorrowRewritePass {
 		return [for (s in stmts) tvRewriteStmt(s, entries, borrowedNames)];
 	}
 
-	static function tvRewriteStmt(
+	function tvRewriteStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Map<String, {
 			traitName:String,
@@ -4903,7 +4963,7 @@ class RustBorrowRewritePass {
 		};
 	}
 
-	static function tvRewriteExpr(
+	function tvRewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		entries:Map<String, {
 			traitName:String,

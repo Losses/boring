@@ -6,6 +6,18 @@ import beep.TyperSymbols;
 import beep.Typer;
 
 /**
+ * Normalized pattern cell for Maranget-style matrix exhaustiveness checking.
+ */
+enum PatCell {
+	PCWild;
+	PCBool(val:Bool);
+	PCLit(key:String);
+	PCTuple(items:Array<PatCell>);
+	PCVariant(name:String, args:Array<PatCell>, namedKeys:Array<String>, namedVals:Array<PatCell>);
+	PCOr(left:PatCell, right:PatCell);
+}
+
+/**
  * Pure Beep nominal/anonymous record, enum, declOrder, origin-tag,
  * canonicalization, host-boundary, and Eq-degradation checking (WU-11).
  *
@@ -574,118 +586,526 @@ class TyperRecords {
 	):Void {
 		if (!ts.isEnum) return;
 		var validVariants = new HashMap<String, Bool>();
+		var topVariantNames:Array<String> = [];
 		var vIdx = 0;
 		while (vIdx < ts.variants.length) {
-			validVariants.set(ts.variants[vIdx].name, true);
+			var vn = ts.variants[vIdx].name;
+			validVariants.set(vn, true);
+			topVariantNames.push(vn);
 			vIdx = vIdx + 1;
 		}
-		var covered = new HashMap<String, Bool>();
-		var hasCatchAll = false;
+		var coveredMatrix:Array<Array<PatCell>> = [];
 		var i = 0;
 		while (i < arms.length) {
 			var arm = arms[i];
 			var isGuarded = arm.guard != null;
-			if (hasCatchAll) {
+			validatePatternVariants(ts.name, arm.pattern, true, validVariants, errors);
+			var cell = normalizePattern(arm.pattern, true, validVariants);
+			var q:Array<PatCell> = [cell];
+			if (!isPatternUseful(coveredMatrix, q, topVariantNames)) {
 				errors.push({
 					kind: TEUnreachableMatchArm,
-					message: "unreachable match arm on enum '" + ts.name + "' (previous catch-all arm already matches all values)",
+					message: "unreachable/duplicate match arm on enum '" + ts.name + "'",
 					span: arm.span
 				});
-			} else if (collectPatternCoverage(ts.name, arm.pattern, isGuarded, false, validVariants, covered, errors)) {
-				if (!isGuarded) hasCatchAll = true;
+			} else if (!isGuarded) {
+				coveredMatrix.push(q);
 			}
 			i = i + 1;
 		}
-		if (!hasCatchAll) {
-			var missing:Array<String> = [];
-			var j = 0;
-			while (j < ts.variants.length) {
-				var vName = ts.variants[j].name;
-				if (!covered.exists(vName)) {
-					missing.push(vName);
-				}
-				j = j + 1;
-			}
+		var wildQuery:Array<PatCell> = [PCWild];
+		if (isPatternUseful(coveredMatrix, wildQuery, topVariantNames)) {
+			var missing = findMissingTopVariants(coveredMatrix, topVariantNames);
 			if (missing.length > 0) {
 				errors.push({
 					kind: TENonExhaustiveMatch,
 					message: "non-exhaustive match on enum '" + ts.name + "'; missing variant(s): " + missing.join(", "),
 					span: span
 				});
+			} else {
+				errors.push({
+					kind: TENonExhaustiveMatch,
+					message: "non-exhaustive match on enum '" + ts.name + "'; uncovered payload pattern(s)",
+					span: span
+				});
 			}
 		}
 	}
 
-	static function collectPatternCoverage(
+	static function validatePatternVariants(
 		enumName:String,
 		pat:Pattern,
-		isGuarded:Bool,
-		priorCatchAll:Bool,
+		isTopLevel:Bool,
 		validVariants:HashMap<String, Bool>,
-		covered:HashMap<String, Bool>,
 		errors:Array<BeepTypeError>
-	):Bool {
-		return switch (pat) {
-			case PWildcard(sp):
-				if (priorCatchAll) {
-					errors.push({
-						kind: TEUnreachableMatchArm,
-						message: "unreachable wildcard pattern on enum '" + enumName + "'",
-						span: sp
-					});
-				}
-				true;
-			case PIdent(name, sp):
-				// A bare identifier that matches a known variant name covers that variant;
-				// otherwise it acts as a catch-all binding.
-				if (validVariants.exists(name)) {
-					if (priorCatchAll || covered.exists(name)) {
-						errors.push({
-							kind: TEUnreachableMatchArm,
-							message: "unreachable/duplicate variant pattern '" + name + "' on enum '" + enumName + "'",
-							span: sp
-						});
-					} else if (!isGuarded) {
-						covered.set(name, true);
-					}
-					false;
-				} else {
-					if (priorCatchAll) {
-						errors.push({
-							kind: TEUnreachableMatchArm,
-							message: "unreachable catch-all binding '" + name + "' on enum '" + enumName + "'",
-							span: sp
-						});
-					}
-					true;
-				}
-			case PVariant(path, _, _, sp):
+	):Void {
+		switch (pat) {
+			case PVariant(path, args, named, sp):
 				var vName = path.length > 0 ? path[path.length - 1] : "";
-				if (vName.length > 0 && !validVariants.exists(vName)) {
+				if (isTopLevel && vName.length > 0 && !validVariants.exists(vName)) {
 					errors.push({
 						kind: TEUnknownVariant,
 						message: "unknown variant '" + vName + "' for enum '" + enumName + "'",
 						span: sp
 					});
-				} else if (vName.length > 0) {
-					if (priorCatchAll || covered.exists(vName)) {
-						errors.push({
-							kind: TEUnreachableMatchArm,
-							message: "unreachable/duplicate variant pattern '" + vName + "' on enum '" + enumName + "'",
-							span: sp
-						});
-					} else if (!isGuarded) {
-						covered.set(vName, true);
+				}
+				var ai = 0;
+				while (ai < args.length) {
+					validatePatternVariants(enumName, args[ai], false, validVariants, errors);
+					ai = ai + 1;
+				}
+				var ni = 0;
+				while (ni < named.length) {
+					var np = named[ni].pat;
+					if (np != null) {
+						validatePatternVariants(enumName, np, false, validVariants, errors);
+					}
+					ni = ni + 1;
+				}
+			case POr(left, right, _):
+				validatePatternVariants(enumName, left, isTopLevel, validVariants, errors);
+				validatePatternVariants(enumName, right, isTopLevel, validVariants, errors);
+			case PTuple(items, _):
+				var ti = 0;
+				while (ti < items.length) {
+					validatePatternVariants(enumName, items[ti], false, validVariants, errors);
+					ti = ti + 1;
+				}
+			case PRecord(_, fields, _, _):
+				var fi = 0;
+				while (fi < fields.length) {
+					var fp = fields[fi].pat;
+					if (fp != null) {
+						validatePatternVariants(enumName, fp, false, validVariants, errors);
+					}
+					fi = fi + 1;
+				}
+			case PWildcard(_) | PIdent(_, _) | PLit(_, _):
+		}
+	}
+
+	static function normalizePattern(pat:Pattern, isTopLevel:Bool, validVariants:HashMap<String, Bool>):PatCell {
+		return switch (pat) {
+			case PWildcard(_):
+				PCWild;
+			case PIdent(name, _):
+				if (isTopLevel && validVariants.exists(name)) {
+					PCVariant(name, [], [], []);
+				} else {
+					PCWild;
+				}
+			case PLit(expr, _):
+				switch (expr) {
+					case EBool(b, _): PCBool(b);
+					case EInt(v, _, _): PCLit("int:" + v);
+					case EFloat(v, _, _): PCLit("float:" + v);
+					case EString(v, _, _): PCLit("str:" + v);
+					default: PCLit("other");
+				}
+			case PTuple(items, _):
+				var normItems:Array<PatCell> = [];
+				var i = 0;
+				while (i < items.length) {
+					normItems.push(normalizePattern(items[i], false, validVariants));
+					i = i + 1;
+				}
+				PCTuple(normItems);
+			case PVariant(path, args, named, _):
+				var vName = path.length > 0 ? path[path.length - 1] : "";
+				var normArgs:Array<PatCell> = [];
+				var ai = 0;
+				while (ai < args.length) {
+					normArgs.push(normalizePattern(args[ai], false, validVariants));
+					ai = ai + 1;
+				}
+				var namedKeys:Array<String> = [];
+				var namedVals:Array<PatCell> = [];
+				var ni = 0;
+				while (ni < named.length) {
+					var f = named[ni];
+					var fp = f.pat;
+					namedKeys.push(f.name);
+					namedVals.push(fp == null ? PCWild : normalizePattern(fp, false, validVariants));
+					ni = ni + 1;
+				}
+				PCVariant(vName, normArgs, namedKeys, namedVals);
+			case PRecord(_, fields, _, _):
+				var rKeys:Array<String> = [];
+				var rVals:Array<PatCell> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					var rf = fields[fi];
+					var rfp = rf.pat;
+					rKeys.push(rf.name);
+					rVals.push(rfp == null ? PCWild : normalizePattern(rfp, false, validVariants));
+					fi = fi + 1;
+				}
+				PCVariant("$record", [], rKeys, rVals);
+			case POr(left, right, _):
+				PCOr(
+					normalizePattern(left, isTopLevel, validVariants),
+					normalizePattern(right, isTopLevel, validVariants)
+				);
+		};
+	}
+
+	static function collectHeadNames(matrix:Array<Array<PatCell>>, seen:HashMap<String, Bool>, out:Array<String>):Void {
+		var i = 0;
+		while (i < matrix.length) {
+			var row = matrix[i];
+			if (row.length > 0) {
+				collectCellHeadNames(row[0], seen, out);
+			}
+			i = i + 1;
+		}
+	}
+
+	static function collectCellHeadNames(cell:PatCell, seen:HashMap<String, Bool>, out:Array<String>):Void {
+		switch (cell) {
+			case PCWild:
+			case PCBool(b):
+				var k = b ? "$bool:true" : "$bool:false";
+				if (!seen.exists(k)) {
+					seen.set(k, true);
+					out.push(k);
+				}
+			case PCLit(k):
+				var lk = "$lit:" + k;
+				if (!seen.exists(lk)) {
+					seen.set(lk, true);
+					out.push(lk);
+				}
+			case PCTuple(items):
+				var tk = "$tuple:" + items.length;
+				if (!seen.exists(tk)) {
+					seen.set(tk, true);
+					out.push(tk);
+				}
+			case PCVariant(name, _, _, _):
+				var vk = "v:" + name;
+				if (!seen.exists(vk)) {
+					seen.set(vk, true);
+					out.push(vk);
+				}
+			case PCOr(l, r):
+				collectCellHeadNames(l, seen, out);
+				collectCellHeadNames(r, seen, out);
+		}
+	}
+
+	static function lookupNamedCell(keys:Array<String>, vals:Array<PatCell>, name:String):PatCell {
+		var i = 0;
+		while (i < keys.length) {
+			if (keys[i] == name) return vals[i];
+			i = i + 1;
+		}
+		return PCWild;
+	}
+
+	static function scanShapeCell(
+		c:PatCell,
+		vName:String,
+		keySeen:HashMap<String, Bool>,
+		namedKeys:Array<String>,
+		curArity:Int
+	):Int {
+		return switch (c) {
+			case PCVariant(n, args, nk, _):
+				var nextArity = curArity;
+				if (n == vName) {
+					if (args.length > nextArity) nextArity = args.length;
+					var ki = 0;
+					while (ki < nk.length) {
+						if (!keySeen.exists(nk[ki])) {
+							keySeen.set(nk[ki], true);
+							namedKeys.push(nk[ki]);
+						}
+						ki = ki + 1;
 					}
 				}
-				false;
-			case POr(left, right, _):
-				var lAll = collectPatternCoverage(enumName, left, isGuarded, priorCatchAll, validVariants, covered, errors);
-				var rAll = collectPatternCoverage(enumName, right, isGuarded, priorCatchAll || lAll, validVariants, covered, errors);
-				lAll || rAll;
+				nextArity;
+			case PCOr(l, r):
+				var a1 = scanShapeCell(l, vName, keySeen, namedKeys, curArity);
+				scanShapeCell(r, vName, keySeen, namedKeys, a1);
 			default:
-				false;
+				curArity;
 		};
+	}
+
+	static function collectVariantShape(
+		matrix:Array<Array<PatCell>>,
+		extra:Null<PatCell>,
+		vName:String
+	):{posArity:Int, namedKeys:Array<String>} {
+		var posArity = 0;
+		var keySeen = new HashMap<String, Bool>();
+		var namedKeys:Array<String> = [];
+		var i = 0;
+		while (i < matrix.length) {
+			var row = matrix[i];
+			if (row.length > 0) {
+				posArity = scanShapeCell(row[0], vName, keySeen, namedKeys, posArity);
+			}
+			i = i + 1;
+		}
+		if (extra != null) {
+			posArity = scanShapeCell(extra, vName, keySeen, namedKeys, posArity);
+		}
+		return {posArity: posArity, namedKeys: namedKeys};
+	}
+
+	static function makeWilds(n:Int):Array<PatCell> {
+		var out:Array<PatCell> = [];
+		var i = 0;
+		while (i < n) {
+			out.push(PCWild);
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function concatCells(a:Array<PatCell>, b:Array<PatCell>):Array<PatCell> {
+		var out:Array<PatCell> = [];
+		var i = 0;
+		while (i < a.length) {
+			out.push(a[i]);
+			i = i + 1;
+		}
+		var j = 0;
+		while (j < b.length) {
+			out.push(b[j]);
+			j = j + 1;
+		}
+		return out;
+	}
+
+	static function expandVariantPayload(
+		args:Array<PatCell>,
+		nk:Array<String>,
+		nv:Array<PatCell>,
+		posArity:Int,
+		namedKeys:Array<String>
+	):Array<PatCell> {
+		var out:Array<PatCell> = [];
+		var i = 0;
+		while (i < posArity) {
+			out.push(i < args.length ? args[i] : PCWild);
+			i = i + 1;
+		}
+		var j = 0;
+		while (j < namedKeys.length) {
+			out.push(lookupNamedCell(nk, nv, namedKeys[j]));
+			j = j + 1;
+		}
+		return out;
+	}
+
+	static function sliceFrom(arr:Array<PatCell>, start:Int):Array<PatCell> {
+		var out:Array<PatCell> = [];
+		var i = start;
+		while (i < arr.length) {
+			out.push(arr[i]);
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function specializeCell(
+		cell:PatCell,
+		rest:Array<PatCell>,
+		headKey:String,
+		posArity:Int,
+		namedKeys:Array<String>,
+		out:Array<Array<PatCell>>
+	):Void {
+		switch (cell) {
+			case PCOr(l, r):
+				specializeCell(l, rest, headKey, posArity, namedKeys, out);
+				specializeCell(r, rest, headKey, posArity, namedKeys, out);
+			case PCWild:
+				var payloadWidth = posArity + namedKeys.length;
+				out.push(concatCells(makeWilds(payloadWidth), rest));
+			case PCBool(b):
+				var bk = b ? "$bool:true" : "$bool:false";
+				if (bk == headKey) out.push(rest);
+			case PCLit(k):
+				if ("$lit:" + k == headKey) out.push(rest);
+			case PCTuple(items):
+				if ("$tuple:" + items.length == headKey) {
+					out.push(concatCells(items, rest));
+				}
+			case PCVariant(n, args, nk, nv):
+				if ("v:" + n == headKey) {
+					var payload = expandVariantPayload(args, nk, nv, posArity, namedKeys);
+					out.push(concatCells(payload, rest));
+				}
+		}
+	}
+
+	static function specializeMatrix(
+		matrix:Array<Array<PatCell>>,
+		headKey:String,
+		posArity:Int,
+		namedKeys:Array<String>
+	):Array<Array<PatCell>> {
+		var out:Array<Array<PatCell>> = [];
+		var i = 0;
+		while (i < matrix.length) {
+			var row = matrix[i];
+			if (row.length > 0) {
+				specializeCell(row[0], sliceFrom(row, 1), headKey, posArity, namedKeys, out);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function defaultCell(cell:PatCell, rest:Array<PatCell>, out:Array<Array<PatCell>>):Void {
+		switch (cell) {
+			case PCWild:
+				out.push(rest);
+			case PCOr(l, r):
+				defaultCell(l, rest, out);
+				defaultCell(r, rest, out);
+			case PCBool(_) | PCLit(_) | PCTuple(_) | PCVariant(_, _, _, _):
+		}
+	}
+
+	static function defaultMatrix(matrix:Array<Array<PatCell>>):Array<Array<PatCell>> {
+		var out:Array<Array<PatCell>> = [];
+		var i = 0;
+		while (i < matrix.length) {
+			var row = matrix[i];
+			if (row.length > 0) {
+				defaultCell(row[0], sliceFrom(row, 1), out);
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function inferCompleteDomain(headKeys:Array<String>, topVariantNames:Null<Array<String>>):Null<Array<String>> {
+		if (topVariantNames != null && topVariantNames.length > 0) {
+			var dom:Array<String> = [];
+			var i = 0;
+			while (i < topVariantNames.length) {
+				dom.push("v:" + topVariantNames[i]);
+				i = i + 1;
+			}
+			return dom;
+		}
+		if (headKeys.length == 0) return null;
+		var hasBool = false;
+		var hasSome = false;
+		var hasNone = false;
+		var hasOk = false;
+		var hasErr = false;
+		var hasTuple = false;
+		var hasRecord = false;
+		var i = 0;
+		while (i < headKeys.length) {
+			var k = headKeys[i];
+			if (k == "$bool:true" || k == "$bool:false") hasBool = true;
+			else if (k == "v:Some") hasSome = true;
+			else if (k == "v:None") hasNone = true;
+			else if (k == "v:Ok") hasOk = true;
+			else if (k == "v:Err") hasErr = true;
+			else if (StringTools.startsWith(k, "$tuple:")) hasTuple = true;
+			else if (k == "v:$record") hasRecord = true;
+			i = i + 1;
+		}
+		if (hasBool && headKeys.length >= 2) return ["$bool:true", "$bool:false"];
+		if (hasSome && hasNone) return ["v:Some", "v:None"];
+		if (hasOk && hasErr) return ["v:Ok", "v:Err"];
+		if (hasTuple && headKeys.length == 1) return [headKeys[0]];
+		if (hasRecord && headKeys.length == 1) return ["v:$record"];
+		return null;
+	}
+
+	static function isPatternUseful(
+		matrix:Array<Array<PatCell>>,
+		q:Array<PatCell>,
+		topVariantNames:Null<Array<String>>
+	):Bool {
+		if (matrix.length == 0) return true;
+		if (q.length == 0) return false;
+		var q0 = q[0];
+		var qRest = sliceFrom(q, 1);
+		return switch (q0) {
+			case PCOr(l, r):
+				isPatternUseful(matrix, concatCells([l], qRest), topVariantNames)
+				|| isPatternUseful(matrix, concatCells([r], qRest), topVariantNames);
+			case PCBool(b):
+				var bk = b ? "$bool:true" : "$bool:false";
+				isPatternUseful(specializeMatrix(matrix, bk, 0, []), qRest, null);
+			case PCLit(k):
+				isPatternUseful(specializeMatrix(matrix, "$lit:" + k, 0, []), qRest, null);
+			case PCTuple(items):
+				var tk = "$tuple:" + items.length;
+				isPatternUseful(specializeMatrix(matrix, tk, items.length, []), concatCells(items, qRest), null);
+			case PCVariant(name, args, nk, nv):
+				var shape = collectVariantShape(matrix, q0, name);
+				var spec = specializeMatrix(matrix, "v:" + name, shape.posArity, shape.namedKeys);
+				var payload = expandVariantPayload(args, nk, nv, shape.posArity, shape.namedKeys);
+				isPatternUseful(spec, concatCells(payload, qRest), null);
+			case PCWild:
+				var seen = new HashMap<String, Bool>();
+				var headKeys:Array<String> = [];
+				collectHeadNames(matrix, seen, headKeys);
+				var dom = inferCompleteDomain(headKeys, topVariantNames);
+				if (dom != null) {
+					var allPresent = true;
+					var di = 0;
+					while (di < dom.length) {
+						if (!seen.exists(dom[di])) {
+							allPresent = false;
+							break;
+						}
+						di = di + 1;
+					}
+					if (allPresent) {
+						var k = 0;
+						while (k < dom.length) {
+							var hk = dom[k];
+							var posArity = 0;
+							var namedKeys:Array<String> = [];
+							if (StringTools.startsWith(hk, "v:")) {
+								var vName = hk.substr(2);
+								var shape = collectVariantShape(matrix, null, vName);
+								posArity = shape.posArity;
+								namedKeys = shape.namedKeys;
+							} else if (StringTools.startsWith(hk, "$tuple:")) {
+								var parsed = Std.parseInt(hk.substr(7));
+								posArity = parsed == null ? 0 : parsed;
+							}
+							var spec = specializeMatrix(matrix, hk, posArity, namedKeys);
+							var wildPayload = makeWilds(posArity + namedKeys.length);
+							if (isPatternUseful(spec, concatCells(wildPayload, qRest), null)) {
+								return true;
+							}
+							k = k + 1;
+						}
+						return false;
+					}
+				}
+				isPatternUseful(defaultMatrix(matrix), qRest, null);
+		};
+	}
+
+	static function findMissingTopVariants(matrix:Array<Array<PatCell>>, topVariantNames:Array<String>):Array<String> {
+		var missing:Array<String> = [];
+		var i = 0;
+		while (i < topVariantNames.length) {
+			var vName = topVariantNames[i];
+			var shape = collectVariantShape(matrix, null, vName);
+			var spec = specializeMatrix(matrix, "v:" + vName, shape.posArity, shape.namedKeys);
+			var wildPayload = makeWilds(shape.posArity + shape.namedKeys.length);
+			if (isPatternUseful(spec, wildPayload, null)) {
+				missing.push(vName);
+			}
+			i = i + 1;
+		}
+		return missing;
 	}
 
 	/**

@@ -23,9 +23,21 @@ private typedef SharedCellEntry = {
  *   (or contained in a struct that is cloned before mutation)
  */
 class RustSharedCellPass {
-	public static var lastWrappedCount:Int = 0;
+	public var lastWrappedCount:Int = 0;
+
+	public function new() {}
 
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustSharedCellPass();
+		var res = pass.runImpl(prog);
+		if (state != null) state.lastSharedCellWrappedCount = pass.lastWrappedCount;
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var cells = collectSharedCellClasses(prog);
@@ -48,7 +60,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function hasCell(cells:Array<SharedCellEntry>, className:String, fieldName:String):Bool {
+	function hasCell(cells:Array<SharedCellEntry>, className:String, fieldName:String):Bool {
 		var i = 0;
 		while (i < cells.length) {
 			if (cells[i].className == className && cells[i].fieldName == fieldName) {
@@ -59,7 +71,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function unwrapRefTypeName(ty:Null<TType<RustTyExt>>):Null<String> {
+	function unwrapRefTypeName(ty:Null<TType<RustTyExt>>):Null<String> {
 		if (ty == null) {
 			return null;
 		}
@@ -70,7 +82,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function cellForExpr(
+	function cellForExpr(
 		cells:Array<SharedCellEntry>,
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		fieldName:String
@@ -85,7 +97,7 @@ class RustSharedCellPass {
 		return null;
 	}
 
-	static function collectSharedCellClasses(
+	function collectSharedCellClasses(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):Array<SharedCellEntry> {
 		var candidates:Array<SharedCellEntry> = [];
@@ -124,7 +136,7 @@ class RustSharedCellPass {
 		return filtered;
 	}
 
-	static function isScalarFieldType(ty:Null<TType<RustTyExt>>):Bool {
+	function isScalarFieldType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) {
 			return false;
 		}
@@ -134,7 +146,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function collectAliasedMutableScalarFields(
+	function collectAliasedMutableScalarFields(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Array<SharedCellEntry>,
 		classNames:Array<String>,
@@ -157,7 +169,7 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function scanDeclForAliasedScalarFields(
+	function scanDeclForAliasedScalarFields(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		clonedClasses:Array<String>,
@@ -200,7 +212,7 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function collectClonedClassNamesInDecl(
+	function collectClonedClassNamesInDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		out:Array<String>
 	):Void {
@@ -219,14 +231,14 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function collectClonedClassNamesInStmts(
+	function collectClonedClassNamesInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		out:Array<String>
 	):Void {
 		for (s in stmts) collectClonedClassNamesInStmt(s, out);
 	}
 
-	static function collectClonedClassNamesInStmt(
+	function collectClonedClassNamesInStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		out:Array<String>
 	):Void {
@@ -274,7 +286,7 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function collectClonedClassNamesInExpr(
+	function collectClonedClassNamesInExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		out:Array<String>
 	):Void {
@@ -335,7 +347,7 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function classHasFieldAssignMethod(
+	function classHasFieldAssignMethod(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		className:String,
 		fieldName:String
@@ -350,7 +362,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function declHasFieldAssignMethod(
+	function declHasFieldAssignMethod(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		className:String,
 		fieldName:String
@@ -376,14 +388,14 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isSelfFieldExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+	function isSelfFieldExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
 		return switch (e.kind) {
 			case EField({kind: EIdent("self" | "this")}, fName): fName == fieldName;
 			case _: false;
 		};
 	}
 
-	static function stmtsAssignSelfField(
+	function stmtsAssignSelfField(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		fieldName:String
 	):Bool {
@@ -393,7 +405,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function stmtAssignsSelfField(
+	function stmtAssignsSelfField(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		fieldName:String
 	):Bool {
@@ -414,7 +426,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function scanDeclForCandidates(
+	function scanDeclForCandidates(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		candidates:Array<SharedCellEntry>,
 		classNames:Array<String>,
@@ -469,7 +481,7 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function isAlreadyWrappedType(ty:Null<TType<RustTyExt>>):Bool {
+	function isAlreadyWrappedType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) {
 			return true;
 		}
@@ -479,7 +491,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function typeMentionsClass(ty:Null<TType<RustTyExt>>, className:String):Bool {
+	function typeMentionsClass(ty:Null<TType<RustTyExt>>, className:String):Bool {
 		if (ty == null) {
 			return false;
 		}
@@ -511,7 +523,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isTypeUsedInHashStruct(
+	function isTypeUsedInHashStruct(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		className:String
 	):Bool {
@@ -525,7 +537,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function declIsHashStructContaining(
+	function declIsHashStructContaining(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		className:String,
 		hasHashAttr:Bool
@@ -551,7 +563,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isCellFieldDirectlyRefBorrowed(
+	function isCellFieldDirectlyRefBorrowed(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		cell:SharedCellEntry
 	):Bool {
@@ -566,7 +578,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function declHasDirectRefBorrow(
+	function declHasDirectRefBorrow(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):Bool {
@@ -601,7 +613,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtsHaveDirectRefBorrow(
+	function stmtsHaveDirectRefBorrow(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		cells:Array<SharedCellEntry>
 	):Bool {
@@ -613,7 +625,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function stmtHasDirectRefBorrow(
+	function stmtHasDirectRefBorrow(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):Bool {
@@ -648,7 +660,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function exprHasDirectRefBorrow(
+	function exprHasDirectRefBorrow(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):Bool {
@@ -702,7 +714,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function rewriteFile(
+	function rewriteFile(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
@@ -721,7 +733,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
@@ -809,9 +821,9 @@ class RustSharedCellPass {
 		};
 	}
 
-	static var activeTypeName:Null<String> = null;
+	var activeTypeName:Null<String> = null;
 
-	static function rewriteField(
+	function rewriteField(
 		field:TField<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>,
 		curType:Null<String>
@@ -834,7 +846,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>,
 		curType:Null<String>
@@ -860,7 +872,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function rewriteStmts(
+	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		cells:Array<SharedCellEntry>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -871,7 +883,7 @@ class RustSharedCellPass {
 		return rewriteMemoSlotBorrows(out);
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -964,7 +976,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function rewriteExpr(
+	function rewriteExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		cells:Array<SharedCellEntry>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -1094,7 +1106,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function exprPlaceKey(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function exprPlaceKey(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
 			case EField(recv, f):
@@ -1104,7 +1116,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function exprRootIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function exprRootIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
 			case EField(recv, _): exprRootIdent(recv);
@@ -1112,7 +1124,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isSkipMemoInnerTy(ty:Null<TType<RustTyExt>>):Bool {
+	function isSkipMemoInnerTy(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return true;
 		return switch (ty) {
 			case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSUnit | TSVoid | TSNever): true;
@@ -1122,7 +1134,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function unwrapSomeValIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, valName:String):Bool {
+	function unwrapSomeValIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, valName:String):Bool {
 		return switch (e.kind) {
 			case ECall(TCTFreeFunc("Some", _), [arg]):
 				switch (arg.kind) {
@@ -1134,7 +1146,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function rewriteMemoSlotBorrows(
+	function rewriteMemoSlotBorrows(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -1195,7 +1207,7 @@ class RustSharedCellPass {
 		return out;
 	}
 
-	static function tryMatchMemoSlotBorrow(
+	function tryMatchMemoSlotBorrow(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		i:Int
 	):Null<{
@@ -1349,7 +1361,7 @@ class RustSharedCellPass {
 		return {cellStmt: cellStmt, guardStmt: guardStmt, ifStmt: ifStmt, bindStmt: bindStmt, valName: valName};
 	}
 
-	static function tryMatchMemoSlotPredicateBorrow(
+	function tryMatchMemoSlotPredicateBorrow(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		i:Int
 	):Null<{
@@ -1514,7 +1526,7 @@ class RustSharedCellPass {
 	 * remainder, `x` is only read via field projections, and the block ends
 	 * with `return Some(x.<field>);`. Clones only `<field>`.
 	 */
-	static function tryMatchMapGetBorrow(
+	function tryMatchMapGetBorrow(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		i:Int
 	):Null<{
@@ -1584,7 +1596,7 @@ class RustSharedCellPass {
 
 	// ---- Fix A: single-use owned Vec<T> loop move via into_iter().enumerate() ----
 
-	static function rewriteDeadVecLoopMoves(
+	function rewriteDeadVecLoopMoves(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var ownedVecs:Map<String, Bool> = new Map();
@@ -1625,7 +1637,7 @@ class RustSharedCellPass {
 		return out;
 	}
 
-	static function unwrapVecLenCastI32(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function unwrapVecLenCastI32(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case ECast({kind: ECall(TCTMethod({kind: EIdent(v)}, "len"), [])}, _, _): v;
 			case ECall(TCTMethod({kind: EIdent(v)}, "len"), []): v;
@@ -1633,7 +1645,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isIndexOfVecByIdx(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, vecName:String, idxName:String):Bool {
+	function isIndexOfVecByIdx(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, vecName:String, idxName:String):Bool {
 		var inner = switch (e.kind) {
 			case EExt(RERef(false, x)): x;
 			case _: return false;
@@ -1649,7 +1661,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isCloneDerefOfIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, refName:String):Bool {
+	function isCloneDerefOfIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, refName:String):Bool {
 		return switch (e.kind) {
 			case EExt(REClone({kind: EExt(REDeref({kind: EIdent(r)}))})) if (r == refName): true;
 			case EExt(REClone({kind: EIdent(r)})) if (r == refName): true;
@@ -1657,7 +1669,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function tryRewriteDeadVecLoop(
+	function tryRewriteDeadVecLoop(
 		idxName:String,
 		vecName:String,
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -1729,7 +1741,7 @@ class RustSharedCellPass {
 		return SForIter("(__boring_idx, mut " + shiftedName + ")", enumExpr, newBody, sp);
 	}
 
-	static function stmtMutatesOrMovesIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtMutatesOrMovesIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SAssign(t, _, v, _):
 				exprRootIdent(t) == name || (switch (v.kind) { case EIdent(n): n == name; case _: false; });
@@ -1749,7 +1761,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function replaceIdentInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, oldN:String, newN:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+	function replaceIdentInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, oldN:String, newN:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (s) {
 			case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? replaceIdentInExpr(init, oldN, newN) : null, sp);
 			case SAssign(t, op, v, sp): SAssign(replaceIdentInExpr(t, oldN, newN), op, replaceIdentInExpr(v, oldN, newN), sp);
@@ -1774,7 +1786,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function replaceIdentInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, oldN:String, newN:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+	function replaceIdentInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, oldN:String, newN:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var nk:TExprKind<RustStmtExt, RustExprExt, RustTyExt> = switch (e.kind) {
 			case EIdent(n) if (n == oldN): EIdent(newN);
 			case EField(r, f): EField(replaceIdentInExpr(r, oldN, newN), f);
@@ -1821,7 +1833,7 @@ class RustSharedCellPass {
 
 	// ---- Fix B: dead Option<T> local double-clone match -> match &<place> ----
 
-	static function rewriteDeadOptionCloneMatches(
+	function rewriteDeadOptionCloneMatches(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -1886,7 +1898,7 @@ class RustSharedCellPass {
 		return out;
 	}
 
-	static function exprPlaceRoot(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function exprPlaceRoot(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(n): n;
 			case EField(r, _): exprPlaceRoot(r);
@@ -1895,7 +1907,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isOptCloneOrIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function isOptCloneOrIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n == name;
 			case EExt(REClone({kind: EIdent(n)})): n == name;
@@ -1904,7 +1916,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function switchArmsOnlyBorrowOptionBind(
+	function switchArmsOnlyBorrowOptionBind(
 		arms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>,
 		def:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>>
 	):Bool {
@@ -1921,7 +1933,7 @@ class RustSharedCellPass {
 
 	// ---- Round 23: elide single-use match subject clones ----
 
-	static function elideSingleUseMatchSubjClones(
+	function elideSingleUseMatchSubjClones(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [for (s in stmts) s];
@@ -1959,7 +1971,7 @@ class RustSharedCellPass {
 		return out;
 	}
 
-	static function tryStripMatchSubjClone(
+	function tryStripMatchSubjClone(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		tmp:String
 	):Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -2029,7 +2041,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function tryElideBlockTailMatchSubjClone(
+	function tryElideBlockTailMatchSubjClone(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		tail:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
@@ -2094,7 +2106,7 @@ class RustSharedCellPass {
 		}
 	}
 
-	static function stmtMentionsPlaceKey(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
+	function stmtMentionsPlaceKey(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprMentionsPlaceKey(init, key);
 			case SAssign(t, _, v, _): exprMentionsPlaceKey(t, key) || exprMentionsPlaceKey(v, key);
@@ -2110,12 +2122,12 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtsMentionPlaceKey(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, key:String):Bool {
+	function stmtsMentionPlaceKey(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, key:String):Bool {
 		for (s in stmts) if (stmtMentionsPlaceKey(s, key)) return true;
 		return false;
 	}
 
-	static function exprMentionsPlaceKey(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
+	function exprMentionsPlaceKey(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, key:String):Bool {
 		var ek = exprPlaceKey(e);
 		if (ek == key) return true;
 		return switch (e.kind) {
@@ -2140,7 +2152,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
 			case SAssign(t, _, v, _): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
@@ -2171,12 +2183,12 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+	function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
 		for (s in stmts) if (stmtMentionsIdent(s, name)) return true;
 		return false;
 	}
 
-	static function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n == name;
 			case EField(r, _): exprMentionsIdent(r, name);
@@ -2227,7 +2239,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtBorrowMutsCell(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, cellKey:String):Bool {
+	function stmtBorrowMutsCell(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, cellKey:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprBorrowMutsCell(init, cellKey);
 			case SAssign(t, _, v, _): exprBorrowMutsCell(t, cellKey) || exprBorrowMutsCell(v, cellKey);
@@ -2249,12 +2261,12 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtsBorrowMutCell(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, cellKey:String):Bool {
+	function stmtsBorrowMutCell(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, cellKey:String):Bool {
 		for (s in stmts) if (stmtBorrowMutsCell(s, cellKey)) return true;
 		return false;
 	}
 
-	static function exprBorrowMutsCell(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, cellKey:String):Bool {
+	function exprBorrowMutsCell(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, cellKey:String):Bool {
 		return switch (e.kind) {
 			case EExt(REBorrowCall(recv, true)):
 				exprPlaceKey(recv) == cellKey || exprBorrowMutsCell(recv, cellKey);
@@ -2282,7 +2294,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtOnlyBorrowsOrReadsFields(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, valName:String):Bool {
+	function stmtOnlyBorrowsOrReadsFields(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, valName:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init == null || exprOnlyBorrowsOrReadsFields(init, valName);
 			case SAssign(t, _, v, _):
@@ -2321,12 +2333,12 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function stmtsOnlyBorrowOrReadFields(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, valName:String):Bool {
+	function stmtsOnlyBorrowOrReadFields(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, valName:String):Bool {
 		for (s in stmts) if (!stmtOnlyBorrowsOrReadsFields(s, valName)) return false;
 		return true;
 	}
 
-	static function exprOnlyBorrowsOrReadsFields(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, valName:String):Bool {
+	function exprOnlyBorrowsOrReadsFields(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, valName:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n != valName;
 			case EField(r, _):
@@ -2389,7 +2401,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function unwrapRefOfIdentInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, valName:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+	function unwrapRefOfIdentInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, valName:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (s) {
 			case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? unwrapRefOfIdentInExpr(init, valName) : null, sp);
 			case SAssign(t, op, v, sp): SAssign(unwrapRefOfIdentInExpr(t, valName), op, unwrapRefOfIdentInExpr(v, valName), sp);
@@ -2405,7 +2417,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function unwrapRefOfIdentInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, valName:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+	function unwrapRefOfIdentInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, valName:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (e.kind) {
 			case EExt(RERef(false, inner)) if (switch (inner.kind) { case EIdent(n): n == valName; case _: false; }):
 				CoreAst.mkExpr(EIdent(valName), e.ty, e.span);
@@ -2422,7 +2434,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function relaxSelfMutability(
+	function relaxSelfMutability(
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
 		var relaxed:Array<String> = [];
@@ -2459,7 +2471,7 @@ class RustSharedCellPass {
 		return outFiles;
 	}
 
-	static function hasMutSelfParam(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function hasMutSelfParam(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		if (fn.isStatic || fn.params.length == 0) {
 			return false;
 		}
@@ -2473,7 +2485,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isSharedSelfMethod(
+	function isSharedSelfMethod(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		className:String,
 		relaxed:Array<String>
@@ -2492,7 +2504,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function relaxScanDecl(
+	function relaxScanDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		relaxed:Array<String>
 	):Bool {
@@ -2519,7 +2531,7 @@ class RustSharedCellPass {
 		return changed;
 	}
 
-	static function tryMarkMethodRelaxed(
+	function tryMarkMethodRelaxed(
 		className:String,
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -2539,7 +2551,7 @@ class RustSharedCellPass {
 		return true;
 	}
 
-	static function stmtsRequireMutSelf(
+	function stmtsRequireMutSelf(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		className:String,
 		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -2553,7 +2565,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function isDirectSelfOrFieldExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isDirectSelfOrFieldExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case EIdent("self"): true;
 			case EField(recv, _): isDirectSelfOrFieldExpr(recv);
@@ -2562,7 +2574,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function isSharedMethodCallOnSelf(
+	function isSharedMethodCallOnSelf(
 		className:String,
 		mName:String,
 		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -2579,7 +2591,7 @@ class RustSharedCellPass {
 		return false;
 	}
 
-	static function stmtRequiresMutSelf(
+	function stmtRequiresMutSelf(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		className:String,
 		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -2631,7 +2643,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function exprRequiresMutSelf(
+	function exprRequiresMutSelf(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		className:String,
 		siblings:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -2709,7 +2721,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function relaxMethodParam(
+	function relaxMethodParam(
 		className:String,
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		relaxed:Array<String>
@@ -2747,7 +2759,7 @@ class RustSharedCellPass {
 		};
 	}
 
-	static function relaxRewriteDecl(
+	function relaxRewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		relaxed:Array<String>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {

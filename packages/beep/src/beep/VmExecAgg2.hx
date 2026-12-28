@@ -468,7 +468,8 @@ class VmExecAgg2 {
 		var metaBase = argCount * 4;
 		var entriesBase = metaBase + ENUM_META_BYTES;
 		var payloadBytes = entriesBase + argCount * ENUM_ENTRY_BYTES;
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -478,10 +479,26 @@ class VmExecAgg2 {
 		var flags = (argCount > 0 ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0) | VmSlabHeap.FLAG_FROZEN;
 		var objRef = switch (heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, argCount)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(objRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					releaseSavedArray(vals, slices, heap);
+					return Err(makeErr("FUEL_OR_ALLOC", se.message));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		switch (heap.writePayloadI32LE(objRef, metaBase, argCount)) {
 			case Err(e):
@@ -629,7 +646,8 @@ class VmExecAgg2 {
 		var metaBase = elemCount * 4;
 		var entriesBase = metaBase + TUPLE_META_BYTES;
 		var payloadBytes = entriesBase + elemCount * TUPLE_ENTRY_BYTES;
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("FUEL_OR_ALLOC", se.message));
@@ -639,10 +657,26 @@ class VmExecAgg2 {
 		var flags = (elemCount > 0 ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0) | VmSlabHeap.FLAG_FROZEN;
 		var tupRef = switch (heap.alloc(VmSlabHeap.OBJ_RECORD, payloadBytes, flags, elemCount)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				releaseSavedArray(vals, slices, heap);
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(tupRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					releaseSavedArray(vals, slices, heap);
+					return Err(makeErr("FUEL_OR_ALLOC", se.message));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		switch (heap.writePayloadI32LE(tupRef, metaBase, elemCount)) {
 			case Err(e):
@@ -928,8 +962,9 @@ class VmExecAgg2 {
 		var entriesBase = metaBase + MAP_META_BYTES;
 		var hashBase = entriesBase + uniqCount * MAP_ENTRY_BYTES;
 		var payloadBytes = hashBase + capacity * 4;
+		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
 
-		switch (meter.chargeAlloc(payloadBytes, 1, 1)) {
+		switch (meter.chargeAlloc(chargedBytes, 1, 1)) {
 			case Err(se):
 				releaseSavedArray(uniqKeys, slices, heap);
 				releaseSavedArray(uniqVals, slices, heap);
@@ -940,11 +975,28 @@ class VmExecAgg2 {
 		var flags = (childCount > 0 ? VmSlabHeap.FLAG_HAS_CHILD_REFS : 0) | VmSlabHeap.FLAG_FROZEN;
 		var mapRef = switch (heap.alloc(VmSlabHeap.OBJ_MAP, payloadBytes, flags, childCount)) {
 			case Err(e):
+				meter.releaseAlloc(chargedBytes);
 				releaseSavedArray(uniqKeys, slices, heap);
 				releaseSavedArray(uniqVals, slices, heap);
 				return Err(makeErr("HEAP_ERROR", e.message));
 			case Ok(r): r;
 		};
+		var actualBytes = heap.lastAllocBytes;
+		if (actualBytes > chargedBytes) {
+			switch (meter.chargeAlloc(actualBytes - chargedBytes, 0, 0)) {
+				case Err(se):
+					var prevCb = heap.onFreeBytes;
+					heap.onFreeBytes = null;
+					heap.free(mapRef);
+					heap.onFreeBytes = prevCb;
+					meter.releaseAlloc(chargedBytes);
+					releaseSavedArray(uniqKeys, slices, heap);
+					releaseSavedArray(uniqVals, slices, heap);
+					return Err(makeErr("FUEL_OR_ALLOC", se.message));
+				case Ok(_):
+					chargedBytes = actualBytes;
+			}
+		}
 
 		// Write metadata header
 		switch (heap.writePayloadI32LE(mapRef, metaBase, uniqCount)) {

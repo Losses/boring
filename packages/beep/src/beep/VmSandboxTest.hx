@@ -4,7 +4,10 @@ import haxe.io.Bytes;
 import std.Console;
 import std.Process;
 import std.Result;
+import beep.VmExec;
+import beep.VmMemory;
 import beep.VmSandbox;
+import beep.VmSlabHeap;
 
 /**
  * Positive and negative assertion suite for Track E WU-27:
@@ -463,10 +466,112 @@ class VmSandboxTest {
 		expectErr(genTbl.readByte(maxGenHandle, 0), VM_EXT_BUF_STALE_HANDLE, "retired MAX_GEN handle stays stale after new alloc");
 	}
 
+	static function testRm31AllocAccounting():Void {
+		// 1. releaseAlloc(0) is idempotent; over-release returns an error without zeroing
+		var cfg = VmSandboxMeter.defaultConfig();
+		cfg.maxAllocBytes = 1024;
+		var m = switch (VmSandboxMeter.create(cfg)) {
+			case Ok(v): v;
+			case Err(_):
+				failures = failures + 1;
+				return;
+		};
+		expectOkInt(m.releaseAlloc(0), 0, "RM-31 releaseAlloc(0) idempotent on zero");
+		expectOkInt(m.chargeAlloc(64, 1, 1), 64, "RM-31 chargeAlloc 64 bytes");
+		expectOkInt(m.releaseAlloc(0), 64, "RM-31 releaseAlloc(0) idempotent on non-zero");
+		expectErr(m.releaseAlloc(65), VM_INVALID_CONFIG, "RM-31 over-release rejected");
+		assertTrue(m.allocBytes() == 64, "RM-31 over-release does not zero currentAllocBytes");
+		expectOkInt(m.releaseAlloc(64), 0, "RM-31 exact release brings currentAllocBytes to 0");
+
+		// 2. 10,000 alloc+free cycles under small maxAllocBytes (1024)
+		var memCfg = VmMemory.defaultConfig();
+		memCfg.pageSize = 16384;
+		memCfg.initialPages = 1;
+		memCfg.maxPages = 2;
+		memCfg.maxIslandPages = 2;
+		memCfg.minRetainedPages = 0;
+		var validMem = switch (VmMemory.validateConfig(memCfg)) {
+			case Ok(v): v;
+			case Err(_):
+				failures = failures + 1;
+				return;
+		};
+		var mem = new VmPagedMemory(validMem);
+		var heap = new VmSlabHeap(mem);
+		var releaseErrs = 0;
+		heap.onFreeBytes = function(bytes:Int):Void {
+			switch (m.releaseAlloc(bytes)) {
+				case Ok(_):
+				case Err(_):
+					releaseErrs = releaseErrs + 1;
+			}
+		};
+		var payload = Bytes.alloc(12);
+		var loopOk = true;
+		var i = 0;
+		while (i < 10000) {
+			switch (VmExec.allocLengthPrefixed(heap, m, VmSlabHeap.OBJ_STRING, payload, 0, 0, 0)) {
+				case Err(_):
+					loopOk = false;
+					break;
+				case Ok(r):
+					switch (heap.free(r)) {
+						case Ok(_):
+						case Err(_):
+							loopOk = false;
+							break;
+					}
+			}
+			i = i + 1;
+		}
+		assertTrue(loopOk, "RM-31 10000 alloc+free loop succeeds under small maxAllocBytes");
+		assertTrue(releaseErrs == 0, "RM-31 zero release errors during 10000 alloc+free loop");
+		assertTrue(m.allocBytes() == 0, "RM-31 currentAllocBytes is 0 after 10000 alloc+free loop");
+		assertTrue(heap.liveObjects == 0, "RM-31 liveObjects is 0 after 10000 alloc+free loop");
+
+		// 3. heap.alloc failure rolls back charged bytes immediately
+		var tightCfg = VmSandboxMeter.defaultConfig();
+		tightCfg.maxAllocBytes = 1048576;
+		var tightMeter = switch (VmSandboxMeter.create(tightCfg)) {
+			case Ok(v): v;
+			case Err(_):
+				failures = failures + 1;
+				return;
+		};
+		var tinyMemCfg = VmMemory.defaultConfig();
+		tinyMemCfg.pageSize = 16384;
+		tinyMemCfg.initialPages = 1;
+		tinyMemCfg.maxPages = 1;
+		tinyMemCfg.maxIslandPages = 1;
+		tinyMemCfg.minRetainedPages = 0;
+		var tinyValidMem = switch (VmMemory.validateConfig(tinyMemCfg)) {
+			case Ok(v): v;
+			case Err(_):
+				failures = failures + 1;
+				return;
+		};
+		var tinyMem = new VmPagedMemory(tinyValidMem);
+		var tinyHeap = new VmSlabHeap(tinyMem);
+		tinyHeap.onFreeBytes = function(bytes:Int):Void {
+			tightMeter.releaseAlloc(bytes);
+		};
+		// Request a large payload that exceeds 1-page maxPages (16384 bytes)
+		var bigPayload = Bytes.alloc(20000);
+		var gotErr = false;
+		switch (VmExec.allocLengthPrefixed(tinyHeap, tightMeter, VmSlabHeap.OBJ_BYTES, bigPayload, 0, 0, 0)) {
+			case Ok(_):
+			case Err(_):
+				gotErr = true;
+		}
+		assertTrue(gotErr, "RM-31 oversized heap.alloc fails on 1-page heap");
+		assertTrue(tightMeter.allocBytes() == 0, "RM-31 heap.alloc failure rolls back currentAllocBytes to 0");
+	}
+
 	public static function main():Void {
 		testSipHashVectors();
 		testSipHashMap();
 		testSandboxMeter();
+		testRm31AllocAccounting();
 		testExternalBufTable();
 
 		Console.log("VmSandboxTest: passed=" + Std.string(passed) + " failures=" + Std.string(failures));

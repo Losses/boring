@@ -1069,8 +1069,9 @@ class RustBackendTests {
 			accessGrants: [],
 			externBindings: []
 		};
-		var afterClosures = brbr.targets.rust.passes.RustClosureBorrowPass.run(prog);
-		assert(brbr.targets.rust.passes.RustClosureBorrowPass.lastRewrittenCount >= 2, "RustClosureBorrowPass rewrites pred and helper (including nested call to pred): " + brbr.targets.rust.passes.RustClosureBorrowPass.lastRewrittenCount);
+		var cbState = new brbr.targets.rust.passes.RustPassState();
+		var afterClosures = brbr.targets.rust.passes.RustClosureBorrowPass.run(prog, cbState);
+		assert(cbState.lastClosureBorrowRewrittenCount >= 2, "RustClosureBorrowPass rewrites pred and helper (including nested call to pred): " + cbState.lastClosureBorrowRewrittenCount);
 		var afterBorrow = brbr.targets.rust.passes.RustBorrowRewritePass.run(afterClosures);
 		var fnBody = "";
 		var paramIsRef = false;
@@ -1092,15 +1093,14 @@ class RustBackendTests {
 		// 1. EField on REStaticMutexGet projects inside .with(...) / .lock(...) without cloning whole static
 		var smTy = TTyNamed("demo", "TableHolder", []);
 		var fieldTy = TTyNamed("demo", "BigTable", []);
-		var prevTl = brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists("DEMO_HOLDER");
-		brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.set("DEMO_HOLDER", true);
+		var tlCtx = RustPrintContext.create();
+		tlCtx.threadLocalStatics.set("DEMO_HOLDER", true);
 		var fieldExpr = CoreAst.mkExpr(
 			EField(CoreAst.mkExpr(EExt(REStaticMutexGet("DEMO_HOLDER")), smTy, null), "table"),
 			fieldTy,
 			null
 		);
-		var fieldOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), fieldExpr);
-		if (!prevTl) brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.remove("DEMO_HOLDER");
+		var fieldOut = RustPrinterExpr.printRootExpr(tlCtx, fieldExpr);
 		assert(fieldOut == "DEMO_HOLDER.with(|__s| __s.borrow().table.clone())", "static field read projects inside .with closure: " + fieldOut);
 
 		// 2. REPathCall boring_rt string ref arg unwraps REClone on direct place
@@ -1165,10 +1165,9 @@ class RustBackendTests {
 		assert(doubleCloneOut == "prep.clusters.clone()", "Nested REClone on field emits single .clone(): " + doubleCloneOut);
 
 		// 7. RERef on LazyLock static emits &*NAME to deref to &T without cloning
-		var prevLl = brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.exists("DEMO_DASH");
-		brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.set("DEMO_DASH", true);
-		var llRefOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("DEMO_DASH"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), TTyExt(RTRef(false, null, TTyScalar(TSString))), null));
-		if (!prevLl) brbr.targets.rust.passes.RustCallNormalizePass.lazyLockStatics.remove("DEMO_DASH");
+		var llCtx = RustPrintContext.create();
+		llCtx.lazyLockStatics.set("DEMO_DASH", true);
+		var llRefOut = RustPrinterExpr.printRootExpr(llCtx, CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("DEMO_DASH"), TTyScalar(TSString), null))), TTyScalar(TSString), null))), TTyExt(RTRef(false, null, TTyScalar(TSString))), null));
 		assert(llRefOut == "&*DEMO_DASH", "RERef on LazyLock static emits &*NAME: " + llRefOut);
 
 		// 8. array_splice pre-evaluates pos/len when referencing the spliced Vec (avoids E0502)
@@ -1264,7 +1263,8 @@ class RustBackendTests {
 		assert(fldOut == "input.score", "EField unwraps REClone on place receiver: " + fldOut);
 
 		// 12. EIndex on REStaticMutexGet borrows element without cloning whole static table
-		brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.set("MY_TL_TBL", true);
+		var pCtx = RustPrintContext.create();
+		pCtx.threadLocalStatics.set("MY_TL_TBL", true);
 		var smIdx = CoreAst.mkExpr(
 			EIndex(
 				CoreAst.mkExpr(EExt(REStaticMutexGet("MY_TL_TBL")), TTyArray(TTyScalar(TSInt32), false), null),
@@ -1273,8 +1273,7 @@ class RustBackendTests {
 			TTyScalar(TSInt32),
 			null
 		);
-		var smIdxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), smIdx);
-		brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.remove("MY_TL_TBL");
+		var smIdxOut = RustPrinterExpr.printRootExpr(pCtx, smIdx);
 		assert(smIdxOut == "MY_TL_TBL.with(|__s| __s.borrow()[b])", "EIndex on thread-local static borrows without cloning table: " + smIdxOut);
 
 		// 13. RustBorrowRewritePass accounts for leading self param when rewriting method call args
@@ -3596,8 +3595,9 @@ class RustBackendTests {
 			accessGrants: [],
 			externBindings: []
 		};
-		brbr.targets.rust.passes.RustImmutableRcPass.run(r71Prog);
-		assert(brbr.targets.rust.passes.RustImmutableRcPass.lastWrappedNames.indexOf("AnnBox") >= 0, "R71 RustImmutableRcPass wraps AnnBox despite Rc<RefCell> borrow_mut: " + brbr.targets.rust.passes.RustImmutableRcPass.lastWrappedNames.join(","));
+		var r71State = new brbr.targets.rust.passes.RustPassState();
+		brbr.targets.rust.passes.RustImmutableRcPass.run(r71Prog, r71State);
+		assert(r71State.lastImmutableRcWrappedNames.indexOf("AnnBox") >= 0, "R71 RustImmutableRcPass wraps AnnBox despite Rc<RefCell> borrow_mut: " + r71State.lastImmutableRcWrappedNames.join(","));
 
 		// R72A: String push_str unwraps REClone on EField/EIndex/EIdent
 		var r72ClusterField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("cluster"), TTyNamed("", "Cluster", []), null), "display_text"), TTyScalar(TSString), null);
@@ -3883,9 +3883,10 @@ class RustBackendTests {
 			accessGrants: [],
 			externBindings: []
 		};
-		var rm44bOutProg = brbr.targets.rust.passes.RustSharedCapturePass.run(rm44bProg);
+		var rm44bState = new brbr.targets.rust.passes.RustPassState();
+		var rm44bOutProg = brbr.targets.rust.passes.RustSharedCapturePass.run(rm44bProg, rm44bState);
 		var rm44bOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rm44bOutProg.files[0]);
-		assert(brbr.targets.rust.passes.RustSharedCapturePass.lastPromotedCount >= 1, "RM-44b promotes captured count local to Rc<RefCell<i32>>");
+		assert(rm44bState.lastSharedCapturePromotedCount >= 1, "RM-44b promotes captured count local to Rc<RefCell<i32>>");
 		assert(contains(rm44bOutSrc, "vec![*count.borrow() + 1]") || contains(rm44bOutSrc, "vec![i32::wrapping_add(*count.borrow(), 1)]"), "RM-44b rewrites count inside nested REVecMacro/EBinary: " + rm44bOutSrc);
 		assert(contains(rm44bOutSrc, "if true { *count.borrow() } else { 1 }"), "RM-44b rewrites count inside nested REIfExpr: " + rm44bOutSrc);
 

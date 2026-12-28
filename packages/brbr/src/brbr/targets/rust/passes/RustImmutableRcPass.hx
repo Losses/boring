@@ -27,11 +27,11 @@ private typedef RcCandidateInfo = {
  *   (keeps `LazyLock` statics `Send + Sync`)
  */
 class RustImmutableRcPass {
-	public static var lastWrappedCount:Int = 0;
-	public static var lastWrappedNames:Array<String> = [];
-	static var curMutSelfMethods:Map<String, Bool> = new Map();
+	public var lastWrappedCount:Int = 0;
+	public var lastWrappedNames:Array<String> = [];
+	var curMutSelfMethods:Map<String, Bool> = new Map();
 
-	static var mutatingMethods:Map<String, Bool> = [
+	static final mutatingMethods:Map<String, Bool> = [
 		"push" => true,
 		"pop" => true,
 		"insert" => true,
@@ -68,7 +68,22 @@ class RustImmutableRcPass {
 		"entry" => true,
 	];
 
+	public function new() {}
+
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustImmutableRcPass();
+		var res = pass.runImpl(prog);
+		if (state != null) {
+			state.lastImmutableRcWrappedCount = pass.lastWrappedCount;
+			state.lastImmutableRcWrappedNames = pass.lastWrappedNames;
+		}
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var classCounts = new Map<String, Int>();
@@ -153,7 +168,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function collectDecls(
+	function collectDecls(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		classCounts:Map<String, Int>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -199,7 +214,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function isStructCandidate(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function isStructCandidate(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		if (sdecl.isValueType) return false;
 		if (sdecl.typeParams.length > 0) return false;
 		if (sdecl.superType != null || sdecl.interfaces.length > 0) return false;
@@ -215,7 +230,7 @@ class RustImmutableRcPass {
 		return true;
 	}
 
-	static function funcHasMutSelf(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	function funcHasMutSelf(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		for (p in fn.params) {
 			if (p.name == "self" && p.isMutable) return true;
 			if (p.name == "self") {
@@ -228,7 +243,7 @@ class RustImmutableRcPass {
 		return false;
 	}
 
-	static function isKnownCopyType(
+	function isKnownCopyType(
 		ty:Null<TType<RustTyExt>>,
 		unitEnumNames:Map<String, Bool>
 	):Bool {
@@ -246,7 +261,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function isHeapType(
+	function isHeapType(
 		ty:Null<TType<RustTyExt>>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
 		visiting:Map<String, Bool>
@@ -306,7 +321,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function structHasHeapField(
+	function structHasHeapField(
 		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
 		visiting:Map<String, Bool>
@@ -323,7 +338,7 @@ class RustImmutableRcPass {
 		return false;
 	}
 
-	static function isDefinitelySendSync(
+	function isDefinitelySendSync(
 		ty:Null<TType<RustTyExt>>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
 		unitEnumNames:Map<String, Bool>,
@@ -423,7 +438,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function structIsDefinitelySendSync(
+	function structIsDefinitelySendSync(
 		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
 		unitEnumNames:Map<String, Bool>,
@@ -441,7 +456,7 @@ class RustImmutableRcPass {
 		return true;
 	}
 
-	static function typeMentionsStruct(ty:Null<TType<RustTyExt>>, name:String):Bool {
+	function typeMentionsStruct(ty:Null<TType<RustTyExt>>, name:String):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyNamed(_, n, args):
@@ -459,7 +474,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function collectTypeNames(ty:Null<TType<RustTyExt>>, out:Array<String>):Void {
+	function collectTypeNames(ty:Null<TType<RustTyExt>>, out:Array<String>):Void {
 		if (ty == null) return;
 		switch (ty) {
 			case TTyNamed(_, n, args):
@@ -477,7 +492,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function collectStaticReachableTypes(
+	function collectStaticReachableTypes(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>
 	):Map<String, Bool> {
@@ -514,7 +529,7 @@ class RustImmutableRcPass {
 		return seen;
 	}
 
-	static function scanDeclForStatics(
+	function scanDeclForStatics(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		pushType:Null<TType<RustTyExt>>->Void
 	):Void {
@@ -535,7 +550,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function unwrapStructName(ty:Null<TType<RustTyExt>>):Null<String> {
+	function unwrapStructName(ty:Null<TType<RustTyExt>>):Null<String> {
 		if (ty == null) return null;
 		return switch (ty) {
 			case TTyNamed(_, name, []): name;
@@ -544,7 +559,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function scanDeclDisqualifications(
+	function scanDeclDisqualifications(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		disqualified:Map<String, Bool>,
 		currentStruct:String
@@ -583,7 +598,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function scanFuncDisq(
+	function scanFuncDisq(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		disqualified:Map<String, Bool>,
 		currentStruct:String
@@ -591,7 +606,7 @@ class RustImmutableRcPass {
 		if (fn.body != null) scanStmtsDisq(fn.body, disqualified, currentStruct);
 	}
 
-	static function scanStmtsDisq(
+	function scanStmtsDisq(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		disqualified:Map<String, Bool>,
 		currentStruct:String
@@ -599,7 +614,7 @@ class RustImmutableRcPass {
 		for (s in stmts) scanStmtDisq(s, disqualified, currentStruct);
 	}
 
-	static function scanStmtDisq(
+	function scanStmtDisq(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		disqualified:Map<String, Bool>,
 		currentStruct:String
@@ -667,7 +682,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function scanPatDisq(
+	function scanPatDisq(
 		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
 		subjTy:Null<TType<RustTyExt>>,
 		disqualified:Map<String, Bool>
@@ -684,7 +699,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function disqualifyFieldChain(
+	function disqualifyFieldChain(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		disqualified:Map<String, Bool>
 	):Void {
@@ -705,7 +720,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function isInteriorMutableBorrowRecv(ty:Null<TType<RustTyExt>>):Bool {
+	function isInteriorMutableBorrowRecv(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyExt(RTRcRefCell(_)): true;
@@ -719,7 +734,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function scanExprDisq(
+	function scanExprDisq(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		disqualified:Map<String, Bool>,
 		currentStruct:String
@@ -817,7 +832,7 @@ class RustImmutableRcPass {
 		}
 	}
 
-	static function rewriteFile(
+	function rewriteFile(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>
@@ -837,7 +852,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>,
@@ -888,7 +903,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function rewriteStructDecl(
+	function rewriteStructDecl(
 		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>
@@ -915,7 +930,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>,
@@ -936,7 +951,7 @@ class RustImmutableRcPass {
 		};
 	}
 
-	static function rewriteStmts(
+	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>,
@@ -949,7 +964,7 @@ class RustImmutableRcPass {
 		return out;
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>,
@@ -1083,7 +1098,7 @@ class RustImmutableRcPass {
 	 * When `inBorrowCtx == false`, reading a non-Copy field on an Rc-wrapped struct gets `.clone()`
 	 * to avoid `E0507: cannot move out of dereference of S`.
 	 */
-	static function rewriteExpr(
+	function rewriteExpr(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		wrappedSet:Map<String, RcCandidateInfo>,
 		unitEnumNames:Map<String, Bool>,

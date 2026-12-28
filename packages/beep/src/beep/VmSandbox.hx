@@ -672,11 +672,13 @@ class VmSandboxMeter {
 		if (bytes < 0) {
 			return Err(makeErr(VM_INVALID_CONFIG, "release bytes must be >= 0", bytes, 0));
 		}
-		if (bytes > this.currentAllocBytes) {
-			this.currentAllocBytes = 0;
-		} else {
-			this.currentAllocBytes = this.currentAllocBytes - bytes;
+		if (bytes == 0) {
+			return Ok(this.currentAllocBytes);
 		}
+		if (bytes > this.currentAllocBytes) {
+			return Err(makeErr(VM_INVALID_CONFIG, "release bytes exceeds currentAllocBytes", bytes, this.currentAllocBytes));
+		}
+		this.currentAllocBytes = this.currentAllocBytes - bytes;
 		return Ok(this.currentAllocBytes);
 	}
 }

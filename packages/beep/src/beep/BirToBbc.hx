@@ -1435,7 +1435,7 @@ class BirToBbc {
 		if (recvName != null) {
 			if (StringTools.startsWith(recvName, "std.")) return true;
 			var cls = classByName.get(recvName);
-			if (cls != null && cls.isExtern) return true;
+			if (cls != null && (cls.metaFlags & 1) != 0) return true;
 			if (ifaceByName.exists(recvName)) return false;
 			if (isBuiltinHostTypeName(recvName)) return true;
 		}
@@ -1446,11 +1446,13 @@ class BirToBbc {
 		return switch (checkTy) {
 			case TInterface(_, _):
 				false;
-			case TString | TArray(_, _) | TBytes | TInt(_) | TFloat(_) | TBool:
+			case TString | TInt(_) | TFloat(_) | TBool:
+				true;
+			case TClass("Array", _) | TClass("haxe.io.Bytes", _):
 				true;
 			case TClass(n, _):
 				var cls = classByName.get(n);
-				if (cls != null && cls.isExtern) return true;
+				if (cls != null && (cls.metaFlags & 1) != 0) return true;
 				isBuiltinHostTypeName(n);
 			case TEnum(_, _):
 				true;

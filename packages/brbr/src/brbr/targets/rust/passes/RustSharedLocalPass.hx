@@ -26,9 +26,21 @@ private typedef VecAliasPromo = {
  *    is read afterwards.
  */
 class RustSharedLocalPass {
-	public static var lastPromotedCount:Int = 0;
+	public var lastPromotedCount:Int = 0;
+
+	public function new() {}
 
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustSharedLocalPass();
+		var res = pass.runImpl(prog);
+		if (state != null) state.lastSharedLocalPromotedCount = pass.lastPromotedCount;
+		return res;
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		lastPromotedCount = 0;
@@ -60,7 +72,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function collectMutSelfMethods(
+	function collectMutSelfMethods(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):Map<String, Bool> {
 		var out = new Map<String, Bool>();
@@ -72,7 +84,7 @@ class RustSharedLocalPass {
 		return out;
 	}
 
-	static function scanDeclMethods(
+	function scanDeclMethods(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		out:Map<String, Bool>
 	):Void {
@@ -89,7 +101,7 @@ class RustSharedLocalPass {
 		}
 	}
 
-	static function recordMethods(
+	function recordMethods(
 		typeName:String,
 		methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
 		out:Map<String, Bool>
@@ -112,7 +124,7 @@ class RustSharedLocalPass {
 		}
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		mutSelfMethods:Map<String, Bool>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
@@ -157,7 +169,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		mutSelfMethods:Map<String, Bool>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
@@ -191,7 +203,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function unwrapCloneIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function unwrapCloneIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (expr.kind) {
 			case EIdent(n): n;
 			case EExt(REClone(inner)):
@@ -203,7 +215,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function isRcDynTarget(ty:Null<TType<RustTyExt>>):Bool {
+	function isRcDynTarget(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyExt(RTRcRefCell(inner)):
@@ -215,7 +227,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function isConcreteNamedStruct(ty:Null<TType<RustTyExt>>):Null<String> {
+	function isConcreteNamedStruct(ty:Null<TType<RustTyExt>>):Null<String> {
 		if (ty == null) return null;
 		return switch (ty) {
 			case TTyNamed(_, name, _):
@@ -228,7 +240,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function isVecType(ty:Null<TType<RustTyExt>>):Bool {
+	function isVecType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyArray(_): true;
@@ -239,7 +251,7 @@ class RustSharedLocalPass {
 
 	// ---- Case 1: locals coerced to Rc<RefCell<dyn Trait>> ----
 
-	static function findRcDynPromos(
+	function findRcDynPromos(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<RcDynPromo> {
 		var promos:Array<RcDynPromo> = [];
@@ -263,7 +275,7 @@ class RustSharedLocalPass {
 		return promos;
 	}
 
-	static function hasShadowOrReassign(
+	function hasShadowOrReassign(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		startIdx:Int,
 		name:String
@@ -287,7 +299,7 @@ class RustSharedLocalPass {
 		return false;
 	}
 
-	static function scanStmtForRcDyn(
+	function scanStmtForRcDyn(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		counts:{rcWrap:Int, otherSafe:Int, unsafe:Int}
@@ -346,7 +358,7 @@ class RustSharedLocalPass {
 		}
 	}
 
-	static function scanExprForRcDyn(
+	function scanExprForRcDyn(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		name:String,
 		counts:{rcWrap:Int, otherSafe:Int, unsafe:Int}
@@ -433,7 +445,7 @@ class RustSharedLocalPass {
 		}
 	}
 
-	static function applyRcDynPromos(
+	function applyRcDynPromos(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		promos:Array<RcDynPromo>,
 		mutSelfMethods:Map<String, Bool>
@@ -455,7 +467,7 @@ class RustSharedLocalPass {
 		return out;
 	}
 
-	static function rewriteStmtForRcDyn(
+	function rewriteStmtForRcDyn(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		byName:Map<String, RcDynPromo>,
 		mutSelfMethods:Map<String, Bool>
@@ -514,7 +526,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function rewriteExprForRcDyn(
+	function rewriteExprForRcDyn(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		byName:Map<String, RcDynPromo>,
 		mutSelfMethods:Map<String, Bool>
@@ -599,7 +611,7 @@ class RustSharedLocalPass {
 
 	// ---- Case 2: aliased local Vec with cross-mutation observation ----
 
-	static function findVecAliasPromos(
+	function findVecAliasPromos(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
 	):Array<VecAliasPromo> {
 		var promos:Array<VecAliasPromo> = [];
@@ -683,7 +695,7 @@ class RustSharedLocalPass {
 		return promos;
 	}
 
-	static function indexRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+	function indexRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		var cur = expr;
 		var sawIndex = false;
 		while (cur != null) {
@@ -700,7 +712,7 @@ class RustSharedLocalPass {
 		return null;
 	}
 
-	static function stmtOnlySafeVecUses(
+	function stmtOnlySafeVecUses(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		group:Array<String>
 	):Bool {
@@ -732,7 +744,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function exprOnlySafeVecUses(
+	function exprOnlySafeVecUses(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		group:Array<String>,
 		allowIndexRoot:Bool
@@ -787,7 +799,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function applyVecAliasPromos(
+	function applyVecAliasPromos(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		promos:Array<VecAliasPromo>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -820,7 +832,7 @@ class RustSharedLocalPass {
 		return out;
 	}
 
-	static function rewriteStmtForVecAlias(
+	function rewriteStmtForVecAlias(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		innerByName:Map<String, TType<RustTyExt>>
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -856,7 +868,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function rewriteExprForVecAlias(
+	function rewriteExprForVecAlias(
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		innerByName:Map<String, TType<RustTyExt>>,
 		isMut:Bool
@@ -916,7 +928,7 @@ class RustSharedLocalPass {
 
 	// ---- Ident mention helpers ----
 
-	static function stmtMentionsIdent(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtMentionsIdent(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (stmt) {
 			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
 			case SExpr(e, _): exprMentionsIdent(e, name);
@@ -960,7 +972,7 @@ class RustSharedLocalPass {
 		};
 	}
 
-	static function exprMentionsIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprMentionsIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (expr.kind) {
 			case EIdent(n): n == name;
 			case EField(r, _): exprMentionsIdent(r, name);

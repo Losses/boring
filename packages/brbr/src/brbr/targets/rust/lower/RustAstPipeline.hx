@@ -25,6 +25,7 @@ import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustImmutableRcPass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
+import brbr.targets.rust.passes.RustPassState;
 import brbr.targets.rust.passes.RustSharedCapturePass;
 import brbr.targets.rust.passes.RustSharedCellPass;
 import brbr.targets.rust.passes.RustSharedLocalPass;
@@ -63,12 +64,9 @@ class RustAstPipeline {
 		plan:EmitPlan,
 		useF32:Bool = false
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
-		var prevBeepMode = RustLowerType.activeBeepFloatRoleMode;
-		RustLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
-		var ctx = buildDeclCtx(view, ownership, useF32);
-		var file = RustLowerDecl.lowerModuleWithPlan(mod, plan, ctx);
-		RustLowerType.activeBeepFloatRoleMode = prevBeepMode;
-		return file;
+		var beepMode = isBeepModule(mod, view != null ? view.program : null);
+		var ctx = buildDeclCtx(view, ownership, useF32, beepMode);
+		return RustLowerDecl.lowerModuleWithPlan(mod, plan, ctx);
 	}
 
 	static function hasBeepMeta(meta:Null<Array<IrMetaEntry>>):Bool {
@@ -115,63 +113,61 @@ class RustAstPipeline {
 	}
 
 	public static function optimizeProgram(
-		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
-		var p = RustMutInferPass.run(prog);
+		var st = state != null ? state : new RustPassState();
+		var p = RustMutInferPass.run(prog, st);
 		var borrowIter = 0;
 		while (borrowIter < 12) {
-			p = RustBorrowRewritePass.run(p);
-			if (RustBorrowRewritePass.lastRewrittenCount == 0 && borrowIter >= 2) {
+			p = RustBorrowRewritePass.run(p, st);
+			if (st.lastBorrowRewrittenCount == 0 && borrowIter >= 2) {
 				break;
 			}
-			p = RustMutInferPass.run(p);
-			if (RustBorrowRewritePass.lastRewrittenCount == 0) {
+			p = RustMutInferPass.run(p, st);
+			if (st.lastBorrowRewrittenCount == 0) {
 				break;
 			}
 			borrowIter = borrowIter + 1;
 		}
 		p = RustNullableParamPass.run(p);
-		p = RustCallNormalizePass.run(p);
-		p = RustClosureBorrowPass.run(p);
+		p = RustCallNormalizePass.run(p, st);
+		p = RustClosureBorrowPass.run(p, st);
 		var postNormIter = 0;
 		while (postNormIter < 4) {
-			p = RustBorrowRewritePass.run(p);
-			if (RustBorrowRewritePass.lastRewrittenCount == 0) {
+			p = RustBorrowRewritePass.run(p, st);
+			if (st.lastBorrowRewrittenCount == 0) {
 				break;
 			}
 			postNormIter = postNormIter + 1;
 		}
-		p = RustBorrowRewritePass.syncMutRefCallArgs(p);
-		RustMutInferPass.localsOnly = true;
-		p = RustMutInferPass.run(p);
-		RustMutInferPass.localsOnly = false;
+		p = RustBorrowRewritePass.syncMutRefCallArgs(p, st);
+		p = RustMutInferPass.run(p, st, true);
 		p = RustCloneElidePass.run(p);
 		p = RustAutoClonePass.run(p);
-		p = RustBorrowRewritePass.syncMutRefCallArgs(p);
-		p = RustBorrowRewritePass.rewriteOptionRefParams(p);
-		p = RustBorrowRewritePass.rewriteLocalBorrows(p);
+		p = RustBorrowRewritePass.syncMutRefCallArgs(p, st);
+		p = RustBorrowRewritePass.rewriteOptionRefParams(p, st);
+		p = RustBorrowRewritePass.rewriteLocalBorrows(p, st);
 		var postLocalBorrowIter = 0;
 		while (postLocalBorrowIter < 6) {
-			p = RustBorrowRewritePass.run(p);
-			if (RustBorrowRewritePass.lastRewrittenCount == 0) {
+			p = RustBorrowRewritePass.run(p, st);
+			if (st.lastBorrowRewrittenCount == 0) {
 				break;
 			}
 			postLocalBorrowIter = postLocalBorrowIter + 1;
 		}
 		if (postLocalBorrowIter > 0) {
 			p = RustAutoClonePass.run(p);
-			p = RustBorrowRewritePass.syncMutRefCallArgs(p);
-			RustMutInferPass.localsOnly = true;
-			p = RustMutInferPass.run(p);
-			RustMutInferPass.localsOnly = false;
+			p = RustBorrowRewritePass.syncMutRefCallArgs(p, st);
+			p = RustMutInferPass.run(p, st, true);
 		}
-		p = RustBorrowRewritePass.rewriteTraitVecParams(p);
+		p = RustBorrowRewritePass.rewriteTraitVecParams(p, st);
 		p = RustVecOptPass.run(p);
-		p = RustConstPromotePass.run(p);
-		p = RustSharedCellPass.run(p);
-		p = RustImmutableRcPass.run(p);
-		p = RustSharedCapturePass.run(p);
-		p = RustSharedLocalPass.run(p);
+		p = RustConstPromotePass.run(p, st);
+		p = RustSharedCellPass.run(p, st);
+		p = RustImmutableRcPass.run(p, st);
+		p = RustSharedCapturePass.run(p, st);
+		p = RustSharedLocalPass.run(p, st);
 		return p;
 	}
 
@@ -200,9 +196,12 @@ class RustAstPipeline {
 	public static function buildDeclCtx(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		useF32:Bool = false
+		useF32:Bool = false,
+		activeBeepFloatRoleMode:Bool = false,
+		?canonicalStructTypedefs:Map<String, String>
 	):RustLowerDeclCtx {
 		var typeLowerer = new RustLowerType(view, ownership, useF32);
+		typeLowerer.activeBeepFloatRoleMode = activeBeepFloatRoleMode;
 		var mutableStatics = collectMutableStaticVars(view);
 		var lowerTypeFn:Null<IrType>->TType<RustTyExt> = function(t:Null<IrType>):TType<RustTyExt> {
 			return typeLowerer.lowerType(t, false);

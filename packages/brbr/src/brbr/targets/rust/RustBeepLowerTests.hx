@@ -707,7 +707,6 @@ class RustBeepLowerTests {
 
 		if (hxMathRs != null) {
 			check(contains(hxMathRs, "pub fn add_float(a: f64, b: f64) -> f64"), "non-.beep module preserves f64 for FRValue");
-			check(!RustLowerType.activeBeepFloatRoleMode, "activeBeepFloatRoleMode restored to false");
 		}
 
 		if (libRs != null) {

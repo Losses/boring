@@ -9,18 +9,18 @@ import brbr.targets.rust.ast.RustExt;
  * SLocal inits, SAssign rhs, SReturn values) while still live afterward.
  */
 class RustAutoClonePass {
-	static var curLoopLocal:Map<String, Bool> = new Map();
-	static var closureDepth:Int = 0;
-	static var fnDeclCounts:Map<String, Int> = new Map();
-	static var fnParamNames:Map<String, Bool> = new Map();
+	var curLoopLocal:Map<String, Bool> = new Map();
+	var closureDepth:Int = 0;
+	var fnDeclCounts:Map<String, Int> = new Map();
+	var fnParamNames:Map<String, Bool> = new Map();
 
-	static function incDeclCount(name:String, counts:Map<String, Int>):Void {
+	function incDeclCount(name:String, counts:Map<String, Int>):Void {
 		if (name == "_") return;
 		var prev = counts.get(name);
 		counts.set(name, prev == null ? 1 : prev + 1);
 	}
 
-	static function collectDeclCountsInExpr(
+	function collectDeclCountsInExpr(
 		e:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		counts:Map<String, Int>
 	):Void {
@@ -83,7 +83,7 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function collectDeclCounts(
+	function collectDeclCounts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		counts:Map<String, Int>
 	):Void {
@@ -152,13 +152,13 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function isUniqueFnLocal(name:String):Bool {
+	function isUniqueFnLocal(name:String):Bool {
 		if (name == "_" || fnParamNames.exists(name)) return false;
 		var c = fnDeclCounts.get(name);
 		return c != null && c == 1;
 	}
 
-	static function enterLoopScope(
+	function enterLoopScope(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		extraName:Null<String>
 	):Map<String, Bool> {
@@ -178,7 +178,21 @@ class RustAutoClonePass {
 		return prev;
 	}
 
+	public function new() {}
+
 	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return new RustAutoClonePass().runImpl(prog);
+	}
+
+	public static function runFile(
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return new RustAutoClonePass().runFileImpl(file);
+	}
+
+	public function runImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -196,7 +210,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	public static function runFile(
+	public function runFileImpl(
 		f:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var decls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -214,7 +228,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function isCopyOrRefType(ty:Null<TType<RustTyExt>>):Bool {
+	function isCopyOrRefType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return true;
 		return switch (ty) {
 			case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSUnit | TSVoid | TSNever): true;
@@ -226,7 +240,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function isCopyFieldAccessOf(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function isCopyFieldAccessOf(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n == name;
 			case EField(recv, _): isCopyFieldAccessOf(recv, name);
@@ -234,7 +248,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function exprOnlyReadsIdentCopyFields(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprOnlyReadsIdentCopyFields(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n != name;
 			case EField(_, _):
@@ -259,7 +273,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function collectPatBindNames(p:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
+	function collectPatBindNames(p:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
 		switch (p) {
 			case PBind(n, _):
 				if (n != "_") out.push(n);
@@ -269,7 +283,7 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function canBorrowMatchSubject(
+	function canBorrowMatchSubject(
 		subj:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		arms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>
 	):Bool {
@@ -291,7 +305,7 @@ class RustAutoClonePass {
 		return anyBind;
 	}
 
-	static function exprUsesIdentAsNonCopy(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function exprUsesIdentAsNonCopy(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(n): n == name && !isCopyOrRefType(e.ty);
 			case EField(recv, _): exprUsesIdentAsNonCopy(recv, name);
@@ -336,7 +350,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function stmtUsesIdentAsNonCopy(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	function stmtUsesIdentAsNonCopy(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprUsesIdentAsNonCopy(init, name);
 			case SAssign(t, _, v, _): exprUsesIdentAsNonCopy(t, name) || exprUsesIdentAsNonCopy(v, name);
@@ -358,7 +372,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function rewriteDecl(
+	function rewriteDecl(
 		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (d) {
@@ -426,7 +440,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function rewriteFunc(
+	function rewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) return fn;
@@ -458,7 +472,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function collectNonCopyLocals(
+	function collectNonCopyLocals(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		nonCopy:Map<String, Bool>
 	):Void {
@@ -499,7 +513,7 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function collectDeclaredLocals(
+	function collectDeclaredLocals(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		declared:Map<String, Bool>
 	):Void {
@@ -527,17 +541,17 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function cloneMap(m:Map<String, Bool>):Map<String, Bool> {
+	function cloneMap(m:Map<String, Bool>):Map<String, Bool> {
 		var out = new Map<String, Bool>();
 		for (k in m.keys()) out.set(k, true);
 		return out;
 	}
 
-	static function unionInto(dst:Map<String, Bool>, src:Map<String, Bool>):Void {
+	function unionInto(dst:Map<String, Bool>, src:Map<String, Bool>):Void {
 		for (k in src.keys()) dst.set(k, true);
 	}
 
-	static function markReads(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
+	function markReads(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
 		switch (e.kind) {
 			case EIdent(n): live.set(n, true);
 			case ECall(t, args):
@@ -593,7 +607,7 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function markStmtReads(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
+	function markStmtReads(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
 		switch (s) {
 			case SLocal(_, _, _, init, _): if (init != null) markReads(init, live);
 			case SAssign(t, _, v, _): markReads(t, live); markReads(v, live);
@@ -637,7 +651,7 @@ class RustAutoClonePass {
 		}
 	}
 
-	static function rewriteStmts(
+	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		nonCopy:Map<String, Bool>,
 		live:Map<String, Bool>,
@@ -653,7 +667,7 @@ class RustAutoClonePass {
 		return out;
 	}
 
-	static function rewriteStmt(
+	function rewriteStmt(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		nonCopy:Map<String, Bool>,
 		live:Map<String, Bool>,
@@ -794,7 +808,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function rewriteExprList(
+	function rewriteExprList(
 		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
 		nonCopy:Map<String, Bool>,
 		live:Map<String, Bool>,
@@ -811,7 +825,7 @@ class RustAutoClonePass {
 		return out;
 	}
 
-	static function isAlwaysCloneOnMoveTy(ty:Null<TType<RustTyExt>>):Bool {
+	function isAlwaysCloneOnMoveTy(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyExt(RTRcRefCell(_)): true;
@@ -823,7 +837,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function rewriteExpr(
+	function rewriteExpr(
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		nonCopy:Map<String, Bool>,
 		live:Map<String, Bool>,
@@ -1077,11 +1091,11 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function substSelfInStmts(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, target:String):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+	function substSelfInStmts(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, target:String):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		return [for (s in stmts) substSelfInStmt(s, target)];
 	}
 
-	static function substSelfInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, target:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+	function substSelfInStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, target:String):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (s) {
 			case SLocal(n, ty, m, init, sp):
 				SLocal(n, ty, m, init != null ? substSelfInExpr(init, target) : null, sp);
@@ -1103,7 +1117,7 @@ class RustAutoClonePass {
 		};
 	}
 
-	static function substSelfInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, target:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+	function substSelfInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, target:String):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var k = switch (e.kind) {
 			case EIdent("self"): EIdent(target);
 			case EField(obj, f): EField(substSelfInExpr(obj, target), f);

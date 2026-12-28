@@ -7,6 +7,9 @@ import std.Result;
 import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
+import beep.TyperNumerics;
+import beep.TypeVm;
+import beep.TypeVmBridge.ComptimeEvalCache;
 
 /**
  * Pure Boring assertion suite for Typer (WU-10):
@@ -17,6 +20,7 @@ import beep.Typer;
  *  - Monotonic function-local IrVar.id assignment
  *  - Structural type equality
  */
+@:access(beep.Typer)
 class TyperAssertTest {
 	static var passed:Int = 0;
 	static var failures:Int = 0;
@@ -985,6 +989,88 @@ class TyperAssertTest {
 			"neg: unreferenced self-cyclic DTypeAlias rejected with TEInfiniteType");
 		expectErr([mkInput(f, "p", "p.m", [], [mutA, mutB])], TEInfiniteType,
 			"neg: unreferenced mutually cyclic DTypeAlias rejected with TEInfiniteType");
+
+		// 32. RM-09: bare generic (0 type args) must fail arity check and must NOT unify with applied generic
+		var bareArrFn = mkFn("bad_arr", VPublic, [], [
+			param("a", tyNamed("Array", [], f), f)
+		], tyNamed("Array", [tyNamed("Int", [], f)], f), FExpr(
+			EIdent("a", sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [bareArrFn])], TEGenericArityMismatch,
+			"neg RM-09: bare Array reports TEGenericArityMismatch");
+
+		var bareResFn = mkFn("bad_res", VPublic, [], [
+			param("r", tyNamed("Result", [], f), f)
+		], tyNamed("Result", [tyNamed("Int", [], f), tyNamed("String", [], f)], f), FExpr(
+			EIdent("r", sp(f))
+		), f);
+		expectErr([mkInput(f, "p", "p.m", [], [bareResFn])], TEGenericArityMismatch,
+			"neg RM-09: bare Result reports TEGenericArityMismatch");
+
+		switch (TyperSymbols.build([mkInput(f, "p", "p.m", [], [])])) {
+			case Ok(syms):
+				var dummyMod = syms.modules.get(syms.moduleOrder[0]);
+				if (dummyMod != null) {
+					var program:TypedProgram = {
+						modules: new HashMap<String, TypedModule>(),
+						moduleOrder: syms.moduleOrder.copy(),
+						impls: [],
+						vtables: new HashMap<String, VTableLayout>(),
+						vtableOrder: [],
+						originByCanonical: new HashMap<String, RecordOrigin>(),
+						originCanonicalOrder: [],
+						arithSemantics: [],
+						numericPolicy: TyperNumerics.defaultPolicy(),
+						floatRoles: [],
+						mathCalls: [],
+						canonicalFloatKeys: [],
+						hostInt64Abis: [],
+						ownershipReport: null
+					};
+					var uCtx:TypeCtx = {
+						symbols: syms,
+						program: program,
+						currentModule: dummyMod,
+						subst: new HashMap<Int, BeepType>(),
+						nextVarId: 0,
+						nextTypeParamId: 1,
+						pendingVars: [],
+						pendingBounds: [],
+						pendingDynChecks: [],
+						pendingPropagationChecks: [],
+						typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
+						activeTypeParams: new HashMap<String, GenericParamInfo>(),
+						activeTypeParamNames: [],
+						scopes: [],
+						fnVars: [],
+						fnNextLocalId: 0,
+						currentRetType: BTUnit,
+						deferAliasExpansion: false,
+						varOrigins: new HashMap<Int, RecordOrigin>(),
+						lastExprOrigin: null,
+						comptimeCache: new ComptimeEvalCache(TypeVm.defaultConfig()),
+						vmCtx: null,
+						vmRegisteredModules: new HashMap<String, ModuleDecl>(),
+						errors: []
+					};
+					var bareArr = BTNamed("std", "Array", []);
+					var arrInt = BTNamed("std", "Array", [BTInt]);
+					var bareRes = BTNamed("std", "Result", []);
+					var resIntStr = BTNamed("std", "Result", [BTInt, BTString]);
+					assertTrue(!Typer.unify(uCtx, bareArr, arrInt, sp(f)),
+						"neg RM-09: Typer.unify(Array, Array<Int>) returns false");
+					assertTrue(!Typer.unify(uCtx, arrInt, bareArr, sp(f)),
+						"neg RM-09: Typer.unify(Array<Int>, Array) returns false");
+					assertTrue(!Typer.unify(uCtx, bareRes, resIntStr, sp(f)),
+						"neg RM-09: Typer.unify(Result, Result<Int, String>) returns false");
+					assertTrue(!Typer.unify(uCtx, resIntStr, bareRes, sp(f)),
+						"neg RM-09: Typer.unify(Result<Int, String>, Result) returns false");
+				} else {
+					assertTrue(false, "neg RM-09: dummy module missing for direct Typer.unify test");
+				}
+			case Err(_):
+				assertTrue(false, "neg RM-09: TyperSymbols.build failed for direct Typer.unify test");
+		}
 	}
 
 	public static function main():Void {

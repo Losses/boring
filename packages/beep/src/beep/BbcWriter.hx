@@ -84,7 +84,9 @@ private typedef BbcFnBody = {
 	fnIdx:Int,
 	localCount:Int,
 	inoutMask:Int,
-	code:Bytes
+	code:Bytes,
+	sigName:Null<String>,
+	sigDetail:Null<String>
 }
 
 private typedef BbcSmapEntry = {
@@ -749,7 +751,9 @@ class BbcWriter {
 				fnIdx: fnIdx,
 				localCount: nextLocal,
 				inoutMask: inoutMask,
-				code: cbToBytes(code)
+				code: cbToBytes(code),
+				sigName: fullName,
+				sigDetail: sig
 			});
 		};
 
@@ -790,7 +794,9 @@ class BbcWriter {
 				fnIdx: fnIdx,
 				localCount: hNext,
 				inoutMask: 0,
-				code: cbToBytes(code)
+				code: cbToBytes(code),
+				sigName: islName + ".on_" + port,
+				sigDetail: "handler"
 			});
 		};
 
@@ -931,7 +937,11 @@ class BbcWriter {
 
 		var cbi = 0;
 		while (cbi < closureBodies.length) {
-			fnBodies.push(closureBodies[cbi]);
+			var cBody = closureBodies[cbi];
+			var cName = cBody.sigName != null ? cBody.sigName : ("<lambda_" + cBody.fnIdx + ">");
+			var cDetail = cBody.sigDetail != null ? cBody.sigDetail : "() -> Dyn";
+			addSig(SIG_FN, cName, cDetail);
+			fnBodies.push(cBody);
 			cbi = cbi + 1;
 		}
 
@@ -2353,11 +2363,25 @@ class BbcWriter {
 		}
 
 		var closureFnIdx = code.closureBaseIdx + cBodies.length;
+		var sigParts:Array<String> = [];
+		var sci = 0;
+		while (sci < captures.length) {
+			sigParts.push("Dyn");
+			sci = sci + 1;
+		}
+		var spi = 0;
+		while (spi < params.length) {
+			var pty = params[spi].ty;
+			sigParts.push(pty == null ? "Dyn" : formatTypeExpr(pty));
+			spi = spi + 1;
+		}
 		var placeholder:BbcFnBody = {
 			fnIdx: closureFnIdx,
 			localCount: 0,
 			inoutMask: 0,
-			code: Bytes.alloc(0)
+			code: Bytes.alloc(0),
+			sigName: "<lambda_" + closureFnIdx + ">",
+			sigDetail: "(" + sigParts.join(", ") + ") -> Dyn"
 		};
 		cBodies.push(placeholder);
 
