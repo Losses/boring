@@ -536,7 +536,14 @@ path = "' + tmRel + '.rs"
 				break;
 			}
 		}
-		if (emittedRuntimeMods.length > 0 || hasBeepModule) {
+		var usesBoringRt = false;
+		for (pf in printedFiles) {
+			if (pf.content.indexOf("crate::boring_rt::") >= 0) {
+				usesBoringRt = true;
+				break;
+			}
+		}
+		if (emittedRuntimeMods.length > 0 || hasBeepModule || usesBoringRt) {
 			if (emittedRuntimeMods.length > 0) {
 				libLines.push("pub mod runtime;");
 			}
