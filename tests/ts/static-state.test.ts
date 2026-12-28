@@ -53,9 +53,9 @@ describe("static fields generated trees", () => {
 		expect(content).toContain("pub static STATIC_STATE_OPS_CURRENT: std::sync::LazyLock<std::sync::Mutex<Option<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));");
 		expect(content).toContain("pub static STATIC_STATE_OPS_SECTIONS: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(vec![]));");
 		expect(content).toContain("pub const STATIC_STATE_OPS_LIMIT: i32 = 4096;");
-		expect(content).toContain("STATIC_STATE_OPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())");
-		expect(content).toContain("*(STATIC_STATE_OPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())) = __v;");
-		expect(content).toContain("STATIC_STATE_OPS_SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(section.clone());");
+		expect(content).toContain("crate::boring_rt::lock_guard(&STATIC_STATE_OPS_CURRENT)");
+		expect(content).toContain("*(crate::boring_rt::lock_guard(&STATIC_STATE_OPS_CURRENT)) = __v;");
+		expect(content).toContain("crate::boring_rt::lock_guard(&STATIC_STATE_OPS_SECTIONS).push(section.clone());");
 		expect(content).not.toContain("unwrap()");
 		expect(content).not.toContain("expect(");
 		// The sanctioned &UStr constant path builds its literal through pointer

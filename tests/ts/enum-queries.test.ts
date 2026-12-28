@@ -19,7 +19,8 @@ describe("enum value queries generated trees", () => {
     expect(decl).toContain("export const FloatWidth:");
     expect(ops).toContain("[FloatWidth.F64, FloatWidth.F32, FloatWidth.F16]");
     expect(ops).toContain("boringCreateEnum(FloatWidth");
-    expect(ops).toContain("for (let index = 0; index < widths.length; index++)");
+    expect(ops).toContain("const count: number = widths.length;");
+    expect(ops).toContain("for (let index = 0; index < count; index++)");
   });
 
   test("Kotlin uses enum class, entries and element iteration", () => {

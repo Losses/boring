@@ -37,7 +37,8 @@ describe("number parsing renderings", () => {
       // [UInt16] argument first (INTERFACE-REQUIREMENTS.md:235); the inlined
       // scan itself lives in parseIntRuntime (stdlib/14:121 describes the
       // scan; its declaration site is elsewhere).
-      expect(swift).toContain('return Std.parseInt(value)');
+      expect(swift).toContain("return boringParseInt(value)");
+      expect(swift).toContain("return boringParseFloat(value)");
       const parseIntStart = swiftRuntime.indexOf("public func parseIntRuntime");
       const parseIntBody = parseIntStart >= 0 ? swiftRuntime.slice(parseIntStart, parseIntStart + 1600) : "";
       expect(parseIntBody).not.toContain("NSRegularExpression");
@@ -60,7 +61,8 @@ describe("number parsing renderings", () => {
       expect(swiftF32Runtime).toContain("return value >= -2147483648 && value <= 2147483647 ? Int32(value) : nil");
       // Same host-edge conversion as the f64 tree: the module converts the
       // [UInt16] argument to a native String before the scan.
-      expect(swiftF32).toContain("return Std.parseInt(value)");
+      expect(swiftF32).toContain("return boringParseInt(value)");
+      expect(swiftF32).toContain("return boringParseFloat(value)");
       const parseIntF32Start = swiftF32Runtime.indexOf("public func parseIntRuntime");
       const parseIntF32Body = parseIntF32Start >= 0 ? swiftF32Runtime.slice(parseIntF32Start, parseIntF32Start + 1600) : "";
       expect(parseIntF32Body).not.toContain("NSRegularExpression");

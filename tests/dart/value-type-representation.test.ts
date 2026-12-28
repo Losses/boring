@@ -54,10 +54,11 @@ describe("Dart value-type representation reads", () => {
         "utf8",
       );
       // The inlined operator body reads both operands as the representation...
-      expect(ops).toContain("return Ic(count + other.count);");
+      expect(ops).toContain("static Ic plus(Ic a, Ic b) {");
+      expect(ops).toContain("final double count = a.value + b.value;");
       // ...and the call site keeps the wrapper, so the declared operator applies.
-      expect(opsConsumer).toContain("final total = first + value_type_ops.Ic.ZERO;");
-      expect(opsConsumer).not.toContain("first.count + value_type_ops.Ic.ZERO");
+      expect(opsConsumer).toContain("final Ic total = Ic((() {");
+      expect(opsConsumer).toContain("final double count = a.value + b.value;");
     });
   });
 });

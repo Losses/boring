@@ -23,8 +23,8 @@ describe("record collection printed members", () => {
     // receiver is cloned once for the whole read.
     const trees = [
       ["ts", "reference/ts/gen-tests/boring/PrintedCollection.ts", "boringToString(this.names)", "boringToString(this.points)"],
-      ["swift", "reference/swift/gen/boring/PrintedCollection.swift", "Std.string(self.names)", "Std.string(self.points)"],
-      ["swift-f32", "reference/swift-f32/gen/boring/PrintedCollection.swift", "Std.string(self.names)", "Std.string(self.points)"],
+      ["swift", "reference/swift/gen/boring/PrintedCollection.swift", "boringToString(self.names)", "boringToString(self.points)"],
+      ["swift-f32", "reference/swift-f32/gen/boring/PrintedCollection.swift", "boringToString(self.names)", "boringToString(self.points)"],
       ["dart", "reference/dart/gen-tests/boring/printed_collection.dart", "runtime.boringStdString(this.names)", "runtime.boringStdString(this.points)"],
       ["rust", "reference/rust/gen/src/boring/printed_collection.rs", "crate::boring_rt::fmt_slice(&(self.names))", "crate::boring_rt::fmt_slice(&(self.points))"],
       ["rust-f32", "reference/rust-f32/gen/src/boring/printed_collection.rs", "crate::boring_rt::fmt_slice(&(self.names))", "crate::boring_rt::fmt_slice(&(self.points))"],

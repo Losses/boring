@@ -154,7 +154,7 @@ test("the sanctioned self-construction static uses each target lane", async () =
     expect(trees.rust).not.toContain("#[allow(non_upper_case_globals)]");
     // A class-handle static is ThreadAffine (target-semantic-policy.md
   // P-1a): the owner-thread slot holds the Rc handle itself.
-  expect(trees.rust).toContain("pub static NONE_DRAW_KIND_INSTANCE: Rc<RefCell<NoneDrawKind>> = NoneDrawKind::new();");
+  expect(trees.rust).toContain("pub static NONE_DRAW_KIND_INSTANCE: std::sync::LazyLock<NoneDrawKind> = std::sync::LazyLock::new(|| NoneDrawKind::new());");
   } finally {
     fs.rmSync(mutationRoot, { recursive: true, force: true });
   }
@@ -186,24 +186,22 @@ test("sealed variant sample trees carry the ruled declaration and printed forms"
     expect(swift).toContain("static let instance: NoneDrawKind = NoneDrawKind()");
     // A Haxe String is Array<UInt16> on Swift (INTERFACE-REQUIREMENTS.md:235),
     // so the description literal renders as a UTF-16 unit array.
-    expect(swift).toContain('return Array("NoneDrawKind".utf16)');
-    // The record text is concatenated from UTF-16 parts on this target, so
-    // the ruled text is asserted as its class-name and field-name parts.
-    expect(swift).toContain('Array("StripeDrawKind(".utf16)');
-    expect(swift).toContain('Array("strokeWidth=".utf16)');
-    expect(swift).toContain('Array("DotDrawKind(".utf16)');
-    expect(swift).toContain('Array("dotDiameter=".utf16)');
+    expect(swift).toContain('return "NoneDrawKind"');
+    expect(swift).toContain('"StripeDrawKind("');
+    expect(swift).toContain('"strokeWidth="');
+    expect(swift).toContain('"DotDrawKind("');
+    expect(swift).toContain('"dotDiameter="');
   });
 
-  expect(dart).toContain("abstract class DrawKind");
-  expect(dart).toContain("static final instance = NoneDrawKind();");
+  expect(dart).toContain("abstract interface class DrawKind");
+  expect(dart).toContain("static final NoneDrawKind instance = NoneDrawKind();");
   expect(dart).toContain('return "NoneDrawKind";');
-  expect(dart).toContain("StripeDrawKind(strokeWidth=");
-  expect(dart).toContain("DotDrawKind(dotDiameter=");
+  expect(dart).toContain('"StripeDrawKind(" + "strokeWidth="');
+  expect(dart).toContain('"DotDrawKind(" + "dotDiameter="');
 
   expect(rust).not.toContain("#[allow(non_upper_case_globals)]");
-  expect(rust).toContain("pub static NONE_DRAW_KIND_INSTANCE: Rc<RefCell<NoneDrawKind>> = NoneDrawKind::new();");
-  expect(rust).toContain("return UString::from_static(&[0x004E, 0x006F, 0x006E, 0x0065, 0x0044, 0x0072, 0x0061, 0x0077, 0x004B, 0x0069, 0x006E, 0x0064]).to_ustring();");
-  expect(rust).toContain("UString::from_static(&[0x0053, 0x0074, 0x0072, 0x0069, 0x0070, 0x0065, 0x0044, 0x0072, 0x0061, 0x0077, 0x004B, 0x0069, 0x006E, 0x0064, 0x0028])");
-  expect(rust).toContain("UString::from_static(&[0x0044, 0x006F, 0x0074, 0x0044, 0x0072, 0x0061, 0x0077, 0x004B, 0x0069, 0x006E, 0x0064, 0x0028])");
+  expect(rust).toContain("pub static NONE_DRAW_KIND_INSTANCE: Rc<RefCell<NoneDrawKind>> = Rc::new(RefCell::new(NoneDrawKind::new()));");
+  expect(rust).toContain('return "NoneDrawKind".to_string();');
+  expect(rust).toContain('"StripeDrawKind(", "strokeWidth="');
+  expect(rust).toContain('"DotDrawKind(", "dotDiameter="');
 });

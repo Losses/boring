@@ -62,7 +62,7 @@ describe("default argument expansion generated tree", () => {
     expect(content).toContain("public static readonly Default: CoalescingPreset = new CoalescingPreset();");
     expect(content).toContain("constructor(base: number | null = null, ceiling: number | null = null)");
     expect(content).toContain("this.ceiling = ceiling ?? 0.5;");
-    expect(content).toContain("\"CoalescingPreset(\" + \"base=\" + this.base + \", \" + \"ceiling=\" + this.ceiling + \")\"");
+    expect(content).toContain("\"CoalescingPreset(base=\" + this.base + \", \" + \"ceiling=\" + this.ceiling + \")\"");
 
     // A coalescing default keeps its container expression in the body, so the
     // empty container stays expression-valued and fresh per call.

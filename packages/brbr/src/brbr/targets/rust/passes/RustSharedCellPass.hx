@@ -2646,8 +2646,13 @@ class RustSharedCellPass {
 				var badTarget = switch (target) {
 					case TCTMethod({kind: EIdent("self")}, mName):
 						!isSharedMethodCallOnSelf(className, mName, siblings, relaxed);
-					case TCTMethod(recv, _):
-						exprRequiresMutSelf(recv, className, siblings, relaxed);
+					case TCTMethod(recv, mName):
+						if (isDirectSelfOrFieldExpr(recv)) {
+							var recvCls = unwrapRefTypeName(recv.ty);
+							recvCls == null || relaxed.indexOf(recvCls + "." + mName) < 0;
+						} else {
+							exprRequiresMutSelf(recv, className, siblings, relaxed);
+						}
 					case TCTClosure(c):
 						exprRequiresMutSelf(c, className, siblings, relaxed);
 					case _: false;

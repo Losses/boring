@@ -85,7 +85,7 @@ test("the accepted form builds a local table and publishes it with one assignmen
   expect(src).toContain("= StaticCompoundOnce::build_table(k);");
   const publishLine = src.split("\n").find((line) => line.includes("= StaticCompoundOnce::build_table(k);"));
   expect(publishLine).toBeDefined();
-  expect(publishLine!).toContain("STATIC_COMPOUND_ONCE_TABLE.lock()");
+  expect(publishLine!).toContain("*(crate::boring_rt::lock_guard(&STATIC_COMPOUND_ONCE_TABLE)) = __v;");
 }, 240000);
 
 test("8 threads publish and read the table for 500 rounds with the baseline result", () => {

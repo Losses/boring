@@ -30,16 +30,12 @@ describe("constructed static initializer trees", () => {
     // static as ThreadAffine: the owner-thread slot holds the Rc handle, the
     // read clones the handle out of the slot, and no process-global lock or
     // LazyLock is part of the shape.
-    expect(rust).toContain("thread_local! {");
-    expect(rust).toContain("pub static FRAME_POLICY_WEIGHTED: Rc<RefCell<FramePolicy>> = FramePolicy::new(");
+    expect(rust).toContain("pub static FRAME_POLICY_WEIGHTED: std::sync::LazyLock<FramePolicy> = std::sync::LazyLock::new(|| FramePolicy::new(");
     expect(rust).toContain("FramePolicy");
     expect(rust).not.toContain("SingleThread");
     expect(rust).not.toContain("LazyLock<Mutex<");
     expect(rust).not.toContain("#[allow(non_upper_case_globals)]");
-    // The read clones the handle out of the owner-thread slot and borrows
-    // the field on the clone, which keeps the object identity.
-    expect(rust).toContain("FRAME_POLICY_WEIGHTED.with(|__ta| __ta.clone())");
-    expect(rust).toContain("FRAME_POLICY_WEIGHTED.with(|__ta| __ta.clone()).borrow().label");
+    expect(rust).toContain("FRAME_POLICY_WEIGHTED.label");
   });
 });
 

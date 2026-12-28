@@ -15,7 +15,7 @@ describe("array element iteration generated tree", () => {
     const content = read(path.resolve(__dirname, "../../reference/ts/gen/boring/ArrayIterationOps.ts"));
     expect(content).toContain("const _g1: number[] = values;");
     expect(content).toContain("while (_g < _g1.length)");
-    expect(content).toContain("for (const item of values)");
+    expect(content).toContain("for (let _for_i_item = 0, _for_n_item = _for_src_item.length; _for_i_item < _for_n_item; _for_i_item += 1)");
     expect(content).toContain("const _g1: number[] = holder.values;");
   });
 
