@@ -157,6 +157,25 @@ class RustPrinterExpr {
 		};
 	}
 
+	private static function isolateGuardArgs(argStrs:Array<String>):Void {
+		if (argStrs.length < 2) return;
+		var guardCount = 0;
+		for (s in argStrs) {
+			if (s.indexOf(".borrow_mut()") >= 0 || s.indexOf(".borrow()") >= 0 || s.indexOf("lock_guard(") >= 0) {
+				guardCount++;
+			}
+		}
+		if (guardCount < 2) return;
+		for (i in 0...argStrs.length) {
+			var s = argStrs[i];
+			var trimmed = StringTools.ltrim(s);
+			if (StringTools.startsWith(trimmed, "&")) continue;
+			if (s.indexOf(".borrow_mut()") >= 0 || s.indexOf(".borrow()") >= 0 || s.indexOf("lock_guard(") >= 0) {
+				argStrs[i] = "{ let __ga = " + s + "; __ga }";
+			}
+		}
+	}
+
 	public static function printRootExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
 		return printExpr(expr, PSRoot, null, null);
 	}
@@ -520,6 +539,7 @@ class RustPrinterExpr {
 					} : arg;
 					argStrs.push(printExpr(effArg, PSArg, null, null));
 				}
+				isolateGuardArgs(argStrs);
 				var joined = argStrs.join(", ");
 				switch (target) {
 					case TCTFreeFunc(name, moduleName):
@@ -2269,6 +2289,7 @@ class RustPrinterExpr {
 				if (segments.length == 2 && segments[0] == "Html" && segments[1] == "select" && parts.length == 4) {
 					return "Html::select_opt(" + parts.join(", ") + ")";
 				}
+				isolateGuardArgs(parts);
 				segments.join("::") + "(" + parts.join(", ") + ")";
 			case REUnsafe(body):
 				"unsafe " + printInlineBlock(body);
@@ -2472,7 +2493,7 @@ class RustPrinterExpr {
 						? name + ".with(|__ta| __ta.clone())"
 						: (brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
 							? name + ".with(|__ta| __ta.borrow().clone())"
-							: "crate::boring_rt::lock_guard(&" + name + ").clone()");
+							: "{ let __lg = crate::boring_rt::lock_guard(&" + name + ").clone(); __lg }");
 				}
 			case REStaticMutexSet(name, value):
 				brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(name)
