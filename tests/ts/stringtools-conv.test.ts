@@ -63,7 +63,7 @@ describe("StringTools conversions lowering", () => {
 
   test("each target uses its ruled native conversion spelling", () => {
     const rows = [
-      ["ts", "reference/ts/gen/boring/StringConvOps.ts", [".toString(16)", ".toUpperCase()", ".padStart(", ".toLowerCase()"]],
+      ["ts", "reference/ts/gen-tests/boring/StringConvOps.ts", [".toString(16)", ".toUpperCase()", ".padStart(", ".toLowerCase()"]],
       ["kotlin", "reference/kotlin/gen-tests/boring/StringConvOps.kt", [".toString(16)", ".uppercase()", ".padStart(", ".lowercase()"]],
       ["swift", "reference/swift/gen-tests/boring/StringConvOps.swift", ["String(UInt32(bitPattern: 10), radix: 16, uppercase: true)", ".uppercased()", "s.count <", ".lowercased()"]],
       ["dart", "reference/dart/gen/lib/boring/string_conv_ops.dart", [".toRadixString(16)", ".toUpperCase()", ".padLeft(", ".toLowerCase()"]],

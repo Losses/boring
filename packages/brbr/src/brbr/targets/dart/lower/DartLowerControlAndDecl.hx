@@ -4049,8 +4049,18 @@ class DartLowerControlAndDecl {
 					case _: expr.ty;
 				}
 			case ECall(TCTStaticMethod(cls, fn), _):
+				var dot = cls.lastIndexOf(".");
+				var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
 				var rt = callRetTypes.get(cls + "." + fn);
+				if (rt == null && shortCls != cls) rt = callRetTypes.get(shortCls + "." + fn);
 				rt != null ? rt : expr.ty;
+			case ECall(TCTMethod(recv, fn), _):
+				var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+				var rtM:Null<TType<DartTyExt>> = switch (recvTy) {
+					case TTyNamed(_, shortCls, _): callRetTypes.get(shortCls + "." + fn);
+					case _: null;
+				};
+				rtM != null ? rtM : expr.ty;
 			case ECall(TCTFreeFunc(fn, _), _):
 				var rt2 = callRetTypes.get(fn);
 				rt2 != null ? rt2 : expr.ty;
@@ -4173,12 +4183,33 @@ class DartLowerControlAndDecl {
 				};
 				var paramTys:Null<Array<TType<DartTyExt>>> = switch (target) {
 					case TCTStaticMethod(cls, fn):
+						var dot = cls.lastIndexOf(".");
+						var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
+						var baseFn = StringTools.endsWith(fn, "_") ? fn.substr(0, fn.length - 1) : fn;
 						var pt = callParamTypes.get(cls + "." + fn);
-						if (pt == null && StringTools.endsWith(fn, "_")) {
-							pt = callParamTypes.get(cls + "." + fn.substr(0, fn.length - 1));
+						if (pt == null && baseFn != fn) pt = callParamTypes.get(cls + "." + baseFn);
+						if (pt == null && shortCls != cls) pt = callParamTypes.get(shortCls + "." + fn);
+						if (pt == null && shortCls != cls && baseFn != fn) pt = callParamTypes.get(shortCls + "." + baseFn);
+						if (pt == null) pt = callParamTypes.get(shortCls + "_Impl_." + fn);
+						if (pt == null && baseFn != fn) pt = callParamTypes.get(shortCls + "_Impl_." + baseFn);
+						pt;
+					case TCTMethod(recv, fn):
+						var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+						switch (recvTy) {
+							case TTyNamed(_, shortCls, _):
+								var baseFn = StringTools.endsWith(fn, "_") ? fn.substr(0, fn.length - 1) : fn;
+								var pt = callParamTypes.get(shortCls + "." + fn);
+								if (pt == null && baseFn != fn) pt = callParamTypes.get(shortCls + "." + baseFn);
+								pt;
+							case _: null;
+						};
+					case TCTNew(cls, _):
+						var pt = callParamTypes.get(cls + ".new");
+						if (pt == null) {
+							var dot = cls.lastIndexOf(".");
+							if (dot >= 0) pt = callParamTypes.get(cls.substr(dot + 1) + ".new");
 						}
 						pt;
-					case TCTNew(cls, _): callParamTypes.get(cls + ".new");
 					case TCTFreeFunc(fn, _): callParamTypes.get(fn);
 					case _: null;
 				};
@@ -4372,6 +4403,15 @@ class DartLowerControlAndDecl {
 							case _:
 						}
 					}
+					for (mf in cls.fields) {
+						switch (mf.kind) {
+							case IFKMethod(fn):
+								var mKey = cls.name + "." + mf.name;
+								callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
+								callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
+							case _:
+						}
+					}
 					for (sf in cls.statics) {
 						switch (sf.kind) {
 							case IFKVar(_, _):
@@ -4410,6 +4450,11 @@ class DartLowerControlAndDecl {
 					if (cs.ctor != null) {
 						callParamTypes.set(cs.name + ".new", [for (p in cs.ctor.params) p.ty]);
 					}
+					for (m in cs.methods) {
+						var mKey = cs.name + "." + m.name;
+						callParamTypes.set(mKey, [for (p in m.params) p.ty]);
+						callRetTypes.set(mKey, m.retType);
+					}
 					for (sf in cs.statics) {
 						staticFieldTypes.set(cs.name + "." + sf.name, sf.ty);
 					}
@@ -4436,26 +4481,42 @@ class DartLowerControlAndDecl {
 				}
 			}
 			for (entry in view.allDeclsInOrder()) {
-				if (StringTools.endsWith(entry.fullName, "_Impl_")) {
-					var cls = view.getClass(entry.fullName);
-					if (cls != null) {
-						for (sf in cls.statics) {
-							switch (sf.kind) {
-								case IFKVar(_, _):
-									if (!staticFieldTypes.exists(cls.name + "." + sf.name)) {
-										staticFieldTypes.set(cls.name + "." + sf.name, ctx.lowerType(sf.ty));
-									}
-								case IFKMethod(fn):
-									var key = cls.name + "." + sf.name;
-									if (!callParamTypes.exists(key)) {
-										callParamTypes.set(key, [for (p in fn.args) ctx.lowerType(p.ty)]);
-										callRetTypes.set(key, ctx.lowerType(fn.retTy));
-									}
-									if (sf.name == "toString" && !callParamTypes.exists(cls.name + ".toString_")) {
-										callParamTypes.set(cls.name + ".toString_", [for (p in fn.args) ctx.lowerType(p.ty)]);
-										callRetTypes.set(cls.name + ".toString_", ctx.lowerType(fn.retTy));
-									}
-							}
+				var cls = view.getClass(entry.fullName);
+				if (cls != null) {
+					if (cls.ctor != null && !callParamTypes.exists(cls.name + ".new")) {
+						switch (cls.ctor.kind) {
+							case IFKMethod(fn):
+								callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+							case _:
+						}
+					}
+					for (mf in cls.fields) {
+						switch (mf.kind) {
+							case IFKMethod(fn):
+								var mKey = cls.name + "." + mf.name;
+								if (!callParamTypes.exists(mKey)) {
+									callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
+								}
+							case _:
+						}
+					}
+					for (sf in cls.statics) {
+						switch (sf.kind) {
+							case IFKVar(_, _):
+								if (!staticFieldTypes.exists(cls.name + "." + sf.name)) {
+									staticFieldTypes.set(cls.name + "." + sf.name, ctx.lowerType(sf.ty));
+								}
+							case IFKMethod(fn):
+								var key = cls.name + "." + sf.name;
+								if (!callParamTypes.exists(key)) {
+									callParamTypes.set(key, [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(key, ctx.lowerType(fn.retTy));
+								}
+								if (sf.name == "toString" && !callParamTypes.exists(cls.name + ".toString_")) {
+									callParamTypes.set(cls.name + ".toString_", [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(cls.name + ".toString_", ctx.lowerType(fn.retTy));
+								}
 						}
 					}
 				}

@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 describe("arithmetic helpers generated tree", () => {
   const tsGenDir = path.resolve(__dirname, "../../reference/ts/gen");
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/src");
 

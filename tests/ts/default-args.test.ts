@@ -6,7 +6,7 @@ import { installTargetTreeReport, targetTreeUnavailable } from "../support/targe
 installTargetTreeReport(import.meta.path);
 
 describe("default argument expansion generated tree", () => {
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const swiftGenDir = path.resolve(__dirname, "../../reference/swift/gen-tests");
   const dartGenDir = path.resolve(__dirname, "../../reference/dart/gen-tests");

@@ -10,16 +10,18 @@ import * as path from "node:path";
  * and keeps host probes, error normalization, and browser fallbacks in one place.
  */
 
-const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
+const genDir = path.resolve(__dirname, "../../reference/ts/gen");
+const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
 
 function readGeneratedTest(relative: string): string {
-  return fs.readFileSync(path.join(genTestsDir, relative), "utf8");
+  const primary = path.join(genTestsDir, relative);
+  return fs.readFileSync(fs.existsSync(primary) ? primary : path.join(genDir, relative), "utf8");
 }
 
 describe("std.Fs lowering", () => {
   test("node:fs loads lazily through the runtime module with no top-level node: import", () => {
     const source = readGeneratedTest("boring/PlatformOps.ts");
-    expect(source).toContain('import { Env, Fs, boringArgs } from "../runtime.ts";');
+    expect(source).toContain('import { Env, Fs, boringArgs } from "../../gen/runtime.ts";');
     expect(source).not.toMatch(/^import .* from "node:/m);
     expect(source).not.toMatch(/from "node:fs"/);
     const runtime = readGeneratedTest("runtime.ts");

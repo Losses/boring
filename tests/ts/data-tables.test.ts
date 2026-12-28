@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ScriptEvidenceTable } from "../../reference/ts/gen/boring/ScriptEvidenceTable.ts";
-import { WordCharacterTable } from "../../reference/ts/gen/boring/WordCharacterTable.ts";
-import { PayloadTextTable } from "../../reference/ts/gen/boring/PayloadTextTable.ts";
-import { CodePointNames } from "../../reference/ts/gen/boring/CodePointNames.ts";
+import { ScriptEvidenceTable } from "../../reference/ts/gen-tests/boring/ScriptEvidenceTable.ts";
+import { WordCharacterTable } from "../../reference/ts/gen-tests/boring/WordCharacterTable.ts";
+import { PayloadTextTable } from "../../reference/ts/gen-tests/boring/PayloadTextTable.ts";
+import { CodePointNames } from "../../reference/ts/gen-tests/boring/CodePointNames.ts";
 
 /**
  * Structural and behavioral assertions for compile-time data tables and sorted tables in TS,

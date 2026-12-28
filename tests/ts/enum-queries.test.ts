@@ -14,7 +14,7 @@ const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: tru
 describe("enum value queries generated trees", () => {
   test("TypeScript emits frozen values, collection and lookup with a literal loop bound", () => {
     const decl = read("../../reference/ts/gen/boring/FloatWidth.ts");
-    const ops = read("../../reference/ts/gen/boring/EnumQueriesOps.ts");
+    const ops = read("../../reference/ts/gen-tests/boring/EnumQueriesOps.ts");
     expect(decl).toContain("export type FloatWidth = { tag: \"F64\" } | { tag: \"F32\" } | { tag: \"F16\" };");
     expect(decl).toContain("export const FloatWidth:");
     expect(ops).toContain("[FloatWidth.F64, FloatWidth.F32, FloatWidth.F16]");

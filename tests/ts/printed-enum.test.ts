@@ -9,8 +9,8 @@ const root = path.resolve(__dirname, "../..");
 const read = (f: string) => fs.readFileSync(path.join(root, f), "utf8");
 describe("enum printed forms", () => {
   test("generated trees contain enum operands and badge member", () => {
-    expect(read("reference/ts/gen/boring/PrintedEnumOps.ts")).toContain("tag");
-    expect(read("reference/ts/gen/boring/PrintedEnumOps.ts")).toContain("PrintedBadge");
+    expect(read("reference/ts/gen-tests/boring/PrintedEnumOps.ts")).toContain("tag");
+    expect(read("reference/ts/gen-tests/boring/PrintedEnumOps.ts")).toContain("PrintedBadge");
     for (const [target, f] of [
       ["swift", "reference/swift/gen/boring/PrintedEnumOps.swift"],
       ["dart", "reference/dart/gen/lib/boring/printed_enum_ops.dart"],
@@ -24,7 +24,7 @@ describe("enum printed forms", () => {
   });
   test("generated trees contain array enum constructors", () => {
     for (const [target, f] of [
-      ["ts", "reference/ts/gen/boring/PrintedEnumOps.ts"],
+      ["ts", "reference/ts/gen-tests/boring/PrintedEnumOps.ts"],
       ["kotlin", "reference/kotlin/gen-tests/boring/PrintedEnumOps.kt"],
       ["swift", "reference/swift/gen/boring/PrintedEnumOps.swift"],
       ["dart", "reference/dart/gen/lib/boring/printed_enum_ops.dart"],

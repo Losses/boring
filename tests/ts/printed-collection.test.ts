@@ -22,7 +22,7 @@ describe("record collection printed members", () => {
     // visible. The hoisted binding is the stronger assertion: it also shows the
     // receiver is cloned once for the whole read.
     const trees = [
-      ["ts", "reference/ts/gen/boring/PrintedCollection.ts", "(() => { let out = \"[\"", "this.points[i]!.toString()"],
+      ["ts", "reference/ts/gen-tests/boring/PrintedCollection.ts", "(() => { let out = \"[\"", "this.points[i]!.toString()"],
       ["swift", "reference/swift/gen/boring/PrintedCollection.swift", "{ () -> [UInt16] in var out = Array(\"[\".utf16)", "self.points[i].toString()"],
       ["swift-f32", "reference/swift-f32/gen/boring/PrintedCollection.swift", "{ () -> [UInt16] in var out = Array(\"[\".utf16)", "self.points[i].toString()"],
       ["dart", "reference/dart/gen/lib/boring/printed_collection.dart", "StringBuffer(\"[\")", "sb.write(this.points[i].toString())"],
