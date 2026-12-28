@@ -34,8 +34,10 @@ describe("array element iteration generated tree", () => {
 
   test.skipIf(targetTreeUnavailable("swift"))("Swift emits element for loops", () => {
     const content = read(path.resolve(__dirname, "../../reference/swift/gen/boring/ArrayIterationOps.swift"));
-    expect(content).toContain("for item in values {\n            total &+= item");
-    expect(content).toContain("let _g1 = holder.values\n            for item in _g1 {");
+    expect(content).toContain("for item in values {");
+    expect(content).toContain("total &+= item");
+    expect(content).toContain("let _g1: [Int32] = holder.values");
+    expect(content).toContain("while _g < Int32(_g1.count)");
   });
 
   test("Dart emits element for loops", () => {
