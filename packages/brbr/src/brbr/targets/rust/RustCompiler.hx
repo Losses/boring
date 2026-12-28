@@ -577,7 +577,8 @@ path = "' + tmRel + '.rs"
 				libLines.push("    #[allow(dead_code)] pub fn catch_call_1<A, R>(f: fn(A) -> R, a: A) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a))) }");
 				libLines.push("    #[allow(dead_code)] pub fn catch_call_2<A, B, R>(f: fn(A, B) -> R, a: A, b: B) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a, b))) }");
 				libLines.push("    #[allow(dead_code)] pub fn catch_call_3<A, B, C, R>(f: fn(A, B, C) -> R, a: A, b: B, c: C) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a, b, c))) }");
-			libLines.push("    pub fn str_index_of(s: &str, needle: &str) -> i32 { match s.find(needle) { Some(i) => i as i32, None => -1 } }");
+			libLines.push("    pub fn str_index_of(s: &str, needle: &str) -> i32 { match s.find(needle) { Some(i) => if s.is_ascii() { i as i32 } else { s[..i].encode_utf16().count() as i32 }, None => -1 } }");
+			libLines.push("    pub fn str_index_of_from(s: &str, needle: &str, start_index: i32) -> i32 { if start_index <= 0 { return str_index_of(s, needle); } if s.is_ascii() { let st = start_index as usize; if st > s.len() { return if needle.is_empty() { s.len() as i32 } else { -1 }; } return match s[st..].find(needle) { Some(i) => (st + i) as i32, None => -1 }; } let target = start_index as usize; let mut u = 0usize; let mut byte_start = s.len(); for (bi, ch) in s.char_indices() { if u >= target { byte_start = bi; break; } u += ch.len_utf16(); } if u < target { return if needle.is_empty() { u as i32 } else { -1 }; } match s[byte_start..].find(needle) { Some(rel) => (u + s[byte_start..byte_start + rel].encode_utf16().count()) as i32, None => -1 } }");
 			libLines.push("    pub trait BoringJoinDisplay { fn boring_join_display(&self, sep: &str) -> String; }");
 			libLines.push("    impl<T: std::fmt::Display> BoringJoinDisplay for [T] { fn boring_join_display(&self, sep: &str) -> String { let mut out = String::new(); let mut i = 0usize; while i < self.len() { if i > 0 { out.push_str(sep); } out.push_str(&self[i].to_string()); i += 1; } out } }");
 			libLines.push("    impl<T: std::fmt::Display> BoringJoinDisplay for Vec<T> { fn boring_join_display(&self, sep: &str) -> String { self.as_slice().boring_join_display(sep) } }");
@@ -597,14 +598,15 @@ path = "' + tmRel + '.rs"
 			libLines.push("        #[inline] pub fn len(&self) -> i32 { match self { Utf16View::Ascii(b) => b.len() as i32, Utf16View::Stack { len, .. } => *len as i32, Utf16View::Heap(v) => v.len() as i32 } }");
 			libLines.push("        #[inline] pub fn char_code_at(&self, i: i32) -> i32 { if i < 0 { return -1; } let idx = i as usize; match self { Utf16View::Ascii(b) => match b.get(idx) { Some(&c) => c as i32, None => -1 }, Utf16View::Stack { buf, len } => if idx < *len { buf[idx] as i32 } else { -1 }, Utf16View::Heap(v) => match v.get(idx) { Some(&c) => c as i32, None => -1 } } }");
 			libLines.push("    }");
-			libLines.push("    pub fn str_from_char_code(code: i32) -> String { match char::from_u32(code.max(0) as u32) { Some(c) => c.to_string(), None => String::new() } }");
+			libLines.push("    pub fn str_from_char_code(code: i32) -> String { if code >= 0xD800 && code <= 0xDFFF { return \"\\u{FFFD}\".to_string(); } match char::from_u32(code.max(0) as u32) { Some(c) => c.to_string(), None => String::new() } }");
 			libLines.push("    pub fn string_buf_add_char(buf: &mut String, code: i32) { thread_local! { static PENDING: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) }; } let c = code as u32; let key = buf as *const String as usize; if (0xD800..=0xDBFF).contains(&c) { PENDING.with(|p| p.set(Some((key, c)))); return; } if (0xDC00..=0xDFFF).contains(&c) { let lead = PENDING.with(|p| { match p.get() { Some((k, l)) if k == key => { p.set(None); Some(l) } _ => None } }); if let Some(l) = lead { let scalar = 0x10000 + (((l - 0xD800) << 10) | (c - 0xDC00)); if let Some(ch) = char::from_u32(scalar) { buf.push(ch); } return; } } if let Some(ch) = char::from_u32(c) { buf.push(ch); } }");
 			libLines.push("    pub fn str_substring(s: &str, a: i32, b: i32) -> String { str_substring_view(s, a, b).to_string() }");
 			libLines.push("    pub fn str_substring_view<'a>(s: &'a str, a: i32, b: i32) -> &'a str { let a0 = a.max(0) as usize; let b0 = b.max(0) as usize; let (s1, e1) = if a0 <= b0 { (a0, b0) } else { (b0, a0) }; if s.is_ascii() { let ss = s1.min(s.len()); let ee = e1.min(s.len()); return if ss >= ee { \"\" } else { &s[ss..ee] }; } let mut u = 0usize; let mut start = s.len(); let mut end = s.len(); let mut got_s = false; for (bi, ch) in s.char_indices() { let w = ch.len_utf16(); if !got_s && u >= s1 { start = bi; got_s = true; } if u >= e1 { end = bi; break; } u += w; } if !got_s { return \"\"; } if start >= end { \"\" } else { &s[start..end] } }");
 			libLines.push("    pub fn str_substr(s: &str, pos: i32, len: i32) -> String { if len <= 0 { return String::new(); } let ulen = s.encode_utf16().count() as i32; let start = if pos < 0 { (ulen + pos).clamp(0, ulen) } else { pos.clamp(0, ulen) }; let end = start.saturating_add(len).min(ulen); str_substring_view(s, start, end).to_string() }");
 			libLines.push("    pub fn str_substr_from(s: &str, pos: i32) -> String { let ulen = s.encode_utf16().count() as i32; let start = if pos < 0 { (ulen + pos).clamp(0, ulen) } else { pos.clamp(0, ulen) }; str_substring_view(s, start, ulen).to_string() }");
 			libLines.push("    pub fn str_split(s: &str, delim: &str) -> Vec<String> { if delim.is_empty() { let mut out = Vec::new(); for u in s.encode_utf16() { out.push(char::from_u32(u as u32).unwrap_or(\'\\u{FFFD}\').to_string()); } return out; } let mut out = Vec::new(); for p in s.split(delim) { out.push(p.to_string()); } out }");
-			libLines.push("    pub fn str_last_index_of(s: &str, sub: &str) -> i32 { match s.rfind(sub) { Some(i) => i as i32, None => -1 } }");
+			libLines.push("    pub fn str_last_index_of(s: &str, sub: &str) -> i32 { match s.rfind(sub) { Some(i) => if s.is_ascii() { i as i32 } else { s[..i].encode_utf16().count() as i32 }, None => -1 } }");
+			libLines.push("    pub fn str_last_index_of_from(s: &str, sub: &str, start_index: i32) -> i32 { if start_index < 0 { return -1; } let target = start_index as usize; let mut last: i32 = -1; for (bi, _) in s.match_indices(sub) { let u = if s.is_ascii() { bi } else { s[..bi].encode_utf16().count() }; if u <= target { last = u as i32; } else { break; } } last }");
 			var rtFloat = isF32 ? "f32" : "f64";
 			libLines.push("    pub fn math_min(a: " + rtFloat + ", b: " + rtFloat + ") -> " + rtFloat + " { if a.is_nan() || b.is_nan() { " + rtFloat + "::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 } } else if a < b { a } else { b } }");
 			libLines.push("    pub fn math_max(a: " + rtFloat + ", b: " + rtFloat + ") -> " + rtFloat + " { if a.is_nan() || b.is_nan() { " + rtFloat + "::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_positive() || b.is_sign_positive() { 0.0 } else { -0.0 } } else if a > b { a } else { b } }");
@@ -1170,6 +1172,52 @@ path = "' + tmRel + '.rs"
 			sink.write("src/beep_builtins.rs", rsBb.join("\n") + "\n");
 			libLines.push("pub mod beep_builtins;");
 			libLines.push("pub use beep_builtins::*;");
+		}
+		var needsStdFsError = false;
+		var hasStdFsErrorFile = false;
+		for (pf in printedFiles) {
+			if (pf.outputPath == "src/std/fs_error.rs") {
+				hasStdFsErrorFile = true;
+			}
+			if (pf.content.indexOf("crate::std::fs_error::FsError") >= 0) {
+				needsStdFsError = true;
+			}
+		}
+		if (needsStdFsError && !hasStdFsErrorFile) {
+			var fsErrLines:Array<String> = [
+				HEADER,
+				"#[derive(Clone, Debug, PartialEq, Eq, Hash)]",
+				"pub enum FsError {",
+				"    NotFound { operation: String, path: String, native_detail: String },",
+				"    PermissionDenied { operation: String, path: String, native_detail: String },",
+				"    NotDirectory { operation: String, path: String, native_detail: String },",
+				"    AlreadyExists { operation: String, path: String, native_detail: String },",
+				"    InvalidInput { operation: String, path: String, native_detail: String },",
+				"    IsDirectory { operation: String, path: String, native_detail: String },",
+				"    Unavailable { operation: String, path: String },",
+				"    Other { operation: String, path: String, native_detail: String },",
+				"}",
+				"",
+				"impl std::fmt::Display for FsError {",
+				"    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {",
+				"        write!(f, \"{:?}\", self)",
+				"    }",
+				"}",
+			];
+			sink.write("src/std/fs_error.rs", fsErrLines.join("\n") + "\n");
+			var hasStdDirChild = false;
+			for (dc in dirChildren) {
+				if (dc.dir == "std" && dc.child == "fs_error") {
+					hasStdDirChild = true;
+					break;
+				}
+			}
+			if (!hasStdDirChild) {
+				dirChildren.push({dir: "std", child: "fs_error"});
+			}
+			if (libLines.indexOf("pub mod std;") < 0) {
+				libLines.push("pub mod std;");
+			}
 		}
 		sink.write("src/lib.rs", libLines.join("\n") + "\n");
 

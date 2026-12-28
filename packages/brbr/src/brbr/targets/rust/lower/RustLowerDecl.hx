@@ -1304,27 +1304,16 @@ class RustLowerDecl {
 				);
 				postStmts.push(renameSelfIdentInStmt(assignStmt, "self_val"));
 			}
-			var postLocals = new Map<String, Bool>();
+			var seenPost = false;
 			for (es in extraStmts) {
 				var lowered = ctx.lowerStmts(es);
 				for (st in lowered) {
 					if (!isSuperCtorCallStmt(st)) {
 						var renamed = renameSelfIdentInStmt(st, "self_val");
-						var mentionsSelf = stmtMentionsIdentLocal(renamed, "self_val");
-						var mentionsPostLocal = false;
-						for (pl in postLocals.keys()) {
-							if (stmtMentionsIdentLocal(renamed, pl)) {
-								mentionsPostLocal = true;
-								break;
-							}
-						}
-						if (!mentionsSelf && !mentionsPostLocal) {
+						if (!seenPost && !stmtMentionsIdentLocal(renamed, "self_val")) {
 							preStmts.push(renamed);
 						} else {
-							switch (renamed) {
-								case SLocal(lname, _, _, _, _): postLocals.set(lname, true);
-								case _:
-							}
+							seenPost = true;
 							postStmts.push(renamed);
 						}
 					}

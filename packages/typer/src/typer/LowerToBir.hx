@@ -1407,6 +1407,20 @@ class LowerToBir {
 			case EField(target, field, _):
 				var prefix = metaParamSummary(target);
 				prefix != "<expr>" ? prefix + "." + field : "<expr>";
+			case EBinOp(BOAssign, lhs, rhs):
+				var l = metaParamSummary(lhs);
+				var r = metaParamSummary(rhs);
+				(l != "<expr>" && r != "<expr>") ? l + "=" + r : "<expr>";
+			case EArray(elems):
+				var items:Array<String> = [];
+				var j = 0;
+				while (j < elems.length) {
+					var part = metaParamSummary(elems[j]);
+					if (part == "<expr>") return "<expr>";
+					items.push(part);
+					j = j + 1;
+				}
+				"[" + items.join(",") + "]";
 			case ENull: "null";
 			case _: "<expr>";
 		};

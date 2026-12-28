@@ -24,6 +24,7 @@ class RecordMember {
         // never define boring_oracle.
         if (Context.defined("boring_oracle")) {
             EnumText.rewriteStringCalls(fields);
+            rewriteCrossSiteDefaults(fields);
         }
         // Spec 32 rule 2: the bare-name singleton form belongs to a class
         // with no instance fields. A field-carrying class whose constructor
@@ -136,6 +137,158 @@ class RecordMember {
             case _:
                 false;
         };
+    }
+
+
+    /**
+     * Spec 22 stage-1 normalization: in plain Haxe execution (`boring_oracle`),
+     * a later coalescing default that reads an earlier coalesced parameter
+     * observes the raw nullable binding before normalization.
+     * Rewrite those bare parameter reads into `(p == null ? E : p)` where `E`
+     * is a deep copy of the earlier parameter's default expression.
+     */
+    static function rewriteCrossSiteDefaults(fields:Array<Field>):Void {
+        for (field in fields) {
+            switch (field.kind) {
+                case FFun(fun) if (fun.expr != null && fun.args.length >= 2):
+                    rewriteCrossSiteReadsInFunction(fun.args, fun.expr);
+                case _:
+            }
+        }
+    }
+
+    static function rewriteCrossSiteReadsInFunction(args:Array<FunctionArg>, body:Expr):Void {
+        final paramIndex = new Map<String, Int>();
+        for (i in 0...args.length) {
+            final arg = args[i];
+            if (arg.opt == true && arg.value == null) {
+                paramIndex.set(arg.name, i);
+            }
+        }
+        if (Lambda.count(paramIndex) < 2) {
+            return;
+        }
+        final stmts = switch (body.expr) {
+            case EBlock(items): items;
+            case _: [body];
+        };
+        final sites:Array<{name:String, argIdx:Int, defaultExpr:Expr}> = [];
+        for (stmt in stmts) {
+            final rhs = extractCoalescingRhs(stmt);
+            if (rhs == null) {
+                continue;
+            }
+            final matched = matchCoalescingTernary(rhs);
+            if (matched == null) {
+                continue;
+            }
+            final idx = paramIndex.get(matched.paramName);
+            if (idx == null) {
+                continue;
+            }
+            sites.push({name: matched.paramName, argIdx: idx, defaultExpr: matched.defaultExpr});
+        }
+        if (sites.length < 2) {
+            return;
+        }
+        final coalescedByName = new Map<String, {name:String, argIdx:Int, defaultExpr:Expr}>();
+        for (site in sites) {
+            if (!coalescedByName.exists(site.name)) {
+                coalescedByName.set(site.name, site);
+            }
+        }
+        for (site in sites) {
+            final replacements = new Map<String, Expr>();
+            for (name => earlier in coalescedByName) {
+                if (earlier.argIdx < site.argIdx) {
+                    replacements.set(name, makeNormalizationTernary(name, cloneExpr(earlier.defaultExpr), earlier.defaultExpr.pos));
+                }
+            }
+            if (Lambda.count(replacements) == 0) {
+                continue;
+            }
+            final updated = replaceParameterReads(site.defaultExpr, replacements);
+            site.defaultExpr.expr = updated.expr;
+        }
+    }
+
+    static function extractCoalescingRhs(stmt:Expr):Null<Expr> {
+        return switch (stripDecorations(stmt).expr) {
+            case EVars(vars) if (vars.length == 1 && vars[0].expr != null):
+                vars[0].expr;
+            case EBinop(OpAssign, _, rhs):
+                rhs;
+            case _:
+                null;
+        };
+    }
+
+    static function matchCoalescingTernary(expr:Expr):Null<{paramName:String, defaultExpr:Expr}> {
+        return switch (stripDecorations(expr).expr) {
+            case ETernary(cond, eif, eelse):
+                switch (stripDecorations(cond).expr) {
+                    case EBinop(OpEq, lhs, rhs):
+                        final p = matchParamAndNull(lhs, rhs);
+                        if (p != null && isIdentNamed(eelse, p)) {
+                            {paramName: p, defaultExpr: eif};
+                        } else {
+                            null;
+                        }
+                    case EBinop(OpNotEq, lhs, rhs):
+                        final p = matchParamAndNull(lhs, rhs);
+                        if (p != null && isIdentNamed(eif, p)) {
+                            {paramName: p, defaultExpr: eelse};
+                        } else {
+                            null;
+                        }
+                    case _:
+                        null;
+                }
+            case _:
+                null;
+        };
+    }
+
+    static function matchParamAndNull(lhs:Expr, rhs:Expr):Null<String> {
+        final l = stripDecorations(lhs).expr;
+        final r = stripDecorations(rhs).expr;
+        return switch ([l, r]) {
+            case [EConst(CIdent(name)), EConst(CIdent("null"))] if (name != "null"): name;
+            case [EConst(CIdent("null")), EConst(CIdent(name))] if (name != "null"): name;
+            case _: null;
+        };
+    }
+
+    static function isIdentNamed(expr:Expr, name:String):Bool {
+        return switch (stripDecorations(expr).expr) {
+            case EConst(CIdent(n)): n == name;
+            case _: false;
+        };
+    }
+
+    static function replaceParameterReads(e:Expr, replacements:Map<String, Expr>):Expr {
+        switch (e.expr) {
+            case EConst(CIdent(name)):
+                final replacement = replacements.get(name);
+                if (replacement != null) {
+                    return cloneExpr(replacement);
+                }
+            case _:
+        }
+        return haxe.macro.ExprTools.map(e, child -> replaceParameterReads(child, replacements));
+    }
+
+    static function makeNormalizationTernary(parameterName:String, defaultExprCopy:Expr, pos:Position):Expr {
+        final paramRead:Expr = {pos: pos, expr: EConst(CIdent(parameterName))};
+        final nullLiteral:Expr = {pos: pos, expr: EConst(CIdent("null"))};
+        final condition:Expr = {pos: pos, expr: EBinop(OpEq, paramRead, nullLiteral)};
+        final fallbackRead:Expr = {pos: pos, expr: EConst(CIdent(parameterName))};
+        final ternary:Expr = {pos: pos, expr: ETernary(condition, defaultExprCopy, fallbackRead)};
+        return {pos: pos, expr: EParenthesis(ternary)};
+    }
+
+    static function cloneExpr(e:Expr):Expr {
+        return haxe.macro.ExprTools.map(e, child -> cloneExpr(child));
     }
 
     static function stripDecorations(expr:Expr):Expr {

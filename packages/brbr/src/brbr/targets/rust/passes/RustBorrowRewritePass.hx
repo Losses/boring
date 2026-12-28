@@ -651,7 +651,7 @@ class RustBorrowRewritePass {
 						}
 					case REPathCall(segments, args):
 						var lastSeg = segments.length > 0 ? segments[segments.length - 1] : "";
-						var borrowsFirstArg = lastSeg == "str_char_code_at" || lastSeg == "str_char_code_at_opt" || lastSeg == "str_substr" || lastSeg == "str_substr_from" || lastSeg == "str_split" || lastSeg == "str_char_at" || lastSeg == "str_char_at_view" || lastSeg == "str_substring" || lastSeg == "str_substring_view" || lastSeg == "str_index_of" || lastSeg == "str_last_index_of" || lastSeg == "str_starts_with" || lastSeg == "str_ends_with" || lastSeg == "parse_float" || lastSeg == "parse_int";
+						var borrowsFirstArg = lastSeg == "str_char_code_at" || lastSeg == "str_char_code_at_opt" || lastSeg == "str_substr" || lastSeg == "str_substr_from" || lastSeg == "str_split" || lastSeg == "str_char_at" || lastSeg == "str_char_at_view" || lastSeg == "str_substring" || lastSeg == "str_substring_view" || lastSeg == "str_index_of" || lastSeg == "str_index_of_from" || lastSeg == "str_last_index_of" || lastSeg == "str_last_index_of_from" || lastSeg == "str_starts_with" || lastSeg == "str_ends_with" || lastSeg == "parse_float" || lastSeg == "parse_int";
 						var i = 0;
 						while (i < args.length && !state.disqualified) {
 							if (!(i == 0 && borrowsFirstArg)) {

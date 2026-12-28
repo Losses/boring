@@ -967,13 +967,11 @@ class RustPrinterStmt {
 				var dots = inclusive ? "..=" : "..";
 				var startStr = RustPrinterExpr.printRootExpr(ctx, start);
 				var endStr = RustPrinterExpr.printRootExpr(ctx, end);
-				switch (start.kind) {
-					case EBlockExpr(_, _): startStr = "(" + startStr + ")";
-					case _:
+				if (StringTools.startsWith(StringTools.trim(startStr), "{") && !StringTools.startsWith(StringTools.trim(startStr), "(")) {
+					startStr = "(" + startStr + ")";
 				}
-				switch (end.kind) {
-					case EBlockExpr(_, _): endStr = "(" + endStr + ")";
-					case _:
+				if (StringTools.startsWith(StringTools.trim(endStr), "{") && !StringTools.startsWith(StringTools.trim(endStr), "(")) {
+					endStr = "(" + endStr + ")";
 				}
 				var hdrExprs = startStr + dots + endStr;
 				printForRangeWithUtf16AstHoists(ctx, w, itemName, start, end, inclusive, hdrExprs, body);
@@ -1790,7 +1788,7 @@ class RustPrinterStmt {
 			case EExt(REPathCall(segs, args)):
 				var isSafeStrRt = segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && switch (segs[2]) {
 					case "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split" | "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt"
-						| "str_last_index_of" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
+						| "str_last_index_of" | "str_last_index_of_from" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
 						| "string_tools_trim" | "string_tools_ltrim" | "string_tools_replace": true;
 					case _: false;
 				};
@@ -2208,7 +2206,7 @@ class RustPrinterStmt {
 			case EExt(REPathCall(segs, args)):
 				var isSafeStrRt = segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && switch (segs[2]) {
 					case "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split" | "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt"
-						| "str_last_index_of" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
+						| "str_last_index_of" | "str_last_index_of_from" | "string_tools_starts_with" | "string_tools_ends_with" | "string_tools_is_space"
 						| "string_tools_trim" | "string_tools_ltrim" | "string_tools_replace": true;
 					case _: false;
 				};
