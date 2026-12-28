@@ -1421,6 +1421,21 @@ public func withoutDirectory(_ path: String) -> String {
 @inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }
 @_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }
 
+public func boringToString<T>(_ value: T) -> String {
+  if let d = value as? Double { return boringFormatFloat(d) }
+  if let f = value as? Float { return boringFormatFloat(Double(f)) }
+  return String(describing: value)
+}
+public func boringParseInt(_ text: String) -> Int32? {
+  let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+  if trimmed.hasPrefix(\"0x\") || trimmed.hasPrefix(\"0X\") {
+    return Int32(trimmed.dropFirst(2), radix: 16)
+  }
+  return Int32(trimmed)
+}
+public func boringParseFloat(_ text: String) -> Double {
+  return Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan
+}
 public func boringFormatFloat(_ value: Double) -> String {
     if value.isNaN { return "NaN" }
     if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }

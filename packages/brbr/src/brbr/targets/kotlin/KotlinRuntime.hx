@@ -1220,10 +1220,10 @@ private fun isStandardStringCompare(cmp: Function2<*, *, Int>): Boolean =
     cmp === DEFAULT_SORTED_COMPARE || cmp === STR_SORTED_COMPARE || cmp == DEFAULT_SORTED_COMPARE || cmp == STR_SORTED_COMPARE
 
 private val EMPTY_SORTED_MAP_TABLE: SortedMapTable<Any?, Any?> =
-    SortedMapTable(emptyList(), emptyList(), DEFAULT_SORTED_COMPARE)
+    SortedMapTable(mutableListOf(), mutableListOf(), DEFAULT_SORTED_COMPARE)
 
 private val EMPTY_SORTED_SET_TABLE: SortedSetTable<Any?> =
-    SortedSetTable(emptyList(), DEFAULT_SORTED_COMPARE)
+    SortedSetTable(mutableListOf(), DEFAULT_SORTED_COMPARE)
 
 private val EMPTY_MUTABLE_KEYS: MutableList<Any?> = ArrayList(0)
 private val EMPTY_MUTABLE_VALUES: MutableList<Any?> = ArrayList(0)
@@ -1239,20 +1239,16 @@ private fun cmpKeys(a: Any?, b: Any?, cmp: (Any?, Any?) -> Int): Int {
 }
 
 @Suppress(\"UNCHECKED_CAST\")
-class SortedMapTable<K, V>(
-    private val keysList: List<K>,
-    private val valuesList: List<V>,
-    private val compare: (K, K) -> Int = ::defaultSortedCompare
-) {
+class SortedMapTable<K, V>(private val _keys: MutableList<K>, private val _values: MutableList<V>, private val compare: (K, K) -> Int = ::defaultSortedCompare) : Map<K, V> {
     private var intKeys: IntArray? = null
     private var strKeys: Array<String>? = null
     private var singleIntKey: Int = 0
     private var fastKind: Byte = 0 // 0=generic, 1=int[], 2=str[], 3=single int, 4=single str
 
     init {
-        val sz = keysList.size
+        val sz = _keys.size
         if (sz > 0) {
-            val first = keysList[0]
+            val first = _keys[0]
             if (first is Int && isStandardIntCompare(compare)) {
                 if (sz == 1) {
                     singleIntKey = first
@@ -1260,8 +1256,8 @@ class SortedMapTable<K, V>(
                 } else {
                     val arr = IntArray(sz)
                     var ok = true
-                    for (i in keysList.indices) {
-                        val item = keysList[i]
+                    for (i in _keys.indices) {
+                        val item = _keys[i]
                         if (item is Int) arr[i] = item else { ok = false; break }
                     }
                     if (ok) {
@@ -1275,8 +1271,8 @@ class SortedMapTable<K, V>(
                 } else {
                     val arr = Array<String>(sz) { \"\" }
                     var ok = true
-                    for (i in keysList.indices) {
-                        val item = keysList[i]
+                    for (i in _keys.indices) {
+                        val item = _keys[i]
                         if (item is String) arr[i] = item else { ok = false; break }
                     }
                     if (ok) {
@@ -1288,17 +1284,42 @@ class SortedMapTable<K, V>(
         }
     }
 
-    fun size(): Int = keysList.size
-    val size: Int get() = keysList.size
+    override val size: Int get() = _keys.size
 
-    fun keyAt(index: Int): K = keysList[index]
-    fun valueAt(index: Int): V = valuesList[index]
+    override val keys: Set<K>
+        get() = LinkedHashSet(_keys)
+
+    override val values: Collection<V>
+        get() = ArrayList(_values)
+
+    override val entries: Set<Map.Entry<K, V>>
+        get() {
+            val result = LinkedHashSet<Map.Entry<K, V>>(_keys.size)
+            for (i in _keys.indices) {
+                val k = _keys[i]
+                val v = _values[i]
+                result.add(object : Map.Entry<K, V> {
+                    override val key: K = k
+                    override val value: V = v
+                })
+            }
+            return result
+        }
+
+    override fun isEmpty(): Boolean = _keys.isEmpty()
+
+    override fun containsKey(key: K): Boolean = indexOf(key) >= 0
+
+    override fun containsValue(value: V): Boolean = _values.contains(value)
+
+    fun keyAt(index: Int): K = _keys[index]
+    fun valueAt(index: Int): V = _values[index]
 
     fun indexOf(key: K): Int {
-        val sz = keysList.size
+        val sz = _keys.size
         if (sz == 0) return -1
         if (fastKind == 3.toByte() && key is Int) return if (singleIntKey == key) 0 else -1
-        if (fastKind == 4.toByte() && key is String) return if (keysList[0] == key) 0 else -1
+        if (fastKind == 4.toByte() && key is String) return if (_keys[0] == key) 0 else -1
         if (fastKind == 1.toByte() && key is Int) {
             val arr = intKeys ?: return -1
             var lo = 0
@@ -1329,7 +1350,7 @@ class SortedMapTable<K, V>(
         var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(keysList[mid], key)
+            val cmp = compare(_keys[mid], key)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else return mid
@@ -1339,37 +1360,35 @@ class SortedMapTable<K, V>(
 
     fun has(key: K): Boolean = indexOf(key) >= 0
 
-    fun get(key: K): V? {
+    override fun get(key: K): V? {
         val idx = indexOf(key)
-        return if (idx >= 0) valuesList[idx] else null
+        return if (idx >= 0) _values[idx] else null
     }
 
     fun set(key: K, value: V) {
-        val mk = keysList as? MutableList<K> ?: return
-        val mv = valuesList as? MutableList<V> ?: return
         var lo = 0
-        var hi = mk.size - 1
+        var hi = _keys.size - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(mk[mid], key)
+            val cmp = compare(_keys[mid], key)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else {
-                mv[mid] = value
+                _values[mid] = value
                 return
             }
         }
-        mk.add(lo, key)
-        mv.add(lo, value)
+        _keys.add(lo, key)
+        _values.add(lo, value)
         intKeys = null
         strKeys = null
         fastKind = 0
     }
 
     fun contentEquals(other: SortedMapTable<K, V>): Boolean {
-        if (keysList.size != other.keysList.size) return false
-        for (i in keysList.indices) {
-            if (keysList[i] != other.keysList[i] || valuesList[i] != other.valuesList[i]) return false
+        if (_keys.size != other._keys.size) return false
+        for (i in _keys.indices) {
+            if (_keys[i] != other._keys[i] || _values[i] != other._values[i]) return false
         }
         return true
     }
@@ -1377,16 +1396,16 @@ class SortedMapTable<K, V>(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is SortedMapTable<*, *>) return false
-        if (keysList.size != other.keysList.size) return false
-        for (i in keysList.indices) {
-            if (keysList[i] != other.keysList[i] || valuesList[i] != other.valuesList[i]) return false
+        if (_keys.size != other._keys.size) return false
+        for (i in _keys.indices) {
+            if (_keys[i] != other._keys[i] || _values[i] != other._values[i]) return false
         }
         return true
     }
 
-    override fun hashCode(): Int = 31 * keysList.hashCode() + valuesList.hashCode()
+    override fun hashCode(): Int = 31 * _keys.hashCode() + _values.hashCode()
 
-    override fun toString(): String = keysList.indices.joinToString(\", \", \"{\", \"}\") { \"${keysList[it]}=${valuesList[it]}\" }
+    override fun toString(): String = _keys.indices.joinToString(\", \", \"{\", \"}\") { \"${_keys[it]}=${_values[it]}\" }
 }
 
 @Suppress(\"UNCHECKED_CAST\")
@@ -1484,7 +1503,6 @@ class SortedMapTableBuilder<K, V>(
         return null
     }
 
-    fun size(): Int = keysList.size
     val size: Int get() = keysList.size
 
     fun build(): SortedMapTable<K, V> {
@@ -1503,19 +1521,16 @@ object SortedMap {
 }
 
 @Suppress(\"UNCHECKED_CAST\")
-class SortedSetTable<K>(
-    private val items: List<K>,
-    private val compare: (K, K) -> Int = ::defaultSortedCompare
-) {
+class SortedSetTable<K>(private val _keys: MutableList<K>, private val compare: (K, K) -> Int = ::defaultSortedCompare) : Set<K> {
     private var intKeys: IntArray? = null
     private var strKeys: Array<String>? = null
     private var singleIntKey: Int = 0
     private var fastKind: Byte = 0 // 0=generic, 1=int[], 2=str[], 3=single int, 4=single str
 
     init {
-        val sz = items.size
+        val sz = _keys.size
         if (sz > 0) {
-            val first = items[0]
+            val first = _keys[0]
             if (first is Int && isStandardIntCompare(compare)) {
                 if (sz == 1) {
                     singleIntKey = first
@@ -1523,8 +1538,8 @@ class SortedSetTable<K>(
                 } else {
                     val arr = IntArray(sz)
                     var ok = true
-                    for (i in items.indices) {
-                        val item = items[i]
+                    for (i in _keys.indices) {
+                        val item = _keys[i]
                         if (item is Int) arr[i] = item else { ok = false; break }
                     }
                     if (ok) {
@@ -1538,8 +1553,8 @@ class SortedSetTable<K>(
                 } else {
                     val arr = Array<String>(sz) { \"\" }
                     var ok = true
-                    for (i in items.indices) {
-                        val item = items[i]
+                    for (i in _keys.indices) {
+                        val item = _keys[i]
                         if (item is String) arr[i] = item else { ok = false; break }
                     }
                     if (ok) {
@@ -1551,16 +1566,28 @@ class SortedSetTable<K>(
         }
     }
 
-    fun size(): Int = items.size
-    val size: Int get() = items.size
+    override val size: Int get() = _keys.size
 
-    fun at(index: Int): K = items[index]
+    override fun isEmpty(): Boolean = _keys.isEmpty()
+
+    override fun contains(element: K): Boolean = has(element)
+
+    override fun containsAll(elements: Collection<K>): Boolean {
+        for (element in elements) {
+            if (!has(element)) return false
+        }
+        return true
+    }
+
+    override fun iterator(): Iterator<K> = _keys.iterator()
+
+    fun at(index: Int): K = _keys[index]
 
     fun has(key: K): Boolean {
-        val sz = items.size
+        val sz = _keys.size
         if (sz == 0) return false
         if (fastKind == 3.toByte() && key is Int) return singleIntKey == key
-        if (fastKind == 4.toByte() && key is String) return items[0] == key
+        if (fastKind == 4.toByte() && key is String) return _keys[0] == key
         if (fastKind == 1.toByte() && key is Int) {
             val arr = intKeys ?: return false
             if (sz == 1) return arr[0] == key
@@ -1592,7 +1619,7 @@ class SortedSetTable<K>(
         var hi = sz - 1
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val cmp = compare(items[mid], key)
+            val cmp = compare(_keys[mid], key)
             if (cmp < 0) lo = mid + 1
             else if (cmp > 0) hi = mid - 1
             else return true
@@ -1601,9 +1628,9 @@ class SortedSetTable<K>(
     }
 
     fun contentEquals(other: SortedSetTable<K>): Boolean {
-        if (items.size != other.items.size) return false
-        for (i in items.indices) {
-            if (items[i] != other.items[i]) return false
+        if (_keys.size != other._keys.size) return false
+        for (i in _keys.indices) {
+            if (_keys[i] != other._keys[i]) return false
         }
         return true
     }
@@ -1611,16 +1638,16 @@ class SortedSetTable<K>(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is SortedSetTable<*>) return false
-        if (items.size != other.items.size) return false
-        for (i in items.indices) {
-            if (items[i] != other.items[i]) return false
+        if (_keys.size != other._keys.size) return false
+        for (i in _keys.indices) {
+            if (_keys[i] != other._keys[i]) return false
         }
         return true
     }
 
-    override fun hashCode(): Int = items.hashCode()
+    override fun hashCode(): Int = _keys.hashCode()
 
-    override fun toString(): String = items.joinToString(\", \", \"[\", \"]\")
+    override fun toString(): String = _keys.joinToString(\", \", \"[\", \"]\")
 }
 
 @Suppress(\"UNCHECKED_CAST\")
@@ -1690,7 +1717,6 @@ class SortedSetTableBuilder<K>(
         return false
     }
 
-    fun size(): Int = items.size
     val size: Int get() = items.size
 
     fun build(): SortedSetTable<K> {

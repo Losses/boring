@@ -307,7 +307,14 @@ class KotlinPrinterExpr {
 					case TCTMethod(recv, name):
 						var sep = isSafeCallChain(recv) ? "?." : ".";
 						var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver, null);
-						if (args.length == 1) {
+						var isSortedSize = name == "size" && args.length == 0 && (switch (recv.ty) {
+							case TTyNamed(_, n, _) | TTyNullable(TTyNamed(_, n, _)):
+								n == "SortedMap" || n == "SortedSet" || n == "SortedMapTable" || n == "SortedSetTable" || n == "SortedMapBuilder" || n == "SortedSetBuilder" || n == "SortedMapTableBuilder" || n == "SortedSetTableBuilder";
+							case _: false;
+						});
+						if (isSortedSize) {
+							recvStr + sep + "size";
+						} else if (args.length == 1) {
 							switch (args[0].kind) {
 								case ELambda(lParams, _, lBody) if (lParams.length == 0):
 									recvStr + sep + name + " " + printLambda(lParams, lBody);

@@ -452,6 +452,9 @@ class KotlinLowerControlAndDecl {
 			}
 			fi = fi + 1;
 		}
+		if (IrView.hasMeta(iface.meta, ":sealed") && fields.length == 0 && methods.length == 0 && superInterfaces.length == 0) {
+			return [DExt(KDSealedInterface(KotlinNameEscape.escape(iface.name), typeParams, []))];
+		}
 		return [
 			DInterface({
 				fullName: iface.fullName,

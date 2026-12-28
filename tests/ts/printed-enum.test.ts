@@ -13,7 +13,7 @@ describe("enum printed forms", () => {
     expect(read("reference/ts/gen-tests/boring/PrintedEnumOps.ts")).toContain("PrintedBadge");
     for (const [target, f] of [
       ["swift", "reference/swift/gen/boring/PrintedEnumOps.swift"],
-      ["dart", "reference/dart/gen/lib/boring/printed_enum_ops.dart"],
+      ["dart", "reference/dart/gen-tests/boring/printed_enum_ops.dart"],
       ["rust", "reference/rust/gen/src/boring/printed_enum_ops.rs"],
     ] as const) {
       withTargetTree(target, "printed-enum: generated trees contain enum operands and badge member", () => {
@@ -27,7 +27,7 @@ describe("enum printed forms", () => {
       ["ts", "reference/ts/gen-tests/boring/PrintedEnumOps.ts"],
       ["kotlin", "reference/kotlin/gen-tests/boring/PrintedEnumOps.kt"],
       ["swift", "reference/swift/gen/boring/PrintedEnumOps.swift"],
-      ["dart", "reference/dart/gen/lib/boring/printed_enum_ops.dart"],
+      ["dart", "reference/dart/gen-tests/boring/printed_enum_ops.dart"],
       ["rust", "reference/rust/gen/src/boring/printed_enum_ops.rs"],
     ] as const) {
       withTargetTree(target, "printed-enum: generated trees contain array enum constructors", () => {

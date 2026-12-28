@@ -1060,6 +1060,8 @@ class ExprNorm {
 				true;
 			case EArrayDecl(elements):
 				elements.length == 0;
+			case EFunction(_):
+				true;
 			case _:
 				false;
 		};

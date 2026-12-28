@@ -1131,7 +1131,7 @@ class KotlinBackendTests {
 
 	static function testSortedSetTableOverridesToString():Void {
 		assert(
-			contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun toString(): String = items.joinToString(\", \", \"[\", \"]\")"),
+			contains(KotlinRuntime.SORTED_TABLE_SOURCE, "override fun toString(): String = _keys.joinToString(\", \", \"[\", \"]\")"),
 			"SortedSetTable overrides toString with bracketed join format"
 		);
 	}
@@ -1142,7 +1142,7 @@ class KotlinBackendTests {
 		assert(contains(rt, "fun compareStrings(a: String, b: String): Int = a.compareTo(b)"), "SortedTable exposes compareStrings");
 		assert(contains(rt, "fun <K, V> mapBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedMapTableBuilder<K, V>"), "SortedTable.mapBuilder has default comparator");
 		assert(contains(rt, "fun <K> setBuilder(compare: (K, K) -> Int = ::defaultSortedCompare): SortedSetTableBuilder<K>"), "SortedTable.setBuilder has default comparator");
-		assert(contains(rt, "override fun toString(): String = keysList.indices.joinToString(\", \", \"{\", \"}\")"), "SortedMapTable overrides toString with braced key=value format");
+		assert(contains(rt, "override fun toString(): String = _keys.indices.joinToString(\", \", \"{\", \"}\")"), "SortedMapTable overrides toString with braced key=value format");
 
 		var cmpIntsCall = mkExpr(
 			ECall(mkExpr(EField(mkExpr(ETypeExpr("runtime.SortedTable"), TVoid), "compareInts", true), TVoid), [
