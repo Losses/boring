@@ -401,6 +401,7 @@ class VmSipHashMap {
 			}
 			if (cur.hashLo == hLo && cur.hashHi == hHi && bytesEqual(cur.key, k)) {
 				cur.value = v;
+				this.entries[idx] = cur;
 				return;
 			}
 			idx = (idx + 1) & this.mask;

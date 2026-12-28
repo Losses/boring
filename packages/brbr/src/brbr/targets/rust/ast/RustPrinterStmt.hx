@@ -9,6 +9,7 @@ class RustPrinterStmt {
 		var savedBorrowed:Array<String> = [];
 		var addedRefLocals:Array<String> = [];
 		var addedNarrowedOpts:Array<String> = [];
+		var savedNarrowedOuters:Array<String> = [];
 		var savedMutOptOuters:Array<{ name:String, prev:Null<String> }> = [];
 		var i = 0;
 		while (i < stmts.length) {
@@ -178,6 +179,19 @@ class RustPrinterStmt {
 					printStmt(w, SLocal(name, effTy, mut, clonedInit, span));
 					var s = RustPrinterExpr.shadowBorrowedParams([name]);
 					for (n in s) savedBorrowed.push(n);
+					if (RustPrinterExpr.mutOptLetElseOuter.exists(name)) {
+						savedMutOptOuters.push({ name: name, prev: RustPrinterExpr.mutOptLetElseOuter.get(name) });
+						RustPrinterExpr.mutOptLetElseOuter.remove(name);
+					}
+					if (RustPrinterExpr.narrowedOptionNames.exists(name)) {
+						var addedIdx = addedNarrowedOpts.indexOf(name);
+						if (addedIdx >= 0) {
+							addedNarrowedOpts.remove(name);
+						} else {
+							savedNarrowedOuters.push(name);
+						}
+						RustPrinterExpr.narrowedOptionNames.remove(name);
+					}
 					var isRefTy = effTy != null && switch (effTy) {
 						case TTyExt(RTRef(_, _, _)): true;
 						case _: false;
@@ -254,6 +268,7 @@ class RustPrinterStmt {
 			oi = oi - 1;
 		}
 		RustPrinterExpr.popNarrowedOptions(addedNarrowedOpts);
+		for (n in savedNarrowedOuters) RustPrinterExpr.narrowedOptionNames.set(n, true);
 		for (n in addedRefLocals) RustPrinterExpr.refLocals.remove(n);
 		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 	}

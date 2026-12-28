@@ -2608,6 +2608,25 @@ class RustMutInferPass {
 		};
 	}
 
+	static function patternBindsIdent(
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (pat) {
+			case PWildcard | PLit(_): false;
+			case PBind(n, _): n == name;
+			case PEnum(_, _, args):
+				for (a in args) if (patternBindsIdent(a, name)) return true;
+				false;
+			case PRecord(fields):
+				for (f in fields) if (patternBindsIdent(f.pattern, name)) return true;
+				false;
+			case POr(patterns):
+				for (p in patterns) if (patternBindsIdent(p, name)) return true;
+				false;
+		};
+	}
+
 	static function stmtsShadowIdent(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
@@ -2615,6 +2634,8 @@ class RustMutInferPass {
 		for (s in stmts) {
 			switch (s) {
 				case SLocal(n, _, _, _, _) if (n == name): return true;
+				case SExt(RSLetElse(pattern, _, _)):
+					if (patternBindsIdent(pattern, name)) return true;
 				case _:
 			}
 		}
@@ -2704,6 +2725,22 @@ class RustMutInferPass {
 			case EIndex(r, idx): exprHasMutCallOnPlace(r, key) || exprHasMutCallOnPlace(idx, key);
 			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
 				exprHasMutCallOnPlace(inner, key);
+			case EArrayLit(elems) | EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)):
+				for (el in elems) if (exprHasMutCallOnPlace(el, key)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprHasMutCallOnPlace(f.value, key)) return true;
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (exprHasMutCallOnPlace(f.value, key)) return true;
+				spread != null && exprHasMutCallOnPlace(spread, key);
+			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
+				stmtsHaveMutCallOnPlaceKey(body, key);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(inner): exprHasMutCallOnPlace(inner, key);
+					case TLBBlock(ss): stmtsHaveMutCallOnPlaceKey(ss, key);
+				};
 			case _: false;
 		};
 	}
