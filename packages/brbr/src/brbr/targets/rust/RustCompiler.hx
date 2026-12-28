@@ -75,9 +75,10 @@ class RustCompiler {
 	public static function emitProgramViaTast(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
-		var lowered = RustAstPipeline.lowerProgram(view, ownership, plan);
+		var lowered = RustAstPipeline.lowerProgram(view, ownership, plan, useF32);
 		return RustAstPipeline.optimizeProgram(lowered);
 	}
 
@@ -208,8 +209,8 @@ class RustCompiler {
 		}
 
 		var plan = planBuilder.build();
-		var tastProg = emitProgramViaTast(view, ownership, plan);
 		var isF32 = FloatPrecision.isF32(ctx);
+		var tastProg = emitProgramViaTast(view, ownership, plan, isF32);
 		var crateName = resolveCrateName(ctx);
 		var packageName = resolvePackageName(ctx);
 		var allShimsUsed:Array<String> = [];

@@ -638,6 +638,20 @@ class SwiftLowerControlAndDecl {
 							}
 						case _:
 					}
+					var isStillAny = switch (ty) {
+						case TTyNamed("Swift.Any", _, _): true;
+						case _: false;
+					};
+					if (isStillAny && loweredInit.ty != null) {
+						var initIsConcrete = switch (loweredInit.ty) {
+							case TTyNamed("Swift.Any", _, _): false;
+							case TTyScalar(TSVoid): false;
+							case _: true;
+						};
+						if (initIsConcrete) {
+							ty = loweredInit.ty;
+						}
+					}
 				case _:
 			}
 			var tgtNullable = switch (ty) {

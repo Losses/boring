@@ -21,6 +21,7 @@ import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
+import brbr.policy.FloatPrecision;
 import brbr.policy.PolicyQueries;
 import brbr.targets.swift.SwiftTestHelper.SwiftTestMainEntry;
 import brbr.targets.swift.lower.SwiftAstPipeline;
@@ -244,7 +245,7 @@ class SwiftCompiler {
 			ci = ci + 1;
 		}
 		var testImportModule = ctx.definedValue("swift-test-import");
-		var tastFiles = SwiftAstPipeline.emitProgram(view.program, view, testImportModule, isTestModuleFn);
+		var tastFiles = SwiftAstPipeline.emitProgram(view.program, view, testImportModule, isTestModuleFn, FloatPrecision.isF32(ctx));
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];

@@ -30,13 +30,15 @@ class RustLowerType {
 
 	final view:Null<IrView>;
 	final ownership:Null<SymbolOwnershipTable>;
+	final useF32:Bool;
 	final plainClassHandles:Array<String>;
 	final directEnumCycleCache:Array<LowerBoolCacheEntry>;
 	final directEnumReachCache:Array<LowerBoolCacheEntry>;
 
-	public function new(?view:IrView, ?ownership:SymbolOwnershipTable) {
+	public function new(?view:IrView, ?ownership:SymbolOwnershipTable, useF32:Bool = false) {
 		this.view = view;
 		this.ownership = ownership;
+		this.useF32 = useF32;
 		this.plainClassHandles = [];
 		this.directEnumCycleCache = [];
 		this.directEnumReachCache = [];
@@ -64,7 +66,7 @@ class RustLowerType {
 			case TInt(width):
 				lowerIntWidth(width, true);
 			case TFloat(role):
-				var bits = (activeBeepFloatRoleMode && role == FRValue) ? 32 : 64;
+				var bits = (useF32 || (activeBeepFloatRoleMode && role == FRValue)) ? 32 : 64;
 				CoreAst.floatType(bits, role);
 			case TString:
 				CoreAst.stringType();
@@ -270,7 +272,7 @@ class RustLowerType {
 			case "Int", "StdTypes.Int":
 				CoreAst.int32Type();
 			case "Float", "StdTypes.Float":
-				CoreAst.floatType(64, FRValue);
+				CoreAst.floatType(useF32 ? 32 : 64, FRValue);
 			case "Float32", "std.Float32":
 				CoreAst.floatType(32, FRValue);
 			case "Bool", "StdTypes.Bool":

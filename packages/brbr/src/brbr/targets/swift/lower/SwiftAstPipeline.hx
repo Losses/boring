@@ -35,7 +35,8 @@ class SwiftAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
 		?testImportModule:String,
-		?isTestModuleFn:String->Bool
+		?isTestModuleFn:String->Bool,
+		useF32:Bool = false
 	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var files = new Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var prevImport = SwiftLowerType.activeTestImportModule;
@@ -55,7 +56,7 @@ class SwiftAstPipeline {
 				SwiftLowerType.activeTestImportModule = "";
 				SwiftLowerType.activeLibraryModuleCheck = null;
 			}
-			files.push(lowerModule(mod, view, ownership, plan));
+			files.push(lowerModule(mod, view, ownership, plan, useF32));
 			i = i + 1;
 		}
 		SwiftLowerType.activeTestImportModule = prevImport;
@@ -100,11 +101,12 @@ class SwiftAstPipeline {
 		mod:IrModule,
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var prevBeepMode = SwiftLowerType.activeBeepFloatRoleMode;
 		SwiftLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
-		var ctx = buildCtx(view, ownership);
+		var ctx = buildCtx(view, ownership, useF32);
 		var file = SwiftLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
 		SwiftLowerType.activeBeepFloatRoleMode = prevBeepMode;
 		return file;
@@ -212,7 +214,8 @@ class SwiftAstPipeline {
 		prog:IrProgram,
 		?view:IrView,
 		?testImportModule:String,
-		?isTestModuleFn:String->Bool
+		?isTestModuleFn:String->Bool,
+		useF32:Bool = false
 	):Array<EmittedFile> {
 		var resolvedView = view != null ? view : new IrView(prog);
 		var ownership = SymbolOwnershipTable.buildFromIrView(resolvedView, TTSwift);
@@ -224,7 +227,7 @@ class SwiftAstPipeline {
 			i = i + 1;
 		}
 		var plan = planBuilder.build();
-		var lowered = lowerProgram(resolvedView, ownership, plan, testImportModule, isTestModuleFn);
+		var lowered = lowerProgram(resolvedView, ownership, plan, testImportModule, isTestModuleFn, useF32);
 		var optimized = optimizeProgram(lowered);
 		var out = new Array<EmittedFile>();
 		var fi = 0;
@@ -250,9 +253,10 @@ class SwiftAstPipeline {
 
 	public static function buildCtx(
 		view:IrView,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		useF32:Bool = false
 	):SwiftLowerCtx {
-		var typeLowerer = new SwiftLowerType(view, ownership);
+		var typeLowerer = new SwiftLowerType(view, ownership, useF32);
 		var lowerTypeNullable:Null<IrType>->TType<SwiftTyExt> = function(t:Null<IrType>):TType<SwiftTyExt> {
 			return typeLowerer.lowerType(t);
 		};
@@ -601,7 +605,12 @@ class SwiftAstPipeline {
 				if (isBuf) {
 					var tStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(target));
 					var iStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
-					return CoreAst.mkExpr(EIdent(tStr + "[Int(" + iStr + ")]"), lowerTypeNullable(retTy), span);
+					var elemTy = switch (tInner) {
+						case TClass(_, params) | TAbstract(_, params, _) if (params.length == 1):
+							lowerTypeNullable(params[0]);
+						case _: lowerTypeNullable(retTy);
+					};
+					return CoreAst.mkExpr(EIdent(tStr + "[Int(" + iStr + ")]"), elemTy, span);
 				}
 			case EField(target, "set", false) if (args.length == 2):
 				var tInner = unwrapIrNull(target.ty);

@@ -15,6 +15,14 @@ class SwiftRuntime {
 import Foundation
 #endif
 
+/// Addressable storage wrapper for C out-parameters (`swift.Out<T>`).
+public final class Out<T> {
+    public var value: T
+    public init(_ value: T) {
+        self.value = value
+    }
+}
+
 /// The two 32-bit halves of a binary64 value (stdlib/05).
 public struct Int64Halves {
     public let high: Int32

@@ -37,11 +37,12 @@ class RustAstPipeline {
 	public static function lowerProgram(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (mod in view.program.modules) {
-			files.push(lowerModule(mod, view, ownership, plan));
+			files.push(lowerModule(mod, view, ownership, plan, useF32));
 		}
 		return {
 			target: TTRust,
@@ -58,11 +59,12 @@ class RustAstPipeline {
 		mod:IrModule,
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var prevBeepMode = RustLowerType.activeBeepFloatRoleMode;
 		RustLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
-		var ctx = buildDeclCtx(view, ownership);
+		var ctx = buildDeclCtx(view, ownership, useF32);
 		var file = RustLowerDecl.lowerModuleWithPlan(mod, plan, ctx);
 		RustLowerType.activeBeepFloatRoleMode = prevBeepMode;
 		return file;
@@ -190,9 +192,10 @@ class RustAstPipeline {
 
 	public static function buildDeclCtx(
 		view:IrView,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		useF32:Bool = false
 	):RustLowerDeclCtx {
-		var typeLowerer = new RustLowerType(view, ownership);
+		var typeLowerer = new RustLowerType(view, ownership, useF32);
 		var mutableStatics = collectMutableStaticVars(view);
 		var lowerTypeFn:Null<IrType>->TType<RustTyExt> = function(t:Null<IrType>):TType<RustTyExt> {
 			return typeLowerer.lowerType(t, false);
