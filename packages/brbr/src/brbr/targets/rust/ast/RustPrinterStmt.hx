@@ -189,18 +189,20 @@ class RustPrinterStmt {
 						case _:
 					}
 				case SForRange(itemName, start, end, false, body, _span) if (isZeroIntLit(start)):
-					var builders = collectMutableSortedBuildersUsedInBody(stmts, i, end, body);
-					if (builders.length > 0) {
-						var endStr = RustPrinterExpr.printRootExpr(end);
-						for (b in builders) {
-							w.writeln(b + ".reserve((" + endStr + ") as usize);");
+					if (isPureReserveBound(end)) {
+						var builders = collectMutableSortedBuildersUsedInBody(stmts, i, end, body);
+						if (builders.length > 0) {
+							var endStr = RustPrinterExpr.printRootExpr(end);
+							for (b in builders) {
+								w.writeln(b + ".reserve((" + endStr + ") as usize);");
+							}
 						}
-					}
-					var vecReserves = collectUnreservedVecsPushedEveryIter(stmts, i, end, body);
-					if (vecReserves.length > 0) {
-						var endStr = RustPrinterExpr.printRootExpr(end);
-						for (v in vecReserves) {
-							w.writeln(v + ".reserve((" + endStr + ") as usize);");
+						var vecReserves = collectUnreservedVecsPushedEveryIter(stmts, i, end, body);
+						if (vecReserves.length > 0) {
+							var endStr = RustPrinterExpr.printRootExpr(end);
+							for (v in vecReserves) {
+								w.writeln(v + ".reserve((" + endStr + ") as usize);");
+							}
 						}
 					}
 					if (tryPrintLazyFilteredVecPushLoop(w, stmts, i, itemName, end, body)) {
@@ -2797,6 +2799,25 @@ class RustPrinterStmt {
 			}
 		}
 		return false;
+	}
+
+	static function isPureReserveBound(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_):
+				true;
+			case EField(recv, _):
+				isPureReserveBound(recv);
+			case EUnary(_, inner):
+				isPureReserveBound(inner);
+			case EBinary(_, lhs, rhs):
+				isPureReserveBound(lhs) && isPureReserveBound(rhs);
+			case ECall(TCTMethod(recv, "len"), args) if (args.length == 0):
+				isPureReserveBound(recv);
+			case EExt(REDeref(inner) | RERef(_, inner) | REClone(inner)):
+				isPureReserveBound(inner);
+			case _:
+				false;
+		};
 	}
 
 	static function isZeroIntLit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {

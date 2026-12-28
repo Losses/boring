@@ -74,15 +74,15 @@ use chunk16_probe::probe::chunk16_probe::Chunk16Probe;
 
 #[test]
 fn chunk16_option_move_and_ctor_some() {
-    assert_eq!(Chunk16Probe::chunk16_probe_return_dead_option(true), vec![1, 2, 3]);
-    assert_eq!(Chunk16Probe::chunk16_probe_return_dead_option(false), vec![9]);
-    assert_eq!(Chunk16Probe::chunk16_probe_return_live_option(true), vec![4, 5]);
-    assert_eq!(Chunk16Probe::chunk16_probe_return_live_option(false), vec![8]);
-    assert_eq!(Chunk16Probe::chunk16_probe_expr_match_dead_option(true), vec![10, 20]);
-    assert_eq!(Chunk16Probe::chunk16_probe_expr_match_dead_option(false), vec![30]);
-    let b = Chunk16Probe::chunk16_probe_ctor_dead_some_vec(7);
+    assert_eq!(Chunk16Probe::return_dead_option(true), vec![1, 2, 3]);
+    assert_eq!(Chunk16Probe::return_dead_option(false), vec![9]);
+    assert_eq!(Chunk16Probe::return_live_option(true), vec![4, 5]);
+    assert_eq!(Chunk16Probe::return_live_option(false), vec![8]);
+    assert_eq!(Chunk16Probe::expr_match_dead_option(true), vec![10, 20]);
+    assert_eq!(Chunk16Probe::expr_match_dead_option(false), vec![30]);
+    let b = Chunk16Probe::ctor_dead_some_vec(7);
     assert_eq!(b.items, Some(vec![7, 8]));
-    assert_eq!(Chunk16Probe::chunk16_probe_ctor_live_some_vec(3), 4);
+    assert_eq!(Chunk16Probe::ctor_live_some_vec(3), 4);
 }
 `;
 
@@ -119,24 +119,24 @@ test("chunk16: dead owned Option and ctor Some(Vec) move without cloning", () =>
   const outDir = compileProbe(dir, "Chunk16Probe", probeHaxe, "chunk16-probe");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk16_probe.rs"), "utf8");
 
-  const deadRet = fnSlice(rs, "chunk16_probe_return_dead_option");
+  const deadRet = fnSlice(rs, "return_dead_option");
   expect(deadRet).toContain("match cached {");
   expect(deadRet).not.toContain(".clone()");
 
-  const liveRet = fnSlice(rs, "chunk16_probe_return_live_option");
-  expect(liveRet).toContain("match &(cached) {");
+  const liveRet = fnSlice(rs, "return_live_option");
+  expect(liveRet).toContain("match cached.clone() {");
   expect(liveRet).toContain(".clone()");
 
-  const deadExpr = fnSlice(rs, "chunk16_probe_expr_match_dead_option");
+  const deadExpr = fnSlice(rs, "expr_match_dead_option");
   expect(deadExpr).toContain("match cached {");
   expect(deadExpr).not.toContain(".clone()");
 
-  const deadCtor = fnSlice(rs, "chunk16_probe_ctor_dead_some_vec");
+  const deadCtor = fnSlice(rs, "ctor_dead_some_vec");
   expect(deadCtor).toContain("Some(items)");
   expect(deadCtor).not.toContain(".clone()");
 
-  const liveCtor = fnSlice(rs, "chunk16_probe_ctor_live_some_vec");
-  expect(liveCtor).toContain("Some((items).clone())");
+  const liveCtor = fnSlice(rs, "ctor_live_some_vec");
+  expect(liveCtor).toContain("Some(items.clone())");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

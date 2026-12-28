@@ -1803,7 +1803,7 @@ class RustPrinterExpr {
 					case ELit(TLInt(_)): true;
 					case _: false;
 				};
-				var capStr = capIsLit ? printRootExpr(cap) : "(" + printRootExpr(cap) + ") as usize";
+				var capStr = capIsLit ? printRootExpr(cap) : "usize::try_from(" + printRootExpr(cap) + ").unwrap_or(0)";
 				"Vec::with_capacity(" + capStr + ")";
 			case REFormatMacro(fmt, args):
 				var flatFmt = new StringBuf();

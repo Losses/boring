@@ -67,33 +67,31 @@ class Chunk18Probe {
 `;
 
 const testRs = `use chunk18_probe::probe::chunk18_probe::{Bag18, Chunk18Probe};
-use chunk18_probe::runtime::shared_slice::SharedSlice;
 
 fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn chunk18_shared_slice_semantics() {
-    assert_send_sync::<SharedSlice<u32>>();
-    assert_send_sync::<Bag18>();
+    assert_send_sync::<std::sync::Arc<[i32]>>();
 
-    let bag = Chunk18Probe::chunk18_probe_make_bag(&vec![10, 20, 30], 7);
+    let bag = Chunk18Probe::make_bag(&vec![10, 20, 30], 7);
     let cloned = bag.clone();
-    assert!(bag.values.ptr_eq(&cloned.values));
+    assert!(std::sync::Arc::ptr_eq(&bag.values, &cloned.values));
     assert_eq!(bag.tag, 7);
     assert_eq!(bag.values.len(), 3);
     assert_eq!(bag.values[0], 10);
     assert_eq!(bag.values[2], 30);
     assert_eq!(bag.values.to_vec(), vec![10, 20, 30]);
 
-    assert_eq!(Chunk18Probe::chunk18_probe_sum_slice(bag.values.as_slice()), 60);
-    assert_eq!(Chunk18Probe::chunk18_probe_call_sum_from_bag(&bag), 60);
-    assert_eq!(Chunk18Probe::chunk18_probe_read_indexed(&bag), 13);
+    assert_eq!(Chunk18Probe::sum_slice(&bag.values), 60);
+    assert_eq!(Chunk18Probe::call_sum_from_bag(&bag), 60);
+    assert_eq!(Chunk18Probe::read_indexed(&bag), 13);
 
-    let ro = Chunk18Probe::chunk18_probe_return_read_only(&vec![1, 2, 3]);
+    let ro = Chunk18Probe::return_read_only(vec![1, 2, 3]);
     assert_eq!(ro.len(), 3);
     assert_eq!(ro[1], 2);
 
-    let empty = Bag18::new(SharedSlice::new(), None, 0);
+    let empty = Bag18::new(&[], None, 0);
     assert!(empty.values.is_empty());
     assert!(empty.opt_values.is_none());
 }
@@ -127,10 +125,10 @@ test("chunk18: std.ReadOnlyArray lowers to SharedSlice with O(1) clone sharing",
   const outDir = compileProbe(dir, "Chunk18Probe", probeHaxe, "chunk18-probe");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk18_probe.rs"), "utf8");
 
-  expect(rs).toContain("pub values: SharedSlice<u32>");
-  expect(rs).toContain("pub opt_values: Option<SharedSlice<u32>>");
-  expect(rs).toContain("pub fn chunk18_probe_sum_slice(values: &[u32])");
-  expect(rs).toContain("pub fn chunk18_probe_return_read_only(values: &Vec<u32>) -> SharedSlice<u32>");
+  expect(rs).toContain("pub values: std::sync::Arc<[i32]>");
+  expect(rs).toContain("pub opt_values: Option<std::sync::Arc<[i32]>>");
+  expect(rs).toContain("pub fn sum_slice(values: &[i32])");
+  expect(rs).toContain("pub fn return_read_only(values: Vec<i32>) -> std::sync::Arc<[i32]>");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

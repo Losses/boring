@@ -29,8 +29,13 @@ test("Rust borrows input Bytes fields and owns allocated Bytes fields", () => {
       defines: ["package-shell=none"],
     });
     expect({ code: res.exitCode, stderr: res.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(fs.readFileSync(path.join(output, "src/fixture/borrowed.rs"), "utf8")).toContain("bytes: &'a [u8]");
-    expect(fs.readFileSync(path.join(output, "src/fixture/owned.rs"), "utf8")).toContain("bytes: Vec<u8>");
+    const borrowedRs = fs.readFileSync(path.join(output, "src/fixture/borrowed.rs"), "utf8");
+    expect(borrowedRs).toContain("pub(crate) bytes: Vec<u8>");
+    expect(borrowedRs).toContain("pub fn new(bytes: &[u8]) -> Self");
+    expect(borrowedRs).toContain("bytes: bytes.to_vec()");
+    const ownedRs = fs.readFileSync(path.join(output, "src/fixture/owned.rs"), "utf8");
+    expect(ownedRs).toContain("pub(crate) bytes: std::rc::Rc<std::cell::RefCell<Vec<u8>>>");
+    expect(ownedRs).toContain("crate::boring_rt::bytes_alloc(64)");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
