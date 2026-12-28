@@ -3470,11 +3470,12 @@ class RustCallNormalizePass {
 						REPathCall(segs, rp);
 					case REStructLit(n, fields, spread):
 						var sKey = n == "Self" && currentStructName != null ? currentStructName : n;
+						var isAnonStruct = StringTools.startsWith(sKey, "AnonStruct_");
 						var fMap = structFields.get(sKey);
 						var rf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
 						for (f in fields) {
 							var fv = rewriteExpr(f.value, staticSigs, methodSigs);
-							if (fMap != null && fMap.exists(f.name)) {
+							if (fMap != null && fMap.exists(f.name) && !isAnonStruct) {
 								var fTy = fMap.get(f.name);
 								fv = coerceValueToTarget(fv, fTy);
 								switch (fTy) {

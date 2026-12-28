@@ -89,9 +89,16 @@ class TestCollectorPass {
 						);
 					}
 			}
-			var desc:Null<String> = testMeta.params.length > 0 && testMeta.params[0].length > 0
-				? testMeta.params[0]
-				: null;
+			var desc:Null<String> = null;
+			var pi = 0;
+			while (pi < testMeta.params.length) {
+				var mp = testMeta.params[pi];
+				if (mp.length > 0 && !StringTools.startsWith(mp, "except=")) {
+					desc = mp;
+					break;
+				}
+				pi = pi + 1;
+			}
 			var runnerName = desc != null ? id + ": " + desc : id;
 			out.push({
 				id: id,
@@ -122,15 +129,39 @@ class TestCollectorPass {
 
 	static function isExcludedForTarget(field:IrField, targetName:String):Bool {
 		var meta = IrView.findMeta(field.meta, ":except");
-		if (meta == null) {
-			return false;
-		}
-		var i = 0;
-		while (i < meta.params.length) {
-			if (meta.params[i] == targetName) {
-				return true;
+		if (meta != null) {
+			var i = 0;
+			while (i < meta.params.length) {
+				if (meta.params[i] == targetName) {
+					return true;
+				}
+				i = i + 1;
 			}
-			i = i + 1;
+		}
+		var testMeta = IrView.findMeta(field.meta, ":test");
+		if (testMeta != null) {
+			var j = 0;
+			while (j < testMeta.params.length) {
+				var mp = testMeta.params[j];
+				if (StringTools.startsWith(mp, "except=")) {
+					var rhs = StringTools.trim(mp.substr(7));
+					if (StringTools.startsWith(rhs, "[") && StringTools.endsWith(rhs, "]")) {
+						rhs = rhs.substr(1, rhs.length - 2);
+						var parts = rhs.split(",");
+						var k = 0;
+						while (k < parts.length) {
+							var item = StringTools.trim(parts[k]);
+							if (item == targetName) {
+								return true;
+							}
+							k = k + 1;
+						}
+					} else if (rhs == targetName) {
+						return true;
+					}
+				}
+				j = j + 1;
+			}
 		}
 		return false;
 	}
