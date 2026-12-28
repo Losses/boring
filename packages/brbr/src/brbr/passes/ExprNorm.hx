@@ -806,18 +806,6 @@ class ExprNorm {
 										if (key == null || guarded.indexOf(key) == -1) {
 											ctx.error(STD_STRING_NULLABLE, args[0].span);
 										}
-									} else if (args[0].ty != null) {
-										var followedArg = IrQueries.follow(args[0].ty, symtab);
-										var isStdLibParam = switch (followedArg) {
-											case TParam(_): StringTools.startsWith(cls.fullName, "std.") || StringTools.startsWith(cls.fullName, "runtime.");
-											case _: false;
-										};
-										switch (followedArg) {
-											case TError:
-											case _ if (!isStdLibParam):
-												validateStdStringType(args[0].ty, symtab, ctx, args[0].span, false);
-											case _:
-										}
 									}
 								case _:
 							}
