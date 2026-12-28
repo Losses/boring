@@ -283,7 +283,38 @@ class VmExec {
 		return hiS * TWO_POW_32 + loU;
 	}
 
-	static function i64Add(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, String> {
+	static function u64ToFloat(lo:Int, hi:Int):Float {
+		var loU:Float = VmMemory.u32ToFloat(lo);
+		var hiU:Float = VmMemory.u32ToFloat(hi);
+		return hiU * TWO_POW_32 + loU;
+	}
+
+	static function u32FloatToI32(u:Float):Int {
+		var clamped = Math.floor(u);
+		if (clamped >= 2147483648.0) {
+			return Std.int(clamped - TWO_POW_32);
+		}
+		return Std.int(clamped);
+	}
+
+	static function floatToU64WrappingParts(v:Float):{ lo:Int, hi:Int } {
+		if (Math.isNaN(v) || !Math.isFinite(v)) {
+			return { lo: 0, hi: 0 };
+		}
+		var trunc = v >= 0.0 ? Math.floor(v) : Math.ceil(v);
+		var twoPow64 = TWO_POW_32 * TWO_POW_32;
+		var m = trunc % twoPow64;
+		if (m < 0.0) {
+			m = m + twoPow64;
+		}
+		var hiU = Math.floor(m / TWO_POW_32);
+		var loU = m - hiU * TWO_POW_32;
+		return { lo: u32FloatToI32(loU), hi: u32FloatToI32(hiU) };
+	}
+
+	static final EMPTY_INOUT_BINDINGS:Array<VmInoutBinding> = [];
+
+	static function i64AddInto(aLo:Int, aHi:Int, bLo:Int, bHi:Int, slots:VmL1Slots, outIdx:Int):Bool {
 		var rLo = (aLo + bLo) | 0;
 		var aLoU = VmMemory.u32ToFloat(aLo);
 		var bLoU = VmMemory.u32ToFloat(bLo);
@@ -292,12 +323,14 @@ class VmExec {
 		var sameSign = ((aHi ^ bHi) & INT32_MIN) == 0;
 		var diffResult = ((aHi ^ rHi) & INT32_MIN) != 0;
 		if (sameSign && diffResult) {
-			return Err("i64 addition overflow");
+			return false;
 		}
-		return Ok({ lo: rLo, hi: rHi });
+		slots.lo[outIdx] = rLo;
+		slots.hi[outIdx] = rHi;
+		return true;
 	}
 
-	static function i64Sub(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, String> {
+	static function i64SubInto(aLo:Int, aHi:Int, bLo:Int, bHi:Int, slots:VmL1Slots, outIdx:Int):Bool {
 		var rLo = (aLo - bLo) | 0;
 		var aLoU = VmMemory.u32ToFloat(aLo);
 		var bLoU = VmMemory.u32ToFloat(bLo);
@@ -306,9 +339,11 @@ class VmExec {
 		var diffSign = ((aHi ^ bHi) & INT32_MIN) != 0;
 		var diffResult = ((aHi ^ rHi) & INT32_MIN) != 0;
 		if (diffSign && diffResult) {
-			return Err("i64 subtraction overflow");
+			return false;
 		}
-		return Ok({ lo: rLo, hi: rHi });
+		slots.lo[outIdx] = rLo;
+		slots.hi[outIdx] = rHi;
+		return true;
 	}
 
 	static function i64CmpSigned(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Int {
@@ -321,16 +356,18 @@ class VmExec {
 		return 0;
 	}
 
-	static function i64Neg(lo:Int, hi:Int):Result<{ lo:Int, hi:Int }, String> {
+	static function i64NegInto(lo:Int, hi:Int, slots:VmL1Slots, outIdx:Int):Bool {
 		if (lo == 0 && hi == INT32_MIN) {
-			return Err("i64 negation overflow: -Int64.min");
+			return false;
 		}
 		var invLo = ~lo;
 		var invHi = ~hi;
 		var rLo = (invLo + 1) | 0;
 		var carry = invLo == -1 ? 1 : 0;
 		var rHi = (invHi + carry) | 0;
-		return Ok({ lo: rLo, hi: rHi });
+		slots.lo[outIdx] = rLo;
+		slots.hi[outIdx] = rHi;
+		return true;
 	}
 
 	static function u32Lt(x:Int, y:Int):Bool {
@@ -388,58 +425,88 @@ class VmExec {
 		return { lo: rLo, hi: rHi };
 	}
 
-	static function i64Mul(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, String> {
+	static function i64MulInto(aLo:Int, aHi:Int, bLo:Int, bHi:Int, slots:VmL1Slots, outIdx:Int):Bool {
 		if ((aLo == 0 && aHi == 0) || (bLo == 0 && bHi == 0)) {
-			return Ok({ lo: 0, hi: 0 });
+			slots.lo[outIdx] = 0;
+			slots.hi[outIdx] = 0;
+			return true;
 		}
 		var negRes = (aHi < 0) != (bHi < 0);
-		var ua = i64AbsUnsigned(aLo, aHi);
-		var ub = i64AbsUnsigned(bLo, bHi);
-
-		var resLo = 0;
-		var resHi = 0;
-		var curLo = ua.lo;
-		var curHi = ua.hi;
-		var mLo = ub.lo;
-		var mHi = ub.hi;
-		var curOverflowed = false;
-
-		while (mLo != 0 || mHi != 0) {
-			if ((mLo & 1) != 0) {
-				if (curOverflowed) {
-					return Err("i64 multiplication overflow");
-				}
-				var sum = u64AddCarry(resLo, resHi, curLo, curHi);
-				if (sum.carry) {
-					return Err("i64 multiplication overflow");
-				}
-				resLo = sum.lo;
-				resHi = sum.hi;
-			}
-			mLo = ((mLo >>> 1) | ((mHi & 1) << 31)) | 0;
-			mHi = (mHi >>> 1) | 0;
-			if (mLo != 0 || mHi != 0) {
-				if ((curHi & INT32_MIN) != 0) {
-					curOverflowed = true;
-				}
-				curHi = ((curHi << 1) | (curLo >>> 31)) | 0;
-				curLo = (curLo << 1) | 0;
-			}
+		var uaLo = aLo;
+		var uaHi = aHi;
+		if (aHi < 0) {
+			var invALo = ~aLo;
+			var invAHi = ~aHi;
+			uaLo = (invALo + 1) | 0;
+			uaHi = (invAHi + (invALo == -1 ? 1 : 0)) | 0;
 		}
+		var ubLo = bLo;
+		var ubHi = bHi;
+		if (bHi < 0) {
+			var invBLo = ~bLo;
+			var invBHi = ~bHi;
+			ubLo = (invBLo + 1) | 0;
+			ubHi = (invBHi + (invBLo == -1 ? 1 : 0)) | 0;
+		}
+
+		// 16-bit limbs in [0, 65535]; max partial sum < 4 * 2^32 = 2^34 << 2^53 (exact Float).
+		var a0:Float = (uaLo & 0xFFFF) * 1.0;
+		var a1:Float = ((uaLo >>> 16) & 0xFFFF) * 1.0;
+		var a2:Float = (uaHi & 0xFFFF) * 1.0;
+		var a3:Float = ((uaHi >>> 16) & 0xFFFF) * 1.0;
+		var b0:Float = (ubLo & 0xFFFF) * 1.0;
+		var b1:Float = ((ubLo >>> 16) & 0xFFFF) * 1.0;
+		var b2:Float = (ubHi & 0xFFFF) * 1.0;
+		var b3:Float = ((ubHi >>> 16) & 0xFFFF) * 1.0;
+
+		if ((a3 != 0.0 && (b1 != 0.0 || b2 != 0.0 || b3 != 0.0))
+			|| (a2 != 0.0 && (b2 != 0.0 || b3 != 0.0))
+			|| (a1 != 0.0 && b3 != 0.0)) {
+			return false;
+		}
+
+		var p0 = a0 * b0;
+		var c0 = Math.floor(p0 / 65536.0);
+		var r0 = Std.int(p0 - c0 * 65536.0);
+
+		var p1 = a0 * b1 + a1 * b0 + c0;
+		var c1 = Math.floor(p1 / 65536.0);
+		var r1 = Std.int(p1 - c1 * 65536.0);
+
+		var p2 = a0 * b2 + a1 * b1 + a2 * b0 + c1;
+		var c2 = Math.floor(p2 / 65536.0);
+		var r2 = Std.int(p2 - c2 * 65536.0);
+
+		var p3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + c2;
+		if (p3 >= 65536.0) {
+			return false;
+		}
+		var r3 = Std.int(p3);
+
+		var resLo = (r0 | (r1 << 16)) | 0;
+		var resHi = (r2 | (r3 << 16)) | 0;
 
 		if (negRes) {
 			if ((resHi & INT32_MIN) != 0 && !(resHi == INT32_MIN && resLo == 0)) {
-				return Err("i64 multiplication overflow");
+				return false;
 			}
 			if (resHi == INT32_MIN && resLo == 0) {
-				return Ok({ lo: 0, hi: INT32_MIN });
+				slots.lo[outIdx] = 0;
+				slots.hi[outIdx] = INT32_MIN;
+				return true;
 			}
-			return Ok(i64NegateUnchecked(resLo, resHi));
+			var invRLo = ~resLo;
+			var invRHi = ~resHi;
+			slots.lo[outIdx] = (invRLo + 1) | 0;
+			slots.hi[outIdx] = (invRHi + (invRLo == -1 ? 1 : 0)) | 0;
+			return true;
 		}
 		if ((resHi & INT32_MIN) != 0) {
-			return Err("i64 multiplication overflow");
+			return false;
 		}
-		return Ok({ lo: resLo, hi: resHi });
+		slots.lo[outIdx] = resLo;
+		slots.hi[outIdx] = resHi;
+		return true;
 	}
 
 	static function u64DivRem(nLo:Int, nHi:Int, dLo:Int, dHi:Int):{ qLo:Int, qHi:Int, rLo:Int, rHi:Int } {
@@ -687,13 +754,10 @@ class VmExec {
 				slots.lo[idx] = (-lo) | 0;
 				return Ok(true);
 			} else if (tag == VmMemory.TAG_I64) {
-				return switch (i64Neg(lo, hi)) {
-					case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
-					case Ok(res):
-						slots.lo[idx] = res.lo;
-						slots.hi[idx] = res.hi;
-						Ok(true);
-				};
+				if (!i64NegInto(lo, hi, slots, idx)) {
+					return Err(makeErr(VM_EXEC_PANIC, "i64 negation overflow: -Int64.min", fnIdx, pc, op));
+				}
+				return Ok(true);
 			} else if (tag == VmMemory.TAG_F32) {
 				slots.lo[idx] = (lo ^ INT32_MIN) | 0;
 				return Ok(true);
@@ -865,29 +929,20 @@ class VmExec {
 		op:Int
 	):Result<Bool, VmExecError> {
 		if (bKind == BbcWriter.BINOP_ADD) {
-			return switch (i64Add(aLo, aHi, bLo, bHi)) {
-				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
-				case Ok(r):
-					slots.lo[lIdx] = r.lo;
-					slots.hi[lIdx] = r.hi;
-					Ok(true);
-			};
+			if (!i64AddInto(aLo, aHi, bLo, bHi, slots, lIdx)) {
+				return Err(makeErr(VM_EXEC_PANIC, "i64 addition overflow", fnIdx, pc, op));
+			}
+			return Ok(true);
 		} else if (bKind == BbcWriter.BINOP_SUB) {
-			return switch (i64Sub(aLo, aHi, bLo, bHi)) {
-				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
-				case Ok(r):
-					slots.lo[lIdx] = r.lo;
-					slots.hi[lIdx] = r.hi;
-					Ok(true);
-			};
+			if (!i64SubInto(aLo, aHi, bLo, bHi, slots, lIdx)) {
+				return Err(makeErr(VM_EXEC_PANIC, "i64 subtraction overflow", fnIdx, pc, op));
+			}
+			return Ok(true);
 		} else if (bKind == BbcWriter.BINOP_MUL) {
-			return switch (i64Mul(aLo, aHi, bLo, bHi)) {
-				case Err(msg): Err(makeErr(VM_EXEC_PANIC, msg, fnIdx, pc, op));
-				case Ok(r):
-					slots.lo[lIdx] = r.lo;
-					slots.hi[lIdx] = r.hi;
-					Ok(true);
-			};
+			if (!i64MulInto(aLo, aHi, bLo, bHi, slots, lIdx)) {
+				return Err(makeErr(VM_EXEC_PANIC, "i64 multiplication overflow", fnIdx, pc, op));
+			}
+			return Ok(true);
 		} else if (bKind == BbcWriter.BINOP_DIV) {
 			if (bLo == 0 && bHi == 0) {
 				return Err(makeErr(VM_EXEC_DIV_BY_ZERO, "i64 division by zero", fnIdx, pc, op));
@@ -1366,7 +1421,7 @@ class VmExec {
 		var f64 = slots.f64[idx];
 
 		if (castKind == BbcWriter.CAST_FROM) {
-			if (tag == VmMemory.TAG_I32 || tag == VmMemory.TAG_I64 || tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+			if (tag == VmMemory.TAG_I32 || tag == VmMemory.TAG_I64 || tag == VmMemory.TAG_U64 || tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
 				return Ok(true);
 			}
 			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric from requires numeric operand", fnIdx, pc, op));
@@ -1376,6 +1431,8 @@ class VmExec {
 				fv = lo * 1.0;
 			} else if (tag == VmMemory.TAG_I64) {
 				fv = i64ToFloat(lo, hi);
+			} else if (tag == VmMemory.TAG_U64) {
+				fv = u64ToFloat(lo, hi);
 			} else if (tag == VmMemory.TAG_F32) {
 				return Ok(true);
 			} else if (tag == VmMemory.TAG_F64) {
@@ -1394,6 +1451,8 @@ class VmExec {
 				fv = lo * 1.0;
 			} else if (tag == VmMemory.TAG_I64) {
 				fv = i64ToFloat(lo, hi);
+			} else if (tag == VmMemory.TAG_U64) {
+				fv = u64ToFloat(lo, hi);
 			} else if (tag == VmMemory.TAG_F32) {
 				fv = FPHelper.i32ToFloat(lo);
 			} else if (tag == VmMemory.TAG_F64) {
@@ -1417,6 +1476,13 @@ class VmExec {
 				slots.tags[idx] = VmMemory.TAG_I32;
 				slots.hi[idx] = 0;
 				return Ok(true);
+			} else if (tag == VmMemory.TAG_U64) {
+				if (hi != 0 || lo < 0) {
+					return Err(makeErr(VM_EXEC_PANIC, "u64 to i32 checked overflow", fnIdx, pc, op));
+				}
+				slots.tags[idx] = VmMemory.TAG_I32;
+				slots.hi[idx] = 0;
+				return Ok(true);
 			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
 				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
 				if (Math.isNaN(fv) || !Math.isFinite(fv) || fv < INT32_MIN_F || fv > INT32_MAX_F) {
@@ -1433,7 +1499,7 @@ class VmExec {
 		} else if (castKind == BbcWriter.CAST_TO_I32_WRAPPING) {
 			if (tag == VmMemory.TAG_I32) {
 				return Ok(true);
-			} else if (tag == VmMemory.TAG_I64) {
+			} else if (tag == VmMemory.TAG_I64 || tag == VmMemory.TAG_U64) {
 				slots.tags[idx] = VmMemory.TAG_I32;
 				slots.hi[idx] = 0;
 				return Ok(true);
@@ -1446,6 +1512,131 @@ class VmExec {
 				return Ok(true);
 			}
 			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toI32Wrapping requires numeric operand", fnIdx, pc, op));
+		} else if (castKind == BbcWriter.CAST_TO_I64_CHECKED) {
+			if (tag == VmMemory.TAG_I64) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I32) {
+				slots.tags[idx] = VmMemory.TAG_I64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = lo >> 31;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_U64) {
+				if (hi < 0) {
+					return Err(makeErr(VM_EXEC_PANIC, "u64 to i64 checked overflow", fnIdx, pc, op));
+				}
+				slots.tags[idx] = VmMemory.TAG_I64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
+				var twoPow63 = TWO_POW_32 * 2147483648.0;
+				if (Math.isNaN(fv) || !Math.isFinite(fv)) {
+					return Err(makeErr(VM_EXEC_PANIC, "float to i64 checked non-finite", fnIdx, pc, op));
+				}
+				var trunc = fv >= 0.0 ? Math.floor(fv) : Math.ceil(fv);
+				if (trunc < -twoPow63 || trunc >= twoPow63) {
+					return Err(makeErr(VM_EXEC_PANIC, "float to i64 checked overflow", fnIdx, pc, op));
+				}
+				var parts = floatToU64WrappingParts(trunc);
+				slots.tags[idx] = VmMemory.TAG_I64;
+				slots.lo[idx] = parts.lo;
+				slots.hi[idx] = parts.hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toI64Checked requires numeric operand", fnIdx, pc, op));
+		} else if (castKind == BbcWriter.CAST_TO_I64_WRAPPING) {
+			if (tag == VmMemory.TAG_I64) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I32) {
+				slots.tags[idx] = VmMemory.TAG_I64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = lo >> 31;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_U64) {
+				slots.tags[idx] = VmMemory.TAG_I64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
+				var parts = floatToU64WrappingParts(fv);
+				slots.tags[idx] = VmMemory.TAG_I64;
+				slots.lo[idx] = parts.lo;
+				slots.hi[idx] = parts.hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toI64Wrapping requires numeric operand", fnIdx, pc, op));
+		} else if (castKind == BbcWriter.CAST_TO_U64_CHECKED) {
+			if (tag == VmMemory.TAG_U64) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I32) {
+				if (lo < 0) {
+					return Err(makeErr(VM_EXEC_PANIC, "i32 to u64 checked negative", fnIdx, pc, op));
+				}
+				slots.tags[idx] = VmMemory.TAG_U64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = 0;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I64) {
+				if (hi < 0) {
+					return Err(makeErr(VM_EXEC_PANIC, "i64 to u64 checked negative", fnIdx, pc, op));
+				}
+				slots.tags[idx] = VmMemory.TAG_U64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
+				var twoPow64 = TWO_POW_32 * TWO_POW_32;
+				if (Math.isNaN(fv) || !Math.isFinite(fv)) {
+					return Err(makeErr(VM_EXEC_PANIC, "float to u64 checked non-finite", fnIdx, pc, op));
+				}
+				var trunc = fv >= 0.0 ? Math.floor(fv) : Math.ceil(fv);
+				if (trunc < 0.0 || trunc >= twoPow64) {
+					return Err(makeErr(VM_EXEC_PANIC, "float to u64 checked overflow", fnIdx, pc, op));
+				}
+				var parts = floatToU64WrappingParts(trunc);
+				slots.tags[idx] = VmMemory.TAG_U64;
+				slots.lo[idx] = parts.lo;
+				slots.hi[idx] = parts.hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toU64Checked requires numeric operand", fnIdx, pc, op));
+		} else if (castKind == BbcWriter.CAST_TO_U64_WRAPPING) {
+			if (tag == VmMemory.TAG_U64) {
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I32) {
+				slots.tags[idx] = VmMemory.TAG_U64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = lo >> 31;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_I64) {
+				slots.tags[idx] = VmMemory.TAG_U64;
+				slots.lo[idx] = lo;
+				slots.hi[idx] = hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			} else if (tag == VmMemory.TAG_F32 || tag == VmMemory.TAG_F64) {
+				var fv = tag == VmMemory.TAG_F32 ? FPHelper.i32ToFloat(lo) : f64;
+				var parts = floatToU64WrappingParts(fv);
+				slots.tags[idx] = VmMemory.TAG_U64;
+				slots.lo[idx] = parts.lo;
+				slots.hi[idx] = parts.hi;
+				slots.f64[idx] = 0.0;
+				return Ok(true);
+			}
+			return Err(makeErr(VM_EXEC_TYPE_ERROR, "cast_numeric toU64Wrapping requires numeric operand", fnIdx, pc, op));
 		}
 		return Err(makeErr(VM_EXEC_INVALID_OPCODE, "invalid cast_numeric kind: " + castKind, fnIdx, pc, op));
 	}
@@ -1832,6 +2023,61 @@ class VmExec {
 			stackBase: uwStackBase,
 			exitPc: ff.exitPc,
 			faultCode: VmExecErr.faultCodeToI32(err.code)
+		};
+	}
+
+	static function recoverThrownFrame(
+		faultStack:Array<VmFaultFrame>,
+		curFn:FlatFunction,
+		frameLocals:VmL1Slots,
+		curBindings:Array<VmInoutBinding>,
+		callStack:Array<VmCallFrame>,
+		curStackBase:Int,
+		frameSlices:VmSliceTable,
+		heap:Null<VmSlabHeap>,
+		slots:VmL1Slots,
+		deferStack:Null<DeferStack>
+	):Null<{
+		fn:FlatFunction,
+		locals:VmL1Slots,
+		bindings:Array<VmInoutBinding>,
+		stackBase:Int,
+		exitPc:Int
+	}> {
+		if (faultStack.length == 0) {
+			return null;
+		}
+		var ff = faultStack.pop();
+		if (ff == null) {
+			return null;
+		}
+		var uwFn = curFn;
+		var uwLocals = frameLocals;
+		var uwBindings = curBindings;
+		var uwStackBase = curStackBase;
+		while (callStack.length > ff.callDepth) {
+			if (deferStack != null) {
+				deferStack.popFrameEntries(callStack.length);
+			}
+			VmExecCtrl.sweepOperandStack(slots, uwStackBase, frameSlices, heap);
+			VmExecCtrl.writeBackInout(uwBindings, uwLocals, callStack, frameSlices, heap);
+			VmExecCtrl.releaseFrameLocals(uwLocals, uwFn.localCount, frameSlices, heap);
+			var uwFrame = callStack.pop();
+			if (uwFrame == null) {
+				break;
+			}
+			uwFn = uwFrame.fn;
+			uwLocals = uwFrame.locals;
+			uwBindings = uwFrame.inoutBindings;
+			uwStackBase = uwFrame.stackBase;
+		}
+		VmExecCtrl.sweepOperandStack(slots, ff.stackBase, frameSlices, heap);
+		return {
+			fn: uwFn,
+			locals: uwLocals,
+			bindings: uwBindings,
+			stackBase: uwStackBase,
+			exitPc: ff.exitPc
 		};
 	}
 
@@ -2654,6 +2900,38 @@ class VmExec {
 							return unwindAndFail(makeErr(VM_EXEC_INVALID_FAULT_BOUNDARY, "unmatched fault_boundary FAULT_EXIT at runtime", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 						}
 						faultStack.pop();
+					} else if (a0 == BbcWriter.FAULT_THROW) {
+						var thrownSlot:VmSavedSlot = { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 };
+						if (slots.top > curStackBase) {
+							var poppedThrown = VmExecCtrl.popSaved(slots);
+							if (poppedThrown != null) {
+								thrownSlot = poppedThrown;
+							}
+						}
+						var rtf = recoverThrownFrame(faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
+						if (rtf == null) {
+							var trapMsg = VmExecDyn.readPanicReason(thrownSlot, heap);
+							VmExecCtrl.releaseSlotRaw(thrownSlot.tag, thrownSlot.lo, frameSlices, heap);
+							return unwindAndFail(makeErr(VM_EXEC_PANIC, trapMsg, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+						}
+						curFn = rtf.fn;
+						frameLocals = rtf.locals;
+						curBindings = rtf.bindings;
+						curStackBase = rtf.stackBase;
+						ops = curFn.ops;
+						arg0 = curFn.arg0;
+						arg1 = curFn.arg1;
+						fuelCost = curFn.fuelCost;
+						count = ops.length;
+						switch (VmExecCtrl.pushSaved(slots, thrownSlot)) {
+							case Err(me):
+								VmExecCtrl.releaseSlotRaw(thrownSlot.tag, thrownSlot.lo, frameSlices, heap);
+								return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, me.message, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+							case Ok(_):
+						}
+						executed = executed + 1;
+						pc = rtf.exitPc + 1;
+						continue;
 					} else {
 						return unwindAndFail(makeErr(VM_EXEC_INVALID_FAULT_BOUNDARY, "invalid fault_boundary flag: " + a0, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
@@ -2744,32 +3022,71 @@ class VmExec {
 					}
 					if (a0 == BbcWriter.CALL_HOST) {
 						var hostFn = hostTable != null ? hostTable.get(calleeSlot.lo) : null;
-						if (hostFn == null) {
-							VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
-							return unwindAndFail(makeErr(VM_EXEC_HOST_UNMAPPED, "unmapped host function id: " + calleeSlot.lo, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-						}
-						switch (meter.chargeHostCall()) {
-							case Err(se):
-								VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
-								return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-							case Ok(_):
-						}
-						var hRes = hostFn(rawArgs, heap, meter);
-						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
-						switch (hRes) {
-							case Err(he):
-								return unwindAndFail(he, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-							case Ok(retVal):
-								switch (meter.checkEpoch()) {
-									case Err(se):
-										VmExecCtrl.releaseSlotRaw(retVal.tag, retVal.lo, frameSlices, heap);
-										return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+						var hVal:Null<VmSavedSlot> = null;
+						var hErr:Null<VmExecError> = null;
+						var hHandled = false;
+						if (hostFn != null) {
+							hHandled = true;
+							switch (meter.chargeHostCall()) {
+								case Err(se):
+									VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+									return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+								case Ok(_):
+							}
+							switch (hostFn(rawArgs, heap, meter)) {
+								case Err(he): hErr = he;
+								case Ok(rv): hVal = rv;
+							}
+						} else {
+							var hostName:Null<String> = (curFn.poolStrings != null && calleeSlot.lo >= 0 && calleeSlot.lo < curFn.poolStrings.length)
+								? curFn.poolStrings[calleeSlot.lo]
+								: null;
+							if (hostName == "std.typed.Int32Array.of" || hostName == "std.typed.Float32Array.of") {
+								hHandled = true;
+								var elemCount = rawArgs.length > 0 ? rawArgs.length - 1 : 0;
+								var tmpSlots = new VmL1Slots(elemCount + 2, slots.pageSize);
+								var ei = 1;
+								while (ei < rawArgs.length) {
+									var ev = rawArgs[ei];
+									tmpSlots.pushRaw(ev.tag, ev.lo, ev.hi, ev.f64);
+									ei = ei + 1;
+								}
+								switch (VmExecAgg.execArrayNew(BbcWriter.COLL_ARRAY, elemCount, tmpSlots, meter, heap, frameSlices)) {
+									case Err(ae):
+										hErr = makeErr(VM_EXEC_PANIC, ae.kind + ": " + ae.message, curFn.fnIdx, pc, op);
 									case Ok(_):
+										var arrSlot = VmExecCtrl.popSaved(tmpSlots);
+										if (arrSlot != null) {
+											hVal = arrSlot;
+										} else {
+											hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, hostName + " missing array result", curFn.fnIdx, pc, op);
+										}
 								}
-								if (!VmExecCtrl.pushSavedFast(slots, retVal)) {
+							}
+						}
+						if (!hHandled) {
+							var hostLabel = (curFn.poolStrings != null && calleeSlot.lo >= 0 && calleeSlot.lo < curFn.poolStrings.length)
+								? " (" + curFn.poolStrings[calleeSlot.lo] + ")"
+								: "";
+							VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+							return unwindAndFail(makeErr(VM_EXEC_HOST_UNMAPPED, "unmapped host function id: " + calleeSlot.lo + hostLabel, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+						}
+						VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+						if (hErr != null) {
+							var heNN:VmExecError = hErr;
+							return unwindAndFail(heNN, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+						} else if (hVal != null) {
+							var retVal:VmSavedSlot = hVal;
+							switch (meter.checkEpoch()) {
+								case Err(se):
 									VmExecCtrl.releaseSlotRaw(retVal.tag, retVal.lo, frameSlices, heap);
-									return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-								}
+									return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+								case Ok(_):
+							}
+							if (!VmExecCtrl.pushSavedFast(slots, retVal)) {
+								VmExecCtrl.releaseSlotRaw(retVal.tag, retVal.lo, frameSlices, heap);
+								return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+							}
 						}
 					} else {
 						var targetFnIdx = calleeSlot.lo;
@@ -2834,18 +3151,25 @@ class VmExec {
 							VmExecCtrl.writeSlot(newLocals, capI, closureCaps[capI]);
 							capI = capI + 1;
 						}
-						var newBindings:Array<VmInoutBinding> = [];
-						var forwarded:Array<Bool> = [];
-						var seenInoutSlots:Array<Int> = [];
-						var bi = 0;
-						while (bi < curBindings.length) {
-							forwarded.push(false);
-							bi = bi + 1;
+						var hasInout = calleeFn.inoutMask != 0;
+						var newBindings:Array<VmInoutBinding> = hasInout ? [] : EMPTY_INOUT_BINDINGS;
+						var forwarded:Null<Array<Bool>> = null;
+						var seenInoutSlots:Null<Array<Int>> = null;
+						if (hasInout) {
+							seenInoutSlots = [];
+							if (isTail && curBindings.length > 0) {
+								forwarded = [];
+								var bi = 0;
+								while (bi < curBindings.length) {
+									forwarded.push(false);
+									bi = bi + 1;
+								}
+							}
 						}
 						var argI = 0;
 						while (argI < a1) {
 							var paramSlot = capCount + argI;
-							var isInout = paramSlot < 31 && ((calleeFn.inoutMask >>> paramSlot) & 1) != 0;
+							var isInout = hasInout && paramSlot < 31 && ((calleeFn.inoutMask >>> paramSlot) & 1) != 0;
 							if (isInout) {
 								if (rawArgs[argI].tag != VmMemory.TAG_I32) {
 									VmExecCtrl.writeBackInoutWithLocal(newBindings, newLocals, frameLocals, callStack, frameSlices, heap);
@@ -2871,13 +3195,15 @@ class VmExec {
 									return unwindAndFail(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "inout caller slot out of bounds: " + cSlot, curFn.fnIdx, pc, op), curFn, frameLocals, unwBindingsOob, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 								}
 								var seenDup = false;
-								var si = 0;
-								while (si < seenInoutSlots.length) {
-									if (seenInoutSlots[si] == cSlot) {
-										seenDup = true;
-										break;
+								if (seenInoutSlots != null) {
+									var si = 0;
+									while (si < seenInoutSlots.length) {
+										if (seenInoutSlots[si] == cSlot) {
+											seenDup = true;
+											break;
+										}
+										si = si + 1;
 									}
-									si = si + 1;
 								}
 								if (seenDup) {
 									VmExecCtrl.writeBackInoutWithLocal(newBindings, newLocals, frameLocals, callStack, frameSlices, heap);
@@ -2890,14 +3216,18 @@ class VmExec {
 									var unwBindingsDup = VmExecCtrl.remainingBindingsForUnwind(isTail, curBindings, forwarded);
 									return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "duplicate inout slot aliasing in call: " + cSlot, curFn.fnIdx, pc, op), curFn, frameLocals, unwBindingsDup, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 								}
-								seenInoutSlots.push(cSlot);
+								if (seenInoutSlots != null) {
+									seenInoutSlots.push(cSlot);
+								}
 								var moved = VmExecCtrl.readSlot(frameLocals, cSlot);
 								VmExecCtrl.clearSlot(frameLocals, cSlot);
 								VmExecCtrl.writeSlot(newLocals, paramSlot, moved);
 								if (isTail) {
 									var bIdx = VmExecCtrl.findInoutBinding(curBindings, cSlot);
 									if (bIdx >= 0) {
-										forwarded[bIdx] = true;
+										if (forwarded != null) {
+											forwarded[bIdx] = true;
+										}
 										var outer = curBindings[bIdx];
 										newBindings.push({ calleeParam: paramSlot, callerDepth: outer.callerDepth, callerSlot: outer.callerSlot });
 									} else {

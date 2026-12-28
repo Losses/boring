@@ -10,7 +10,9 @@
     "beep": {
       "types": [
         "beep.Main",
-        "beep.TypeVm"
+        "beep.TypeVm",
+        "beep.BirToBbc",
+        "beep.BirToBbcAssertTest"
       ]
     },
     "beep-ts": {
@@ -29,6 +31,44 @@
         "std.FsException",
         "std.UStringException",
         "runtime.SortedTable"
+      ]
+    },
+    "beep-tests": {
+      "types": [
+        "beep.Main",
+        "beep.TypeVm",
+        "beep.BirToBbc",
+        "beep.BbcAssertTest",
+        "beep.BirToBbcAssertTest",
+        "beep.LexerTest",
+        "beep.ParserAssertTest",
+        "beep.ParserTest",
+        "beep.SyncTrywriteBatch1Test",
+        "beep.SyncTrywriteBatch2Test",
+        "beep.TyperAssertTest",
+        "beep.TyperEffectsAssertTest",
+        "beep.TyperInoutAssertTest",
+        "beep.TyperLowerSyncAssertTest",
+        "beep.TyperNumericsAssertTest",
+        "beep.TyperOwnershipAssertTest",
+        "beep.TyperRecordsAssertTest",
+        "beep.TyperSymbolsAssertTest",
+        "beep.TyperTraitsAssertTest",
+        "beep.TypeVmAssertTest",
+        "beep.TypeVmBridgeTest",
+        "beep.VmArenaTest",
+        "beep.VmExecAgg2Test",
+        "beep.VmExecAggTest",
+        "beep.VmExecCtrl2Test",
+        "beep.VmExecCtrlTest",
+        "beep.VmExecDeferTest",
+        "beep.VmExecDynTest",
+        "beep.VmExecErrTest",
+        "beep.VmExecTest",
+        "beep.VmMemoryTest",
+        "beep.VmPluginSandboxTest",
+        "beep.VmSandboxTest",
+        "beep.VmSlabHeapTest"
       ]
     }
   },
@@ -51,8 +91,7 @@
         "name": "boring-beep",
         "version": "0.1.0",
         "license": "MIT"
-      },
-      "test": false
+      }
     },
     {
       "id": "kotlin",
@@ -77,7 +116,8 @@
         "name": "boring-beep",
         "version": "0.1.0",
         "license": "MIT"
-      }
+      },
+      "test": false
     },
     {
       "id": "rust",
@@ -138,8 +178,10 @@
     {
       "id": "haxe",
       "target": "haxe",
-      "sourceSet": "beep",
+      "sourceSet": "beep-tests",
       "haxeArgs": [
+        "-cp",
+        "../../samples/haxe",
         "-main",
         "beep.Main",
         "-js",
@@ -148,8 +190,7 @@
         "analyzer-optimize",
         "-D",
         "boring_oracle"
-      ],
-      "test": false
+      ]
     }
   ]
 }

@@ -44,6 +44,7 @@ typedef SlabPageMeta = {
 	localFreeHead:Int,
 	bitmap:Array<Int>,
 	idleTicks:Int,
+	listPos:Int,
 	largeByteLen:Float,
 	largeSpanPages:Int,
 	largeHeadPage:Int,
@@ -173,7 +174,7 @@ class VmSlabHeap {
 	public var sizeClasses:Array<Int>;
 	public var maxSlabSlotSize:Int;
 	public var pageMeta:Array<SlabPageMeta>;
-	public var classPages:Array<Array<Int>>;
+	public var partialPages:Array<Array<Int>>;
 	public var worklist:Array<Int>;
 	var decFreeList:Array<Int>;
 	var decRollbackRefs:Array<Int>;
@@ -196,10 +197,10 @@ class VmSlabHeap {
 		this.sizeClasses = buildSizeClasses(this.cfg.config.pageSize);
 		this.maxSlabSlotSize = this.sizeClasses.length > 0 ? this.sizeClasses[this.sizeClasses.length - 1] : 0;
 		this.pageMeta = [];
-		this.classPages = [];
+		this.partialPages = [];
 		var i = 0;
 		while (i < this.sizeClasses.length) {
-			this.classPages.push([]);
+			this.partialPages.push([]);
 			i = i + 1;
 		}
 		this.worklist = [];
@@ -256,6 +257,7 @@ class VmSlabHeap {
 				localFreeHead: -1,
 				bitmap: [],
 				idleTicks: 0,
+				listPos: -1,
 				largeByteLen: 0.0,
 				largeSpanPages: 0,
 				largeHeadPage: -1,
@@ -356,17 +358,16 @@ class VmSlabHeap {
 		meta.localFreeHead = -1;
 		meta.bitmap = bm;
 		meta.idleTicks = 0;
+		meta.listPos = -1;
 		meta.largeByteLen = 0.0;
 		meta.largeSpanPages = 0;
 		meta.largeHeadPage = -1;
 		meta.largeBaseOffset = 0;
 		meta.largeSpanPageIds = [];
 		this.pageMeta[pageIdx] = meta;
-		var cp = this.classPages[classIdx];
-		cp.push(pageIdx);
-		this.classPages[classIdx] = cp;
+		this.addPartialPage(classIdx, pageIdx);
 		this.liveSlabPages = this.liveSlabPages + 1;
-		return meta;
+		return this.pageMeta[pageIdx];
 	}
 
 	function tryPopSlotFromPage(pageIdx:Int):Int {
@@ -666,19 +667,19 @@ class VmSlabHeap {
 			return this.allocLarge(objTag, payloadBytes, flags, meta16);
 		}
 
-		var pages = this.classPages[classIdx];
+		var pages = this.partialPages[classIdx];
 		var chosenPageIdx = -1;
 		var chosenSlot = -1;
-		var i = 0;
-		while (i < pages.length) {
-			var pIdx = pages[i];
+		while (pages.length > 0) {
+			var pIdx = pages[pages.length - 1];
 			var slot = this.tryPopSlotFromPage(pIdx);
 			if (slot != -1) {
 				chosenPageIdx = pIdx;
 				chosenSlot = slot;
 				break;
 			}
-			i = i + 1;
+			this.removePartialPage(classIdx, pIdx);
+			pages = this.partialPages[classIdx];
 		}
 		if (chosenPageIdx == -1) {
 			var newPageRes = this.mem.allocPage();
@@ -729,6 +730,9 @@ class VmSlabHeap {
 		chosenMeta.usedCount = chosenMeta.usedCount + 1;
 		chosenMeta.idleTicks = 0;
 		this.pageMeta[chosenPageIdx] = chosenMeta;
+		if (!this.hasFreeSlot(chosenMeta)) {
+			this.removePartialPage(classIdx, chosenPageIdx);
+		}
 		this.liveObjects = this.liveObjects + 1;
 
 		this.lastAllocBytes = chosenMeta.slotSize;
@@ -1241,7 +1245,12 @@ class VmSlabHeap {
 					if (pm.usedCount == 0) {
 						pm.idleTicks = 0;
 					}
+					var wasUnlinked = pm.listPos == -1;
+					var relinkClassIdx = pm.sizeClassIdx;
 					this.pageMeta[meta.pageIdx] = pm;
+					if (wasUnlinked) {
+						this.addPartialPage(relinkClassIdx, meta.pageIdx);
+					}
 					if (this.onFreeBytes != null && freedSlabBytes > 0) {
 						this.onFreeBytes(freedSlabBytes);
 					}
@@ -1647,22 +1656,47 @@ class VmSlabHeap {
 		};
 	}
 
-	function removePageFromClassList(classIdx:Int, pageIdx:Int):Void {
-		if (classIdx < 0 || classIdx >= this.classPages.length) {
+	function hasFreeSlot(meta:SlabPageMeta):Bool {
+		return meta.freeHead != -1 || meta.localFreeHead != -1 || meta.bumpCursor < meta.slotCapacity;
+	}
+
+	function addPartialPage(classIdx:Int, pageIdx:Int):Void {
+		if (classIdx < 0 || classIdx >= this.partialPages.length) {
 			return;
 		}
-		var list = this.classPages[classIdx];
-		var i = 0;
-		while (i < list.length) {
-			if (list[i] == pageIdx) {
-				var lastIdx = list.length - 1;
-				list[i] = list[lastIdx];
-				list.pop();
-				this.classPages[classIdx] = list;
-				return;
-			}
-			i = i + 1;
+		var pm = this.pageMeta[pageIdx];
+		if (pm.listPos != -1) {
+			return;
 		}
+		var list = this.partialPages[classIdx];
+		pm.listPos = list.length;
+		this.pageMeta[pageIdx] = pm;
+		list.push(pageIdx);
+		this.partialPages[classIdx] = list;
+	}
+
+	function removePartialPage(classIdx:Int, pageIdx:Int):Void {
+		if (classIdx < 0 || classIdx >= this.partialPages.length) {
+			return;
+		}
+		var pm = this.pageMeta[pageIdx];
+		var pos = pm.listPos;
+		if (pos < 0) {
+			return;
+		}
+		var list = this.partialPages[classIdx];
+		var lastIdx = list.length - 1;
+		if (pos != lastIdx) {
+			var lastPageIdx = list[lastIdx];
+			list[pos] = lastPageIdx;
+			var lastMeta = this.pageMeta[lastPageIdx];
+			lastMeta.listPos = pos;
+			this.pageMeta[lastPageIdx] = lastMeta;
+		}
+		list.pop();
+		this.partialPages[classIdx] = list;
+		pm.listPos = -1;
+		this.pageMeta[pageIdx] = pm;
 	}
 
 	/**
@@ -1737,7 +1771,7 @@ class VmSlabHeap {
 			switch (m.kind) {
 				case PK_SLAB:
 					if (m.usedCount == 0 && m.idleTicks >= idleLimit) {
-						this.removePageFromClassList(m.sizeClassIdx, m.pageIdx);
+						this.removePartialPage(m.sizeClassIdx, m.pageIdx);
 						m.kind = PK_FREE;
 						m.sizeClassIdx = -1;
 						m.slotSize = 0;
@@ -1747,6 +1781,7 @@ class VmSlabHeap {
 						m.localFreeHead = -1;
 						m.bitmap = [];
 						m.idleTicks = 0;
+						m.listPos = -1;
 						this.pageMeta[i] = m;
 						this.mem.freePage(m.pageIdx);
 						this.liveSlabPages = this.liveSlabPages - 1;

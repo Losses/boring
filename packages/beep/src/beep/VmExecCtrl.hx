@@ -69,7 +69,17 @@ class VmExecCtrl {
 	public static inline var DEFAULT_MAX_CALL_DEPTH:Int = 1024;
 
 	public static function findFunction(mod:Null<FlatModule>, fnIdx:Int):Null<FlatFunction> {
-		if (mod == null) {
+		if (mod == null || fnIdx < 0) {
+			return null;
+		}
+		var byIdx = mod.fnByIdx;
+		if (byIdx != null) {
+			if (fnIdx < byIdx.length) {
+				var cached = byIdx[fnIdx];
+				if (cached != null) {
+					return cached;
+				}
+			}
 			return null;
 		}
 		var i = 0;
@@ -392,6 +402,7 @@ class VmExecCtrl {
 			releaseSlotRaw(tag, lo, slices, heap);
 			i = i + 1;
 		}
+		locals.top = 0;
 	}
 
 	/**
@@ -482,9 +493,9 @@ class VmExecCtrl {
 	public static function remainingBindingsForUnwind(
 		isTail:Bool,
 		curBindings:Array<VmInoutBinding>,
-		forwarded:Array<Bool>
+		forwarded:Null<Array<Bool>>
 	):Array<VmInoutBinding> {
-		if (!isTail) {
+		if (!isTail || forwarded == null) {
 			return curBindings;
 		}
 		var kept:Array<VmInoutBinding> = [];

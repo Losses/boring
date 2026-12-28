@@ -485,6 +485,112 @@ class VmSlabHeapTest {
 		assertTrue(h.liveObjects == 0, "RM-34b liveObjects == 0 after cleanup");
 	}
 
+	static function testRm35PartialListSwapRemoveAndThroughput():Void {
+		var cfg = VmMemory.defaultConfig();
+		cfg.pageSize = 16384;
+		cfg.maxMemoryBytesLo = 16777216;
+		cfg.maxMemoryBytesHi = 0;
+		cfg.maxPages = 1024;
+		var h = makeHeap(cfg);
+		if (h == null) return;
+
+		var payload = 1000;
+		var classIdx = h.selectSizeClass(VmSlabHeap.HEADER_SIZE + payload);
+		// Allocate 3 full pages of 1024-byte slots (pageSize=16384 => 16 slots/page; page 0 reserves slot 0 => 15 slots).
+		var p0Refs:Array<Int> = [];
+		var p1Refs:Array<Int> = [];
+		var p2Refs:Array<Int> = [];
+		var i = 0;
+		while (i < 15) {
+			p0Refs.push(mustAlloc(h, VmSlabHeap.OBJ_BYTES, payload, "rm35 p0"));
+			i = i + 1;
+		}
+		assertTrue(h.pageMeta[0].listPos == -1, "RM-35 full page 0 unlinked (listPos == -1)");
+		assertTrue(h.partialPages[classIdx].length == 0, "RM-35 partialPages empty after filling p0");
+
+		i = 0;
+		while (i < 16) {
+			p1Refs.push(mustAlloc(h, VmSlabHeap.OBJ_BYTES, payload, "rm35 p1"));
+			i = i + 1;
+		}
+		i = 0;
+		while (i < 16) {
+			p2Refs.push(mustAlloc(h, VmSlabHeap.OBJ_BYTES, payload, "rm35 p2"));
+			i = i + 1;
+		}
+		assertTrue(h.partialPages[classIdx].length == 0, "RM-35 partialPages empty after filling p0/p1/p2");
+
+		// Free 1 slot from each full page to re-link in order [p0, p1, p2]
+		h.free(p0Refs[0]);
+		h.free(p1Refs[0]);
+		h.free(p2Refs[0]);
+		assertTrue(h.partialPages[classIdx].length == 3, "RM-35 3 pages re-linked");
+		assertTrue(h.pageMeta[0].listPos == 0, "RM-35 p0 listPos == 0");
+		assertTrue(h.pageMeta[1].listPos == 1, "RM-35 p1 listPos == 1");
+		assertTrue(h.pageMeta[2].listPos == 2, "RM-35 p2 listPos == 2");
+
+		// Verify tail unlink and listPos preservation on remaining partial pages.
+		var r2 = mustAlloc(h, VmSlabHeap.OBJ_BYTES, payload, "rm35 refill p2");
+		assertTrue(h.pageMeta[2].listPos == -1, "RM-35 p2 unlinked after refill");
+		assertTrue(h.partialPages[classIdx].length == 2, "RM-35 partialPages len == 2");
+		assertTrue(h.pageMeta[0].listPos == 0, "RM-35 p0 listPos still 0");
+		assertTrue(h.pageMeta[1].listPos == 1, "RM-35 p1 listPos still 1");
+		p2Refs[0] = r2;
+
+		// Cleanup all refs
+		for (r in p0Refs) {
+			if (r != p0Refs[0]) h.free(r);
+		}
+		for (r in p1Refs) {
+			if (r != p1Refs[0]) h.free(r);
+		}
+		for (r in p2Refs) {
+			h.free(r);
+		}
+		assertTrue(h.liveObjects == 0, "RM-35 liveObjects == 0 after swap-remove boundary");
+
+		// 10_000 vs 100_000 alloc/free throughput sanity (O(1) partial list, zero linear full-page scan)
+		var cfg2 = VmMemory.defaultConfig();
+		cfg2.pageSize = 16384;
+		cfg2.maxMemoryBytesLo = 16777216;
+		cfg2.maxMemoryBytesHi = 0;
+		cfg2.maxPages = 1024;
+		var h2 = makeHeap(cfg2);
+		if (h2 == null) return;
+		var keep10k:Array<Int> = [];
+		var k = 0;
+		while (k < 10000) {
+			switch (h2.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
+				case Ok(r):
+					if ((k & 1) == 0) {
+						h2.free(r);
+					} else {
+						keep10k.push(r);
+					}
+				case Err(e):
+					assertTrue(false, "RM-35 10k alloc failed: " + e.message);
+					return;
+			}
+			k = k + 1;
+		}
+		assertTrue(keep10k.length == 5000, "RM-35 10k alloc kept 5000 live refs");
+		var k2 = 0;
+		while (k2 < 100000) {
+			switch (h2.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
+				case Ok(r):
+					h2.free(r);
+				case Err(e):
+					assertTrue(false, "RM-35 100k alloc failed: " + e.message);
+					return;
+			}
+			k2 = k2 + 1;
+		}
+		for (r in keep10k) {
+			h2.free(r);
+		}
+		assertTrue(h2.liveObjects == 0, "RM-35 10k+100k liveObjects == 0 after cleanup");
+	}
+
 	public static function main():Void {
 		testSizeClassesAndAlignment();
 		testDualListAndBitmapSignBit();
@@ -494,6 +600,7 @@ class VmSlabHeapTest {
 		testHysteresisShrink();
 		testNegativeSafety();
 		testRm34bAndRm34d();
+		testRm35PartialListSwapRemoveAndThroughput();
 
 		Console.log("VmSlabHeapTest: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

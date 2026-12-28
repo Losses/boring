@@ -11,6 +11,7 @@ import beep.Typer;
 import beep.TyperLowerSync;
 import beep.TyperNumerics;
 import beep.TyperSymbols;
+import bir.BirMeta;
 import bir.BirVerify;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
@@ -418,7 +419,7 @@ class TyperLowerSyncAssertTest {
 				assertTrue("prop_fn_present", fn != null, "propagate fn present");
 				if (fn != null) {
 					assertTrue("prop_escape_value", fn.resultEscape == REValueResult, "propagate resultEscape == REValueResult");
-					assertTrue("prop_meta_emitted", fn.body != null && exprContainsMeta(fn.body, "beep.propagate"), "beep.propagate meta emitted");
+					assertTrue("prop_meta_emitted", fn.body != null && exprContainsMeta(fn.body, BirMeta.PROPAGATE), "BirMeta.PROPAGATE meta emitted");
 				}
 		}
 	}
@@ -866,7 +867,15 @@ class TyperLowerSyncAssertTest {
 							case IDClass(cls):
 								switch (cls.classKind) {
 									case CKExtension:
-										foundImpl = cls.fields.length == 1 && cls.interfaces.length == 1;
+										var hasImplIface = false;
+										var mi = 0;
+										while (mi < cls.meta.length) {
+											if (cls.meta[mi].name == BirMeta.IMPL_IFACE) {
+												hasImplIface = true;
+											}
+											mi = mi + 1;
+										}
+										foundImpl = cls.fields.length == 1 && hasImplIface;
 									default:
 								}
 							default:
@@ -908,7 +917,7 @@ class TyperLowerSyncAssertTest {
 				if (lf != null && lf.body != null) {
 					var hasCondElse = exprHasPredicate(lf.body, function(e:IrExpr):Bool {
 						return switch (e.kind) {
-							case EIf(_, t, null): exprContainsMeta(t, "beep.let_else");
+							case EIf(_, t, null): exprContainsMeta(t, BirMeta.LET_ELSE);
 							default: false;
 						};
 					});
@@ -1102,7 +1111,7 @@ class TyperLowerSyncAssertTest {
 			}
 		}
 
-		// 4. beep.panic_arith metadata emitted on +, -, *, /, %
+		// 4. BirMeta.PANIC_ARITH metadata emitted on +, -, *, /, %
 		var arithSrc = "fn a(x: Int, y: Int) -> Int { return x + y - x * y / (y + 1) % 3 }";
 		var res4 = checkAndLower(arithSrc, "qc2_panic_arith");
 		if (res4 != null) {
@@ -1112,11 +1121,11 @@ class TyperLowerSyncAssertTest {
 				case Ok(prog):
 					assertTrue("qc2_panic_arith_verify", verifyOk(prog), "BirVerify passes for panic_arith metadata");
 					var fn = findTopFn(prog, "a");
-					assertTrue("qc2_panic_arith_meta", fn != null && fn.body != null && countMeta(fn.body, "beep.panic_arith") >= 5, "beep.panic_arith emitted on +, -, *, /, %");
+					assertTrue("qc2_panic_arith_meta", fn != null && fn.body != null && countMeta(fn.body, BirMeta.PANIC_ARITH) >= 5, "BirMeta.PANIC_ARITH emitted on +, -, *, /, %");
 			}
 		}
 
-		// 5. 64-bit integer literal preserves full literal in beep.int64_lit with TInt(64)
+		// 5. 64-bit integer literal preserves full literal in BirMeta.INT64_LIT with TInt(64)
 		var i64Src = "fn big() -> Int64 { return 9007199254740993i64 }";
 		var res5 = checkAndLower(i64Src, "qc2_int64_lit");
 		if (res5 != null) {
@@ -1124,10 +1133,10 @@ class TyperLowerSyncAssertTest {
 				case Err(errs):
 					assertTrue("qc2_int64_lit_ok", false, errs.length > 0 ? TyperLowerSync.formatError(errs[0]) : "err");
 				case Ok(prog):
-					assertTrue("qc2_int64_lit_verify", verifyOk(prog), "BirVerify passes for beep.int64_lit");
+					assertTrue("qc2_int64_lit_verify", verifyOk(prog), "BirVerify passes for BirMeta.INT64_LIT");
 					var fn = findTopFn(prog, "big");
-					var metaVal = fn != null && fn.body != null ? findMetaParam(fn.body, "beep.int64_lit") : null;
-					assertTrue("qc2_int64_lit_exact", metaVal == "9007199254740993", "beep.int64_lit preserves exact 64-bit literal");
+					var metaVal = fn != null && fn.body != null ? findMetaParam(fn.body, BirMeta.INT64_LIT) : null;
+					assertTrue("qc2_int64_lit_exact", metaVal == "9007199254740993", "BirMeta.INT64_LIT preserves exact 64-bit literal");
 			}
 		}
 	}
@@ -1245,6 +1254,96 @@ class TyperLowerSyncAssertTest {
 		};
 	}
 
+	static function testRm16aTypeExprLowering():Void {
+		// Positive: TyPlus on anonymous records, TyCall keys(...), TyMatch
+		var posSrc = [
+			"record User { id: Int, name: String }",
+			"pub type ExtAnon = { a: Int } + { b: String }",
+			"pub type UserKeys = keys(User)",
+			"pub type MatchRes = match Int { Int => Bool, _ => String }",
+			"pub fn ok(k: keys(User)) -> Int { return 1 }"
+		].join("\n");
+		var posRes = checkAndLower(posSrc, "rm16a_pos");
+		assertTrue("rm16a pos lowers", posRes != null, "checkAndLower returned null");
+		if (posRes != null) {
+			switch (posRes) {
+				case Err(errs):
+					assertTrue("rm16a pos succeeds", false, TyperLowerSync.formatError(errs[0]));
+				case Ok(prog):
+					var foundAnon = false;
+					var foundKeys = false;
+					var foundMatch = false;
+					var mi = 0;
+					while (mi < prog.modules.length) {
+						var m = prog.modules[mi];
+						var di = 0;
+						while (di < m.decls.length) {
+							switch (m.decls[di]) {
+								case IDTypedef(td):
+									if (td.name == "ExtAnon") {
+										switch (td.target) {
+											case TAnon(_, fs): foundAnon = fs.length == 2;
+											default:
+										}
+									} else if (td.name == "UserKeys") {
+										switch (td.target) {
+											case TString, TClass("Array", [TString]): foundKeys = true;
+											default:
+										}
+									} else if (td.name == "MatchRes") {
+										switch (td.target) {
+											case TBool: foundMatch = true;
+											default:
+										}
+									}
+								default:
+							}
+							di = di + 1;
+						}
+						mi = mi + 1;
+					}
+					var okFn = findTopFn(prog, "ok");
+					var okParamIsKeys = okFn != null && okFn.args.length == 1 && (switch (okFn.args[0].ty) {
+						case TString, TClass("Array", [TString]): true;
+						default: false;
+					});
+					assertTrue("rm16a TyPlus anon merges both fields", foundAnon, "ExtAnon not 2-field TAnon");
+					assertTrue("rm16a TyCall keys() lowers via TypeVm", foundKeys && okParamIsKeys, "UserKeys/ok(k: keys(User)) did not lower");
+					assertTrue("rm16a TyMatch evaluates via TypeVm", foundMatch, "MatchRes not Bool");
+			}
+		}
+
+		// Negative: TyPlus with missing SynRecord must emit LSLoweringError
+		var negPlusSrc = [
+			"record A { x: Int }",
+			"pub fn f(p: A + { y: String }) -> Int { return 0 }"
+		].join("\n");
+		var negPlusRes = checkAndLower(negPlusSrc, "rm16a_neg_plus");
+		if (negPlusRes != null) {
+			switch (negPlusRes) {
+				case Ok(_):
+					assertTrue("rm16a TyPlus missing SynRecord errors", false, "expected LSLoweringError");
+				case Err(errs):
+					assertTrue("rm16a TyPlus missing SynRecord errors", errs.length > 0 && errs[0].code == LSLoweringError, "unexpected error: " + TyperLowerSync.formatError(errs[0]));
+			}
+		}
+
+		// Negative: TyMinus with missing SynRecord must emit LSLoweringError
+		var negMinusSrc = [
+			"record Full { a: Int, b: String, c: Bool }",
+			"pub fn g(p: Full - { c }) -> Int { return 0 }"
+		].join("\n");
+		var negMinusRes = checkAndLower(negMinusSrc, "rm16a_neg_minus");
+		if (negMinusRes != null) {
+			switch (negMinusRes) {
+				case Ok(_):
+					assertTrue("rm16a TyMinus missing SynRecord errors", false, "expected LSLoweringError");
+				case Err(errs):
+					assertTrue("rm16a TyMinus missing SynRecord errors", errs.length > 0 && errs[0].code == LSLoweringError, "unexpected error: " + TyperLowerSync.formatError(errs[0]));
+			}
+		}
+	}
+
 	public static function main():Void {
 		passed = 0;
 		failed = 0;
@@ -1262,6 +1361,7 @@ class TyperLowerSyncAssertTest {
 		testLetElseAndFor();
 		testCharMapAndIntLiterals();
 		testQcRound2Regressions();
+		testRm16aTypeExprLowering();
 		testRealSyncTrywrites();
 		Console.log("TyperLowerSyncAssertTest: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {

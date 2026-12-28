@@ -578,10 +578,14 @@ class VmExecCtrlTest {
 		var metaBytes = metaBuf.getBytes();
 
 		var poolBuf = new BytesBuffer();
-		BbcWriter.writeU32LE(poolBuf, 2);
+		BbcWriter.writeU32LE(poolBuf, 3);
 		BbcWriter.writeLengthPrefixedString(poolBuf, modName);
 		BbcWriter.writeLengthPrefixedString(poolBuf, fnName);
-		BbcWriter.writeU32LE(poolBuf, 0);
+		BbcWriter.writeLengthPrefixedString(poolBuf, "()");
+		BbcWriter.writeU32LE(poolBuf, 1);
+		poolBuf.addByte(BbcWriter.SIG_FN & 0xFF);
+		BbcWriter.writeU32LE(poolBuf, 1);
+		BbcWriter.writeU32LE(poolBuf, 2);
 		var poolBytes = poolBuf.getBytes();
 
 		var bodyBuf = new BytesBuffer();

@@ -5955,7 +5955,7 @@ class Typer implements TypeHierarchy {
 						if (extInfo != null) {
 							var extArgExpected:Array<FnArg> = [];
 							var extRetTy:Ty = this.scope.allocMono();
-							var extCalleeTy = Unifier.unwrapNull(TyUtil.follow(extInfo.ty));
+							var extCalleeTy = TyUtil.follow(Unifier.unwrapNull(TyUtil.follow(extInfo.ty)));
 							switch (extCalleeTy) {
 								case TyFn(efArgs, efRet):
 									extRetTy = instantiateCallSig(extCalleeTy, efArgs, efRet, extArgExpected);
@@ -6042,7 +6042,7 @@ class Typer implements TypeHierarchy {
 				TEnumParameter(_, _, _, _):
 				isSuperCall = false;
 		}
-		var calleeTy = Unifier.unwrapNull(TyUtil.follow(tCallee.ty));
+		var calleeTy = TyUtil.follow(Unifier.unwrapNull(TyUtil.follow(tCallee.ty)));
 		if (isSuperCall) {
 			var supCtor = lookupSuperCtorTy(calleeTy);
 			if (supCtor != null) {

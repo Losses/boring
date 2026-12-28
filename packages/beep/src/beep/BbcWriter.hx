@@ -293,10 +293,16 @@ class BbcWriter {
 	public static inline var CAST_TO_F64:Int = 2;
 	public static inline var CAST_TO_I32_CHECKED:Int = 3;
 	public static inline var CAST_TO_I32_WRAPPING:Int = 4;
+	public static inline var CAST_TO_I64_CHECKED:Int = 5;
+	public static inline var CAST_TO_I64_WRAPPING:Int = 6;
+	public static inline var CAST_TO_U64_CHECKED:Int = 7;
+	public static inline var CAST_TO_U64_WRAPPING:Int = 8;
+	public static inline var CAST_MAX:Int = 8;
 
 	// OP_FAULT_BOUNDARY (0x20) 1-byte boundaryFlags tags
 	public static inline var FAULT_ENTER:Int = 0;
 	public static inline var FAULT_EXIT:Int = 1;
+	public static inline var FAULT_THROW:Int = 2;
 
 	// Comparison kind tags (retained for Vm.evalCmp compatibility)
 	public static inline var CMP_EQ:Int = 0;

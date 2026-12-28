@@ -500,15 +500,15 @@ class BbcReader {
 			} else if (op == BbcWriter.OP_CAST_NUMERIC) {
 				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "cast_numeric operand truncated", offset: baseOffset + opPc};
 				var cKind = code.get(pc);
-				if (cKind > BbcWriter.CAST_TO_I32_WRAPPING) {
-					return {code: "INVALID_CAST_KIND", message: "cast_numeric kind must be 0..4, got " + cKind, offset: baseOffset + pc};
+				if (cKind > BbcWriter.CAST_MAX) {
+					return {code: "INVALID_CAST_KIND", message: "cast_numeric kind must be 0.." + BbcWriter.CAST_MAX + ", got " + cKind, offset: baseOffset + pc};
 				}
 				pc = pc + 1;
 			} else if (op == BbcWriter.OP_FAULT_BOUNDARY) {
 				if (pc + 1 > len) return {code: "TRUNCATED_OPCODE", message: "fault_boundary operand truncated", offset: baseOffset + opPc};
 				var fKind = code.get(pc);
-				if (fKind > BbcWriter.FAULT_EXIT) {
-					return {code: "INVALID_FAULT_BOUNDARY", message: "fault_boundary flag must be 0..1, got " + fKind, offset: baseOffset + pc};
+				if (fKind > BbcWriter.FAULT_THROW) {
+					return {code: "INVALID_FAULT_BOUNDARY", message: "fault_boundary flag must be 0..2, got " + fKind, offset: baseOffset + pc};
 				}
 				if (fKind == BbcWriter.FAULT_ENTER) {
 					faultDepth = faultDepth + 1;
@@ -520,7 +520,7 @@ class BbcReader {
 							offset: baseOffset + opPc
 						};
 					}
-				} else if (faultDepth > 0) {
+				} else if (fKind == BbcWriter.FAULT_EXIT && faultDepth > 0) {
 					faultDepth = faultDepth - 1;
 				}
 				pc = pc + 1;

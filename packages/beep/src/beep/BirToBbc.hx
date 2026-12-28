@@ -401,6 +401,19 @@ class BirToBbc {
 					if (!classByName.exists(cls.name)) {
 						classByName.set(cls.name, cls);
 					}
+					if (cls.ctor != null) {
+						var ctorField:IrField = cls.ctor;
+						switch (ctorField.kind) {
+							case IFKMethod(_):
+								var ctorFull = cls.fullName + ".new";
+								instanceFnSet.set(ctorFull, true);
+								if (!fnIndexByName.exists(ctorFull)) {
+									fnIndexByName.set(ctorFull, nextFnPreIdx);
+									nextFnPreIdx = nextFnPreIdx + 1;
+								}
+							case IFKVar(_, _):
+						}
+					}
 					var fi = 0;
 					while (fi < cls.fields.length) {
 						var f = cls.fields[fi];
@@ -575,6 +588,15 @@ class BirToBbc {
 
 		var prevClass = currentClass;
 		currentClass = cls;
+		if (cls.ctor != null) {
+			var ctorField:IrField = cls.ctor;
+			switch (ctorField.kind) {
+				case IFKMethod(ctorFn):
+					emitIrFunc(cls.fullName + ".new", ctorFn, ctorField.isPublic, null, true);
+				case IFKVar(_, _):
+			}
+			if (emitErr != null) { currentClass = prevClass; return; }
+		}
 		var fi = 0;
 		while (fi < cls.fields.length) {
 			var f = cls.fields[fi];
@@ -771,7 +793,7 @@ class BirToBbc {
 		smapStmtCounter = smapStmtCounter + 1;
 		switch (expr.kind) {
 			case EConst(c):
-				lowerConst(c, expr.floatRole, expr.span, code);
+				lowerConst(c, expr.floatRole, expr.ty, expr.span, code);
 			case ELocal(v):
 				var slot = allocSlot(v.id);
 				cbByte(code, BbcWriter.OP_LOCAL_GET);
@@ -788,7 +810,7 @@ class BirToBbc {
 				cbU32LE(code, slot);
 			case EBinOp(op, lhs, rhs):
 				lowerBinOp(op, lhs, rhs, expr.span, code, allocSlot, loopDepth);
-			case EUnOp(op, _, operand):
+			case EUnOp(op, isPostfix, operand):
 				switch (op) {
 					case UONeg:
 						lowerExpr(operand, code, allocSlot, loopDepth);
@@ -803,41 +825,11 @@ class BirToBbc {
 						cbByte(code, BbcWriter.OP_UNOP);
 						cbByte(code, BbcWriter.UNOP_BIT_NOT);
 					case UOIncrement:
-						switch (operand.kind) {
-							case ELocal(v):
-								var slot = allocSlot(v.id);
-								cbByte(code, BbcWriter.OP_LOCAL_GET);
-								cbU32LE(code, slot);
-								cbByte(code, BbcWriter.OP_CONST_I32);
-								cbU32LE(code, 1);
-								cbByte(code, BbcWriter.OP_BINOP);
-								cbByte(code, BbcWriter.BINOP_ADD);
-								cbByte(code, BbcWriter.OP_LOCAL_SET);
-								cbU32LE(code, slot);
-								cbByte(code, BbcWriter.OP_LOCAL_GET);
-								cbU32LE(code, slot);
-							case _:
-								setError("UNSUPPORTED_UNOP", "increment only supported on local variables", expr.span);
-						}
+						lowerIncDec(true, isPostfix, operand, expr.span, code, allocSlot, loopDepth);
 					case UODecrement:
-						switch (operand.kind) {
-							case ELocal(v):
-								var slot = allocSlot(v.id);
-								cbByte(code, BbcWriter.OP_LOCAL_GET);
-								cbU32LE(code, slot);
-								cbByte(code, BbcWriter.OP_CONST_I32);
-								cbU32LE(code, 1);
-								cbByte(code, BbcWriter.OP_BINOP);
-								cbByte(code, BbcWriter.BINOP_SUB);
-								cbByte(code, BbcWriter.OP_LOCAL_SET);
-								cbU32LE(code, slot);
-								cbByte(code, BbcWriter.OP_LOCAL_GET);
-								cbU32LE(code, slot);
-							case _:
-								setError("UNSUPPORTED_UNOP", "decrement only supported on local variables", expr.span);
-						}
+						lowerIncDec(false, isPostfix, operand, expr.span, code, allocSlot, loopDepth);
 					case UOSpread:
-						setError("UNSUPPORTED_UNOP", "spread unary operator is not supported in BirToBbc", expr.span);
+						setError("UNSUPPORTED_UNOP", "spread unary operator is not allowed in this context", expr.span);
 				}
 			case EField(target, fieldName, _):
 				var handledUnitVariant = false;
@@ -877,14 +869,7 @@ class BirToBbc {
 				lowerExpr(index, code, allocSlot, loopDepth);
 				cbByte(code, BbcWriter.OP_INDEX_GET);
 			case EArrayDecl(elements):
-				var ei = 0;
-				while (ei < elements.length) {
-					lowerExpr(elements[ei], code, allocSlot, loopDepth);
-					ei = ei + 1;
-				}
-				cbByte(code, BbcWriter.OP_ARRAY_NEW);
-				cbByte(code, BbcWriter.COLL_ARRAY);
-				cbU32LE(code, elements.length);
+				lowerArrayDecl(elements, code, allocSlot, loopDepth);
 			case EObjectDecl(_, fields):
 				var fieldNameIndices:Array<Int> = [];
 				var fi = 0;
@@ -909,50 +894,73 @@ class BirToBbc {
 					return;
 				}
 				var clsNN:IrClassDecl = cls;
-				var ctorKey = clsNN.fullName + ".new";
-				var ctorIdx = fnIndexByName.get(ctorKey);
-				if (ctorIdx != null) {
+				var resolvedCtor = resolveCtorInChain(clsNN);
+				if (resolvedCtor == null) {
+					if ((className == "Map" || className == "std.Map" || className == "HashMap" || className == "std.HashMap" || className == "MutMap" || className == "std.MutMap") && args.length == 0) {
+						cbByte(code, BbcWriter.OP_MAP_NEW);
+						cbU32LE(code, 0);
+						return;
+					}
+					setError("UNRESOLVED_CONSTRUCTOR", "no constructor found for class " + className, expr.span);
+					return;
+				}
+				var rc = resolvedCtor;
+				var hasImplicitThis = instanceFnSet.exists(rc.key);
+				if (hasImplicitThis) {
+					var instFields = collectClassFieldsInChain(clsNN);
+					var fi = 0;
+					while (fi < instFields.length) {
+						var f = instFields[fi];
+						if (f.init != null) {
+							var initNN:IrExpr = f.init;
+							lowerExpr(initNN, code, allocSlot, loopDepth);
+						} else {
+							cbByte(code, BbcWriter.OP_CONST_UNIT);
+						}
+						fi = fi + 1;
+					}
+					cbByte(code, BbcWriter.OP_RECORD_NEW);
+					cbU32LE(code, instFields.length);
+					fi = 0;
+					while (fi < instFields.length) {
+						cbU32LE(code, internPool(instFields[fi].name));
+						fi = fi + 1;
+					}
+					var tmpObj = allocSlot(allocTempVarId());
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpObj);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpObj);
 					var ai = 0;
 					while (ai < args.length) {
 						lowerExpr(args[ai], code, allocSlot, loopDepth);
 						ai = ai + 1;
 					}
-					var ctorIdxNN:Int = ctorIdx;
 					cbByte(code, BbcWriter.OP_LAMBDA);
 					cbByte(code, BbcWriter.LAMBDA_FN_REF);
-					cbU32LE(code, ctorIdxNN);
+					cbU32LE(code, rc.fnIdx);
+					cbByte(code, BbcWriter.OP_CALL);
+					cbByte(code, BbcWriter.CALL_DIRECT);
+					cbU32LE(code, args.length + 1);
+					cbU32LE(code, 0);
+					var tmpIgnored = allocSlot(allocTempVarId());
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpIgnored);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpObj);
+				} else {
+					var ai = 0;
+					while (ai < args.length) {
+						lowerExpr(args[ai], code, allocSlot, loopDepth);
+						ai = ai + 1;
+					}
+					cbByte(code, BbcWriter.OP_LAMBDA);
+					cbByte(code, BbcWriter.LAMBDA_FN_REF);
+					cbU32LE(code, rc.fnIdx);
 					cbByte(code, BbcWriter.OP_CALL);
 					cbByte(code, BbcWriter.CALL_DIRECT);
 					cbU32LE(code, args.length);
 					cbU32LE(code, 0);
-				} else {
-					var fieldNames:Array<String> = [];
-					var fi = 0;
-					while (fi < clsNN.fields.length) {
-						var f = clsNN.fields[fi];
-						switch (f.kind) {
-							case IFKVar(_, _):
-								fieldNames.push(f.name);
-							case IFKMethod(_):
-						}
-						fi = fi + 1;
-					}
-					if (fieldNames.length != args.length) {
-						setError("UNRESOLVED_CONSTRUCTOR", "ENew arg count " + args.length + " does not match field count " + fieldNames.length + " for " + className, expr.span);
-						return;
-					}
-					var ai = 0;
-					while (ai < args.length) {
-						lowerExpr(args[ai], code, allocSlot, loopDepth);
-						ai = ai + 1;
-					}
-					cbByte(code, BbcWriter.OP_RECORD_NEW);
-					cbU32LE(code, fieldNames.length);
-					ai = 0;
-					while (ai < fieldNames.length) {
-						cbU32LE(code, internPool(fieldNames[ai]));
-						ai = ai + 1;
-					}
 				}
 			case EFunction(fn):
 				if (fn.flowFrame != null) {
@@ -1042,14 +1050,20 @@ class BirToBbc {
 				cbByte(code, cTag);
 			case EMeta(meta, inner):
 				lowerMetaExpr(meta.name, inner, code, allocSlot, loopDepth);
-			case EEnumIndex(_):
-				setError("UNSUPPORTED_HAXE_ENUM_NODE", "EEnumIndex is not supported in Beep .bbc output", expr.span);
-			case EEnumParameter(_, _, _, _):
-				setError("UNSUPPORTED_HAXE_ENUM_NODE", "EEnumParameter is not supported in Beep .bbc output", expr.span);
-			case ETry(_, _):
-				setError("UNSUPPORTED_EXCEPTION_NODE", "exception block node is forbidden in Beep .bbc output", expr.span);
-			case EThrow(_):
-				setError("UNSUPPORTED_RAISE_NODE", "exception raise node is forbidden in Beep .bbc output", expr.span);
+			case EEnumIndex(inner):
+				lowerExpr(inner, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_MATCH_VARIANT);
+				cbU32LE(code, 0);
+			case EEnumParameter(inner, _, _, paramIdx):
+				lowerExpr(inner, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_TUPLE_GET);
+				cbU32LE(code, paramIdx);
+			case ETry(body, catches):
+				lowerTry(body, catches, code, allocSlot, loopDepth);
+			case EThrow(value):
+				lowerExpr(value, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+				cbByte(code, BbcWriter.FAULT_THROW);
 		}
 	}
 
@@ -1247,15 +1261,427 @@ class BirToBbc {
 		}
 	}
 
-	function lowerConst(c:IrConst, floatRole:FloatRole, span:IrSpan, code:BbCodeBuf):Void {
+	static function isDecimal128Type(ty:IrType):Bool {
+		return switch (ty) {
+			case TClass(n, _):
+				n == "std.Decimal128" || n == "Decimal128" || n == "Decimal";
+			case TTypeRef(inner):
+				isDecimal128Type(inner);
+			case _:
+				false;
+		};
+	}
+
+	function emitNumericOne(ty:IrType, floatRole:FloatRole, span:IrSpan, code:BbCodeBuf):Void {
+		var resolvedTy:IrType = switch (ty) {
+			case TTypeRef(inner): inner;
+			case _: ty;
+		};
+		switch (resolvedTy) {
+			case TInt(width):
+				if (width == 64) {
+					cbByte(code, BbcWriter.OP_CONST_I64);
+					cbU32LE(code, 1);
+					cbU32LE(code, 0);
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, 1);
+				}
+			case TFloat(r):
+				if (r == FRValue || floatRole == FRValue) {
+					cbByte(code, BbcWriter.OP_CONST_F32);
+					cbF32LE(code, 1.0);
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_F64);
+					cbF64LE(code, 1.0);
+				}
+			case TClass(n, _) if (n == "std.Decimal128" || n == "Decimal128" || n == "Decimal"):
+				cbByte(code, BbcWriter.OP_CONST_DECIMAL128);
+				cbByte(code, BbcWriter.DEC128_TAG_POOL_STR);
+				cbU32LE(code, internBodyString(BbcWriter.CONST_DECIMAL128, "1"));
+			case _:
+				cbByte(code, BbcWriter.OP_CONST_I32);
+				cbU32LE(code, 1);
+		}
+	}
+
+	function lowerIncDec(
+		isInc:Bool,
+		isPostfix:Bool,
+		operand:IrExpr,
+		span:IrSpan,
+		code:BbCodeBuf,
+		allocSlot:Int->Int,
+		loopDepth:Int
+	):Void {
+		var opTag = isInc ? BbcWriter.BINOP_ADD : BbcWriter.BINOP_SUB;
+		switch (operand.kind) {
+			case ELocal(v):
+				var slot = allocSlot(v.id);
+				if (isPostfix) {
+					var tmpOld = allocSlot(allocTempVarId());
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, slot);
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpOld);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpOld);
+					emitNumericOne(operand.ty, operand.floatRole, span, code);
+					cbByte(code, BbcWriter.OP_BINOP);
+					cbByte(code, opTag);
+					cbByte(code, BbcWriter.OP_LOCAL_SET);
+					cbU32LE(code, slot);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpOld);
+				} else {
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, slot);
+					emitNumericOne(operand.ty, operand.floatRole, span, code);
+					cbByte(code, BbcWriter.OP_BINOP);
+					cbByte(code, opTag);
+					cbByte(code, BbcWriter.OP_LOCAL_SET);
+					cbU32LE(code, slot);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, slot);
+				}
+			case EField(target, fieldName, _):
+				var tmpTarget = allocSlot(allocTempVarId());
+				var tmpOld = allocSlot(allocTempVarId());
+				var tmpNew = allocSlot(allocTempVarId());
+				lowerExpr(target, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpTarget);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpTarget);
+				cbByte(code, BbcWriter.OP_FIELD_GET);
+				cbU32LE(code, internPool(fieldName));
+				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpOld);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpOld);
+				emitNumericOne(operand.ty, operand.floatRole, span, code);
+				cbByte(code, BbcWriter.OP_BINOP);
+				cbByte(code, opTag);
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpNew);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpTarget);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpNew);
+				cbByte(code, BbcWriter.OP_FIELD_SET);
+				cbU32LE(code, internPool(fieldName));
+				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, isPostfix ? tmpOld : tmpNew);
+			case EArray(target, index):
+				var tmpObj = -1;
+				var arrFieldName:Null<String> = null;
+				var arrLocalSlot = -1;
+				switch (target.kind) {
+					case ELocal(tv):
+						arrLocalSlot = allocSlot(tv.id);
+					case EField(obj, fName, _):
+						tmpObj = allocSlot(allocTempVarId());
+						arrFieldName = fName;
+						lowerExpr(obj, code, allocSlot, loopDepth);
+						cbByte(code, BbcWriter.OP_LOCAL_LET);
+						cbU32LE(code, tmpObj);
+					case _:
+						setError("UNSUPPORTED_UNOP", "increment/decrement array target must be a local or field", span);
+						return;
+				}
+				var tmpArr = allocSlot(allocTempVarId());
+				var tmpIdx = allocSlot(allocTempVarId());
+				var tmpOld = allocSlot(allocTempVarId());
+				var tmpNew = allocSlot(allocTempVarId());
+				if (arrLocalSlot >= 0) {
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, arrLocalSlot);
+				} else {
+					var fNameNN:String = arrFieldName;
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpObj);
+					cbByte(code, BbcWriter.OP_FIELD_GET);
+					cbU32LE(code, internPool(fNameNN));
+					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fNameNN));
+				}
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpArr);
+				lowerExpr(index, code, allocSlot, loopDepth);
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpIdx);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpArr);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpIdx);
+				cbByte(code, BbcWriter.OP_INDEX_GET);
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpOld);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpOld);
+				emitNumericOne(operand.ty, operand.floatRole, span, code);
+				cbByte(code, BbcWriter.OP_BINOP);
+				cbByte(code, opTag);
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, tmpNew);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpArr);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpIdx);
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, tmpNew);
+				cbByte(code, BbcWriter.OP_INDEX_SET);
+				if (arrLocalSlot >= 0) {
+					cbByte(code, BbcWriter.OP_LOCAL_SET);
+					cbU32LE(code, arrLocalSlot);
+				} else {
+					var fNameNN:String = arrFieldName;
+					var tmpNewArr = allocSlot(allocTempVarId());
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpNewArr);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpObj);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpNewArr);
+					cbByte(code, BbcWriter.OP_FIELD_SET);
+					cbU32LE(code, internPool(fNameNN));
+					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fNameNN));
+				}
+				cbByte(code, BbcWriter.OP_LOCAL_GET);
+				cbU32LE(code, isPostfix ? tmpOld : tmpNew);
+			case _:
+				setError("UNSUPPORTED_UNOP", "increment/decrement only supported on locals, fields, and array elements", span);
+		}
+	}
+
+	function lowerArrayDecl(elements:Array<IrExpr>, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		var hasSpread = false;
+		var allSpreadStatic = true;
+		var ei = 0;
+		while (ei < elements.length) {
+			switch (elements[ei].kind) {
+				case EUnOp(UOSpread, _, inner):
+					hasSpread = true;
+					switch (inner.kind) {
+						case EArrayDecl(_):
+						case _:
+							allSpreadStatic = false;
+					}
+				case _:
+			}
+			ei = ei + 1;
+		}
+		if (!hasSpread) {
+			ei = 0;
+			while (ei < elements.length) {
+				lowerExpr(elements[ei], code, allocSlot, loopDepth);
+				ei = ei + 1;
+			}
+			cbByte(code, BbcWriter.OP_ARRAY_NEW);
+			cbByte(code, BbcWriter.COLL_ARRAY);
+			cbU32LE(code, elements.length);
+			return;
+		}
+		if (allSpreadStatic) {
+			var flatCount = 0;
+			ei = 0;
+			while (ei < elements.length) {
+				switch (elements[ei].kind) {
+					case EUnOp(UOSpread, _, inner):
+						switch (inner.kind) {
+							case EArrayDecl(subElems):
+								var si = 0;
+								while (si < subElems.length) {
+									lowerExpr(subElems[si], code, allocSlot, loopDepth);
+									flatCount = flatCount + 1;
+									si = si + 1;
+								}
+							case _:
+						}
+					case _:
+						lowerExpr(elements[ei], code, allocSlot, loopDepth);
+						flatCount = flatCount + 1;
+				}
+				ei = ei + 1;
+			}
+			cbByte(code, BbcWriter.OP_ARRAY_NEW);
+			cbByte(code, BbcWriter.COLL_ARRAY);
+			cbU32LE(code, flatCount);
+			return;
+		}
+		// Dynamic spread: allocate MutArray, push literal elements and copy each spread source element-by-element.
+		var tmpOut = allocSlot(allocTempVarId());
+		var pushHostId = internPool("MutArray.push");
+		cbByte(code, BbcWriter.OP_ARRAY_NEW);
+		cbByte(code, BbcWriter.COLL_MUT_ARRAY);
+		cbU32LE(code, 0);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, tmpOut);
+		ei = 0;
+		while (ei < elements.length) {
+			switch (elements[ei].kind) {
+				case EUnOp(UOSpread, _, inner):
+					var tmpSrc = allocSlot(allocTempVarId());
+					var tmpLen = allocSlot(allocTempVarId());
+					var tmpIdx = allocSlot(allocTempVarId());
+					lowerExpr(inner, code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpSrc);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpSrc);
+					cbByte(code, BbcWriter.OP_FIELD_GET);
+					cbU32LE(code, internPool("length"));
+					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, "length"));
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpLen);
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, 0);
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpIdx);
+					var loopStart = code.bytes.length;
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpIdx);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpLen);
+					cbByte(code, BbcWriter.OP_BINOP);
+					cbByte(code, BbcWriter.BINOP_LT);
+					var exitJmp = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpOut);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpSrc);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpIdx);
+					cbByte(code, BbcWriter.OP_INDEX_GET);
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, pushHostId);
+					cbByte(code, BbcWriter.OP_CALL);
+					cbByte(code, BbcWriter.CALL_HOST);
+					cbU32LE(code, 2);
+					cbU32LE(code, pushHostId);
+					var tmpDrop = allocSlot(allocTempVarId());
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpDrop);
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpIdx);
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, 1);
+					cbByte(code, BbcWriter.OP_BINOP);
+					cbByte(code, BbcWriter.BINOP_ADD);
+					cbByte(code, BbcWriter.OP_LOCAL_SET);
+					cbU32LE(code, tmpIdx);
+					var backJmp = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+					cbPatchU32LE(code, backJmp, loopStart);
+					cbPatchU32LE(code, exitJmp, code.bytes.length);
+				case _:
+					cbByte(code, BbcWriter.OP_LOCAL_GET);
+					cbU32LE(code, tmpOut);
+					lowerExpr(elements[ei], code, allocSlot, loopDepth);
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, pushHostId);
+					cbByte(code, BbcWriter.OP_CALL);
+					cbByte(code, BbcWriter.CALL_HOST);
+					cbU32LE(code, 2);
+					cbU32LE(code, pushHostId);
+					var tmpDrop2 = allocSlot(allocTempVarId());
+					cbByte(code, BbcWriter.OP_LOCAL_LET);
+					cbU32LE(code, tmpDrop2);
+			}
+			ei = ei + 1;
+		}
+		cbByte(code, BbcWriter.OP_LOCAL_GET);
+		cbU32LE(code, tmpOut);
+	}
+
+	function resolveCtorInChain(cls:IrClassDecl):Null<{cls:IrClassDecl, fnIdx:Int, key:String}> {
+		var cur:Null<IrClassDecl> = cls;
+		var seen = new HashMap<String, Bool>();
+		while (cur != null) {
+			var curNN:IrClassDecl = cur;
+			if (seen.exists(curNN.fullName)) return null;
+			seen.set(curNN.fullName, true);
+			var key = curNN.fullName + ".new";
+			var idx = fnIndexByName.get(key);
+			if (idx != null) {
+				var idxNN:Int = idx;
+				return {cls: curNN, fnIdx: idxNN, key: key};
+			}
+			var sup = curNN.superClass;
+			if (sup == null) return null;
+			var supName:Null<String> = switch (sup) {
+				case TClass(n, _): n;
+				case _: null;
+			};
+			if (supName == null) return null;
+			cur = classByName.get(supName);
+		}
+		return null;
+	}
+
+	function collectClassFieldsInChain(cls:IrClassDecl):Array<IrField> {
+		var chain:Array<IrClassDecl> = [];
+		var cur:Null<IrClassDecl> = cls;
+		var seen = new HashMap<String, Bool>();
+		while (cur != null) {
+			var curNN:IrClassDecl = cur;
+			if (seen.exists(curNN.fullName)) break;
+			seen.set(curNN.fullName, true);
+			chain.push(curNN);
+			var sup = curNN.superClass;
+			if (sup == null) break;
+			var supName:Null<String> = switch (sup) {
+				case TClass(n, _): n;
+				case _: null;
+			};
+			if (supName == null) break;
+			cur = classByName.get(supName);
+		}
+		var out:Array<IrField> = [];
+		var seenField = new HashMap<String, Bool>();
+		var ci = chain.length - 1;
+		while (ci >= 0) {
+			var c = chain[ci];
+			var fi = 0;
+			while (fi < c.fields.length) {
+				var f = c.fields[fi];
+				switch (f.kind) {
+					case IFKVar(_, _):
+						if (!seenField.exists(f.name)) {
+							seenField.set(f.name, true);
+							out.push(f);
+						}
+					case IFKMethod(_):
+				}
+				fi = fi + 1;
+			}
+			ci = ci - 1;
+		}
+		return out;
+	}
+
+	function lowerConst(c:IrConst, floatRole:FloatRole, ty:IrType, span:IrSpan, code:BbCodeBuf):Void {
 		switch (c) {
 			case ICInt(v):
-				cbByte(code, BbcWriter.OP_CONST_I32);
-				cbU32LE(code, v);
+				if (isDecimal128Type(ty)) {
+					cbByte(code, BbcWriter.OP_CONST_DECIMAL128);
+					cbByte(code, BbcWriter.DEC128_TAG_POOL_STR);
+					cbU32LE(code, internBodyString(BbcWriter.CONST_DECIMAL128, Std.string(v)));
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, v);
+				}
 			case ICFloat(raw):
 				var parsed = Std.parseFloat(raw);
-				if (Math.isNaN(parsed)) parsed = 0.0;
-				if (floatRole == FRValue) {
+				if (Math.isNaN(parsed)) {
+					setError("INVALID_FLOAT_LITERAL", "invalid float literal: " + raw, span);
+					return;
+				}
+				if (isDecimal128Type(ty)) {
+					cbByte(code, BbcWriter.OP_CONST_DECIMAL128);
+					cbByte(code, BbcWriter.DEC128_TAG_POOL_STR);
+					cbU32LE(code, internBodyString(BbcWriter.CONST_DECIMAL128, raw));
+				} else if (floatRole == FRValue) {
 					cbByte(code, BbcWriter.OP_CONST_F32);
 					cbF32LE(code, parsed);
 				} else {
@@ -1263,8 +1689,14 @@ class BirToBbc {
 					cbF64LE(code, parsed);
 				}
 			case ICString(s):
-				cbByte(code, BbcWriter.OP_CONST_STRING);
-				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, s));
+				if (isDecimal128Type(ty)) {
+					cbByte(code, BbcWriter.OP_CONST_DECIMAL128);
+					cbByte(code, BbcWriter.DEC128_TAG_POOL_STR);
+					cbU32LE(code, internBodyString(BbcWriter.CONST_DECIMAL128, s));
+				} else {
+					cbByte(code, BbcWriter.OP_CONST_STRING);
+					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, s));
+				}
 			case ICBool(b):
 				cbByte(code, BbcWriter.OP_CONST_BOOL);
 				cbByte(code, b ? 1 : 0);
@@ -1302,22 +1734,46 @@ class BirToBbc {
 						cbU32LE(code, internPool(fieldName));
 						cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
 					case EArray(target, index):
-						lowerExpr(target, code, allocSlot, loopDepth);
-						lowerExpr(index, code, allocSlot, loopDepth);
-						lowerExpr(rhs, code, allocSlot, loopDepth);
-						cbByte(code, BbcWriter.OP_INDEX_SET);
 						switch (target.kind) {
 							case ELocal(tv):
+								lowerExpr(target, code, allocSlot, loopDepth);
+								lowerExpr(index, code, allocSlot, loopDepth);
+								lowerExpr(rhs, code, allocSlot, loopDepth);
+								cbByte(code, BbcWriter.OP_INDEX_SET);
 								cbByte(code, BbcWriter.OP_LOCAL_SET);
 								cbU32LE(code, allocSlot(tv.id));
+							case EField(obj, fName, _):
+								var tmpObj = allocSlot(allocTempVarId());
+								lowerExpr(obj, code, allocSlot, loopDepth);
+								cbByte(code, BbcWriter.OP_LOCAL_LET);
+								cbU32LE(code, tmpObj);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, tmpObj);
+								cbByte(code, BbcWriter.OP_FIELD_GET);
+								cbU32LE(code, internPool(fName));
+								cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fName));
+								lowerExpr(index, code, allocSlot, loopDepth);
+								lowerExpr(rhs, code, allocSlot, loopDepth);
+								cbByte(code, BbcWriter.OP_INDEX_SET);
+								var tmpNewArr = allocSlot(allocTempVarId());
+								cbByte(code, BbcWriter.OP_LOCAL_LET);
+								cbU32LE(code, tmpNewArr);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, tmpObj);
+								cbByte(code, BbcWriter.OP_LOCAL_GET);
+								cbU32LE(code, tmpNewArr);
+								cbByte(code, BbcWriter.OP_FIELD_SET);
+								cbU32LE(code, internPool(fName));
+								cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fName));
 							case _:
+								setError("UNSUPPORTED_ASSIGN_TARGET", "array assignment base must be a local or field", span);
 						}
 					case _:
 						setError("UNSUPPORTED_ASSIGN_TARGET", "assignment target is not assignable", span);
 				}
 			case BOAssignOp(innerOp):
 				var opTag = resolveBinopTag(innerOp, span);
-				if (emitErr != null) return;
+				if (opTag < 0 || emitErr != null) return;
 				switch (lhs.kind) {
 					case ELocal(v):
 						var slot = allocSlot(v.id);
@@ -1348,9 +1804,35 @@ class BirToBbc {
 						cbU32LE(code, internPool(fieldName));
 						cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
 					case EArray(target, index):
+						var tmpObj = -1;
+						var arrFieldName:Null<String> = null;
+						var arrLocalSlot = -1;
+						switch (target.kind) {
+							case ELocal(tv):
+								arrLocalSlot = allocSlot(tv.id);
+							case EField(obj, fName, _):
+								tmpObj = allocSlot(allocTempVarId());
+								arrFieldName = fName;
+								lowerExpr(obj, code, allocSlot, loopDepth);
+								cbByte(code, BbcWriter.OP_LOCAL_LET);
+								cbU32LE(code, tmpObj);
+							case _:
+								setError("UNSUPPORTED_ASSIGN_TARGET", "compound array assignment base must be a local or field", span);
+								return;
+						}
 						var tmpArr = allocSlot(allocTempVarId());
 						var tmpIdx = allocSlot(allocTempVarId());
-						lowerExpr(target, code, allocSlot, loopDepth);
+						if (arrLocalSlot >= 0) {
+							cbByte(code, BbcWriter.OP_LOCAL_GET);
+							cbU32LE(code, arrLocalSlot);
+						} else {
+							var fNameNN:String = arrFieldName;
+							cbByte(code, BbcWriter.OP_LOCAL_GET);
+							cbU32LE(code, tmpObj);
+							cbByte(code, BbcWriter.OP_FIELD_GET);
+							cbU32LE(code, internPool(fNameNN));
+							cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fNameNN));
+						}
 						cbByte(code, BbcWriter.OP_LOCAL_LET);
 						cbU32LE(code, tmpArr);
 						lowerExpr(index, code, allocSlot, loopDepth);
@@ -1374,11 +1856,21 @@ class BirToBbc {
 						cbByte(code, BbcWriter.OP_LOCAL_GET);
 						cbU32LE(code, tmpVal);
 						cbByte(code, BbcWriter.OP_INDEX_SET);
-						switch (target.kind) {
-							case ELocal(tv):
-								cbByte(code, BbcWriter.OP_LOCAL_SET);
-								cbU32LE(code, allocSlot(tv.id));
-							case _:
+						if (arrLocalSlot >= 0) {
+							cbByte(code, BbcWriter.OP_LOCAL_SET);
+							cbU32LE(code, arrLocalSlot);
+						} else {
+							var fNameNN:String = arrFieldName;
+							var tmpNewArr = allocSlot(allocTempVarId());
+							cbByte(code, BbcWriter.OP_LOCAL_LET);
+							cbU32LE(code, tmpNewArr);
+							cbByte(code, BbcWriter.OP_LOCAL_GET);
+							cbU32LE(code, tmpObj);
+							cbByte(code, BbcWriter.OP_LOCAL_GET);
+							cbU32LE(code, tmpNewArr);
+							cbByte(code, BbcWriter.OP_FIELD_SET);
+							cbU32LE(code, internPool(fNameNN));
+							cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fNameNN));
 						}
 					case _:
 						setError("UNSUPPORTED_ASSIGN_TARGET", "compound assignment target is not assignable", span);
@@ -1554,13 +2046,57 @@ class BirToBbc {
 					return;
 				}
 				if (fieldName == "new" && args.length == 1 && (recvName == "MutArray" || recvName == "Array") && !fnIndexByName.exists(qualName)) {
-					cbByte(code, BbcWriter.OP_ARRAY_NEW);
-					cbByte(code, (recvName == "MutArray") ? BbcWriter.COLL_MUT_ARRAY : BbcWriter.COLL_ARRAY);
-					cbU32LE(code, 0);
+					switch (args[0].kind) {
+						case EArrayDecl(elems):
+							var aei = 0;
+							while (aei < elems.length) {
+								lowerExpr(elems[aei], code, allocSlot, loopDepth);
+								aei = aei + 1;
+							}
+							cbByte(code, BbcWriter.OP_ARRAY_NEW);
+							cbByte(code, (recvName == "MutArray") ? BbcWriter.COLL_MUT_ARRAY : BbcWriter.COLL_ARRAY);
+							cbU32LE(code, elems.length);
+						case _:
+							var hostId = internPool(qualName);
+							lowerExpr(recv, code, allocSlot, loopDepth);
+							lowerExpr(args[0], code, allocSlot, loopDepth);
+							cbByte(code, BbcWriter.OP_CONST_I32);
+							cbU32LE(code, hostId);
+							cbByte(code, BbcWriter.OP_CALL);
+							cbByte(code, BbcWriter.CALL_HOST);
+							cbU32LE(code, 2);
+							cbU32LE(code, hostId);
+					}
 					return;
 				}
-				var isArrayOfRecv = recvName == "Int32Array" || recvName == "Float32Array" || recvName == "Array" || recvName == "std.typed.Int32Array" || recvName == "std.typed.Float32Array" || switch (recv.kind) {
-					case EField(_, rf, _): rf == "Int32Array" || rf == "Float32Array" || rf == "Array";
+				var typedArrayName:Null<String> = if (recvName == "Int32Array" || recvName == "std.typed.Int32Array") {
+					"std.typed.Int32Array";
+				} else if (recvName == "Float32Array" || recvName == "std.typed.Float32Array") {
+					"std.typed.Float32Array";
+				} else switch (recv.kind) {
+					case EField(_, "Int32Array", _): "std.typed.Int32Array";
+					case EField(_, "Float32Array", _): "std.typed.Float32Array";
+					case _: null;
+				};
+				if (fieldName == "of" && typedArrayName != null && !fnIndexByName.exists(qualName)) {
+					var typedHostName = typedArrayName + ".of";
+					var hostId = internPool(typedHostName);
+					lowerExpr(recv, code, allocSlot, loopDepth);
+					var oai = 0;
+					while (oai < args.length) {
+						lowerExpr(args[oai], code, allocSlot, loopDepth);
+						oai = oai + 1;
+					}
+					cbByte(code, BbcWriter.OP_CONST_I32);
+					cbU32LE(code, hostId);
+					cbByte(code, BbcWriter.OP_CALL);
+					cbByte(code, BbcWriter.CALL_HOST);
+					cbU32LE(code, args.length + 1);
+					cbU32LE(code, hostId);
+					return;
+				}
+				var isArrayOfRecv = recvName == "Array" || switch (recv.kind) {
+					case EField(_, rf, _): rf == "Array";
 					case _: false;
 				};
 				if (fieldName == "of" && isArrayOfRecv && !fnIndexByName.exists(qualName)) {
@@ -2308,8 +2844,69 @@ class BirToBbc {
 			case BOInterval: return BbcWriter.BINOP_RANGE;
 			case BOAssign | BOAssignOp(_) | BOBoolAnd | BOBoolOr | BOArrow:
 				setError("UNSUPPORTED_BINOP", "unsupported binary operator for OP_BINOP", span);
-				return 0;
+				return -1;
 		}
+	}
+
+	static function isUInt64Name(name:String):Bool {
+		return name == "UInt64" || name == "std.UInt64" || name == "beep.UInt64" || name == "u64";
+	}
+
+	static function isInt64Name(name:String):Bool {
+		return name == "Int64" || name == "std.Int64" || name == "beep.Int64" || name == "i64";
+	}
+
+	function lowerTry(body:IrExpr, catches:Array<IrCatch>, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+		if (catches.length == 0) {
+			lowerExpr(body, code, allocSlot, loopDepth);
+			return;
+		}
+		var caughtFlagSlot = allocSlot(allocTempVarId());
+		var tryResultSlot = allocSlot(allocTempVarId());
+
+		cbByte(code, BbcWriter.OP_CONST_BOOL);
+		cbByte(code, 0);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, caughtFlagSlot);
+
+		cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+		cbByte(code, BbcWriter.FAULT_ENTER);
+
+		cbByte(code, BbcWriter.OP_CONST_BOOL);
+		cbByte(code, 1);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, caughtFlagSlot);
+
+		lowerExpr(body, code, allocSlot, loopDepth);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, tryResultSlot);
+
+		cbByte(code, BbcWriter.OP_CONST_BOOL);
+		cbByte(code, 0);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, caughtFlagSlot);
+
+		cbByte(code, BbcWriter.OP_FAULT_BOUNDARY);
+		cbByte(code, BbcWriter.FAULT_EXIT);
+
+		cbByte(code, BbcWriter.OP_LOCAL_GET);
+		cbU32LE(code, caughtFlagSlot);
+		var brNormalPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
+
+		var firstCatch = catches[0];
+		var catchSlot = allocSlot(firstCatch.local.id);
+		cbByte(code, BbcWriter.OP_LOCAL_LET);
+		cbU32LE(code, catchSlot);
+		lowerExpr(firstCatch.body, code, allocSlot, loopDepth);
+		var jmpEndPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
+
+		var normalStart = code.bytes.length;
+		cbByte(code, BbcWriter.OP_LOCAL_GET);
+		cbU32LE(code, tryResultSlot);
+		var endPos = code.bytes.length;
+
+		cbPatchU32LE(code, brNormalPos, normalStart);
+		cbPatchU32LE(code, jmpEndPos, endPos);
 	}
 
 	function resolveCastKindTag(k:CastKind, targetTy:IrType, span:IrSpan):Int {
@@ -2319,13 +2916,14 @@ class BirToBbc {
 			case CKNumericConvert:
 				switch (targetTy) {
 					case TInt(w):
-						if (w == 64) {
-							setError("UNSUPPORTED_CAST_TARGET", "Int64 numeric cast tag not defined in BbcWriter", span);
-							return 0;
-						}
-						return BbcWriter.CAST_TO_I32_CHECKED;
+						return w == 64 ? BbcWriter.CAST_TO_I64_CHECKED : BbcWriter.CAST_TO_I32_CHECKED;
 					case TFloat(r):
 						return r == FRValue ? BbcWriter.CAST_TO_F32 : BbcWriter.CAST_TO_F64;
+					case TAbstract(n, _, _):
+						if (isUInt64Name(n)) return BbcWriter.CAST_TO_U64_CHECKED;
+						if (isInt64Name(n)) return BbcWriter.CAST_TO_I64_CHECKED;
+						setError("UNSUPPORTED_CAST_TARGET", "unsupported numeric cast target: " + formatIrType(targetTy), span);
+						return -1;
 					case _:
 						setError("UNSUPPORTED_CAST_TARGET", "unsupported numeric cast target: " + formatIrType(targetTy), span);
 						return -1;
@@ -2333,13 +2931,13 @@ class BirToBbc {
 			case CKDowncast:
 				switch (targetTy) {
 					case TInt(w):
-						if (w == 64) {
-							setError("UNSUPPORTED_CAST_TARGET", "Int64 numeric cast tag not defined in BbcWriter", span);
-							return 0;
-						}
-						return BbcWriter.CAST_TO_I32_CHECKED;
+						return w == 64 ? BbcWriter.CAST_TO_I64_CHECKED : BbcWriter.CAST_TO_I32_CHECKED;
 					case TFloat(r):
 						return r == FRValue ? BbcWriter.CAST_TO_F32 : BbcWriter.CAST_TO_F64;
+					case TAbstract(n, _, _):
+						if (isUInt64Name(n)) return BbcWriter.CAST_TO_U64_CHECKED;
+						if (isInt64Name(n)) return BbcWriter.CAST_TO_I64_CHECKED;
+						return BbcWriter.CAST_FROM;
 					case _:
 						return BbcWriter.CAST_FROM;
 				}

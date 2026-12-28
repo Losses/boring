@@ -1008,7 +1008,94 @@ path = "' + tmRel + '.rs"
 				rsBb.push("impl Enum for String { fn cases() -> Vec<Self> { Vec::new() } fn from_name(s: &str) -> Option<Self> { Some(s.to_string()) } }");
 			}
 			if (needUnion) {
-				rsBb.push("pub type Union = String;");
+				var unionVariantNames:Array<String> = [];
+				var unionSeen = new haxe.ds.StringMap<Bool>();
+				function registerUnionType(ty:bir.IrTypes.IrType):Void {
+					if (ty == null) return;
+					switch (ty) {
+						case TClass("Union", args):
+							for (a in args) {
+								var vname = switch (a) {
+									case TVoid: "Unit";
+									case TBool: "Bool";
+									case TInt(bits): "Int" + Std.string(bits);
+									case TFloat(_): "Float";
+									case TString: "String";
+									case TClass(name, _) | TEnum(name, _) | TInterface(name, _):
+										var parts = name.split(".");
+										var raw = parts[parts.length - 1];
+										raw.length > 0 ? raw : "Named";
+									case _: "Dynamic";
+								};
+								if (!unionSeen.exists(vname)) {
+									unionSeen.set(vname, true);
+									unionVariantNames.push(vname);
+								}
+							}
+						case _:
+					}
+				}
+				if (view != null && view.program != null && view.program.modules != null) {
+					for (um in view.program.modules) {
+						if (um == null || um.decls == null) continue;
+						for (d in um.decls) {
+							switch (d) {
+								case IDTypedef(td): registerUnionType(td.target);
+								case IDClass(cls):
+									if (cls.fields != null) {
+										for (f in cls.fields) {
+											registerUnionType(f.ty);
+											switch (f.kind) {
+												case IFKMethod(func):
+													registerUnionType(func.retTy);
+													for (a in func.args) registerUnionType(a.ty);
+												case _:
+											}
+										}
+									}
+								case _:
+							}
+						}
+					}
+				}
+				rsBb.push("#[derive(Debug, Clone, PartialEq)]");
+				rsBb.push("pub enum Union {");
+				rsBb.push("    Unit,");
+				rsBb.push("    Bool(bool),");
+				rsBb.push("    Int(i64),");
+				rsBb.push("    Float(f64),");
+				rsBb.push("    String(String),");
+				rsBb.push("    Tagged(String, String),");
+				for (uv in unionVariantNames) {
+					if (uv != "Unit" && uv != "Bool" && uv != "Int" && uv != "Float" && uv != "String" && uv != "Tagged") {
+						rsBb.push("    " + uv + "(String),");
+					}
+				}
+				rsBb.push("}");
+				rsBb.push("impl Default for Union { fn default() -> Self { Self::Unit } }");
+				rsBb.push("impl From<bool> for Union { fn from(v: bool) -> Self { Self::Bool(v) } }");
+				rsBb.push("impl From<i32> for Union { fn from(v: i32) -> Self { Self::Int(v as i64) } }");
+				rsBb.push("impl From<i64> for Union { fn from(v: i64) -> Self { Self::Int(v) } }");
+				rsBb.push("impl From<f64> for Union { fn from(v: f64) -> Self { Self::Float(v) } }");
+				rsBb.push("impl From<String> for Union { fn from(v: String) -> Self { Self::String(v) } }");
+				rsBb.push("impl From<&str> for Union { fn from(v: &str) -> Self { Self::String(v.to_string()) } }");
+				rsBb.push("impl std::fmt::Display for Union {");
+				rsBb.push("    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+				rsBb.push("        match self {");
+				rsBb.push("            Self::Unit => write!(f, \"()\"),");
+				rsBb.push("            Self::Bool(v) => write!(f, \"{}\", v),");
+				rsBb.push("            Self::Int(v) => write!(f, \"{}\", v),");
+				rsBb.push("            Self::Float(v) => write!(f, \"{}\", v),");
+				rsBb.push("            Self::String(v) => write!(f, \"{}\", v),");
+				rsBb.push("            Self::Tagged(tag, val) => write!(f, \"{}:{}\", tag, val),");
+				for (uv in unionVariantNames) {
+					if (uv != "Unit" && uv != "Bool" && uv != "Int" && uv != "Float" && uv != "String" && uv != "Tagged") {
+						rsBb.push("            Self::" + uv + "(val) => write!(f, \"{}:{}\", \"" + uv + "\", val),");
+					}
+				}
+				rsBb.push("        }");
+				rsBb.push("    }");
+				rsBb.push("}");
 			}
 			if (needJsonError || needEnumRecord) {
 				rsBb.push("#[derive(Debug, Clone, PartialEq, Eq)] pub enum JsonError { Invalid { message: String }, InvalidJson { message: String }, TypeMismatch { message: String }, DepthExceeded }");

@@ -8,6 +8,7 @@ import beep.BbcReader;
 import beep.BbcWriter;
 import beep.BbcWriter.BbcBodyConst;
 import beep.BirToBbc;
+import bir.BirMeta;
 import bir.IrAst;
 import bir.IrModule;
 import bir.IrTypes;
@@ -439,7 +440,7 @@ class VmExecErrTest {
 		}
 
 		var bad3:Array<Int> = [];
-		emitFaultBoundary(bad3, 2);
+		emitFaultBoundary(bad3, 3);
 		switch (VmLower.lowerCode("bad3", 0, 0, 0, 0, toBytes(bad3), VmLower.DEFAULT_MAX_COMPILED_BYTES, null)) {
 			case Ok(_): check("fault.lowerInvalidFlag", false, "expected error");
 			case Err(e): check("fault.lowerInvalidFlag", e.code == LOWER_INVALID_FAULT_BOUNDARY, VmLower.errorCodeName(e.code));
@@ -538,8 +539,8 @@ class VmExecErrTest {
 			args: [],
 			retTy: intTy,
 			body: mkExpr(IrExprKind.EBlock([
-				mkExpr(IrExprKind.EMeta({ name: "beep.faultBoundary", params: [] }, optNoneCall)),
-				mkExpr(IrExprKind.EMeta({ name: "beep.matchVariant", params: [] }, mkExpr(IrExprKind.EEnumIndex(optNoneCall)))),
+				mkExpr(IrExprKind.EMeta({ name: BirMeta.FAULT_BOUNDARY, params: [] }, optNoneCall)),
+				mkExpr(IrExprKind.EMeta({ name: BirMeta.MATCH_VARIANT, params: ["Option", "None", "0"] }, mkExpr(IrExprKind.EEnumIndex(optNoneCall)))),
 				mkExpr(IrExprKind.EReturn(mkExpr(IrExprKind.EConst(IrConst.ICInt(0)))))
 			])),
 			span: sp
@@ -577,12 +578,33 @@ class VmExecErrTest {
 			declOrder: 0,
 			span: sp
 		};
+		var optEnumDecl:IrEnumDecl = {
+			typeId: 2,
+			fullName: "Option",
+			pack: [],
+			name: "Option",
+			meta: [],
+			metaFlags: 0,
+			reprRole: ReprRole.RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [{
+				name: "None",
+				index: 0,
+				args: [],
+				ty: IrType.TEnum("Option", []),
+				declOrder: 0,
+				span: sp
+			}],
+			declOrder: 1,
+			span: sp
+		};
 		var irMod:IrModule = {
 			name: "ErrE2E",
 			fileIdx: 0,
 			filePath: "ErrE2E.beep",
 			imports: [],
-			decls: [IrTypeDecl.IDClass(modDecl)],
+			decls: [IrTypeDecl.IDClass(modDecl), IrTypeDecl.IDEnum(optEnumDecl)],
 			dataTables: [],
 			span: sp
 		};
@@ -1049,7 +1071,7 @@ class VmExecErrTest {
 		var mainFn:IrFunc = {
 			args: [],
 			retTy: intTy,
-			body: mkExpr(IrExprKind.EMeta({ name: "beep.faultBoundary", params: [] }, divByZero)),
+			body: mkExpr(IrExprKind.EMeta({ name: BirMeta.FAULT_BOUNDARY, params: [] }, divByZero)),
 			span: sp
 		};
 		var modDecl:IrClassDecl = {

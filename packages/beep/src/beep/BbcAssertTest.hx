@@ -951,7 +951,7 @@ class BbcAssertTest {
 		if (checkCodeErr(badUnop, "INVALID_UNOP_KIND", "13_unop_kind_invalid")) wu20NegPassed = wu20NegPassed + 1;
 		var badBinop = Bytes.alloc(2); badBinop.set(0, BbcWriter.OP_BINOP); badBinop.set(1, BbcWriter.BINOP_IS + 1);
 		if (checkCodeErr(badBinop, "INVALID_BINOP_KIND", "14_binop_kind_invalid")) wu20NegPassed = wu20NegPassed + 1;
-		var badCast = Bytes.alloc(2); badCast.set(0, BbcWriter.OP_CAST_NUMERIC); badCast.set(1, BbcWriter.CAST_TO_I32_WRAPPING + 1);
+		var badCast = Bytes.alloc(2); badCast.set(0, BbcWriter.OP_CAST_NUMERIC); badCast.set(1, BbcWriter.CAST_MAX + 1);
 		if (checkCodeErr(badCast, "INVALID_CAST_KIND", "15_cast_kind_invalid")) wu20NegPassed = wu20NegPassed + 1;
 		var badFault = Bytes.alloc(2); badFault.set(0, BbcWriter.OP_FAULT_BOUNDARY); badFault.set(1, 0xFF);
 		if (checkCodeErr(badFault, "INVALID_FAULT_BOUNDARY", "16_fault_boundary_0xFF")) wu20NegPassed = wu20NegPassed + 1;
@@ -1498,7 +1498,7 @@ class BbcAssertTest {
 				}
 		}
 
-		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm29Neg=" + runRm29Suite() + "/7 failures=" + failures);
+		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm25b=" + runRm25bSuite() + "/6 rm29Neg=" + runRm29Suite() + "/7 failures=" + failures);
 		if (failures > 0) {
 			Process.exit(1);
 		}
@@ -1703,5 +1703,53 @@ class BbcAssertTest {
 
 		assertTrue(negPassed == 7, "RM-29 negative suite passed 7/7 (got " + negPassed + ")");
 		return negPassed;
+	}
+
+	static function runRm25bSuite():Int {
+		var ok = 0;
+		// Verify all 64-bit cast kinds decode cleanly and FAULT_THROW is accepted.
+		var castKinds = [
+			BbcWriter.CAST_TO_I64_CHECKED,
+			BbcWriter.CAST_TO_I64_WRAPPING,
+			BbcWriter.CAST_TO_U64_CHECKED,
+			BbcWriter.CAST_TO_U64_WRAPPING
+		];
+		var ci = 0;
+		while (ci < castKinds.length) {
+			var codeBuf = new BytesBuffer();
+			codeBuf.addByte(BbcWriter.OP_CONST_I32);
+			BbcWriter.writeU32LE(codeBuf, 42);
+			codeBuf.addByte(BbcWriter.OP_CAST_NUMERIC);
+			codeBuf.addByte(castKinds[ci]);
+			var bbc = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: codeBuf.getBytes()}], true, 0);
+			switch (BbcReader.decode(bbc)) {
+				case Ok(_):
+					ok = ok + 1;
+				case Err(e):
+					assertTrue(false, "rm25b castKind " + castKinds[ci] + " decode failed: " + e.message);
+			}
+			ci = ci + 1;
+		}
+		// Reject castKind > CAST_MAX
+		var badCastBuf = new BytesBuffer();
+		badCastBuf.addByte(BbcWriter.OP_CAST_NUMERIC);
+		badCastBuf.addByte(BbcWriter.CAST_MAX + 1);
+		var badBbc = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badCastBuf.getBytes()}], true, 0);
+		if (checkDecodeErr(badBbc, "INVALID_CAST_KIND", "rm25b_cast_max_plus_1")) ok = ok + 1;
+		// Accept FAULT_THROW in OP_FAULT_BOUNDARY
+		var throwBuf = new BytesBuffer();
+		throwBuf.addByte(BbcWriter.OP_CONST_I32);
+		BbcWriter.writeU32LE(throwBuf, 7);
+		throwBuf.addByte(BbcWriter.OP_FAULT_BOUNDARY);
+		throwBuf.addByte(BbcWriter.FAULT_THROW);
+		var throwBbc = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: throwBuf.getBytes()}], true, 0);
+		switch (BbcReader.decode(throwBbc)) {
+			case Ok(_):
+				ok = ok + 1;
+			case Err(e):
+				assertTrue(false, "rm25e FAULT_THROW decode failed: " + e.message);
+		}
+		assertTrue(ok == 6, "RM-25b/25e suite passed 6/6 (got " + ok + ")");
+		return ok;
 	}
 }

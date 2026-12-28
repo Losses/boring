@@ -94,10 +94,14 @@ class VmExecTest {
 		var metaBytes = metaBuf.getBytes();
 
 		var poolBuf = new BytesBuffer();
-		BbcWriter.writeU32LE(poolBuf, 2);
+		BbcWriter.writeU32LE(poolBuf, 3);
 		BbcWriter.writeLengthPrefixedString(poolBuf, modName);
 		BbcWriter.writeLengthPrefixedString(poolBuf, fnName);
-		BbcWriter.writeU32LE(poolBuf, 0);
+		BbcWriter.writeLengthPrefixedString(poolBuf, "()");
+		BbcWriter.writeU32LE(poolBuf, 1);
+		poolBuf.addByte(BbcWriter.SIG_FN & 0xFF);
+		BbcWriter.writeU32LE(poolBuf, 1);
+		BbcWriter.writeU32LE(poolBuf, 2);
 		var poolBytes = poolBuf.getBytes();
 
 		var bodyBuf = new BytesBuffer();
@@ -1037,8 +1041,8 @@ class VmExecTest {
 
 		b = new BytesBuffer();
 		b.addByte(BbcWriter.OP_CAST_NUMERIC);
-		b.addByte(5);
-		assertLowerErr(VmLower.lowerCode("bad_cast", 0, 0, 0, 0, b.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_INVALID_CAST_KIND, "castKind 5 rejected");
+		b.addByte(BbcWriter.CAST_MAX + 1);
+		assertLowerErr(VmLower.lowerCode("bad_cast", 0, 0, 0, 0, b.getBytes(), VmLower.DEFAULT_MAX_COMPILED_BYTES), LOWER_INVALID_CAST_KIND, "castKind > CAST_MAX rejected");
 	}
 
 	static function testI64ArithmeticAndShifts():Void {
@@ -2050,10 +2054,14 @@ class VmExecTest {
 		var metaBytes = metaBuf.getBytes();
 
 		var poolBuf = new BytesBuffer();
-		BbcWriter.writeU32LE(poolBuf, 2);
+		BbcWriter.writeU32LE(poolBuf, 3);
 		BbcWriter.writeLengthPrefixedString(poolBuf, modName);
 		BbcWriter.writeLengthPrefixedString(poolBuf, fnName);
-		BbcWriter.writeU32LE(poolBuf, 0);
+		BbcWriter.writeLengthPrefixedString(poolBuf, "()");
+		BbcWriter.writeU32LE(poolBuf, 1);
+		poolBuf.addByte(BbcWriter.SIG_FN & 0xFF);
+		BbcWriter.writeU32LE(poolBuf, 1);
+		BbcWriter.writeU32LE(poolBuf, 2);
 		var poolBytes = poolBuf.getBytes();
 
 		var bodyBuf = new BytesBuffer();
@@ -2162,6 +2170,110 @@ class VmExecTest {
 		}
 	}
 
+	static function emitConstI64(buf:BytesBuffer, lo:Int, hi:Int):Void {
+		buf.addByte(BbcWriter.OP_CONST_I64);
+		writeU32LE(buf, lo);
+		writeU32LE(buf, hi);
+	}
+
+	static function testRm38I64MulEdgeCases():Void {
+		var heap = makeHeap();
+		// Helper to execute a single i64 mul (aLo, aHi) * (bLo, bHi)
+		var runMul = function(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, VmExecError> {
+			var b = new BytesBuffer();
+			emitConstI64(b, aLo, aHi);
+			emitConstI64(b, bLo, bHi);
+			b.addByte(BbcWriter.OP_BINOP);
+			b.addByte(BbcWriter.BINOP_MUL);
+			return switch (runLowerAndExec(b.getBytes(), [], heap, 100)) {
+				case Err(e): Err(e);
+				case Ok(r): Ok({ lo: r.slots.lo[0], hi: r.slots.hi[0] });
+			};
+		};
+
+		// (0, x) == 0
+		switch (runMul(0, 0, -1, 0x7FFFFFFF)) {
+			case Err(e): check(false, "RM-38 (0, Int64.max) unexpected err: " + e.message);
+			case Ok(v):
+				checkEqInt(v.lo, 0, "RM-38 (0, Int64.max) lo == 0");
+				checkEqInt(v.hi, 0, "RM-38 (0, Int64.max) hi == 0");
+		}
+		// (Int64.min, 1) == Int64.min
+		switch (runMul(0, 0x80000000, 1, 0)) {
+			case Err(e): check(false, "RM-38 (Int64.min, 1) unexpected err: " + e.message);
+			case Ok(v):
+				checkEqInt(v.lo, 0, "RM-38 (Int64.min, 1) lo == 0");
+				checkEqInt(v.hi, 0x80000000, "RM-38 (Int64.min, 1) hi == INT32_MIN");
+		}
+		// (Int64.min, -1) => overflow
+		switch (runMul(0, 0x80000000, -1, -1)) {
+			case Ok(_): check(false, "RM-38 (Int64.min, -1) must overflow");
+			case Err(e): check(e.code == VM_EXEC_PANIC, "RM-38 (Int64.min, -1) traps VM_EXEC_PANIC");
+		}
+		// (-2^32, 2^31) => Ok(Int64.min)
+		switch (runMul(0, -1, 0x80000000, 0)) {
+			case Err(e): check(false, "RM-38 (-2^32, 2^31) unexpected err: " + e.message);
+			case Ok(v):
+				checkEqInt(v.lo, 0, "RM-38 (-2^32, 2^31) lo == 0");
+				checkEqInt(v.hi, 0x80000000, "RM-38 (-2^32, 2^31) hi == INT32_MIN");
+		}
+		// (Int64.max, 2) => overflow
+		switch (runMul(-1, 0x7FFFFFFF, 2, 0)) {
+			case Ok(_): check(false, "RM-38 (Int64.max, 2) must overflow");
+			case Err(e): check(e.code == VM_EXEC_PANIC, "RM-38 (Int64.max, 2) traps VM_EXEC_PANIC");
+		}
+	}
+
+	static function testRm39FnByIdxAndFrameZeroing():Void {
+		// 1. Verify fnByIdx is populated by VmLower.lowerModule and used by VmExecCtrl.findFunction
+		var b = new BytesBuffer();
+		b.addByte(BbcWriter.OP_CONST_I32);
+		writeU32LE(b, 42);
+		var bbcBytes = buildBbcWithLocals("rm39_mod", "main", 1, b.getBytes(), []);
+		switch (BbcReader.decode(bbcBytes)) {
+			case Err(e): check(false, "RM-39 decode failed: " + e.message);
+			case Ok(dec):
+				switch (VmLower.lowerModule(dec, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
+					case Err(e): check(false, "RM-39 lowerModule failed: " + e.message);
+					case Ok(mod):
+						check(mod.fnByIdx != null && mod.fnByIdx.length >= 1, "RM-39 fnByIdx populated");
+						var f0 = VmExecCtrl.findFunction(mod, 0);
+						check(f0 != null && f0.fnIdx == 0, "RM-39 findFunction(0) O(1) hit");
+						check(VmExecCtrl.findFunction(mod, 999) == null, "RM-39 findFunction(999) miss");
+				}
+		}
+
+		// 2. Verify releaseFrameLocals zeroes tags/lo/hi/f64 and resets top = 0 (no stale TAG_HEAP_REF double-decRef)
+		var heap = makeHeap();
+		var slices = new VmSliceTable();
+		var ref = switch (heap.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
+			case Ok(r): r;
+			case Err(e):
+				check(false, "RM-39 heap alloc failed: " + e.message);
+				return;
+		};
+		var localsRes = VmExecCtrl.allocFrameLocals(2, heap.cfg.config.pageSize);
+		switch (localsRes) {
+			case Err(e): check(false, "RM-39 allocFrameLocals failed: " + e.message);
+			case Ok(locals):
+				locals.tags[0] = VmMemory.TAG_HEAP_REF;
+				locals.lo[0] = ref;
+				locals.hi[0] = 7;
+				locals.f64[0] = 3.5;
+				VmExecCtrl.releaseFrameLocals(locals, 2, slices, heap);
+				checkEqInt(locals.top, 0, "RM-39 releaseFrameLocals resets top == 0");
+				checkEqInt(locals.tags[0], VmMemory.TAG_UNIT, "RM-39 tags[0] cleared to TAG_UNIT");
+				checkEqInt(locals.lo[0], 0, "RM-39 lo[0] cleared to 0");
+				checkEqInt(locals.hi[0], 0, "RM-39 hi[0] cleared to 0");
+				check(locals.f64[0] == 0.0, "RM-39 f64[0] cleared to 0.0");
+				checkEqInt(heap.liveObjects, 0, "RM-39 ref released once");
+
+				// Second release must be a strict no-op (zero double-decRef)
+				VmExecCtrl.releaseFrameLocals(locals, 2, slices, heap);
+				checkEqInt(heap.liveObjects, 0, "RM-39 second releaseFrameLocals is no-op");
+		}
+	}
+
 	public static function main():Void {
 		passed = 0;
 		failed = 0;
@@ -2180,6 +2292,8 @@ class VmExecTest {
 		testLocalBindingsAndOwnership();
 		testSliceViewPositiveAndNegative();
 		testWu31BbcReaderRoundTrip();
+		testRm38I64MulEdgeCases();
+		testRm39FnByIdxAndFrameZeroing();
 
 		var total = passed + failed;
 		Console.log("VmExecTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");

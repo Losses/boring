@@ -238,13 +238,28 @@ class VmExecCtrl2Test {
 
 	static function buildSimpleBbc(fnCode:Array<Int>, localCount:Int):Bytes {
 		var nameBytes = Bytes.ofString("main");
-		// POOL: u32 strCount=1, [u32 len, bytes], u32 sigCount=0
-		var poolLen = 4 + 4 + nameBytes.length + 4;
+		var sigBytes = Bytes.ofString("()");
+		// POOL: u32 strCount=2, [u32 len, bytes], [u32 len, bytes], u32 sigCount=1, u8 SIG_FN, u32 nameIdx=0, u32 sigIdx=1
+		var poolLen = 4 + 4 + nameBytes.length + 4 + sigBytes.length + 4 + 1 + 4 + 4;
 		var pool = Bytes.alloc(poolLen);
-		writeU32LEBytes(pool, 0, 1);
-		writeU32LEBytes(pool, 4, nameBytes.length);
-		pool.blit(8, nameBytes, 0, nameBytes.length);
-		writeU32LEBytes(pool, 8 + nameBytes.length, 0);
+		var pOff = 0;
+		writeU32LEBytes(pool, pOff, 2);
+		pOff += 4;
+		writeU32LEBytes(pool, pOff, nameBytes.length);
+		pOff += 4;
+		pool.blit(pOff, nameBytes, 0, nameBytes.length);
+		pOff += nameBytes.length;
+		writeU32LEBytes(pool, pOff, sigBytes.length);
+		pOff += 4;
+		pool.blit(pOff, sigBytes, 0, sigBytes.length);
+		pOff += sigBytes.length;
+		writeU32LEBytes(pool, pOff, 1);
+		pOff += 4;
+		pool.set(pOff, BbcWriter.SIG_FN & 0xFF);
+		pOff += 1;
+		writeU32LEBytes(pool, pOff, 0);
+		pOff += 4;
+		writeU32LEBytes(pool, pOff, 1);
 
 		// META: u32 modNameIdx=0, u32 declCount=0, compilerSemanticsHash(16B), typeVmConfigDigest(16B), u32 typeFnCount=0, u32 dataDigestCount=0
 		var meta = Bytes.alloc(8 + BbcWriter.DIGEST_BYTES * 2 + 8);
@@ -268,7 +283,7 @@ class VmExecCtrl2Test {
 		// Header (12) + 3 dir entries (48) + sections, total padded to 4B
 		var metaOff = 12 + 48;
 		var poolOff = metaOff + meta.length;
-		var bodyOff = poolOff + pool.length;
+		var bodyOff = (poolOff + pool.length + 3) & ~3;
 		var total = (bodyOff + body.length + 3) & ~3;
 		var out = Bytes.alloc(total);
 		out.set(0, BbcWriter.MAGIC_0);

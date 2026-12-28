@@ -731,12 +731,13 @@ pub fn mix(x: Float32, y: Float) -> Float {
 			floatRole: FRNone,
 			useMode: UMRead
 		};
+		// 4. RM-25e: ETry lowers via OP_FAULT_BOUNDARY
 		switch (BirToBbc.emit(makeMinimalProg(tryExpr), {skipVerify: true})) {
-			case Ok(_): assertTrue("neg ETry rejected", false, "expected Err");
-			case Err(e): assertTrue("neg ETry rejected", e.code == "UNSUPPORTED_EXCEPTION_NODE", "got " + e.code);
+			case Ok(_): assertTrue("rm25e ETry emitted", true, "");
+			case Err(e): assertTrue("rm25e ETry emitted", false, "got " + e.code + ": " + e.message);
 		}
 
-		// 5. Unsupported EThrow node rejected
+		// 5. RM-25e: EThrow lowers via OP_FAULT_BOUNDARY(FAULT_THROW)
 		var throwExpr:IrExpr = {
 			kind: EThrow(intExpr),
 			ty: bir.IrTypes.IrType.TInt(32),
@@ -745,8 +746,8 @@ pub fn mix(x: Float32, y: Float) -> Float {
 			useMode: UMRead
 		};
 		switch (BirToBbc.emit(makeMinimalProg(throwExpr), {skipVerify: true})) {
-			case Ok(_): assertTrue("neg EThrow rejected", false, "expected Err");
-			case Err(e): assertTrue("neg EThrow rejected", e.code == "UNSUPPORTED_RAISE_NODE", "got " + e.code);
+			case Ok(_): assertTrue("rm25e EThrow emitted", true, "");
+			case Err(e): assertTrue("rm25e EThrow emitted", false, "got " + e.code + ": " + e.message);
 		}
 
 		// 6. Async FlowFrame rejected in sync BirToBbc
@@ -774,11 +775,28 @@ pub fn mix(x: Float32, y: Float) -> Float {
 			case Err(e): assertTrue("neg break outside loop", e.code == "BREAK_OUTSIDE_LOOP", "got " + e.code);
 		}
 
-		// 9. UNSUPPORTED_HAXE_ENUM_NODE rejected
+		// 9. EEnumIndex lowers to OP_MATCH_VARIANT (RM-24)
 		var enumIdxExpr:IrExpr = {kind: EEnumIndex(intExpr), ty: bir.IrTypes.IrType.TInt(32), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
 		switch (BirToBbc.emit(makeMinimalProg(enumIdxExpr), {skipVerify: true})) {
-			case Ok(_): assertTrue("neg EEnumIndex rejected", false, "expected Err");
-			case Err(e): assertTrue("neg EEnumIndex rejected", e.code == "UNSUPPORTED_HAXE_ENUM_NODE", "got " + e.code);
+			case Ok(res):
+				switch (BbcReader.decode(res.bytes)) {
+					case Ok(dm):
+						var hasMatchVariant = false;
+						if (dm.functions.length > 0) {
+							var codeBytes = dm.functions[0].code;
+							var ci = 0;
+							while (ci < codeBytes.length) {
+								if (codeBytes.get(ci) == BbcWriter.OP_MATCH_VARIANT) {
+									hasMatchVariant = true;
+								}
+								ci = ci + 1;
+							}
+						}
+						assertTrue("pos EEnumIndex emits OP_MATCH_VARIANT", hasMatchVariant, "missing OP_MATCH_VARIANT");
+					case Err(e):
+						assertTrue("pos EEnumIndex decode", false, e.code + ": " + e.message);
+				}
+			case Err(e): assertTrue("pos EEnumIndex emits OP_MATCH_VARIANT", false, "unexpected Err " + e.code);
 		}
 
 		// 9b. UNSUPPORTED_CAST_TARGET rejected (non-numeric target for CKNumericConvert)
@@ -1390,10 +1408,636 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
+	static function mkRmTestField(name:String, body:IrExpr, retTy:bir.IrTypes.IrType, order:Int):IrField {
+		var fn:IrFunc = {args: [], retTy: retTy, body: body, span: zeroSpan()};
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: bir.IrTypes.IrType.TFn([], retTy),
+			kind: IFKMethod(fn),
+			init: null,
+			declOrder: order,
+			span: zeroSpan()
+		};
+	}
+
+	static function testRm23IncDecAssignSpread():Void {
+		var sp = zeroSpan();
+		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
+		var f64:bir.IrTypes.IrType = bir.IrTypes.IrType.TFloat(FloatRole.FRNone);
+		var arrTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("Array", [i32]);
+		var objTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("test.Box", []);
+		var mk = function(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: kind, ty: ty, span: sp, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		};
+
+		// Postfix x++ returns old value (10), then prefix ++x returns 12
+		var vX:IrVar = {id: 100, name: "x", ty: i32, isMutable: true, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMReadWrite, span: sp};
+		var vA:IrVar = {id: 101, name: "a", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var vB:IrVar = {id: 102, name: "b", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var incDecBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(vX, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32)), bir.IrTypes.IrType.TVoid),
+			mk(bir.IrAst.IrExprKind.EVar(vA, mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOIncrement, true, mk(bir.IrAst.IrExprKind.ELocal(vX), i32)), i32)), bir.IrTypes.IrType.TVoid),
+			mk(bir.IrAst.IrExprKind.EVar(vB, mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOIncrement, false, mk(bir.IrAst.IrExprKind.ELocal(vX), i32)), i32)), bir.IrTypes.IrType.TVoid),
+			mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAdd, mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOMul, mk(bir.IrAst.IrExprKind.ELocal(vA), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(100)), i32)), i32), mk(bir.IrAst.IrExprKind.ELocal(vB), i32)), i32)), bir.IrTypes.IrType.TVoid)
+		]), i32);
+
+		// Float: f = 1.0; f += 1.5; f++; -> returns 2.5 (old value of postfix f++)
+		var vF:IrVar = {id: 103, name: "f", ty: f64, isMutable: true, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMReadWrite, span: sp};
+		var fIncBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(vF, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("1.0")), f64)), bir.IrTypes.IrType.TVoid),
+			mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAssignOp(bir.IrAst.IrBinOp.BOAdd), mk(bir.IrAst.IrExprKind.ELocal(vF), f64), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("1.5")), f64)), f64),
+			mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOIncrement, true, mk(bir.IrAst.IrExprKind.ELocal(vF), f64)), f64)), bir.IrTypes.IrType.TVoid)
+		]), f64);
+
+		// Static spread: [1, ...[2, 3], 4][2] -> 3
+		var spreadStaticBody = mk(bir.IrAst.IrExprKind.EReturn(
+			mk(bir.IrAst.IrExprKind.EArray(
+				mk(bir.IrAst.IrExprKind.EArrayDecl([
+					mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32),
+					mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOSpread, false, mk(bir.IrAst.IrExprKind.EArrayDecl([
+						mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32),
+						mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(3)), i32)
+					]), arrTy)), arrTy),
+					mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(4)), i32)
+				]), arrTy),
+				mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32)
+			), i32)
+		), bir.IrTypes.IrType.TVoid);
+
+		// obj.arr[0] = 99 (verifies OP_INDEX_SET followed by OP_FIELD_SET writeback)
+		var vObj:IrVar = {id: 104, name: "obj", ty: objTy, isMutable: true, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMReadWrite, span: sp};
+		var objArrAssignBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EBinOp(
+				bir.IrAst.IrBinOp.BOAssign,
+				mk(bir.IrAst.IrExprKind.EArray(
+					mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ELocal(vObj), objTy), "arr", false), arrTy),
+					mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(0)), i32)
+				), i32),
+				mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(99)), i32)
+			), i32)
+		]), i32);
+
+		var cls:IrClassDecl = {
+			typeId: 20, fullName: "test.Rm23", pack: ["test"], name: "Rm23",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkRmTestField("incDec", incDecBody, i32, 0),
+				mkRmTestField("fInc", fIncBody, f64, 1),
+				mkRmTestField("spreadStatic", spreadStaticBody, i32, 2),
+				mkRmTestField("objArrAssign", objArrAssignBody, i32, 3)
+			],
+			declOrder: 0, span: sp
+		};
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "test", fileIdx: 0, filePath: "rm23.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}],
+			mainModule: "test",
+			mainType: "test.Rm23"
+		};
+		switch (BirToBbc.emit(prog, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm23 emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				assertVmI32("rm23 x++ then ++x == 1012", r.bytes, "test.Rm23.incDec", [], 1012);
+				assertVmF64("rm23 f+=1.5; f++ == 2.5", r.bytes, "test.Rm23.fInc", [], 2.5);
+				assertVmI32("rm23 static spread [1,...[2,3],4][2] == 3", r.bytes, "test.Rm23.spreadStatic", [], 3);
+				switch (BbcReader.decode(r.bytes)) {
+					case Ok(dm):
+						var foundIndexSet = false;
+						var foundFieldSetAfter = false;
+						var fi = 0;
+						while (fi < dm.functions.length) {
+							if (dm.functions[fi].name == "test.Rm23.objArrAssign") {
+								var code = dm.functions[fi].code;
+								var bi = 0;
+								while (bi < code.length) {
+									var op = code.get(bi);
+									if (op == BbcWriter.OP_INDEX_SET) foundIndexSet = true;
+									if (foundIndexSet && op == BbcWriter.OP_FIELD_SET) foundFieldSetAfter = true;
+									bi = bi + 1;
+								}
+							}
+							fi = fi + 1;
+						}
+						assertTrue("rm23 obj.arr[0]=99 emits OP_INDEX_SET then OP_FIELD_SET", foundIndexSet && foundFieldSetAfter, "indexSet=" + foundIndexSet + " fieldSetAfter=" + foundFieldSetAfter);
+					case Err(e):
+						assertTrue("rm23 decode objArrAssign", false, e.message);
+				}
+		}
+
+		// Negative: standalone UOSpread must emit UNSUPPORTED_UNOP
+		var badSpreadCls:IrClassDecl = {
+			typeId: 21, fullName: "test.Rm23BadSpread", pack: ["test"], name: "Rm23BadSpread",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOSpread, false, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)), i32), i32, 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm23b.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badSpreadCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm23BadSpread"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm23 standalone spread rejected", e.code == "UNSUPPORTED_UNOP", "code=" + e.code);
+			case Ok(_):
+				assertTrue("rm23 standalone spread rejected", false, "expected error");
+		}
+
+		// Negative: illegal assignment target must emit UNSUPPORTED_ASSIGN_TARGET
+		var badAssignCls:IrClassDecl = {
+			typeId: 22, fullName: "test.Rm23BadAssign", pack: ["test"], name: "Rm23BadAssign",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAssign, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32)), i32), i32, 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm23c.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badAssignCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm23BadAssign"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm23 illegal assign target rejected", e.code == "UNSUPPORTED_ASSIGN_TARGET", "code=" + e.code);
+			case Ok(_):
+				assertTrue("rm23 illegal assign target rejected", false, "expected error");
+		}
+	}
+
+	static function testRm24EnumAndNewCtor():Void {
+		var sp = zeroSpan();
+		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
+		var enumTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TEnum("test.BoxEnum", []);
+		var mk = function(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: kind, ty: ty, span: sp, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		};
+		var argV:IrVar = {id: 299, name: "v", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var enDecl:bir.IrAst.IrEnumDecl = {
+			typeId: 30, fullName: "test.BoxEnum", pack: ["test"], name: "BoxEnum",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RREnum, capFlags: CapFlags.NONE, typeParams: [],
+			ctors: [
+				{name: "Empty", index: 0, args: [], ty: enumTy, declOrder: 0, span: sp},
+				{name: "Val", index: 1, args: [argV], ty: bir.IrTypes.IrType.TFn([{name: "v", ty: i32, isOptional: false}], enumTy), declOrder: 1, span: sp}
+			],
+			declOrder: 0, span: sp
+		};
+		var valCtorCall = mk(bir.IrAst.IrExprKind.ECall(
+			mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("test.BoxEnum"), enumTy), "Val", true), enumTy),
+			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(42)), i32)]
+		), enumTy);
+		var vE:IrVar = {id: 200, name: "e", ty: enumTy, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var enumReadBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(vE, valCtorCall), bir.IrTypes.IrType.TVoid),
+			mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.EBinOp(
+				bir.IrAst.IrBinOp.BOAdd,
+				mk(bir.IrAst.IrExprKind.EEnumIndex(mk(bir.IrAst.IrExprKind.ELocal(vE), enumTy)), i32),
+				mk(bir.IrAst.IrExprKind.EEnumParameter(mk(bir.IrAst.IrExprKind.ELocal(vE), enumTy), "test.BoxEnum", "Val", 0), i32)
+			), i32)), bir.IrTypes.IrType.TVoid)
+		]), i32);
+
+		// Class with explicit ctor
+		var ctorArg:IrVar = {id: 201, name: "x", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var ctorFn:IrFunc = {
+			args: [ctorArg], retTy: bir.IrTypes.IrType.TVoid,
+			body: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICNull), bir.IrTypes.IrType.TVoid),
+			span: sp
+		};
+		var baseCls:IrClassDecl = {
+			typeId: 31, fullName: "test.BaseItem", pack: ["test"], name: "BaseItem",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRPlainClass,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKNormal,
+			typeParams: [], superClass: null, interfaces: [],
+			ctor: {name: "new", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false, ty: bir.IrTypes.IrType.TFn([{name: "x", ty: i32, isOptional: false}], bir.IrTypes.IrType.TVoid), kind: IrFieldKind.IFKMethod(ctorFn), init: null, declOrder: 0, span: sp},
+			fields: [{name: "v", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false, ty: i32, kind: IrFieldKind.IFKVar(false, false), init: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(7)), i32), declOrder: 1, span: sp}],
+			statics: [], declOrder: 1, span: sp
+		};
+		var subCls:IrClassDecl = {
+			typeId: 32, fullName: "test.SubItem", pack: ["test"], name: "SubItem",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRPlainClass,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKNormal,
+			typeParams: [], superClass: bir.IrTypes.IrType.TClass("test.BaseItem", []), interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [], declOrder: 2, span: sp
+		};
+		var driverCls:IrClassDecl = {
+			typeId: 33, fullName: "test.Rm24", pack: ["test"], name: "Rm24",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkRmTestField("enumRead", enumReadBody, i32, 0),
+				mkRmTestField("makeSub", mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ENew("test.SubItem", [], [mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(9)), i32)]), bir.IrTypes.IrType.TClass("test.SubItem", [])), "v", false), i32)), bir.IrTypes.IrType.TVoid), i32, 1)
+			],
+			declOrder: 3, span: sp
+		};
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [{name: "test", fileIdx: 0, filePath: "rm24.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDEnum(enDecl), bir.IrAst.IrTypeDecl.IDClass(baseCls), bir.IrAst.IrTypeDecl.IDClass(subCls), bir.IrAst.IrTypeDecl.IDClass(driverCls)], dataTables: [], span: sp}],
+			mainModule: "test", mainType: "test.Rm24"
+		};
+		switch (BirToBbc.emit(prog, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm24 emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				assertVmI32("rm24 enum tag(1)+payload(42)==43", r.bytes, "test.Rm24.enumRead", [], 43);
+				assertVmI32("rm24 inherited ctor + default field v==7", r.bytes, "test.Rm24.makeSub", [], 7);
+		}
+
+		// Negative: class with NO constructor must fail with UNRESOLVED_CONSTRUCTOR (no fake OP_RECORD_NEW)
+		var noCtorCls:IrClassDecl = {
+			typeId: 34, fullName: "test.NoCtor", pack: ["test"], name: "NoCtor",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRPlainClass,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKNormal,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [{name: "x", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false, ty: i32, kind: IrFieldKind.IFKVar(false, false), init: null, declOrder: 0, span: sp}],
+			statics: [], declOrder: 0, span: sp
+		};
+		var badNewDriver:IrClassDecl = {
+			typeId: 35, fullName: "test.Rm24Bad", pack: ["test"], name: "Rm24Bad",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.ENew("test.NoCtor", [], [mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)]), bir.IrTypes.IrType.TClass("test.NoCtor", [])), bir.IrTypes.IrType.TClass("test.NoCtor", []), 0)],
+			declOrder: 1, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm24b.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(noCtorCls), bir.IrAst.IrTypeDecl.IDClass(badNewDriver)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm24Bad"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm24 missing ctor rejected", e.code == "UNRESOLVED_CONSTRUCTOR", "code=" + e.code);
+			case Ok(_):
+				assertTrue("rm24 missing ctor rejected", false, "expected error");
+		}
+	}
+
+	static function testRm25aFloatAndDecimal128():Void {
+		var sp = zeroSpan();
+		var f64:bir.IrTypes.IrType = bir.IrTypes.IrType.TFloat(FloatRole.FRNone);
+		var decTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("std.Decimal128", []);
+		var mk = function(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: kind, ty: ty, span: sp, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		};
+
+		// Invalid float literal must error (never silently emit 0.0)
+		var badFloatCls:IrClassDecl = {
+			typeId: 40, fullName: "test.Rm25aBad", pack: ["test"], name: "Rm25aBad",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("not_a_float")), f64), f64, 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25ab.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badFloatCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25aBad"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25a invalid float rejected", e.code == "INVALID_FLOAT_LITERAL", "code=" + e.code);
+			case Ok(_):
+				assertTrue("rm25a invalid float rejected", false, "expected error");
+		}
+
+		// Valid Decimal128 roundtrip
+		var rawDec = "123.456789012345678901234567890";
+		var decCls:IrClassDecl = {
+			typeId: 41, fullName: "test.Rm25aDec", pack: ["test"], name: "Rm25aDec",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("dec", mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat(rawDec)), decTy), decTy, 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25ad.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(decCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25aDec"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25a Decimal128 emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				switch (BbcReader.decode(r.bytes)) {
+					case Err(e):
+						assertTrue("rm25a Decimal128 decode", false, e.message);
+					case Ok(dm):
+						var foundDecConst = false;
+						var ci = 0;
+						while (ci < dm.bodyConsts.length) {
+							var bc = dm.bodyConsts[ci];
+							if (bc.kind == BbcWriter.CONST_DECIMAL128 && bc.data.getString(0, bc.data.length) == rawDec) {
+								foundDecConst = true;
+							}
+							ci = ci + 1;
+						}
+						assertTrue("rm25a Decimal128 const pool roundtrip", foundDecConst, "missing " + rawDec);
+				}
+		}
+
+		// RM-25b: Int64 cast is now supported and emits CAST_TO_I64_CHECKED
+		var i64CastCls:IrClassDecl = {
+			typeId: 42, fullName: "test.Rm25aI64Cast", pack: ["test"], name: "Rm25aI64Cast",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("ok", mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), bir.IrTypes.IrType.TInt(32)), bir.IrTypes.IrType.TInt(64), bir.IrTypes.CastKind.CKNumericConvert), bir.IrTypes.IrType.TInt(64)), bir.IrTypes.IrType.TInt(64), 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25ac.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(i64CastCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25aI64Cast"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25a Int64 cast emitted", false, e.code + ": " + e.message);
+			case Ok(_):
+				assertTrue("rm25a Int64 cast emitted", true, "");
+		}
+	}
+
+	static function testRm25cArrayNewAndTypedArray():Void {
+		var sp = zeroSpan();
+		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
+		var f32:bir.IrTypes.IrType = bir.IrTypes.IrType.TFloat(FloatRole.FRValue);
+		var arrTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("Array", [i32]);
+		var i32ArrTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("std.typed.Int32Array", []);
+		var f32ArrTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("std.typed.Float32Array", []);
+		var mk = function(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: kind, ty: ty, span: sp, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		};
+		var capBody = mk(bir.IrAst.IrExprKind.ECall(
+			mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("MutArray"), arrTy), "new", true), arrTy),
+			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(16)), i32)]
+		), arrTy);
+		var initBody = mk(bir.IrAst.IrExprKind.EReturn(
+			mk(bir.IrAst.IrExprKind.EArray(
+				mk(bir.IrAst.IrExprKind.ECall(
+					mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("Array"), arrTy), "new", true), arrTy),
+					[mk(bir.IrAst.IrExprKind.EArrayDecl([
+						mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32),
+						mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(20)), i32)
+					]), arrTy)]
+				), arrTy),
+				mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)
+			), i32)
+		), bir.IrTypes.IrType.TVoid);
+		var i32OfBody = mk(bir.IrAst.IrExprKind.ECall(
+			mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("Int32Array"), i32ArrTy), "of", true), i32ArrTy),
+			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32)]
+		), i32ArrTy);
+		var f32OfBody = mk(bir.IrAst.IrExprKind.ECall(
+			mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("Float32Array"), f32ArrTy), "of", true), f32ArrTy),
+			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("1.5")), f32)]
+		), f32ArrTy);
+		var cls:IrClassDecl = {
+			typeId: 50, fullName: "test.Rm25c", pack: ["test"], name: "Rm25c",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkRmTestField("cap", capBody, arrTy, 0),
+				mkRmTestField("initArr", initBody, i32, 1),
+				mkRmTestField("i32Of", i32OfBody, i32ArrTy, 2),
+				mkRmTestField("f32Of", f32OfBody, f32ArrTy, 3)
+			],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25c.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25c"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25c emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				assertVmI32("rm25c Array.new([10,20])[1] == 20", r.bytes, "test.Rm25c.initArr", [], 20);
+				switch (BbcReader.decode(r.bytes)) {
+					case Err(e):
+						assertTrue("rm25c decode", false, e.message);
+					case Ok(dm):
+						var hasMutCapHost = false;
+						var hasI32TypedOf = false;
+						var hasF32TypedOf = false;
+						var pi = 0;
+						while (pi < dm.poolStrings.length) {
+							var ps = dm.poolStrings[pi];
+							if (ps == "MutArray.new") hasMutCapHost = true;
+							if (ps == "std.typed.Int32Array.of") hasI32TypedOf = true;
+							if (ps == "std.typed.Float32Array.of") hasF32TypedOf = true;
+							pi = pi + 1;
+						}
+						assertTrue("rm25c MutArray.new(16) preserves host call", hasMutCapHost, "missing MutArray.new");
+						assertTrue("rm25c Int32Array.of uses typed host call", hasI32TypedOf, "missing std.typed.Int32Array.of");
+						assertTrue("rm25c Float32Array.of uses typed host call", hasF32TypedOf, "missing std.typed.Float32Array.of");
+				}
+		}
+	}
+
+	static function execVmWithHeap(name:String, bbc:Bytes, fnName:String, args:Array<VmSavedSlot>):{slot:Null<VmSavedSlot>, errCode:Null<VmExec.VmExecErrorCode>, errMsg:String, liveObjects:Int} {
+		var dm = switch (BbcReader.decode(bbc)) {
+			case Ok(d): d;
+			case Err(e):
+				assertTrue(name, false, "decode: " + e.message);
+				return {slot: null, errCode: null, errMsg: e.message, liveObjects: -1};
+		};
+		var fnIdx = -1;
+		var i = 0;
+		while (i < dm.functions.length) {
+			if (dm.functions[i].name == fnName) {
+				fnIdx = i;
+				break;
+			}
+			i = i + 1;
+		}
+		if (fnIdx < 0) {
+			assertTrue(name, false, "function not found: " + fnName);
+			return {slot: null, errCode: null, errMsg: "function not found", liveObjects: -1};
+		}
+		var flatMod = switch (VmLower.lowerModule(dm, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
+			case Ok(fm): fm;
+			case Err(e):
+				assertTrue(name, false, "lower: " + e.message);
+				return {slot: null, errCode: null, errMsg: e.message, liveObjects: -1};
+		};
+		var cfg = switch (VmMemory.validateConfig(VmMemory.defaultConfig())) {
+			case Ok(c): c;
+			case Err(e):
+				assertTrue(name, false, "cfg: " + e.message);
+				return {slot: null, errCode: null, errMsg: e.message, liveObjects: -1};
+		};
+		var meter = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig())) {
+			case Ok(m): m;
+			case Err(e):
+				assertTrue(name, false, "meter: " + e.message);
+				return {slot: null, errCode: null, errMsg: e.message, liveObjects: -1};
+		};
+		var mem = new VmPagedMemory(cfg);
+		var heap = new VmSlabHeap(mem);
+		var locals = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+		var ai = 0;
+		while (ai < args.length) {
+			var a = args[ai];
+			if (a.tag == VmMemory.TAG_I32) {
+				locals.pushI32(a.lo);
+			} else if (a.tag == VmMemory.TAG_F64) {
+				locals.pushF64(a.f64);
+			}
+			ai = ai + 1;
+		}
+		return switch (VmExec.execModuleEx(flatMod, fnIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES)) {
+			case Ok(res):
+				var popped = VmExecCtrl.popSaved(res.slots);
+				if (popped != null) {
+					VmExecCtrl.releaseSlotRaw(popped.tag, popped.lo, new VmExec.VmSliceTable(), heap);
+				}
+				{slot: popped, errCode: null, errMsg: "", liveObjects: heap.liveObjects};
+			case Err(e):
+				{slot: null, errCode: e.code, errMsg: e.message, liveObjects: heap.liveObjects};
+		};
+	}
+
+	static function testRm25bNumericCasts():Void {
+		var sp = zeroSpan();
+		var i32 = bir.IrTypes.IrType.TInt(32);
+		var i64 = bir.IrTypes.IrType.TInt(64);
+		var u64 = bir.IrTypes.IrType.TAbstract("UInt64", [], false);
+		var f64 = bir.IrTypes.IrType.TFloat(FloatRole.FRWide);
+		var mk = function(k:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: k, ty: ty, span: sp};
+		};
+		var i32ToI64Neg = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(-42)), i32), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
+		var i64ToU64Pos = mk(bir.IrAst.IrExprKind.ECast(
+			mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(12345)), i32), i64, bir.IrTypes.CastKind.CKNumericConvert), i64),
+			u64, bir.IrTypes.CastKind.CKNumericConvert
+		), u64);
+		var i64ToU64Neg = mk(bir.IrAst.IrExprKind.ECast(
+			mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(-1)), i32), i64, bir.IrTypes.CastKind.CKNumericConvert), i64),
+			u64, bir.IrTypes.CastKind.CKNumericConvert
+		), u64);
+		var f64ToI64Pos = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("4294967297.75")), f64), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
+		var f64ToI64Neg = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("-9223372036854775808.0")), f64), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
+		var f64ToI64Ovf = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("9223372036854775808.0")), f64), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
+		var cls:IrClassDecl = {
+			typeId: 51, fullName: "test.Rm25b", pack: ["test"], name: "Rm25b",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkRmTestField("i32ToI64Neg", i32ToI64Neg, i64, 0),
+				mkRmTestField("i64ToU64Pos", i64ToU64Pos, u64, 1),
+				mkRmTestField("i64ToU64Neg", i64ToU64Neg, u64, 2),
+				mkRmTestField("f64ToI64Pos", f64ToI64Pos, i64, 3),
+				mkRmTestField("f64ToI64Neg", f64ToI64Neg, i64, 4),
+				mkRmTestField("f64ToI64Ovf", f64ToI64Ovf, i64, 5)
+			],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25b.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25b"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25b emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				var s1 = execVmWithHeap("rm25b i32(-42) -> i64", r.bytes, "test.Rm25b.i32ToI64Neg", []);
+				assertTrue("rm25b i32(-42) -> i64", s1.errCode == null && s1.slot != null && s1.slot.tag == VmMemory.TAG_I64 && s1.slot.lo == -42 && s1.slot.hi == -1, "unexpected result");
+				var s2 = execVmWithHeap("rm25b i64(12345) -> u64", r.bytes, "test.Rm25b.i64ToU64Pos", []);
+				assertTrue("rm25b i64(12345) -> u64", s2.errCode == null && s2.slot != null && s2.slot.tag == VmMemory.TAG_U64 && s2.slot.lo == 12345 && s2.slot.hi == 0, "unexpected result");
+				var s3 = execVmWithHeap("rm25b i64(-1) -> u64 checked trap", r.bytes, "test.Rm25b.i64ToU64Neg", []);
+				assertTrue("rm25b i64(-1) -> u64 checked trap", s3.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC, "expected VM_EXEC_PANIC");
+				var s4 = execVmWithHeap("rm25b f64(2^32+1.75) -> i64", r.bytes, "test.Rm25b.f64ToI64Pos", []);
+				assertTrue("rm25b f64(2^32+1.75) -> i64", s4.errCode == null && s4.slot != null && s4.slot.tag == VmMemory.TAG_I64 && s4.slot.lo == 1 && s4.slot.hi == 1, "unexpected result");
+				var s5 = execVmWithHeap("rm25b f64(-2^63) -> i64", r.bytes, "test.Rm25b.f64ToI64Neg", []);
+				assertTrue("rm25b f64(-2^63) -> i64", s5.errCode == null && s5.slot != null && s5.slot.tag == VmMemory.TAG_I64 && s5.slot.lo == 0 && s5.slot.hi == -2147483648, "unexpected result");
+				var s6 = execVmWithHeap("rm25b f64(2^63) -> i64 checked trap", r.bytes, "test.Rm25b.f64ToI64Ovf", []);
+				assertTrue("rm25b f64(2^63) -> i64 checked trap", s6.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC, "expected VM_EXEC_PANIC");
+		}
+	}
+
+	static function testRm25eTryThrow():Void {
+		var sp = zeroSpan();
+		var i32 = bir.IrTypes.IrType.TInt(32);
+		var strTy = bir.IrTypes.IrType.TString;
+		var mk = function(k:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: k, ty: ty, span: sp};
+		};
+		// 1. Normal path: try { 77 } catch (e) { 99 } => 77
+		var e1:IrVar = {id: 901, name: "e", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var normalTry = mk(bir.IrAst.IrExprKind.ETry(
+			mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(77)), i32),
+			[{local: e1, body: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(99)), i32), span: sp}]
+		), i32);
+
+		// 2. Caught throw: try { throw 42 } catch (e) { e + 1 } => 43
+		var e2:IrVar = {id: 902, name: "e", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var caughtTry = mk(bir.IrAst.IrExprKind.ETry(
+			mk(bir.IrAst.IrExprKind.EThrow(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(42)), i32)), i32),
+			[{local: e2, body: mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAdd, mk(bir.IrAst.IrExprKind.ELocal(e2), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)), i32), span: sp}]
+		), i32);
+
+		// 3a. Nested try: inner catches, outer unaffected => 10 + 20 = 30
+		var e3o:IrVar = {id: 903, name: "eo", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var e3i:IrVar = {id: 904, name: "ei", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var nestedInnerCatch = mk(bir.IrAst.IrExprKind.ETry(
+			mk(bir.IrAst.IrExprKind.EBinOp(
+				bir.IrAst.IrBinOp.BOAdd,
+				mk(bir.IrAst.IrExprKind.ETry(
+					mk(bir.IrAst.IrExprKind.EThrow(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32)), i32),
+					[{local: e3i, body: mk(bir.IrAst.IrExprKind.ELocal(e3i), i32), span: sp}]
+				), i32),
+				mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(20)), i32)
+			), i32),
+			[{local: e3o, body: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(-999)), i32), span: sp}]
+		), i32);
+
+		// 3b. Nested try re-throw: inner catches and re-throws e+5, outer catches => 15
+		var e4o:IrVar = {id: 905, name: "eo", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var e4i:IrVar = {id: 906, name: "ei", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var nestedRethrow = mk(bir.IrAst.IrExprKind.ETry(
+			mk(bir.IrAst.IrExprKind.ETry(
+				mk(bir.IrAst.IrExprKind.EThrow(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32)), i32),
+				[{local: e4i, body: mk(bir.IrAst.IrExprKind.EThrow(mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAdd, mk(bir.IrAst.IrExprKind.ELocal(e4i), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(5)), i32)), i32)), i32), span: sp}]
+			), i32),
+			[{local: e4o, body: mk(bir.IrAst.IrExprKind.ELocal(e4o), i32), span: sp}]
+		), i32);
+
+		// 4. Uncaught throw with heap String payload => VM_EXEC_PANIC, liveObjects == 0
+		var uncaughtThrow = mk(bir.IrAst.IrExprKind.EThrow(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICString("boom-uncaught")), strTy)), i32);
+
+		var cls:IrClassDecl = {
+			typeId: 52, fullName: "test.Rm25e", pack: ["test"], name: "Rm25e",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkRmTestField("normalTry", normalTry, i32, 0),
+				mkRmTestField("caughtTry", caughtTry, i32, 1),
+				mkRmTestField("nestedInnerCatch", nestedInnerCatch, i32, 2),
+				mkRmTestField("nestedRethrow", nestedRethrow, i32, 3),
+				mkRmTestField("uncaughtThrow", uncaughtThrow, i32, 4)
+			],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25e.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25e"}, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25e emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				var r1 = execVmWithHeap("rm25e normalTry", r.bytes, "test.Rm25e.normalTry", []);
+				assertTrue("rm25e normalTry == 77 & liveObjects == 0", r1.errCode == null && r1.slot != null && r1.slot.tag == VmMemory.TAG_I32 && r1.slot.lo == 77 && r1.liveObjects == 0, "live=" + r1.liveObjects);
+				var r2 = execVmWithHeap("rm25e caughtTry", r.bytes, "test.Rm25e.caughtTry", []);
+				assertTrue("rm25e caughtTry == 43 & liveObjects == 0", r2.errCode == null && r2.slot != null && r2.slot.tag == VmMemory.TAG_I32 && r2.slot.lo == 43 && r2.liveObjects == 0, "live=" + r2.liveObjects);
+				var r3 = execVmWithHeap("rm25e nestedInnerCatch", r.bytes, "test.Rm25e.nestedInnerCatch", []);
+				assertTrue("rm25e nestedInnerCatch == 30 & liveObjects == 0", r3.errCode == null && r3.slot != null && r3.slot.tag == VmMemory.TAG_I32 && r3.slot.lo == 30 && r3.liveObjects == 0, "live=" + r3.liveObjects);
+				var r4 = execVmWithHeap("rm25e nestedRethrow", r.bytes, "test.Rm25e.nestedRethrow", []);
+				assertTrue("rm25e nestedRethrow == 15 & liveObjects == 0", r4.errCode == null && r4.slot != null && r4.slot.tag == VmMemory.TAG_I32 && r4.slot.lo == 15 && r4.liveObjects == 0, "live=" + r4.liveObjects);
+				var r5 = execVmWithHeap("rm25e uncaughtThrow", r.bytes, "test.Rm25e.uncaughtThrow", []);
+				assertTrue("rm25e uncaughtThrow traps & liveObjects == 0", r5.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC && r5.errMsg == "boom-uncaught" && r5.liveObjects == 0, "err=" + r5.errMsg + " live=" + r5.liveObjects);
+		}
+	}
+
 	public static function main():Void {
 		testPositiveCases();
 		testVmExecution();
 		testRm22ThisAndReceiverCalls();
+		testRm23IncDecAssignSpread();
+		testRm24EnumAndNewCtor();
+		testRm25aFloatAndDecimal128();
+		testRm25bNumericCasts();
+		testRm25cArrayNewAndTypedArray();
+		testRm25eTryThrow();
 		testNegativeCases();
 		testWu22IsolationAndDigests();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");

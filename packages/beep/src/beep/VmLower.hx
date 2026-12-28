@@ -69,6 +69,7 @@ typedef FlatFunction = {
 typedef FlatModule = {
 	moduleName:String,
 	functions:Array<FlatFunction>,
+	?fnByIdx:Array<Null<FlatFunction>>,
 	totalCompiledBytes:Int,
 	maxCompiledBytes:Int
 }
@@ -517,10 +518,10 @@ class VmLower {
 					));
 				}
 				var castKind = code.get(pc) & 0xFF;
-				if (castKind > BbcWriter.CAST_TO_I32_WRAPPING) {
+				if (castKind > BbcWriter.CAST_MAX) {
 					return Err(makeErr(
 						LOWER_INVALID_CAST_KIND,
-						"cast_numeric kind must be 0..4, got " + castKind,
+						"cast_numeric kind must be 0.." + BbcWriter.CAST_MAX + ", got " + castKind,
 						fnIdx,
 						pc,
 						op
@@ -1231,10 +1232,10 @@ class VmLower {
 					));
 				}
 				var fFlag = code.get(pc) & 0xFF;
-				if (fFlag > BbcWriter.FAULT_EXIT) {
+				if (fFlag > BbcWriter.FAULT_THROW) {
 					return Err(makeErr(
 						LOWER_INVALID_FAULT_BOUNDARY,
-						"fault_boundary flag must be 0 or 1, got " + fFlag,
+						"fault_boundary flag must be 0..2, got " + fFlag,
 						fnIdx,
 						pc,
 						op
@@ -1243,7 +1244,7 @@ class VmLower {
 				ops.push(op);
 				arg0.push(fFlag);
 				// For FAULT_ENTER, patched to matching FAULT_EXIT pc in pass 4 below.
-				arg1.push(-1);
+				arg1.push(fFlag == BbcWriter.FAULT_THROW ? 0 : -1);
 				fuelCost.push(1);
 				pcMap.push(opPc);
 				compiledBytes = compiledBytes + BYTES_PER_INSN;
@@ -1477,7 +1478,7 @@ class VmLower {
 			if (ops[fbIdx] == BbcWriter.OP_FAULT_BOUNDARY) {
 				if (arg0[fbIdx] == BbcWriter.FAULT_ENTER) {
 					faultOpen.push(fbIdx);
-				} else {
+				} else if (arg0[fbIdx] == BbcWriter.FAULT_EXIT) {
 					if (faultOpen.length == 0) {
 						return Err(makeErr(
 							LOWER_INVALID_FAULT_BOUNDARY,
@@ -1559,6 +1560,7 @@ class VmLower {
 		}
 
 		var outFns:Array<FlatFunction> = [];
+		var fnByIdx:Array<Null<FlatFunction>> = [];
 		var totalBytes = 0;
 		var i = 0;
 		while (i < mod.functions.length) {
@@ -1578,6 +1580,12 @@ class VmLower {
 					return Err(e);
 				case Ok(flat):
 					outFns.push(flat);
+					if (flat.fnIdx >= 0) {
+						while (fnByIdx.length <= flat.fnIdx) {
+							fnByIdx.push(null);
+						}
+						fnByIdx[flat.fnIdx] = flat;
+					}
 					totalBytes = totalBytes + flat.compiledBytes;
 			}
 			i = i + 1;
@@ -1586,6 +1594,7 @@ class VmLower {
 		return Ok({
 			moduleName: mod.moduleName,
 			functions: outFns,
+			fnByIdx: fnByIdx,
 			totalCompiledBytes: totalBytes,
 			maxCompiledBytes: maxCompiledBytes
 		});

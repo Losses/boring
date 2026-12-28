@@ -6,6 +6,7 @@ import beep.Typer;
 import beep.TyperEffects;
 import beep.TyperOwnership;
 import beep.TyperSymbols;
+import beep.TypeVm;
 import bir.BirMeta;
 import bir.BirVerify;
 import bir.analysis.LivenessMove;
@@ -144,11 +145,13 @@ class TyperLowerSync {
 	var primImplMethods:HashMap<String, { implFull:String, methodName:String, retTy:IrType }>;
 	var activeTypeParams:HashMap<String, IrTypeParamInfo>;
 	var unsignedVarIds:HashMap<Int, Bool>;
+	var typeVmCtx:Null<TypeVmContext>;
 
 	function new(symbols:SymbolTable, typed:TypedProgram) {
 		this.symbols = symbols;
 		this.typed = typed;
 		this.errors = [];
+		this.typeVmCtx = null;
 		this.nextTypeId = 1;
 		this.nextVarId = 1;
 		this.nextDeferId = 1;
@@ -5861,6 +5864,178 @@ class TyperLowerSync {
 		}
 	}
 
+	function ensureTypeVmCtx():Null<TypeVmContext> {
+		if (typeVmCtx != null) {
+			if (currentModName.length > 0) {
+				TypeVm.setActiveModule(typeVmCtx, currentModName);
+			}
+			return typeVmCtx;
+		}
+		if (symbols.moduleOrder.length == 0) {
+			return null;
+		}
+		var firstMod = symbols.modules.get(symbols.moduleOrder[0]);
+		if (firstMod == null) {
+			return null;
+		}
+		var ctx = TypeVm.newContext(firstMod.ast, null);
+		var mi = 0;
+		while (mi < symbols.moduleOrder.length) {
+			var mn = symbols.moduleOrder[mi];
+			var m = symbols.modules.get(mn);
+			if (m != null) {
+				TypeVm.registerModule(ctx, m.ast, mn);
+			}
+			mi = mi + 1;
+		}
+		if (currentModName.length > 0) {
+			TypeVm.setActiveModule(ctx, currentModName);
+		}
+		typeVmCtx = ctx;
+		return ctx;
+	}
+
+	function lowerTypeValToIr(val:TypeVal, sp:Span):IrType {
+		return switch (val) {
+			case TVPrim(name):
+				if (name == "Bool") TBool
+				else if (name == "Int" || name == "Char" || name == "UInt32") TInt(32)
+				else if (name == "Int8" || name == "UInt8") TInt(8)
+				else if (name == "Int16" || name == "UInt16") TInt(16)
+				else if (name == "Int64" || name == "UInt64") TInt(64)
+				else if (name == "Float32") TFloat(FRValue)
+				else if (name == "Float") TFloat(FRAccumulator)
+				else if (name == "Decimal") {
+					recordBuiltinIfNeeded("std.Decimal128");
+					TClass("std.Decimal128", []);
+				} else if (name == "String") TString
+				else if (name == "Bytes") {
+					recordBuiltinIfNeeded("std.Bytes");
+					TClass("std.Bytes", []);
+				} else TVoid;
+			case TVLitStr(_): TString;
+			case TVLitInt(_): TInt(32);
+			case TVLitBool(_): TBool;
+			case TVNever: TVoid;
+			case TVKeyList(_):
+				recordBuiltinIfNeeded("Array");
+				TClass("Array", [TString]);
+			case TVRecord(fields):
+				if (fields.length == 0) {
+					TVoid;
+				} else {
+					var af:Array<IrAnonField> = [];
+					var i = 0;
+					while (i < fields.length) {
+						var f = fields[i];
+						af.push({
+							name: f.name,
+							ty: lowerTypeValToIr(f.ty, sp),
+							isOptional: false,
+							isFinal: true,
+							declOrder: f.declOrder,
+							originTag: ROAnonymous
+						});
+						i = i + 1;
+					}
+					var tid = nextAnonId;
+					nextAnonId = nextAnonId + 1;
+					TAnon(tid, af);
+				}
+			case TVFieldTable(_):
+				addError(LSLoweringError, "TypeVm field table cannot escape to a runtime type", sp);
+				TVoid;
+			case TVUnion(members):
+				if (members.length == 0) {
+					TVoid;
+				} else if (members.length == 1) {
+					lowerTypeValToIr(members[0], sp);
+				} else {
+					var la:Array<IrType> = [];
+					var i = 0;
+					while (i < members.length) {
+						la.push(lowerTypeValToIr(members[i], sp));
+						i = i + 1;
+					}
+					recordBuiltinIfNeeded("Union");
+					TClass("Union", la);
+				}
+			case TVNamed(name):
+				var resolved = knownTypeNames.get(name);
+				var full = resolved != null ? resolved : name;
+				if (knownEnumNames.exists(full)) {
+					recordBuiltinIfNeeded(full);
+					TEnum(full, []);
+				} else if (knownInterfaceNames.exists(full)) {
+					recordInterfaceIfNeeded(full);
+					TInterface(full, []);
+				} else if (knownRecordFields.exists(full) || knownTypeNames.exists(name)) {
+					recordBuiltinIfNeeded(full);
+					TClass(full, []);
+				} else {
+					addError(LSLoweringError, "TypeVm evaluated unknown type: " + name, sp);
+					TVoid;
+				}
+		};
+	}
+
+	function typeExprHasActiveParam(te:TypeExpr):Bool {
+		return switch (te) {
+			case TyUnit(_), TySelf(_), TyLiteral(_, _): false;
+			case TyNamed(path, args, _):
+				if (path.length == 1 && args.length == 0 && activeTypeParams.exists(path[0])) {
+					return true;
+				}
+				var i = 0;
+				while (i < args.length) {
+					if (typeExprHasActiveParam(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TyFn(params, ret, _, _):
+				var i = 0;
+				while (i < params.length) {
+					if (typeExprHasActiveParam(params[i])) return true;
+					i = i + 1;
+				}
+				typeExprHasActiveParam(ret);
+			case TyTuple(items, _) | TyArrayLit(items, _):
+				var i = 0;
+				while (i < items.length) {
+					if (typeExprHasActiveParam(items[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TyDyn(iface, _): typeExprHasActiveParam(iface);
+			case TyRecord(fields, _):
+				var i = 0;
+				while (i < fields.length) {
+					if (typeExprHasActiveParam(fields[i].ty)) return true;
+					i = i + 1;
+				}
+				false;
+			case TyInout(inner, _): typeExprHasActiveParam(inner);
+			case TyUnion(left, right, _) | TyPlus(left, right, _):
+				typeExprHasActiveParam(left) || typeExprHasActiveParam(right);
+			case TyMinus(left, _, _): typeExprHasActiveParam(left);
+			case TyCall(_, args, _):
+				var i = 0;
+				while (i < args.length) {
+					if (typeExprHasActiveParam(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case TyMatch(scrut, arms, _):
+				if (typeExprHasActiveParam(scrut)) return true;
+				var i = 0;
+				while (i < arms.length) {
+					if (typeExprHasActiveParam(arms[i].body)) return true;
+					i = i + 1;
+				}
+				false;
+		};
+	}
+
 	function resolveCanonicalSynRecord(fieldNames:Array<String>):Null<String> {
 		var sorted = fieldNames.copy();
 		var i = 1;
@@ -6310,36 +6485,44 @@ class TyperLowerSync {
 				var lt = lowerTypeExpr(left);
 				var rt = lowerTypeExpr(right);
 				if (isVoidType(rt)) lt else if (isVoidType(lt)) rt else lt;
-			case TyPlus(left, right, _):
+			case TyPlus(left, right, sp):
 				var lIr = lowerTypeExpr(left);
 				var rIr = lowerTypeExpr(right);
-				var merged:Array<IrAnonField> = [];
-				var seen = new HashMap<String, Bool>();
-				switch (lIr) {
-					case TAnon(_, lfs):
-						var li = 0;
-						while (li < lfs.length) {
-							merged.push(lfs[li]);
-							seen.set(lfs[li].name, true);
-							li = li + 1;
-						}
-					default:
-				}
-				switch (rIr) {
-					case TAnon(_, rfs):
-						var ri = 0;
-						while (ri < rfs.length) {
-							if (!seen.exists(rfs[ri].name)) {
-								merged.push(rfs[ri]);
+				var lIsAnon = switch (lIr) { case TAnon(_, _): true; default: false; };
+				var rIsAnon = switch (rIr) { case TAnon(_, _): true; default: false; };
+				var canMergeAnon = (lIsAnon && rIsAnon) || (lIsAnon && isVoidType(rIr)) || (rIsAnon && isVoidType(lIr));
+				var hasGenericParam = typeExprHasActiveParam(left) || typeExprHasActiveParam(right)
+					|| (switch (lIr) { case TParam(_): true; default: false; })
+					|| (switch (rIr) { case TParam(_): true; default: false; });
+				if (canMergeAnon) {
+					var merged:Array<IrAnonField> = [];
+					var seen = new HashMap<String, Bool>();
+					switch (lIr) {
+						case TAnon(_, lfs):
+							var li = 0;
+							while (li < lfs.length) {
+								merged.push(lfs[li]);
+								seen.set(lfs[li].name, true);
+								li = li + 1;
 							}
-							ri = ri + 1;
-						}
-					default:
-				}
-				if (merged.length > 0) {
+						default:
+					}
+					switch (rIr) {
+						case TAnon(_, rfs):
+							var ri = 0;
+							while (ri < rfs.length) {
+								if (!seen.exists(rfs[ri].name)) {
+									merged.push(rfs[ri]);
+								}
+								ri = ri + 1;
+							}
+						default:
+					}
 					var tid = nextAnonId;
 					nextAnonId = nextAnonId + 1;
 					TAnon(tid, merged);
+				} else if (hasGenericParam) {
+					!isVoidType(lIr) ? lIr : rIr;
 				} else {
 					var plusNames:Array<String> = [];
 					var plusSeen = new HashMap<String, Bool>();
@@ -6350,61 +6533,105 @@ class TyperLowerSync {
 						recordBuiltinIfNeeded(synPlus);
 						TClass(synPlus, []);
 					} else {
-						!isVoidType(lIr) ? lIr : rIr;
+						addError(LSLoweringError, "Missing canonical SynRecord for TyPlus: [" + plusNames.join(", ") + "]", sp);
+						TVoid;
 					}
 				}
-			case TyMinus(left, keys, _):
+			case TyMinus(left, keys, sp):
 				var lIr = lowerTypeExpr(left);
-				var minusSrc:Array<String> = [];
-				var minusSeen = new HashMap<String, Bool>();
-				collectRecordFieldNames(lIr, minusSrc, minusSeen);
-				var keySet = new HashMap<String, Bool>();
-				var ki = 0;
-				while (ki < keys.length) {
-					keySet.set(keys[ki], true);
-					ki = ki + 1;
-				}
-				var remNames:Array<String> = [];
-				var mi = 0;
-				while (mi < minusSrc.length) {
-					if (!keySet.exists(minusSrc[mi])) {
-						remNames.push(minusSrc[mi]);
-					}
-					mi = mi + 1;
-				}
-				var synMinus = remNames.length > 0 ? resolveCanonicalSynRecord(remNames) : null;
-				if (synMinus != null) {
-					recordBuiltinIfNeeded(synMinus);
-					TClass(synMinus, []);
-				} else {
+				var lHasGenericParam = typeExprHasActiveParam(left) || (switch (lIr) { case TParam(_): true; default: false; });
+				if (lHasGenericParam) {
 					lIr;
-				}
-			case TyCall(name, args, _):
-				if (name == "keys") {
-					return TString;
-				}
-				var argTys:Array<IrType> = [];
-				var i = 0;
-				while (i < args.length) {
-					argTys.push(lowerTypeExpr(args[i]));
-					i = i + 1;
-				}
-				var resolved = knownTypeNames.get(name);
-				var full = resolved != null ? resolved : name;
-				if (knownEnumNames.exists(full)) {
-					TEnum(full, argTys);
 				} else {
-					recordBuiltinIfNeeded(full);
-					TClass(full, argTys);
+					var minusSrc:Array<String> = [];
+					var minusSeen = new HashMap<String, Bool>();
+					collectRecordFieldNames(lIr, minusSrc, minusSeen);
+					var keySet = new HashMap<String, Bool>();
+					var ki = 0;
+					while (ki < keys.length) {
+						keySet.set(keys[ki], true);
+						ki = ki + 1;
+					}
+					var remNames:Array<String> = [];
+					var mi = 0;
+					while (mi < minusSrc.length) {
+						if (!keySet.exists(minusSrc[mi])) {
+							remNames.push(minusSrc[mi]);
+						}
+						mi = mi + 1;
+					}
+					if (remNames.length == 0) {
+						TVoid;
+					} else {
+						var synMinus = resolveCanonicalSynRecord(remNames);
+						if (synMinus != null) {
+							recordBuiltinIfNeeded(synMinus);
+							TClass(synMinus, []);
+						} else {
+							addError(LSLoweringError, "Missing canonical SynRecord for TyMinus: [" + remNames.join(", ") + "]", sp);
+							TVoid;
+						}
+					}
 				}
-			case TyMatch(_, arms, _):
-				var resTy:IrType = TVoid;
-				var ai = 0;
-				while (ai < arms.length) {
-					resTy = joinIrTypes(resTy, lowerTypeExpr(arms[ai].body));
-					ai = ai + 1;
+			case TyCall(name, args, sp):
+				if (typeExprHasActiveParam(ty)) {
+					if (name == "keys") {
+						TString;
+					} else {
+						var argTys:Array<IrType> = [];
+						var i = 0;
+						while (i < args.length) {
+							argTys.push(lowerTypeExpr(args[i]));
+							i = i + 1;
+						}
+						var resolved = knownTypeNames.get(name);
+						var full = resolved != null ? resolved : name;
+						if (knownEnumNames.exists(full)) {
+							TEnum(full, argTys);
+						} else {
+							recordBuiltinIfNeeded(full);
+							TClass(full, argTys);
+						}
+					}
+				} else {
+					var vmCtx = ensureTypeVmCtx();
+					if (vmCtx == null) {
+						addError(LSLoweringError, "TypeVm context unavailable for TyCall '" + name + "'", sp);
+						TVoid;
+					} else {
+						switch (TypeVm.evalExpr(vmCtx, ty, new HashMap<String, TypeVal>())) {
+							case Ok(tv):
+								lowerTypeValToIr(tv, sp);
+							case Err(err):
+								addError(LSLoweringError, "TypeVm evaluation failed for TyCall '" + name + "': " + TypeVm.errorCodeName(err.code) + " - " + err.message, sp);
+								TVoid;
+						}
+					}
 				}
-				resTy;
+			case TyMatch(_, arms, sp):
+				if (typeExprHasActiveParam(ty)) {
+					var resTy:IrType = TVoid;
+					var ai = 0;
+					while (ai < arms.length) {
+						resTy = joinIrTypes(resTy, lowerTypeExpr(arms[ai].body));
+						ai = ai + 1;
+					}
+					resTy;
+				} else {
+					var vmCtx = ensureTypeVmCtx();
+					if (vmCtx == null) {
+						addError(LSLoweringError, "TypeVm context unavailable for TyMatch", sp);
+						TVoid;
+					} else {
+						switch (TypeVm.evalExpr(vmCtx, ty, new HashMap<String, TypeVal>())) {
+							case Ok(tv):
+								lowerTypeValToIr(tv, sp);
+							case Err(err):
+								addError(LSLoweringError, "TypeVm evaluation failed for TyMatch: " + TypeVm.errorCodeName(err.code) + " - " + err.message, sp);
+								TVoid;
+						}
+					}
+				}
 		};
 	}
 

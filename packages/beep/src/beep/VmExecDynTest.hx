@@ -6,6 +6,7 @@ import std.Process;
 import beep.BbcReader;
 import beep.BbcWriter.BbcBodyConst;
 import beep.BirToBbc;
+import bir.BirMeta;
 import bir.IrAst;
 import bir.IrModule;
 import bir.IrTypes;
@@ -852,7 +853,7 @@ class VmExecDynTest {
 		var utf8Reason = "崩溃: boom-fatal";
 		var panicExpr = mkExpr(
 			IrExprKind.EMeta(
-				{ name: "beep.panic", params: [] },
+				{ name: BirMeta.PANIC, params: [] },
 				mkExpr(IrExprKind.EConst(IrConst.ICString(utf8Reason)), strTy)
 			),
 			intTy
@@ -861,7 +862,7 @@ class VmExecDynTest {
 			args: [],
 			retTy: intTy,
 			body: mkExpr(IrExprKind.EBlock([
-				mkExpr(IrExprKind.EMeta({ name: "beep.faultBoundary", params: [] }, panicExpr), intTy),
+				mkExpr(IrExprKind.EMeta({ name: BirMeta.FAULT_BOUNDARY, params: [] }, panicExpr), intTy),
 				mkExpr(IrExprKind.EReturn(mkExpr(IrExprKind.EConst(IrConst.ICInt(0)), intTy)), intTy)
 			]), intTy),
 			span: sp

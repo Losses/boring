@@ -575,7 +575,7 @@ class VmExecAggTest {
 		var codeBytes = code.getBytes();
 
 		var poolBuf = new BytesBuffer();
-		var strs = ["wu32_mod", "a", "b", "main"];
+		var strs = ["wu32_mod", "a", "b", "main", "()"];
 		writeU32LE(poolBuf, strs.length);
 		var si = 0;
 		while (si < strs.length) {
@@ -584,7 +584,10 @@ class VmExecAggTest {
 			poolBuf.add(sb);
 			si = si + 1;
 		}
-		writeU32LE(poolBuf, 0);
+		writeU32LE(poolBuf, 1);
+		poolBuf.addByte(BbcWriter.SIG_FN & 0xFF);
+		writeU32LE(poolBuf, 3);
+		writeU32LE(poolBuf, 4);
 		var poolBytes = poolBuf.getBytes();
 
 		var metaBuf = new BytesBuffer();

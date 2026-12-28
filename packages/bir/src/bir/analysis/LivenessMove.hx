@@ -1,5 +1,6 @@
 package bir.analysis;
 
+import haxe.ds.IntMap;
 import bir.IrAst.IrBinOp;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrExpr;
@@ -750,14 +751,15 @@ class LivenessMove {
 
 	/**
 	 * Computes the highest statement index where each `IrVar.id` is mentioned
-	 * across `stmts`. Loop bodies and closures count as mentions at their
-	 * enclosing statement index so loop-carried variables remain live.
+	 * across `stmts` using O(1) `haxe.ds.IntMap` updates. Loop bodies and closures
+	 * count as mentions at their enclosing statement index so loop-carried
+	 * variables remain live across iterations.
 	 */
-	public static function computeLastMentionIndices(
+	public static function computeLastMentionMap(
 		stmts:Array<IrExpr>,
 		stripWrap:IrExpr->IrExpr
-	):Array<IntIntEntry> {
-		final lastMention:Array<IntIntEntry> = [];
+	):IntMap<Int> {
+		final lastMention = new IntMap<Int>();
 		var i = 0;
 		while (i < stmts.length) {
 			final idx = i;
@@ -765,13 +767,13 @@ class LivenessMove {
 				final unwrapped = stripWrap(node);
 				switch (unwrapped.kind) {
 					case EVar(v, init):
-						setInt(lastMention, v.id, idx);
+						lastMention.set(v.id, idx);
 						if (init != null) {
 							walk(init);
 						}
 						return;
 					case ELocal(v):
-						setInt(lastMention, v.id, idx);
+						lastMention.set(v.id, idx);
 						return;
 					case _:
 				}
@@ -784,7 +786,197 @@ class LivenessMove {
 	}
 
 	/**
-	 * Computes Perceus RC lifecycle decisions for `stmts[stmtIdx]`:
+	 * Computes the highest statement index where each `IrVar.id` is mentioned
+	 * across `stmts`. Backed by `IntMap` to avoid O(N^2) linear scans.
+	 */
+	public static function computeLastMentionIndices(
+		stmts:Array<IrExpr>,
+		stripWrap:IrExpr->IrExpr
+	):Array<IntIntEntry> {
+		final map = computeLastMentionMap(stmts, stripWrap);
+		final out:Array<IntIntEntry> = [];
+		for (k in map.keys()) {
+			final v = map.get(k);
+			if (v != null) {
+				out.push({key: k, value: v});
+			}
+		}
+		return out;
+	}
+
+	static function collectIdsIntoMap(ids:Array<Int>, map:IntMap<Bool>):Void {
+		for (id in ids) {
+			map.set(id, true);
+		}
+	}
+
+	static function pushUniqueInt(dst:Array<Int>, seen:IntMap<Bool>, id:Int):Void {
+		if (!seen.exists(id)) {
+			seen.set(id, true);
+			dst.push(id);
+		}
+	}
+
+	static function exprMentionsVar(e:IrExpr, targetId:Int, stripWrap:IrExpr->IrExpr):Bool {
+		final stack:Array<IrExpr> = [e];
+		while (stack.length > 0) {
+			final node = stripWrap(stack.pop());
+			switch (node.kind) {
+				case ELocal(v) if (v.id == targetId):
+					return true;
+				case _:
+			}
+			final children = childrenOf(node);
+			var ci = children.length - 1;
+			while (ci >= 0) {
+				stack.push(children[ci]);
+				ci = ci - 1;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Collects variables declared outside a loop (`blockLocalSet`) that are read
+	 * or reassigned inside any `EWhile`/`ERangeFor` body within `stmts`.
+	 * Such variables are loop-carried and must not be dropped early inside the loop body.
+	 */
+	public static function collectLoopCarriedIds(
+		stmts:Array<IrExpr>,
+		stripWrap:IrExpr->IrExpr
+	):IntMap<Bool> {
+		final carried = new IntMap<Bool>();
+		final stack:Array<{expr:IrExpr, inLoop:Bool, loopLocals:IntMap<Bool>}> = [];
+		var i = stmts.length - 1;
+		while (i >= 0) {
+			stack.push({expr: stmts[i], inLoop: false, loopLocals: new IntMap<Bool>()});
+			i = i - 1;
+		}
+		while (stack.length > 0) {
+			final item = stack.pop();
+			final node = stripWrap(item.expr);
+			switch (node.kind) {
+				case EWhile(cond, body, _):
+					final nextLocals = new IntMap<Bool>();
+					if (item.inLoop) {
+						for (k in item.loopLocals.keys()) {
+							nextLocals.set(k, true);
+						}
+					}
+					stack.push({expr: body, inLoop: true, loopLocals: nextLocals});
+					stack.push({expr: cond, inLoop: true, loopLocals: nextLocals});
+					continue;
+				case ERangeFor(iterVar, startExpr, endExpr, body):
+					final nextLocals = new IntMap<Bool>();
+					if (item.inLoop) {
+						for (k in item.loopLocals.keys()) {
+							nextLocals.set(k, true);
+						}
+					}
+					nextLocals.set(iterVar.id, true);
+					stack.push({expr: body, inLoop: true, loopLocals: nextLocals});
+					stack.push({expr: endExpr, inLoop: item.inLoop, loopLocals: item.loopLocals});
+					stack.push({expr: startExpr, inLoop: item.inLoop, loopLocals: item.loopLocals});
+					continue;
+				case EVar(v, init):
+					if (item.inLoop) {
+						item.loopLocals.set(v.id, true);
+					}
+					if (init != null) {
+						stack.push({expr: init, inLoop: item.inLoop, loopLocals: item.loopLocals});
+					}
+					continue;
+				case EBinOp(BOAssign, lhs, rhs):
+					if (item.inLoop) {
+						switch (stripWrap(lhs).kind) {
+							case ELocal(lv) if (!item.loopLocals.exists(lv.id)):
+								carried.set(lv.id, true);
+							case _:
+						}
+					}
+					stack.push({expr: rhs, inLoop: item.inLoop, loopLocals: item.loopLocals});
+					stack.push({expr: lhs, inLoop: item.inLoop, loopLocals: item.loopLocals});
+					continue;
+				case ELocal(v):
+					if (item.inLoop && !item.loopLocals.exists(v.id)) {
+						carried.set(v.id, true);
+					}
+					continue;
+				case _:
+			}
+			final children = childrenOf(node);
+			var ci = children.length - 1;
+			while (ci >= 0) {
+				stack.push({expr: children[ci], inLoop: item.inLoop, loopLocals: item.loopLocals});
+				ci = ci - 1;
+			}
+		}
+		return carried;
+	}
+
+	/**
+	 * Computes branch-local last-use variable IDs for mutually exclusive
+	 * `if` / `match` (`ESwitch`) branches where a local is not live after the branch.
+	 */
+	public static function computeBranchLocalLastUseIds(
+		branchExpr:IrExpr,
+		stmtIdx:Int,
+		lastMentionMap:IntMap<Int>,
+		blockLocalSet:IntMap<Bool>,
+		isCopy:IrType->Bool,
+		stripWrap:IrExpr->IrExpr
+	):Array<Int> {
+		final out:Array<Int> = [];
+		final seen = new IntMap<Bool>();
+		final unwrapped = stripWrap(branchExpr);
+		final branches:Array<IrExpr> = [];
+		switch (unwrapped.kind) {
+			case EIf(_, thenBranch, elseBranch):
+				branches.push(thenBranch);
+				if (elseBranch != null) {
+					branches.push(elseBranch);
+				}
+			case ESwitch(_, cases, defaultBody, _):
+				for (c in cases) {
+					branches.push(c.body);
+				}
+				if (defaultBody != null) {
+					branches.push(defaultBody);
+				}
+			case _:
+				return out;
+		}
+		for (br in branches) {
+			final stack:Array<IrExpr> = [br];
+			while (stack.length > 0) {
+				final node = stripWrap(stack.pop());
+				switch (node.kind) {
+					case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_):
+						continue;
+					case ELocal(v):
+						if (blockLocalSet.exists(v.id) && !isCopy(v.ty)) {
+							final lastIdx = lastMentionMap.exists(v.id) ? lastMentionMap.get(v.id) : -1;
+							if (lastIdx == stmtIdx) {
+								pushUniqueInt(out, seen, v.id);
+							}
+						}
+						continue;
+					case _:
+				}
+				final children = childrenOf(node);
+				var ci = children.length - 1;
+				while (ci >= 0) {
+					stack.push(children[ci]);
+					ci = ci - 1;
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Computes Perceus RC lifecycle decisions for `stmts[stmtIdx]` using O(1)
+	 * `haxe.ds.IntMap` tables for lookup and deduplication:
 	 * - `lastUseMoveIds`: non-copy locals moved via `move_local` (0x2E) at their single last use
 	 * - `dropLocalIds`: non-copy locals released via `drop_local` (0x25) with post-statement release
 	 *   semantics (emitted once at the exact statement `lastIdx == stmtIdx` where the local dies,
@@ -802,7 +994,9 @@ class LivenessMove {
 		isCopy:IrType->Bool,
 		stripWrap:IrExpr->IrExpr,
 		?priorMovedIds:Array<Int>,
-		?precomputedLastMention:Array<IntIntEntry>
+		?precomputedLastMention:Array<IntIntEntry>,
+		?precomputedLastMentionMap:IntMap<Int>,
+		?inLoopBody:Bool
 	):LivenessLifecycleResult {
 		final result:LivenessLifecycleResult = {
 			lastUseMoveIds: [],
@@ -815,23 +1009,57 @@ class LivenessMove {
 			return result;
 		}
 
-		final lastMention = precomputedLastMention != null
-			? precomputedLastMention
-			: computeLastMentionIndices(stmts, stripWrap);
-		final blockLocalIds:Array<Int> = [];
-		for (v in blockLocals) {
-			blockLocalIds.push(v.id);
+		final lastMentionMap = new IntMap<Int>();
+		if (precomputedLastMentionMap != null) {
+			for (k in precomputedLastMentionMap.keys()) {
+				final v = precomputedLastMentionMap.get(k);
+				if (v != null) {
+					lastMentionMap.set(k, v);
+				}
+			}
+		} else if (precomputedLastMention != null) {
+			for (entry in precomputedLastMention) {
+				lastMentionMap.set(entry.key, entry.value);
+			}
+		} else {
+			final computed = computeLastMentionMap(stmts, stripWrap);
+			for (k in computed.keys()) {
+				final v = computed.get(k);
+				if (v != null) {
+					lastMentionMap.set(k, v);
+				}
+			}
 		}
+
+		final blockLocalSet = new IntMap<Bool>();
+		for (v in blockLocals) {
+			blockLocalSet.set(v.id, true);
+		}
+		final deferSet = new IntMap<Bool>();
+		collectIdsIntoMap(deferCapturedIds, deferSet);
+		final flowSet = new IntMap<Bool>();
+		collectIdsIntoMap(flowLiveIds, flowSet);
+		final movedBeforeSet = new IntMap<Bool>();
+		if (priorMovedIds != null) {
+			collectIdsIntoMap(priorMovedIds, movedBeforeSet);
+		}
+
+		final moveSeen = new IntMap<Bool>();
+		final dropSeen = new IntMap<Bool>();
+		final deferSeen = new IntMap<Bool>();
+		final flowSeen = new IntMap<Bool>();
+		final uamSeen = new IntMap<Bool>();
+
 		final stmt = stmts[stmtIdx];
 		final unwrappedStmt = stripWrap(stmt);
-		final inLoopOrFn = switch (unwrappedStmt.kind) {
+		final insideLoopOrFn = inLoopBody == true || switch (unwrappedStmt.kind) {
 			case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_): true;
 			case _: false;
 		};
+		final loopCarried = collectLoopCarriedIds(stmts, stripWrap);
 
-		final counts:Array<IntIntEntry> = [];
-		final unsafe:Array<Int> = [];
-		final movedBefore = priorMovedIds != null ? priorMovedIds : [];
+		final counts = new IntMap<Int>();
+		final unsafe = new IntMap<Bool>();
 		final stack:Array<{expr:IrExpr, inNestedControl:Bool}> = [{expr: stmt, inNestedControl: false}];
 		while (stack.length > 0) {
 			final item = stack.pop();
@@ -847,15 +1075,14 @@ class LivenessMove {
 					}
 					continue;
 				case ELocal(v):
-					if (movedBefore.indexOf(v.id) >= 0 && result.useAfterMoveIds.indexOf(v.id) < 0) {
-						result.useAfterMoveIds.push(v.id);
+					if (movedBeforeSet.exists(v.id)) {
+						pushUniqueInt(result.useAfterMoveIds, uamSeen, v.id);
 					}
 					if (inNestedControl) {
-						if (unsafe.indexOf(v.id) < 0) {
-							unsafe.push(v.id);
-						}
-					} else if (blockLocalIds.indexOf(v.id) >= 0 && !isCopy(v.ty)) {
-						incrementInt(counts, v.id);
+						unsafe.set(v.id, true);
+					} else if (blockLocalSet.exists(v.id) && !isCopy(v.ty)) {
+						final prev = counts.exists(v.id) ? counts.get(v.id) : 0;
+						counts.set(v.id, prev + 1);
 					}
 					continue;
 				case _:
@@ -868,28 +1095,22 @@ class LivenessMove {
 			}
 		}
 
-		if (!inLoopOrFn) {
-			for (entry in counts) {
-				final id = entry.key;
-				final lastIdx = lookupInt(lastMention, id, -1);
-				if (lastIdx > stmtIdx || entry.value != 1 || unsafe.indexOf(id) >= 0) {
+		if (!insideLoopOrFn) {
+			for (id in counts.keys()) {
+				final count = counts.get(id);
+				final lastIdx = lastMentionMap.exists(id) ? lastMentionMap.get(id) : -1;
+				if (lastIdx > stmtIdx || count != 1 || unsafe.exists(id) || loopCarried.exists(id)) {
 					continue;
 				}
-				if (deferCapturedIds.indexOf(id) >= 0) {
-					if (result.preservedDeferIds.indexOf(id) < 0) {
-						result.preservedDeferIds.push(id);
-					}
+				if (deferSet.exists(id)) {
+					pushUniqueInt(result.preservedDeferIds, deferSeen, id);
 					continue;
 				}
-				if (flowLiveIds.indexOf(id) >= 0) {
-					if (result.preservedFlowIds.indexOf(id) < 0) {
-						result.preservedFlowIds.push(id);
-					}
+				if (flowSet.exists(id)) {
+					pushUniqueInt(result.preservedFlowIds, flowSeen, id);
 					continue;
 				}
-				if (result.lastUseMoveIds.indexOf(id) < 0) {
-					result.lastUseMoveIds.push(id);
-				}
+				pushUniqueInt(result.lastUseMoveIds, moveSeen, id);
 			}
 		}
 
@@ -898,22 +1119,21 @@ class LivenessMove {
 				continue;
 			}
 			final id = v.id;
-			final lastIdx = lookupInt(lastMention, id, -1);
-			if (lastIdx == stmtIdx && movedBefore.indexOf(id) < 0) {
-				if (deferCapturedIds.indexOf(id) >= 0) {
-					if (result.preservedDeferIds.indexOf(id) < 0) {
-						result.preservedDeferIds.push(id);
-					}
+			if (insideLoopOrFn && loopCarried.exists(id)) {
+				continue;
+			}
+			final lastIdx = lastMentionMap.exists(id) ? lastMentionMap.get(id) : -1;
+			if (lastIdx == stmtIdx && !movedBeforeSet.exists(id)) {
+				if (deferSet.exists(id)) {
+					pushUniqueInt(result.preservedDeferIds, deferSeen, id);
 					continue;
 				}
-				if (flowLiveIds.indexOf(id) >= 0) {
-					if (result.preservedFlowIds.indexOf(id) < 0) {
-						result.preservedFlowIds.push(id);
-					}
+				if (flowSet.exists(id)) {
+					pushUniqueInt(result.preservedFlowIds, flowSeen, id);
 					continue;
 				}
-				if (result.lastUseMoveIds.indexOf(id) < 0 && result.dropLocalIds.indexOf(id) < 0) {
-					result.dropLocalIds.push(id);
+				if (!moveSeen.exists(id)) {
+					pushUniqueInt(result.dropLocalIds, dropSeen, id);
 				}
 			}
 		}
