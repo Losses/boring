@@ -345,7 +345,7 @@ class RustCompiler {
 			addUnique(allShimsUsed, "std.Test");
 		}
 		var hasStdProcess = modPaths.indexOf("std/process") >= 0;
-		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink, hasStdProcess);
+		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink, hasStdProcess, isF32);
 
 		var testOut = ctx.definedValue("rust-test-output");
 		var splitTestCrates = testOut != null && testOut != "" && testModules.length > 0;
@@ -549,7 +549,8 @@ path = "' + tmRel + '.rs"
 			libLines.push("    pub fn bytes_of_string(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }");
 			libLines.push("    pub fn bytes_get_string(b: &[u8], pos: i32, len: i32) -> String { let s = pos.max(0) as usize; let e = s.saturating_add(len.max(0) as usize).min(b.len()); String::from_utf8_lossy(&b[s..e]).into_owned() }");
 			libLines.push("    pub fn parse_int(s: &str) -> Option<i32> { let t = s.trim(); if t.is_empty() { return None; } let (neg, rest) = if let Some(r) = t.strip_prefix(\'-\') { (true, r) } else if let Some(r) = t.strip_prefix(\'+\') { (false, r) } else { (false, t) }; if let Some(hex) = rest.strip_prefix(\"0x\").or_else(|| rest.strip_prefix(\"0X\")) { if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; } if neg { let mag = u32::from_str_radix(hex, 16).ok()?; if mag == 0x8000_0000 { return Some(i32::MIN); } if mag > 0x7FFF_FFFF { return None; } return Some(-(mag as i32)); } else { let mag = u32::from_str_radix(hex, 16).ok()?; if mag > 0x7FFF_FFFF { return None; } return Some(mag as i32); } } if !rest.bytes().all(|b| b.is_ascii_digit()) { return None; } t.parse::<i32>().ok() }");
-			libLines.push("    pub fn parse_float(s: &str) -> f64 { let t = s.trim_matches(|c: char| matches!(c, \' \' | \'\\t\' | \'\\n\' | \'\\r\' | \'\\x0b\' | \'\\x0c\')); if t.is_empty() { return f64::NAN; } let b = t.as_bytes(); let mut i = 0; if i < b.len() && (b[i] == b\'+\' || b[i] == b\'-\') { i += 1; } let mut digits = 0; while i < b.len() && b[i].is_ascii_digit() { i += 1; digits += 1; } if i < b.len() && b[i] == b\'.\' { i += 1; while i < b.len() && b[i].is_ascii_digit() { i += 1; digits += 1; } } if digits == 0 { return f64::NAN; } if i < b.len() && (b[i] == b\'e\' || b[i] == b\'E\') { i += 1; if i < b.len() && (b[i] == b\'+\' || b[i] == b\'-\') { i += 1; } let mut ed = 0; while i < b.len() && b[i].is_ascii_digit() { i += 1; ed += 1; } if ed == 0 { return f64::NAN; } } if i != b.len() { return f64::NAN; } t.parse::<f64>().unwrap_or(f64::NAN) }");
+			var rtFloatEarly = isF32 ? "f32" : "f64";
+			libLines.push("    pub fn parse_float(s: &str) -> " + rtFloatEarly + " { let t = s.trim_matches(|c: char| matches!(c, \' \' | \'\\t\' | \'\\n\' | \'\\r\' | \'\\x0b\' | \'\\x0c\')); if t.is_empty() { return " + rtFloatEarly + "::NAN; } let b = t.as_bytes(); let mut i = 0; if i < b.len() && (b[i] == b\'+\' || b[i] == b\'-\') { i += 1; } let mut digits = 0; while i < b.len() && b[i].is_ascii_digit() { i += 1; digits += 1; } if i < b.len() && b[i] == b\'.\' { i += 1; while i < b.len() && b[i].is_ascii_digit() { i += 1; digits += 1; } } if digits == 0 { return " + rtFloatEarly + "::NAN; } if i < b.len() && (b[i] == b\'e\' || b[i] == b\'E\') { i += 1; if i < b.len() && (b[i] == b\'+\' || b[i] == b\'-\') { i += 1; } let mut ed = 0; while i < b.len() && b[i].is_ascii_digit() { i += 1; ed += 1; } if ed == 0 { return " + rtFloatEarly + "::NAN; } } if i != b.len() { return " + rtFloatEarly + "::NAN; } t.parse::<" + rtFloatEarly + ">().unwrap_or(" + rtFloatEarly + "::NAN) }");
 			libLines.push("    pub fn array_slice<T: Clone>(a: &[T], pos: i32, end: i32) -> Vec<T> { let l = a.len() as i32; let s = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) }; let e = if end < 0 { (l + end).clamp(0, l) } else { end.clamp(0, l) }; let e = e.max(s); a[s as usize..e as usize].to_vec() }");
 			libLines.push("    pub fn array_insert<T>(a: &mut Vec<T>, pos: i32, x: T) { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; a.insert(p, x); }");
 			libLines.push("    pub fn array_index_of<T: PartialEq>(a: &[T], x: T) -> i32 { a.iter().position(|it| *it == x).map(|i| i as i32).unwrap_or(-1) }");
@@ -573,8 +574,9 @@ path = "' + tmRel + '.rs"
 			libLines.push("    pub fn str_substr_from(s: &str, pos: i32) -> String { let ulen = s.encode_utf16().count() as i32; let start = if pos < 0 { (ulen + pos).clamp(0, ulen) } else { pos.clamp(0, ulen) }; str_substring_view(s, start, ulen).to_string() }");
 			libLines.push("    pub fn str_split(s: &str, delim: &str) -> Vec<String> { if delim.is_empty() { return s.encode_utf16().map(|u| char::from_u32(u as u32).unwrap_or(\'\\u{FFFD}\').to_string()).collect(); } s.split(delim).map(|p| p.to_string()).collect() }");
 			libLines.push("    pub fn str_last_index_of(s: &str, sub: &str) -> i32 { s.rfind(sub).map(|i| i as i32).unwrap_or(-1) }");
-			libLines.push("    pub fn math_min(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { f64::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 } } else if a < b { a } else { b } }");
-			libLines.push("    pub fn math_max(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { f64::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_positive() || b.is_sign_positive() { 0.0 } else { -0.0 } } else if a > b { a } else { b } }");
+			var rtFloat = isF32 ? "f32" : "f64";
+			libLines.push("    pub fn math_min(a: " + rtFloat + ", b: " + rtFloat + ") -> " + rtFloat + " { if a.is_nan() || b.is_nan() { " + rtFloat + "::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 } } else if a < b { a } else { b } }");
+			libLines.push("    pub fn math_max(a: " + rtFloat + ", b: " + rtFloat + ") -> " + rtFloat + " { if a.is_nan() || b.is_nan() { " + rtFloat + "::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_positive() || b.is_sign_positive() { 0.0 } else { -0.0 } } else if a > b { a } else { b } }");
 			libLines.push("    pub fn fmt_float(v: f64) -> String { if v == 0.0 { return \"0\".to_string(); } if v.is_nan() { return \"NaN\".to_string(); } if v.is_infinite() { return if v.is_sign_positive() { \"Infinity\" } else { \"-Infinity\" }.to_string(); } let abs = v.abs(); if abs >= 1e21 || abs < 1e-6 { let raw = format!(\"{:e}\", v); if let Some((m, e)) = raw.split_once(\'e\') { if e.starts_with(\'-\') { return format!(\"{}e{}\", m, e); } return format!(\"{}e+{}\", m, e); } return raw; } v.to_string() }");
 			libLines.push("    pub fn fmt_slice<T: std::fmt::Display>(items: &[T]) -> String { let mut out = String::from(\"[\"); for (i, x) in items.iter().enumerate() { if i > 0 { out.push_str(\", \"); } out.push_str(&x.to_string()); } out.push(\']\'); out }");
 			libLines.push("    pub fn fmt_slice2<T: std::fmt::Display>(items: &[Vec<T>]) -> String { let mut out = String::from(\"[\"); for (i, x) in items.iter().enumerate() { if i > 0 { out.push_str(\", \"); } out.push_str(&fmt_slice(x)); } out.push(\']\'); out }");
@@ -607,8 +609,8 @@ path = "' + tmRel + '.rs"
 			libLines.push("    impl Test {");
 			libLines.push("        pub fn equals<T: PartialEq>(expected: T, actual: T) { assert!(actual == expected, \"values not equal\"); }");
 			libLines.push("        pub fn equals_msg<T: PartialEq>(expected: T, actual: T, msg: String) { assert!(actual == expected, \"{}\", msg); }");
-			libLines.push("        pub fn equals_float(expected: f64, actual: f64, tolerance: f64) { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
-			libLines.push("        pub fn equals_float_msg(expected: f64, actual: f64, tolerance: f64, msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float(expected: " + rtFloat + ", actual: " + rtFloat + ", tolerance: " + rtFloat + ") { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float_msg(expected: " + rtFloat + ", actual: " + rtFloat + ", tolerance: " + rtFloat + ", msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
 			libLines.push("        pub fn ok(cond: bool, msg: String) { assert!(cond, \"{}\", msg); }");
 			libLines.push("        pub fn expect_err<T, E>(res: Result<T, E>) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"expected Err, got Ok\") } }");
 			libLines.push("        pub fn expect_err_msg<T, E>(res: Result<T, E>, msg: String) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"{}\", msg) } }");
@@ -1188,7 +1190,7 @@ path = "' + tmRel + '.rs"
 		}
 	}
 
-	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink, hasStdProcess:Bool = true):Array<String> {
+	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink, hasStdProcess:Bool = true, isF32:Bool = false):Array<String> {
 		var emitted:Array<String> = [];
 		if (shimsUsed.length == 0) {
 			return emitted;
@@ -1212,7 +1214,16 @@ path = "' + tmRel + '.rs"
 					addUnique(emitted, "sha256");
 				case "haxe.io.FPHelper":
 					writeUStringShim(sink, emitted);
-					sink.write("src/runtime/fp_helper.rs", wrapShim(RustRuntime.FP_HELPER_SOURCE));
+					var fpSrc = RustRuntime.FP_HELPER_SOURCE;
+					if (isF32) {
+						fpSrc = StringTools.replace(fpSrc, "pub fn float_to_i32(v: f64) -> i32 {\n        (v as f32).to_bits() as i32", "pub fn float_to_i32(v: f32) -> i32 {\n        v.to_bits() as i32");
+						fpSrc = StringTools.replace(fpSrc, "pub fn i32_to_float(v: i32) -> f64 {\n        f32::from_bits(v as u32) as f64", "pub fn i32_to_float(v: i32) -> f32 {\n        f32::from_bits(v as u32)");
+						fpSrc = StringTools.replace(fpSrc, "pub fn i64_to_double(low: u32, high: u32) -> f64 {", "pub fn i64_to_double(low: u32, high: u32) -> f32 {");
+						fpSrc = StringTools.replace(fpSrc, "f64::from_bits(bits)\n    }\n\n    pub fn double_to_i64(v: f64) -> i64 {", "f64::from_bits(bits) as f32\n    }\n\n    pub fn double_to_i64(v: f32) -> i64 {");
+						fpSrc = StringTools.replace(fpSrc, "v.to_bits() as i64", "(v as f64).to_bits() as i64");
+						fpSrc = StringTools.replace(fpSrc, "Self::double_to_i64(v as f64)", "Self::double_to_i64(v)");
+					}
+					sink.write("src/runtime/fp_helper.rs", wrapShim(fpSrc));
 					addUnique(emitted, "fp_helper");
 				case "std.Console":
 					writeUStringShim(sink, emitted);

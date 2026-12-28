@@ -1303,8 +1303,8 @@ class RustCallNormalizePass {
 		var panicExpr = switch (innerTy) {
 			case TTyScalar(TSString):
 				CoreAst.mkExpr(EExt(REPathCall(["String", "new"], [])), innerTy, sp);
-			case TTyFloat(_, _):
-				CoreAst.mkExpr(ELit(TLFloat("0.0", 64)), innerTy, sp);
+			case TTyFloat(bits, _):
+				CoreAst.mkExpr(ELit(TLFloat("0.0", bits)), innerTy, sp);
 			case _:
 				CoreAst.mkExpr(
 					EExt(REPathCall(["panic!"], [CoreAst.mkExpr(ELit(TLString("unexpected None")), TTyScalar(TSString), sp)])),

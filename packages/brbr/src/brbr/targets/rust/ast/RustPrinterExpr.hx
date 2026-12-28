@@ -42,7 +42,14 @@ class RustPrinterExpr {
 		}
 		switch (expr.kind) {
 			case ECall(TCTFreeFunc("Some", _), [a0]) if (((expr.ty != null && (switch (expr.ty) { case TTyNullable(TTyFloat(_, _)): true; case _: false; })) || (currentFnRetTy != null && (switch (currentFnRetTy) { case TTyNullable(TTyFloat(_, _)): true; case _: false; }))) && a0.ty != null && (switch (a0.ty) { case TTyScalar(TSInt32 | TSInt64): true; case _: false; })):
-				return "Some((" + printRootExpr(a0) + ") as f64)";
+				var optFloatBits = switch (expr.ty) {
+					case TTyNullable(TTyFloat(b, _)): b;
+					case _: switch (currentFnRetTy) {
+						case TTyNullable(TTyFloat(b, _)): b;
+						case _: 64;
+					};
+				};
+				return "Some((" + printRootExpr(a0) + ") as f" + optFloatBits + ")";
 			case ECall(TCTFreeFunc(fnName, _), args) if (args.length == 1 && (fnName == "Some" || fnName == "Ok" || fnName == "Err") && isOwnedLocalStructField(args[0])):
 				return fnName + "(" + printLValueExpr(args[0]) + ")";
 			case _:
@@ -245,13 +252,18 @@ class RustPrinterExpr {
 		return s;
 	}
 
-	static function isF64Type(ty:TType<RustTyExt>):Bool {
-		if (ty == null) return false;
+	static function floatBitsOfType(ty:TType<RustTyExt>):Int {
+		if (ty == null) return 0;
 		return switch (ty) {
-			case TTyFloat(64, _): true;
-			case TTyNamed(_, "f64", _): true;
-			case _: false;
+			case TTyFloat(b, _): b;
+			case TTyNamed(_, "f32", _): 32;
+			case TTyNamed(_, "f64", _): 64;
+			case _: 0;
 		};
+	}
+
+	static function isF64Type(ty:TType<RustTyExt>):Bool {
+		return floatBitsOfType(ty) == 64;
 	}
 
 	static function isIntLit(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
@@ -347,14 +359,19 @@ class RustPrinterExpr {
 					name;
 				}
 			case EQualifiedIdent(qualifier, name):
+				var isF32Expr = switch (expr.ty) {
+					case TTyFloat(32, _) | TTyNullable(TTyFloat(32, _)): true;
+					case _: false;
+				};
+				var fMod = isF32Expr ? "f32" : "f64";
 				if (qualifier == "Math" && name == "NaN") {
-					"f64::NAN";
+					fMod + "::NAN";
 				} else if (qualifier == "Math" && name == "POSITIVE_INFINITY") {
-					"f64::INFINITY";
+					fMod + "::INFINITY";
 				} else if (qualifier == "Math" && name == "NEGATIVE_INFINITY") {
-					"f64::NEG_INFINITY";
+					fMod + "::NEG_INFINITY";
 				} else if (qualifier == "Math" && name == "PI") {
-					"std::f64::consts::PI";
+					"std::" + fMod + "::consts::PI";
 				} else if (qualifier == "SortedTable") {
 					var mapped = switch (name) {
 						case "map_builder" | "mapBuilder": "sorted_table_map_builder";
@@ -588,7 +605,9 @@ class RustPrinterExpr {
 							&& args[0].ty != null
 							&& (switch (args[0].ty) { case TTyFloat(_, _): true; case _: false; });
 						if (isIntLitRecvFloatArg) {
-							"(" + recvStr + " as f64)." + name + "(" + argStrs[0] + ")";
+							var argFBits = floatBitsOfType(args[0].ty);
+							var argFMod = argFBits == 32 ? "f32" : "f64";
+							"(" + recvStr + " as " + argFMod + ")." + name + "(" + argStrs[0] + ")";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyFloat(64, _): true; case _: false; })) {
 							"crate::boring_rt::fmt_float(" + recvStr + ")";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) {
@@ -951,14 +970,18 @@ class RustPrinterExpr {
 							} else if (isArc0 && isVecLit1 && !isVecLit0) {
 								s1 = "std::sync::Arc::from([" + s1.substr(5, s1.length - 6) + "])";
 							}
-							var isFloat0 = (a0.ty != null && switch (a0.ty) { case TTyFloat(_, _): true; case _: false; }) || StringTools.endsWith(s0, "f64");
-							var isFloat1 = (a1.ty != null && switch (a1.ty) { case TTyFloat(_, _): true; case _: false; }) || StringTools.endsWith(s1, "f64");
+							var fBits0 = floatBitsOfType(a0.ty);
+							var fBits1 = floatBitsOfType(a1.ty);
+							var isFloat0 = fBits0 > 0 || StringTools.endsWith(s0, "f64") || StringTools.endsWith(s0, "f32");
+							var isFloat1 = fBits1 > 0 || StringTools.endsWith(s1, "f64") || StringTools.endsWith(s1, "f32");
 							var isInt0 = (a0.ty != null && switch (a0.ty) { case TTyScalar(TSInt32 | TSInt64): true; case _: false; }) || StringTools.endsWith(s0, "as i32");
 							var isInt1 = (a1.ty != null && switch (a1.ty) { case TTyScalar(TSInt32 | TSInt64): true; case _: false; }) || StringTools.endsWith(s1, "as i32");
 							if (isFloat0 && isInt1) {
-								s1 = "(" + s1 + ") as f64";
+								var castMod = (fBits0 == 32 || StringTools.endsWith(s0, "f32")) ? "f32" : "f64";
+								s1 = "(" + s1 + ") as " + castMod;
 							} else if (isFloat1 && isInt0) {
-								s0 = "(" + s0 + ") as f64";
+								var castMod = (fBits1 == 32 || StringTools.endsWith(s1, "f32")) ? "f32" : "f64";
+								s0 = "(" + s0 + ") as " + castMod;
 							}
 							if (StringTools.startsWith(s0, "Some(") && StringTools.endsWith(s0, ")")) {
 								var s1IsShadowedOrNonOpt = (switch (a1.kind) {
@@ -1298,8 +1321,8 @@ class RustPrinterExpr {
 					}
 				}
 				if (isCmpOrArith) {
-					var leftIsF64 = isF64Type(left.ty);
-					var rightIsF64 = isF64Type(right.ty);
+					var leftFBits = floatBitsOfType(left.ty);
+					var rightFBits = floatBitsOfType(right.ty);
 					var leftIsI32 = left.ty != null && switch (left.ty) {
 						case TTyScalar(TSInt32): true;
 						case _: false;
@@ -1308,18 +1331,18 @@ class RustPrinterExpr {
 						case TTyScalar(TSInt32): true;
 						case _: false;
 					};
-					if (leftIsF64 && isIntLit(right)) {
-						rightStr = rightStr + ".0f64";
-					} else if (rightIsF64 && isIntLit(left)) {
-						leftStr = leftStr + ".0f64";
+					if (leftFBits > 0 && isIntLit(right)) {
+						rightStr = rightStr + ".0f" + leftFBits;
+					} else if (rightFBits > 0 && isIntLit(left)) {
+						leftStr = leftStr + ".0f" + rightFBits;
 					} else if (isIntLit(left) && (StringTools.endsWith(rightStr, ".floor()") || StringTools.endsWith(rightStr, ".ceil()") || StringTools.endsWith(rightStr, ".round()"))) {
 						rightStr = "(" + rightStr + ") as i32";
 					} else if (isIntLit(right) && (StringTools.endsWith(leftStr, ".floor()") || StringTools.endsWith(leftStr, ".ceil()") || StringTools.endsWith(leftStr, ".round()"))) {
 						leftStr = "(" + leftStr + ") as i32";
-					} else if (leftIsF64 && rightIsI32) {
-						rightStr = "(" + rightStr + " as f64)";
-					} else if (rightIsF64 && leftIsI32) {
-						leftStr = "(" + leftStr + " as f64)";
+					} else if (leftFBits > 0 && rightIsI32) {
+						rightStr = "(" + rightStr + " as f" + leftFBits + ")";
+					} else if (rightFBits > 0 && leftIsI32) {
+						leftStr = "(" + leftStr + " as f" + rightFBits + ")";
 					}
 				}
 				if (op == TBEq || op == TBNotEq || op == TBGt || op == TBLt || op == TBGtEq || op == TBLtEq) {
@@ -2656,6 +2679,12 @@ class RustPrinterExpr {
 		}
 		if (text == "-Infinity") {
 			return mod + "::NEG_INFINITY";
+		}
+		if (bits == 32) {
+			var parsed = Std.parseFloat(text);
+			if (!Math.isNaN(parsed) && Math.abs(parsed) > 3.4028234663852886e38) {
+				return parsed < 0 ? "f32::NEG_INFINITY" : "f32::INFINITY";
+			}
 		}
 		var hasDotOrExp = false;
 		var i = 0;

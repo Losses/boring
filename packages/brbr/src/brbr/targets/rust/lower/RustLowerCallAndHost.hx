@@ -374,7 +374,13 @@ class RustLowerCallAndHost {
 		};
 		if (unaryMethod != null && args.length == 1) {
 			var a0 = args[0];
-			var f64Ty = TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+			var f64Ty = switch (outTy) {
+				case TTyFloat(b, r): TTyFloat(b, r);
+				case _: switch (a0.ty) {
+					case TTyFloat(b, r): TTyFloat(b, r);
+					case _: TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+				};
+			};
 			var isIntExpr = switch (a0.kind) {
 				case ELit(TLInt(_, _, _)): true;
 				case _: a0.ty != null && switch (a0.ty) {
@@ -418,7 +424,13 @@ class RustLowerCallAndHost {
 					case _: false;
 				};
 				if (outIsFloat) {
-					var f64Ty = TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+					var f64Ty = switch (outTy) {
+						case TTyFloat(b, r): TTyFloat(b, r);
+						case _: switch (a0.ty) {
+							case TTyFloat(b, r): TTyFloat(b, r);
+							case _: TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+						};
+					};
 					var fa0 = switch (a0.ty) {
 						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): CoreAst.mkExpr(ECast(a0, f64Ty, TCNumeric), f64Ty, a0.span);
 						case _: a0;
@@ -431,7 +443,13 @@ class RustLowerCallAndHost {
 				}
 			}
 			if (binaryMethod == "powf" || binaryMethod == "atan2") {
-				var f64Ty = TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+				var f64Ty = switch (outTy) {
+					case TTyFloat(b, r): TTyFloat(b, r);
+					case _: switch (a0.ty) {
+						case TTyFloat(b, r): TTyFloat(b, r);
+						case _: TTyFloat(64, bir.IrTypes.FloatRole.FRNone);
+					};
+				};
 				var isIntExpr = function(ex:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 					return switch (ex.kind) {
 						case ELit(TLInt(_, _, _)): true;

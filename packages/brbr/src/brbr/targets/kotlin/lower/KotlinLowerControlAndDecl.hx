@@ -1371,6 +1371,32 @@ class KotlinLowerControlAndDecl {
 		return false;
 	}
 
+	static function fieldNeedsBoringToString(ty:Null<IrType>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TNull(inner) | TTypeRef(inner):
+				fieldNeedsBoringToString(inner);
+			case TClass(fullName, params) | TAbstract(fullName, params, _) | TInterface(fullName, params):
+				if (fullName == "std.HashMap"
+					|| fullName == "HashMap"
+					|| fullName == "std.SortedMap"
+					|| fullName == "SortedMap"
+					|| fullName == "std.SortedSet"
+					|| fullName == "SortedSet"
+					|| StringTools.endsWith(fullName, ".HashMap")
+					|| StringTools.endsWith(fullName, ".SortedMap")
+					|| StringTools.endsWith(fullName, ".SortedSet")) {
+					true;
+				} else {
+					false;
+				}
+			case _:
+				false;
+		};
+	}
+
 	static function shouldSuppressSynthesizedDataClassToString(
 		isDataClass:Bool,
 		f:IrField,
@@ -1394,6 +1420,9 @@ class KotlinLowerControlAndDecl {
 				switch (fld.kind) {
 					case IFKVar(_, _):
 						if (findComputedGetterOnlyName(cls, fld.name) == null) {
+							if (fieldNeedsBoringToString(fld.ty)) {
+								return false;
+							}
 							storedNames.push(fld.name);
 						}
 					case IFKMethod(_):

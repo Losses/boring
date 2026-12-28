@@ -237,7 +237,7 @@ class SwiftAstPipeline {
 				var body = SwiftPrinterDecl.printFile(f);
 				var modExts = collectAbstractStaticExtensions(prog, function(m:String):Bool {
 					return m == f.moduleName;
-				});
+				}, useF32);
 				if (modExts.length > 0) {
 					body = body + "\n" + modExts.join("\n");
 				}
@@ -2098,7 +2098,7 @@ class SwiftAstPipeline {
 		return lines;
 	}
 
-	static function collectAbstractStaticExtensions(prog:IrProgram, ?includeModule:Null<String->Bool>):Array<String> {
+	static function collectAbstractStaticExtensions(prog:IrProgram, ?includeModule:Null<String->Bool>, useF32:Bool = false):Array<String> {
 		var absNames:Array<String> = [];
 		var mi = 0;
 		while (mi < prog.modules.length) {
@@ -2115,7 +2115,7 @@ class SwiftAstPipeline {
 			mi = mi + 1;
 		}
 		var out:Array<String> = [];
-		var typeLower = new SwiftLowerType();
+		var typeLower = new SwiftLowerType(null, null, useF32);
 		var emitted:Array<String> = [];
 		mi = 0;
 		while (mi < prog.modules.length) {
