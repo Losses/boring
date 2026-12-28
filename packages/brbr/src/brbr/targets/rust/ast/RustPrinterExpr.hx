@@ -2184,13 +2184,13 @@ class RustPrinterExpr {
 					&& switch (segments[2]) {
 						case "bytes_of_string" | "parse_int" | "parse_float"
 							| "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt" | "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split"
-							| "str_last_index_of": true;
+							| "str_last_index_of" | "str_last_index_of_from": true;
 						case _: false;
 					};
 				var isStrRtSecond = segments.length == 3
 					&& segments[0] == "crate"
 					&& segments[1] == "boring_rt"
-					&& segments[2] == "str_last_index_of";
+					&& (segments[2] == "str_last_index_of" || segments[2] == "str_last_index_of_from");
 				var parts:Array<String> = [];
 				for (ai in 0...args.length) {
 					var a = args[ai];

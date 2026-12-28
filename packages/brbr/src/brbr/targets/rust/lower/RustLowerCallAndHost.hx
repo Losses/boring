@@ -542,7 +542,11 @@ class RustLowerCallAndHost {
 						case TTyExt(RTRef(_, _, _)): recvExpr;
 						case _: CoreAst.mkExpr(EExt(RERef(false, recvExpr)), TTyExt(RTRef(false, null, recvExpr.ty)), span);
 					};
-					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_index_of"], [refRecv, needleArg])), outTy, span);
+					if (args.length == 2) {
+						CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_index_of_from"], [refRecv, needleArg, args[1]])), outTy, span);
+					} else {
+						CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_index_of"], [refRecv, needleArg])), outTy, span);
+					}
 				case "split" if (args.length == 1):
 					var delimArg = switch (args[0].kind) {
 						case ELit(TLString(_)): args[0];
@@ -559,7 +563,7 @@ class RustLowerCallAndHost {
 					var fnName = switch (methodName) {
 						case "charAt": "str_char_at";
 						case "charCodeAt": "str_char_code_at";
-						case "lastIndexOf": "str_last_index_of";
+						case "lastIndexOf": args.length >= 2 ? "str_last_index_of_from" : "str_last_index_of";
 						case _: "str_" + methodName;
 					};
 					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", fnName], helperArgs)), outTy, span);

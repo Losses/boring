@@ -2171,7 +2171,19 @@ class RustCallNormalizePass {
 							case EExt(RERef(_, inner)): inner;
 							case _: coerced;
 						};
-						coerced = unwrapOptionExpr(unwrappedArg, effOptInner, a.span);
+						var fallbackExpr = lowerDefaultExpr(ps.defaultExpr, u.inner, a.span);
+						if (fallbackExpr != null) {
+							var clonedSubj = switch (unwrappedArg.kind) {
+								case EExt(REClone(_)): unwrappedArg;
+								case _: CoreAst.mkExpr(EExt(REClone(unwrappedArg)), TTyNullable(effOptInner), a.span);
+							};
+							coerced = CoreAst.mkExpr(EExt(REMatchArm(clonedSubj, [
+								{pat: PEnum("Option", "Some", [PBind("__opt_val", false)]), guard: null, value: CoreAst.mkExpr(EIdent("__opt_val"), effOptInner, a.span)},
+								{pat: PWildcard, guard: null, value: fallbackExpr}
+							])), effOptInner, a.span);
+						} else {
+							coerced = unwrapOptionExpr(unwrappedArg, effOptInner, a.span);
+						}
 					}
 					var alreadyRef = switch (coerced.kind) {
 						case EExt(RERef(_, _)): true;
