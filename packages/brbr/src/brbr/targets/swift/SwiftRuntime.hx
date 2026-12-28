@@ -1421,20 +1421,162 @@ public func withoutDirectory(_ path: String) -> String {
 @inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }
 @_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }
 
+private func boringTrimAsciiWhitespace(_ text: String) -> Substring {
+  let units = text.utf8
+  var start = units.startIndex
+  while start < units.endIndex {
+    let b = units[start]
+    if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 {
+      start = units.index(after: start)
+    } else {
+      break
+    }
+  }
+  var end = units.endIndex
+  while end > start {
+    let prev = units.index(before: end)
+    let b = units[prev]
+    if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 {
+      end = prev
+    } else {
+      break
+    }
+  }
+  return text[start..<end]
+}
+public func boringToString(_ value: Double) -> String { return boringFormatFloat(value) }
+public func boringToString(_ value: Float) -> String { return boringFormatFloat(Double(value)) }
+public func boringToString(_ value: Double?) -> String { guard let v = value else { return "null" }; return boringFormatFloat(v) }
+public func boringToString(_ value: Float?) -> String { guard let v = value else { return "null" }; return boringFormatFloat(Double(v)) }
+public func boringToString(_ value: String) -> String { return value }
+public func boringToString(_ value: String?) -> String { return value ?? "null" }
+public func boringToString(_ value: Bool) -> String { return value ? "true" : "false" }
+public func boringToString<T>(_ value: [T]) -> String {
+  var out = "["
+  var i = 0
+  let n = value.count
+  while i < n {
+    if i > 0 { out.append(", ") }
+    out.append(boringToString(value[i]))
+    i += 1
+  }
+  out.append("]")
+  return out
+}
+public func boringToString<T>(_ value: T?) -> String {
+  guard let v = value else { return "null" }
+  return boringToString(v)
+}
 public func boringToString<T>(_ value: T) -> String {
   if let d = value as? Double { return boringFormatFloat(d) }
   if let f = value as? Float { return boringFormatFloat(Double(f)) }
+  if let b = value as? Bool { return b ? "true" : "false" }
+  if let s = value as? String { return s }
+  if let arr = value as? [Any] {
+    var out = "["
+    var i = 0
+    let n = arr.count
+    while i < n {
+      if i > 0 { out.append(", ") }
+      out.append(boringToString(arr[i]))
+      i += 1
+    }
+    out.append("]")
+    return out
+  }
+  let mirror = Mirror(reflecting: value)
+  if mirror.displayStyle == .optional {
+    if let child = mirror.children.first {
+      return boringToString(child.value)
+    }
+    return "null"
+  }
+  if mirror.displayStyle == .collection {
+    var out = "["
+    var first = true
+    for child in mirror.children {
+      if !first { out.append(", ") }
+      first = false
+      out.append(boringToString(child.value))
+    }
+    out.append("]")
+    return out
+  }
   return String(describing: value)
 }
 public func boringParseInt(_ text: String) -> Int32? {
-  let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-  if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X") {
-    return Int32(trimmed.dropFirst(2), radix: 16)
+  let trimmed = boringTrimAsciiWhitespace(text)
+  if trimmed.isEmpty { return nil }
+  let bytes = Array(trimmed.utf8)
+  var i = 0
+  var negative = false
+  if bytes[0] == 43 { // plus
+    i = 1
+  } else if bytes[0] == 45 { // minus
+    negative = true
+    i = 1
   }
-  return Int32(trimmed)
+  if i >= bytes.count { return nil }
+  var radix: Int64 = 10
+  if i + 1 < bytes.count && bytes[i] == 48 && (bytes[i + 1] == 120 || bytes[i + 1] == 88) {
+    radix = 16
+    i += 2
+  }
+  if i >= bytes.count { return nil }
+  let limit: Int64 = negative ? 2147483648 : 2147483647
+  var acc: Int64 = 0
+  while i < bytes.count {
+    let b = bytes[i]
+    let d: Int64
+    if b >= 48 && b <= 57 {
+      d = Int64(b - 48)
+    } else if radix == 16 && b >= 97 && b <= 102 {
+      d = Int64(b - 87)
+    } else if radix == 16 && b >= 65 && b <= 70 {
+      d = Int64(b - 55)
+    } else {
+      return nil
+    }
+    if acc > (limit - d) / radix { return nil }
+    acc = acc * radix + d
+    i += 1
+  }
+  return negative ? Int32(truncatingIfNeeded: -acc) : Int32(acc)
 }
 public func boringParseFloat(_ text: String) -> Double {
-  return Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan
+  let trimmed = boringTrimAsciiWhitespace(text)
+  if trimmed.isEmpty { return .nan }
+  let bytes = Array(trimmed.utf8)
+  var i = 0
+  if bytes[i] == 43 || bytes[i] == 45 { i += 1 }
+  if i >= bytes.count { return .nan }
+  var intDigits = 0
+  while i < bytes.count && bytes[i] >= 48 && bytes[i] <= 57 {
+    intDigits += 1
+    i += 1
+  }
+  var fracDigits = 0
+  if i < bytes.count && bytes[i] == 46 { // dot
+    i += 1
+    while i < bytes.count && bytes[i] >= 48 && bytes[i] <= 57 {
+      fracDigits += 1
+      i += 1
+    }
+  }
+  if intDigits == 0 && fracDigits == 0 { return .nan }
+  if i < bytes.count && (bytes[i] == 101 || bytes[i] == 69) { // exponent
+    i += 1
+    if i < bytes.count && (bytes[i] == 43 || bytes[i] == 45) { i += 1 }
+    var expDigits = 0
+    while i < bytes.count && bytes[i] >= 48 && bytes[i] <= 57 {
+      expDigits += 1
+      i += 1
+    }
+    if expDigits == 0 { return .nan }
+  }
+  if i != bytes.count { return .nan }
+  guard let parsed = Double(trimmed), parsed.isFinite else { return .nan }
+  return parsed
 }
 public func boringFormatFloat(_ value: Double) -> String {
     if value.isNaN { return "NaN" }
@@ -1604,8 +1746,13 @@ public enum SortedTable {
 		if (useF32) {
 			src = StringTools.replace(
 				src,
-				"public func boringParseFloat(_ text: String) -> Double {\n  return Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan\n}",
-				"public func boringParseFloat(_ text: String) -> Float {\n  return Float(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan\n}"
+				"public func boringParseFloat(_ text: String) -> Double {",
+				"public func boringParseFloat(_ text: String) -> Float {"
+			);
+			src = StringTools.replace(
+				src,
+				"guard let parsed = Double(trimmed), parsed.isFinite else { return .nan }", 
+				"guard let parsed = Float(trimmed), parsed.isFinite else { return .nan }"
 			);
 		}
 		return src;

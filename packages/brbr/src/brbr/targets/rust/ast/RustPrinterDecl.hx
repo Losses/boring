@@ -1419,15 +1419,6 @@ class RustPrinterDecl {
 						} else {
 							w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
 						}
-						if (StringTools.endsWith(name, "_INSTANCE") && initStr == tyStr + "::new()" && emptyStructs.exists(tyStr)) {
-							w.newline();
-							w.writeln("impl " + tyStr + " {");
-							w.indent();
-							w.writeln("#[allow(non_upper_case_globals)]");
-							w.writeln("pub const instance: Self = Self {};");
-							w.dedent();
-							w.writeln("}");
-						}
 					case RSMThreadAffine:
 						w.writeln("thread_local! {");
 						w.indent();

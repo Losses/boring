@@ -283,7 +283,7 @@ class PolicyQueries {
 			case TClass(fullName, params):
 				if (fullName == "String") {
 					IsString;
-				} else if (fullName == "Array" && params.length == 1) {
+				} else if ((fullName == "Array" || fullName == "std.ReadOnlyArray") && params.length == 1) {
 					IsArray(params[0]);
 				} else if (fullName == "std.SortedSet" && params.length == 1) {
 					IsSortedSet(params[0]);
