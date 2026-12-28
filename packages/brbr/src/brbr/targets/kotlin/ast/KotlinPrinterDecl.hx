@@ -26,14 +26,25 @@ class KotlinPrinterDecl {
 			w.requireImport(imp);
 		}
 		var hasTestSuite = false;
+		var hasValueClass = false;
 		for (d in file.decls) {
 			switch (d) {
 				case DTestSuite(_, _, _, cases, _):
 					if (cases.length > 0) {
 						hasTestSuite = true;
 					}
+				case DExt(KDValueClass(_, _, _, _, _)):
+					hasValueClass = true;
 				case _:
 			}
+		}
+		if (hasValueClass) {
+			w.requireImport({
+				kind: TIKNamed([{name: "JvmInline", alias: null}]),
+				canonicalPath: "kotlin.jvm",
+				sortKey: "kotlin.jvm",
+				isTestOnly: false
+			});
 		}
 		var hasConflictingTestImport = false;
 		for (imp in file.imports) {
