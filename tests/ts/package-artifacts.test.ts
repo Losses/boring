@@ -226,7 +226,7 @@ describe("package artifact emission", () => {
       expect(crateTopLevel).toEqual(["boring-codec-gen-0.1.0"]);
       expect(crateEntries.every(entry => entry.startsWith("boring-codec-gen-0.1.0/"))).toBe(true);
       expect(crateEntries).toContain("boring-codec-gen-0.1.0/Cargo.toml");
-      expect(crateEntries).toContain("boring-codec-gen-0.1.0/lib.rs");
+      expect(crateEntries).toContain("boring-codec-gen-0.1.0/src/lib.rs");
       expect(crateEntries).not.toContain("_GeneratedFiles.txt");
       for(const entry of crateEntries) {
         expect(entry.startsWith("/")).toBe(false);

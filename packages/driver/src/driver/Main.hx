@@ -909,9 +909,11 @@ class Main {
                 final extraDefs = dependencyDefines(project, bundle, pack);
                 extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));
                 final packageTsc = pack && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
+                final packageKotlinc = pack && bundle.target == "kotlin" && bundle.mavenPublication == null && !bundle.kmpPublication
+                    ? resolvePackTool("BORING_PACKAGE_KOTLINC", "kotlinc", bundle) : null;
                 final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrTool.command,
                     brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs, packageTsc,
-                        bundle.hasTests ? genTests : null)), [], null);
+                        bundle.hasTests ? genTests : null, packageKotlinc)), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
                 final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);

@@ -57,8 +57,12 @@ class TsPrinterExpr {
 			parentUnOp,
 			childUnOp
 		);
+		var needsIntLitReceiverParen = side == PSReceiver && switch (expr.kind) {
+			case ELit(TLInt(_, _, _)): true;
+			case _: false;
+		};
 		var text = printExprInner(expr, writer);
-		if (wrap) {
+		if (wrap || needsIntLitReceiverParen) {
 			return "(" + text + ")";
 		}
 		return text;
