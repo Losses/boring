@@ -1625,7 +1625,7 @@ class TsLowerControlAndDecl {
 								};
 								var isWild = switch (innerVal.kind) {
 									case EConst(ICNull): true;
-									case ELocal(lv): lv.name == "_";
+									case ELocal(lv): lv.name == "_" || (enumTargetTy != null && !isEnumCtorName(ctx.view, enumTargetTy, lv.name));
 									case _: false;
 								};
 								if (isWild) {
@@ -2281,7 +2281,7 @@ class TsLowerControlAndDecl {
 						};
 						var isWildcard = switch (innerVal.kind) {
 							case EConst(ICNull): true;
-							case ELocal(lv): lv.name == "_";
+							case ELocal(lv): lv.name == "_" || (enumTargetTy != null && !isEnumCtorName(ctx.view, enumTargetTy, lv.name));
 							case _: false;
 						};
 						if (isWildcard) {
@@ -2979,6 +2979,31 @@ class TsLowerControlAndDecl {
 			case _:
 				false;
 		};
+	}
+
+	static function isEnumCtorName(view:IrView, enumTy:IrType, name:String):Bool {
+		var enumName:Null<String> = switch (enumTy) {
+			case TEnum(fn, _): fn;
+			case TNull(inner):
+				switch (inner) {
+					case TEnum(fn, _): fn;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (enumName == null) {
+			return false;
+		}
+		var en = view.getEnum(enumName);
+		if (en == null) {
+			return true;
+		}
+		for (ctor in en.ctors) {
+			if (ctor.name == name) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	static function resolveEnumCtorNameByIndex(view:IrView, enumTy:IrType, idx:Int):Null<String> {

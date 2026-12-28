@@ -429,7 +429,14 @@ class PackageArtifacts {
 		return out;
 	}
 
+	static final PACKAGE_TEST_IMPORT = ~/from "[^"]+\/test"/;
+
 	static function importsPath(fromPath:String, content:String, targetPath:String):Bool {
+		if (targetPath == "test.ts" || StringTools.endsWith(targetPath, "/test.ts")) {
+			if (PACKAGE_TEST_IMPORT.match(content)) {
+				return true;
+			}
+		}
 		final spec = relativeSpecifier(haxe.io.Path.directory(fromPath), targetPath);
 		if (content.indexOf('from "' + spec + '"') >= 0) {
 			return true;

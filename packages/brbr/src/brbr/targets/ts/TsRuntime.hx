@@ -1290,9 +1290,9 @@ export function boringSha256(data: Uint8Array): Uint8Array {
     **/
     public static final SORTED_TABLE_SOURCE = '
 export class SortedMapTable<K, V> {
-  protected readonly keys: K[];
-  protected readonly values: V[];
-  protected readonly compare: SortedTableCompare<K>;
+  readonly keys: K[];
+  readonly values: V[];
+  readonly compare: SortedTableCompare<K>;
 
   constructor(keys: K[], values: V[], compare: SortedTableCompare<K> = compareSortedKeys) {
     this.keys = keys;
@@ -1344,7 +1344,7 @@ export class SortedMapTable<K, V> {
     return out + "}";
   }
 
-  private locate(key: K): number {
+  locate(key: K): number {
     const keys = this.keys;
     const cmp = this.compare;
     let low = 0;
@@ -1646,8 +1646,8 @@ export class SortedMapTableBuilder<K, V> {
 }
 
 export class SortedSetTable<K> {
-  private readonly keys: K[];
-  private readonly compare: SortedTableCompare<K>;
+  readonly keys: K[];
+  readonly compare: SortedTableCompare<K>;
 
   constructor(keys: K[], compare: SortedTableCompare<K> = compareSortedKeys) {
     this.keys = keys;
@@ -1687,7 +1687,7 @@ export class SortedSetTable<K> {
     return out + "]";
   }
 
-  private locate(key: K): number {
+  locate(key: K): number {
     const keys = this.keys;
     const cmp = this.compare;
     let low = 0;

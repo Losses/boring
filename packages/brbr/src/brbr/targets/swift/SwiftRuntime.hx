@@ -1491,6 +1491,9 @@ public func boringToString<T>(_ value: T) -> String {
     }
     return "null"
   }
+  if mirror.displayStyle == .dictionary {
+    return "{}"
+  }
   if mirror.displayStyle == .collection {
     var out = "["
     var first = true

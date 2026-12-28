@@ -57,12 +57,13 @@ function runBrbrBundle(
       if (arg === "-D" && i + 1 < bundle.haxeArgs.length) {
         const kv = bundle.haxeArgs[i + 1];
         if (
-          kv.startsWith("package-name=") ||
+          kv !== undefined &&
+          (kv.startsWith("package-name=") ||
           kv.startsWith("package-artifact-stem=") ||
           kv.startsWith("package-version=") ||
           kv.startsWith("package-license=") ||
           kv.startsWith("runtime-emit=") ||
-          kv.startsWith("runtime-import=")
+          kv.startsWith("runtime-import="))
         ) {
           defines.push(kv === "runtime-import=@boring/runtime" ? "runtime-import=./runtime" : kv);
         }
