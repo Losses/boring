@@ -38,7 +38,7 @@ describe("Std.string lowering", () => {
     const ts = fs.readFileSync(path.join(root, "reference/ts/gen-tests/boring/StdStringOps.ts"), "utf8");
     const kotlin = fs.readFileSync(path.join(root, "reference/kotlin/gen-tests/boring/StdStringOps.kt"), "utf8");
     const rust = fs.readFileSync(path.join(root, "reference/rust/gen/src/boring/std_string_ops.rs"), "utf8");
-    const dart = fs.readFileSync(path.join(root, "reference/dart/gen/lib/boring/std_string_ops.dart"), "utf8");
+    const dart = fs.readFileSync(path.join(root, "reference/dart/gen-tests/boring/std_string_ops.dart"), "utf8");
 
     expect(ts).toContain("value.kind");
     expect(kotlin).toContain("value.name");
@@ -76,7 +76,7 @@ describe("Std.string lowering", () => {
       ["kotlin", "reference/kotlin/gen-tests/boring/StdStringOps.kt", "StringBuilder()", "val n =", "while (i < n)"],
       ["rust", "reference/rust/gen/src/boring/std_string_ops.rs", "String::new()", "let n =", 'write!(out, "{}"'],
       ["swift", "reference/swift/gen-tests/boring/StdStringOps.swift", 'var out = Array("[".utf16)', "let n =", "while i < n"],
-      ["dart", "reference/dart/gen/lib/boring/std_string_ops.dart", 'StringBuffer("[")', "final n =", "while (i < n)"],
+      ["dart", "reference/dart/gen-tests/boring/std_string_ops.dart", 'StringBuffer("[")', "final n =", "while (i < n)"],
     ] as const;
     for (const [target, file, accumulator, length, loop] of rows) {
       withTargetTree(target, "std-string: array operands use one single-pass builder in every target", () => {

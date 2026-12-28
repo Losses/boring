@@ -20,6 +20,7 @@ const [repoRoot, outDir] = process.argv.slice(1);
 const res = compileWithBrbr({
   sourceRoots: [`${repoRoot}/samples`, `${repoRoot}/tests/swift-pointer-check`],
   packages: ["ptr"],
+  excludes: ["OutNegative"],
   target: "swift",
   outDir: `${outDir}/gen`,
   defines: [
