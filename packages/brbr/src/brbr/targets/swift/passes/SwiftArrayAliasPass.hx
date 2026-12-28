@@ -664,10 +664,10 @@ class SwiftArrayAliasPass {
 			span: sp
 		});
 
-		// Add internal shared-reference setter `__set_field(_ value: BoringArray<T>)`
+		// Add shared-reference setter `__set_field(_ value: BoringArray<T>)` matching field visibility
 		cls.methods.push({
 			name: "__set_" + fieldName,
-			visibility: TVInternal,
+			visibility: origField.visibility,
 			typeParams: [],
 			params: [{name: "value", label: null, ty: baTy, isMutable: false, isOptional: false, isInout: false, span: sp}],
 			retType: CoreAst.voidType(),
@@ -725,7 +725,7 @@ class SwiftArrayAliasPass {
 			if (addedAlt) {
 				cls.methods.push({
 					name: "init",
-					visibility: TVInternal,
+					visibility: cls.ctor.visibility,
 					typeParams: [],
 					params: altParams,
 					retType: CoreAst.voidType(),
@@ -802,7 +802,7 @@ class SwiftArrayAliasPass {
 				var baTy = boringArrayTy(h.elemTy);
 				cls.staticMethods.push({
 					name: h.method,
-					visibility: TVInternal,
+					visibility: h.vis,
 					typeParams: [],
 					params: [{name: h.paramName, label: null, ty: baTy, isMutable: false, isOptional: false, isInout: false, span: h.span}],
 					retType: baTy,

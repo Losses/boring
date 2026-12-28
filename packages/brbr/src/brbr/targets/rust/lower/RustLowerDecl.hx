@@ -2202,7 +2202,7 @@ class RustLowerDecl {
 		if (!hasGetter) return false;
 		if (cls.ctor != null) {
 			switch (cls.ctor.kind) {
-				case IFKMethod(func) if (func.body != null && exprReferencesThisField(func.body, cf.name)):
+				case IFKMethod(func) if (func.body != null && exprAssignsThisField(func.body, cf.name)):
 					return false;
 				case _:
 			}
@@ -2210,8 +2210,12 @@ class RustLowerDecl {
 		for (f in cls.fields) {
 			if (!f.isExtern) {
 				switch (f.kind) {
-					case IFKMethod(func) if (func.body != null && exprReferencesThisField(func.body, cf.name)):
-						return false;
+					case IFKMethod(func) if (func.body != null):
+						if (f.name == getterName) {
+							if (exprReferencesThisField(func.body, cf.name)) return false;
+						} else {
+							if (exprAssignsThisField(func.body, cf.name)) return false;
+						}
 					case _:
 				}
 			}
@@ -2274,6 +2278,77 @@ class RustLowerDecl {
 				exprReferencesThisField(inner, fieldName);
 			case EMeta(_, inner):
 				exprReferencesThisField(inner, fieldName);
+			case _:
+				false;
+		};
+	}
+
+	static function isThisFieldExpr(expr:IrExpr, fieldName:String):Bool {
+		if (expr == null) return false;
+		return switch (expr.kind) {
+			case EField(t, name, false): isThisExpr(t) && name == fieldName;
+			case EMeta(_, inner): isThisFieldExpr(inner, fieldName);
+			case _: false;
+		};
+	}
+
+	static function exprAssignsThisField(expr:IrExpr, fieldName:String):Bool {
+		if (expr == null) return false;
+		return switch (expr.kind) {
+			case EBinOp(BOAssign | BOAssignOp(_), l, r):
+				isThisFieldExpr(l, fieldName) || exprAssignsThisField(l, fieldName) || exprAssignsThisField(r, fieldName);
+			case EUnOp(UOIncrement | UODecrement, _, op):
+				isThisFieldExpr(op, fieldName) || exprAssignsThisField(op, fieldName);
+			case EBinOp(_, l, r):
+				exprAssignsThisField(l, fieldName) || exprAssignsThisField(r, fieldName);
+			case EUnOp(_, _, op):
+				exprAssignsThisField(op, fieldName);
+			case EBlock(stmts):
+				var hit = false;
+				for (st in stmts) if (exprAssignsThisField(st, fieldName)) { hit = true; break; }
+				hit;
+			case EIf(c, t, e):
+				exprAssignsThisField(c, fieldName) || exprAssignsThisField(t, fieldName) || (e != null && exprAssignsThisField(e, fieldName));
+			case EWhile(c, b, _):
+				exprAssignsThisField(c, fieldName) || exprAssignsThisField(b, fieldName);
+			case ERangeFor(_, st, e, b):
+				exprAssignsThisField(st, fieldName) || exprAssignsThisField(e, fieldName) || exprAssignsThisField(b, fieldName);
+			case ESwitch(subj, cases, def, _):
+				var hit = exprAssignsThisField(subj, fieldName) || (def != null && exprAssignsThisField(def, fieldName));
+				if (!hit) for (c in cases) if (exprAssignsThisField(c.body, fieldName)) { hit = true; break; }
+				hit;
+			case ETry(b, catches):
+				var hit = exprAssignsThisField(b, fieldName);
+				if (!hit) for (c in catches) if (exprAssignsThisField(c.body, fieldName)) { hit = true; break; }
+				hit;
+			case EReturn(v):
+				v != null && exprAssignsThisField(v, fieldName);
+			case EThrow(v):
+				exprAssignsThisField(v, fieldName);
+			case EVar(_, init):
+				init != null && exprAssignsThisField(init, fieldName);
+			case ECall(callee, args):
+				var hit = exprAssignsThisField(callee, fieldName);
+				if (!hit) for (a in args) if (exprAssignsThisField(a, fieldName)) { hit = true; break; }
+				hit;
+			case ENew(_, _, args):
+				var hit = false;
+				for (a in args) if (exprAssignsThisField(a, fieldName)) { hit = true; break; }
+				hit;
+			case EArray(a, i):
+				exprAssignsThisField(a, fieldName) || exprAssignsThisField(i, fieldName);
+			case EArrayDecl(elems):
+				var hit = false;
+				for (el in elems) if (exprAssignsThisField(el, fieldName)) { hit = true; break; }
+				hit;
+			case EObjectDecl(_, fields):
+				var hit = false;
+				for (fld in fields) if (exprAssignsThisField(fld.expr, fieldName)) { hit = true; break; }
+				hit;
+			case ECast(inner, _, _):
+				exprAssignsThisField(inner, fieldName);
+			case EMeta(_, inner):
+				exprAssignsThisField(inner, fieldName);
 			case _:
 				false;
 		};

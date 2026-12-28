@@ -497,9 +497,16 @@ path = "' + tmRel + '.rs"
 		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx, workspaceMembers, workspaceDefaults);
 		sink.write("Cargo.toml", cargo);
 
+		var printedPathSet:Map<String, Bool> = new Map();
+		for (pf in printedFiles) {
+			if (!splitSkipPaths.exists(pf.outputPath)) {
+				printedPathSet.set(pf.outputPath, true);
+			}
+		}
 		var topMods:Array<String> = [];
 		var dirChildren:Array<{dir:String, child:String}> = [];
 		for (rel in modPaths) {
+			if (!printedPathSet.exists("src/" + rel + ".rs")) continue;
 			var segs = rel.split("/");
 			if (segs.length > 0) {
 				addUnique(topMods, segs[0]);
