@@ -1366,7 +1366,7 @@ extension SortedMapTable: CustomStringConvertible {
         var parts: [String] = []
         parts.reserveCapacity(keys.count)
         for i in 0..<keys.count {
-            parts.append(Std.string(keys[i]) + "=" + Std.string(values[i]))
+            parts.append(String(describing: keys[i]) + "=" + String(describing: values[i]))
         }
         return "{" + parts.joined(separator: ", ") + "}"
     }
