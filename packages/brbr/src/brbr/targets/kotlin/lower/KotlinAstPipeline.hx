@@ -613,12 +613,19 @@ class KotlinAstPipeline {
 								if (tCls != null) {
 									for (sf in tCls.statics) {
 										if (sf.name == fieldName && IrView.hasMeta(sf.meta, ":topLevel")) {
-											var tEntry = view.getType(fullName);
-											var tPkg = tEntry != null ? packageOf(tEntry.moduleName) : packageOf(fullName);
-											if (tPkg != "" && tPkg != selfPkg) {
-												addImport(tPkg, KotlinNameEscape.escape(fieldName));
+											var isHoistedConst = switch (sf.kind) {
+												case IFKVar(isFinalStatic, isConstStatic):
+													isFinalStatic || isConstStatic || sf.isFinal;
+												case _: false;
+											};
+											if (isHoistedConst) {
+												var tEntry = view.getType(fullName);
+												var tPkg = tEntry != null ? packageOf(tEntry.moduleName) : packageOf(fullName);
+												if (tPkg != "" && tPkg != selfPkg) {
+													addImport(tPkg, KotlinNameEscape.escape(fieldName));
+												}
+												return;
 											}
-											return;
 										}
 									}
 								}
@@ -752,7 +759,12 @@ class KotlinAstPipeline {
 				var allTopLevel = impCls != null && impCls.ctor == null && impCls.fields.length == 0 && impCls.statics.length > 0;
 				if (allTopLevel) {
 					for (sf in impCls.statics) {
-						if (!IrView.hasMeta(sf.meta, ":topLevel")) {
+						var isHoistedConst = IrView.hasMeta(sf.meta, ":topLevel") && switch (sf.kind) {
+							case IFKVar(isFinalStatic, isConstStatic):
+								isFinalStatic || isConstStatic || sf.isFinal;
+							case _: false;
+						};
+						if (!isHoistedConst) {
 							allTopLevel = false;
 							break;
 						}

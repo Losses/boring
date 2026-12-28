@@ -2964,6 +2964,15 @@ class KotlinLowerControlAndDecl {
 		return n == "this" || n == "`this`";
 	}
 
+	static function lookupVarType(varTypes:Map<String, TType<KotlinTyExt>>, n:String):Null<TType<KotlinTyExt>> {
+		if (varTypes.exists(n)) return varTypes.get(n);
+		if (isThisIdentName(n)) {
+			var alt = n == "this" ? "`this`" : "this";
+			if (varTypes.exists(alt)) return varTypes.get(alt);
+		}
+		return null;
+	}
+
 	static function isInlinedValueCtorBlock(
 		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
 		tail:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
@@ -2995,8 +3004,9 @@ class KotlinLowerControlAndDecl {
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var ty = expr.ty;
 		switch (expr.kind) {
-			case EIdent(n) if (varTypes.exists(n)):
-				ty = varTypes.get(n);
+			case EIdent(n):
+				var vt = lookupVarType(varTypes, n);
+				if (vt != null) ty = vt;
 			case _:
 		}
 		var info = valueClassInfo(ty, view, localValueClasses);
@@ -3025,12 +3035,14 @@ class KotlinLowerControlAndDecl {
 			case ECall(TCTFreeFunc(fn, _), _) if (fn == info.shortName): return expr;
 			case EBlockExpr(stmts, tail) if (isInlinedValueCtorBlock(stmts, tail, info)):
 				return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), expectedTy, expr.span);
-			case EIdent(n) if (varTypes.exists(n)):
-				var vt = varTypes.get(n);
-				if (!isSameValueClass(vt, info.fullName, info.shortName)) {
-					return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), expectedTy, expr.span);
+			case EIdent(n):
+				var vt = lookupVarType(varTypes, n);
+				if (vt != null) {
+					if (!isSameValueClass(vt, info.fullName, info.shortName)) {
+						return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), expectedTy, expr.span);
+					}
+					return expr;
 				}
-				return expr;
 			case _:
 		}
 		if (isSameValueClass(expr.ty, info.fullName, info.shortName)) {
