@@ -48,6 +48,7 @@ class RustPrinterExpr {
 	}
 	public static var narrowedOptionNames:Map<String, Bool> = new Map();
 	public static var mutRefNarrowedOptions:Map<String, Bool> = new Map();
+	public static var mutOptLetElseOuter:Map<String, String> = new Map();
 	public static var optionEnumRecordLocals:Map<String, Bool> = new Map();
 
 	public static function collectNarrowedOptionBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
@@ -318,7 +319,7 @@ class RustPrinterExpr {
 		return s;
 	}
 
-	static function resolveOptWbTarget(arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<{ exprStr:String, lhsStr:String }> {
+	static function resolveOptWbTarget(arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<{ exprStr:String, lhsStr:String, outerLhs:Null<String> }> {
 		var inner:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (arg.kind) {
 			case EExt(RERef(true, {kind: ECall(TCTFreeFunc("Some" | "Option::Some", _), [optInner])})): optInner;
 			case EExt(RERef(true, {kind: EExt(REStructLit("Option::Some", [{value: optInner}], null))})): optInner;
@@ -335,10 +336,11 @@ class RustPrinterExpr {
 					null;
 				} else if (borrowedMutParams.exists(id) || mutRefNarrowedOptions.exists(id)) {
 					var s = printLValueExpr(target);
-					{ exprStr: s, lhsStr: "*" + s };
+					{ exprStr: s, lhsStr: "*" + s, outerLhs: null };
 				} else if (narrowedOptionNames.exists(id)) {
 					var s = printLValueExpr(target);
-					{ exprStr: s, lhsStr: s };
+					var outerLhs = mutOptLetElseOuter.exists(id) ? mutOptLetElseOuter.get(id) : null;
+					{ exprStr: s, lhsStr: s, outerLhs: outerLhs };
 				} else {
 					null;
 				}
@@ -356,7 +358,7 @@ class RustPrinterExpr {
 					null;
 				} else {
 					var s = printLValueExpr(target);
-					{ exprStr: s, lhsStr: s };
+					{ exprStr: s, lhsStr: s, outerLhs: null };
 				}
 			case _: null;
 		};
@@ -609,7 +611,7 @@ class RustPrinterExpr {
 					};
 					case _: false;
 				};
-				var optWbVars:Array<{ tmp:String, exprStr:String, lhsStr:String }> = [];
+				var optWbVars:Array<{ tmp:String, exprStr:String, lhsStr:String, outerLhs:Null<String> }> = [];
 				var argStrs:Array<String> = [];
 				for (arg in args) {
 					var effArg = isResultMapErr ? switch (arg.kind) {
@@ -619,7 +621,7 @@ class RustPrinterExpr {
 					var wbTarget = resolveOptWbTarget(effArg);
 					if (wbTarget != null) {
 						var tmp = "__opt_wb_" + optWbVars.length;
-						optWbVars.push({ tmp: tmp, exprStr: wbTarget.exprStr, lhsStr: wbTarget.lhsStr });
+						optWbVars.push({ tmp: tmp, exprStr: wbTarget.exprStr, lhsStr: wbTarget.lhsStr, outerLhs: wbTarget.outerLhs });
 						argStrs.push("&mut " + tmp);
 					} else {
 						argStrs.push(printExpr(effArg, PSArg, null, null));
@@ -1232,7 +1234,11 @@ class RustPrinterExpr {
 					var post:Array<String> = [];
 					for (wb in optWbVars) {
 						pre.push("let mut " + wb.tmp + " = Some(" + wb.exprStr + ".clone());");
-						post.push("if let Some(__wb_v) = " + wb.tmp + " { " + wb.lhsStr + " = __wb_v; }");
+						if (wb.outerLhs != null) {
+							post.push("if let Some(__wb_v) = " + wb.tmp + " { *" + wb.outerLhs + " = Some(__wb_v.clone()); " + wb.lhsStr + " = __wb_v; }");
+						} else {
+							post.push("if let Some(__wb_v) = " + wb.tmp + " { " + wb.lhsStr + " = __wb_v; }");
+						}
 					}
 					"{ " + pre.join(" ") + " let __wb_r = " + __callOut + "; " + post.join(" ") + " __wb_r }";
 				} else {

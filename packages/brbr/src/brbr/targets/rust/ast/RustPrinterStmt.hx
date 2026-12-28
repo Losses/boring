@@ -8,6 +8,8 @@ class RustPrinterStmt {
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
 		var savedBorrowed:Array<String> = [];
 		var addedRefLocals:Array<String> = [];
+		var addedNarrowedOpts:Array<String> = [];
+		var savedMutOptOuters:Array<{ name:String, prev:Null<String> }> = [];
 		var i = 0;
 		while (i < stmts.length) {
 			var stmt = stmts[i];
@@ -184,20 +186,74 @@ class RustPrinterStmt {
 						RustPrinterExpr.refLocals.set(name, true);
 						addedRefLocals.push(name);
 					}
-				case SExt(RSLetElse(pattern, init, _)):
+				case SExt(RSLetElse(pattern, init, elseBody)):
 					var initIsRef = RustPrinterExpr.isBorrowedRefExpr(init);
-					printStmt(w, stmt);
+					var mutOptCloneBind:Null<String> = null;
 					if (!initIsRef) {
-						var binds:Array<String> = [];
-						RustPrinterExpr.collectPatternBindings(pattern, binds);
-						var s = RustPrinterExpr.shadowBorrowedParams(binds);
+						switch (pattern) {
+							case PEnum("Option" | "", "Some", [PBind(b, _)]):
+								switch (init.kind) {
+									case EExt(REClone({kind: EIdent(srcId)})) if (srcId == b && RustPrinterExpr.borrowedMutParams.exists(b)):
+										mutOptCloneBind = b;
+									case _:
+								}
+							case _:
+						}
+					}
+					if (mutOptCloneBind != null) {
+						var b = mutOptCloneBind;
+						var origName = "__opt_orig_" + b;
+						w.writeln("let " + origName + " = &mut *" + b + ";");
+						w.write("let " + RustPrinterExpr.printPattern(pattern) + " = " + origName + ".clone() else ");
+						if (stmtsMayMentionIdent(elseBody, 0, b)) {
+							w.writeln("{");
+							w.indent();
+							w.writeln("let " + b + " = " + origName + ";");
+							printStmts(w, elseBody);
+							w.dedent();
+							w.writeln("};");
+						} else {
+							printBlock(w, elseBody);
+							w.writeln(";");
+						}
+						var prevOuter = RustPrinterExpr.mutOptLetElseOuter.exists(b) ? RustPrinterExpr.mutOptLetElseOuter.get(b) : null;
+						savedMutOptOuters.push({ name: b, prev: prevOuter });
+						RustPrinterExpr.mutOptLetElseOuter.set(b, origName);
+						var addedOpt = RustPrinterExpr.pushNarrowedOptions([b]);
+						for (n in addedOpt) addedNarrowedOpts.push(n);
+						var s = RustPrinterExpr.shadowBorrowedParams([b]);
 						for (n in s) savedBorrowed.push(n);
+					} else {
+						printStmt(w, stmt);
+						if (!initIsRef) {
+							var binds:Array<String> = [];
+							RustPrinterExpr.collectPatternBindings(pattern, binds);
+							var s = RustPrinterExpr.shadowBorrowedParams(binds);
+							for (n in s) savedBorrowed.push(n);
+							switch (pattern) {
+								case PEnum("Option" | "", "Some", [PBind(b, _)]):
+									var addedOpt = RustPrinterExpr.pushNarrowedOptions([b]);
+									for (n in addedOpt) addedNarrowedOpts.push(n);
+								case _:
+							}
+						}
 					}
 				case _:
 					printStmt(w, stmt);
 			}
 			i = i + 1;
 		}
+		var oi = savedMutOptOuters.length - 1;
+		while (oi >= 0) {
+			var entry = savedMutOptOuters[oi];
+			if (entry.prev == null) {
+				RustPrinterExpr.mutOptLetElseOuter.remove(entry.name);
+			} else {
+				RustPrinterExpr.mutOptLetElseOuter.set(entry.name, entry.prev);
+			}
+			oi = oi - 1;
+		}
+		RustPrinterExpr.popNarrowedOptions(addedNarrowedOpts);
 		for (n in addedRefLocals) RustPrinterExpr.refLocals.remove(n);
 		RustPrinterExpr.restoreBorrowedParams(savedBorrowed);
 	}

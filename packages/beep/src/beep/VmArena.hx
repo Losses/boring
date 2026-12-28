@@ -443,6 +443,7 @@ class VmArenaTable {
 			var slot = entry.slots[slotIdx];
 			if (slot.retired) {
 				entry.freeSlotIds.pop();
+				this.arenas[arenaId] = entry;
 				return Err(VmArena.makeError(ARENA_GEN_EXHAUSTED, "retired slot found on free list", arenaId, slotIdx, slot.gen));
 			}
 			switch (this.incL2IfNeeded(tag, lo, arenaId, slotIdx, slot.gen)) {
@@ -454,7 +455,9 @@ class VmArenaTable {
 			slot.tag = tag;
 			slot.lo = lo;
 			slot.hi = hi;
+			entry.slots[slotIdx] = slot;
 			entry.liveCount = entry.liveCount + 1;
+			this.arenas[arenaId] = entry;
 			return Ok({
 				arenaId: arenaId,
 				arenaGen: entry.arenaGen,
@@ -512,6 +515,7 @@ class VmArenaTable {
 		});
 		this.currentMemoryBytes = this.currentMemoryBytes + addedBytes;
 		entry.liveCount = entry.liveCount + 1;
+		this.arenas[arenaId] = entry;
 		return Ok({
 			arenaId: arenaId,
 			arenaGen: entry.arenaGen,
@@ -614,6 +618,9 @@ class VmArenaTable {
 		slot.tag = tag;
 		slot.lo = lo;
 		slot.hi = hi;
+		var entry = this.arenas[handle.arenaId];
+		entry.slots[handle.index] = slot;
+		this.arenas[handle.arenaId] = entry;
 		switch (this.decL2IfNeeded(oldTag, oldLo, handle.arenaId, handle.index, handle.gen)) {
 			case Ok(_):
 			case Err(e): return Err(e);
@@ -641,6 +648,8 @@ class VmArenaTable {
 			slot.gen = slot.gen + 1;
 			entry.freeSlotIds.push(handle.index);
 		}
+		entry.slots[handle.index] = slot;
+		this.arenas[handle.arenaId] = entry;
 		switch (this.decL2IfNeeded(oldTag, oldLo, handle.arenaId, handle.index, handle.gen)) {
 			case Ok(_):
 			case Err(e): return Err(e);
@@ -701,6 +710,7 @@ class VmArenaTable {
 			entry.arenaGen = entry.arenaGen + 1;
 			this.freeArenaIds.push(arenaId);
 		}
+		this.arenas[arenaId] = entry;
 		if (firstErr != null) {
 			return Err(firstErr);
 		}
@@ -720,6 +730,9 @@ class VmArenaTable {
 			case Err(e): return Err(e);
 		};
 		slot.gen = newGen;
+		var entry = this.arenas[handle.arenaId];
+		entry.slots[handle.index] = slot;
+		this.arenas[handle.arenaId] = entry;
 		return Ok(true);
 	}
 

@@ -1881,6 +1881,8 @@ class RustMutInferPass {
 				for (a in args) removePatternNames(a, aliases);
 			case PRecord(fields):
 				for (f in fields) removePatternNames(f.pattern, aliases);
+			case POr(patterns):
+				for (p in patterns) removePatternNames(p, aliases);
 			case _:
 		}
 	}
@@ -2023,6 +2025,22 @@ class RustMutInferPass {
 			case EIndex(r, idx): exprReassignsIdent(r, name) || exprReassignsIdent(idx, name);
 			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
 				exprReassignsIdent(inner, name);
+			case EArrayLit(elems) | EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)):
+				for (el in elems) if (exprReassignsIdent(el, name)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprReassignsIdent(f.value, name)) return true;
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (exprReassignsIdent(f.value, name)) return true;
+				spread != null && exprReassignsIdent(spread, name);
+			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
+				stmtsReassignIdent(body, name);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(inner): exprReassignsIdent(inner, name);
+					case TLBBlock(ss): stmtsReassignIdent(ss, name);
+				};
 			case _: false;
 		};
 	}
@@ -2084,6 +2102,22 @@ class RustMutInferPass {
 			case EIndex(r, idx): exprReassignsSelfField(r, fieldName) || exprReassignsSelfField(idx, fieldName);
 			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
 				exprReassignsSelfField(inner, fieldName);
+			case EArrayLit(elems) | EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)):
+				for (el in elems) if (exprReassignsSelfField(el, fieldName)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprReassignsSelfField(f.value, fieldName)) return true;
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (exprReassignsSelfField(f.value, fieldName)) return true;
+				spread != null && exprReassignsSelfField(spread, fieldName);
+			case EExt(REMoveClosure(_, _, body)) | EExt(REBorrowClosure(_, _, body)):
+				stmtsReassignSelfField(body, fieldName);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(inner): exprReassignsSelfField(inner, fieldName);
+					case TLBBlock(ss): stmtsReassignSelfField(ss, fieldName);
+				};
 			case _: false;
 		};
 	}
@@ -2365,6 +2399,11 @@ class RustMutInferPass {
 							&& !stmtsReassignIdent(rest, localName)
 							&& !stmtsReassignIdent(rest, recvRoot)
 							&& !stmtsReassignAnyIdent(rest, collectExprIdents(idxInfo.index))
+							&& !stmtsHaveMutCallOnAlias(rest, recvRoot)
+							&& !stmtsHaveMutCallOnPlace(rest, idxInfo.recv)
+							&& !(recvRoot == "self" && stmtsCallOtherSelfMethod(rest))
+							&& !stmtsShadowIdent(rest, recvRoot)
+							&& !stmtsShadowAnyIdent(rest, collectExprIdents(idxInfo.index))
 							&& stmtsMutateThroughLocal(rest, localName)) {
 							var wbStmt = SAssign(
 								CoreAst.mkExpr(EIndex(idxInfo.recv, idxInfo.index), elemTy, sp),
@@ -2373,11 +2412,10 @@ class RustMutInferPass {
 								sp
 							);
 							var rwRest = insertWritebacksInStmts(rest, localName, wbStmt, false);
-							if (rwRest.mayHaveMutated && !stmtsAlwaysExit(rwRest.stmts)) {
+							if (rwRest.mayHaveMutated && !rwRest.shadowed && !stmtsAlwaysExit(rwRest.stmts)) {
 								pushWritebackOnce(rwRest.stmts, localName, wbStmt);
 							}
-							for (rs in rwRest.stmts) out.push(rs);
-							return out;
+							rec = rec.slice(0, i + 1).concat(rwRest.stmts);
 						}
 					}
 				case _:
@@ -2536,7 +2574,7 @@ class RustMutInferPass {
 	):Void {
 		var k = out.length - 1;
 		while (k >= 0 && isAnyWritebackStmt(out[k])) {
-			if (isWritebackForLocal(out[k], localName)) {
+			if (isWritebackForLocal(out[k], localName, wbStmt)) {
 				return;
 			}
 			k = k - 1;
@@ -2555,17 +2593,139 @@ class RustMutInferPass {
 		};
 	}
 
-	static function isWritebackForLocal(
+	static function exprKeyForWriteback(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
+		return switch (e.kind) {
+			case EIdent(n): n;
+			case EField(r, f): exprKeyForWriteback(r) + "." + f;
+			case EIndex(r, idx): exprKeyForWriteback(r) + "[" + exprKeyForWriteback(idx) + "]";
+			case ECast(inner, _, _): exprKeyForWriteback(inner);
+			case EExt(REDeref(inner)): "*" + exprKeyForWriteback(inner);
+			case EExt(REClone(inner)): exprKeyForWriteback(inner);
+			case ELit(TLInt(v, _)): "i:" + v;
+			case ELit(TLString(v)): "s:" + v;
+			case ELit(TLBool(v)): "b:" + Std.string(v);
+			case _: "?";
+		};
+	}
+
+	static function stmtsShadowIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, _, _) if (n == name): return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function stmtsShadowAnyIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		names:Array<String>
+	):Bool {
+		for (n in names) {
+			if (stmtsShadowIdent(stmts, n)) return true;
+		}
+		return false;
+	}
+
+	static function stmtsHaveMutCallOnPlace(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		place:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Bool {
+		var key = exprKeyForWriteback(place);
+		if (key == "?") return false;
+		for (s in stmts) {
+			if (stmtHasMutCallOnPlace(s, key)) return true;
+		}
+		return false;
+	}
+
+	static function stmtHasMutCallOnPlace(
 		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
-		localName:String
+		key:String
 	):Bool {
 		return switch (s) {
-			case SAssign({kind: EIndex(_, _)}, null, v, _):
-				switch (v.kind) {
+			case SLocal(_, _, _, init, _): init != null && exprHasMutCallOnPlace(init, key);
+			case SAssign(t, _, v, _): exprHasMutCallOnPlace(t, key) || exprHasMutCallOnPlace(v, key);
+			case SExpr(e, _) | SExt(RSExprTail(e)) | SThrow(e, _): exprHasMutCallOnPlace(e, key);
+			case SReturn(v, _): v != null && exprHasMutCallOnPlace(v, key);
+			case SIf(c, tb, eb, _): exprHasMutCallOnPlace(c, key) || stmtsHaveMutCallOnPlaceKey(tb, key) || (eb != null && stmtsHaveMutCallOnPlaceKey(eb, key));
+			case SWhile(c, b, _) | SDoWhile(b, c, _): exprHasMutCallOnPlace(c, key) || stmtsHaveMutCallOnPlaceKey(b, key);
+			case SBlock(b, _) | SExt(RSLoop(b)): stmtsHaveMutCallOnPlaceKey(b, key);
+			case SForIter(_, iter, b, _): exprHasMutCallOnPlace(iter, key) || stmtsHaveMutCallOnPlaceKey(b, key);
+			case SForRange(_, st, en, _, b, _): exprHasMutCallOnPlace(st, key) || exprHasMutCallOnPlace(en, key) || stmtsHaveMutCallOnPlaceKey(b, key);
+			case SSwitch(subj, arms, def, _):
+				if (exprHasMutCallOnPlace(subj, key)) return true;
+				for (a in arms) if ((a.guard != null && exprHasMutCallOnPlace(a.guard, key)) || stmtsHaveMutCallOnPlaceKey(a.body, key)) return true;
+				def != null && stmtsHaveMutCallOnPlaceKey(def, key);
+			case SExt(RSMutAssign(t, v)): exprHasMutCallOnPlace(t, key) || exprHasMutCallOnPlace(v, key);
+			case SExt(RSLetElse(_, init, eb)): exprHasMutCallOnPlace(init, key) || stmtsHaveMutCallOnPlaceKey(eb, key);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprHasMutCallOnPlace(g, key)) || stmtsHaveMutCallOnPlaceKey(b, key);
+			case _: false;
+		};
+	}
+
+	static function stmtsHaveMutCallOnPlaceKey(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		key:String
+	):Bool {
+		for (s in stmts) if (stmtHasMutCallOnPlace(s, key)) return true;
+		return false;
+	}
+
+	static function exprHasMutCallOnPlace(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		key:String
+	):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), args):
+				var isMut = isMutatingMethodForRecv(recv, mName) || (exprKeyForWriteback(recv) == key && isAnyMutSelfMethodName(mName));
+				if (exprKeyForWriteback(recv) == key && isMut) return true;
+				if (exprHasMutCallOnPlace(recv, key)) return true;
+				for (a in args) if (exprHasMutCallOnPlace(a, key)) return true;
+				false;
+			case ECall(t, args):
+				var hit = switch (t) { case TCTClosure(c): exprHasMutCallOnPlace(c, key); case _: false; };
+				if (hit) return true;
+				for (a in args) if (exprHasMutCallOnPlace(a, key)) return true;
+				false;
+			case EBlockExpr(ss, tail): stmtsHaveMutCallOnPlaceKey(ss, key) || (tail != null && exprHasMutCallOnPlace(tail, key));
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)): stmtsHaveMutCallOnPlaceKey(ss, key);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprHasMutCallOnPlace(subj, key)) return true;
+				for (a in arms) if ((a.guard != null && exprHasMutCallOnPlace(a.guard, key)) || exprHasMutCallOnPlace(a.value, key)) return true;
+				false;
+			case EExt(REIfExpr(c, t, el)) | ECond(c, t, el): exprHasMutCallOnPlace(c, key) || exprHasMutCallOnPlace(t, key) || exprHasMutCallOnPlace(el, key);
+			case EBinary(_, l, r): exprHasMutCallOnPlace(l, key) || exprHasMutCallOnPlace(r, key);
+			case EUnary(_, o) | ECast(o, _, _) | EField(o, _): exprHasMutCallOnPlace(o, key);
+			case EIndex(r, idx): exprHasMutCallOnPlace(r, key) || exprHasMutCallOnPlace(idx, key);
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REBoxNew(inner)):
+				exprHasMutCallOnPlace(inner, key);
+			case _: false;
+		};
+	}
+
+	static function isWritebackForLocal(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		localName:String,
+		expectedWb:TStmt<RustStmtExt, RustExprExt, RustTyExt>
+	):Bool {
+		var expectedLhsKey = switch (expectedWb) {
+			case SAssign(et, null, _, _): exprKeyForWriteback(et);
+			case _: "?";
+		};
+		return switch (s) {
+			case SAssign(t = {kind: EIndex(_, _)}, null, v, _):
+				var lhsMatches = expectedLhsKey != "?" && exprKeyForWriteback(t) == expectedLhsKey;
+				var rhsMatches = switch (v.kind) {
 					case EIdent(n): n == localName;
 					case EExt(REClone({kind: EIdent(n)})): n == localName;
 					case _: false;
 				};
+				lhsMatches && rhsMatches;
 			case _: false;
 		};
 	}
@@ -2575,11 +2735,24 @@ class RustMutInferPass {
 		localName:String,
 		wbStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		mutIn:Bool
-	):{stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, mayHaveMutated:Bool} {
+	):{stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, mayHaveMutated:Bool, shadowed:Bool} {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var mut = mutIn;
-		for (s in stmts) {
+		var shadowed = false;
+		for (si in 0...stmts.length) {
+			var s = stmts[si];
+			if (shadowed) {
+				out.push(s);
+				continue;
+			}
 			switch (s) {
+				case SLocal(n, _, _, init, _) if (n == localName):
+					if (init != null && exprMutatesThroughLocal(init, localName)) {
+						mut = true;
+					}
+					if (mut) pushWritebackOnce(out, localName, wbStmt);
+					out.push(s);
+					shadowed = true;
 				case SReturn(_, _):
 					if (mut) pushWritebackOnce(out, localName, wbStmt);
 					out.push(s);
@@ -2641,13 +2814,15 @@ class RustMutInferPass {
 					}
 			}
 		}
-		return {stmts: out, mayHaveMutated: mut};
+		return {stmts: out, mayHaveMutated: mut, shadowed: shadowed};
 	}
 
 	static function stmtsAlwaysExit(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
 		if (stmts.length == 0) return false;
 		return switch (stmts[stmts.length - 1]) {
 			case SReturn(_, _) | SBreak(_) | SContinue(_) | SThrow(_, _): true;
+			case SIf(_, tb, eb, _): eb != null && stmtsAlwaysExit(tb) && stmtsAlwaysExit(eb);
+			case SBlock(b, _): stmtsAlwaysExit(b);
 			case _: false;
 		};
 	}
