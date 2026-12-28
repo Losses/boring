@@ -37,10 +37,11 @@ class TsPrinterStmt {
 		} else {
 			var iterName = "_for_iter_" + itemName;
 			var stepName = "_for_step_" + itemName;
-			var doneName = "_for_done_" + itemName;
 			writer.writeln("const " + iterName + " = (" + iterExpr + ")[Symbol.iterator]();");
-			writer.writeln("for (let " + stepName + " = " + iterName + ".next(), " + doneName + " = " + stepName + ".done; !" + doneName + "; " + stepName + " = " + iterName + ".next(), " + doneName + " = " + stepName + ".done) {");
+			writer.writeln("for (;;) {");
 			writer.indent();
+			writer.writeln("const " + stepName + " = " + iterName + ".next();");
+			writer.writeln("if (" + stepName + ".done) break;");
 			writer.writeln("const " + itemName + " = " + stepName + ".value;");
 		}
 		printStmts(body, writer);
