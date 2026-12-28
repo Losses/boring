@@ -6,7 +6,7 @@ import { installTargetTreeReport, targetTreeUnavailable } from "../support/targe
 installTargetTreeReport(import.meta.path);
 
 describe("string buffer generated tree", () => {
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/src");
 
@@ -26,7 +26,7 @@ describe("string buffer generated tree", () => {
     // it was dropped (the read flattens the cons-string on every append, so
     // the append is quadratic). Pinning the earlier form checked a shape the
     // spec had already retired.
-    expect(content).toContain('import { StringBuf } from "../runtime.ts";');
+    expect(content).toContain('import { StringBuf } from "../../gen/runtime.ts";');
     expect(content).toContain("const buf: StringBuf = new StringBuf();");
     expect(content).toContain("buf.add(a);");
     expect(content).toContain("buf.addChar(codeA);");
@@ -53,7 +53,7 @@ describe("string buffer generated tree", () => {
 
     expect(content).toContain("let mut buf: String = String::new();");
     expect(content).toContain("buf.push_str(&(a));");
-    expect(content).toContain("char::from_u32(code_a as u32)");
+    expect(content).toContain("crate::boring_rt::string_buf_add_char(&mut buf, code_a);");
     expect(content).toContain("buf.encode_utf16().count() as i32");
     expect(content).toContain("return buf.to_string();");
   });
@@ -75,7 +75,7 @@ describe("string buffer generated tree", () => {
 
   test("Dart lowers StringBuf to UTF-16 unit lists", () => {
     const content = fs.readFileSync(
-      path.join(path.resolve(__dirname, "../../reference/dart/gen/lib"), "boring/string_buf_ops.dart"),
+      path.join(path.resolve(__dirname, "../../reference/dart/gen-tests"), "boring/string_buf_ops.dart"),
       "utf8",
     );
     expect(content).toContain("final StringBuffer buf = StringBuffer();");

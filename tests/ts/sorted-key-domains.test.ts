@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 describe("sorted key domains generated tree", () => {
-  const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
+  const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
 
   test("TS generated tree exports comparison function for structure keys", () => {
     const clusterTagsPath = path.join(genTestsDir, "boring/ClusterTags.ts");

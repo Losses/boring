@@ -481,6 +481,24 @@ export function compareSortedStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+export function boringDeepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
+  if (Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      boringDeepFreeze(value[i]);
+    }
+  } else {
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      boringDeepFreeze((value as Record<string, unknown>)[keys[i]!]);
+    }
+  }
+  return value;
+}
+
 export const UString = {
   fromCodePoint(code: number): BoringResult<string, { readonly tag: "InvalidCodePoint"; readonly code: number }> {
     if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {

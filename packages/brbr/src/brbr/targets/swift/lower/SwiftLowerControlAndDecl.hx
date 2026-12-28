@@ -889,7 +889,7 @@ class SwiftLowerControlAndDecl {
 		abs:IrAbstractDecl,
 		ctx:SwiftLowerCtx
 	):Array<TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
-		if (IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.EXTERN)) {
+		if (IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.EXTERN) || hasMeta(abs.meta, ":swiftNativeType")) {
 			return [];
 		}
 		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;

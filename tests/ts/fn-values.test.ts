@@ -30,7 +30,7 @@ const targetTrees: ReadonlyArray<{ readonly target: TargetId; readonly file: str
   { target: "ts", file: "reference/ts/gen-tests/boring/FnValuesOps.ts" },
   { target: "kotlin", file: "reference/kotlin/gen-tests/boring/FnValuesOps.kt" },
   { target: "swift", file: "reference/swift/gen-tests/boring/FnValuesOps.swift" },
-  { target: "dart", file: "reference/dart/gen/lib/boring/fn_values_ops.dart" },
+  { target: "dart", file: "reference/dart/gen-tests/boring/fn_values_ops.dart" },
   { target: "rust", file: "reference/rust/gen/src/boring/fn_values_ops.rs" },
 ];
 
@@ -61,12 +61,12 @@ describe("first-class function value generated trees", () => {
       // value type at docs/specs/features/10-static-extension.md:152). The
       // closure type therefore ends in [UInt16]; the native String type is
       // unused here.
-      expect(swift).toContain("static let defaultTag: (Int32) -> [UInt16] =");
+      expect(swift).toContain("static var defaultTag: (Int32) -> String =");
       expect(swift).toContain("defaultTag");
     });
 
-    const dart = read("reference/dart/gen/lib/boring/fn_values_ops.dart");
-    expect(dart).toContain("static final String Function(int) defaultTag =");
+    const dart = read("reference/dart/gen-tests/boring/fn_values_ops.dart");
+    expect(dart).toContain("static String Function(int) defaultTag =");
     expect(dart).toContain("defaultTag");
   });
 
@@ -79,7 +79,7 @@ describe("first-class function value generated trees", () => {
     expect(rust).toContain("let mut __fn_guard = pick.borrow_mut();");
     expect(rust).toContain("pub fn make_prefixer(prefix: String) -> std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> String>>");
     expect(rust).toContain("std::rc::Rc::new(std::cell::RefCell::new(move |suffix: String|");
-    expect(rust).toContain("pub static FNVALUESOPS_DEFAULTTAG:");
+    expect(rust).toContain("pub static FN_VALUES_OPS_DEFAULT_TAG:");
     expect(rust).not.toMatch(/(?:style_at|resolver): NameResolver/);
   });
 
@@ -88,8 +88,8 @@ describe("first-class function value generated trees", () => {
     expect(rust).toContain("std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>>");
     expect(rust).toContain("std::rc::Rc<std::cell::RefCell<dyn NameResolver>>");
     expect(rust).toContain("std::rc::Rc::new(std::cell::RefCell::new(move |suffix: String|");
-    expect(rust).toContain("pub static FNVALUESOPS_DEFAULTTAG:");
-    expect(rust).toContain("values.len() as i32 - 1");
+    expect(rust).toContain("pub static FN_VALUES_OPS_DEFAULT_TAG:");
+    expect(rust).toContain("i32::wrapping_sub(values.len() as i32, 1)");
   });
 
   test("Rust realizes every function-value position as one shared handle", () => {

@@ -40,7 +40,7 @@ describe("static fields generated trees", () => {
 	});
 
 	test("Dart flattens static state and applies the private underscore", () => {
-		const content = read("reference/dart/gen/lib/boring/static_state_ops.dart");
+		const content = read("reference/dart/gen-tests/boring/static_state_ops.dart");
 		expect(content).toContain("static String? current = null;");
 		expect(content).toContain("static final List<String> sections = <String>[];");
 		expect(content).toContain("static const int limit = 4096;");
@@ -50,12 +50,12 @@ describe("static fields generated trees", () => {
 
 	test("Rust uses Mutex guards and the direct constant lane", () => {
 		const content = read("reference/rust/gen/src/boring/static_state_ops.rs");
-		expect(content).toContain("pub static STATICSTATEOPS_CURRENT: std::sync::LazyLock<std::sync::Mutex<Option<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));");
-		expect(content).toContain("pub static STATICSTATEOPS_SECTIONS: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(vec![]));");
-		expect(content).toContain("pub const STATICSTATEOPS_LIMIT: i32 = 4096;");
-		expect(content).toContain("STATICSTATEOPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())");
-		expect(content).toContain("*(STATICSTATEOPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())) = __v;");
-		expect(content).toContain("STATICSTATEOPS_SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(section.clone());");
+		expect(content).toContain("pub static STATIC_STATE_OPS_CURRENT: std::sync::LazyLock<std::sync::Mutex<Option<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));");
+		expect(content).toContain("pub static STATIC_STATE_OPS_SECTIONS: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(vec![]));");
+		expect(content).toContain("pub const STATIC_STATE_OPS_LIMIT: i32 = 4096;");
+		expect(content).toContain("STATIC_STATE_OPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())");
+		expect(content).toContain("*(STATIC_STATE_OPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())) = __v;");
+		expect(content).toContain("STATIC_STATE_OPS_SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(section.clone());");
 		expect(content).not.toContain("unwrap()");
 		expect(content).not.toContain("expect(");
 		// The sanctioned &UStr constant path builds its literal through pointer

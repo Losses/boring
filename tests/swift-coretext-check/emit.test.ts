@@ -55,10 +55,10 @@ test("the three C interop mechanisms emit their declared shapes", async () => {
   // 1. Declaration-scoped framework import.
   expect(support.match(/^import CoreText$/gm)?.length ?? 0, "the import is emitted once per declaration, not once per mention").toBe(1);
   // 2a. String -> CFString value bridge.
-  expect(support).toContain("String(decoding: name, as: UTF16.self) as CFString");
+  expect(support).toContain("String(decoding: Array(name.utf16), as: UTF16.self) as CFString");
   // 2b. Lifetime brackets: a C string and a UTF-16 buffer pointer.
-  expect(support).toContain("String(decoding: name, as: UTF16.self).withCString { ");
-  expect(support).toContain("units.withUnsafeBufferPointer { ");
+  expect(support).toContain("String(decoding: Array(name.utf16), as: UTF16.self).withCString { ");
+  expect(support).toContain("Array(units.utf16).withUnsafeBufferPointer { ");
   expect(support).toContain(".baseAddress!");
   // 3. C enum spellings: a CF_ENUM member and an initializer-shaped seam.
   expect(support).toContain("CTFontUIFontType.system");

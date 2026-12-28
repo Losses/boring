@@ -53,9 +53,9 @@ echo "--- generated import and bridges ($support)"
 head -2 "$support"
 for shape in \
   '^import CoreText$' \
-  'String(decoding: name, as: UTF16.self) as CFString' \
+  'String(decoding: Array(name.utf16), as: UTF16.self) as CFString' \
   'withCString {' \
-  'withUnsafeBufferPointer {' \
+  'Array(units.utf16).withUnsafeBufferPointer {' \
   'CTFontUIFontType.system' \
   'CFStringBuiltInEncodings.UTF8.rawValue' \
   'Int(boringStrLen(units))'; do

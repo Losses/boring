@@ -669,11 +669,12 @@ class SwiftAstPipeline {
 									var bp = extractMetaStringParam(absDecl.meta, ":swiftBridge");
 									if (bp.length == 2 && bp[1].length > 0) {
 										var loweredStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[pi]));
-										var isStrLit = switch (args[pi].kind) {
-											case EConst(ICString(_)): true;
+										var argIsStr = switch (unwrapIrNull(args[pi].ty)) {
+											case TString: true;
+											case TClass(fn, _): fn == "String" || fn == "StdTypes.String" || fn == "std.String";
 											case _: false;
 										};
-										var sub = (isStrLit && StringTools.contains(bp[1], "String(decoding: $0, as: UTF16.self)"))
+										var sub = (argIsStr && StringTools.contains(bp[1], "String(decoding: $0, as: UTF16.self)"))
 											? "Array(" + loweredStr + ".utf16)"
 											: loweredStr;
 										vbExpr = StringTools.replace(bp[1], "$0", sub);
@@ -683,7 +684,15 @@ class SwiftAstPipeline {
 										var nativeName = (nt.length == 1 && nt[0].length > 0) ? nt[0] : "Any";
 										var bName = "_b" + pi;
 										var loweredStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[pi]));
-										var valStr = StringTools.replace(bp[1], "$0", loweredStr);
+										var argIsStr = switch (unwrapIrNull(args[pi].ty)) {
+											case TString: true;
+											case TClass(fn, _): fn == "String" || fn == "StdTypes.String" || fn == "std.String";
+											case _: false;
+										};
+										var bSub = (argIsStr && StringTools.contains(bp[1], "String(decoding: $0, as: UTF16.self)"))
+											? "Array(" + loweredStr + ".utf16)"
+											: loweredStr;
+										var valStr = StringTools.replace(bp[1], "$0", bSub);
 										if (StringTools.contains(bp[2], "withUnsafePointer(to: $0)")) {
 											bEntry = {
 												value: bp[1],
@@ -696,6 +705,9 @@ class SwiftAstPipeline {
 										} else {
 											var methodName = parseBracketMethodName(bp[2]);
 											if (methodName != null) {
+												if (methodName == "withUnsafeBufferPointer" && argIsStr && !StringTools.contains(valStr, ".utf16")) {
+													valStr = "Array(" + valStr + ".utf16)";
+												}
 												bEntry = {
 													value: valStr,
 													bound: bName,

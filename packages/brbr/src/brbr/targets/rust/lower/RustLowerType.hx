@@ -279,6 +279,8 @@ class RustLowerType {
 				CoreAst.unitType();
 			case "Null", "StdTypes.Null" if (params.length == 1):
 				CoreAst.nullableType(lowerType(params[0], false));
+			case "std.IntRange", "IntRange":
+				lowerType(underlying, isParam);
 			case "haxe.Int64", "Int64":
 				CoreAst.int64Type();
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):

@@ -1927,6 +1927,20 @@ class TsLowerControlAndDecl {
 				case _:
 			}
 		}
+		if (loweredTy != null && loweredInit != null && init != null) {
+			switch (loweredTy) {
+				case TTyArray(_, true):
+					var srcIsMutableArr = switch (init.ty) {
+						case TClass(fn, _): fn == "Array" || fn == "std.Array";
+						case TAbstract(fn, _, _): fn == "Array" || fn == "std.Array";
+						case _: false;
+					};
+					if (srcIsMutableArr) {
+						loweredInit = CoreAst.mkExpr(ECall(TCTFreeFunc("boringDeepFreeze", null), [loweredInit]), loweredTy, span);
+					}
+				case _:
+			}
+		}
 		// Emit as `let` (`TMVar`) so TsAstPasses.inferConstStmts promotes only
 		// never-reassigned initialized locals to `const`.
 		return SLocal(varName, loweredTy, TMVar, loweredInit, span);

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 describe("record copy generated tree", () => {
-  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen");
+  const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
   const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/src");
 
@@ -37,8 +37,8 @@ describe("record copy generated tree", () => {
     expect(fs.existsSync(rsFile)).toBe(true);
     const content = fs.readFileSync(rsFile, "utf8");
 
-    expect(content).toContain("return ItemRecord { id: item.id, name: (item.name).to_ustring().clone(), score: new_score, active: item.active };");
-    expect(content).toContain("return ItemRecord { id: item.id, name: new_name.to_ustring(), score: item.score, active: new_active };");
-    expect(content).toContain("return ItemRecord { id: new_id, name: new_name.to_ustring(), score: new_score, active: item.active };");
+    expect(content).toContain("return ItemRecord { id: item.id, name: item.name.clone(), score: new_score, active: item.active };");
+    expect(content).toContain("return ItemRecord { id: item.id, name: new_name, score: item.score, active: new_active };");
+    expect(content).toContain("return ItemRecord { id: new_id, name: new_name, score: new_score, active: item.active };");
   });
 });

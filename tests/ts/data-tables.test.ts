@@ -14,7 +14,7 @@ import { CodePointNames } from "../../reference/ts/gen-tests/boring/CodePointNam
 // The five table classes are reclassified to test units (their only
 // referencers are test modules), so the TypeScript target emits them into
 // gen-tests. The structural reads below follow that tree.
-const GEN_TESTS_DIR = join(import.meta.dir, "../../reference/ts/gen/boring");
+const GEN_TESTS_DIR = join(import.meta.dir, "../../reference/ts/gen-tests/boring");
 
 describe("data tables TypeScript generation and behavior", () => {
   test("ScriptEvidenceTable emits new Int32Array table form without per-element unrolling", () => {
