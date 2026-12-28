@@ -369,6 +369,7 @@ class ExprNorm {
 						validateSealedClass(cls, isIface, ctx);
 						validateValueTypeClass(cls, ctx);
 						validateStdStringInClass(cls, view.symtab, ctx);
+						validateStringToolsHexInClass(cls, ctx);
 					case IDInterface(iface):
 						validateSealedClass(iface, true, ctx);
 					case IDEnum(en):
@@ -445,6 +446,75 @@ class ExprNorm {
 			case _:
 				false;
 		};
+	}
+
+	static function validateStringToolsHexInClass(cls:IrClassDecl, ctx:CompileContext):Void {
+		function constIntOf(e:IrExpr):Null<Int> {
+			return switch (stripWrap(e).kind) {
+				case EConst(ICInt(v)): v;
+				case EUnOp(UONeg, _, inner):
+					switch (stripWrap(inner).kind) {
+						case EConst(ICInt(v)): -v;
+						case _: null;
+					}
+				case _: null;
+			};
+		}
+		function walk(e:IrExpr):Void {
+			switch (e.kind) {
+				case ECall(callee, args) if (args.length >= 1 && args.length <= 2):
+					switch (stripWrap(callee).kind) {
+						case EField(target, "hex", true):
+							switch (stripWrap(target).kind) {
+								case ETypeExpr("StringTools"):
+									var n = constIntOf(args[0]);
+									if (n != null && n < 0) {
+										ctx.error(STRINGTOOLS_HEX_NEGATIVE, args[0].span);
+									}
+									if (args.length == 2) {
+										var digits = constIntOf(args[1]);
+										if (digits != null && digits < 0) {
+											ctx.error(STRINGTOOLS_HEX_NEGATIVE, args[1].span);
+										}
+									}
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+			iterChildren(e, walk);
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var f = cls.fields[fi];
+			if (f.init != null) {
+				walk(f.init);
+			}
+			switch (f.kind) {
+				case IFKMethod(fn) if (fn.body != null): walk(fn.body);
+				case _:
+			}
+			fi = fi + 1;
+		}
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.init != null) {
+				walk(sf.init);
+			}
+			switch (sf.kind) {
+				case IFKMethod(fn) if (fn.body != null): walk(fn.body);
+				case _:
+			}
+			si = si + 1;
+		}
+		if (cls.ctor != null) {
+			switch (cls.ctor.kind) {
+				case IFKMethod(fn) if (fn.body != null): walk(fn.body);
+				case _:
+			}
+		}
 	}
 
 	static function validateStdStringInClass(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {

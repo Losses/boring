@@ -6,6 +6,7 @@ import bir.IrAst.IrFunc;
 import bir.IrModule.IrModule;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
+import brbr.passes.UnitClosure;
 import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
@@ -158,13 +159,29 @@ class DartCompiler {
 		}
 		sortModulesByName(sortedMods);
 
+		var testRoots:Array<String> = [];
+		var residentMods:Array<String> = [];
+		var ri = 0;
+		while (ri < sortedMods.length) {
+			var rmod = sortedMods[ri];
+			var rIsRes = DartImports.isResidentModule(rmod.name)
+				|| DartImports.isTestResidentModule(rmod.name)
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name);
+			if (rIsRes || packageDeps.packageOf(rmod.name) != null) {
+				residentMods.push(rmod.name);
+			} else if (testModules.indexOf(rmod.name) >= 0 || moduleHasTestClass(rmod)) {
+				testRoots.push(rmod.name);
+			}
+			ri = ri + 1;
+		}
+		var unitTestMods = UnitClosure.computeTestUnitModules(sortedMods, testRoots, residentMods);
 		var si = 0;
 		while (si < sortedMods.length) {
 			var mod = sortedMods[si];
 			var isRes = DartImports.isResidentModule(mod.name)
 				|| DartImports.isTestResidentModule(mod.name)
 				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
-			var isTestMod = testModules.indexOf(mod.name) >= 0 || moduleHasTestClass(mod);
+			var isTestMod = unitTestMods.indexOf(mod.name) >= 0;
 			if (isTestMod && testModules.indexOf(mod.name) < 0) {
 				testModules.push(mod.name);
 			}

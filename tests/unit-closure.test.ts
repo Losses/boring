@@ -94,7 +94,8 @@ test("unit-closure: test-only main data class leaves release on all five targets
   expect(tsRun.code, "ts generation failed: " + tsRun.stderr).toBe(0);
   expect(exists(ts + "/gen/probe/GoldenData.ts")).toBe(false);
   expect(exists(ts + "/gen/probe/MainEntry.ts")).toBe(true);
-  expect(exists(ts + "/gen-tests/probe/GoldenData.test.ts")).toBe(true);
+  expect(exists(ts + "/gen-tests/probe/GoldenData.ts")).toBe(true);
+  expect(exists(ts + "/gen-tests/probe/GoldenDataTest.ts")).toBe(true);
 
   // --- Kotlin: separate test tree + shared dump ----------------------------
   const kt = path.join(scratch, "kt");

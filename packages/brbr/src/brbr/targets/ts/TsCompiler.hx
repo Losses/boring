@@ -6,6 +6,7 @@ import bir.IrQueries;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
 import brbr.passes.TestCollectorPass.CollectedTest;
+import brbr.passes.UnitClosure;
 import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
@@ -588,13 +589,29 @@ class TsCompiler {
 			var testAbs = ModulePathResolver.canonicalize(ctx.target.outDir, testOutput);
 			testRel = ModulePathResolver.relativeFromTo(ctx.target.outDir, testAbs);
 		}
+		var testRoots:Array<String> = [];
+		var residentModules:Array<String> = [];
+		var ri = 0;
+		while (ri < modules.length) {
+			var rmod = modules[ri];
+			if (rmod.name == "__extern__" || SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name)) {
+				residentModules.push(rmod.name);
+			} else if (moduleHasTest(rmod)) {
+				testRoots.push(rmod.name);
+			}
+			ri = ri + 1;
+		}
+		var testUnitModules = hasTestOutput
+			? UnitClosure.computeTestUnitModules(modules, testRoots, residentModules)
+			: testRoots;
+
 		var pb = new EmitPlanBuilder(TTTypeScript, ctx.target.outDir, hasTestOutput ? testOutput : null, hasTestOutput);
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
 			if (mod.name != "__extern__" && !SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name)) {
+				var isTest = testUnitModules.indexOf(mod.name) >= 0;
 				var modRel = modulePath(mod.name);
-				var isTest = moduleHasTest(mod);
 				var outRel = (isTest && testRel != null)
 					? ModulePathResolver.normalizePath(testRel + "/" + modRel)
 					: modRel;
