@@ -2811,7 +2811,7 @@ class RustPrinterStmt {
 				isPureReserveBound(inner);
 			case EBinary(_, lhs, rhs):
 				isPureReserveBound(lhs) && isPureReserveBound(rhs);
-			case ECall(TCTMethod(recv, "len"), args) if (args.length == 0):
+			case ECall(TCTMethod(recv, "len" | "size"), args) if (args.length == 0):
 				isPureReserveBound(recv);
 			case EExt(REDeref(inner) | RERef(_, inner) | REClone(inner)):
 				isPureReserveBound(inner);

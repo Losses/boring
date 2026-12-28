@@ -572,7 +572,7 @@ class RustVecOptPass {
 				isPureCapacityExpr(inner);
 			case EBinary(_, lhs, rhs):
 				isPureCapacityExpr(lhs) && isPureCapacityExpr(rhs);
-			case ECall(TCTMethod(recv, "len"), args) if (args.length == 0):
+			case ECall(TCTMethod(recv, "len" | "size"), args) if (args.length == 0):
 				isPureCapacityExpr(recv);
 			case EExt(REDeref(inner) | RERef(_, inner) | REClone(inner)):
 				isPureCapacityExpr(inner);
