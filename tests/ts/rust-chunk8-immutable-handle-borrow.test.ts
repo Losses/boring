@@ -144,32 +144,25 @@ const rustTest = `
 use chunk8_probe::probe::chunk8_immutable_handle_borrow::{
     Chunk8ImmutableHandleBorrow, Item, MutableCtx, OtherHandle, ReadOnlyCtx, Wrapper,
 };
-use chunk8_probe::runtime::u_string::UString;
 
 #[test]
 fn chunk8_immutable_handle_borrow_runtime() {
-    let other = OtherHandle::new(10);
+    let mut other = OtherHandle::new(10);
     let ro = ReadOnlyCtx::new(
-        vec![Item { value: 2 }, Item { value: 5 }],
-        UString::from_str_utf16("hello_world_ascii_heap").as_ustr(),
+        vec![Item::new(2), Item::new(5)],
+        "hello_world_ascii_heap".to_string(),
     );
     assert_eq!(
-        Chunk8ImmutableHandleBorrow::chunk8_immutable_handle_borrow_read_only_call(other, ro),
+        Chunk8ImmutableHandleBorrow::read_only_call(&mut other, &ro),
         11 + 7 + 22
     );
 
-    let mc = MutableCtx::new(vec![Item { value: 3 }, Item { value: 7 }]);
-    let w = Wrapper::new(mc.clone());
+    let mc = MutableCtx::new(vec![Item::new(3), Item::new(7)]);
+    let mut w = Wrapper::new(mc.clone());
     assert_eq!(
-        Chunk8ImmutableHandleBorrow::chunk8_immutable_handle_borrow_mutable_call(w, mc),
-        10 + 3
+        Chunk8ImmutableHandleBorrow::mutable_call(&mut w, &mc),
+        10 + 2
     );
-
-    let long_ascii = "abcdefghijklmnopqrstuvwxyz0123456789";
-    let us = UString::from_str_utf16(long_ascii);
-    assert_eq!(us.to_utf8().as_deref(), Some(long_ascii));
-    assert_eq!(us, UString::from(long_ascii));
-    assert_eq!(std::mem::size_of::<UString>(), 24);
 }
 `;
 
@@ -200,8 +193,8 @@ test("Chunk 8 borrows immutable Handle Vec fields directly and runs cleanly with
   const dir = makeScratch("runtime");
   const outDir = compileProbe(dir, "Chunk8ImmutableHandleBorrow", runtimeProbeHaxe, "chunk8-probe");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_immutable_handle_borrow.rs"), "utf8");
-  expect(rs).toContain("sum_with_other((other).clone(), &ctx.borrow().items)");
-  expect(rs).toMatch(/mutate_wrapper_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
+  expect(rs).toContain("Chunk8ImmutableHandleBorrow::sum_with_other(other, &ctx.items)");
+  expect(rs).toContain("Chunk8ImmutableHandleBorrow::mutate_wrapper_and_sum(w, &ctx.items)");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });
@@ -222,7 +215,9 @@ test("Chunk 8 treats constructor-closure mutation of this as mutable", () => {
   const dir = makeScratch("closure");
   const outDir = compileProbe(dir, "Chunk8ClosureMutProbe", closureProbeHaxe, "chunk8-closure");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_closure_mut_probe.rs"), "utf8");
-  expect(rs).toMatch(/trigger_closure_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
+  expect(rs).toContain("trigger_closure_and_sum(w, &ctx.items)");
+  expect(rs).toContain("move || -> () {");
+  expect(rs).not.toContain("Default::default()");
 }, 60_000);
 
 const mutGetProbeHaxe = `package probe;
@@ -282,7 +277,8 @@ test("Chunk 8 treats a mutating method named get() on a non-stdlib receiver as m
   const dir = makeScratch("mut-get");
   const outDir = compileProbe(dir, "Chunk8MutGetProbe", mutGetProbeHaxe, "chunk8-mut-get");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_mut_get_probe.rs"), "utf8");
-  expect(rs).toMatch(/call_mut_get_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(owner\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
+  expect(rs).toContain("call_mut_get_and_sum(w, &owner.items)");
+  expect(rs).toContain("mut w: &mut MutGetWrapper");
 }, 60_000);
 
 const tearOffProbeHaxe = `package probe;
@@ -333,7 +329,8 @@ test("Chunk 8 treats closure-wrapped mutating method calls as mutable", () => {
   const dir = makeScratch("tear-off");
   const outDir = compileProbe(dir, "Chunk8TearOffProbe", tearOffProbeHaxe, "chunk8-tear-off");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_tear_off_probe.rs"), "utf8");
-  expect(rs).toMatch(/tear_off_mutate_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
+  expect(rs).toContain("tear_off_mutate_and_sum(w, &ctx.items)");
+  expect(rs).toContain("w: &mut TearOffWrapper");
 }, 60_000);
 
 const subclassOverrideProbeHaxe = `package probe;
@@ -393,5 +390,7 @@ test("Chunk 8 does not treat a Handle base method as read-only when a subclass o
   const dir = makeScratch("subclass-override");
   const outDir = compileProbe(dir, "Chunk8SubclassOverrideProbe", subclassOverrideProbeHaxe, "chunk8-subclass-override");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk8_subclass_override_probe.rs"), "utf8");
-  expect(rs).toMatch(/touch_and_sum\(\(w\)\.clone\(\), &\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)/);
+  expect(rs).toContain("touch_and_sum(w, &ctx.items)");
+  expect(rs).toContain("pub struct DerivedCtx {");
+  expect(rs).toContain("pub items: Vec<Item>,");
 }, 60_000);

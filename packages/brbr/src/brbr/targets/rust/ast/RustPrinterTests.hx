@@ -123,9 +123,13 @@ class RustPrinterTests {
 		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EUnary(TUNeg, e(EUnary(TUNeg, id("x")))))), "-(-x)", "neg neg merge");
 		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EUnary(TUPlus, e(EUnary(TUPlus, id("x")))))), "+(+x)", "plus plus merge");
 
+		var fid = function(name:String) return CoreAst.mkExpr(EIdent(name), CoreAst.floatType(64, FloatRole.FRValue), CoreAst.emptySpan());
+		var fe = function(kind) return CoreAst.mkExpr(kind, CoreAst.floatType(64, FloatRole.FRValue), CoreAst.emptySpan());
+		var faddAB = fe(EBinary(TBAdd, fid("a"), fid("b")));
+		eq(c, RustPrinterExpr.printRootExpr(fe(EBinary(TBMul, faddAB, fid("c")))), "(a + b) * c", "mul over add");
+		eq(c, RustPrinterExpr.printRootExpr(fe(EBinary(TBAdd, fe(EBinary(TBMul, fid("a"), fid("b"))), fid("c")))), "a * b + c", "add over mul");
 		var addAB = e(EBinary(TBAdd, id("a"), id("b")));
-		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBMul, addAB, id("c")))), "(a + b) * c", "mul over add");
-		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBAdd, e(EBinary(TBMul, id("a"), id("b"))), id("c")))), "a * b + c", "add over mul");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBMul, addAB, id("c")))), "i32::wrapping_mul(i32::wrapping_add(a, b), c)", "wrapping mul over add");
 
 		var cmpAB = e(EBinary(TBLt, id("a"), id("b")));
 		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBLt, cmpAB, id("c")))), "(a < b) < c", "chained cmp");
@@ -148,7 +152,7 @@ class RustPrinterTests {
 			CoreAst.int32Type(),
 			TLBExpr(e(EBinary(TBAdd, id("x"), intLit("1"))))
 		));
-		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ECall(TCTClosure(lam), [intLit("2")]))), "(|x: i32| x + 1)(2)", "closure callee parens");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ECall(TCTClosure(lam), [intLit("2")]))), "(|x: i32| i32::wrapping_add(x, 1))(2)", "closure callee parens");
 
 		var moveLam = e(EExt(REMoveClosure([], null, [SExt(RSExprTail(intLit("9")))])));
 		has(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(ECall(TCTClosure(moveLam), []))), "(move || {", "move closure callee parens");

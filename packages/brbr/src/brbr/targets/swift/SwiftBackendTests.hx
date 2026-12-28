@@ -731,11 +731,11 @@ class SwiftBackendTests {
 		var colorSwift = findFile(emitted, "demo/Color.swift");
 		assert(colorSwift != null, "emits demo/Color.swift");
 		if (colorSwift != null) {
-			assert(contains(colorSwift, "public enum Color: String, CaseIterable, BoringSortedComparable {"), "parameterless enum conforms to String, CaseIterable, BoringSortedComparable");
+			assert(contains(colorSwift, "public enum Color: String, CaseIterable, BoringSortedComparable, CustomStringConvertible {"), "parameterless enum conforms to String, CaseIterable, BoringSortedComparable, CustomStringConvertible");
 			assert(contains(colorSwift, "public func boringCompareTo(_ other: Any) -> Int32"), "parameterless enum emits boringCompareTo");
 			assert(contains(colorSwift, "case `default`"), "enum case escapes Swift keyword");
-			assert(contains(colorSwift, "public enum Value {"), "payload enum does not conform to String, CaseIterable");
-			assert(contains(colorSwift, "public enum Wrap<T> {"), "generic enum does not conform to String, CaseIterable");
+			assert(contains(colorSwift, "public enum Value: CustomStringConvertible {"), "payload enum does not conform to String, CaseIterable");
+			assert(contains(colorSwift, "public enum Wrap<T>: CustomStringConvertible {"), "generic enum does not conform to String, CaseIterable");
 			assert(contains(colorSwift, "Color.allCases"), "Type.allEnums lowers to E.allCases");
 			assert(contains(colorSwift, "Color(rawValue: \"Red\")"), "Type.createEnum lowers to E(rawValue: name)");
 		}

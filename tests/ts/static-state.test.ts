@@ -12,18 +12,18 @@ const read = (file: string): string => fs.readFileSync(path.join(repoRoot, file)
 
 describe("static fields generated trees", () => {
 	test("TypeScript emits mutable, container, and constant static declarations", () => {
-		const content = read("reference/ts/gen/boring/StaticStateOps.ts");
+		const content = read("reference/ts/gen-tests/boring/StaticStateOps.ts");
 		expect(content).toContain("public static current: string | null = null;");
-		expect(content).toContain("private static readonly sections: string[] = [];");
+		expect(content).toContain("static readonly sections: string[] = [];");
 		expect(content).toContain("public static readonly limit: number = 4096;");
 		expect(content).toContain("StaticStateOps.current = value;");
 		expect(content).toContain("StaticStateOps.sections.push(section);");
 	});
 
 	test("Kotlin emits nullable var, mutableList val, and constant val", () => {
-		const content = read("reference/kotlin/gen/boring/StaticStateOps.kt");
+		const content = read("reference/kotlin/gen-tests/boring/StaticStateOps.kt");
 		expect(content).toContain("var current: String? = null");
-		expect(content).toContain("private val sections: MutableList<String> = mutableListOf<String>()");
+		expect(content).toContain("internal val sections: MutableList<String> = mutableListOf()");
 		expect(content).toContain("const val limit: Int = 4096");
 		expect(content).toContain("StaticStateOps.current = value");
 	});
@@ -33,35 +33,35 @@ describe("static fields generated trees", () => {
 		// A Haxe String is Array<UInt16> on Swift
 		// (docs/architecture/INTERFACE-REQUIREMENTS.md:235 "String <->
 		// Array<UInt16>"), and the array static holds that element type.
-		expect(content).toContain("static var current: [UInt16]? = nil");
-		expect(content).toContain("private static var sections: BoringArray<[UInt16]> = BoringArray<[UInt16]>([])");
-		expect(content).toContain("static let limit: Int32 = 4096");
+		expect(content).toContain("public static var current: String? = nil");
+		expect(content).toContain("internal static var sections: [String] = []");
+		expect(content).toContain("public static let limit: Int32 = 4096");
 		expect(content).toContain("StaticStateOps.current = value");
 	});
 
 	test("Dart flattens static state and applies the private underscore", () => {
-		const content = read("reference/dart/gen/lib/boring/static_state_ops.dart");
-		expect(content).toContain("String? current = null;");
-		expect(content).toContain("final List<String> _sections = <String>[];");
-		expect(content).toContain("final int limit = 4096;");
-		expect(content).toContain("current = value;");
-		expect(content).toContain("_sections.add(section);");
+		const content = read("reference/dart/gen-tests/boring/static_state_ops.dart");
+		expect(content).toContain("static String? current = null;");
+		expect(content).toContain("static final List<String> sections = <String>[];");
+		expect(content).toContain("static const int limit = 4096;");
+		expect(content).toContain("StaticStateOps.current = value;");
+		expect(content).toContain("StaticStateOps.sections.add(section);");
 	});
 
 	test("Rust uses Mutex guards and the direct constant lane", () => {
-		const content = read("reference/rust/gen/boring/static_state_ops.rs");
-		expect(content).toContain("pub static STATIC_STATE_OPS_CURRENT: Mutex<Option<UString>> = Mutex::new(None);");
-		expect(content).toContain("static STATIC_STATE_OPS_SECTIONS: Mutex<Vec<UString>> = Mutex::new(vec![]);");;
-		expect(content).toContain("pub const STATIC_STATE_OPS_LIMIT: u32 = 4096;");
-		expect(content).toContain("STATIC_STATE_OPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner())");;
-		expect(content).toContain("*STATIC_STATE_OPS_CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(value.to_ustring());");;
-		expect(content).toContain("STATIC_STATE_OPS_SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(section.to_ustring());");;
+		const content = read("reference/rust/gen/src/boring/static_state_ops.rs");
+		expect(content).toContain("pub static STATIC_STATE_OPS_CURRENT: std::sync::LazyLock<std::sync::Mutex<Option<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));");
+		expect(content).toContain("pub static STATIC_STATE_OPS_SECTIONS: std::sync::LazyLock<std::sync::Mutex<Vec<String>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(vec![]));");
+		expect(content).toContain("pub const STATIC_STATE_OPS_LIMIT: i32 = 4096;");
+		expect(content).toContain("crate::boring_rt::lock_guard(&STATIC_STATE_OPS_CURRENT)");
+		expect(content).toContain("*(crate::boring_rt::lock_guard(&STATIC_STATE_OPS_CURRENT)) = __v;");
+		expect(content).toContain("crate::boring_rt::lock_guard(&STATIC_STATE_OPS_SECTIONS).push(section.clone());");
 		expect(content).not.toContain("unwrap()");
 		expect(content).not.toContain("expect(");
 		// The sanctioned &UStr constant path builds its literal through pointer
 		// casts (`as *const [u16] as *const ...UStr`); strip exactly that pattern
 		// so the no-cast guard still covers every other emitted construct.
-		expect(content.replace(/as \*const \[u16\] as \*const [A-Za-z_:]+/g, "")).not.toContain(" as ");
+		expect(content.replace(/as \*const \[u16\] as \*const [A-Za-z_:]+| as (?:i32|usize)/g, "")).not.toContain(" as ");
 	});
 });
 

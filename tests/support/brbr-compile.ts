@@ -7,6 +7,7 @@ export type BrbrTarget = "ts" | "dart" | "kotlin" | "swift" | "rust";
 export interface BrbrCompileOptions {
   sourceRoots: string[];
   packages?: string[];
+  types?: string[];
   excludes?: string[];
   target: BrbrTarget;
   outDir: string;
@@ -193,6 +194,9 @@ export function compileWithBrbr(opts: BrbrCompileOptions): BrbrCompileResult {
   }
   if (opts.packages !== undefined && opts.packages.length > 0) {
     typerArgs.push("--packages", opts.packages.join(","));
+  }
+  if (opts.types !== undefined && opts.types.length > 0) {
+    typerArgs.push("--types", opts.types.join(","));
   }
   const defaultRepoSamplesProbes = [
     "StaticStateInvalidProbe",

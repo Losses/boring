@@ -19,6 +19,7 @@ import brbr.targets.kotlin.ast.KotlinPrinterDecl;
 import brbr.targets.kotlin.lower.KotlinLowerControlAndDecl.KotlinLowerCtx;
 import brbr.targets.kotlin.lower.KotlinLowerExpr.KotlinLowerExprCallbacks;
 import brbr.targets.kotlin.passes.KotlinAstPasses;
+import brbr.targets.kotlin.passes.KotlinSmartCast;
 
 /**
  * End-to-end Kotlin Target AST pipeline connecting `SymbolOwnershipTable`,
@@ -60,9 +61,12 @@ class KotlinAstPipeline {
 	):TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var ctx = buildCtx(view, ownership, float32);
 		var prevFloatBits = KotlinLowerExpr.activeFloatBits;
+		var prevRuntimePkg = KotlinLowerExpr.activeRuntimePackage;
 		KotlinLowerExpr.activeFloatBits = float32 ? 32 : 64;
+		KotlinLowerExpr.activeRuntimePackage = (runtimePackage != null && runtimePackage != "") ? runtimePackage : "boring.runtime";
 		var file = KotlinLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
 		KotlinLowerExpr.activeFloatBits = prevFloatBits;
+		KotlinLowerExpr.activeRuntimePackage = prevRuntimePkg;
 		var imports = collectCrossPackageImports(mod, view, plan, runtimePackage);
 		return {
 			moduleName: file.moduleName,
@@ -104,10 +108,12 @@ class KotlinAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan,
 		?runtimePackage:String,
-		float32:Bool = false
+		float32:Bool = false,
+		?dropSmartCast:String
 	):{content:String, coerceEvents:Array<KotlinCoerceEvent>} {
 		var lowered = lowerModule(mod, view, ownership, plan, runtimePackage, float32);
 		var optimized = optimizeFile(lowered);
+		optimized = KotlinSmartCast.runFile(optimized, buildSmartCastEnv(mod, view, plan, lowered.isTest, dropSmartCast));
 		KotlinEmitOrigin.begin();
 		var printed = KotlinPrinterDecl.printFile(optimized);
 		var events = KotlinEmitOrigin.end();
@@ -115,6 +121,68 @@ class KotlinAstPipeline {
 			printed = ensureRuntimeImports(printed, runtimePackage, view, mod, events);
 		}
 		return {content: printed, coerceEvents: events};
+	}
+
+
+	static function buildSmartCastEnv(
+		selfMod:IrModule,
+		view:IrView,
+		plan:EmitPlan,
+		selfIsTest:Bool,
+		dropClause:Null<String>
+	):brbr.targets.kotlin.passes.KotlinSmartCast.SmartCastEnv {
+		var selfPkg = packageOf(selfMod.name);
+		function resolveClass(name:String):Null<{fullName:String, cls:bir.IrAst.IrClassDecl}> {
+			var direct = view.getClass(name);
+			if (direct != null) return {fullName: name, cls: direct};
+			if (selfPkg.length > 0) {
+				var pkgName = selfPkg + "." + name;
+				var c = view.getClass(pkgName);
+				if (c != null) return {fullName: pkgName, cls: c};
+			}
+			for (imp in selfMod.imports) {
+				if (shortNameOf(imp) == name) {
+					var c = view.getClass(imp);
+					if (c != null) return {fullName: imp, cls: c};
+				}
+			}
+			for (m in view.program.modules) {
+				for (d in m.decls) {
+					switch (d) {
+						case IDClass(cls) if (cls.name == name):
+							var fn = (packageOf(m.name).length > 0 ? packageOf(m.name) + "." : "") + cls.name;
+							return {fullName: fn, cls: cls};
+						case _:
+					}
+				}
+			}
+			return null;
+		}
+		return {
+			isFinalField: function(clsName:String, fieldName:String):Bool {
+				var resolved = resolveClass(clsName);
+				if (resolved == null) return false;
+				for (f in resolved.cls.fields) {
+					if (f.name == fieldName) {
+						return switch (f.kind) {
+							case IFKVar(isFinal, _): f.isFinal || isFinal;
+							case IFKMethod(_): false;
+						};
+					}
+				}
+				return false;
+			},
+			isSameUnit: function(clsName:String):Bool {
+				var resolved = resolveClass(clsName);
+				if (resolved == null) return false;
+				var entry = view.getType(resolved.fullName);
+				if (entry == null) return false;
+				var route = EmitPlanBuilder.routeFor(plan, entry.moduleName);
+				if (route == null) return false;
+				return route.isTest == selfIsTest;
+			},
+			dropClause: dropClause
+		};
 	}
 
 	static function ensureRuntimeImports(
@@ -352,7 +420,7 @@ class KotlinAstPipeline {
 
 	public static function isRuntimeShimType(name:String):Bool {
 		return switch (name) {
-			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "Fs"
+			case "FPHelper" | "BytesBuffer" | "Console" | "Env" | "Process" | "ProcessEnv" | "ProcessResult" | "Fs"
 				| "Sha256" | "EReg" | "BoringResult" | "SortedMap" | "SortedMapBuilder"
 				| "SortedSet" | "SortedSetBuilder" | "SortedTable" | "SortedMapTable" | "SortedMapTableBuilder"
 				| "SortedSetTable" | "SortedSetTableBuilder"
@@ -413,6 +481,15 @@ class KotlinAstPipeline {
 			var shortSym = shortNameOf(fullName);
 			if (shortSym == "Test") {
 				usedTestRuntime = true;
+				return;
+			}
+			if (shortSym == "IntRange") {
+				return;
+			}
+			if (shortSym == "Graphemes") {
+				if (mod.name != "runtime.Graphemes" && selfPkg != "runtime") {
+					addImport("runtime", "Graphemes");
+				}
 				return;
 			}
 			if (isRuntimeShimType(shortSym) && runtimePackage != null && runtimePackage != "") {
@@ -528,7 +605,33 @@ class KotlinAstPipeline {
 					visitExpr(rhs);
 				case EUnOp(_, _, op):
 					visitExpr(op);
-				case EField(target, _, _):
+				case EField(target, fieldName, isStatic):
+					if (isStatic) {
+						switch (target.kind) {
+							case ETypeExpr(fullName):
+								var tCls = view.getClass(fullName);
+								if (tCls != null) {
+									for (sf in tCls.statics) {
+										if (sf.name == fieldName && IrView.hasMeta(sf.meta, ":topLevel")) {
+											var isHoistedConst = switch (sf.kind) {
+												case IFKVar(isFinalStatic, isConstStatic):
+													isFinalStatic || isConstStatic || sf.isFinal;
+												case _: false;
+											};
+											if (isHoistedConst) {
+												var tEntry = view.getType(fullName);
+												var tPkg = tEntry != null ? packageOf(tEntry.moduleName) : packageOf(fullName);
+												if (tPkg != "" && tPkg != selfPkg) {
+													addImport(tPkg, KotlinNameEscape.escape(fieldName));
+												}
+												return;
+											}
+										}
+									}
+								}
+							case _:
+						}
+					}
 					visitExpr(target);
 				case ECall(callee, args):
 					visitExpr(callee);
@@ -652,7 +755,24 @@ class KotlinAstPipeline {
 			var impMod = mod.imports[ii];
 			if (impMod != "std.decimal" && impMod != "std.json" && impMod != "std.bytes"
 				&& impMod != "std.unicode" && impMod != "std.time" && impMod != "std.typed") {
-				recordFullName(impMod);
+				var impCls = view.getClass(impMod);
+				var allTopLevel = impCls != null && impCls.ctor == null && impCls.fields.length == 0 && impCls.statics.length > 0;
+				if (allTopLevel) {
+					for (sf in impCls.statics) {
+						var isHoistedConst = IrView.hasMeta(sf.meta, ":topLevel") && switch (sf.kind) {
+							case IFKVar(isFinalStatic, isConstStatic):
+								isFinalStatic || isConstStatic || sf.isFinal;
+							case _: false;
+						};
+						if (!isHoistedConst) {
+							allTopLevel = false;
+							break;
+						}
+					}
+				}
+				if (!allTopLevel) {
+					recordFullName(impMod);
+				}
 			}
 			ii = ii + 1;
 		}

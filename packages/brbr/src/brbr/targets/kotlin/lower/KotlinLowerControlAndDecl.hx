@@ -26,6 +26,7 @@ import brbr.ir.IrView;
 import brbr.passes.TestLoweringPass;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
+import brbr.policy.PolicyQueries;
 import brbr.tast.CoreAst;
 import brbr.targets.kotlin.KotlinNameEscape;
 import brbr.targets.kotlin.ast.KotlinExt;
@@ -138,6 +139,40 @@ class KotlinLowerControlAndDecl {
 			}
 			i = i + 1;
 		}
+		// Populate KDValueClass companion object methods from matching <Name>_Impl_ class.
+		var vdi = 0;
+		while (vdi < decls.length) {
+			switch (decls[vdi]) {
+				case DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, _)):
+					var implName = vcName + "_Impl_";
+					var compMethods:Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+					for (other in decls) {
+						switch (other) {
+							case DClass(cs) if (cs.name == implName):
+								for (sm in cs.staticMethods) {
+									var takesThis = sm.params.length > 0 && (sm.params[0].name == "this" || sm.params[0].name == "`this`");
+									if (!takesThis && sm.name != "_new" && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
+										compMethods.push(sm);
+									}
+								}
+							case DExt(KDObjectDecl(objName, _, objMethods)) if (objName == implName):
+								for (sm in objMethods) {
+									var takesThis = sm.params.length > 0 && (sm.params[0].name == "this" || sm.params[0].name == "`this`");
+									if (!takesThis && sm.name != "_new" && !StringTools.startsWith(sm.name, "get_") && !StringTools.startsWith(sm.name, "set_")) {
+										compMethods.push(sm);
+									}
+								}
+							case _:
+						}
+					}
+					if (compMethods.length > 0) {
+						decls[vdi] = DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, compMethods));
+					}
+				case _:
+			}
+			vdi = vdi + 1;
+		}
+		wrapValueClassDecls(decls, mod, effectiveCtx);
 		KotlinLowerExpr.setBeepFloatRoleMode(prevBeepF32);
 		return {
 			moduleName: mod.name,
@@ -245,13 +280,16 @@ class KotlinLowerControlAndDecl {
 							clsTypeParamNames.push(cls.typeParams[tpi].name);
 							tpi = tpi + 1;
 						}
-						var isPubAccessor = isPublicPropertyAccessor(cls.fields, f.name);
-						methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, isPubAccessor, isIfaceOverride));
+						if (!shouldSuppressSynthesizedDataClassToString(isDataClass, f, func, cls)) {
+							var isPubAccessor = isPublicPropertyAccessor(cls.fields, f.name);
+							methods.push(lowerMethod(f, func, false, ctx, clsTypeParamNames, isPubAccessor, isIfaceOverride));
+						}
 				}
 			}
 			fi = fi + 1;
 		}
 		var statics = new Array<TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		var topLevelConsts = new Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var staticMethods = new Array<TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var si = 0;
 		while (si < cls.statics.length) {
@@ -259,7 +297,15 @@ class KotlinLowerControlAndDecl {
 			if (!sf.isExtern) {
 				switch (sf.kind) {
 					case IFKVar(isFinalStatic, isConstStatic):
-						statics.push(lowerField(sf, isFinalStatic, isConstStatic, true, ctx));
+						if (IrView.hasMeta(sf.meta, ":topLevel") && (isFinalStatic || isConstStatic || sf.isFinal)) {
+							var tlFld = lowerField(sf, isFinalStatic, isConstStatic, false, ctx);
+							if (!sf.isPublic) {
+								tlFld.visibility = TVPrivate;
+							}
+							topLevelConsts.push(DConst(tlFld));
+						} else {
+							statics.push(lowerField(sf, isFinalStatic, isConstStatic, true, ctx));
+						}
 					case IFKMethod(func):
 						var isPubStaticAccessor = isPublicPropertyAccessor(cls.statics, sf.name);
 						staticMethods.push(lowerMethod(sf, func, true, ctx, null, isPubStaticAccessor));
@@ -278,8 +324,15 @@ class KotlinLowerControlAndDecl {
 		if (isDataClass && ctor != null && ctor.body != null) {
 			ctor.body = extractDataClassDefaultsAndFilterAssigns(ctor.body, fields, storedIrFields);
 		}
+		if (ctor == null && superType == null && interfaces.length == 0 && fields.length == 0 && methods.length == 0 && statics.length == 0 && staticMethods.length == 0 && topLevelConsts.length > 0) {
+			return topLevelConsts;
+		}
 		if (ctor == null && superType == null && interfaces.length == 0 && fields.length == 0 && methods.length == 0 && (statics.length > 0 || staticMethods.length > 0)) {
-			return [DExt(KDObjectDecl(KotlinNameEscape.escape(cls.name), statics, staticMethods))];
+			var objDecls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [DExt(KDObjectDecl(KotlinNameEscape.escape(cls.name), statics, staticMethods))];
+			for (tl in topLevelConsts) {
+				objDecls.push(tl);
+			}
+			return objDecls;
 		}
 		var extraDecls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 		var escapedClsName = KotlinNameEscape.escape(KotlinLowerType.resolvePrivateTypeName(cls.fullName, cls.name));
@@ -309,7 +362,24 @@ class KotlinLowerControlAndDecl {
 				var escF = KotlinNameEscape.escape(sf.name);
 				var aField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("a"), selfTy, sf.span), escF), ctx.lowerType(sf.ty), sf.span);
 				var bField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("b"), selfTy, sf.span), escF), ctx.lowerType(sf.ty), sf.span);
-				var cmpExpr = CoreAst.mkExpr(ECall(TCTMethod(aField, "compareTo"), [bField]), CoreAst.int32Type(), sf.span);
+				var cmpExpr = switch (unwrapIrTypeForOrd(sf.ty)) {
+					case TEnum(_, _):
+						var aOrd = CoreAst.mkExpr(EField(aField, "ordinal"), CoreAst.int32Type(), sf.span);
+						var bOrd = CoreAst.mkExpr(EField(bField, "ordinal"), CoreAst.int32Type(), sf.span);
+						CoreAst.mkExpr(ECall(TCTMethod(aOrd, "compareTo"), [bOrd]), CoreAst.int32Type(), sf.span);
+					case TClass("Array", _)
+						| TAbstract("haxe.ds.ReadOnlyArray" | "ReadOnlyArray" | "std.ReadOnlyArray", _, _):
+						CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinLowerExpr.rtHelper("SortedTable.compareLists"), null), [aField, bField]), CoreAst.int32Type(), sf.span);
+					case TNull(_):
+						CoreAst.mkExpr(ECall(TCTFreeFunc(KotlinLowerExpr.rtHelper("SortedTable.compareNullable"), null), [aField, bField]), CoreAst.int32Type(), sf.span);
+					case TAbstract(absFullName, _, underlying) if (ctx.view != null && ctx.view.getAbstract(absFullName) != null && KotlinLowerType.isValueTypeAbstract(ctx.view.getAbstract(absFullName))):
+						var uTy = ctx.lowerType(underlying);
+						var aVal = CoreAst.mkExpr(EField(aField, "value"), uTy, sf.span);
+						var bVal = CoreAst.mkExpr(EField(bField, "value"), uTy, sf.span);
+						CoreAst.mkExpr(ECall(TCTMethod(aVal, "compareTo"), [bVal]), CoreAst.int32Type(), sf.span);
+					case _:
+						CoreAst.mkExpr(ECall(TCTMethod(aField, "compareTo"), [bField]), CoreAst.int32Type(), sf.span);
+				};
 				var cVarName = "c" + Std.string(sfi);
 				cmpBody.push(SLocal(cVarName, CoreAst.int32Type(), TMFinal, cmpExpr, sf.span));
 				var cIdent = CoreAst.mkExpr(EIdent(cVarName), CoreAst.int32Type(), sf.span);
@@ -400,6 +470,9 @@ class KotlinLowerControlAndDecl {
 				}
 			}
 			fi = fi + 1;
+		}
+		if (IrView.hasMeta(iface.meta, ":sealed") && fields.length == 0 && methods.length == 0 && superInterfaces.length == 0) {
+			return [DExt(KDSealedInterface(KotlinNameEscape.escape(iface.name), typeParams, []))];
 		}
 		return [
 			DInterface({
@@ -539,6 +612,9 @@ class KotlinLowerControlAndDecl {
 		}
 		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
+		if (KotlinLowerType.isValueTypeAbstract(abs)) {
+			return [DExt(KDValueClass(KotlinNameEscape.escape(abs.name), typeParams, "value", ctx.lowerType(abs.underlying), []))];
+		}
 		return [DTypeAlias(KotlinNameEscape.escape(abs.name), vis, typeParams, ctx.lowerType(abs.underlying), abs.span)];
 	}
 
@@ -603,7 +679,7 @@ class KotlinLowerControlAndDecl {
 				SBlock([], expr.span);
 			case EBinOp(BOAssign, lhs, rhs):
 				switch (lhs.kind) {
-					case EArray(arrExpr, idxExpr) if (isNullableElemArrayType(arrExpr.ty)):
+					case EArray(arrExpr, idxExpr) if (arrayGrowDefault(arrExpr.ty, ctx.lowerType, lhs.span) != null):
 						var loweredArr = ctx.lowerExpr(arrExpr);
 						var loweredIdx = ctx.lowerExpr(idxExpr);
 						var loweredRhs = ctx.lowerExpr(rhs);
@@ -611,8 +687,9 @@ class KotlinLowerControlAndDecl {
 						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
 						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
 						var cond = CoreAst.mkExpr(EBinary(TBLtEq, arrSize, idxIdent), CoreAst.boolType(), lhs.span);
-						var addNull = CoreAst.mkExpr(
-							ECall(TCTMethod(arrIdent, "add"), [CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(CoreAst.unitType()), lhs.span)]),
+						var defaultElem = arrayGrowDefault(arrExpr.ty, ctx.lowerType, lhs.span);
+						var addDefault = CoreAst.mkExpr(
+							ECall(TCTMethod(arrIdent, "add"), [defaultElem]),
 							CoreAst.boolType(),
 							lhs.span
 						);
@@ -620,12 +697,30 @@ class KotlinLowerControlAndDecl {
 						SBlock([
 							SLocal("_arr", ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
 							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
-							SWhile(cond, [SExpr(addNull, lhs.span)], lhs.span),
+							SWhile(cond, [SExpr(addDefault, lhs.span)], lhs.span),
 							SAssign(elemSet, null, loweredRhs, expr.span)
+						], expr.span);
+					case EArray(arrExpr, idxExpr):
+						var loweredArr = ctx.lowerExpr(arrExpr);
+						var loweredIdx = ctx.lowerExpr(idxExpr);
+						var loweredRhs = KotlinLowerExpr.coerceRecordLitToTargetType(ctx.lowerExpr(rhs), lhs.ty, ctx.lowerType(lhs.ty), ctx.lowerType, ctx.view);
+						var arrIdent = CoreAst.mkExpr(EIdent("_arr"), ctx.lowerType(arrExpr.ty), lhs.span);
+						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
+						var valIdent = CoreAst.mkExpr(EIdent("_val"), ctx.lowerType(lhs.ty), rhs.span);
+						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
+						var isAppend = CoreAst.mkExpr(EBinary(TBEq, idxIdent, arrSize), CoreAst.boolType(), lhs.span);
+						var addCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "add"), [valIdent]), CoreAst.boolType(), lhs.span);
+						var elemSet = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), ctx.lowerType(lhs.ty), lhs.span);
+						SBlock([
+							SLocal("_arr", ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
+							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
+							SLocal("_val", ctx.lowerType(lhs.ty), TMFinal, loweredRhs, rhs.span),
+							SIf(isAppend, [SExpr(addCall, lhs.span)], [SAssign(elemSet, null, valIdent, expr.span)], expr.span)
 						], expr.span);
 					case _:
 						var kLhs = ctx.lowerExpr(lhs);
 						var kRhs = ctx.lowerExpr(rhs);
+						kRhs = KotlinLowerExpr.coerceRecordLitToTargetType(kRhs, lhs.ty, kLhs.ty, ctx.lowerType, ctx.view);
 						var isNullLit = switch (kRhs.kind) {
 							case ELit(TLNull): true;
 							case _: false;
@@ -1312,6 +1407,83 @@ class KotlinLowerControlAndDecl {
 		return false;
 	}
 
+	static function fieldNeedsBoringToString(ty:Null<IrType>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TNull(inner) | TTypeRef(inner):
+				fieldNeedsBoringToString(inner);
+			case TClass(fullName, params) | TAbstract(fullName, params, _) | TInterface(fullName, params):
+				if (fullName == "std.HashMap"
+					|| fullName == "HashMap"
+					|| fullName == "std.SortedMap"
+					|| fullName == "SortedMap"
+					|| fullName == "std.SortedSet"
+					|| fullName == "SortedSet"
+					|| StringTools.endsWith(fullName, ".HashMap")
+					|| StringTools.endsWith(fullName, ".SortedMap")
+					|| StringTools.endsWith(fullName, ".SortedSet")) {
+					true;
+				} else {
+					false;
+				}
+			case _:
+				false;
+		};
+	}
+
+	static function shouldSuppressSynthesizedDataClassToString(
+		isDataClass:Bool,
+		f:IrField,
+		func:IrFunc,
+		cls:IrClassDecl
+	):Bool {
+		if (!isDataClass || f.name != "toString" || func.args.length != 0) {
+			return false;
+		}
+		if (!IrView.hasMeta(f.meta, ":recordMember") && !IrView.hasMeta(f.meta, "recordMember")) {
+			return false;
+		}
+		if (cls.ctor == null) {
+			return false;
+		}
+		var storedNames:Array<String> = [];
+		var i = 0;
+		while (i < cls.fields.length) {
+			var fld = cls.fields[i];
+			if (!fld.isExtern) {
+				switch (fld.kind) {
+					case IFKVar(_, _):
+						if (findComputedGetterOnlyName(cls, fld.name) == null) {
+							if (fieldNeedsBoringToString(fld.ty)) {
+								return false;
+							}
+							storedNames.push(fld.name);
+						}
+					case IFKMethod(_):
+				}
+			}
+			i = i + 1;
+		}
+		return switch (cls.ctor.kind) {
+			case IFKMethod(ctorFunc):
+				if (ctorFunc.args.length != storedNames.length) {
+					return false;
+				}
+				var j = 0;
+				while (j < storedNames.length) {
+					if (ctorFunc.args[j].name != storedNames[j]) {
+						return false;
+					}
+					j = j + 1;
+				}
+				true;
+			case IFKVar(_, _):
+				false;
+		};
+	}
+
 	static function lowerMethod(
 		f:IrField,
 		func:IrFunc,
@@ -1874,28 +2046,50 @@ class KotlinLowerControlAndDecl {
 		return true;
 	}
 
+	static function unwrapIrTypeForOrd(ty:IrType):IrType {
+		var cur = ty;
+		while (true) {
+			switch (cur) {
+				case TTypeRef(target): cur = target;
+				case TTypedef(_, _, _, target): cur = target;
+				case _: return cur;
+			}
+		}
+	}
+
 	static function isIrTypeOrderable(ty:Null<IrType>, view:Null<IrView>, visiting:Array<String>):Bool {
 		if (ty == null) {
 			return false;
 		}
-		return switch (ty) {
+		return switch (unwrapIrTypeForOrd(ty)) {
 			case TInt(_) | TBool | TString:
 				true;
 			case TFloat(_):
 				false;
-			case TAbstract(fullName, _, underlying):
+			case TAbstract(fullName, params, underlying):
 				switch (fullName) {
 					case "Int" | "StdTypes.Int" | "Int8" | "std.Int8" | "Int16" | "std.Int16" | "Int32" | "std.Int32"
 						| "Int64" | "std.Int64" | "haxe.Int64" | "UInt" | "StdTypes.UInt" | "UInt8" | "std.UInt8"
 						| "UInt16" | "std.UInt16" | "UInt32" | "std.UInt32" | "UInt64" | "std.UInt64" | "Bool" | "Char" | "std.Char":
 						true;
+					case "haxe.ds.ReadOnlyArray" | "ReadOnlyArray" | "std.ReadOnlyArray":
+						params.length == 1 && isIrTypeOrderable(params[0], view, visiting);
 					case "Float" | "Float32" | "Float64" | "Single":
 						false;
 					case _:
 						isIrTypeOrderable(underlying, view, visiting);
 				}
-			case TClass("Array", _):
-				false;
+			case TClass("Array", params):
+				params.length == 1 && isIrTypeOrderable(params[0], view, visiting);
+			case TEnum(fullName, _):
+				if (view == null) {
+					false;
+				} else {
+					var en = view.getEnum(fullName);
+					en != null && PolicyQueries.isParameterlessEnum(en);
+				}
+			case TNull(inner):
+				isIrTypeOrderable(inner, view, visiting);
 			case TClass(fullName, _):
 				if (view == null) {
 					false;
@@ -1928,6 +2122,40 @@ class KotlinLowerControlAndDecl {
 				isIrTypeOrderable(target, view, visiting);
 			case _:
 				false;
+		};
+	}
+
+	static function arrayGrowDefault(ty:Null<IrType>, lowerType:IrType -> TType<KotlinTyExt>, span:IrSpan):Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		if (ty == null) {
+			return null;
+		}
+		return switch (ty) {
+			case TClass("Array", params) | TClass("MutableList", params) if (params.length == 1):
+				if (isNullableIrType(params[0])) {
+					CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(CoreAst.unitType()), span);
+				} else {
+					switch (params[0]) {
+						case TInt(_) | TClass("Int", _):
+							CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+						case TFloat(_) | TClass("Float", _):
+							var ft = lowerType(params[0]);
+							var bits = switch (ft) {
+								case TTyFloat(b, _): b;
+								case _: 64;
+							};
+							CoreAst.mkExpr(ELit(TLFloat("0.0", bits)), ft, span);
+						case TBool | TClass("Bool", _):
+							CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), span);
+						case TString | TClass("String", _):
+							CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), span);
+						case _:
+							null;
+					}
+				}
+			case TTypeRef(target) | TTypedef(_, _, _, target):
+				arrayGrowDefault(target, lowerType, span);
+			case _:
+				null;
 		};
 	}
 
@@ -2824,30 +3052,26 @@ class KotlinLowerControlAndDecl {
 					init: CoreAst.mkExpr(EArrayLit(elems), listTy, span),
 					span: span
 				});
-				var byteBufTy = CoreAst.namedType("java.nio.ByteBuffer", "java.nio.ByteBuffer", []);
-				var intBufTy = CoreAst.namedType("java.nio.IntBuffer", "java.nio.IntBuffer", []);
+				var intArrayTy = CoreAst.namedType("kotlin.IntArray", "IntArray", []);
 				var dataRef = CoreAst.mkExpr(EIdent("data"), listTy, span);
-				var byteCount = CoreAst.mkExpr(EBinary(TBMul, CoreAst.mkExpr(EField(dataRef, "size"), intTy, span), CoreAst.mkExpr(ELit(TLInt("4", 32, true)), intTy, span)), intTy, span);
-				var allocCall = CoreAst.mkExpr(ECall(TCTFreeFunc("java.nio.ByteBuffer.allocate", null), [byteCount]), byteBufTy, span);
-				var bbRef = CoreAst.mkExpr(EIdent("_bb"), byteBufTy, span);
+				var allocCall = CoreAst.mkExpr(ECall(TCTFreeFunc("IntArray", null), [CoreAst.mkExpr(EField(dataRef, "size"), intTy, span)]), intArrayTy, span);
+				var arrRef = CoreAst.mkExpr(EIdent("_arr"), intArrayTy, span);
 				var iRef = CoreAst.mkExpr(EIdent("_i"), intTy, span);
 				var loopCond = CoreAst.mkExpr(EBinary(TBLt, iRef, CoreAst.mkExpr(EField(dataRef, "size"), intTy, span)), CoreAst.boolType(), span);
 				var elemAt = CoreAst.mkExpr(EExt(KEArrayGet(dataRef, iRef)), intTy, span);
-				var putCall = CoreAst.mkExpr(ECall(TCTMethod(bbRef, "putInt"), [elemAt]), byteBufTy, span);
+				var setSlot = SAssign(CoreAst.mkExpr(EExt(KEArrayGet(arrRef, iRef)), intTy, span), null, elemAt, span);
 				var incI = SAssign(iRef, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), intTy, span), span);
-				var flipCall = CoreAst.mkExpr(ECall(TCTMethod(bbRef, "flip"), []), byteBufTy, span);
 				methods.push({
 					name: "__init_backing",
 					visibility: TVPrivate,
 					typeParams: [],
 					params: [],
-					retType: byteBufTy,
+					retType: intArrayTy,
 					body: [
-						SLocal("_bb", byteBufTy, TMLet, allocCall, span),
+						SLocal("_arr", intArrayTy, TMLet, allocCall, span),
 						SLocal("_i", intTy, TMVar, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, span), span),
-						SWhile(loopCond, [SExpr(putCall, span), incI], span),
-						SExpr(flipCall, span),
-						SReturn(bbRef, span)
+						SWhile(loopCond, [setSlot, incI], span),
+						SReturn(arrRef, span)
 					],
 					isStatic: false,
 					isAsync: false,
@@ -2856,25 +3080,21 @@ class KotlinLowerControlAndDecl {
 				});
 				fields.push({
 					name: "_backing",
-					ty: byteBufTy,
+					ty: intArrayTy,
 					visibility: TVPrivate,
 					mutability: TMLet,
 					isStatic: true,
-					init: CoreAst.mkExpr(ECall(TCTFreeFunc("__init_backing", null), []), byteBufTy, span),
+					init: CoreAst.mkExpr(ECall(TCTFreeFunc("__init_backing", null), []), intArrayTy, span),
 					span: span
 				});
-				var backingRef = CoreAst.mkExpr(EIdent("_backing"), byteBufTy, span);
-				var roView = CoreAst.mkExpr(
-					ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(backingRef, "asReadOnlyBuffer"), []), byteBufTy, span), "asIntBuffer"), []),
-					intBufTy,
-					span
-				);
+				var backingRef = CoreAst.mkExpr(EIdent("_backing"), intArrayTy, span);
+				var roView = CoreAst.mkExpr(ECall(TCTMethod(backingRef, "asList"), []), listTy, span);
 				methods.push({
 					name: "readOnlyInt32View",
 					visibility: TVPublic,
 					typeParams: [],
 					params: [],
-					retType: intBufTy,
+					retType: listTy,
 					body: [SReturn(roView, span)],
 					isStatic: false,
 					isAsync: false,
@@ -2935,6 +3155,603 @@ class KotlinLowerControlAndDecl {
 					span: span
 				});
 				return DExt(KDObjectDecl(escName, fields, methods));
+		}
+	}
+
+	static function unwrapNullableValueType(ty:Null<TType<KotlinTyExt>>):Null<TType<KotlinTyExt>> {
+		return switch (ty) {
+			case TTyNullable(inner): inner;
+			case _: ty;
+		};
+	}
+
+	static function valueClassInfo(ty:Null<TType<KotlinTyExt>>, view:Null<IrView>, localValueClasses:Map<String, TType<KotlinTyExt>>):Null<{shortName:String, fullName:String, underlying:TType<KotlinTyExt>}> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNamed(fullName, shortName, _):
+				if (view != null) {
+					var absDecl = view.getAbstract(fullName);
+					if (absDecl != null && KotlinLowerType.isValueTypeAbstract(absDecl)) {
+						var under = localValueClasses.exists(shortName) ? localValueClasses.get(shortName) : null;
+						return {shortName: shortName, fullName: fullName, underlying: under != null ? under : ty};
+					}
+					var absShort = view.getAbstract(shortName);
+					if (absShort != null && KotlinLowerType.isValueTypeAbstract(absShort)) {
+						var under2 = localValueClasses.exists(shortName) ? localValueClasses.get(shortName) : null;
+						return {shortName: shortName, fullName: absShort.fullName, underlying: under2 != null ? under2 : ty};
+					}
+				}
+				if (localValueClasses.exists(shortName)) {
+					return {shortName: shortName, fullName: fullName, underlying: localValueClasses.get(shortName)};
+				}
+				null;
+			case _: null;
+		};
+	}
+
+	static function isSameValueClass(ty:Null<TType<KotlinTyExt>>, fullName:String, shortName:String):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNamed(fn, sn, _): fn == fullName || sn == shortName;
+			case TTyScalar(TSNever) | TTyScalar(TSUnit) | TTyScalar(TSVoid): true;
+			case TTyNullable(inner): isSameValueClass(inner, fullName, shortName);
+			case _: false;
+		};
+	}
+
+	static function isThisIdentName(n:String):Bool {
+		return n == "this" || n == "`this`";
+	}
+
+	static function lookupVarType(varTypes:Map<String, TType<KotlinTyExt>>, n:String):Null<TType<KotlinTyExt>> {
+		if (varTypes.exists(n)) return varTypes.get(n);
+		if (isThisIdentName(n)) {
+			var alt = n == "this" ? "`this`" : "this";
+			if (varTypes.exists(alt)) return varTypes.get(alt);
+		}
+		return null;
+	}
+
+	static function isInlinedValueCtorBlock(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		tail:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		info:{shortName:String, fullName:String, underlying:TType<KotlinTyExt>}
+	):Bool {
+		if (stmts.length == 0 || tail == null) return false;
+		var hasRawThisLocal = false;
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, ty, _, _, _) if (isThisIdentName(n)):
+					if (ty != null && !isSameValueClass(ty, info.fullName, info.shortName)) {
+						hasRawThisLocal = true;
+					}
+				case _:
+			}
+		}
+		if (!hasRawThisLocal) return false;
+		return switch (tail.kind) {
+			case EIdent(n) if (isThisIdentName(n)): true;
+			case _: false;
+		};
+	}
+
+	static function exprActualType(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>
+	):Null<TType<KotlinTyExt>> {
+		return switch (expr.kind) {
+			case EIdent(n):
+				var vt = lookupVarType(varTypes, n);
+				vt != null ? vt : expr.ty;
+			case EField(recv, fName):
+				switch (recv.kind) {
+					case EIdent(cls):
+						var sft = staticFieldTypes.get(cls + "." + fName);
+						sft != null ? sft : expr.ty;
+					case _: expr.ty;
+				}
+			case ECall(TCTStaticMethod(cls, fn), _):
+				var dot = cls.lastIndexOf(".");
+				var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
+				var rt = callRetTypes.get(cls + "." + fn);
+				if (rt == null && shortCls != cls) rt = callRetTypes.get(shortCls + "." + fn);
+				rt != null ? rt : expr.ty;
+			case ECall(TCTMethod(recv, fn), _):
+				var recvTy = unwrapNullableValueType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+				var rtM:Null<TType<KotlinTyExt>> = switch (recvTy) {
+					case TTyNamed(_, shortCls, _): callRetTypes.get(shortCls + "." + fn);
+					case _: null;
+				};
+				rtM != null ? rtM : expr.ty;
+			case ECall(TCTFreeFunc(fn, _), _):
+				var rt2 = callRetTypes.get(fn);
+				rt2 != null ? rt2 : expr.ty;
+			case _: expr.ty;
+		};
+	}
+
+	static function unwrapValueClassExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var ty = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+		var info = valueClassInfo(ty, view, localValueClasses);
+		if (info == null) {
+			return expr;
+		}
+		return switch (expr.kind) {
+			case EField(_, "value"): expr;
+			case EBlockExpr(stmts, tail) if (isInlinedValueCtorBlock(stmts, tail, info)): expr;
+			case _: CoreAst.mkExpr(EField(expr, "value"), info.underlying, expr.span);
+		};
+	}
+
+	static function wrapIfValueClassMismatch(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		expectedTy:Null<TType<KotlinTyExt>>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (expectedTy == null) return expr;
+		var targetNonNull = unwrapNullableValueType(expectedTy);
+		var info = valueClassInfo(targetNonNull, view, localValueClasses);
+		if (info == null) {
+			switch [targetNonNull, expr.kind] {
+				case [TTyResult(okTy, errTy), ECall(TCTStaticMethod("BoringResult", variant), args)] if (args.length == 1 && (variant == "Ok" || variant == "Err")):
+					var innerTarget = variant == "Ok" ? okTy : errTy;
+					var wrappedArg = wrapIfValueClassMismatch(args[0], innerTarget, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					return wrappedArg == args[0] ? expr : CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", variant), [wrappedArg]), expr.ty, expr.span);
+				case [TTyNamed(nm, _, typeArgs), ECall(TCTStaticMethod("BoringResult", variant), args)] if (args.length == 1 && typeArgs.length == 2 && (nm == "BoringResult" || nm == "std.Result") && (variant == "Ok" || variant == "Err")):
+					var innerTarget = variant == "Ok" ? typeArgs[0] : typeArgs[1];
+					var wrappedArg = wrapIfValueClassMismatch(args[0], innerTarget, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					return wrappedArg == args[0] ? expr : CoreAst.mkExpr(ECall(TCTStaticMethod("BoringResult", variant), [wrappedArg]), expr.ty, expr.span);
+				case _:
+			}
+			// If expected type is NOT a value class, unwrap when actual expression IS a value class.
+			var actualTy = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+			var actualInfo = valueClassInfo(actualTy, view, localValueClasses);
+			if (actualInfo != null) {
+				var targetIsGenericOrAny = switch (targetNonNull) {
+					case TTyParam(_): true;
+					case TTyNamed(_, s, _): s == "Any" || s == "Object" || s == "Dynamic";
+					case _: false;
+				};
+				if (!targetIsGenericOrAny) {
+					return switch (expr.kind) {
+						case EField(_, "value"): expr;
+						case EBlockExpr(stmts, tail) if (isInlinedValueCtorBlock(stmts, tail, actualInfo)): expr;
+						case _: CoreAst.mkExpr(EField(expr, "value"), actualInfo.underlying, expr.span);
+					};
+				}
+			}
+			return expr;
+		}
+		switch (expr.kind) {
+			case ELit(TLNull): return expr;
+			case ECall(TCTFreeFunc(fn, _), _) if (fn == info.shortName): return expr;
+			case ECall(TCTNew(tn, _), _) if (tn == info.shortName): return expr;
+			case EBlockExpr(stmts, tail):
+				if (isInlinedValueCtorBlock(stmts, tail, info)) {
+					return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+				}
+				if (tail != null) {
+					var blockVars = new Map<String, TType<KotlinTyExt>>();
+					for (k in varTypes.keys()) blockVars.set(k, varTypes.get(k));
+					for (st in stmts) {
+						switch (st) {
+							case SLocal(n, ty, _, _, _) if (ty != null): blockVars.set(n, ty);
+							case _:
+						}
+					}
+					var nextTail = wrapIfValueClassMismatch(tail, expectedTy, blockVars, staticFieldTypes, callRetTypes, view, localValueClasses);
+					if (nextTail != tail) {
+						return {kind: EBlockExpr(stmts, nextTail), ty: expr.ty, span: expr.span};
+					}
+					return expr;
+				}
+			case EIdent(n):
+				var vt = lookupVarType(varTypes, n);
+				if (vt != null) {
+					if (!isSameValueClass(vt, info.fullName, info.shortName)) {
+						return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+					}
+					return expr;
+				}
+			case _:
+		}
+		var actualTy2 = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+		if (isSameValueClass(actualTy2, info.fullName, info.shortName)) {
+			return expr;
+		}
+		return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+	}
+
+	static function isNumericValueOp(op:TBinOp):Bool {
+		return switch (op) {
+			case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBLt | TBLtEq | TBGt | TBGtEq: true;
+			case _: false;
+		};
+	}
+
+	static function rewriteValueClassExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callParamTypes:Map<String, Array<TType<KotlinTyExt>>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var nextKind = switch (expr.kind) {
+			case EUnary(op, inner):
+				var ri = rewriteValueClassExpr(inner, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+				if (op == TUNeg || op == TUPlus) {
+					ri = unwrapValueClassExpr(ri, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+				}
+				EUnary(op, ri);
+			case EBinary(op, left, right):
+				var rl = rewriteValueClassExpr(left, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+				var rr = rewriteValueClassExpr(right, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+				if (isNumericValueOp(op)) {
+					rl = unwrapValueClassExpr(rl, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					rr = unwrapValueClassExpr(rr, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+				}
+				EBinary(op, rl, rr);
+			case ECall(target, args):
+				var nextTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(rewriteValueClassExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), m);
+					case TCTClosure(callee): TCTClosure(rewriteValueClassExpr(callee, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses));
+					case _: target;
+				};
+				var paramTys:Null<Array<TType<KotlinTyExt>>> = switch (target) {
+					case TCTStaticMethod(cls, fn):
+						var dot = cls.lastIndexOf(".");
+						var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
+						var pt = callParamTypes.get(cls + "." + fn);
+						if (pt == null && shortCls != cls) pt = callParamTypes.get(shortCls + "." + fn);
+						if (pt == null) pt = callParamTypes.get(shortCls + "_Impl_." + fn);
+						pt;
+					case TCTMethod(recv, fn):
+						var recvTy = unwrapNullableValueType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+						switch (recvTy) {
+							case TTyNamed(_, shortCls, _): callParamTypes.get(shortCls + "." + fn);
+							case _: null;
+						};
+					case TCTNew(cls, _):
+						var pt = callParamTypes.get(cls + ".new");
+						if (pt == null) {
+							var dot = cls.lastIndexOf(".");
+							if (dot >= 0) pt = callParamTypes.get(cls.substr(dot + 1) + ".new");
+						}
+						pt;
+					case TCTFreeFunc(fn, _):
+						var pt = callParamTypes.get(fn);
+						if (pt == null) pt = callParamTypes.get(fn + ".new");
+						pt;
+					case _: null;
+				};
+				var nextArgs = new Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				var ai = 0;
+				while (ai < args.length) {
+					var ra = rewriteValueClassExpr(args[ai], varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+					if (paramTys != null && ai < paramTys.length) {
+						ra = wrapIfValueClassMismatch(ra, paramTys[ai], varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					}
+					nextArgs.push(ra);
+					ai = ai + 1;
+				}
+				ECall(nextTarget, nextArgs);
+			case EField(recv, name):
+				EField(rewriteValueClassExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), name);
+			case EIndex(recv, idx):
+				EIndex(rewriteValueClassExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), rewriteValueClassExpr(idx, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses));
+			case ECond(c, t, e):
+				ECond(rewriteValueClassExpr(c, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), rewriteValueClassExpr(t, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), rewriteValueClassExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses));
+			case EBlockExpr(stmts, tail):
+				var blockVars = new Map<String, TType<KotlinTyExt>>();
+				for (k in varTypes.keys()) blockVars.set(k, varTypes.get(k));
+				var nextStmts = [for (st in stmts) rewriteValueClassStmt(st, null, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+				var nextTail = tail != null ? rewriteValueClassExpr(tail, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
+				EBlockExpr(nextStmts, nextTail);
+			case _:
+				expr.kind;
+		};
+		return {kind: nextKind, ty: expr.ty, span: expr.span};
+	}
+
+	static function rewriteValueClassStmt(
+		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		retTy:Null<TType<KotlinTyExt>>,
+		varTypes:Map<String, TType<KotlinTyExt>>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callParamTypes:Map<String, Array<TType<KotlinTyExt>>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (stmt) {
+			case SReturn(val, sp):
+				if (val == null) stmt else {
+					var rv = rewriteValueClassExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+					if (retTy != null) rv = wrapIfValueClassMismatch(rv, retTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					SReturn(rv, sp);
+				}
+			case SLocal(name, ty, mut, init, sp):
+				var nextInit = if (init == null) null else {
+					var ri = rewriteValueClassExpr(init, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+					if (ty != null) ri = wrapIfValueClassMismatch(ri, ty, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					ri;
+				};
+				if (ty != null) varTypes.set(name, ty);
+				SLocal(name, ty, mut, nextInit, sp);
+			case SAssign(lhs, op, rhs, sp):
+				var rl = rewriteValueClassExpr(lhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+				var rr = rewriteValueClassExpr(rhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+				var lhsTy = exprActualType(rl, varTypes, staticFieldTypes, callRetTypes);
+				if (lhsTy != null) rr = wrapIfValueClassMismatch(rr, lhsTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+				SAssign(rl, op, rr, sp);
+			case SExpr(e, sp):
+				SExpr(rewriteValueClassExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), sp);
+			case SBlock(stmts, sp):
+				SBlock([for (st in stmts) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)], sp);
+			case SIf(cond, tBody, eBody, sp):
+				SIf(
+					rewriteValueClassExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
+					[for (st in tBody) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					eBody != null ? [for (st in eBody) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)] : null,
+					sp
+				);
+			case SWhile(cond, body, sp):
+				SWhile(
+					rewriteValueClassExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
+					[for (st in body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					sp
+				);
+			case SForIter(n, it, body, sp):
+				SForIter(
+					n,
+					rewriteValueClassExpr(it, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
+					[for (st in body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					sp
+				);
+			case SForRange(n, st, en, inc, body, sp):
+				SForRange(
+					n,
+					rewriteValueClassExpr(st, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
+					rewriteValueClassExpr(en, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
+					inc,
+					[for (b in body) rewriteValueClassStmt(b, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					sp
+				);
+			case _:
+				stmt;
+		};
+	}
+
+	static function rewriteValueClassFunc(
+		fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callParamTypes:Map<String, Array<TType<KotlinTyExt>>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (fn.body == null) return fn;
+		var varTypes = new Map<String, TType<KotlinTyExt>>();
+		for (p in fn.params) {
+			varTypes.set(p.name, p.ty);
+		}
+		var targetRetTy = fn.retType;
+		var nextBody = [for (st in fn.body) rewriteValueClassStmt(st, targetRetTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: nextBody,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function rewriteValueClassField(
+		f:TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callParamTypes:Map<String, Array<TType<KotlinTyExt>>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>,
+		view:Null<IrView>,
+		localValueClasses:Map<String, TType<KotlinTyExt>>
+	):TField<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (f.init == null) return f;
+		var varTypes = new Map<String, TType<KotlinTyExt>>();
+		var ri = rewriteValueClassExpr(f.init, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+		ri = wrapIfValueClassMismatch(ri, f.ty, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+		return {
+			name: f.name,
+			ty: f.ty,
+			visibility: f.visibility,
+			mutability: f.mutability,
+			isStatic: f.isStatic,
+			init: ri,
+			span: f.span
+		};
+	}
+
+	static function registerModuleValueSignatures(
+		mod:IrModule,
+		ctx:KotlinLowerCtx,
+		staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		callParamTypes:Map<String, Array<TType<KotlinTyExt>>>,
+		callRetTypes:Map<String, TType<KotlinTyExt>>
+	):Void {
+		for (decl in mod.decls) {
+			switch (decl) {
+				case IDClass(cls):
+					if (cls.ctor != null) {
+						switch (cls.ctor.kind) {
+							case IFKMethod(fn):
+								callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+							case _:
+						}
+					}
+					for (mf in cls.fields) {
+						switch (mf.kind) {
+							case IFKMethod(fn):
+								var mKey = cls.name + "." + mf.name;
+								callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
+								callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
+							case _:
+						}
+					}
+					for (sf in cls.statics) {
+						switch (sf.kind) {
+							case IFKVar(_, _):
+								staticFieldTypes.set(cls.name + "." + sf.name, ctx.lowerType(sf.ty));
+							case IFKMethod(fn):
+								var key = cls.name + "." + sf.name;
+								callParamTypes.set(key, [for (p in fn.args) ctx.lowerType(p.ty)]);
+								callRetTypes.set(key, ctx.lowerType(fn.retTy));
+						}
+					}
+				case _:
+			}
+		}
+	}
+
+	static function wrapValueClassDecls(
+		decls:Array<TDecl<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		mod:IrModule,
+		ctx:KotlinLowerCtx
+	):Void {
+		var view = ctx.view;
+		var localValueClasses = new Map<String, TType<KotlinTyExt>>();
+		var staticFieldTypes = new Map<String, TType<KotlinTyExt>>();
+		var callParamTypes = new Map<String, Array<TType<KotlinTyExt>>>();
+		var callRetTypes = new Map<String, TType<KotlinTyExt>>();
+		for (d in decls) {
+			switch (d) {
+				case DExt(KDValueClass(vcName, _, _, vcUnder, _)):
+					localValueClasses.set(vcName, vcUnder);
+				case DExt(KDObjectDecl(objName, objFields, objMethods)):
+					for (f in objFields) staticFieldTypes.set(objName + "." + f.name, f.ty);
+					for (m in objMethods) {
+						var key = objName + "." + m.name;
+						callParamTypes.set(key, [for (p in m.params) p.ty]);
+						callRetTypes.set(key, m.retType);
+					}
+				case DClass(cs):
+					if (cs.ctor != null) {
+						callParamTypes.set(cs.name + ".new", [for (p in cs.ctor.params) p.ty]);
+					}
+					for (m in cs.methods) {
+						var mKey = cs.name + "." + m.name;
+						callParamTypes.set(mKey, [for (p in m.params) p.ty]);
+						callRetTypes.set(mKey, m.retType);
+					}
+					for (sf in cs.statics) staticFieldTypes.set(cs.name + "." + sf.name, sf.ty);
+					for (sm in cs.staticMethods) {
+						var key2 = cs.name + "." + sm.name;
+						callParamTypes.set(key2, [for (p in sm.params) p.ty]);
+						callRetTypes.set(key2, sm.retType);
+					}
+				case DFunc(fn):
+					callParamTypes.set(fn.name, [for (p in fn.params) p.ty]);
+					callRetTypes.set(fn.name, fn.retType);
+				case _:
+			}
+		}
+		if (view != null) {
+			for (imp in mod.imports) {
+				var impMod = view.getModule(imp);
+				if (impMod != null) {
+					registerModuleValueSignatures(impMod, ctx, staticFieldTypes, callParamTypes, callRetTypes);
+				}
+			}
+			for (entry in view.allDeclsInOrder()) {
+				var cls = view.getClass(entry.fullName);
+				if (cls != null) {
+					if (cls.ctor != null && !callParamTypes.exists(cls.name + ".new")) {
+						switch (cls.ctor.kind) {
+							case IFKMethod(fn):
+								callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+							case _:
+						}
+					}
+					for (mf in cls.fields) {
+						switch (mf.kind) {
+							case IFKMethod(fn):
+								var mKey = cls.name + "." + mf.name;
+								if (!callParamTypes.exists(mKey)) {
+									callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
+								}
+							case _:
+						}
+					}
+					for (sf in cls.statics) {
+						switch (sf.kind) {
+							case IFKVar(_, _):
+								if (!staticFieldTypes.exists(cls.name + "." + sf.name)) {
+									staticFieldTypes.set(cls.name + "." + sf.name, ctx.lowerType(sf.ty));
+								}
+							case IFKMethod(fn):
+								var key = cls.name + "." + sf.name;
+								if (!callParamTypes.exists(key)) {
+									callParamTypes.set(key, [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(key, ctx.lowerType(fn.retTy));
+								}
+						}
+					}
+				}
+			}
+		}
+		var i = 0;
+		while (i < decls.length) {
+			decls[i] = switch (decls[i]) {
+				case DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, compMethods)):
+					DExt(KDValueClass(vcName, vcTp, vcField, vcUnder, [for (m in compMethods) rewriteValueClassFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]));
+				case DExt(KDObjectDecl(objName, objFields, objMethods)):
+					DExt(KDObjectDecl(
+						objName,
+						[for (f in objFields) rewriteValueClassField(f, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+						[for (m in objMethods) rewriteValueClassFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]
+					));
+				case DClass(cs):
+					DClass({
+						fullName: cs.fullName,
+						name: cs.name,
+						visibility: cs.visibility,
+						isValueType: cs.isValueType,
+						isDataClass: cs.isDataClass,
+						isFinal: cs.isFinal,
+						typeParams: cs.typeParams,
+						superType: cs.superType,
+						interfaces: cs.interfaces,
+						ctor: cs.ctor != null ? rewriteValueClassFunc(cs.ctor, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null,
+						fields: [for (f in cs.fields) rewriteValueClassField(f, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+						methods: [for (m in cs.methods) rewriteValueClassFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+						statics: [for (f in cs.statics) rewriteValueClassField(f, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+						staticMethods: [for (m in cs.staticMethods) rewriteValueClassFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+						span: cs.span
+					});
+				case DFunc(fn):
+					DFunc(rewriteValueClassFunc(fn, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses));
+				case other:
+					other;
+			};
+			i = i + 1;
 		}
 	}
 }

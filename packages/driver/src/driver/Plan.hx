@@ -453,7 +453,7 @@ class Plan {
     /** Arguments for the brbr emission stage of the default brbr pipeline. */
     public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String,
         pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>, packageTsc:Null<String> = null,
-        genTestsDir:Null<String> = null):Array<String> {
+        genTestsDir:Null<String> = null, packageKotlinc:Null<String> = null):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,
             "--target", bundle.target,
@@ -509,6 +509,8 @@ class Plan {
                 setDefine(defines, "package-artifacts=emit");
                 if (bundle.target == "ts" && packageTsc != null && packageTsc != "") {
                     setDefine(defines, "package-tsc=" + packageTsc);
+                } else if (bundle.target == "kotlin" && packageKotlinc != null && packageKotlinc != "") {
+                    setDefine(defines, "package-kotlinc=" + packageKotlinc);
                 }
             }
         }

@@ -38,8 +38,8 @@ describe("StringTools conversions lowering", () => {
       { target: "kotlin-f32", tree: "reference/kotlin-f32/gen", resident: path.join("runtime", "StringTools.kt") },
       { target: "rust", tree: "reference/rust/gen", resident: path.join("runtime", "string_tools.rs") },
       { target: "rust-f32", tree: "reference/rust-f32/gen", resident: path.join("runtime", "string_tools.rs") },
-      { target: "swift", tree: "reference/swift/gen", resident: "Runtime.swift" },
-      { target: "swift-f32", tree: "reference/swift-f32/gen", resident: "Runtime.swift" },
+      { target: "swift", tree: "reference/swift/gen", resident: "TastHelpers.swift" },
+      { target: "swift-f32", tree: "reference/swift-f32/gen", resident: "TastHelpers.swift" },
       { target: "dart", tree: "reference/dart/gen", resident: path.join("lib", "runtime.dart") },
     ];
     for (const { target, tree, resident } of residents) {
@@ -63,16 +63,27 @@ describe("StringTools conversions lowering", () => {
 
   test("each target uses its ruled native conversion spelling", () => {
     const rows = [
-      ["ts", "reference/ts/gen-tests/boring/StringConvOps.test.ts", [".toString(16)", ".toUpperCase()", ".padStart(", ".toLowerCase()"]],
+      ["ts", "reference/ts/gen-tests/boring/StringConvOps.ts", [".toString(16)", ".toUpperCase()", ".padStart(", ".toLowerCase()"]],
       ["kotlin", "reference/kotlin/gen-tests/boring/StringConvOps.kt", [".toString(16)", ".uppercase()", ".padStart(", ".lowercase()"]],
       ["swift", "reference/swift/gen-tests/boring/StringConvOps.swift", ["String(UInt32(bitPattern: 10), radix: 16, uppercase: true)", ".uppercased()", "s.count <", ".lowercased()"]],
-      ["dart", "reference/dart/gen-tests/boring/string_conv_ops.dart", [".toRadixString(16)", ".toUpperCase()", ".padLeft(", ".toLowerCase()"]],
-      ["rust", "reference/rust/gen/tests/tests/string_conv_tests_support/boring/string_conv_ops.rs", ["{:X}", "{:0w$X}", ".to_lowercase()", ".to_uppercase()"]],
+      ["dart", "reference/dart/gen-tests/boring/string_conv_ops.dart", ["StringTools.hex(", ".toLowerCase()", ".toUpperCase()"]],
+      ["rust", "reference/rust/gen/src/boring/string_conv_ops.rs", ["crate::boring_rt::string_tools_hex(", ".to_lowercase()", ".to_uppercase()"]],
     ] as const;
     for (const [target, file, fragments] of rows) {
       withTargetTree(target, "stringtools-conv: each target uses its ruled native conversion spelling", () => {
         const content = fs.readFileSync(path.join(root, file), "utf8");
         for (const fragment of fragments) expect(content).toContain(fragment);
+        if (target === "dart") {
+          const dartRt = fs.readFileSync(path.join(root, "reference/dart/gen/lib/runtime.dart"), "utf8");
+          expect(dartRt).toContain(".toRadixString(16)");
+          expect(dartRt).toContain(".toUpperCase()");
+          expect(dartRt).toContain(".padLeft(");
+        }
+        if (target === "rust") {
+          const libRs = fs.readFileSync(path.join(root, "reference/rust/gen/src/lib.rs"), "utf8");
+          expect(libRs).toContain("fn string_tools_hex");
+          expect(libRs).toContain("{:0width$X}");
+        }
       });
     }
   });

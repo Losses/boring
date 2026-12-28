@@ -423,8 +423,7 @@ class SwiftBeepLowerTests {
 		]), tI32);
 
 		// fnTypeInoutMask test: TFn arg carries isInout: true / ownership: OKInout
-		var cbArg0IsInout:Dynamic = {name: "a", ty: tI32, isOptional: false};
-		Reflect.setField(cbArg0IsInout, "isInout", true);
+		var cbArg0IsInout:bir.IrTypes.IrFnArg = {name: "a", ty: tI32, isOptional: false, isInout: true};
 		var cbFnTy = TFn([cbArg0IsInout, {name: "d", ty: tI32, isOptional: false}], tVoid);
 		var cb = mkVar(32, "cb", cbFnTy);
 		var cbInit = mkVar(33, "initVal", tI32);
@@ -438,8 +437,7 @@ class SwiftBeepLowerTests {
 			mkExpr(EReturn(mkExpr(ELocal(cbAcc), tI32)), tI32)
 		]), tI32);
 
-		var cbOkArg0:Dynamic = {name: "a", ty: tI32, isOptional: false};
-		Reflect.setField(cbOkArg0, "ownership", OwnershipKind.OKInout);
+		var cbOkArg0:bir.IrTypes.IrFnArg = {name: "a", ty: tI32, isOptional: false, ownership: OwnershipKind.OKInout};
 		var cbOkFnTy = TFn([cbOkArg0, {name: "d", ty: tI32, isOptional: false}], tVoid);
 		var cbOk = mkVar(35, "cbOk", cbOkFnTy);
 		var cbOkInit = mkVar(36, "initVal", tI32);

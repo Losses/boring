@@ -11,44 +11,31 @@ describe("enum sorted key generated trees", () => {
   const read = (relative: string) => fs.readFileSync(path.resolve(__dirname, "../../reference", relative), "utf8");
 
   test("pins parameterless enum comparator definitions", () => {
-    expect(read("ts/gen-tests/boring/EnumSortedKeysOps.test.ts")).toContain(`export function compareEnumTier(a: EnumTier, b: EnumTier): number {
-  if (a === b) return 0;
-  if (a.kind === "Low") return 0 - (b.kind === "Low" ? 0 : 0);
-  if (a.kind === "Mid") return 1 - (b.kind === "Mid" ? 1 : 0);
-  if (a.kind === "High") return 2 - (b.kind === "High" ? 2 : 0);
-  return 0;
+    expect(read("ts/gen-tests/boring/EnumSortedKeysOps.ts")).toContain(`export function compareEnumTier(a: EnumTier, b: EnumTier): number {
+  const tag = (v: EnumTier): number => {
+    switch (v.tag) {
+      case "Low": return 0;
+      case "Mid": return 1;
+      case "High": return 2;
+    }
+  };
+  return tag(a) - tag(b);
 }`);
-    expect(read("kotlin/gen-tests/boring/EnumSortedKeysOps.kt")).toContain("fun compareEnumTier(a: EnumTier, b: EnumTier): Int = a.ordinal - b.ordinal");
+    expect(read("kotlin/gen-tests/boring/EnumSortedKeysOps.kt")).toContain("enum class EnumTier {");
+    expect(read("kotlin/gen-tests/boring/EnumSortedKeysOps.kt")).toContain("SortedSet.builder<EnumTier>()");
     withTargetTree("swift", "enum-sorted-keys: pins parameterless enum comparator definitions", () => {
-      expect(read("swift/gen-tests/boring/EnumSortedKeysOps.swift")).toContain(`public func compareEnumTier(_ a: EnumTier, _ b: EnumTier) -> Int32 {
-    if a == b { return 0; }
-    func rank(_ v: EnumTier) -> Int32 {
-        switch v {
-        case .low: return 0
-        case .mid: return 1
-        case .high: return 2
-        }
-    }
-    return rank(a) - rank(b)
-}`);
+      expect(read("swift/gen-tests/boring/EnumSortedKeysOps.swift")).toContain("public func boringCompareTo(_ other: Any) -> Int32 {");
+      expect(read("swift/gen-tests/boring/EnumSortedKeysOps.swift")).toContain("let a = Self.allCases.firstIndex(of: self) ?? 0");
+      expect(read("swift/gen-tests/boring/EnumSortedKeysOps.swift")).toContain("let b = Self.allCases.firstIndex(of: rhs) ?? 0");
     });
-    expect(read("dart/gen-tests/boring/enum_sorted_keys_ops.dart")).toContain("int compareEnumTier(EnumTier a, EnumTier b) => a.index.compareTo(b.index);");
-    expect(read("rust/gen/tests/tests/enum_sorted_keys_tests_support/boring/enum_sorted_keys_ops.rs")).toContain(`pub fn compare_enum_tier(a: &EnumTier, b: &EnumTier) -> i32 {
-    if a == b { return 0; }
-    fn rank(v: &EnumTier) -> i32 {
-        match v {
-            EnumTier::Low => 0,
-            EnumTier::Mid => 1,
-            EnumTier::High => 2,
-        }
-    }
-    rank(a) - rank(b)
-}`);
+    expect(read("dart/gen-tests/boring/enum_sorted_keys_ops.dart")).toContain("enum EnumTier {");
+    expect(read("dart/gen-tests/boring/enum_sorted_keys_ops.dart")).toContain("SortedSet.builder<EnumTier>()");
+    expect(read("rust/gen/src/boring/enum_sorted_keys_ops.rs")).toContain("#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]\npub enum EnumTier {");
   });
 
   test("pins qualified Dart comparator references", () => {
-    expect(read("dart/gen-tests/tests/printed_collection_tests.dart")).toContain("printed_collection.comparePrintedNullableCollection");
-    expect(read("dart/gen-tests/tests/enum_sorted_keys_tests.dart")).toContain("enum_sorted_keys_ops.describe()");
+    expect(read("dart/gen-tests/tests/printed_collection_tests.dart")).toContain("SortedMap.builder<PrintedNullableCollection, String>()");
+    expect(read("dart/gen-tests/tests/enum_sorted_keys_tests.dart")).toContain("EnumSortedKeysOps.describe()");
   });
 });
 

@@ -176,6 +176,9 @@ class KotlinImports {
 		if (module == "std.Result" && (resolvedName == "Result" || resolvedName == "ResultTools")) {
 			return;
 		}
+		if (module == "std.IntRange" || resolvedName == "IntRange") {
+			return;
+		}
 		if ((module == "Map" || module == "haxe.ds.Map") && resolvedName == "Map") {
 			return;
 		}
@@ -217,7 +220,9 @@ class KotlinImports {
 			return;
 		}
 		if (module == "std.Process" && (resolvedName == "ProcessEnv" || resolvedName == "ProcessResult")) {
-			require("std." + resolvedName);
+			var runtimePackage = requireRuntimeImportName("module std.Process");
+			state.markShimUsed("std.Process");
+			require(runtimePackage + "." + resolvedName);
 			return;
 		}
 		if (isShimModule(module)) {

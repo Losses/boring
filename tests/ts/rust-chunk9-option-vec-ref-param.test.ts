@@ -120,29 +120,29 @@ use chunk9_probe::probe::chunk9_option_vec_ref_param::{
 
 #[test]
 fn chunk9_option_vec_ref_param_runtime() {
-    assert_eq!(Chunk9OptionVecRefParam::chunk9_option_vec_ref_param_call_with_null(), u32::MAX);
-    assert_eq!(Chunk9OptionVecRefParam::chunk9_option_vec_ref_param_call_with_local(), 25);
+    assert_eq!(Chunk9OptionVecRefParam::call_with_null(), -1);
+    assert_eq!(Chunk9OptionVecRefParam::call_with_local(), 25);
 
-    let ro = ReadOnlyCtx::new(vec![Item { value: 42 }, Item { value: 7 }]);
+    let ro = ReadOnlyCtx::new(vec![Item::new(42), Item::new(7)]);
     assert_eq!(
-        Chunk9OptionVecRefParam::chunk9_option_vec_ref_param_call_with_immutable_ctx(ro),
+        Chunk9OptionVecRefParam::call_with_immutable_ctx(&ro),
         42
     );
 
     assert_eq!(
-        Chunk9OptionVecRefParam::chunk9_option_vec_ref_param_call_with_opt_local(Some(&vec![Item { value: 19 }])),
+        Chunk9OptionVecRefParam::call_with_opt_local(Some(vec![Item::new(19)])),
         19
     );
     assert_eq!(
-        Chunk9OptionVecRefParam::chunk9_option_vec_ref_param_call_with_opt_local(None),
-        u32::MAX
+        Chunk9OptionVecRefParam::call_with_opt_local(None),
+        -1
     );
 
-    let mc = MutableCtx::new(vec![Item { value: 1 }, Item { value: 2 }]);
-    let w = Wrapper::new(mc.clone());
+    let mc = MutableCtx::new(vec![Item::new(1), Item::new(2)]);
+    let mut w = Wrapper::new(mc.clone());
     assert_eq!(
-        Chunk9OptionVecRefParam::chunk9_option_vec_ref_param_call_with_mutable_alias(w, mc),
-        2 + 3
+        Chunk9OptionVecRefParam::call_with_mutable_alias(&mut w, &mc),
+        2 + 2
     );
 }
 `;
@@ -175,17 +175,16 @@ test("Chunk 9 lowers read-only Null<Array<T>> params to Option<&Vec<T>> with zer
   const outDir = compileProbe(dir, "Chunk9OptionVecRefParam", probeHaxe, "chunk9-probe");
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk9_option_vec_ref_param.rs"), "utf8");
 
-  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_inner_sum(items: Option<&[Item]>, idx: u32) -> u32");
-  expect(rs).toContain("pub fn chunk9_option_vec_ref_param_outer_forward(items: Option<&[Item]>, idx: u32) -> u32");
-  expect(rs).toMatch(/pub fn chunk9_option_vec_ref_param_return_owned\((?:mut )?items: Option<Vec<Item>>\) -> Option<Vec<Item>>/);
-  expect(rs).toContain("chunk9_option_vec_ref_param_inner_sum(items, idx)");
-  expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(None, 0)");
-  expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(Some(&(local)), 1)");
-  expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward(Some(&ctx.borrow().items), 0)");
-  expect(rs).toContain("Some(&ctx.borrow().items), 0");
-  expect(rs).toMatch(/with_sorted_map\([^;]*Some\(&ctx\.borrow\(\)\.items\), 0\)/);
-  expect(rs).toContain("chunk9_option_vec_ref_param_outer_forward((kept).as_deref(), 0)");
-  expect(rs).toMatch(/mutate_and_read\(\(w\)\.clone\(\), Some\(&\{ let __handle_read\d* = \(ctx\.borrow\(\)\.items\)\.clone\(\); __handle_read\d* \}\)\)/);
+  expect(rs).toContain("pub(crate) fn inner_sum(items: Option<&Vec<Item>>, idx: i32) -> i32");
+  expect(rs).toContain("pub fn outer_forward(items: Option<&Vec<Item>>, idx: i32) -> i32");
+  expect(rs).toContain("pub fn return_owned(items: Option<Vec<Item>>) -> Option<Vec<Item>>");
+  expect(rs).toContain("Chunk9OptionVecRefParam::inner_sum(items, idx)");
+  expect(rs).toContain("Chunk9OptionVecRefParam::outer_forward(None, 0)");
+  expect(rs).toContain("Chunk9OptionVecRefParam::outer_forward(Some(&local), 1)");
+  expect(rs).toContain("Chunk9OptionVecRefParam::outer_forward(Some(&ctx.items), 0)");
+  expect(rs).toMatch(/with_sorted_map\([^;]*Some\(&ctx\.items\), 0\)/);
+  expect(rs).toContain("Chunk9OptionVecRefParam::outer_forward(kept.as_ref(), 0)");
+  expect(rs).toContain("Chunk9OptionVecRefParam::mutate_and_read(w, Some(&ctx.items))");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

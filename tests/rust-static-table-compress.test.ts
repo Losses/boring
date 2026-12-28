@@ -51,9 +51,9 @@ function compressedValues(source: string): string[] {
 
 function elementWiseValues(source: string): string[] {
   const values: string[] = [];
-  const re = /UString::from\("([^"]*)"\)(?:\.to_ustring\(\))?/g;
+  const re = /(?:UString::from\("([^"]*)"\)(?:\.to_ustring\(\))?|"([^"]*)"\.to_string\(\))/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(source)) != null) values.push(m[1]);
+  while ((m = re.exec(source)) != null) values.push(m[1] ?? m[2]);
   return values;
 }
 

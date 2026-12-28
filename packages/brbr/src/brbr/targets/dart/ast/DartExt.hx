@@ -20,6 +20,7 @@ enum DartDeclExt {
 	DDSealedClass(name:String, typeParams:Array<TTypeParam<DartTyExt>>, variants:Array<TStructDecl<DartStmtExt, DartExprExt, DartTyExt>>);
 	DDExtensionDecl(name:Null<String>, onType:TType<DartTyExt>, methods:Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>);
 	DDMixinDecl(name:String, methods:Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>);
+	DDExtensionType(name:String, typeParams:Array<TTypeParam<DartTyExt>>, fieldName:String, underlying:TType<DartTyExt>, methods:Array<TFunc<DartStmtExt, DartExprExt, DartTyExt>>);
 }
 
 enum DartStmtExt {

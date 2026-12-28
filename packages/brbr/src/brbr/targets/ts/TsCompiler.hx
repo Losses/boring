@@ -6,6 +6,8 @@ import bir.IrQueries;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
 import brbr.passes.TestCollectorPass.CollectedTest;
+import brbr.passes.UnitClosure;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitPlan.EmitPlanBuilder;
@@ -86,7 +88,12 @@ class TsCompiler {
 		TsPrinterDecl.clearMetaDefaults();
 		var emitDir = ctx != null ? runtimeEmitDir(ctx) : ".";
 		var runtimeRelPath = emitDir != null ? emitPath(emitDir, "runtime.ts") : "runtime.ts";
-		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan, runtimeRelPath);
+		var pkgDeps = new PackageDependencies();
+		if (ctx != null) {
+			pkgDeps.load(ctx);
+		}
+		var externBindings = new ExternBindings();
+		var lowered = TsAstPipeline.lowerProgram(view, ownership, plan, runtimeRelPath, externBindings);
 		var optimized = TsAstPipeline.optimizeProgram(lowered);
 		var emittedPaths:Array<String> = [];
 		var needsRuntime = false;
@@ -110,6 +117,35 @@ class TsCompiler {
 		var i = 0;
 		while (i < optimized.files.length) {
 			var file = optimized.files[i];
+			if (pkgDeps.packageOf(file.moduleName) != null) {
+				i = i + 1;
+				continue;
+			}
+			if (pkgDeps.count() > 0) {
+				var fromDir = ModulePathResolver.dirname(file.outputPath);
+				var rii = 0;
+				while (rii < file.imports.length) {
+					var imp = file.imports[rii];
+					var cp = imp.canonicalPath;
+					if (StringTools.startsWith(cp, "./") || StringTools.startsWith(cp, "../")) {
+						var resolved = ModulePathResolver.normalizePath((fromDir != "" ? fromDir + "/" : "") + cp);
+						if (StringTools.endsWith(resolved, ".ts")) {
+							resolved = resolved.substr(0, resolved.length - 3);
+						}
+						var modKey = resolved.split("/").join(".");
+						var pkgSpec = pkgDeps.specifier(modKey);
+						if (pkgSpec != null) {
+							file.imports[rii] = {
+								kind: imp.kind,
+								canonicalPath: pkgSpec,
+								sortKey: pkgSpec,
+								isTestOnly: imp.isTestOnly
+							};
+						}
+					}
+					rii = rii + 1;
+				}
+			}
 			var rendered = TsPrinterDecl.printFile(file);
 			if (hasBeepMod && file.outputPath != beepBuiltinsOutPath && file.outputPath.indexOf("std/") != 0) {
 				var relBb = file.outputPath.indexOf("/") >= 0
@@ -162,6 +198,21 @@ class TsCompiler {
 					rendered = rendered + "\n" + tsEnumRegs.join("\n") + "\n";
 				}
 			}
+			var irMod = view.getModule(file.moduleName);
+			var modAssets = irMod != null ? AssetExtractor.forModule(irMod) : [];
+			if (modAssets.length > 0) {
+				var outDirOfMod = ModulePathResolver.dirname(file.outputPath);
+				var helper = 'import { readFileSync as _readAsset } from "node:fs";\n'
+					+ 'import { dirname as _assetDirname, join as _assetJoin } from "node:path";\n'
+					+ 'import { fileURLToPath as _fileURLToPath } from "node:url";\n'
+					+ 'function fsAsset(name: string): string { return _readAsset(_assetJoin(_assetDirname(_fileURLToPath(import.meta.url)), name), "utf8"); }\n\n';
+				rendered = helper + rendered;
+				for (asset in modAssets) {
+					var assetOut = outDirOfMod != "" ? outDirOfMod + "/" + asset.fileName : asset.fileName;
+					sink.write(assetOut, asset.content);
+					rendered = AssetExtractor.replaceLiteral(rendered, asset.content, 'fsAsset("' + asset.fileName + '")');
+				}
+			}
 			sink.write(file.outputPath, rendered);
 			emittedPaths.push(file.outputPath);
 			var ii = 0;
@@ -182,6 +233,22 @@ class TsCompiler {
 				ii = ii + 1;
 			}
 			i = i + 1;
+		}
+		if (ctx != null) {
+			var extMods = externBindings.modules();
+			var emi = 0;
+			while (emi < extMods.length) {
+				var extMod = extMods[emi];
+				var extText = externBindings.render(extMod, view, ctx);
+				if (extText.length > 0) {
+					var extRoute = EmitPlanBuilder.routeFor(plan, extMod);
+					var extOutPath = extRoute != null ? extRoute.outputRelPath : modulePath(extMod);
+					var existing = sink.contains(extOutPath) ? sink.get(extOutPath) : "";
+					var trimmed = existing != null ? StringTools.trim(existing) : "";
+					sink.write(extOutPath, trimmed.length == 0 ? extText + "\n" : existing + "\n" + extText + "\n");
+				}
+				emi = emi + 1;
+			}
 		}
 		if (needsFsError && !sink.contains(modulePath("std.FsError"))) {
 			var fsErrorBody =
@@ -280,7 +347,7 @@ class TsCompiler {
 				"    f64le(v: number): void;",
 				"    utf8(s: string): void;",
 				"    writtenView(): BytesView;",
-				"    finish(): Buffer;",
+				"    finish(): Uint8Array;",
 				"  }",
 				"  class ByteReader {",
 				"    static fromView(v: BytesView): ByteReader;",
@@ -494,7 +561,7 @@ class TsCompiler {
 				"  class _ByteWriter {",
 				"    readonly data: number[] = [];",
 				"    constructor(_cap = 64) {}",
-				"    bytes(b: Uint8Array | string) { const u = typeof b === \"string\" ? _enc.encode(b) : b; for (let i = 0; i < u.length; i++) this.data.push(u[i]!); }",
+				"    bytes(b: Uint8Array | string) { const u = typeof b === \"string\" ? _enc.encode(b) : b; const n = u.length; for (let i = 0; i < n; i++) this.data.push(u[i]!); }",
 				"    u8(v: number) { this.data.push(v & 0xFF); }",
 				"    u16le(v: number) { this.data.push(v & 0xFF, (v >>> 8) & 0xFF); }",
 				"    u32le(v: number) { this.data.push(v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF); }",
@@ -778,7 +845,27 @@ class TsCompiler {
 			sink.write(emitDir != null ? emitPath(emitDir, "beep_builtins.ts") : "beep_builtins.ts", bbLines.join("\n") + "\n");
 		}
 		if (ctx != null && resolvePackageShell(ctx)) {
-			sink.write("package.json", renderPackageJson(ctx, emittedPaths, emittedRuntimePath));
+			var pkgJson = renderPackageJson(ctx, emittedPaths, emittedRuntimePath);
+			sink.write("package.json", pkgJson);
+			if (brbr.PackageArtifacts.enabled(ctx)) {
+				var excluded:Array<String> = [];
+				if (emitDir != null) {
+					excluded.push(emitPath(emitDir, "runtime/test.ts"));
+					excluded.push(emitPath(emitDir, "test.ts"));
+				}
+				excluded.push("runtime/test.ts");
+				excluded.push("test.ts");
+				brbr.PackageArtifacts.emitNpmTarGz(
+					ctx,
+					sink.files,
+					brbr.PackageArtifacts.retargetNpmManifest(pkgJson),
+					excluded
+				);
+			}
+		} else if (emittedPaths.length > 0) {
+			var manifestPaths = emittedPaths.copy();
+			manifestPaths.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
+			sink.write("_GeneratedFiles.txt", manifestPaths.join("\n") + "\n");
 		}
 	}
 
@@ -843,13 +930,29 @@ class TsCompiler {
 			var testAbs = ModulePathResolver.canonicalize(ctx.target.outDir, testOutput);
 			testRel = ModulePathResolver.relativeFromTo(ctx.target.outDir, testAbs);
 		}
+		var testRoots:Array<String> = [];
+		var residentModules:Array<String> = [];
+		var ri = 0;
+		while (ri < modules.length) {
+			var rmod = modules[ri];
+			if (rmod.name == "__extern__" || SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name)) {
+				residentModules.push(rmod.name);
+			} else if (moduleHasTest(rmod)) {
+				testRoots.push(rmod.name);
+			}
+			ri = ri + 1;
+		}
+		var testUnitModules = hasTestOutput
+			? UnitClosure.computeTestUnitModules(modules, testRoots, residentModules)
+			: testRoots;
+
 		var pb = new EmitPlanBuilder(TTTypeScript, ctx.target.outDir, hasTestOutput ? testOutput : null, hasTestOutput);
 		var mi = 0;
 		while (mi < modules.length) {
 			var mod = modules[mi];
 			if (mod.name != "__extern__" && !SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name)) {
+				var isTest = testUnitModules.indexOf(mod.name) >= 0;
 				var modRel = modulePath(mod.name);
-				var isTest = moduleHasTest(mod);
 				var outRel = (isTest && testRel != null)
 					? ModulePathResolver.normalizePath(testRel + "/" + modRel)
 					: modRel;

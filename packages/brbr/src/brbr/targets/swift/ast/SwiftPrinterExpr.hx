@@ -180,6 +180,21 @@ class SwiftPrinterExpr {
 					case _: false;
 				});
 				isSwiftI8 ? "Int8(bitPattern: " + idxRes + ")" : idxRes;
+			case ECall(TCTStaticMethod("StringTools", "hex"), args) if (args.length == 1 || args.length == 2):
+				var base = "String(UInt32(bitPattern: " + printRootExpr(args[0]) + "), radix: 16, uppercase: true)";
+				if (args.length == 1) {
+					base;
+				} else {
+					var isZero = switch (args[1].kind) {
+						case ELit(TLInt("0", _, _)): true;
+						case _: false;
+					};
+					if (isZero) {
+						base;
+					} else {
+						"({ var s = " + base + "; while s.count < Int(" + printRootExpr(args[1]) + ") { s = \"0\" + s }; return s })()";
+					}
+				}
 			case ECall(target, args):
 				printCallTarget(target) + "(" + joinArgs(args) + ")";
 			case EUnary(op, operand):
@@ -198,12 +213,12 @@ class SwiftPrinterExpr {
 				if (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq) {
 					var lIsInt32 = switch (left.ty) { case TTyScalar(TSInt32): true; case _: false; };
 					var rIsInt32 = switch (right.ty) { case TTyScalar(TSInt32): true; case _: false; };
-					var lIsDouble = switch (left.ty) { case TTyFloat(64, _): true; case _: false; };
-					var rIsDouble = switch (right.ty) { case TTyFloat(64, _): true; case _: false; };
-					if (lIsInt32 && rIsDouble) {
-						leftText = "Double(" + leftText + ")";
-					} else if (lIsDouble && rIsInt32) {
-						rightText = "Double(" + rightText + ")";
+					var lFloatTy = switch (left.ty) { case TTyFloat(32, _): "Float"; case TTyFloat(64, _): "Double"; case _: null; };
+					var rFloatTy = switch (right.ty) { case TTyFloat(32, _): "Float"; case TTyFloat(64, _): "Double"; case _: null; };
+					if (lIsInt32 && rFloatTy != null) {
+						leftText = rFloatTy + "(" + leftText + ")";
+					} else if (lFloatTy != null && rIsInt32) {
+						rightText = lFloatTy + "(" + rightText + ")";
 					}
 				}
 				var printedBin = leftText
@@ -255,11 +270,16 @@ class SwiftPrinterExpr {
 	):String {
 		return switch (ext) {
 			case SELabeledCall(callee, args):
+				var hasTrailing = args.length > 0 && args[args.length - 1].label == null && switch (args[args.length - 1].value.kind) {
+					case EExt(SESwiftClosure(_, _, _, _)): true;
+					case _: false;
+				};
+				var limit = hasTrailing ? args.length - 1 : args.length;
 				var buf = new StringBuf();
 				buf.add(printCallTarget(callee));
 				buf.add("(");
 				var i = 0;
-				while (i < args.length) {
+				while (i < limit) {
 					if (i > 0) {
 						buf.add(", ");
 					}
@@ -272,6 +292,10 @@ class SwiftPrinterExpr {
 					i = i + 1;
 				}
 				buf.add(")");
+				if (hasTrailing) {
+					buf.add(" ");
+					buf.add(printRootExpr(args[args.length - 1].value));
+				}
 				buf.toString();
 			case SETryExpr(kind, inner):
 				var kw = switch (kind) {

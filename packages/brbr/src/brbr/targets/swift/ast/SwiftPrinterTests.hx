@@ -290,7 +290,7 @@ class SwiftPrinterTests {
 		SwiftPrinterDecl.printDecl(w, DExt(SDHostEdgeHelper("fs.read", true, true)));
 		var out = w.finish();
 		assertContains(c, "SDAccessControl", out, "open func run()");
-		assertContains(c, "SDIndirectEnum", out, "public indirect enum Expr {");
+		assertContains(c, "SDIndirectEnum", out, "public indirect enum Expr: CustomStringConvertible {");
 		assertContains(c, "SDExtensionDecl", out, "extension Array: CustomStringConvertible where Element: Equatable {");
 		assertContains(c, "SDProtocolConformance", out, "extension Expr: Equatable {");
 		assertContains(c, "SDThrowingFunc", out, "throws(AppErr)");

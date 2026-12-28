@@ -64,6 +64,16 @@ func emitOriginSidecars(in targetPath: String) -> [String] {
     return sidecars.sorted()
 }
 
+
+func existingExcludes(_ names: [String], in targetPath: String) -> [String] {
+    let byManifest = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let root = FileManager.default.fileExists(atPath: byManifest.appendingPathComponent("Package.swift").path)
+        ? byManifest
+        : URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    let target = root.appendingPathComponent(targetPath)
+    return names.filter { FileManager.default.fileExists(atPath: target.appendingPathComponent($0).path) }
+}
+
 let package = Package(
     name: "boring",
     // The generated code calls String.split(separator:maxSplits:
@@ -79,7 +89,7 @@ let package = Package(
             name: "Codec",
             dependencies: [swiftSystem],
             path: "reference/swift/gen",
-            exclude: ["_GeneratedFiles.txt", "registry/Main.swift"] + emitOriginSidecars(in: "reference/swift/gen"),
+            exclude: existingExcludes(["_GeneratedFiles.txt", "registry/Main.swift"], in: "reference/swift/gen") + emitOriginSidecars(in: "reference/swift/gen"),
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(
@@ -101,7 +111,7 @@ let package = Package(
             name: "CodecF32",
             dependencies: [swiftSystem],
             path: "reference/swift-f32/gen",
-            exclude: ["_GeneratedFiles.txt"] + emitOriginSidecars(in: "reference/swift-f32/gen"),
+            exclude: existingExcludes(["_GeneratedFiles.txt"], in: "reference/swift-f32/gen") + emitOriginSidecars(in: "reference/swift-f32/gen"),
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(

@@ -53,6 +53,7 @@ class ExprNorm {
 	public static inline final STATIC_INVALID_INITIALIZER:String = "static field initializers accept null, literal, and empty array forms only";
 	public static inline final STATIC_INVALID_FINAL_INITIALIZER:String = "static field initializers accept null, literal, array, and construction forms only";
 	public static inline final STATIC_INVALID_ARGUMENT:String = "constructed static field arguments accept literal, enum, array, construction, static field, and static function forms only";
+	public static inline final STATIC_FN_CAPTURE:String = "static function fields accept capture-free initializers only";
 
 	// --- ExpressionBlockNorm ---
 
@@ -332,6 +333,10 @@ class ExprNorm {
 
 	public static function validateStdStringType(ty:IrType, symtab:IrSymtab, ctx:CompileContext, span:IrSpan, inCollection:Bool):Void {
 		var followed = IrQueries.follow(ty, symtab);
+		switch (followed) {
+			case TError: return;
+			case _:
+		}
 		var cat = PolicyQueries.stdStringCategory(followed, symtab);
 		switch (cat) {
 			case IsNull:
@@ -350,8 +355,8 @@ class ExprNorm {
 							case _:
 						}
 				}
-			case IsSortedSet(_) | IsSortedMap(_, _) | IsHashMap(_, _):
-			case IsTypeParameter | IsUnsupported:
+			case IsSortedSet(_) | IsSortedMap(_, _) | IsHashMap(_, _) | IsTypeParameter:
+			case IsUnsupported:
 				ctx.error(STD_STRING_UNSUPPORTED, span);
 		}
 	}
@@ -369,6 +374,11 @@ class ExprNorm {
 						validateSealedClass(cls, isIface, ctx);
 						validateValueTypeClass(cls, ctx);
 						validateStdStringInClass(cls, view.symtab, ctx);
+						validateStringToolsHexInClass(cls, ctx);
+						validateStaticFnFieldCapture(cls, view.symtab, ctx);
+						validateDataClassCtor(cls, ctx);
+						validateStaticInitializers(cls, view.symtab, ctx);
+						validateSortedKeyEnums(cls, view.symtab, ctx);
 					case IDInterface(iface):
 						validateSealedClass(iface, true, ctx);
 					case IDEnum(en):
@@ -447,6 +457,312 @@ class ExprNorm {
 		};
 	}
 
+
+
+	public static inline final SORTED_KEY_PAYLOAD_ENUM:String = "enums with payloads are not keys";
+
+	static function validateStaticInitializers(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			switch (sf.kind) {
+				case IFKVar(_, _):
+					if (sf.init != null) {
+						validatedStaticInitializer(sf, cls, symtab, ctx);
+					}
+				case _:
+			}
+			si = si + 1;
+		}
+	}
+
+	static function checkSortedKeyType(ty:Null<IrType>, symtab:IrSymtab, ctx:CompileContext, span:IrSpan):Void {
+		if (ty == null) {
+			return;
+		}
+		var followed = IrQueries.follow(ty, symtab);
+		switch (followed) {
+			case TClass(fullName, params) if (params.length >= 1 && (fullName == "std.SortedSet" || fullName == "std.SortedSetBuilder" || fullName == "std.SortedMap" || fullName == "std.SortedMapBuilder")):
+				var keyTy = IrQueries.follow(params[0], symtab);
+				switch (keyTy) {
+					case TEnum(enumName, _):
+						var en = symtab.findEnum(enumName);
+						if (en != null && !PolicyQueries.isParameterlessEnum(en)) {
+							ctx.error(SORTED_KEY_PAYLOAD_ENUM + ": " + enumName, span);
+						}
+					case _:
+				}
+			case TAbstract(fullName, params, _) if (params.length >= 1 && (fullName == "std.SortedSet" || fullName == "std.SortedSetBuilder" || fullName == "std.SortedMap" || fullName == "std.SortedMapBuilder")):
+				var keyTy = IrQueries.follow(params[0], symtab);
+				switch (keyTy) {
+					case TEnum(enumName, _):
+						var en = symtab.findEnum(enumName);
+						if (en != null && !PolicyQueries.isParameterlessEnum(en)) {
+							ctx.error(SORTED_KEY_PAYLOAD_ENUM + ": " + enumName, span);
+						}
+					case _:
+				}
+			case _:
+		}
+	}
+
+	static function validateSortedKeyEnums(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+		function walk(e:IrExpr):Void {
+			switch (e.kind) {
+				case EVar(v, init):
+					checkSortedKeyType(v.ty, symtab, ctx, e.span);
+					if (init != null) walk(init);
+					return;
+				case _:
+			}
+			iterChildren(e, walk);
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var f = cls.fields[fi];
+			checkSortedKeyType(f.ty, symtab, ctx, f.span);
+			if (f.init != null) walk(f.init);
+			switch (f.kind) {
+				case IFKMethod(fn):
+					for (a in fn.args) checkSortedKeyType(a.ty, symtab, ctx, f.span);
+					checkSortedKeyType(fn.retTy, symtab, ctx, f.span);
+					if (fn.body != null) walk(fn.body);
+				case _:
+			}
+			fi = fi + 1;
+		}
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			checkSortedKeyType(sf.ty, symtab, ctx, sf.span);
+			if (sf.init != null) walk(sf.init);
+			switch (sf.kind) {
+				case IFKMethod(fn):
+					for (a in fn.args) checkSortedKeyType(a.ty, symtab, ctx, sf.span);
+					checkSortedKeyType(fn.retTy, symtab, ctx, sf.span);
+					if (fn.body != null) walk(fn.body);
+				case _:
+			}
+			si = si + 1;
+		}
+	}
+
+	static function validateStaticFnFieldCapture(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			switch (sf.kind) {
+				case IFKVar(_, _):
+					if (sf.init != null && sf.ty != null) {
+						switch (IrQueries.follow(sf.ty, symtab)) {
+							case TFn(_, _):
+								if (staticFnInitCaptures(sf.init, symtab)) {
+									ctx.error(STATIC_FN_CAPTURE + ": " + cls.fullName + "." + sf.name, sf.span);
+								}
+							case _:
+						}
+					}
+				case _:
+			}
+			si = si + 1;
+		}
+	}
+
+	static function staticFnInitCaptures(init:IrExpr, symtab:IrSymtab):Bool {
+		var node = stripWrap(init);
+		return switch (node.kind) {
+			case EFunction(fn):
+				if (fn.body == null) {
+					return false;
+				}
+				var boundIds:Array<Int> = [];
+				for (a in fn.args) {
+					boundIds.push(a.id);
+				}
+				exprCapturesState(fn.body, boundIds, symtab);
+			case _:
+				false;
+		};
+	}
+
+	static function exprCapturesState(e:Null<IrExpr>, boundIds:Array<Int>, symtab:IrSymtab):Bool {
+		if (e == null) {
+			return false;
+		}
+		var node = stripWrap(e);
+		switch (node.kind) {
+			case ELocal(v):
+				return boundIds.indexOf(v.id) < 0;
+			case EField(target, fieldName, true):
+				var tNode = stripWrap(target);
+				var clsName = switch (tNode.kind) {
+					case ETypeExpr(n): n;
+					case _: null;
+				};
+				if (clsName != null) {
+					var sCls = symtab.findClass(clsName);
+					if (sCls != null) {
+						var sf = PolicyQueries.findStaticField(sCls, fieldName);
+						if (sf != null && !sf.isFinal) {
+							switch (sf.kind) {
+								case IFKVar(_, isConst) if (!isConst):
+									return true;
+								case _:
+							}
+						}
+					}
+				}
+				return false;
+			case EVar(v, init):
+				var bad = init != null && exprCapturesState(init, boundIds, symtab);
+				boundIds.push(v.id);
+				return bad;
+			case EFunction(inner):
+				var innerBound = boundIds.copy();
+				for (a in inner.args) {
+					innerBound.push(a.id);
+				}
+				return inner.body != null && exprCapturesState(inner.body, innerBound, symtab);
+			case EBinOp(_, l, r):
+				return exprCapturesState(l, boundIds, symtab) || exprCapturesState(r, boundIds, symtab);
+			case EUnOp(_, _, op):
+				return exprCapturesState(op, boundIds, symtab);
+			case EField(t, _, false):
+				return exprCapturesState(t, boundIds, symtab);
+			case EArray(t, idx):
+				return exprCapturesState(t, boundIds, symtab) || exprCapturesState(idx, boundIds, symtab);
+			case ECall(callee, args):
+				if (exprCapturesState(callee, boundIds, symtab)) return true;
+				for (a in args) {
+					if (exprCapturesState(a, boundIds, symtab)) return true;
+				}
+				return false;
+			case ENew(_, _, args):
+				for (a in args) {
+					if (exprCapturesState(a, boundIds, symtab)) return true;
+				}
+				return false;
+			case EBlock(stmts):
+				var blockBound = boundIds.copy();
+				for (s in stmts) {
+					if (exprCapturesState(s, blockBound, symtab)) return true;
+				}
+				return false;
+			case EIf(c, t, el):
+				return exprCapturesState(c, boundIds, symtab) || exprCapturesState(t, boundIds, symtab) || (el != null && exprCapturesState(el, boundIds, symtab));
+			case EWhile(c, b, _):
+				return exprCapturesState(c, boundIds, symtab) || exprCapturesState(b, boundIds, symtab);
+			case ERangeFor(iv, s, en, b):
+				var bad = exprCapturesState(s, boundIds, symtab) || exprCapturesState(en, boundIds, symtab);
+				var loopBound = boundIds.copy();
+				loopBound.push(iv.id);
+				return bad || exprCapturesState(b, loopBound, symtab);
+			case ESwitch(subj, cases, def, _):
+				if (exprCapturesState(subj, boundIds, symtab)) return true;
+				for (cs in cases) {
+					for (val in cs.values) {
+						if (exprCapturesState(val, boundIds, symtab)) return true;
+					}
+					if (exprCapturesState(cs.body, boundIds, symtab)) return true;
+				}
+				return def != null && exprCapturesState(def, boundIds, symtab);
+			case EReturn(val) | EThrow(val):
+				return val != null && exprCapturesState(val, boundIds, symtab);
+			case EArrayDecl(vals):
+				for (v in vals) {
+					if (exprCapturesState(v, boundIds, symtab)) return true;
+				}
+				return false;
+			case EObjectDecl(_, fields):
+				for (fl in fields) {
+					if (exprCapturesState(fl.expr, boundIds, symtab)) return true;
+				}
+				return false;
+			case ECast(inner, _, _) | EMeta(_, inner) | EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+				return exprCapturesState(inner, boundIds, symtab);
+			case ETry(body, catches):
+				if (exprCapturesState(body, boundIds, symtab)) return true;
+				for (ct in catches) {
+					var cBound = boundIds.copy();
+					cBound.push(ct.local.id);
+					if (exprCapturesState(ct.body, cBound, symtab)) return true;
+				}
+				return false;
+			case _:
+				return false;
+		}
+		return false;
+	}
+
+	static function validateStringToolsHexInClass(cls:IrClassDecl, ctx:CompileContext):Void {
+		function constIntOf(e:IrExpr):Null<Int> {
+			return switch (stripWrap(e).kind) {
+				case EConst(ICInt(v)): v;
+				case EUnOp(UONeg, _, inner):
+					switch (stripWrap(inner).kind) {
+						case EConst(ICInt(v)): -v;
+						case _: null;
+					}
+				case _: null;
+			};
+		}
+		function walk(e:IrExpr):Void {
+			switch (e.kind) {
+				case ECall(callee, args) if (args.length >= 1 && args.length <= 2):
+					switch (stripWrap(callee).kind) {
+						case EField(target, "hex", true):
+							switch (stripWrap(target).kind) {
+								case ETypeExpr("StringTools"):
+									var n = constIntOf(args[0]);
+									if (n != null && n < 0) {
+										ctx.error(STRINGTOOLS_HEX_NEGATIVE, args[0].span);
+									}
+									if (args.length == 2) {
+										var digits = constIntOf(args[1]);
+										if (digits != null && digits < 0) {
+											ctx.error(STRINGTOOLS_HEX_NEGATIVE, args[1].span);
+										}
+									}
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+			iterChildren(e, walk);
+		}
+		var fi = 0;
+		while (fi < cls.fields.length) {
+			var f = cls.fields[fi];
+			if (f.init != null) {
+				walk(f.init);
+			}
+			switch (f.kind) {
+				case IFKMethod(fn) if (fn.body != null): walk(fn.body);
+				case _:
+			}
+			fi = fi + 1;
+		}
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.init != null) {
+				walk(sf.init);
+			}
+			switch (sf.kind) {
+				case IFKMethod(fn) if (fn.body != null): walk(fn.body);
+				case _:
+			}
+			si = si + 1;
+		}
+		if (cls.ctor != null) {
+			switch (cls.ctor.kind) {
+				case IFKMethod(fn) if (fn.body != null): walk(fn.body);
+				case _:
+			}
+		}
+	}
+
 	static function validateStdStringInClass(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
 		function walkWith(e:IrExpr, guarded:Array<String>):Void {
 			switch (e.kind) {
@@ -493,6 +809,12 @@ class ExprNorm {
 										var key = exprGuardKey(args[0]);
 										if (key == null || guarded.indexOf(key) == -1) {
 											ctx.error(STD_STRING_NULLABLE, args[0].span);
+										}
+									} else {
+										if (cls.fullName != "runtime.SortedMapTable"
+											&& cls.fullName != "runtime.SortedSetTable"
+											&& !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+											validateStdStringType(args[0].ty, symtab, ctx, args[0].span, false);
 										}
 									}
 								case _:
@@ -742,12 +1064,45 @@ class ExprNorm {
 		};
 	}
 
+	static function isStringLiteralConcat(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICString(_)):
+				true;
+			case EBinOp(BOAdd, lhs, rhs):
+				isStringLiteralConcat(lhs) && isStringLiteralConcat(rhs);
+			case _:
+				false;
+		};
+	}
+
+	static function isConstantNumericInit(e:IrExpr):Bool {
+		return switch (stripWrap(e).kind) {
+			case EConst(ICInt(_)) | EConst(ICFloat(_)):
+				true;
+			case EUnOp(UONeg, false, inner):
+				isConstantNumericInit(inner);
+			case EBinOp(BOAdd | BOSub, lhs, rhs):
+				isConstantNumericInit(lhs) && isConstantNumericInit(rhs);
+			case _:
+				false;
+		};
+	}
+
 	public static function isSanctionedStaticInit(e:IrExpr):Bool {
 		return switch (stripWrap(e).kind) {
 			case EConst(ICNull) | EConst(ICBool(_)) | EConst(ICInt(_)) | EConst(ICFloat(_)) | EConst(ICString(_)):
 				true;
+			case EUnOp(UONeg, false, inner):
+				isConstantNumericInit(inner);
+			case EBinOp(BOAdd, lhs, rhs):
+				(isStringLiteralConcat(lhs) && isStringLiteralConcat(rhs))
+					|| (isConstantNumericInit(lhs) && isConstantNumericInit(rhs));
+			case EBinOp(BOSub, lhs, rhs):
+				isConstantNumericInit(lhs) && isConstantNumericInit(rhs);
 			case EArrayDecl(elements):
 				elements.length == 0;
+			case EFunction(_):
+				true;
 			case _:
 				false;
 		};

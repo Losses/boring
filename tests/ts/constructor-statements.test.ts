@@ -14,7 +14,7 @@ describe("constructor statement initialization safety", () => {
     expect(signature).not.toBeNull();
     expect(signature![1]).not.toContain("_g");
     expect(signature![1]).not.toContain("mapped");
-    expect(content).toContain("this.filled = _g;");
+    expect(content).toContain("final List<int> __comp = <int>[];");
     expect(content).toContain("this.mapped = mapped;");
   });
 
@@ -25,6 +25,6 @@ describe("constructor statement initialization safety", () => {
     );
     const content = fs.readFileSync(file, "utf8");
     expect(content).toContain("ConstructorStatementOps(int count, List<int> values)");
-    expect(content).toContain("this.filled = _g;");
+    expect(content).toContain("this.mapped = mapped;");
   });
 });

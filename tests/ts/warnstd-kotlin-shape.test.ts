@@ -19,7 +19,7 @@ const gen = (name: string): string =>
 describe("warnstd kotlin shape snapshots", () => {
   test("guardedNonNullTernary elvis wrap: proven non-null member reads stay on the non-null path (shape test, no negative validation)", () => {
     const out = gen("GuardedNonNullTernaryElvis.kt");
-    expect(out).toContain("return r!!.size");
+    expect(out).toContain("return r!!.get_size()");
     expect(out).not.toContain("size!!");
   });
 });

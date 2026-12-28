@@ -25,6 +25,7 @@ import beep.VmExecCtrl.VmSavedSlot;
 import beep.VmLower;
 import beep.VmMemory;
 import beep.VmMemory.VmL1Slots;
+import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
@@ -183,7 +184,7 @@ class SyncTrywriteBatch1Test {
 	static function readRecField(
 		recRef:Int,
 		fieldIdx:Int,
-		cfg:beep.VmMemory.VmValidatedConfig,
+		cfg:ValidatedVmMemoryConfig,
 		heap:VmSlabHeap,
 		slices:VmExec.VmSliceTable
 	):Null<VmSavedSlot> {
@@ -205,7 +206,7 @@ class SyncTrywriteBatch1Test {
 		bbcMod:beep.BbcReader.BbcModule,
 		flatMod:beep.VmLower.FlatModule,
 		bbcBytesLen:Int,
-		cfg:beep.VmMemory.VmValidatedConfig,
+		cfg:ValidatedVmMemoryConfig,
 		meter:VmSandboxMeter,
 		heap:VmSlabHeap,
 		slices:VmExec.VmSliceTable,
@@ -488,7 +489,7 @@ class SyncTrywriteBatch1Test {
 		});
 		if (brFromViewId >= 0) hosts.register(brFromViewId, function(args, _h, _m) {
 			var out:Array<Int> = [];
-			var viewArg = args.length >= 2 ? args[1] : (args.length > 0 ? args[0] : null);
+			var viewArg:Null<VmSavedSlot> = args.length >= 2 ? args[1] : (args.length > 0 ? args[0] : null);
 			if (viewArg != null && viewArg.tag == VmMemory.TAG_HEAP_REF) {
 				var arrRef = viewArg.lo;
 				var n = switch (heap.getMeta16(arrRef)) { case Ok(c): c; case Err(_): 0; };
@@ -755,7 +756,7 @@ class SyncTrywriteBatch1Test {
 			return;
 		}
 		passed = passed + 1;
-		Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parityStr + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+		Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parityStr + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 	}
 
 	static function parseDecParts(s:String):{ neg:Bool, digits:String, scale:Int } {
@@ -892,7 +893,7 @@ class SyncTrywriteBatch1Test {
 
 	static function readArrayElems(
 		arrRef:Int,
-		cfg:beep.VmMemory.VmValidatedConfig,
+		cfg:ValidatedVmMemoryConfig,
 		heap:VmSlabHeap,
 		slices:VmExec.VmSliceTable
 	):Array<VmSavedSlot> {
@@ -906,7 +907,7 @@ class SyncTrywriteBatch1Test {
 			var s = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
 			s.pushHeapRef(arrRef);
 			s.pushI32(idx);
-			switch (VmExecAgg.execIndexGet(s, heap, slices, null, 0, null)) {
+			switch (VmExecAgg.execIndexGet(s, heap, slices)) {
 				case Ok(_):
 					var v = VmExecCtrl.popSaved(s);
 					if (v == null) return out;
@@ -922,7 +923,7 @@ class SyncTrywriteBatch1Test {
 	static function evalStaticConstInVm(
 		prog:IrProgram,
 		targetConstName:String,
-		cfg:beep.VmMemory.VmValidatedConfig,
+		cfg:ValidatedVmMemoryConfig,
 		meter:VmSandboxMeter,
 		heap:VmSlabHeap,
 		slices:VmExec.VmSliceTable,
@@ -980,7 +981,7 @@ class SyncTrywriteBatch1Test {
 			metaFlags: 0,
 			reprRole: RRTopLevel,
 			capFlags: 0,
-			classKind: ICKClass,
+			classKind: CKNormal,
 			typeParams: [],
 			superClass: null,
 			interfaces: [],
@@ -1050,7 +1051,7 @@ class SyncTrywriteBatch1Test {
 		if (feId >= 0) {
 			tempHosts.register(feId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
 				if (h == null) return Ok(mkI32Slot(0));
-				var arrSlot = args.length >= 2 ? args[1] : (args.length > 0 ? args[0] : null);
+				var arrSlot:Null<VmSavedSlot> = args.length >= 2 ? args[1] : (args.length > 0 ? args[0] : null);
 				var entries = new HashMap<String, VmSavedSlot>();
 				if (arrSlot != null && arrSlot.tag == VmMemory.TAG_HEAP_REF) {
 					var pairs = readArrayElems(arrSlot.lo, cfg, h, slices);
@@ -1551,7 +1552,7 @@ class SyncTrywriteBatch1Test {
 						return;
 					}
 					passed = passed + 1;
-					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity25 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity25 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
 		}
@@ -1603,7 +1604,7 @@ class SyncTrywriteBatch1Test {
 					}
 					var parity31 = "[" + pushed.join(",") + "]";
 					passed = passed + 1;
-					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity31 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity31 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
 		}
@@ -1746,7 +1747,7 @@ class SyncTrywriteBatch1Test {
 				return;
 			}
 			passed = passed + 1;
-			Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity30 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+			Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity30 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			return;
 		}
 
@@ -1755,7 +1756,7 @@ class SyncTrywriteBatch1Test {
 			var lastParseStr = "";
 			if (parseId >= 0) {
 				hosts.register(parseId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
-					var argSlot = args.length >= 2 ? args[1] : (args.length > 0 ? args[0] : null);
+					var argSlot:Null<VmSavedSlot> = args.length >= 2 ? args[1] : (args.length > 0 ? args[0] : null);
 					var s = (argSlot != null && argSlot.tag == VmMemory.TAG_HEAP_REF && h != null) ? readHeapString(argSlot.lo, h) : "";
 					lastParseStr = s;
 					var parsed = Std.parseInt(s);
@@ -1921,7 +1922,7 @@ class SyncTrywriteBatch1Test {
 				return;
 			}
 			passed = passed + 1;
-			Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity32 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+			Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity32 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			return;
 		}
 
@@ -2032,7 +2033,7 @@ class SyncTrywriteBatch1Test {
 						return;
 					}
 					passed = passed + 1;
-					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " parity=" + parity36 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity36 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
 		}
@@ -2041,7 +2042,7 @@ class SyncTrywriteBatch1Test {
 		switch (execRes) {
 			case Ok(_):
 				passed = passed + 1;
-				Console.log("PASS " + fname + " [bir+bbc+vmExec]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+				Console.log("PASS " + fname + " [bir+bbc+vmExec]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			case Err(e):
 				failed = failed + 1;
 				Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
@@ -2176,7 +2177,7 @@ class SyncTrywriteBatch1Test {
 				return;
 		};
 
-		var bbcMod = switch (BbcReader.decode(bbcOut.bytes)) {
+		var bbcDecoded = switch (BbcReader.decode(bbcOut.bytes)) {
 			case Ok(m): m;
 			case Err(e):
 				failed = failed + 1;
@@ -2184,13 +2185,21 @@ class SyncTrywriteBatch1Test {
 				return;
 		};
 
-		if (bbcMod.executeTypeFns) {
+		if (bbcDecoded.executeTypeFns) {
 			failed = failed + 1;
 			Console.log("FAIL " + fname + " [bbc-security]: executeTypeFns must be false");
 			return;
 		}
 
-		var flatMod = switch (VmLower.lowerModule(bbcMod, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
+		var bbcMod = switch (BbcReader.read(bbcOut.bytes)) {
+			case Ok(m): m;
+			case Err(e):
+				failed = failed + 1;
+				Console.log("FAIL " + fname + " [bbc-read]: [" + e.code + "] " + e.message);
+				return;
+		};
+
+		var flatMod = switch (VmLower.lowerModule(bbcDecoded, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
 			case Ok(fm): fm;
 			case Err(e):
 				failed = failed + 1;
@@ -2201,7 +2210,7 @@ class SyncTrywriteBatch1Test {
 		var fnCount = flatMod.functions.length;
 		if (fnCount == 0) {
 			passed = passed + 1;
-			Console.log("PASS " + fname + " [bir+bbc+vmLower]: decls=" + bbcMod.metaDecls.length + " fns=0 bytes=" + bbcOut.bytes.length + " executeTypeFns=false");
+			Console.log("PASS " + fname + " [bir+bbc+vmLower]: decls=" + bbcMod.decls.length + " fns=0 bytes=" + bbcOut.bytes.length + " executeTypeFns=false");
 			return;
 		}
 

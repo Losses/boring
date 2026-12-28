@@ -294,6 +294,8 @@ class TailReturnNormPass {
 				EWhile(_, _, _), ERangeFor(_, _, _, _),
 				EIf(_, _, _), ETry(_, _):
 				{expr: expr, count: 0};
+			case EBinOp(BOAssign, _, _) if (isVoidTy(expr.ty)):
+				{expr: expr, count: 0};
 			case _:
 				{
 					expr: {

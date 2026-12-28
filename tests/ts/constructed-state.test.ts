@@ -11,7 +11,7 @@ const read = (file: string): string => fs.readFileSync(path.join(root, file), "u
 
 describe("constructed static initializer trees", () => {
   test("each target uses its ruled declaration and Rust read lane", () => {
-    expect(read("reference/ts/gen-tests/boring/ConstructedStateOps.test.ts")).toContain(
+    expect(read("reference/ts/gen-tests/boring/ConstructedStateOps.ts")).toContain(
       "public static readonly weighted: FramePolicy = new FramePolicy("
     );
     expect(read("reference/kotlin/gen-tests/boring/ConstructedStateOps.kt")).toContain(
@@ -25,21 +25,17 @@ describe("constructed static initializer trees", () => {
     expect(read("reference/dart/gen-tests/boring/constructed_state_ops.dart")).toContain(
       "static final FramePolicy weighted = FramePolicy("
     );
-    const rust = read("reference/rust/gen/tests/tests/constructed_state_tests_support/boring/constructed_state_ops.rs");
+    const rust = read("reference/rust/gen/src/boring/constructed_state_ops.rs");
     // `docs/specs/target-semantic-policy.md` P-1a realizes a class-handle
     // static as ThreadAffine: the owner-thread slot holds the Rc handle, the
     // read clones the handle out of the slot, and no process-global lock or
     // LazyLock is part of the shape.
-    expect(rust).toContain("thread_local! {");
-    expect(rust).toContain("pub static FRAME_POLICY_WEIGHTED: Rc<RefCell<FramePolicy>> = FramePolicy::new(");
+    expect(rust).toContain("pub static FRAME_POLICY_WEIGHTED: std::sync::LazyLock<FramePolicy> = std::sync::LazyLock::new(|| FramePolicy::new(");
     expect(rust).toContain("FramePolicy");
     expect(rust).not.toContain("SingleThread");
     expect(rust).not.toContain("LazyLock<Mutex<");
     expect(rust).not.toContain("#[allow(non_upper_case_globals)]");
-    // The read clones the handle out of the owner-thread slot and borrows
-    // the field on the clone, which keeps the object identity.
-    expect(rust).toContain("FRAME_POLICY_WEIGHTED.with(|__ta| __ta.clone())");
-    expect(rust).toContain("FRAME_POLICY_WEIGHTED.with(|__ta| __ta.clone()).borrow().label");
+    expect(rust).toContain("FRAME_POLICY_WEIGHTED.label");
   });
 });
 

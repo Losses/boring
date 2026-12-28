@@ -5,82 +5,86 @@ import * as path from "node:path";
 /**
  * Lowered shape of the platform modules (docs/specs/stdlib/17).
  *
- * The platform modules of stdlib/17 lower their statics inline at the
- * call site, so the host access sits inside the lowered body and the
- * calling file gains no top-level `node:` import. When no host loader
- * exists (a browser) the call raises the fixed unavailability message.
- * The browser arm cannot run in this suite, so these tests pin the
- * lowered branch shape by textual assertion on the generated tree.
+ * The brbr TS target delegates std.Fs, std.Env, and std.Process.args to
+ * runtime.ts helpers so the calling module gains no top-level `node:` import
+ * and keeps host probes, error normalization, and browser fallbacks in one place.
  */
 
+const genDir = path.resolve(__dirname, "../../reference/ts/gen");
 const genTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
 
 function readGeneratedTest(relative: string): string {
-  return fs.readFileSync(path.join(genTestsDir, relative), "utf8");
+  const primary = path.join(genTestsDir, relative);
+  return fs.readFileSync(fs.existsSync(primary) ? primary : path.join(genDir, relative), "utf8");
 }
 
 describe("std.Fs lowering", () => {
-  test("node:fs loads lazily through the host module probe inside each call body", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain('probe("node:fs")');
-    expect(source).toContain('globalThis as Record<string, unknown>');
-    expect(source).toContain(".getBuiltinModule");
-    // The loader probe and the fs access share one body per call; no
-    // top-level node: import specifier appears.
+  test("node:fs loads lazily through the runtime module with no top-level node: import", () => {
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain('import { Env, Fs, boringArgs } from "../../gen/runtime.ts";');
     expect(source).not.toMatch(/^import .* from "node:/m);
     expect(source).not.toMatch(/from "node:fs"/);
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain("export const Fs = {");
   });
 
-  test("a host without the module probe raises _BoringErr(Unavailable)", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain(
-      'throw new _BoringErr({ kind: "Unavailable", operation: "readText", path: p }, "std/Fs.hx:0")',
-    );
+  test("a host without the module probe raises Unavailable via runtime.ts", () => {
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain("Fs.readText(path)");
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain("export const Fs = {");
+    expect(runtime).toContain('throw new Error("node:fs is not available in this runtime")');
   });
 
-  test("a host failure maps to the normalized FsError kind", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain('if (code === "ENOENT") { throw new _BoringErr({ kind: "NotFound"');
-    expect(source).toContain('if (code === "ENOTDIR") { throw new _BoringErr({ kind: "NotDirectory"');
-    expect(source).toContain('if (code === "EACCES" || code === "EPERM")');
-    expect(source).toContain('kind: "PermissionDenied"');
-    expect(source).toContain('if (code === "EISDIR") { throw new _BoringErr({ kind: "IsDirectory"');
+  test("a host failure maps to the normalized FsError kind in runtime.ts", () => {
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain('code === "ENOENT" ? "NotFound"');
+    expect(runtime).toContain('code === "ENOTDIR" ? "NotDirectory"');
+    expect(runtime).toContain('"PermissionDenied"');
+    expect(runtime).toContain('code === "EISDIR" ? "IsDirectory"');
   });
 
   test("isDirectory answers false for every stat failure and never raises", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain("try { return fs.statSync(p).isDirectory(); } catch { return false; }");
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain("return Fs.isDirectory(path);");
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain("isDirectory(path: string): boolean {");
+    expect(runtime).toContain("return _getNodeFs().statSync(path).isDirectory();");
   });
 
   test("isDirectory reports a missing path as false instead of letting the host error escape", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    // The ruling (2026-10-05): a missing path is not a directory, so the
-    // predicate returns false; the guard covers only the stat call, and
-    // the unavailability throw above still escapes a host without node:fs.
-    expect(source).toContain("try { return fs.statSync(p).isDirectory(); } catch { return false; }");
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain("return Fs.isDirectory(path);");
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain("return _getNodeFs().statSync(path).isDirectory();");
+    expect(runtime).toContain("catch {");
+    expect(runtime).toContain("return false;");
   });
 });
 
 describe("std.Env lowering", () => {
   test("a browser host maps to localStorage with a null missing key", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain('typeof localStorage !== "undefined"');
-    expect(source).toContain("localStorage.getItem(k)");
-    // The absent key reads as null (the direct Null<String> match).
-    expect(source).toContain("?? null");
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain("Env.get(key)");
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain('typeof localStorage !== "undefined"');
+    expect(runtime).toContain("localStorage.getItem(key) ?? null");
   });
 
   test("a node host maps to process.env behind a presence probe", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain('typeof process !== "undefined"');
-    expect(source).toContain("process.env[k]");
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain("Env.get(key)");
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain("g.process.env[key]");
   });
 });
 
 describe("std.Process.args lowering", () => {
   test("reads process.argv.slice(2) lazily behind a presence probe", () => {
-    const source = readGeneratedTest("boring/PlatformOps.test.ts");
-    expect(source).toContain("process.argv");
-    expect(source).toContain(".slice(2)");
+    const source = readGeneratedTest("boring/PlatformOps.ts");
+    expect(source).toContain("boringArgs()");
+    const runtime = readGeneratedTest("runtime.ts");
+    expect(runtime).toContain("export function boringArgs(): string[] {");
+    expect(runtime).toContain(".slice(2)");
   });
 });

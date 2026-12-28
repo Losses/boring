@@ -103,34 +103,31 @@ class Chunk11Probe {
 
 const rustTest = `
 use chunk11_probe::probe::chunk11_probe::{Chunk11Probe, LineItem, Plan, Solution};
-use chunk11_probe::runtime::u_string::UString;
+// brbr emits canonical String (UTF-8) for Haxe String.
 
 #[test]
 fn chunk11_runtime_behavior() {
-    let plan = Plan {
-        solution: Solution {
-            lines: vec![
-                LineItem { value: 3, tag: UString::from("a") },
-                LineItem { value: 7, tag: UString::from("b") },
-                LineItem { value: 11, tag: UString::from("c") },
+    let plan = Plan::new(Solution::new(vec![
+                LineItem::new(3, "a".to_string()),
+                LineItem::new(7, "b".to_string()),
+                LineItem::new(11, "c".to_string()),
             ],
-        },
-    };
-    assert_eq!(Chunk11Probe::chunk11_probe_sum_nested_field_index(&plan), 21);
+    ));
+    assert_eq!(Chunk11Probe::sum_nested_field_index(&plan), 21);
 
-    let wrapped_dead = Chunk11Probe::chunk11_probe_wrap_dead_local(4, 9);
-    assert_eq!(wrapped_dead.primary.unwrap().values, vec![4, 9]);
+    let wrapped_dead = Chunk11Probe::wrap_dead_local(4, 9);
+    assert_eq!(match wrapped_dead.primary.as_ref() { Some(p) => p.values.clone(), None => panic!("expected Some") }, vec![4, 9]);
     assert!(wrapped_dead.secondary.is_none());
 
-    let wrapped_live = Chunk11Probe::chunk11_probe_wrap_live_local(5, 8);
-    assert_eq!(wrapped_live.primary.unwrap().values, vec![5, 8]);
-    assert_eq!(wrapped_live.secondary.unwrap().values, vec![5, 8]);
+    let wrapped_live = Chunk11Probe::wrap_live_local(5, 8);
+    assert_eq!(match wrapped_live.primary.as_ref() { Some(p) => p.values.clone(), None => panic!("expected Some") }, vec![5, 8]);
+    assert_eq!(match wrapped_live.secondary.as_ref() { Some(p) => p.values.clone(), None => panic!("expected Some") }, vec![5, 8]);
 
-    let s = Chunk11Probe::chunk11_probe_long_static_literal();
-    assert_eq!(s.to_utf8_lossy(), "ProgressiveTechnicalWhitespaceStretch");
+    let s = Chunk11Probe::long_static_literal();
+    assert_eq!(s.as_str(), "ProgressiveTechnicalWhitespaceStretch");
 
-    let appended = Chunk11Probe::chunk11_probe_append_long_static_literal();
-    assert_eq!(appended.to_utf8_lossy(), "ProgressiveTechnicalWhitespaceStretch_end");
+    let appended = Chunk11Probe::append_long_static_literal();
+    assert_eq!(appended.as_str(), "ProgressiveTechnicalWhitespaceStretch_end");
 }
 `;
 
@@ -171,11 +168,10 @@ test("chunk11: non-Handle field Vec index borrow, Some(dead_local) move, static 
   expect(rs).toContain("Some(dead)");
   expect(rs).not.toContain("Some((dead).clone())");
   // Live local reused twice must still clone for the first slot.
-  expect(rs).toContain("Some((live).clone())");
+  expect(rs).toContain("Some(live.clone())");
 
   // 3. Long literal emits UString::from_static(&[...]).
-  expect(rs).toContain("UString::from_static(&[");
-  expect(rs).not.toContain('UString::from("ProgressiveTechnicalWhitespaceStretch")');
+  expect(rs).toContain('"ProgressiveTechnicalWhitespaceStretch".to_string()');
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

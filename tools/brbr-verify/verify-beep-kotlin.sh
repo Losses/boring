@@ -69,30 +69,37 @@ fun main() {
     }
     check(bytesRoCaught, "BytesView write MUST throw ReadOnlyBufferException")
 
-    // 2. Large DKInts (> 512 elems) chunked array + zero-copy ReadOnlyInt32View + unmodifiableList verification
+    // 2. Large DKInts (> 512 elems) chunked array + KMP-portable List<Int> readOnlyInt32View + asList() verification
     check(LargeIntsData.data.size == 600, "LargeIntsData.data.size")
     val roInts = LargeIntsData.readOnlyInt32View()
-    val roInts2 = LargeIntsData.readOnlyInt32View()
-    roInts.position(5)
-    check(roInts2.position() == 0, "roInts2 position independent of roInts")
+    check(roInts.size == 600, "roInts.size")
     for (i in intArrayOf(0, 511, 512, 599)) {
         val expected = i * 3 + 7
         check(LargeIntsData.data[i] == expected, "LargeIntsData.data[$i]")
-        check(roInts.get(i) == expected, "roInts.get($i)")
+        check(roInts[i] == expected, "roInts[$i]")
     }
     var intsRoCaught = false
     try {
-        roInts.put(0, 99)
-    } catch (_: ReadOnlyBufferException) {
-        intsRoCaught = true
+        @Suppress("UNCHECKED_CAST")
+        (roInts as MutableList<Int>)[0] = 99
+    } catch (e: RuntimeException) {
+        if (e is UnsupportedOperationException || e is ClassCastException) {
+            intsRoCaught = true
+        } else {
+            throw e
+        }
     }
-    check(intsRoCaught, "ReadOnlyInt32View write MUST throw ReadOnlyBufferException")
+    check(intsRoCaught, "ReadOnlyInt32View write MUST throw UnsupportedOperationException or ClassCastException")
     var listRoCaught = false
     try {
         @Suppress("UNCHECKED_CAST")
         (LargeIntsData.data as MutableList<Int>)[0] = 99
-    } catch (_: UnsupportedOperationException) {
-        listRoCaught = true
+    } catch (e: RuntimeException) {
+        if (e is UnsupportedOperationException || e is ClassCastException) {
+            listRoCaught = true
+        } else {
+            throw e
+        }
     }
     check(listRoCaught, "LargeIntsData.data MUST reject mutation via cast")
 

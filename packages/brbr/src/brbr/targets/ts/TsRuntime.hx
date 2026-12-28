@@ -52,23 +52,27 @@ export function boringToString(v: unknown): string {
       const tag = obj[tagKey] as string;
       const keys = Object.keys(obj);
       const payloadKeys: string[] = [];
-      for (let i = 0; i < keys.length; i += 1) {
+      const keysLen = keys.length;
+      for (let i = 0; i < keysLen; i += 1) {
         const k = keys[i];
         if (k !== undefined && k !== tagKey) payloadKeys.push(k);
       }
       if (payloadKeys.length === 0) return tag;
       let out = tag + "(";
-      for (let i = 0; i < payloadKeys.length; i += 1) {
-        if (i > 0) out += ",";
+      const payloadKeysLen = payloadKeys.length;
+      for (let i = 0; i < payloadKeysLen; i += 1) {
+        if (i > 0) out += ", ";
         const pk = payloadKeys[i];
-        out += boringToString(pk !== undefined ? obj[pk] : undefined);
+        out += pk !== undefined ? pk + "=" + boringToString(obj[pk]) : "undefined";
       }
       return out + ")";
     }
+    if (v instanceof Map) return "{}";
     if (Array.isArray(v)) {
       let out = "[";
-      for (let i = 0; i < v.length; i += 1) {
-        if (i > 0) out += ",";
+      const len = v.length;
+      for (let i = 0; i < len; i += 1) {
+        if (i > 0) out += ", ";
         out += boringToString(v[i]);
       }
       return out + "]";
@@ -98,11 +102,21 @@ export const FPHelper = {
 };
 
 export const Int64 = {
-  get_low(x: bigint): number {
-    return Number(x & BigInt(0xffffffff)) | 0;
+  get_low(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number(bx & BigInt(0xffffffff)) | 0;
   },
-  get_high(x: bigint): number {
-    return Number((x >> BigInt(32)) & BigInt(0xffffffff)) | 0;
+  get_high(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number((bx >> BigInt(32)) & BigInt(0xffffffff)) | 0;
+  },
+  getLow(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number(bx & BigInt(0xffffffff)) | 0;
+  },
+  getHigh(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number((bx >> BigInt(32)) & BigInt(0xffffffff)) | 0;
   },
   make(high: number, low: number): bigint {
     return (BigInt(high | 0) << BigInt(32)) | BigInt(low >>> 0);
@@ -110,23 +124,99 @@ export const Int64 = {
   ofInt(x: number): bigint {
     return BigInt(x | 0);
   },
-  toInt(x: bigint): number {
-    return Number(x & BigInt(0xffffffff)) | 0;
+  toInt(x: bigint | number): number {
+    const bx = typeof x === "bigint" ? x : BigInt(x | 0);
+    return Number(bx & BigInt(0xffffffff)) | 0;
   },
-  add(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a + b);
+  add(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba + bb);
   },
-  sub(a: bigint, b: bigint): bigint {
-    return BigInt.asIntN(64, a - b);
+  sub(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba - bb);
   },
-  shl(a: bigint, b: number): bigint {
-    return BigInt.asIntN(64, a << BigInt(b & 63));
+  mul(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba * bb);
   },
-  ushr(a: bigint, b: number): bigint {
-    return BigInt.asIntN(64, BigInt.asUintN(64, a) >> BigInt(b & 63));
+  neg(a: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, -ba);
   },
-  gte(a: bigint, b: bigint): boolean {
-    return a >= b;
+  complement(a: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, ~ba);
+  },
+  and(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba & bb);
+  },
+  or(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba | bb);
+  },
+  xor(a: bigint | number, b: bigint | number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return BigInt.asIntN(64, ba ^ bb);
+  },
+  shl(a: bigint | number, b: number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, ba << BigInt(b & 63));
+  },
+  shr(a: bigint | number, b: number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, ba >> BigInt(b & 63));
+  },
+  ushr(a: bigint | number, b: number): bigint {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    return BigInt.asIntN(64, BigInt.asUintN(64, ba) >> BigInt(b & 63));
+  },
+  eq(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba === bb;
+  },
+  neq(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba !== bb;
+  },
+  lt(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba < bb;
+  },
+  lte(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba <= bb;
+  },
+  gt(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba > bb;
+  },
+  gte(a: bigint | number, b: bigint | number): boolean {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba >= bb;
+  },
+  compare(a: bigint | number, b: bigint | number): number {
+    const ba = typeof a === "bigint" ? a : BigInt(a | 0);
+    const bb = typeof b === "bigint" ? b : BigInt(b | 0);
+    return ba < bb ? -1 : ba > bb ? 1 : 0;
+  },
+  ucompare(a: bigint | number, b: bigint | number): number {
+    const ua = BigInt.asUintN(64, typeof a === "bigint" ? a : BigInt(a | 0));
+    const ub = BigInt.asUintN(64, typeof b === "bigint" ? b : BigInt(b | 0));
+    return ua < ub ? -1 : ua > ub ? 1 : 0;
   }
 };
 
@@ -394,6 +484,26 @@ export function compareSortedStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+export function boringDeepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
+  if (Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    const len = value.length;
+    for (let i = 0; i < len; i += 1) {
+      boringDeepFreeze(value[i]);
+    }
+  } else {
+    const keys = Object.keys(value);
+    const len = keys.length;
+    for (let i = 0; i < len; i += 1) {
+      boringDeepFreeze((value as Record<string, unknown>)[keys[i]!]);
+    }
+  }
+  return value;
+}
+
 export const UString = {
   fromCodePoint(code: number): BoringResult<string, { readonly tag: "InvalidCodePoint"; readonly code: number }> {
     if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
@@ -403,31 +513,60 @@ export const UString = {
   },
   fromCodePoints(codes: number[]): string {
     let out = "";
-    for (let i = 0; i < codes.length; i += 1) {
+    const len = codes.length;
+    for (let i = 0; i < len; i += 1) {
       const code = codes[i];
       if (code !== undefined) out += String.fromCodePoint(code);
     }
     return out;
   },
-  at(s: string, index: number): BoringResult<number, { readonly tag: "InvalidCodePoint"; readonly code: number } | { readonly tag: "UnpairedSurrogate"; readonly unit: number }> {
-    const unit = s.charCodeAt(index);
-    if (Number.isNaN(unit)) {
-      return { ok: false, error: { tag: "InvalidCodePoint", code: -1 } };
+  count(s: string): number {
+    let n = 0;
+    let cursor = 0;
+    const stop = s.length;
+    while (cursor < stop) {
+      const cp = s.codePointAt(cursor) ?? 0;
+      n += 1;
+      cursor += cp > 0xffff ? 2 : 1;
     }
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = s.charCodeAt(index + 1);
-      if (Number.isNaN(next) || next < 0xdc00 || next > 0xdfff) {
-        return { ok: false, error: { tag: "UnpairedSurrogate", unit } };
-      }
-      return { ok: true, value: ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000 };
+    return n;
+  },
+  at(s: string, index: number): number | null {
+    if (index < 0) return null;
+    let cursor = 0;
+    let cpIdx = 0;
+    const stop = s.length;
+    while (cursor < stop) {
+      const cp = s.codePointAt(cursor) ?? 0;
+      if (cpIdx === index) return cp;
+      cursor += cp > 0xffff ? 2 : 1;
+      cpIdx += 1;
     }
-    if (unit >= 0xdc00 && unit <= 0xdfff) {
-      return { ok: false, error: { tag: "UnpairedSurrogate", unit } };
-    }
-    return { ok: true, value: unit };
+    return null;
   },
   slice(s: string, start: number, end?: number): string {
-    return end === undefined ? s.slice(start) : s.slice(start, end);
+    const s0 = start < 0 ? 0 : start;
+    const e0 = end === undefined ? Number.MAX_SAFE_INTEGER : end;
+    if (e0 <= s0) return "";
+    let cursor = 0;
+    let cpIdx = 0;
+    let utf16Start = s.length;
+    let utf16End = s.length;
+    let started = false;
+    while (cursor < s.length) {
+      if (!started && cpIdx === s0) {
+        utf16Start = cursor;
+        started = true;
+      }
+      if (cpIdx === e0) {
+        utf16End = cursor;
+        break;
+      }
+      const cp = s.codePointAt(cursor) ?? 0;
+      cursor += cp > 0xffff ? 2 : 1;
+      cpIdx += 1;
+    }
+    return started ? s.slice(utf16Start, utf16End) : "";
   },
   toCodePoints(s: string): number[] {
     const out: number[] = [];
@@ -437,6 +576,81 @@ export const UString = {
       const cp = s.codePointAt(cursor) ?? 0;
       out.push(cp);
       cursor += cp > 0xffff ? 2 : 1;
+    }
+    return out;
+  }
+};
+
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export const Graphemes = {
+  count(s: string): number {
+    let total = 0;
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      total += 1;
+      step = iter.next();
+    }
+    return total;
+  },
+  parts(s: string): string[] {
+    const out: string[] = [];
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      out.push(step.value.segment);
+      step = iter.next();
+    }
+    return out;
+  },
+  at(s: string, index: number): string | null {
+    if (index < 0) return null;
+    let ordinal = 0;
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (ordinal === index) return step.value.segment;
+      ordinal += 1;
+      step = iter.next();
+    }
+    return null;
+  },
+  slice(s: string, from: number, to: number): string {
+    const total = Graphemes.count(s);
+    const start = from < 0 ? 0 : from > total ? total : from;
+    const end = to > total ? total : to < 0 ? 0 : to;
+    if (end <= start) return "";
+    let ordinal = 0;
+    let utf16Start = s.length;
+    let utf16End = s.length;
+    let started = false;
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      const seg = step.value;
+      if (!started && ordinal === start) {
+        utf16Start = seg.index;
+        started = true;
+      }
+      if (ordinal === end) {
+        utf16End = seg.index;
+        break;
+      }
+      ordinal += 1;
+      step = iter.next();
+    }
+    return started ? s.slice(utf16Start, utf16End) : "";
+  },
+  boundaries(s: string): number[] {
+    const out: number[] = [0];
+    const iter = GRAPHEME_SEGMENTER.segment(s)[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      const seg = step.value;
+      const end = seg.index + seg.segment.length;
+      out.push(end);
+      step = iter.next();
     }
     return out;
   }
@@ -523,18 +737,49 @@ export const Bytes = {
     const ab = typeof a === "string" ? new TextEncoder().encode(a) : a;
     const bb = typeof b === "string" ? new TextEncoder().encode(b) : b;
     if (ab.length !== bb.length) return false;
-    for (let i = 0; i < ab.length; i++) {
+    const len = ab.length;
+    for (let i = 0; i < len; i++) {
       if (ab[i] !== bb[i]) return false;
     }
     return true;
+  },
+  concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
   }
 };
 
-export const Sha256 = {
-  make(data: Uint8Array): Uint8Array {
+export class Sha256 {
+  private chunks: Uint8Array[] = [];
+  private totalLen = 0;
+
+  constructor() {}
+
+  update(data: Uint8Array): void {
+    this.chunks.push(data);
+    this.totalLen += data.length;
+  }
+
+  digest(): Uint8Array {
+    const out = new Uint8Array(this.totalLen);
+    let offset = 0;
+    const chunksLen = this.chunks.length;
+    for (let i = 0; i < chunksLen; i += 1) {
+      const chunk = this.chunks[i];
+      if (chunk !== undefined) {
+        out.set(chunk, offset);
+        offset += chunk.length;
+      }
+    }
+    return boringSha256(out);
+  }
+
+  static make(data: Uint8Array): Uint8Array {
     return boringSha256(data);
   }
-};
+}
 
 interface _NodeFsLike {
   readFileSync(p: string): Uint8Array;
@@ -545,6 +790,9 @@ interface _NodeFsLike {
   mkdirSync(p: string, opts: { recursive: boolean }): void;
   statSync(p: string): { isDirectory(): boolean };
   lstatSync(p: string): { isDirectory(): boolean };
+  appendFileSync(p: string, data: string, enc: string): void;
+  unlinkSync(p: string): void;
+  renameSync(oldPath: string, newPath: string): void;
   rmSync(p: string, opts: { recursive: boolean }): void;
 }
 
@@ -627,6 +875,30 @@ export const Fs = {
       return false;
     }
   },
+  appendText(path: string, content: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().appendFileSync(path, content, "utf8");
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("appendText", path, ex) };
+    }
+  },
+  deleteFile(path: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().unlinkSync(path);
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("deleteFile", path, ex) };
+    }
+  },
+  rename(oldPath: string, newPath: string): BoringResult<boolean, _FsErr> {
+    try {
+      _getNodeFs().renameSync(oldPath, newPath);
+      return { ok: true, value: true };
+    } catch (ex) {
+      return { ok: false, error: _fsErr("rename", oldPath, ex) };
+    }
+  },
   deleteTree(path: string): BoringResult<boolean, _FsErr> {
     let st: { isDirectory(): boolean };
     try {
@@ -650,14 +922,73 @@ export type Fs = typeof Fs;
 export const Env = {
   get(key: string): string | null {
     const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
-    const val = g.process?.env?.[key];
-    return val === undefined ? null : val;
+    if (g.process?.env !== undefined) {
+      const val = g.process.env[key];
+      return val === undefined ? null : val;
+    }
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(key) ?? null;
+    }
+    return null;
+  },
+  set(key: string, value: string): void {
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    if (g.process?.env !== undefined) {
+      g.process.env[key] = value;
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value);
+    }
+  },
+  remove(key: string): void {
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+    if (g.process?.env !== undefined) {
+      delete g.process.env[key];
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(key);
+    }
   }
 };
 
 export const Process = {
   args(): string[] {
     return boringArgs();
+  },
+  cwd(): string {
+    const g = globalThis as { process?: { cwd?: () => string } };
+    return typeof g.process?.cwd === "function" ? g.process.cwd() : "";
+  },
+  platform(): string {
+    const g = globalThis as { process?: { platform?: string } };
+    const p = g.process?.platform;
+    return p === "win32" ? "windows" : (p ?? "linux");
+  },
+  run(
+    command: string,
+    args: string[],
+    cwd: string,
+    env: Array<{ name: string; value: string }>
+  ): { code: number; stdout: string; stderr: string } {
+    const g = globalThis as { process?: { getBuiltinModule?: (m: string) => unknown; env?: Record<string, string | undefined> } };
+    const cp = g.process?.getBuiltinModule?.("node:child_process") as {
+      spawnSync?: (cmd: string, args: string[], opts: { cwd?: string; env?: Record<string, string | undefined>; encoding: string }) => { status: number | null; stdout: string | null; stderr: string | null };
+    } | undefined;
+    if (cp?.spawnSync === undefined) {
+      throw new Error("node:child_process is not available in this runtime");
+    }
+    const merged: Record<string, string | undefined> = { ...(g.process?.env ?? {}) };
+    const len = env.length;
+    for (let i = 0; i < len; i += 1) {
+      const entry = env[i];
+      if (entry !== undefined) {
+        merged[entry.name] = entry.value;
+      }
+    }
+    const res = cp.spawnSync(command, args, { cwd: cwd === "" ? undefined : cwd, env: merged, encoding: "utf8" });
+    return {
+      code: res.status ?? -1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? ""
+    };
   },
   exit(code: number): never {
     return boringExit(code);
@@ -670,46 +1001,68 @@ export const Lambda = {
   },
   count<T>(it: Iterable<T>, pred?: (item: T) => boolean): number {
     let n = 0;
-    for (const item of it) {
-      if (pred === undefined || pred(item)) n += 1;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (pred === undefined || pred(step.value)) n += 1;
+      step = iter.next();
     }
     return n;
   },
   exists<T>(it: Iterable<T>, pred: (item: T) => boolean): boolean {
-    for (const item of it) {
-      if (pred(item)) return true;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (pred(step.value)) return true;
+      step = iter.next();
     }
     return false;
   },
   foreach<T>(it: Iterable<T>, pred: (item: T) => boolean): boolean {
-    for (const item of it) {
-      if (!pred(item)) return false;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (!pred(step.value)) return false;
+      step = iter.next();
     }
     return true;
   },
   has<T>(it: Iterable<T>, value: T): boolean {
-    for (const item of it) {
-      if (item === value) return true;
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      if (step.value === value) return true;
+      step = iter.next();
     }
     return false;
   },
   filter<T>(it: Iterable<T>, pred: (item: T) => boolean): T[] {
     const out: T[] = [];
-    for (const item of it) {
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      const item = step.value;
       if (pred(item)) out.push(item);
+      step = iter.next();
     }
     return out;
   },
   map<T, R>(it: Iterable<T>, fn: (item: T) => R): R[] {
     const out: R[] = [];
-    for (const item of it) {
-      out.push(fn(item));
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      out.push(fn(step.value));
+      step = iter.next();
     }
     return out;
   },
   iter<T>(it: Iterable<T>, fn: (item: T) => void): void {
-    for (const item of it) {
-      fn(item);
+    const iter = it[Symbol.iterator]();
+    let step = iter.next();
+    while (!step.done) {
+      fn(step.value);
+      step = iter.next();
     }
   }
 };
@@ -739,7 +1092,8 @@ export function boringPathNormalize(p: string): string {
   const isAbs = p.startsWith("/");
   const parts = p.split("/");
   const out: string[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
+  const len = parts.length;
+  for (let i = 0; i < len; i += 1) {
     const seg = parts[i] as string;
     if (seg === "" || seg === ".") continue;
     if (seg === "..") {
@@ -764,7 +1118,67 @@ export function boringPathDirname(p: string): string {
 }
 
 export function boringPathJoin(...parts: string[]): string {
-  return boringPathNormalize(parts.filter((s) => s.length > 0).join("/"));
+  const nonEmpty: string[] = [];
+  const len = parts.length;
+  for (let i = 0; i < len; i += 1) {
+    const seg = parts[i] as string;
+    if (seg.length > 0) nonEmpty.push(seg);
+  }
+  return boringPathNormalize(nonEmpty.join("/"));
+}
+
+export function boringCharCodeAt(s: string, index: number): number | null {
+  const c = s.charCodeAt(index);
+  return Number.isNaN(c) ? null : c;
+}
+
+export interface ProcessEnv {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface ProcessResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export const UStringPlatform = {
+  end(s: string): number {
+    return s.length;
+  },
+  codeAt(s: string, cursor: number): number {
+    return s.codePointAt(cursor) ?? 0;
+  },
+  advance(s: string, cursor: number): number {
+    const cp = s.codePointAt(cursor) ?? 0;
+    return cp > 0xffff ? cursor + 2 : cursor + 1;
+  },
+  substringBetween(s: string, startCursor: number, stopCursor: number): string {
+    return s.slice(startCursor, stopCursor);
+  },
+  fromCodePoint(code: number): string {
+    return String.fromCodePoint(code);
+  }
+};
+
+export const TestPlatform = {
+  raise(canonical: string): never {
+    throw new Error(canonical);
+  },
+  currentTestId(): string {
+    return "";
+  },
+  intToString(v: number): string {
+    return String(v | 0);
+  },
+  floatToString(v: number): string {
+    return String(v);
+  }
+};
+
+export function boringCreateEnum<T>(enumObj: Record<string, T>, name: string): T | null {
+  return Object.prototype.hasOwnProperty.call(enumObj, name) ? (enumObj[name] ?? null) : null;
 }
 
 export function compareSortedKeys(a: unknown, b: unknown): number {
@@ -926,9 +1340,9 @@ export function boringSha256(data: Uint8Array): Uint8Array {
     **/
     public static final SORTED_TABLE_SOURCE = '
 export class SortedMapTable<K, V> {
-  protected readonly keys: K[];
-  protected readonly values: V[];
-  protected readonly compare: SortedTableCompare<K>;
+  readonly keys: K[];
+  readonly values: V[];
+  readonly compare: SortedTableCompare<K>;
 
   constructor(keys: K[], values: V[], compare: SortedTableCompare<K> = compareSortedKeys) {
     this.keys = keys;
@@ -980,7 +1394,7 @@ export class SortedMapTable<K, V> {
     return out + "}";
   }
 
-  private locate(key: K): number {
+  locate(key: K): number {
     const keys = this.keys;
     const cmp = this.compare;
     let low = 0;
@@ -1055,11 +1469,57 @@ export class SortedMap<K, V> extends SortedMapTable<K, V> {
   }
 }
 
+function boringTrimAscii(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end) {
+    const c = s.charCodeAt(start);
+    if (c === 32 || c === 9 || c === 10 || c === 11 || c === 12 || c === 13) start += 1;
+    else break;
+  }
+  while (end > start) {
+    const c = s.charCodeAt(end - 1);
+    if (c === 32 || c === 9 || c === 10 || c === 11 || c === 12 || c === 13) end -= 1;
+    else break;
+  }
+  return s.slice(start, end);
+}
+
 export function boringParseInt(s: string, base?: number): number | null {
-  const trimmed = s.trim();
-  const effectiveBase = base !== undefined ? base : (trimmed.startsWith("0x") || trimmed.startsWith("0X") || trimmed.startsWith("-0x") || trimmed.startsWith("-0X") || trimmed.startsWith("+0x") || trimmed.startsWith("+0X") ? 16 : 10);
-  const v = Number.parseInt(trimmed, effectiveBase);
-  return Number.isNaN(v) ? null : v;
+  const trimmed = boringTrimAscii(s);
+  if (trimmed.length === 0) return null;
+  let idx = 0;
+  let sign = 1;
+  const first = trimmed.charCodeAt(0);
+  if (first === 45) { sign = -1; idx = 1; }
+  else if (first === 43) { idx = 1; }
+  if (idx >= trimmed.length) return null;
+  const isHexPrefix = idx + 1 < trimmed.length && trimmed.charCodeAt(idx) === 48 && (trimmed.charCodeAt(idx + 1) === 120 || trimmed.charCodeAt(idx + 1) === 88);
+  const effectiveBase = base !== undefined ? base : (isHexPrefix ? 16 : 10);
+  if (isHexPrefix && effectiveBase === 16) idx += 2;
+  if (idx >= trimmed.length) return null;
+  let acc = 0;
+  const len = trimmed.length;
+  for (let i = idx; i < len; i += 1) {
+    const c = trimmed.charCodeAt(i);
+    let digit = -1;
+    if (c >= 48 && c <= 57) digit = c - 48;
+    else if (c >= 65 && c <= 70) digit = c - 55;
+    else if (c >= 97 && c <= 102) digit = c - 87;
+    if (digit < 0 || digit >= effectiveBase) return null;
+    acc = acc * effectiveBase + digit;
+  }
+  const signed = sign < 0 ? -acc : acc;
+  if (!Number.isSafeInteger(signed) || signed < -2147483648 || signed > 2147483647) return null;
+  return signed | 0;
+}
+
+export function boringParseFloat(s: string): number {
+  const trimmed = boringTrimAscii(s);
+  if (trimmed.length === 0) return Number.NaN;
+  if (!/^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(trimmed)) return Number.NaN;
+  const v = Number(trimmed);
+  return Number.isFinite(v) ? v : Number.NaN;
 }
 
 export function compareStrings(a: string, b: string): number {
@@ -1236,8 +1696,8 @@ export class SortedMapTableBuilder<K, V> {
 }
 
 export class SortedSetTable<K> {
-  private readonly keys: K[];
-  private readonly compare: SortedTableCompare<K>;
+  readonly keys: K[];
+  readonly compare: SortedTableCompare<K>;
 
   constructor(keys: K[], compare: SortedTableCompare<K> = compareSortedKeys) {
     this.keys = keys;
@@ -1277,7 +1737,7 @@ export class SortedSetTable<K> {
     return out + "]";
   }
 
-  private locate(key: K): number {
+  locate(key: K): number {
     const keys = this.keys;
     const cmp = this.compare;
     let low = 0;
@@ -1758,7 +2218,8 @@ export class Test {
 
   static formatBytes(b: Uint8Array): string {
     let out = "";
-    for (let i = 0; i < b.length; i += 1) {
+    const len = b.length;
+    for (let i = 0; i < len; i += 1) {
       const value = b[i] ?? 0;
       out += TestCore.hexDigit((value >> 4) & 0xF);
       out += TestCore.hexDigit(value & 0xF);
@@ -1768,7 +2229,8 @@ export class Test {
 
   static escapeJson(s: string): string {
     let out = "";
-    for (let i = 0; i < s.length; i += 1) {
+    const len = s.length;
+    for (let i = 0; i < len; i += 1) {
       const code = s.charCodeAt(i);
       if (code === 0x22) out += "\\\\\\"";
       else if (code === 0x5C) out += "\\\\\\\\";

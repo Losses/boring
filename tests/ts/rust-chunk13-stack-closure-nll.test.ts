@@ -92,13 +92,13 @@ use chunk13_probe::probe::chunk13_probe::Chunk13Probe;
 #[test]
 fn chunk13_behavior() {
     let vals = vec![1.5, 2.5, 3.0];
-    assert_eq!(Chunk13Probe::chunk13_probe_acc_sum(&vals), 7.0);
+    assert_eq!(Chunk13Probe::acc_sum(&vals), 7.0);
 
     let items = vec![0, 3, 10, 5, 20];
-    assert_eq!(Chunk13Probe::chunk13_probe_chained_closures(&items, 10), 8);
+    assert_eq!(Chunk13Probe::chained_closures(&items, 10), 8);
 
-    assert_eq!(Chunk13Probe::chunk13_probe_disjoint_mut_vec(4), 10);
-    assert_eq!(Chunk13Probe::chunk13_probe_interleaved_mut_vec(), 130);
+    assert_eq!(Chunk13Probe::disjoint_mut_vec(4), 10);
+    assert_eq!(Chunk13Probe::interleaved_mut_vec(), 130);
 }
 `;
 
@@ -131,27 +131,27 @@ test("chunk13: local function declarations, chained closures, and NLL disjoint m
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk13_probe.rs"), "utf8");
 
   // 1. AccurateSum shape: local `function accumulate()` must not box or clone &Vec.
-  const accStart = rs.indexOf("pub fn chunk13_probe_acc_sum(");
-  const accEnd = rs.indexOf("pub fn chunk13_probe_chained_closures(");
+  const accStart = rs.indexOf("pub fn acc_sum(");
+  const accEnd = rs.indexOf("pub fn chained_closures(");
   const accFn = rs.slice(accStart, accEnd);
   expect(accFn).not.toContain("Rc::new(RefCell::new(");
   expect(accFn).not.toContain(".to_vec()");
   expect(accFn).not.toContain(".borrow_mut()(");
 
   // 2. Chained non-escaping closures: neither helper nor callback should box.
-  const chainStart = rs.indexOf("pub fn chunk13_probe_chained_closures(");
-  const chainEnd = rs.indexOf("pub fn chunk13_probe_disjoint_mut_vec(");
+  const chainStart = rs.indexOf("pub fn chained_closures(");
+  const chainEnd = rs.indexOf("pub fn disjoint_mut_vec(");
   const chainFn = rs.slice(chainStart, chainEnd);
   expect(chainFn).not.toContain("Rc::new(RefCell::new(");
   expect(chainFn).not.toContain(".to_vec()");
   expect(chainFn).toContain("&mut dyn FnMut(");
 
-  // 3. Disjoint mutated Vec capture: push_one lowers on the stack (not boxed as dyn FnMut).
-  const disjStart = rs.indexOf("pub fn chunk13_probe_disjoint_mut_vec(");
-  const disjEnd = rs.indexOf("pub fn chunk13_probe_interleaved_mut_vec(");
+  // 3. Disjoint mutated Vec capture shares Rc<RefCell<Vec<i32>>> so pushes mutate outer buf.
+  const disjStart = rs.indexOf("pub fn disjoint_mut_vec(");
+  const disjEnd = rs.indexOf("pub fn interleaved_mut_vec(");
   const disjFn = rs.slice(disjStart, disjEnd);
-  expect(disjFn).not.toContain("dyn FnMut");
-  expect(disjFn).not.toContain(".borrow_mut()(");
+  expect(disjFn).toContain("RefCell<Vec<i32>>");
+  expect(disjFn).toContain("buf.borrow_mut().push(x)");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

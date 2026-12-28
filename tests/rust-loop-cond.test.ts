@@ -102,7 +102,7 @@ test("a re-assigned nullable static is re-read every iteration, and the cached-h
   expect(correctSrc).toContain("thread_local! {\n    pub static REASSIGN_LOOP_INSTANCE: RefCell<Option<Rc<RefCell<ReassignCounter>>>> = RefCell::new(None);\n}");
   expect(correctSrc).toContain("REASSIGN_LOOP_INSTANCE.with(|__ta| __ta.borrow().clone())");
   expect(correctSrc).toContain(".with(|c| *c.borrow_mut() = __rhs_value);");
-  expect(correctSrc).toContain("Some(ReassignCounter::new(");
+  expect(correctSrc).toContain("Some(std::rc::Rc::new(std::cell::RefCell::new(ReassignCounter::new(");
   expect(correctSrc).toContain("while { let __static_read");
   expect(correctSrc.slice(0, correctSrc.indexOf("while { let __static_read"))).not.toContain("let __static_read");
 

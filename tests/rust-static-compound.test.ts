@@ -78,14 +78,14 @@ test("the accepted form builds a local table and publishes it with one assignmen
   expect(run.status, run.output).toBe(0);
   const src = fs.readFileSync(path.join(out, "src", "probe", "static_compound_once.rs"), "utf8");
   // The growth loop appends to the local builder, never to the shared static.
-  expect(src).toContain("let mut built = vec![1];");
+  expect(src).toContain("let mut built: Vec<i32> = vec![1];");
   expect(src).not.toContain("STATIC_COMPOUND_ONCE_TABLE.lock().unwrap_or_else(|e| e.into_inner()).push(");
   // The shared table receives one complete value, and its value reads no
   // static, so two threads publish equal tables.
   expect(src).toContain("= StaticCompoundOnce::build_table(k);");
   const publishLine = src.split("\n").find((line) => line.includes("= StaticCompoundOnce::build_table(k);"));
   expect(publishLine).toBeDefined();
-  expect(publishLine!).toContain("STATIC_COMPOUND_ONCE_TABLE.lock()");
+  expect(publishLine!).toContain("*(crate::boring_rt::lock_guard(&STATIC_COMPOUND_ONCE_TABLE)) = __v;");
 }, 240000);
 
 test("8 threads publish and read the table for 500 rounds with the baseline result", () => {

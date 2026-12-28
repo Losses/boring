@@ -84,7 +84,7 @@ class ExternBindings {
 			switch (decls[i]) {
 				case IDClass(cls):
 					var refName = referenceName(cls);
-					if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && entry.names.indexOf(refName) >= 0) {
+					if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN) && !TsTestBinding.isTestExtern(cls) && !(cls.pack.length == 1 && cls.pack[0] == "std" && (cls.name == "Process" || cls.name == "Fs" || cls.name == "Env" || cls.name == "Test")) && entry.names.indexOf(refName) >= 0) {
 						lines.push(binding(cls, refName, ctx));
 					}
 				case IDInterface(_), IDEnum(_), IDAbstract(_), IDTypedef(_):

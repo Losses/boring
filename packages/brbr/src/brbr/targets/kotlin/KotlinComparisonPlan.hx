@@ -279,9 +279,13 @@ class KotlinComparisonPlan {
 				} else {
 					false;
 				}
-			case TClass(fullName, _):
-				var cls = symtab.findClass(fullName);
-				cls != null && canEmitDataClassComparatorSeen(cls, symtab, seen);
+			case TClass(fullName, params):
+				if (fullName == "Array" && params.length == 1) {
+					isDataClassFieldKeySeen(params[0], symtab, seen);
+				} else {
+					var cls = symtab.findClass(fullName);
+					cls != null && canEmitDataClassComparatorSeen(cls, symtab, seen);
+				}
 			case TEnum(fullName, _):
 				var en = symtab.findEnum(fullName);
 				en != null && PolicyQueries.isParameterlessEnum(en);

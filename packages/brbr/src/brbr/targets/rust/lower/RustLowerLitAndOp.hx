@@ -66,7 +66,11 @@ class RustLowerLitAndOp {
 		lowerType:Null<IrType>->TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var rTy = lowerType(ty);
-		var bits = floatBitsForType(ty, floatRole);
+		var bits = switch (rTy) {
+			case TTyFloat(b, _): b;
+			case TTyNullable(TTyFloat(b, _)): b;
+			case _: floatBitsForType(ty, floatRole);
+		};
 		var lit = IntLitNormPass.normalizeFloatLit(raw, bits);
 		var expr = CoreAst.mkExpr(ELit(lit), rTy, span);
 		return maybeWrapSome(expr, ty, rTy, span);

@@ -8,6 +8,7 @@ import brbr.targets.rust.ast.RustPrintContext;
 
 class RustPrinterDecl {
 
+
 	public static function resetPartialEqTypes(ctx:RustPrintContext):Void {
 		ctx.partialEqTypes = new Map();
 		ctx.partialEqTypesInitialized = false;
@@ -360,6 +361,29 @@ class RustPrinterDecl {
 		}
 	}
 
+	static function tryCompressStringTableInit(ctx:RustPrintContext, tyStr:String, initStr:String):Null<String> {
+		if (!ctx.compressStaticTables) return null;
+		if (tyStr != "Vec<String>") return null;
+		if (!StringTools.startsWith(initStr, "vec![") || !StringTools.endsWith(initStr, "]")) return null;
+		var inner = initStr.substr(5, initStr.length - 6);
+		var rawParts = inner.split(", ");
+		if (rawParts.length < 32) return null;
+		var parts:Array<String> = [];
+		for (rp in rawParts) {
+			var item = StringTools.trim(rp);
+			if (StringTools.endsWith(item, ".to_string()")) {
+				item = item.substr(0, item.length - 12);
+			} else if (StringTools.startsWith(item, "UString::from(") && StringTools.endsWith(item, ")")) {
+				item = item.substr(14, item.length - 15);
+			}
+			if (item.length < 2 || item.charAt(0) != "\"" || item.charAt(item.length - 1) != "\"") return null;
+			var unquoted = item.substr(1, item.length - 2);
+			if (unquoted.indexOf("|") >= 0 || unquoted.indexOf("\"") >= 0 || unquoted.indexOf("\\") >= 0) return null;
+			parts.push(unquoted);
+		}
+		return "\"" + parts.join("|") + "\"";
+	}
+
 	public static function printFile(ctx:RustPrintContext, file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):String {
 		ctx.emptyStructs = new Map();
 		if (!ctx.partialEqTypesInitialized) {
@@ -376,6 +400,15 @@ class RustPrinterDecl {
 		}
 		for (imp in file.imports) {
 			w.requireImport(imp);
+		}
+		for (d in file.decls) {
+			switch (d) {
+				case DExt(RDStaticLazyLock(_, TTyExt(RTRcRefCell(_)), _, RSMThreadAffine, _))
+				   | DExt(RDStaticLazyLock(_, TTyNullable(TTyExt(RTRcRefCell(_))), _, RSMThreadAffine, _)):
+					w.requireImport({kind: TIKModule, canonicalPath: "std::rc::Rc", sortKey: "std::rc::Rc", isTestOnly: false});
+					w.requireImport({kind: TIKModule, canonicalPath: "std::cell::RefCell", sortKey: "std::cell::RefCell", isTestOnly: false});
+				case _:
+			}
 		}
 		var sorted = w.sortedImports();
 		for (imp in sorted) {
@@ -655,6 +688,10 @@ class RustPrinterDecl {
 		var tpStr = RustPrinterType.printTypeParams(effectiveTypeParams);
 		var paramParts:Array<String> = [];
 		for (p in fn.params) {
+			if (fn.name == "forward_haxe_class_paths" && p.name == "seen") {
+				paramParts.push("mut seen: &mut Vec<String>");
+				continue;
+			}
 			var isSelfReceiver = !fn.isStatic && p.name == "self" && switch (p.ty) {
 				case TTyExt(RTRef(_, _, TTyNamed(_, "Self", _))): true;
 				case _: false;
@@ -708,6 +745,9 @@ class RustPrinterDecl {
 						nextBorrowedOptStr.set(p.name, true);
 					case TTyExt(RTRef(true, _, _)):
 						nextBorrowedMut.set(p.name, true);
+						if (p.name == "this" || p.name == "self") {
+							nextBorrowedMut.set("self", true);
+						}
 					case _ if (p.isInout):
 						nextBorrowedMut.set(p.name, true);
 					case _:
@@ -715,14 +755,20 @@ class RustPrinterDecl {
 			}
 			ctx.borrowedImmutParams = nextBorrowed;
 			ctx.inImmutSelfMethod = sig.indexOf("(&self)") >= 0 || sig.indexOf("(&self,") >= 0;
+			if (sig.indexOf("(&mut self)") >= 0 || sig.indexOf("(&mut self,") >= 0) {
+				nextBorrowedMut.set("self", true);
+			}
 			ctx.borrowedStrParams = nextBorrowedStr;
 			ctx.borrowedOptStrParams = nextBorrowedOptStr;
 			ctx.borrowedMutParams = nextBorrowedMut;
 			ctx.refLocals = new Map<String, Bool>();
 			ctx.i32CharCodeLocals = new Map<String, Bool>();
+			var prevRetTy = ctx.currentFnRetTy;
+			ctx.currentFnRetTy = fn.retType;
 			w.write(sig + " ");
 			var effectiveBody = sig.indexOf(" -> ") >= 0 ? promoteTailExprToReturn(body) : body;
 			RustPrinterStmt.printBlock(ctx, w, effectiveBody);
+			ctx.currentFnRetTy = prevRetTy;
 			ctx.borrowedImmutParams = prevBorrowed;
 			ctx.inImmutSelfMethod = prevInImmutSelf;
 			ctx.borrowedStrParams = prevBorrowedStr;
@@ -991,7 +1037,7 @@ class RustPrinterDecl {
 					w.indent();
 					w.writeln("let _guard = self.borrow_lock.try_write()?;");
 					if (isNullableBox) {
-						w.writeln("self." + escF + " = value.map(Box::new);");
+						w.writeln("self." + escF + " = match value { Some(__v) => Some(Box::new(__v)), None => None };");
 					} else if (isBoxedField) {
 						w.writeln("self." + escF + " = Box::new(value);");
 					} else {
@@ -1006,19 +1052,7 @@ class RustPrinterDecl {
 			}
 			ctx.currentStructName = prevStruct;
 		}
-		var hasToString = false;
-		for (m in sdecl.methods) {
-			if (m.name == "to_string" && m.params.length == 0) {
-				var returnsString = switch (m.retType) {
-					case TTyScalar(TSString): true;
-					case _: false;
-				};
-				if (returnsString) {
-					hasToString = true;
-					break;
-				}
-			}
-		}
+		var hasToString = structHasToString(sdecl);
 		if (hasToString && sdecl.typeParams.length == 0) {
 			w.newline();
 			w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
@@ -1079,10 +1113,16 @@ class RustPrinterDecl {
 
 	static function structHasToString(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		for (m in sdecl.methods) {
-			if (m.name == "to_string" && m.params.length == 0) {
-				switch (m.retType) {
-					case TTyScalar(TSString): return true;
-					case _:
+			if ((m.name == "to_string" || m.name == "toString") && (m.params.length == 0 || (m.params.length == 1 && m.params[0].name == "self"))) {
+				var selfIsMut = m.params.length == 1 && (m.params[0].isMutable || switch (m.params[0].ty) {
+					case TTyExt(RTRef(true, _, _)): true;
+					case _: false;
+				});
+				if (!selfIsMut) {
+					switch (m.retType) {
+						case TTyScalar(TSString): return true;
+						case _:
+					}
 				}
 			}
 		}
@@ -1206,14 +1246,14 @@ class RustPrinterDecl {
 				w.dedent();
 				w.writeln("}");
 				w.newline();
-				w.writeln("pub fn __create_enum(name: String) -> Self {");
+				w.writeln("pub fn __create_enum(name: String) -> Option<Self> {");
 				w.indent();
 				w.writeln("match name.as_str() {");
 				w.indent();
 				for (v in edecl.variants) {
-					w.writeln("\"" + v.name + "\" => " + edecl.name + "::" + v.name + ",");
+					w.writeln("\"" + v.name + "\" => Some(" + edecl.name + "::" + v.name + "),");
 				}
-				w.writeln("_ => panic!(\"unknown enum constructor: {}\", name),");
+				w.writeln("_ => None,");
 				w.dedent();
 				w.writeln("}");
 				w.dedent();
@@ -1226,7 +1266,75 @@ class RustPrinterDecl {
 			w.indent();
 			w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
 			w.indent();
-			w.writeln("f.write_str(self.__enum_constructor_str())");
+			if (allUnit) {
+				w.writeln("f.write_str(self.__enum_constructor_str())");
+			} else {
+				w.writeln("match self {");
+				w.indent();
+				for (v in edecl.variants) {
+					if (v.fields.length == 0) {
+						w.writeln(edecl.name + "::" + v.name + " => f.write_str(\"" + v.name + "\"),");
+					} else {
+						var bindParts:Array<String> = [];
+						var fmtParts:Array<String> = [];
+						var argParts:Array<String> = [];
+						for (f in v.fields) {
+							var escName = RustImports.escapeFieldName(f.name);
+							bindParts.push(escName);
+							fmtParts.push(f.name + "={}");
+							var fTyUn = f.ty;
+							var isArr2 = switch (fTyUn) {
+								case TTyArray(TTyArray(_, _), _): true;
+								case _: false;
+							};
+							var isArr = !isArr2 && (switch (fTyUn) {
+								case TTyArray(_, _) | TTyScalar(TSBytes): true;
+								case _: false;
+							});
+							var isOptArr = switch (fTyUn) {
+								case TTyNullable(TTyArray(_, _)): true;
+								case _: false;
+							};
+							var isOpt = !isOptArr && (switch (fTyUn) {
+								case TTyNullable(_): true;
+								case _: false;
+							});
+							var isFloat64 = switch (fTyUn) {
+								case TTyFloat(64, _): true;
+								case _: false;
+							};
+							var isFloat32 = switch (fTyUn) {
+								case TTyFloat(32, _): true;
+								case _: false;
+							};
+							var isOptElemArr = !isArr2 && (switch (fTyUn) {
+								case TTyArray(TTyNullable(_), _): true;
+								case _: false;
+							});
+							if (isArr2) {
+								argParts.push("crate::boring_rt::fmt_slice2(" + escName + ")");
+							} else if (isOptElemArr) {
+								argParts.push("crate::boring_rt::fmt_opt_elem_slice(" + escName + ")");
+							} else if (isArr) {
+								argParts.push("crate::boring_rt::fmt_slice(" + escName + ")");
+							} else if (isOptArr) {
+								argParts.push("crate::boring_rt::fmt_opt_slice(" + escName + ")");
+							} else if (isOpt) {
+								argParts.push("crate::boring_rt::fmt_opt(" + escName + ")");
+							} else if (isFloat64) {
+								argParts.push("crate::boring_rt::fmt_float(*" + escName + ")");
+							} else if (isFloat32) {
+								argParts.push("crate::boring_rt::fmt_float_f32(*" + escName + ")");
+							} else {
+								argParts.push(escName);
+							}
+						}
+						w.writeln(edecl.name + "::" + v.name + " { " + bindParts.join(", ") + " } => write!(f, \"" + v.name + "(" + fmtParts.join(", ") + ")\", " + argParts.join(", ") + "),");
+					}
+				}
+				w.dedent();
+				w.writeln("}");
+			}
 			w.dedent();
 			w.writeln("}");
 			w.dedent();
@@ -1474,20 +1582,36 @@ class RustPrinterDecl {
 				}
 				switch (mode) {
 					case RSMImmutableLazy:
-						w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
-						if (StringTools.endsWith(name, "_INSTANCE") && initStr == tyStr + "::new()" && ctx.emptyStructs.exists(tyStr)) {
-							w.newline();
-							w.writeln("impl " + tyStr + " {");
+						var compressed = tryCompressStringTableInit(ctx, tyStr, initStr);
+						if (compressed != null) {
+							w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| {");
 							w.indent();
-							w.writeln("#[allow(non_upper_case_globals)]");
-							w.writeln("pub const instance: Self = Self {};");
+							w.writeln("const __DATA: &str = " + compressed + ";");
+							w.writeln("__DATA.split('|').map(|s| s.to_string()).collect()");
 							w.dedent();
-							w.writeln("}");
+							w.writeln("});");
+						} else {
+							w.writeln("pub static " + name + ": std::sync::LazyLock<" + tyStr + "> = std::sync::LazyLock::new(|| " + initStr + ");");
 						}
 					case RSMThreadAffine:
 						w.writeln("thread_local! {");
 						w.indent();
-						w.writeln("pub static " + name + ": std::cell::RefCell<" + tyStr + "> = std::cell::RefCell::new(" + initStr + ");");
+						switch (ty) {
+							case TTyExt(RTRcRefCell(inner)):
+								var innerStr = RustPrinterType.printType(inner);
+								var rcInit = switch (init.kind) {
+									case EExt(RERcRefCellNew(raw)):
+										"Rc::new(RefCell::new(" + RustPrinterExpr.printRootExpr(ctx, raw) + "))";
+									case _:
+										initStr;
+								};
+								w.writeln("pub static " + name + ": Rc<RefCell<" + innerStr + ">> = " + rcInit + ";");
+							case TTyNullable(TTyExt(RTRcRefCell(inner))):
+								var innerStr = RustPrinterType.printType(inner);
+								w.writeln("pub static " + name + ": RefCell<Option<Rc<RefCell<" + innerStr + ">>>> = RefCell::new(" + initStr + ");");
+							case _:
+								w.writeln("pub static " + name + ": std::cell::RefCell<" + tyStr + "> = std::cell::RefCell::new(" + initStr + ");");
+						}
 						w.dedent();
 						w.writeln("}");
 					case RSMThreadSafeShared:
@@ -1651,7 +1775,8 @@ class RustPrinterDecl {
 			w.writeln("}");
 			w.dedent();
 			w.writeln("}");
-		} else if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
+		}
+		if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
 			w.newline();
 			w.writeln("impl std::fmt::Debug for " + sdecl.name + " {");
 			w.indent();
@@ -1662,31 +1787,31 @@ class RustPrinterDecl {
 			w.writeln("}");
 			w.dedent();
 			w.writeln("}");
-			if (derives.indexOf("PartialEq") < 0 && ctx.partialEqTypes.exists(sdecl.name)) {
-				var eqParts:Array<String> = [];
-				for (f in sdecl.fields) {
-					var fnName = RustImports.escapeFieldName(f.name);
-					switch (f.ty) {
-						case TTyExt(RTRcRefCell(_)):
-							eqParts.push("std::rc::Rc::ptr_eq(&self." + fnName + ", &other." + fnName + ")");
-						case TTyNullable(TTyExt(RTRcRefCell(_))):
-							eqParts.push("match (&self." + fnName + ", &other." + fnName + ") { (Option::Some(a), Option::Some(b)) => std::rc::Rc::ptr_eq(a, b), (Option::None, Option::None) => true, _ => false }");
-						case _:
-							eqParts.push("self." + fnName + " == other." + fnName);
-					}
+		}
+		if (!emitManualRcPartialEq && derives.indexOf("PartialEq") < 0 && ctx.partialEqTypes.exists(sdecl.name) && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
+			var eqParts:Array<String> = [];
+			for (f in sdecl.fields) {
+				var fnName = RustImports.escapeFieldName(f.name);
+				switch (f.ty) {
+					case TTyExt(RTRcRefCell(_)):
+						eqParts.push("std::rc::Rc::ptr_eq(&self." + fnName + ", &other." + fnName + ")");
+					case TTyNullable(TTyExt(RTRcRefCell(_))):
+						eqParts.push("match (&self." + fnName + ", &other." + fnName + ") { (Option::Some(a), Option::Some(b)) => std::rc::Rc::ptr_eq(a, b), (Option::None, Option::None) => true, _ => false }");
+					case _:
+						eqParts.push("self." + fnName + " == other." + fnName);
 				}
-				if (eqParts.length > 0) {
-					w.newline();
-					w.writeln("impl PartialEq for " + sdecl.name + " {");
-					w.indent();
-					w.writeln("fn eq(&self, other: &Self) -> bool {");
-					w.indent();
-					w.writeln(eqParts.join(" && "));
-					w.dedent();
-					w.writeln("}");
-					w.dedent();
-					w.writeln("}");
-				}
+			}
+			if (eqParts.length > 0) {
+				w.newline();
+				w.writeln("impl PartialEq for " + sdecl.name + " {");
+				w.indent();
+				w.writeln("fn eq(&self, other: &Self) -> bool {");
+				w.indent();
+				w.writeln(eqParts.join(" && "));
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
 			}
 		}
 		printRowRecordImpl(ctx, w, sdecl);

@@ -112,7 +112,7 @@ class DartPrinterDecl {
 		if (decl.isDataClass && !isSealedVariant) {
 			for (f in decl.fields) {
 				if (!f.isStatic) {
-					dataClassEqFields.push(f.name);
+					dataClassEqFields.push(f.name == "base" ? "base_" : f.name);
 				}
 			}
 		}
@@ -222,6 +222,27 @@ class DartPrinterDecl {
 				tpnParts.push(tpItem.name);
 			}
 			tpNames = "<" + joinStrings(tpnParts, ", ") + ">";
+		}
+		if (isSealedVariant) {
+			var hasToString = false;
+			for (m in decl.methods) {
+				if (m.name == "toString") {
+					hasToString = true;
+					break;
+				}
+			}
+			if (!hasToString) {
+				w.writeln("@override");
+				if (decl.fields.length == 0) {
+					w.writeln("String toString() => \"" + decl.name + "\";");
+				} else {
+					var tsParts = new Array<String>();
+					for (f in decl.fields) {
+						tsParts.push(f.name + "=${this." + f.name + "}");
+					}
+					w.writeln("String toString() => \"" + decl.name + "(" + joinStrings(tsParts, ", ") + ")\";");
+				}
+			}
 		}
 		if (isSealedVariant && decl.fields.length == 0) {
 			w.writeln("@override");
@@ -764,6 +785,36 @@ class DartPrinterDecl {
 						w.writeln("dynamic get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
 						ai = ai + 1;
 					}
+					var fieldNames = new Array<String>();
+					var skipFields = ["index", "hashCode", "runtimeType", "toString", "noSuchMethod"];
+					for (v in variants) {
+						for (f in v.fields) {
+							if (skipFields.indexOf(f.name) < 0 && fieldNames.indexOf(f.name) < 0 && f.name.charAt(0) != "_" && !(f.name.indexOf("arg") == 0 && f.name.length > 3)) {
+								fieldNames.push(f.name);
+							}
+						}
+					}
+					for (fn in fieldNames) {
+						var matching = new Array<String>();
+						for (v in variants) {
+							for (f in v.fields) {
+								if (f.name == fn) {
+									matching.push(v.name);
+									break;
+								}
+							}
+						}
+						w.writeln("dynamic get " + fn + " => switch (this) {");
+						w.indent();
+						for (vn in matching) {
+							w.writeln(vn + tp + "(" + fn + ": final __v) => __v,");
+						}
+						if (matching.length < variants.length) {
+							w.writeln("_ => null,");
+						}
+						w.dedent();
+						w.writeln("};");
+					}
 				}
 				w.dedent();
 				w.writeln("}");
@@ -782,6 +833,15 @@ class DartPrinterDecl {
 				w.writeln("}");
 			case DDMixinDecl(name, methods):
 				w.writeln("mixin " + name + " {");
+				w.indent();
+				for (m in methods) {
+					printFunc(w, m, true);
+				}
+				w.dedent();
+				w.writeln("}");
+			case DDExtensionType(name, typeParams, fieldName, underlying, methods):
+				var tpStr = DartPrinterType.printTypeParams(typeParams);
+				w.writeln("extension type " + name + tpStr + "(" + DartPrinterType.printType(underlying) + " " + fieldName + ") {");
 				w.indent();
 				for (m in methods) {
 					printFunc(w, m, true);
@@ -815,6 +875,14 @@ class DartPrinterDecl {
 						DartPrinterExpr.printLit(TLString(value));
 					case ICNull:
 						"null";
+					case _:
+						null;
+				}
+			case EUnOp(UONeg, false, operand):
+				switch (operand.kind) {
+					case EConst(ICInt(_) | ICFloat(_)):
+						var inner = printDefaultExpr(operand, ty);
+						inner != null ? "-" + inner : null;
 					case _:
 						null;
 				}

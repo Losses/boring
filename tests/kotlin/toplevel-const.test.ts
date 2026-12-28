@@ -93,7 +93,7 @@ test("Kotlin top-level constants: the marker extracts and the default keeps the 
   expect(unmarked).toContain("object UnmarkedConsts {");
   expect(topLevelConsts(unmarked)).toEqual([]);
   expect(unmarked).toContain('    const val PLATFORM_MULTI_FACE_STRING_DRAW_ISSUE: String = "PlatformMultiFaceStringDraw"');
-  expect(unmarked).toContain("    private const val PRIVATE_CONST: Int = 7");
+  expect(unmarked).toContain("    internal const val PRIVATE_CONST: Int = 7");
 
   // Criterion 3: a cross-package consumer imports the constant name itself and
   // reads it unqualified. The unmarked constant keeps its holder qualifier.

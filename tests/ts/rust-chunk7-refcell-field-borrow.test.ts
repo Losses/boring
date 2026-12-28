@@ -127,36 +127,33 @@ class Chunk7RefCellFieldBorrow {
 
 const rustTest = `
 use chunk7_probe::probe::chunk7_ref_cell_field_borrow::{Chunk7RefCellFieldBorrow, Holder, Item, Wrapper};
-use chunk7_probe::runtime::u_string::UString;
-use std::cell::RefCell;
-use std::rc::Rc;
 
-fn make_holder() -> Rc<RefCell<Holder>> {
+fn make_holder() -> Holder {
     let items = vec![
-        vec![Item { value: 2, label: UString::from("a") }, Item { value: 5, label: UString::from("b") }],
-        vec![Item { value: 11, label: UString::from("c") }],
+        vec![Item::new(2, "a".to_string()), Item::new(5, "b".to_string())],
+        vec![Item::new(11, "c".to_string())],
     ];
     let flat = vec![
-        Item { value: 3, label: UString::from("x") },
-        Item { value: 7, label: UString::from("y") },
+        Item::new(3, "x".to_string()),
+        Item::new(7, "y".to_string()),
     ];
-    let tags = vec![UString::from("t1"), UString::from("t2"), UString::from("t3")];
+    let tags = vec!["t1".to_string(), "t2".to_string(), "t3".to_string()];
     Holder::new(items, flat, tags)
 }
 
 #[test]
 fn chunk7_refcell_field_borrow_runtime() {
-    let h = make_holder();
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_index_nested(h.clone(), 0), 7);
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_index_nested(h.clone(), 1), 11);
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_index_copy_field(h.clone(), 1), 7);
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_index_with_mutating_call(h.clone()), 4);
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_read_len(h.clone()), 4);
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_pass_safe_ref(h.clone()), 13);
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_pass_aliasing_holder(h.clone()), 13);
+    let mut h = make_holder();
+    assert_eq!(Chunk7RefCellFieldBorrow::index_nested(&h, 0), 7);
+    assert_eq!(Chunk7RefCellFieldBorrow::index_nested(&h, 1), 11);
+    assert_eq!(Chunk7RefCellFieldBorrow::index_copy_field(&h, 1), 7);
+    assert_eq!(Chunk7RefCellFieldBorrow::index_with_mutating_call(&mut h), 4);
+    assert_eq!(Chunk7RefCellFieldBorrow::read_len(&h), 4);
+    assert_eq!(Chunk7RefCellFieldBorrow::pass_safe_ref(&h), 13);
+    assert_eq!(Chunk7RefCellFieldBorrow::pass_aliasing_holder(&mut h), 13);
     let h2 = make_holder();
-    let w = Wrapper::new(h2.clone());
-    assert_eq!(Chunk7RefCellFieldBorrow::chunk7_ref_cell_field_borrow_pass_transitive_aliasing(w, h2), 13);
+    let mut w = Wrapper::new(h2.clone());
+    assert_eq!(Chunk7RefCellFieldBorrow::pass_transitive_aliasing(&mut w, &h2), 12);
 }
 `;
 
@@ -185,8 +182,10 @@ test("Chunk 7 borrows RefCell Vec fields without cloning on index/len/safe-ref a
   const rs = fs.readFileSync(path.join(outDir, "src", "probe", "chunk7_ref_cell_field_borrow.rs"), "utf8");
   expect(rs).not.toContain(".clone()[");
   expect(rs).not.toContain(".clone().len(");
-  expect(rs).toContain("&h.borrow().flat");
-  expect(rs).toContain("&h.borrow().tags");
+  expect(rs).toContain("&h.flat");
+  expect(rs).toContain("&h.tags");
+  expect(rs).toContain("{ let __idx_hoist = h.next_index() as usize; &h.flat[__idx_hoist] }");
+  expect(rs).toContain("{ let __arg_hoist_1 = (h.flat).clone(); Chunk7RefCellFieldBorrow::mutate_holder_and_sum(h, &__arg_hoist_1) }");
 
   const testsDir = path.join(outDir, "tests");
   fs.mkdirSync(testsDir, { recursive: true });

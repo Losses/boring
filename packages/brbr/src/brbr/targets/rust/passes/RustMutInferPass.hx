@@ -391,7 +391,7 @@ class RustMutInferPass {
 				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
 				| "write_bytes" | "u8" | "u16" | "u32" | "f64" | "str"
 				| "tag" | "bool" | "emit_bits" | "bytes_str_list" | "raw"
-				| "intern" | "unshift" | "blit" | "copy_from_slice":
+				| "intern" | "unshift" | "shift" | "blit" | "copy_from_slice":
 				true;
 			case _:
 				false;
@@ -454,6 +454,8 @@ class RustMutInferPass {
 					} else {
 						return null;
 					}
+				case EExt(REMatchArm(subj, _)):
+					cur = subj;
 				case _:
 					return null;
 			}
@@ -908,6 +910,13 @@ class RustMutInferPass {
 			case SContinue(span):
 				SContinue(span);
 			case SBlock(stmts, span):
+				if (stmts.length == 2) {
+					switch ([stmts[0], stmts[1]]) {
+						case [SLocal(bName, _, _, {kind: EExt(REClone({kind: EIndex(arrExpr, _)}))}, _), SAssign({kind: EIndex({kind: EIdent(aName)}, _)}, _, _, _)] if (bName == aName):
+							markMutatedRoot(arrExpr, scope);
+						case _:
+					}
+				}
 				SBlock(rewriteStmtList(stmts, scope), span);
 			case SComment(text):
 				SComment(text);

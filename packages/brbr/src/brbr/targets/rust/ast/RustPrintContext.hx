@@ -31,6 +31,10 @@ class RustPrintContext {
 	public var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
 	public var inLValue:Bool = false;
 	public var emitBeepEnumImpl:Bool = false;
+	public var compressStaticTables:Bool = true;
+	public var hoistedStaticReads:Map<String, String> = new Map();
+	public var unwrappedOptLocals:Map<String, Bool> = new Map();
+	public var currentFnRetTy:Null<TType<RustTyExt>> = null;
 	public var emptyStructs:Map<String, Bool> = new Map();
 	public var partialEqTypes:Map<String, Bool> = new Map();
 	public var partialEqTypesInitialized:Bool = false;

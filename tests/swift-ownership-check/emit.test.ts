@@ -43,12 +43,12 @@ test("B1 generates ARC-visible CF values and never the release family", async ()
     expect(all, `generated tree must not call ${banned}`).not.toContain(banned);
 
   const fixture = await Bun.file(`${out}/gen/own/OwnershipFixture.swift`).text();
-  expect(fixture).toContain("var fonts = [Int32: CTFont]()");
-  expect(fixture).toContain("var lines = [Int32: CTLine]()");
+  expect(fixture).toContain("var fonts: Dictionary<Int32, CTFont> = [:]");
+  expect(fixture).toContain("var lines: Dictionary<Int32, CTLine> = [:]");
   expect(fixture).toContain("Unmanaged.passUnretained(");
   expect(fixture).toContain("Unmanaged<CTRun>.fromOpaque(");
   expect(fixture).toContain("Unmanaged<CFString>.fromOpaque(");
-  expect(fixture).toContain("var cache = [Int32: CTLine]()");
+  expect(fixture).toContain("var cache: Dictionary<Int32, CTLine> = [:]");
 });
 
 test("B1 rejects a declared CFRelease at generation time", () => {

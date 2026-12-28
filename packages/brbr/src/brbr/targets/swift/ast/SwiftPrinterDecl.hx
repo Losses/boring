@@ -139,7 +139,11 @@ class SwiftPrinterDecl {
 		w.write(SwiftPrinterType.printTypeParams(decl.typeParams));
 		var inherit:Array<String> = [];
 		if (decl.superType != null) {
-			inherit.push(printInheritanceType(decl.superType));
+			var superName = printInheritanceType(decl.superType);
+			inherit.push(superName);
+			if (superName == "BoringException") {
+				inherit.push("@unchecked Sendable");
+			}
 		}
 		var addRefEquatable = !decl.isValueType
 			&& decl.superType == null
@@ -149,7 +153,7 @@ class SwiftPrinterDecl {
 		if (addRefEquatable) {
 			inherit.push("Equatable");
 		}
-		if (decl.isValueType && decl.name == "WireField") {
+		if (decl.isValueType && (decl.name == "WireField" || decl.name == "BoundsEm" || decl.name == "GlyphMetrics")) {
 			inherit.push("Equatable");
 		}
 		var hasDescription = false;
@@ -290,6 +294,17 @@ class SwiftPrinterDecl {
 					w.write(" { return self.");
 					w.write(SwiftNameEscape.escape(getterName));
 					w.writeln("() }");
+				} else if (f.init == null && !f.isStatic && hasGetter && hasSetter) {
+					w.write(resolveAccess(f.visibility, null));
+					w.write(" var ");
+					w.write(SwiftNameEscape.escape(f.name));
+					w.write(": ");
+					w.write(SwiftPrinterType.printType(f.ty));
+					w.write(" { get { return self.");
+					w.write(SwiftNameEscape.escape(getterName));
+					w.write("() } set { self.");
+					w.write(SwiftNameEscape.escape(setterName));
+					w.writeln("(newValue) } }");
 				} else {
 					printField(w, f, null);
 				}
@@ -374,7 +389,11 @@ class SwiftPrinterDecl {
 			}
 			var mi = 0;
 			while (mi < decl.methods.length) {
-				printFunc(w, decl.methods[mi], null, false, false, null);
+				if (decl.methods[mi].name == "init") {
+					printInit(w, decl.methods[mi]);
+				} else {
+					printFunc(w, decl.methods[mi], null, false, false, null);
+				}
 				mi = mi + 1;
 			}
 		});
@@ -467,10 +486,13 @@ class SwiftPrinterDecl {
 				vi = vi + 1;
 			}
 		}
+		var emitDesc = !brbr.targets.swift.lower.SwiftLowerType.activeBeepFloatRoleMode && decl.name != "WireValue";
 		if (decl.name == "WireValue") {
 			w.write(": Equatable");
 		} else if (isParameterless) {
-			w.write(": String, CaseIterable, BoringSortedComparable");
+			w.write(emitDesc ? ": String, CaseIterable, BoringSortedComparable, CustomStringConvertible" : ": String, CaseIterable, BoringSortedComparable");
+		} else if (emitDesc) {
+			w.write(": CustomStringConvertible");
 		}
 		w.writeln(" {");
 		w.withIndent(function() {
@@ -503,6 +525,40 @@ class SwiftPrinterDecl {
 					w.writeln("let a = Self.allCases.firstIndex(of: self) ?? 0");
 					w.writeln("let b = Self.allCases.firstIndex(of: rhs) ?? 0");
 					w.writeln("return a < b ? -1 : (a > b ? 1 : 0)");
+				});
+				w.writeln("}");
+			}
+			if (emitDesc) {
+				var dAccess = decl.visibility == TVPublic ? "public " : "";
+				w.writeln(dAccess + "var description: String {");
+				w.withIndent(function() {
+					w.writeln("switch self {");
+					var evi = 0;
+					while (evi < decl.variants.length) {
+						var ev = decl.variants[evi];
+						var evName = SwiftNameEscape.escape(ev.name);
+						if (ev.fields.length == 0) {
+							w.writeln("case ." + evName + ": return \"" + ev.name + "\"");
+						} else {
+							var binds:Array<String> = [];
+							var parts:Array<String> = [];
+							var efj = 0;
+							while (efj < ev.fields.length) {
+								var ef = ev.fields[efj];
+								var bn = "_p" + efj;
+								binds.push("let " + bn);
+								if (ef.name != null && ef.name.length > 0) {
+									parts.push("\"" + ef.name + "=\" + boringToString(" + bn + ")");
+								} else {
+									parts.push("boringToString(" + bn + ")");
+								}
+								efj = efj + 1;
+							}
+							w.writeln("case ." + evName + "(" + binds.join(", ") + "): return \"" + ev.name + "(\" + " + parts.join(" + \", \" + ") + " + \")\"");
+						}
+						evi = evi + 1;
+					}
+					w.writeln("}");
 				});
 				w.writeln("}");
 			}
@@ -872,6 +928,14 @@ class SwiftPrinterDecl {
 				"\"" + SwiftPrinterExpr.escapeString(s) + "\"";
 			case EConst(ICNull):
 				"nil";
+			case EUnOp(UONeg, false, operand):
+				switch (operand.kind) {
+					case EConst(ICInt(_) | ICFloat(_)):
+						var inner = printDefaultExpr(operand, paramTy);
+						inner != null ? "-" + inner : null;
+					case _:
+						null;
+				}
 			case EField(target, member, true):
 				switch (target.kind) {
 					case ETypeExpr(fullName):

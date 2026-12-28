@@ -18,7 +18,7 @@ const gen = (name: string): string =>
 describe("warnstd swift shape snapshots", () => {
   test("ClassInstanceLocalLet: a never-reassigned class-instance local declares let (shape test, no negative validation)", () => {
     const out = gen("ClassInstanceLocalLet.swift");
-    expect(out).toContain("let inst = ClassInstanceLocalLet()");
+    expect(out).toContain("let inst: ClassInstanceLocalLet = ClassInstanceLocalLet()");
     expect(out).not.toContain("var inst");
   });
 

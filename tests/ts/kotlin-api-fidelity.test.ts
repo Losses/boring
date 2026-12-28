@@ -18,7 +18,7 @@ function read(relativePath: string): string {
 
 describe("Kotlin public-API fidelity", () => {
   test("a generated record carries the data-class copy", () => {
-    const kotlin = read("reference/kotlin/gen/boring/NullBoolStyle.kt");
+    const kotlin = read("reference/kotlin/gen-tests/boring/NullBoolStyle.kt");
     expect(kotlin).toContain("fun copy(italic: Boolean? = this.italic): NullBoolStyle = NullBoolStyle(italic)");
   });
 

@@ -576,10 +576,21 @@ class RustLowerControl {
 		}
 		var outTy = resultTy != null ? cb.lowerType(resultTy) : CoreAst.unitType();
 		if (defaultBody == null) {
-			var needsDefaultArm = switch (outTy) {
+			var hasOk = false;
+			var hasErr = false;
+			var hasSome = false;
+			var hasNone = false;
+			for (arm in arms) {
+				if (arm.enumName == "Result" && arm.variantName == "Ok") hasOk = true;
+				else if (arm.enumName == "Result" && arm.variantName == "Err") hasErr = true;
+				else if (arm.enumName == "Option" && arm.variantName == "Some") hasSome = true;
+				else if (arm.enumName == "Option" && arm.variantName == "None") hasNone = true;
+			}
+			var isExhaustiveStd = (hasOk && hasErr) || (hasSome && hasNone);
+			var needsDefaultArm = !isExhaustiveStd && (switch (outTy) {
 				case TTyFloat(_, _) | TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
 				case _: false;
-			};
+			});
 			if (needsDefaultArm) {
 				arms.push({
 					enumName: "",

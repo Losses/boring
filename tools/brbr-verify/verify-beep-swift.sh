@@ -4,13 +4,26 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-HAXE_BIN="${HAXE_BIN:-/nix/store/98pb92k7pi6g5cifmg872jn18kghaxw5-haxe-4.3.7/bin/haxe}"
-BUN_BIN="${BUN_BIN:-/nix/store/0gk371kgjyv7s0az07hxjrl8g9k0pf3m-bun-1.4.4/bin/bun}"
-SWIFT_BIN_DIR="${SWIFT_BIN_DIR:-/nix/store/f0pa9lppswnls248abfl142s77a99yw4-swift-6.2.4-wrapped/bin}"
-if [ -d "$SWIFT_BIN_DIR" ]; then
+HAXE_BIN="${HAXE_BIN:-haxe}"
+BUN_BIN="${BUN_BIN:-bun}"
+SWIFT_BIN_DIR="${SWIFT_BIN_DIR:-}"
+if [ -n "$SWIFT_BIN_DIR" ] && [ -d "$SWIFT_BIN_DIR" ]; then
   export PATH="$SWIFT_BIN_DIR:$PATH"
 fi
 export HOME="${HOME:-/home/losses}"
+
+run_swift_bin() {
+  local bin="$1"
+  if [ -n "${BORING_SWIFT_DYNAMIC_LINKER:-}" ] && [ -x "${BORING_SWIFT_DYNAMIC_LINKER}" ]; then
+    local glibc_lib
+    glibc_lib="$(dirname "${BORING_SWIFT_DYNAMIC_LINKER}")"
+    "${BORING_SWIFT_DYNAMIC_LINKER}" --library-path "${glibc_lib}${BORING_SWIFT_LIBDISPATCH:+:${BORING_SWIFT_LIBDISPATCH}}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin"
+  elif [ -n "${BORING_SWIFT_LIBDISPATCH:-}" ]; then
+    LD_LIBRARY_PATH="${BORING_SWIFT_LIBDISPATCH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin"
+  else
+    "$bin"
+  fi
+}
 
 TMPDIR="$(mktemp -d /tmp/verify-beep-swift-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
@@ -28,7 +41,7 @@ echo "$TEST_OUT"
 echo "$TEST_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
 echo "=== [2/4] Static scan on emitted Swift sources ==="
-mapfile -t SWIFT_FILES < <(find "$TMPDIR/emit" -name '*.swift' | sort)
+mapfile -t SWIFT_FILES < <(find "$TMPDIR/emit" -name '*.swift' ! -name 'Package.swift' | sort)
 if [ "${#SWIFT_FILES[@]}" -eq 0 ]; then
   echo "error: no .swift files emitted" >&2
   exit 1
@@ -134,9 +147,9 @@ print("swift runtime assertions: ALL PASSED")
 EOF
 
 swiftc "${SWIFT_FILES[@]}" "$TMPDIR/emit/main.swift" -o "$TMPDIR/beep_wu47_runner"
-"$TMPDIR/beep_wu47_runner"
+run_swift_bin "$TMPDIR/beep_wu47_runner"
 
-mapfile -t MIXED_SWIFT_FILES < <(find "$TMPDIR/emit-mixed" -name '*.swift' | sort)
+mapfile -t MIXED_SWIFT_FILES < <(find "$TMPDIR/emit-mixed" -name '*.swift' ! -name 'Package.swift' | sort)
 cat > "$TMPDIR/emit-mixed/main.swift" << 'EOF'
 let f32Sum: Float = Core.f32Add(0.1, 0.2)
 if f32Sum != Float(0.1) + Float(0.2) { fatalError("mixed Core.f32Add mismatch") }
@@ -149,7 +162,7 @@ if Core.touchPage(p) != 65536 { fatalError("mixed Page mismatch") }
 print("mixed beep+hx swift runtime assertions: ALL PASSED")
 EOF
 swiftc "${MIXED_SWIFT_FILES[@]}" "$TMPDIR/emit-mixed/main.swift" -o "$TMPDIR/beep_wu47_mixed_runner"
-"$TMPDIR/beep_wu47_mixed_runner"
+run_swift_bin "$TMPDIR/beep_wu47_mixed_runner"
 
 echo "=== [4/4] Real .beep -> TyperLowerSync -> brbr swift -> swiftc -> binary (2 programs) ==="
 "$HAXE_BIN" \
@@ -250,9 +263,9 @@ if f != Float(0.1) + Float(0.2) { fatalError("addF32 mismatch") }
 if addInt(19, 23) != 42 { fatalError("addInt mismatch") }
 print("BeepMathE2E swift binary: PASSED")
 EOF
-mapfile -t E2E1_FILES < <(find "$TMPDIR/e2e/out1" -name '*.swift' | sort)
+mapfile -t E2E1_FILES < <(find "$TMPDIR/e2e/out1" -name '*.swift' ! -name 'Package.swift' | sort)
 swiftc "${E2E1_FILES[@]}" -o "$TMPDIR/e2e/math_bin"
-"$TMPDIR/e2e/math_bin"
+run_swift_bin "$TMPDIR/e2e/math_bin"
 
 cat > "$TMPDIR/e2e/out2/main.swift" << 'EOF'
 if maxInt(10, 42) != 42 { fatalError("maxInt(10, 42) mismatch") }
@@ -260,8 +273,8 @@ if maxInt(99, 5) != 99 { fatalError("maxInt(99, 5) mismatch") }
 if mulAddInt(6, 7, 3) != 45 { fatalError("mulAddInt mismatch") }
 print("BeepLogicE2E swift binary: PASSED")
 EOF
-mapfile -t E2E2_FILES < <(find "$TMPDIR/e2e/out2" -name '*.swift' | sort)
+mapfile -t E2E2_FILES < <(find "$TMPDIR/e2e/out2" -name '*.swift' ! -name 'Package.swift' | sort)
 swiftc "${E2E2_FILES[@]}" -o "$TMPDIR/e2e/logic_bin"
-"$TMPDIR/e2e/logic_bin"
+run_swift_bin "$TMPDIR/e2e/logic_bin"
 
 echo "=== VERIFY BEEP SWIFT OK ==="

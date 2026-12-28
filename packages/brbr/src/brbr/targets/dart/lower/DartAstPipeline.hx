@@ -228,46 +228,24 @@ class DartAstPipeline {
 										inner.pop();
 										tailExpr = CoreAst.mkExpr(EBlockExpr(inner, innerLast), dTy, sp);
 										loweredStmts.pop();
+									case SIf(_, _, _, _):
+										var r = returnifyTailStmt(inner[inner.length - 1]);
+										if (r.changed) {
+											inner[inner.length - 1] = r.stmt;
+											loweredStmts[loweredStmts.length - 1] = SBlock(inner, sp);
+										}
+									case SBlock(_, _):
+										var r = returnifyTailStmt(inner[inner.length - 1]);
+										if (r.changed) {
+											inner[inner.length - 1] = r.stmt;
+											loweredStmts[loweredStmts.length - 1] = SBlock(inner, sp);
+										}
 									case _:
 								}
-							case SIf(cond, tb, eb, sp) if (!isVoid && tb.length > 0):
-								var newTb = tb.copy();
-								var newEb = eb != null ? eb.copy() : null;
-								function returnifyBranch(branch:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
-									if (branch.length == 0) return false;
-									var idx = branch.length - 1;
-									return switch (branch[idx]) {
-										case SExpr(bLast, bSp):
-											branch[idx] = SReturn(bLast, bSp);
-											true;
-										case SIf(iCond, iTb, iEb, iSp):
-											var cTb = iTb.copy();
-											var cEb = iEb != null ? iEb.copy() : null;
-											var ch1 = returnifyBranch(cTb);
-											var ch2 = cEb != null ? returnifyBranch(cEb) : false;
-											if (ch1 || ch2) {
-												branch[idx] = SIf(iCond, cTb, cEb, iSp);
-												true;
-											} else {
-												false;
-											}
-										case SBlock(inner, bSp):
-											var ci = inner.copy();
-											if (returnifyBranch(ci)) {
-												branch[idx] = SBlock(ci, bSp);
-												true;
-											} else {
-												false;
-											}
-										case _:
-											false;
-									};
-								}
-								var ch1 = returnifyBranch(newTb);
-								var ch2 = newEb != null ? returnifyBranch(newEb) : false;
-								var changed = ch1 || ch2;
-								if (changed) {
-									loweredStmts[loweredStmts.length - 1] = SIf(cond, newTb, newEb, sp);
+							case SIf(_, _, _, _) if (!isVoid):
+								var r = returnifyTailStmt(loweredStmts[loweredStmts.length - 1]);
+								if (r.changed) {
+									loweredStmts[loweredStmts.length - 1] = r.stmt;
 								}
 							case SExt(DSSwitchPattern(swSubj, swArms, swDef)) if (!isVoid):
 								function returnifySwBranch(branch:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
@@ -543,5 +521,102 @@ class DartAstPipeline {
 			mi = mi + 1;
 		}
 		return out;
+	}
+
+	static function returnifyTailStmt(
+		stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>
+	):{stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>, changed:Bool} {
+		return switch (stmt) {
+			case SExpr(lastExpr, sp):
+				{stmt: SReturn(lastExpr, sp), changed: true};
+			case SBlock(innerStmts, sp) if (innerStmts.length > 0):
+				var inner = innerStmts.copy();
+				var r = returnifyTailStmt(inner[inner.length - 1]);
+				if (r.changed) {
+					inner[inner.length - 1] = r.stmt;
+					{stmt: SBlock(inner, sp), changed: true};
+				} else {
+					{stmt: stmt, changed: false};
+				}
+			case SIf(cond, tb, eb, sp):
+				var newTb = tb.copy();
+				var newEb = eb != null ? eb.copy() : null;
+				var changed = false;
+				if (newTb.length > 0) {
+					var rt = returnifyTailStmt(newTb[newTb.length - 1]);
+					if (rt.changed) {
+						newTb[newTb.length - 1] = rt.stmt;
+						changed = true;
+					}
+				}
+				if (newEb != null && newEb.length > 0) {
+					var re = returnifyTailStmt(newEb[newEb.length - 1]);
+					if (re.changed) {
+						newEb[newEb.length - 1] = re.stmt;
+						changed = true;
+					}
+				}
+				if (changed) {
+					{stmt: SIf(cond, newTb, newEb, sp), changed: true};
+				} else {
+					{stmt: stmt, changed: false};
+				}
+			case SExt(DSSwitchPattern(subj, arms, def)):
+				var changed = false;
+				var newArms = [];
+				for (arm in arms) {
+					var ab = arm.body.copy();
+					if (ab.length > 0) {
+						var ra = returnifyTailStmt(ab[ab.length - 1]);
+						if (ra.changed) {
+							ab[ab.length - 1] = ra.stmt;
+							changed = true;
+						}
+					}
+					newArms.push({pattern: arm.pattern, guard: arm.guard, body: ab});
+				}
+				var newDef = def != null ? def.copy() : null;
+				if (newDef != null && newDef.length > 0) {
+					var rd = returnifyTailStmt(newDef[newDef.length - 1]);
+					if (rd.changed) {
+						newDef[newDef.length - 1] = rd.stmt;
+						changed = true;
+					}
+				}
+				if (changed) {
+					{stmt: SExt(DSSwitchPattern(subj, newArms, newDef)), changed: true};
+				} else {
+					{stmt: stmt, changed: false};
+				}
+			case SSwitch(subj, arms, def, sp):
+				var changed = false;
+				var newArms = [];
+				for (arm in arms) {
+					var ab = arm.body.copy();
+					if (ab.length > 0) {
+						var ra = returnifyTailStmt(ab[ab.length - 1]);
+						if (ra.changed) {
+							ab[ab.length - 1] = ra.stmt;
+							changed = true;
+						}
+					}
+					newArms.push({pattern: arm.pattern, guard: arm.guard, body: ab});
+				}
+				var newDef = def != null ? def.copy() : null;
+				if (newDef != null && newDef.length > 0) {
+					var rd = returnifyTailStmt(newDef[newDef.length - 1]);
+					if (rd.changed) {
+						newDef[newDef.length - 1] = rd.stmt;
+						changed = true;
+					}
+				}
+				if (changed) {
+					{stmt: SSwitch(subj, newArms, newDef, sp), changed: true};
+				} else {
+					{stmt: stmt, changed: false};
+				}
+			case _:
+				{stmt: stmt, changed: false};
+		};
 	}
 }

@@ -528,7 +528,7 @@ class RustBackendTests {
 		// Arithmetic & constants
 		var add = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICInt(2)), TInt(32)), mkExpr(EConst(ICInt(3)), TInt(32))), TInt(32));
 		var addOut = emitExprSrc(add);
-		assert(contains(addOut, "2") && contains(addOut, "3") && contains(addOut, "+"), "emits integer addition: " + addOut);
+		assert(contains(addOut, "2") && contains(addOut, "3") && (contains(addOut, "+") || contains(addOut, "wrapping_add")), "emits integer addition: " + addOut);
 
 		// String concat
 		var concat = mkExpr(EBinOp(BOAdd, mkExpr(EConst(ICString("hi ")), TString), mkExpr(EConst(ICString("rust")), TString)), TString);
@@ -938,7 +938,7 @@ class RustBackendTests {
 			mkMethod("fillObj", [idxVar, itemVar], TVoid, objBody, true)
 		]);
 		var src = emitModSrc(mkMod("demo.GrowDemo", [IDClass(cls)]));
-		assert(contains(src, "slots.resize_with(__assign_idx, || None);"), "nullable Vec index assign auto-grows with None: " + src);
+		assert(contains(src, "while slots.len() < __assign_idx { slots.push(None); }"), "nullable Vec index assign auto-grows with None: " + src);
 		assert(contains(src, "slots.push(__assign_val);"), "nullable Vec index assign pushes value: " + src);
 		assert(contains(src, "nums.resize_with(__assign_idx, Default::default);"), "default Vec index assign auto-grows with Default::default: " + src);
 		assert(contains(src, "if __assign_idx == items.len() {"), "non-Default Vec index assign appends at len without requiring Default: " + src);
@@ -972,8 +972,8 @@ class RustBackendTests {
 		var src = RustPrinterDecl.printFile(RustPrintContext.create(), tastProg.files[0]);
 		assert(!contains(src, ".clone().len()"), "static Array length read emits no .clone().len(): " + src);
 		assert(!contains(src, ".clone()["), "static Array index read emits no .clone()[: " + src);
-		assert(contains(src, "STATICARRDEMO_UNITS.len()"), "static Array length read borrows static directly: " + src);
-		assert(contains(src, "STATICARRDEMO_UNITS[idx as usize]"), "static Array index read borrows static directly: " + src);
+		assert(contains(src, "STATIC_ARR_DEMO_UNITS.len()"), "static Array length read borrows static directly: " + src);
+		assert(contains(src, "STATIC_ARR_DEMO_UNITS[idx as usize]"), "static Array index read borrows static directly: " + src);
 	}
 
 	static function testClosureBorrowPass():Void {
@@ -2824,7 +2824,7 @@ class RustBackendTests {
 		var r38IncFor = SForRange("i", r38Zero, r38End, true, [r38Push], null);
 		var r38VecForOut = brbr.targets.rust.passes.RustVecOptPass.runStmts([SLocal("v", r38VecTy, TMVar, r38EmptyVec, null), r38IncFor]);
 		var r38VecForStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r38VecForOut);
-		assert(contains(r38VecForStr, "Vec::with_capacity(") && contains(r38VecForStr, "+ 1"), "inclusive SForRange promotes with_capacity(end + 1): " + r38VecForStr);
+		assert(contains(r38VecForStr, "Vec::with_capacity(") && (contains(r38VecForStr, "+ 1") || contains(r38VecForStr, "wrapping_add(end, 1)")), "inclusive SForRange promotes with_capacity(end + 1): " + r38VecForStr);
 
 		var r38WhileCond = CoreAst.mkExpr(EBinary(TBLtEq, CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), r38End), r37BoolTy, null);
 		var r38WhileInc = SAssign(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), TBAdd, r38One, null);
@@ -2834,7 +2834,7 @@ class RustBackendTests {
 			SWhile(r38WhileCond, [r38Push, r38WhileInc], null)
 		]);
 		var r38WhileStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r38WhileOut);
-		assert(contains(r38WhileStr, "Vec::with_capacity(") && contains(r38WhileStr, "+ 1"), "while i <= end promotes with_capacity(end + 1): " + r38WhileStr);
+		assert(contains(r38WhileStr, "Vec::with_capacity(") && (contains(r38WhileStr, "+ 1") || contains(r38WhileStr, "wrapping_add(end, 1)")), "while i <= end promotes with_capacity(end + 1): " + r38WhileStr);
 
 		var r38UnwrapMatch = CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), r38OptTy, null))), r38OptTy, null),
@@ -3886,7 +3886,7 @@ class RustBackendTests {
 		var rm44bOutProg = brbr.targets.rust.passes.RustSharedCapturePass.run(rm44bProg);
 		var rm44bOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rm44bOutProg.files[0]);
 		assert(brbr.targets.rust.passes.RustSharedCapturePass.lastPromotedCount >= 1, "RM-44b promotes captured count local to Rc<RefCell<i32>>");
-		assert(contains(rm44bOutSrc, "vec![*count.borrow() + 1]"), "RM-44b rewrites count inside nested REVecMacro/EBinary: " + rm44bOutSrc);
+		assert(contains(rm44bOutSrc, "vec![*count.borrow() + 1]") || contains(rm44bOutSrc, "vec![i32::wrapping_add(*count.borrow(), 1)]"), "RM-44b rewrites count inside nested REVecMacro/EBinary: " + rm44bOutSrc);
 		assert(contains(rm44bOutSrc, "if true { *count.borrow() } else { 1 }"), "RM-44b rewrites count inside nested REIfExpr: " + rm44bOutSrc);
 
 	}

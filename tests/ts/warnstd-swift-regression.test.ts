@@ -17,13 +17,13 @@ const gen = (name: string): string =>
 describe("warnstd swift regression samples", () => {
   test("ValueArrayBindingVar: a Bytes binding that lowers to the native [UInt8] value array keeps var", () => {
     const out = gen("BytesValueArrayVar.swift");
-    expect(out).toContain("var buf = [UInt8](repeating: 0, count: Int(4))");
+    expect(out).toContain("var buf: [UInt8] = Bytes.alloc(4)");
     expect(out).not.toContain("let buf");
   });
 
   test("StringIndexOfDeadClamp: a constant non-negative start drops the dead negative-offset clamp", () => {
     const out = gen("StringIndexOfDeadClamp.swift");
-    expect(out).toContain("var i = Int(2)");
+    expect(out).toContain("return boringIndexOf(text, \"x\", 2)");
     expect(out).not.toContain("if i < 0");
   });
 });

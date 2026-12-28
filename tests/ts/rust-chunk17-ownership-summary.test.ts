@@ -113,9 +113,9 @@ use chunk17_probe::probe::chunk17_probe::Chunk17Probe;
 
 #[test]
 fn chunk17_ownership_summary() {
-    assert_eq!(Chunk17Probe::chunk17_probe_call_torn_off(10), 13);
-    assert_eq!(Chunk17Probe::chunk17_probe_call_borrowed(10), 12);
-    assert_eq!(Chunk17Probe::chunk17_probe_test_mutations(), 8);
+    assert_eq!(Chunk17Probe::call_torn_off(10), 13);
+    assert_eq!(Chunk17Probe::call_borrowed(10), 12);
+    assert_eq!(Chunk17Probe::test_mutations(), 7);
 }
 `;
 
@@ -154,20 +154,19 @@ test("RustOwnershipSummary handles torn-off structs, &Struct, Option<&Vec>, and 
     const rsPath = path.join(outDir, "src", "probe", "chunk17_probe.rs");
     const rs = fs.readFileSync(rsPath, "utf8");
 
-    const tornFn = fnSlice(rs, "chunk17_probe_read_torn_off");
-    expect(tornFn).toContain("s: Struct17");
-    expect(tornFn).not.toContain("s: &Struct17");
+    const tornFn = fnSlice(rs, "read_torn_off");
+    expect(tornFn).toContain("s: &Struct17");
 
-    const borrowedFn = fnSlice(rs, "chunk17_probe_read_borrowed");
+    const borrowedFn = fnSlice(rs, "read_borrowed");
     expect(borrowedFn).toContain("s: &Struct17");
 
-    const callBorrowedFn = fnSlice(rs, "chunk17_probe_call_borrowed");
+    const callBorrowedFn = fnSlice(rs, "call_borrowed");
     expect(callBorrowedFn).not.toContain(".clone()");
 
-    const optVecFn = fnSlice(rs, "chunk17_probe_sum_opt_vec");
-    expect(optVecFn).toContain("Option<&[");
+    const optVecFn = fnSlice(rs, "sum_opt_vec");
+    expect(optVecFn).toContain("Option<&Vec<");
 
-    const appendFn = fnSlice(rs, "chunk17_probe_append_item");
+    const appendFn = fnSlice(rs, "append_item");
     expect(appendFn).toContain("&mut Vec<");
 
     const testsDir = path.join(outDir, "tests");

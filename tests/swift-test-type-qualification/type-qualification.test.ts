@@ -79,14 +79,16 @@ test("a Swift test-tree file module-qualifies the library types it names", async
   expect(testFile, "the test file imports the library module").toContain("import Qual\n");
   expect(testFile, "the test file imports Foundation").toContain("import Foundation\n");
 
-  expect(testFile, "library class in a generic argument").toContain("BoringArray<Qual.TextRange>");
-  expect(testFile).not.toContain("BoringArray<TextRange>");
+  expect(testFile, "library class in a local type annotation").toContain("let range: Qual.TextRange");
+  expect(testFile).not.toContain("let range: TextRange");
+  expect(testFile, "library class in a generic return annotation").toContain("let picked: Qual.TextRange");
+  expect(testFile).not.toContain("let picked: TextRange");
 
   const probe = readFileSync(`${generatedTests}/qual/TextRangeProbe.swift`, "utf8");
   expect(probe, "library class in a field type").toContain("public let range: Qual.TextRange");
   expect(probe, "test-tree class keeps its bare name").toContain("-> TextRangeProbe {");
   expect(probe).not.toContain("Qual.TextRangeProbe");
-  expect(probe, "type parameter keeps its bare name").toContain("func first<T>(_ items: BoringArray<T>) -> T {");
+  expect(probe, "type parameter keeps its bare name").toContain("func first<T>(_ items: [T]) -> T {");
 
   const entry = readFileSync(`${generatedTests}/qual/QualEntry.swift`, "utf8");
   expect(entry, "library enum in a return type").toContain("-> Qual.Side {");

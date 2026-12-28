@@ -1561,7 +1561,7 @@ class Typer {
 				if (calleeName == "recordOf" && cArgs.length == 0) {
 					return BTNamed("std", "EnumRecord", [freshTypeVar(ctx, span), BTString]);
 				}
-				if (calleeName == "recordOf" && cArgs.length == 1 && ctx.activeTypeParams.iterator().hasNext()) {
+				if (calleeName == "recordOf" && cArgs.length == 1 && ctx.activeTypeParamNames.length > 0) {
 					var arg0HasTypeParam = switch (cArgs[0]) {
 						case TyCall("fields", fArgs, _) if (fArgs.length == 1):
 							switch (fArgs[0]) {
@@ -2640,9 +2640,9 @@ class Typer {
 								var hi = 0;
 								while (hi < args.length) {
 									var ha = args[hi];
-									if (ha.label == "onChange") {
+									if (ha.name == "onChange") {
 										checkExpr(ctx, ha.value, BTFn([BTString], BTUnit, false));
-									} else if (ha.label == "options") {
+									} else if (ha.name == "options") {
 										checkExpr(ctx, ha.value, BTNamed("", "Array", [BTNamed("", "Html", [])]));
 									} else {
 										synthExpr(ctx, ha.value);

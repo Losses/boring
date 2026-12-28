@@ -13,6 +13,7 @@ import brbr.pipeline.SymbolOwnershipTable;
 import brbr.tast.CoreAst;
 import brbr.targets.swift.ast.SwiftExt;
 import brbr.targets.swift.ast.SwiftPrinterDecl;
+import brbr.targets.swift.ast.SwiftPrinterExpr;
 import brbr.targets.swift.ast.SwiftPrinterType;
 import brbr.targets.swift.lower.SwiftLowerControlAndDecl.SwiftLowerCtx;
 import brbr.targets.swift.passes.SwiftAstPasses;
@@ -32,14 +33,34 @@ class SwiftAstPipeline {
 	public static function lowerProgram(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		?testImportModule:String,
+		?isTestModuleFn:String->Bool,
+		useF32:Bool = false
 	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var files = new Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var prevImport = SwiftLowerType.activeTestImportModule;
+		var prevLibCheck = SwiftLowerType.activeLibraryModuleCheck;
 		var i = 0;
 		while (i < view.program.modules.length) {
-			files.push(lowerModule(view.program.modules[i], view, ownership, plan));
+			var mod = view.program.modules[i];
+			if (testImportModule != null && testImportModule.length > 0 && isTestModuleFn != null && isTestModuleFn(mod.name)) {
+				SwiftLowerType.activeTestImportModule = testImportModule;
+				SwiftLowerType.activeLibraryModuleCheck = function(m:String):Bool {
+					return !isTestModuleFn(m)
+						&& !brbr.targets.swift.SwiftImports.isResidentModule(m)
+						&& !brbr.targets.swift.SwiftImports.isTestResidentModule(m)
+						&& !brbr.pipeline.SymbolOwnershipTable.isRuntimeProvidedStdModule(m);
+				};
+			} else {
+				SwiftLowerType.activeTestImportModule = "";
+				SwiftLowerType.activeLibraryModuleCheck = null;
+			}
+			files.push(lowerModule(mod, view, ownership, plan, useF32));
 			i = i + 1;
 		}
+		SwiftLowerType.activeTestImportModule = prevImport;
+		SwiftLowerType.activeLibraryModuleCheck = prevLibCheck;
 		var grants = new Array<TAccessGrant>();
 		var gmi = 0;
 		while (gmi < view.program.modules.length) {
@@ -80,11 +101,12 @@ class SwiftAstPipeline {
 		mod:IrModule,
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var prevBeepMode = SwiftLowerType.activeBeepFloatRoleMode;
 		SwiftLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
-		var ctx = buildCtx(view, ownership);
+		var ctx = buildCtx(view, ownership, useF32);
 		var file = SwiftLowerControlAndDecl.lowerModuleWithPlan(mod, plan, ctx);
 		SwiftLowerType.activeBeepFloatRoleMode = prevBeepMode;
 		return file;
@@ -190,7 +212,10 @@ class SwiftAstPipeline {
 
 	public static function emitProgram(
 		prog:IrProgram,
-		?view:IrView
+		?view:IrView,
+		?testImportModule:String,
+		?isTestModuleFn:String->Bool,
+		useF32:Bool = false
 	):Array<EmittedFile> {
 		var resolvedView = view != null ? view : new IrView(prog);
 		var ownership = SymbolOwnershipTable.buildFromIrView(resolvedView, TTSwift);
@@ -202,16 +227,23 @@ class SwiftAstPipeline {
 			i = i + 1;
 		}
 		var plan = planBuilder.build();
-		var lowered = lowerProgram(resolvedView, ownership, plan);
+		var lowered = lowerProgram(resolvedView, ownership, plan, testImportModule, isTestModuleFn, useF32);
 		var optimized = optimizeProgram(lowered);
 		var out = new Array<EmittedFile>();
 		var fi = 0;
 		while (fi < optimized.files.length) {
 			var f = optimized.files[fi];
 			if (f.moduleName != "__extern__") {
+				var body = SwiftPrinterDecl.printFile(f);
+				var modExts = collectAbstractStaticExtensions(prog, function(m:String):Bool {
+					return m == f.moduleName;
+				}, useF32);
+				if (modExts.length > 0) {
+					body = body + "\n" + modExts.join("\n");
+				}
 				out.push({
 					path: f.outputPath,
-					content: SwiftPrinterDecl.printFile(f)
+					content: body
 				});
 			}
 			fi = fi + 1;
@@ -221,9 +253,10 @@ class SwiftAstPipeline {
 
 	public static function buildCtx(
 		view:IrView,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		useF32:Bool = false
 	):SwiftLowerCtx {
-		var typeLowerer = new SwiftLowerType(view, ownership);
+		var typeLowerer = new SwiftLowerType(view, ownership, useF32);
 		var lowerTypeNullable:Null<IrType>->TType<SwiftTyExt> = function(t:Null<IrType>):TType<SwiftTyExt> {
 			return typeLowerer.lowerType(t);
 		};
@@ -315,17 +348,29 @@ class SwiftAstPipeline {
 						lowerTypeNonNull(e.ty),
 						e.span
 					);
-				case ECall(callee, _):
+				case ECall(callee, args):
 					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
 						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
 					} else {
-						var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
-						var key = callKey(callee);
-						if (key != null && containsStr(throwingNames, key)) {
-							SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
+						var interopExpr = lowerInteropCall(callee, args, e.ty, e.span, view, ownership, lowerExprFn, lowerTypeNullable);
+						if (interopExpr != null) {
+							interopExpr;
 						} else {
-							callExpr;
+							var callExpr = SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
+							var key = callKey(callee);
+							if (key != null && containsStr(throwingNames, key)) {
+								SwiftLowerExpr.lowerTry(STKTrying, callExpr, callExpr.ty, e.span);
+							} else {
+								callExpr;
+							}
 						}
+					}
+				case EField(target, fieldName, true):
+					var interopField = lowerInteropStaticField(target, fieldName, e.ty, e.span, view, lowerTypeNullable);
+					if (interopField != null) {
+						interopField;
+					} else {
+						SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
 					}
 				case EMeta(_, inner):
 					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
@@ -346,7 +391,457 @@ class SwiftAstPipeline {
 	 * string/array helpers, String Error conformance, and inline enum
 	 * index/parameter helpers for every enum declared in `prog`.
 	 */
-	public static function emitTastHelpers(prog:IrProgram, ?includeModule:String->Bool):String {
+
+	static function extractMetaStringParam(meta:Array<bir.IrAst.IrMetaEntry>, name:String):Array<String> {
+		var out:Array<String> = [];
+		var i = 0;
+		while (i < meta.length) {
+			var m = meta[i];
+			if (m.name == name) {
+				var j = 0;
+				while (j < m.params.length) {
+					out.push(m.params[j]);
+					j = j + 1;
+				}
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function unwrapIrNull(ty:Null<IrType>):Null<IrType> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TNull(inner): unwrapIrNull(inner);
+			case TAbstract(fullName, params, _) if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1):
+				unwrapIrNull(params[0]);
+			case _: ty;
+		};
+	}
+
+	static function lowerInteropStaticField(
+		target:IrExpr,
+		fieldName:String,
+		fieldTy:IrType,
+		span:bir.IrAst.IrSpan,
+		view:IrView,
+		lowerTypeNullable:Null<IrType>->TType<SwiftTyExt>
+	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var ownerName = switch (target.kind) {
+			case ETypeExpr(fn): fn;
+			case _: null;
+		};
+		if (ownerName == null) return null;
+		var cls = view.getClass(ownerName);
+		if (cls == null || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) return null;
+		var si = 0;
+		while (si < cls.statics.length) {
+			var sf = cls.statics[si];
+			if (sf.name == fieldName) {
+				if (IrView.hasMeta(sf.meta, ":topLevel")) {
+					var swiftNames = extractMetaStringParam(sf.meta, ":swiftName");
+					if (swiftNames.length == 1 && swiftNames[0].length > 0) {
+						return CoreAst.mkExpr(EIdent(swiftNames[0]), lowerTypeNullable(fieldTy), span);
+					}
+				}
+				break;
+			}
+			si = si + 1;
+		}
+		return null;
+	}
+
+	static function isSwiftOutType(ty:Null<IrType>):Bool {
+		var inner = unwrapIrNull(ty);
+		if (inner == null) return false;
+		return switch (inner) {
+			case TClass(fullName, _): fullName == "swift.Out" || fullName == "Out";
+			case TAbstract(fullName, _, _): fullName == "swift.Out" || fullName == "Out";
+			case _: false;
+		};
+	}
+
+	static function isIrNullLit(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+	}
+
+	static function isIrAbstractOf(ty:Null<IrType>, targetAbsName:String):Bool {
+		var inner = unwrapIrNull(ty);
+		if (inner == null) return false;
+		return switch (inner) {
+			case TAbstract(absName, _, _): absName == targetAbsName;
+			case _: false;
+		};
+	}
+
+	static function parseBracketMethodName(bracketTemplate:String):Null<String> {
+		if (StringTools.startsWith(bracketTemplate, "$0.")) {
+			var rest = bracketTemplate.substr(3);
+			var sp = rest.indexOf(" ");
+			if (sp > 0) return rest.substr(0, sp);
+			var lp = rest.indexOf("(");
+			if (lp > 0) return rest.substr(0, lp);
+		}
+		return null;
+	}
+
+	static function lowerInteropCall(
+		callee:IrExpr,
+		args:Array<IrExpr>,
+		retTy:IrType,
+		span:bir.IrAst.IrSpan,
+		view:IrView,
+		ownership:SymbolOwnershipTable,
+		lowerExprFn:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		lowerTypeNullable:Null<IrType>->TType<SwiftTyExt>
+	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var opaqueMethod:Null<String> = switch (callee.kind) {
+			case EField(target, fieldName, true):
+				var owner = switch (target.kind) {
+					case ETypeExpr(fn): fn;
+					case _: null;
+				};
+				(owner == "swift.Opaque" || owner == "Opaque") ? fieldName : null;
+			case ETypeExpr(fullName):
+				if (StringTools.startsWith(fullName, "swift.Opaque.")) fullName.substr("swift.Opaque.".length);
+				else if (StringTools.startsWith(fullName, "Opaque.")) fullName.substr("Opaque.".length);
+				else null;
+			case _: null;
+		};
+		if (opaqueMethod != null && args.length == 1) {
+			if (opaqueMethod == "passUnretained") {
+				var outTy = lowerTypeNullable(retTy);
+				var arg0 = lowerExprFn(args[0]);
+				var arg0IsNullable = switch (args[0].ty) {
+					case TNull(_): true;
+					case TAbstract(n, _, _): n == "Null" || n == "StdTypes.Null";
+					case _: false;
+				};
+				if (arg0IsNullable) {
+					var arg0Str = SwiftPrinterExpr.printRootExpr(arg0);
+					if (!StringTools.endsWith(arg0Str, "!")) {
+						arg0 = CoreAst.mkExpr(EIdent(arg0Str + "!"), arg0.ty, args[0].span);
+					}
+				}
+				var unmanagedCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged", "passUnretained"), [arg0]), outTy, span);
+				var toOpaqueCall = CoreAst.mkExpr(ECall(TCTMethod(unmanagedCall, "toOpaque"), []), outTy, span);
+				return CoreAst.mkExpr(ECall(TCTFreeFunc("UnsafeRawPointer", null), [toOpaqueCall]), outTy, span);
+			}
+			if (opaqueMethod == "takeUnretained") {
+				var outTy = lowerTypeNullable(retTy);
+				var arg0 = lowerExprFn(args[0]);
+				var arg0IsNullable = switch (args[0].ty) {
+					case TNull(_): true;
+					case TAbstract(n, _, _): n == "Null" || n == "StdTypes.Null";
+					case _: false;
+				};
+				var arg0IsOutValue = switch (args[0].kind) {
+					case EField(recv, "value", false): isSwiftOutType(recv.ty);
+					case _: false;
+				};
+				if (arg0IsNullable || arg0IsOutValue) {
+					var arg0Str = SwiftPrinterExpr.printRootExpr(arg0);
+					if (!StringTools.endsWith(arg0Str, "!")) {
+						arg0 = CoreAst.mkExpr(EIdent(arg0Str + "!"), arg0.ty, args[0].span);
+					}
+				}
+				var innerIr = unwrapIrNull(retTy);
+				var targetName:Null<String> = null;
+				if (innerIr != null) {
+					switch (innerIr) {
+						case TAbstract(absName, _, _):
+							var absDecl = view.getAbstract(absName);
+							if (absDecl != null) {
+								var nt = extractMetaStringParam(absDecl.meta, ":swiftNativeType");
+								if (nt.length == 1 && nt[0].length > 0) targetName = nt[0];
+							}
+						case _:
+					}
+				}
+				if (targetName == null) {
+					var unwrapped = switch (outTy) {
+						case TTyNullable(inner): inner;
+						case _: outTy;
+					};
+					targetName = SwiftPrinterType.printType(unwrapped);
+				}
+				var fromOpTy = TTyNamed("Unmanaged<" + targetName + ">", "Unmanaged<" + targetName + ">", []);
+				var fromOp = CoreAst.mkExpr(ECall(TCTStaticMethod("Unmanaged<" + targetName + ">", "fromOpaque"), [arg0]), fromOpTy, span);
+				return CoreAst.mkExpr(ECall(TCTMethod(fromOp, "takeUnretainedValue"), []), outTy, span);
+			}
+		}
+
+		// Handle swift.Buffer<T> static/instance operations.
+		switch (callee.kind) {
+			case ETypeExpr(fn) if (args.length == 2 && (fn == "swift.Buffer.alloc" || fn == "Buffer.alloc")):
+				var elemTyStr = switch (unwrapIrNull(retTy)) {
+					case TClass(_, params) | TAbstract(_, params, _) if (params.length == 1):
+						SwiftPrinterType.printType(lowerTypeNullable(params[0]));
+					case _: "Any";
+				};
+				var countStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
+				var outTy = lowerTypeNullable(retTy);
+				return CoreAst.mkExpr(
+					EIdent("UnsafeMutablePointer<" + elemTyStr + ">.allocate(capacity: Int(" + countStr + "))"),
+					outTy,
+					span
+				);
+			case EField(target, "alloc", true) if (args.length == 2):
+				var owner = switch (target.kind) {
+					case ETypeExpr(fn): fn;
+					case _: null;
+				};
+				if (owner == "swift.Buffer" || owner == "Buffer") {
+					var elemTyStr = switch (unwrapIrNull(retTy)) {
+						case TClass(_, params) | TAbstract(_, params, _) if (params.length == 1):
+							SwiftPrinterType.printType(lowerTypeNullable(params[0]));
+						case _: "Any";
+					};
+					var countStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
+					var outTy = lowerTypeNullable(retTy);
+					return CoreAst.mkExpr(
+						EIdent("UnsafeMutablePointer<" + elemTyStr + ">.allocate(capacity: Int(" + countStr + "))"),
+						outTy,
+						span
+					);
+				}
+			case EField(target, "get", false) if (args.length == 1):
+				var tInner = unwrapIrNull(target.ty);
+				var isBuf = switch (tInner) {
+					case TClass(fn, _) | TAbstract(fn, _, _): fn == "swift.Buffer" || fn == "Buffer";
+					case _: false;
+				};
+				if (isBuf) {
+					var tStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(target));
+					var iStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
+					var elemTy = switch (tInner) {
+						case TClass(_, params) | TAbstract(_, params, _) if (params.length == 1):
+							lowerTypeNullable(params[0]);
+						case _: lowerTypeNullable(retTy);
+					};
+					return CoreAst.mkExpr(EIdent(tStr + "[Int(" + iStr + ")]"), elemTy, span);
+				}
+			case EField(target, "set", false) if (args.length == 2):
+				var tInner = unwrapIrNull(target.ty);
+				var isBuf = switch (tInner) {
+					case TClass(fn, _) | TAbstract(fn, _, _): fn == "swift.Buffer" || fn == "Buffer";
+					case _: false;
+				};
+				if (isBuf) {
+					var tStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(target));
+					var iStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
+					var vStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[1]));
+					return CoreAst.mkExpr(EIdent(tStr + "[Int(" + iStr + ")] = " + vStr), CoreAst.voidType(), span);
+				}
+			case EField(target, "free", false) if (args.length == 1):
+				var tInner = unwrapIrNull(target.ty);
+				var isBuf = switch (tInner) {
+					case TClass(fn, _) | TAbstract(fn, _, _): fn == "swift.Buffer" || fn == "Buffer";
+					case _: false;
+				};
+				if (isBuf) {
+					var tStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(target));
+					var cStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[0]));
+					return CoreAst.mkExpr(
+						EIdent(tStr + ".deinitialize(count: Int(" + cStr + ")); " + tStr + ".deallocate()"),
+						CoreAst.voidType(),
+						span
+					);
+				}
+			case _:
+		}
+
+		switch (callee.kind) {
+			case EField(target, fieldName, true):
+				var ownerName = switch (target.kind) {
+					case ETypeExpr(fn): fn;
+					case _: null;
+				};
+				if (ownerName == null) return null;
+				var cls = view.getClass(ownerName);
+				if (cls == null || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) return null;
+				var field:Null<IrField> = null;
+				var si = 0;
+				while (si < cls.statics.length) {
+					if (cls.statics[si].name == fieldName) {
+						field = cls.statics[si];
+						break;
+					}
+					si = si + 1;
+				}
+				if (field == null) return null;
+				var isTopLevel = IrView.hasMeta(field.meta, ":topLevel");
+				var swiftNames = extractMetaStringParam(field.meta, ":swiftName");
+				var hasSwiftName = isTopLevel && swiftNames.length == 1 && swiftNames[0].length > 0;
+				var paramArgs = switch (field.ty) {
+					case TFn(pTys, _): pTys;
+					case _: [];
+				};
+				var rawLabels = extractMetaStringParam(field.meta, ":swiftLabels");
+				var labels:Array<String> = (rawLabels.length == 1 && rawLabels[0].length > 0) ? rawLabels[0].split("|") : [];
+				var bridges:Array<Null<{value:String, bound:String, argExpr:String, nativeTy:String, methodName:Null<String>}>> = [];
+				var valueBridges:Array<Null<String>> = [];
+				var outFlags:Array<Bool> = [];
+				var anyBridge = false;
+				var anyOut = false;
+				var pi = 0;
+				while (pi < args.length && pi < paramArgs.length) {
+					var pIr = unwrapIrNull(paramArgs[pi].ty);
+					var bEntry:Null<{value:String, bound:String, argExpr:String, nativeTy:String, methodName:Null<String>}> = null;
+					var vbExpr:Null<String> = null;
+					var isOut = isSwiftOutType(paramArgs[pi].ty) && !isIrNullLit(args[pi]);
+					if (isOut) anyOut = true;
+					if (!isOut && pIr != null && !isIrNullLit(args[pi])) {
+						switch (pIr) {
+							case TAbstract(absName, _, _):
+								var absDecl = view.getAbstract(absName);
+								if (absDecl != null && !isIrAbstractOf(args[pi].ty, absName)) {
+									var bp = extractMetaStringParam(absDecl.meta, ":swiftBridge");
+									if (bp.length == 2 && bp[1].length > 0) {
+										var loweredStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[pi]));
+										var argIsStr = switch (unwrapIrNull(args[pi].ty)) {
+											case TString: true;
+											case TClass(fn, _): fn == "String" || fn == "StdTypes.String" || fn == "std.String";
+											case _: false;
+										};
+										var sub = (argIsStr && StringTools.contains(bp[1], "String(decoding: $0, as: UTF16.self)"))
+											? "Array(" + loweredStr + ".utf16)"
+											: loweredStr;
+										vbExpr = StringTools.replace(bp[1], "$0", sub);
+										anyBridge = true;
+									} else if (bp.length == 4) {
+										var nt = extractMetaStringParam(absDecl.meta, ":swiftNativeType");
+										var nativeName = (nt.length == 1 && nt[0].length > 0) ? nt[0] : "Any";
+										var bName = "_b" + pi;
+										var loweredStr = SwiftPrinterExpr.printRootExpr(lowerExprFn(args[pi]));
+										var argIsStr = switch (unwrapIrNull(args[pi].ty)) {
+											case TString: true;
+											case TClass(fn, _): fn == "String" || fn == "StdTypes.String" || fn == "std.String";
+											case _: false;
+										};
+										var bSub = (argIsStr && StringTools.contains(bp[1], "String(decoding: $0, as: UTF16.self)"))
+											? "Array(" + loweredStr + ".utf16)"
+											: loweredStr;
+										var valStr = StringTools.replace(bp[1], "$0", bSub);
+										if (StringTools.contains(bp[2], "withUnsafePointer(to: $0)")) {
+											bEntry = {
+												value: bp[1],
+												bound: bName,
+												argExpr: StringTools.replace(bp[3], "$1", bName),
+												nativeTy: nativeName,
+												methodName: null
+											};
+											anyBridge = true;
+										} else {
+											var methodName = parseBracketMethodName(bp[2]);
+											if (methodName != null) {
+												if (methodName == "withUnsafeBufferPointer" && argIsStr && !StringTools.contains(valStr, ".utf16")) {
+													valStr = "Array(" + valStr + ".utf16)";
+												}
+												bEntry = {
+													value: valStr,
+													bound: bName,
+													argExpr: StringTools.replace(bp[3], "$1", bName),
+													nativeTy: nativeName,
+													methodName: methodName
+												};
+												anyBridge = true;
+											}
+										}
+									}
+								}
+							case _:
+						}
+					}
+					bridges.push(bEntry);
+					valueBridges.push(vbExpr);
+					outFlags.push(isOut);
+					pi = pi + 1;
+				}
+				if (!hasSwiftName && !anyBridge && !anyOut && labels.length == 0) return null;
+				var outTy = lowerTypeNullable(retTy);
+				var anyTy:TType<SwiftTyExt> = TTyNamed("", "Any", []);
+				var loweredArgs:Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+				var ai = 0;
+				while (ai < args.length) {
+					var b = ai < bridges.length ? bridges[ai] : null;
+					var vb = ai < valueBridges.length ? valueBridges[ai] : null;
+					var isOut = ai < outFlags.length ? outFlags[ai] : false;
+					if (b != null) {
+						loweredArgs.push(CoreAst.mkExpr(EIdent(b.argExpr), TTyNamed("", b.nativeTy, []), args[ai].span));
+					} else if (vb != null) {
+						loweredArgs.push(CoreAst.mkExpr(EIdent(vb), anyTy, args[ai].span));
+					} else if (isOut) {
+						var loweredArg = lowerExprFn(args[ai]);
+						loweredArgs.push(CoreAst.mkExpr(EIdent("&" + SwiftPrinterExpr.printRootExpr(loweredArg) + ".value"), loweredArg.ty, args[ai].span));
+					} else {
+						loweredArgs.push(lowerExprFn(args[ai]));
+					}
+					ai = ai + 1;
+				}
+				var fnName = hasSwiftName ? swiftNames[0] : fieldName;
+				var callTarget = isTopLevel
+					? TCTFreeFunc(SwiftNameEscape.escape(fnName), null)
+					: TCTStaticMethod(SymbolOwnershipTable.shortNameOf(ownerName), SwiftNameEscape.escape(fnName));
+				var curExpr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>;
+				if (labels.length == loweredArgs.length && labels.length > 0) {
+					var labeledArgs:Array<{label:Null<String>, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}> = [];
+					var li = 0;
+					while (li < loweredArgs.length) {
+						var lbl = labels[li];
+						labeledArgs.push({label: (lbl == "" || lbl == "_") ? null : lbl, value: loweredArgs[li]});
+						li = li + 1;
+					}
+					curExpr = CoreAst.mkExpr(EExt(SELabeledCall(callTarget, labeledArgs)), outTy, span);
+				} else {
+					curExpr = CoreAst.mkExpr(ECall(callTarget, loweredArgs), outTy, span);
+				}
+				var bi = bridges.length - 1;
+				while (bi >= 0) {
+					var b = bridges[bi];
+					if (b != null) {
+						var closureParam:TParam<SwiftTyExt> = {
+							name: b.bound,
+							label: null,
+							ty: TTyNamed("", b.nativeTy, []),
+							isOptional: false,
+							isMutable: false,
+							isInout: false,
+							defaultExpr: null,
+							span: span
+						};
+						var closure = CoreAst.mkExpr(
+							EExt(SESwiftClosure([closureParam], null, false, [SReturn(curExpr, span)])),
+							outTy,
+							span
+						);
+						if (b.methodName != null) {
+							var bodyStr = SwiftPrinterExpr.printRootExpr(curExpr);
+							var tcStr = b.value + "." + b.methodName + " { " + b.bound + " in\n      return " + bodyStr + "\n    }";
+							curExpr = CoreAst.mkExpr(EIdent(tcStr), outTy, span);
+						} else {
+							curExpr = CoreAst.mkExpr(
+								EExt(SELabeledCall(TCTFreeFunc("withUnsafePointer", null), [
+									{label: "to", value: CoreAst.mkExpr(EIdent(b.value), anyTy, span)},
+									{label: null, value: closure}
+								])),
+								outTy,
+								span
+							);
+						}
+					}
+					bi = bi - 1;
+				}
+				return curExpr;
+			case _:
+				return null;
+		}
+	}
+
+	public static function emitTastHelpers(prog:IrProgram, ?includeModule:String->Bool, useF32:Bool = false):String {
 		var swiftResultTy = (programHasBeepModules(prog) && !programHasNonBeepModules(prog)) ? "Swift.Result" : "Result";
 		var lines:Array<String> = [
 			"// Generated by the brbr Swift Target AST pipeline. Do not edit.",
@@ -502,7 +997,7 @@ class SwiftAstPipeline {
 			"  let needle = Array(sub.utf16)",
 			"  let maxStart = units.count - needle.count",
 			"  if maxStart < 0 { return -1 }",
-			"  var from = startIndex.map { min(maxStart, Int($0)) } ?? maxStart",
+			"  let from = startIndex.map { min(maxStart, Int($0)) } ?? maxStart",
 			"  if from < 0 { return -1 }",
 			"  if needle.isEmpty { return Int32(from) }",
 			"  var i = from",
@@ -542,6 +1037,11 @@ class SwiftAstPipeline {
 			"",
 			"@inline(__always) public func boringCharAt(_ s: String, _ idx: Int32) -> String {",
 			"  return boringSubstr(s, idx, 1)",
+			"}",
+			"",
+			"@inline(__always) public func boringCharCodeAtOpt(_ s: String, _ idx: Int32) -> Int32? {",
+			"  let c = boringCharCodeAt(s, idx)",
+			"  return c < 0 ? nil : c",
 			"}",
 			"",
 			"@inline(__always) public func boringCharCodeAt(_ s: String, _ idx: Int32) -> Int32 {",
@@ -652,6 +1152,22 @@ class SwiftAstPipeline {
 			"    return String(scalar)",
 			"  }",
 			"  return \"\"",
+			"}",
+			"",
+			"@inline(__always) public func boringStringBufAddChar(_ buf: inout String, _ code: Int32) {",
+			"  let u = UInt32(bitPattern: code)",
+			"  if u >= 0xDC00 && u <= 0xDFFF, let last = buf.unicodeScalars.last {",
+			"    let lv = last.value",
+			"    if lv >= 0xF000 && lv <= 0xF3FF {",
+			"      let combined = 0x10000 + ((lv - 0xF000) << 10) + (u - 0xDC00)",
+			"      if let scalar = UnicodeScalar(combined) {",
+			"        buf.unicodeScalars.removeLast()",
+			"        buf.unicodeScalars.append(scalar)",
+			"        return",
+			"      }",
+			"    }",
+			"  }",
+			"  buf.append(boringFromCharCode(code))",
 			"}",
 			"",
 			"@inline(__always) public func boringRange(_ start: Int32, _ end: Int32) -> Range<Int32> {",
@@ -780,43 +1296,101 @@ class SwiftAstPipeline {
 			"  }",
 			"}",
 			"",
+			"@inline(__always) public func boringEnumConstructor<T>(_ e: T) -> String {",
+			"  let s = String(describing: e)",
+			"  if let idx = s.firstIndex(of: \"(\") { return String(s[..<idx]) }",
+			"  return s",
+			"}",
+			"@inline(__always) public func boringEnumConstructor<T>(_ e: T?) -> String {",
+			"  guard let unwrapped = e else { return \"\" }",
+			"  return boringEnumConstructor(unwrapped)",
+			"}",
+			"",
 			"public enum Type {",
 			"  @inline(__always) public static func enumConstructor<T>(_ e: T) -> String {",
-			"    let s = String(describing: e)",
-			"    if let idx = s.firstIndex(of: \"(\") { return String(s[..<idx]) }",
-			"    return s",
+			"    return boringEnumConstructor(e)",
 			"  }",
 			"  @inline(__always) public static func enumConstructor<T>(_ e: T?) -> String {",
 			"    guard let unwrapped = e else { return \"\" }",
-			"    return enumConstructor(unwrapped)",
+			"    return boringEnumConstructor(unwrapped)",
 			"  }",
 			"}",
 			"",
 			"public enum Std {",
 			"  @inline(__always) public static func isOfType<T, U>(_ value: T, _ type: U.Type) -> Bool { return value is U }",
 			"  @inline(__always) public static func int(_ x: Double) -> Int32 { return x.isFinite ? Int32(x) : 0 }",
-			"  @inline(__always) public static func string(_ x: Double) -> String {",
-			"    if x.isNaN { return \"NaN\" }",
-			"    if x.isInfinite { return x < 0 ? \"-Infinity\" : \"Infinity\" }",
-			"    return String(describing: x)",
-			"  }",
-			"  @inline(__always) public static func string(_ x: Float) -> String {",
-			"    if x.isNaN { return \"NaN\" }",
-			"    if x.isInfinite { return x < 0 ? \"-Infinity\" : \"Infinity\" }",
-			"    return String(describing: x)",
-			"  }",
+			"  @inline(__always) public static func string(_ x: Double) -> String { return boringFormatFloat(x) }",
+			"  @inline(__always) public static func string(_ x: Float) -> String { return boringFormatFloat(Double(x)) }",
 			"  @inline(__always) public static func string(_ x: Double?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
 			"  @inline(__always) public static func string(_ x: Float?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
+			"  @inline(__always) public static func string(_ x: String) -> String { return x }",
+			"  @inline(__always) public static func string(_ x: String?) -> String { return x ?? \"null\" }",
+			"  @inline(__always) public static func string<T>(_ x: [T]) -> String { return \"[\" + x.map { string($0) }.joined(separator: \", \") + \"]\" }",
+			"  @inline(__always) public static func string<T>(_ x: [T]?) -> String { guard let v = x else { return \"null\" }; return string(v) }",
+			"  @inline(__always) public static func string<K, V>(_ x: Dictionary<K, V>) -> String { return \"{}\" }",
+			"  @inline(__always) public static func string<K, V>(_ x: Dictionary<K, V>?) -> String { guard x != nil else { return \"null\" }; return \"{}\" }",
 			"  @inline(__always) public static func string<T>(_ x: T) -> String { return String(describing: x) }",
 			"  @inline(__always) public static func string<T>(_ x: T?) -> String { guard let v = x else { return \"null\" }; return String(describing: v) }",
-			"  @inline(__always) public static func parseInt(_ s: String) -> Int32? {",
-			"    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)",
-			"    if t.hasPrefix(\"0x\") || t.hasPrefix(\"0X\") { return Int32(t.dropFirst(2), radix: 16) }",
-			"    if t.hasPrefix(\"-0x\") || t.hasPrefix(\"-0X\") { return Int32(t.dropFirst(3), radix: 16).map { -$0 } }",
-			"    return Int32(t)",
+			"  public static func parseInt(_ s: String) -> Int32? {",
+			"    let bytes = Array(s.utf8)",
+			"    var start = 0",
+			"    var end = bytes.count",
+			"    while start < end && (bytes[start] == 32 || bytes[start] == 9 || bytes[start] == 10 || bytes[start] == 11 || bytes[start] == 12 || bytes[start] == 13) { start += 1 }",
+			"    while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9 || bytes[end - 1] == 10 || bytes[end - 1] == 11 || bytes[end - 1] == 12 || bytes[end - 1] == 13) { end -= 1 }",
+			"    if start >= end { return nil }",
+			"    var neg = false",
+			"    var i = start",
+			"    if bytes[i] == 45 { neg = true; i += 1 } else if bytes[i] == 43 { i += 1 }",
+			"    if i >= end { return nil }",
+			"    var radix: Int64 = 10",
+			"    if i + 1 < end && bytes[i] == 48 && (bytes[i + 1] == 120 || bytes[i + 1] == 88) { radix = 16; i += 2 }",
+			"    if i >= end { return nil }",
+			"    var val: Int64 = 0",
+			"    var anyDigit = false",
+			"    let limit: Int64 = neg ? 2147483648 : 2147483647",
+			"    while i < end {",
+			"      let b = bytes[i]",
+			"      let d: Int64",
+			"      if b >= 48 && b <= 57 { d = Int64(b - 48) }",
+			"      else if radix == 16 && b >= 65 && b <= 70 { d = Int64(b - 55) }",
+			"      else if radix == 16 && b >= 97 && b <= 102 { d = Int64(b - 87) }",
+			"      else { return nil }",
+			"      val = val * radix + d",
+			"      if val > limit { return nil }",
+			"      anyDigit = true",
+			"      i += 1",
+			"    }",
+			"    if !anyDigit { return nil }",
+			"    if neg { return val == 2147483648 ? Int32.min : Int32(-val) }",
+			"    return Int32(val)",
 			"  }",
-			"  @inline(__always) public static func parseFloat(_ s: String) -> Double {",
-			"    return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan",
+			useF32 ? "  public static func parseFloat(_ s: String) -> Float {" : "  public static func parseFloat(_ s: String) -> Double {",
+			"    let bytes = Array(s.utf8)",
+			"    var start = 0",
+			"    var end = bytes.count",
+			"    while start < end && (bytes[start] == 32 || bytes[start] == 9 || bytes[start] == 10 || bytes[start] == 11 || bytes[start] == 12 || bytes[start] == 13) { start += 1 }",
+			"    while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9 || bytes[end - 1] == 10 || bytes[end - 1] == 11 || bytes[end - 1] == 12 || bytes[end - 1] == 13) { end -= 1 }",
+			"    if start >= end { return .nan }",
+			"    var i = start",
+			"    if bytes[i] == 45 || bytes[i] == 43 { i += 1 }",
+			"    var intDigits = 0",
+			"    while i < end && bytes[i] >= 48 && bytes[i] <= 57 { intDigits += 1; i += 1 }",
+			"    var fracDigits = 0",
+			"    if i < end && bytes[i] == 46 {",
+			"      i += 1",
+			"      while i < end && bytes[i] >= 48 && bytes[i] <= 57 { fracDigits += 1; i += 1 }",
+			"    }",
+			"    if intDigits == 0 && fracDigits == 0 { return .nan }",
+			"    if i < end && (bytes[i] == 101 || bytes[i] == 69) {",
+			"      i += 1",
+			"      if i < end && (bytes[i] == 45 || bytes[i] == 43) { i += 1 }",
+			"      var expDigits = 0",
+			"      while i < end && bytes[i] >= 48 && bytes[i] <= 57 { expDigits += 1; i += 1 }",
+			"      if expDigits == 0 { return .nan }",
+			"    }",
+			"    if i != end { return .nan }",
+			"    let t = String(decoding: bytes[start..<end], as: UTF8.self)",
+			useF32 ? "    return Float(t) ?? .nan" : "    return Double(t) ?? .nan",
 			"  }",
 			"}",
 			"",
@@ -825,18 +1399,23 @@ class SwiftAstPipeline {
 			"  @inline(__always) public static func endsWith(_ s: String, _ suffix: String) -> Bool { return suffix.isEmpty || s.hasSuffix(suffix) }",
 			"  @inline(__always) public static func trim(_ s: String) -> String { return ltrim(rtrim(s)) }",
 			"  @inline(__always) public static func ltrim(_ s: String) -> String {",
-			"    var i = s.startIndex",
-			"    while i < s.endIndex && (s[i] == \" \" || s[i] == \"\\t\" || s[i] == \"\\n\" || s[i] == \"\\r\") { i = s.index(after: i) }",
-			"    return String(s[i...])",
+			"    let us = s.unicodeScalars",
+			"    var i = us.startIndex",
+			"    while i < us.endIndex {",
+			"      let v = us[i].value",
+			"      if v == 0x20 || v == 0x09 || v == 0x0A || v == 0x0D { i = us.index(after: i) } else { break }",
+			"    }",
+			"    return String(us[i...])",
 			"  }",
 			"  @inline(__always) public static func rtrim(_ s: String) -> String {",
-			"    var i = s.endIndex",
-			"    while i > s.startIndex {",
-			"      let prev = s.index(before: i)",
-			"      let c = s[prev]",
-			"      if c == \" \" || c == \"\\t\" || c == \"\\n\" || c == \"\\r\" { i = prev } else { break }",
+			"    let us = s.unicodeScalars",
+			"    var i = us.endIndex",
+			"    while i > us.startIndex {",
+			"      let prev = us.index(before: i)",
+			"      let v = us[prev].value",
+			"      if v == 0x20 || v == 0x09 || v == 0x0A || v == 0x0D { i = prev } else { break }",
 			"    }",
-			"    return String(s[..<i])",
+			"    return String(us[..<i])",
 			"  }",
 			"  @inline(__always) public static func replace(_ s: String, _ sub: String, _ by: String) -> String {",
 			"    return sub.isEmpty ? s : s.replacingOccurrences(of: sub, with: by)",
@@ -1040,14 +1619,63 @@ class SwiftAstPipeline {
 			"  }",
 			"  public static func run(_ command: String, _ args: [String], _ cwd: String, _ env: [ProcessEnv]) -> ProcessResult {",
 			"    let proc = Foundation.Process()",
-			"    proc.executableURL = URL(fileURLWithPath: \"/usr/bin/env\")",
-			"    proc.arguments = [command] + args",
-			"    if !cwd.isEmpty { proc.currentDirectoryURL = URL(fileURLWithPath: cwd) }",
+			"    let fm = FileManager.default",
+			"    var envMap = ProcessInfo.processInfo.environment",
 			"    if !env.isEmpty {",
-			"      var envMap = ProcessInfo.processInfo.environment",
-			"      for entry in env { envMap[entry.name] = entry.value }",
+			"      for entry in env {",
+			"        #if os(Windows)",
+			"        if let existingKey = envMap.keys.first(where: { $0.lowercased() == entry.name.lowercased() }) {",
+			"          envMap.removeValue(forKey: existingKey)",
+			"        }",
+			"        #endif",
+			"        envMap[entry.name] = entry.value",
+			"      }",
 			"      proc.environment = envMap",
 			"    }",
+			"    var executable = command",
+			"    if !executable.contains(\"/\") && !executable.contains(\"\\\\\") {",
+			"      #if os(Windows)",
+			"      let cmdLower = command.lowercased()",
+			"      if cmdLower == \"cmd\" || cmdLower == \"cmd.exe\",",
+			"         let comspec = envMap[\"COMSPEC\"] ?? envMap.first(where: { $0.key.lowercased() == \"comspec\" })?.value,",
+			"         fm.fileExists(atPath: comspec) {",
+			"        executable = comspec",
+			"      }",
+			"      #endif",
+			"    }",
+			"    if !executable.contains(\"/\") && !executable.contains(\"\\\\\") {",
+			"      let pathVal = envMap[\"PATH\"] ?? envMap.first(where: { $0.key.lowercased() == \"path\" })?.value ?? \"\"",
+			"      let separator: Character = pathVal.contains(\";\") ? \";\" : \":\"",
+			"      var names = [command]",
+			"      #if os(Windows)",
+			"      let pathExt = envMap[\"PATHEXT\"] ?? envMap.first(where: { $0.key.lowercased() == \"pathext\" })?.value ?? \".COM;.EXE;.BAT;.CMD\"",
+			"      for ext in pathExt.split(separator: \";\") where !ext.isEmpty {",
+			"        names.append(command + ext.lowercased())",
+			"        names.append(command + ext.uppercased())",
+			"      }",
+			"      #endif",
+			"      search: for rawDir in pathVal.split(separator: separator) {",
+			"        var dir = rawDir.trimmingCharacters(in: .whitespaces)",
+			"        if dir.count >= 2 && dir.hasPrefix(\"\\\"\") && dir.hasSuffix(\"\\\"\") {",
+			"          dir = String(dir.dropFirst().dropLast())",
+			"        }",
+			"        if dir.isEmpty { continue }",
+			"        for name in names {",
+			"          #if os(Windows)",
+			"          let sep = (dir.hasSuffix(\"\\\\\") || dir.hasSuffix(\"/\")) ? \"\" : \"\\\\\"",
+			"          let candidate = dir + sep + name",
+			"          var isDir: ObjCBool = false",
+			"          if fm.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue { executable = candidate; break search }",
+			"          #else",
+			"          let candidate = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name).path",
+			"          if fm.isExecutableFile(atPath: candidate) { executable = candidate; break search }",
+			"          #endif",
+			"        }",
+			"      }",
+			"    }",
+			"    proc.executableURL = URL(fileURLWithPath: executable)",
+			"    proc.arguments = args",
+			"    if !cwd.isEmpty { proc.currentDirectoryURL = URL(fileURLWithPath: cwd) }",
 			"    let outPipe = Pipe(); let errPipe = Pipe()",
 			"    proc.standardOutput = outPipe; proc.standardError = errPipe",
 			"    do {",
@@ -1067,9 +1695,9 @@ class SwiftAstPipeline {
 			"public enum Graphemes {",
 			"  public static func count(_ text: String) -> Int32 { return Int32(text.count) }",
 			"  public static func parts(_ text: String) -> [String] { return text.map { String($0) } }",
-			"  public static func at(_ text: String, _ index: Int32) -> String {",
+			"  public static func at(_ text: String, _ index: Int32) -> String? {",
 			"    let i = Int(index)",
-			"    if i < 0 || i >= text.count { return \"\" }",
+			"    if i < 0 || i >= text.count { return nil }",
 			"    return String(text[text.index(text.startIndex, offsetBy: i)])",
 			"  }",
 			"  public static func slice(_ text: String, _ from: Int32, _ to: Int32) -> String {",
@@ -1102,58 +1730,58 @@ class SwiftAstPipeline {
 			"    var isDir: ObjCBool = false",
 			"    return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  private static func fsErr(_ op: String, _ path: String, _ error: Error) -> FsError {"
 				: "  private static func fsErr(_ op: String, _ path: String, _ error: Error) -> BoringException {",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "    let ns = error as NSError"
 				: "    return BoringException(String(describing: error))",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "    let detail = ns.localizedDescription"
 				: "  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "    if ns.domain == NSCocoaErrorDomain {"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError { return FsError.NotFound(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == NSFileReadNoPermissionError || ns.code == NSFileWriteNoPermissionError { return FsError.PermissionDenied(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == NSFileWriteFileExistsError { return FsError.AlreadyExists(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "    } else if ns.domain == NSPOSIXErrorDomain {"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == Int(ENOENT) { return FsError.NotFound(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == Int(ENOTDIR) { return FsError.NotDirectory(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == Int(EACCES) || ns.code == Int(EPERM) { return FsError.PermissionDenied(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == Int(EEXIST) { return FsError.AlreadyExists(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == Int(EINVAL) { return FsError.InvalidInput(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "      if ns.code == Int(EISDIR) { return FsError.IsDirectory(op, path, detail) }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "    }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "    return FsError.Other(op, path, detail)"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  }"
 				: "",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func readDir(_ path: String) -> " + swiftResultTy + "<[String], FsError> {"
 				: "  public static func readDir(_ path: String) -> " + swiftResultTy + "<[String], BoringException> {",
 			"    do {",
@@ -1162,7 +1790,7 @@ class SwiftAstPipeline {
 			"      return .failure(fsErr(\"readDir\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func readText(_ path: String) -> " + swiftResultTy + "<String, FsError> {"
 				: "  public static func readText(_ path: String) -> " + swiftResultTy + "<String, BoringException> {",
 			"    do {",
@@ -1171,7 +1799,7 @@ class SwiftAstPipeline {
 			"      return .failure(fsErr(\"readText\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func makeDirs(_ path: String) -> " + swiftResultTy + "<Bool, FsError> {"
 				: "  public static func makeDirs(_ path: String) -> " + swiftResultTy + "<Bool, BoringException> {",
 			"    do {",
@@ -1181,7 +1809,7 @@ class SwiftAstPipeline {
 			"      return .failure(fsErr(\"makeDirs\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func writeText(_ path: String, _ content: String) -> " + swiftResultTy + "<Bool, FsError> {"
 				: "  public static func writeText(_ path: String, _ content: String) -> " + swiftResultTy + "<Bool, BoringException> {",
 			"    do {",
@@ -1191,7 +1819,7 @@ class SwiftAstPipeline {
 			"      return .failure(fsErr(\"writeText\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func appendText(_ path: String, _ content: String) -> " + swiftResultTy + "<Bool, FsError> {"
 				: "  public static func appendText(_ path: String, _ content: String) -> " + swiftResultTy + "<Bool, BoringException> {",
 			"    do {",
@@ -1202,7 +1830,7 @@ class SwiftAstPipeline {
 			"      return .failure(fsErr(\"appendText\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func deleteFile(_ path: String) -> " + swiftResultTy + "<Bool, FsError> {"
 				: "  public static func deleteFile(_ path: String) -> " + swiftResultTy + "<Bool, BoringException> {",
 			"    do {",
@@ -1212,19 +1840,43 @@ class SwiftAstPipeline {
 			"      return .failure(fsErr(\"deleteFile\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func deleteTree(_ path: String) -> " + swiftResultTy + "<Bool, FsError> {"
 				: "  public static func deleteTree(_ path: String) -> " + swiftResultTy + "<Bool, BoringException> {",
 			"    do {",
-			"      if FileManager.default.fileExists(atPath: path) {",
-			"        try FileManager.default.removeItem(atPath: path)",
+			"      #if canImport(Glibc)",
+			"      var info = Glibc.stat()",
+			"      if path.withCString({ Glibc.lstat($0, &info) }) != 0 {",
+			"        let e = errno",
+			programUsesFsError(prog)
+				? "        return .failure(e == ENOENT ? FsError.NotFound(\"deleteTree\", path, \"ENOENT\") : (e == ENOTDIR ? FsError.NotDirectory(\"deleteTree\", path, \"ENOTDIR\") : FsError.Other(\"deleteTree\", path, String(e))))"
+				: "        return .failure(fsErr(\"deleteTree\", path, NSError(domain: NSPOSIXErrorDomain, code: Int(e), userInfo: nil)))",
 			"      }",
+			"      if (info.st_mode & mode_t(Glibc.S_IFMT)) != mode_t(Glibc.S_IFDIR) {",
+			programUsesFsError(prog)
+				? "        return .failure(FsError.NotDirectory(\"deleteTree\", path, \"ENOTDIR\"))"
+				: "        return .failure(fsErr(\"deleteTree\", path, NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTDIR), userInfo: nil)))",
+			"      }",
+			"      #else",
+			"      var isDir: ObjCBool = false",
+			"      if !FileManager.default.fileExists(atPath: path, isDirectory: &isDir) {",
+			programUsesFsError(prog)
+				? "        return .failure(FsError.NotFound(\"deleteTree\", path, \"ENOENT\"))"
+				: "        return .failure(fsErr(\"deleteTree\", path, NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT), userInfo: nil)))",
+			"      }",
+			"      if !isDir.boolValue {",
+			programUsesFsError(prog)
+				? "        return .failure(FsError.NotDirectory(\"deleteTree\", path, \"ENOTDIR\"))"
+				: "        return .failure(fsErr(\"deleteTree\", path, NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTDIR), userInfo: nil)))",
+			"      }",
+			"      #endif",
+			"      try FileManager.default.removeItem(atPath: path)",
 			"      return .success(true)",
 			"    } catch {",
 			"      return .failure(fsErr(\"deleteTree\", path, error))",
 			"    }",
 			"  }",
-			hasModule(prog, "std.FsError")
+			programUsesFsError(prog)
 				? "  public static func rename(_ src: String, _ dst: String) -> " + swiftResultTy + "<Bool, FsError> {"
 				: "  public static func rename(_ src: String, _ dst: String) -> " + swiftResultTy + "<Bool, BoringException> {",
 			"    do {",
@@ -1245,23 +1897,30 @@ class SwiftAstPipeline {
 			"",
 			"public enum FPHelper {",
 			"  @inline(__always) public static func doubleToI64(_ v: Double) -> Int64 { return Int64(bitPattern: v.bitPattern) }",
-			"  @inline(__always) public static func i64ToDouble(_ low: Int32, _ high: Int32) -> Double {",
+			"  @inline(__always) public static func doubleToI64(_ v: Float) -> Int64 { return Int64(bitPattern: Double(v).bitPattern) }",
+			useF32 ? "  @inline(__always) public static func i64ToDouble(_ low: Int32, _ high: Int32) -> Float {" : "  @inline(__always) public static func i64ToDouble(_ low: Int32, _ high: Int32) -> Double {",
 			"    let bits = (UInt64(UInt32(bitPattern: high)) << 32) | UInt64(UInt32(bitPattern: low))",
-			"    return Double(bitPattern: bits)",
+			useF32 ? "    return Float(Double(bitPattern: bits))" : "    return Double(bitPattern: bits)",
 			"  }",
 			"  @inline(__always) public static func floatToI32(_ v: Float) -> Int32 { return Int32(bitPattern: v.bitPattern) }",
 			"  @inline(__always) public static func floatToI32(_ v: Double) -> Int32 { return Int32(bitPattern: Float(v).bitPattern) }",
-			"  @inline(__always) public static func i32ToFloat(_ v: Int32) -> Double { return Double(Float(bitPattern: UInt32(bitPattern: v))) }",
+			useF32 ? "  @inline(__always) public static func i32ToFloat(_ v: Int32) -> Float { return Float(bitPattern: UInt32(bitPattern: v)) }" : "  @inline(__always) public static func i32ToFloat(_ v: Int32) -> Double { return Double(Float(bitPattern: UInt32(bitPattern: v))) }",
 			"}",
 			"",
 			"@_disfavoredOverload @inline(__always) public func floor(_ x: Double) -> Double { return Foundation.floor(x) }",
 			"@inline(__always) public func floor(_ x: Double) -> Int32 { return Int32(Foundation.floor(x)) }",
+			"@_disfavoredOverload @inline(__always) public func floor(_ x: Float) -> Float { return Foundation.floor(x) }",
+			"@inline(__always) public func floor(_ x: Float) -> Int32 { return Int32(Foundation.floor(x)) }",
 			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Double) -> Double { return Foundation.ceil(x) }",
 			"@inline(__always) public func ceil(_ x: Double) -> Int32 { return Int32(Foundation.ceil(x)) }",
-			"@inline(__always) public func sqrt(_ x: Double) -> Double { return Foundation.sqrt(x) }",
-			"@inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
+			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Float) -> Float { return Foundation.ceil(x) }",
+			"@inline(__always) public func ceil(_ x: Float) -> Int32 { return Int32(Foundation.ceil(x)) }",
+			"@_disfavoredOverload @inline(__always) public func sqrt(_ x: Double) -> Double { return Foundation.sqrt(x) }",
+			"@_disfavoredOverload @inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
 			"@_disfavoredOverload @inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
 			"@inline(__always) public func round(_ x: Double) -> Int32 { return Int32(Foundation.round(x)) }",
+			"@_disfavoredOverload @inline(__always) public func round(_ x: Float) -> Float { return Foundation.round(x) }",
+			"@inline(__always) public func round(_ x: Float) -> Int32 { return Int32(Foundation.round(x)) }",
 			""
 		];
 		for (hl in helperTailLines) lines.push(hl);
@@ -1350,7 +2009,7 @@ class SwiftAstPipeline {
 				shi = shi + 1;
 			}
 		}
-		var scoped = emitModuleScopedHelpers(prog, includeModule);
+		var scoped = emitModuleScopedHelpers(prog, includeModule, useF32);
 		var si = 0;
 		while (si < scoped.length) {
 			lines.push(scoped[si]);
@@ -1365,8 +2024,8 @@ class SwiftAstPipeline {
 	 * Used to emit `TestTastHelpers.swift` in split-output mode without
 	 * duplicating the shared prelude from `TastHelpers.swift`.
 	 */
-	public static function emitScopedTastHelpers(prog:IrProgram, includeModule:String->Bool):String {
-		var lines = emitModuleScopedHelpers(prog, includeModule);
+	public static function emitScopedTastHelpers(prog:IrProgram, includeModule:String->Bool, useF32:Bool = false):String {
+		var lines = emitModuleScopedHelpers(prog, includeModule, useF32);
 		if (lines.length == 0) {
 			return "";
 		}
@@ -1382,7 +2041,7 @@ class SwiftAstPipeline {
 		return out.join("\n");
 	}
 
-	static function emitModuleScopedHelpers(prog:IrProgram, includeModule:Null<String->Bool>):Array<String> {
+	static function emitModuleScopedHelpers(prog:IrProgram, includeModule:Null<String->Bool>, useF32:Bool = false):Array<String> {
 		var lines:Array<String> = [];
 		var mi = 0;
 		while (mi < prog.modules.length) {
@@ -1427,7 +2086,7 @@ class SwiftAstPipeline {
 							ci = ci + 1;
 						}
 						if (hasPayload) {
-							var typeLower = new SwiftLowerType();
+							var typeLower = new SwiftLowerType(null, null, useF32);
 							ci = 0;
 							while (ci < en.ctors.length) {
 								var ct = en.ctors[ci];
@@ -1445,7 +2104,9 @@ class SwiftAstPipeline {
 										lines.push("@inline(__always) " + enumAccess + " func " + fnName + tParams + "(_ v: " + enumSig + ") -> " + argTyStr + " {");
 										lines.push("  switch v {");
 										lines.push("  case ." + ct.name + "(" + binds.join(", ") + "): return p");
-										lines.push("  default: fatalError(\"enum param mismatch\")");
+										if (en.ctors.length > 1) {
+											lines.push("  default: fatalError(\"enum param mismatch\")");
+										}
 										lines.push("  }");
 										lines.push("}");
 										ai = ai + 1;
@@ -1476,16 +2137,11 @@ class SwiftAstPipeline {
 			lines.push(hashableExts[hei]);
 			hei = hei + 1;
 		}
-		var absStaticExts = collectAbstractStaticExtensions(prog, includeModule);
-		var asi = 0;
-		while (asi < absStaticExts.length) {
-			lines.push(absStaticExts[asi]);
-			asi = asi + 1;
-		}
+		// Abstract static extensions are emitted in their owning module file.
 		return lines;
 	}
 
-	static function collectAbstractStaticExtensions(prog:IrProgram, ?includeModule:Null<String->Bool>):Array<String> {
+	static function collectAbstractStaticExtensions(prog:IrProgram, ?includeModule:Null<String->Bool>, useF32:Bool = false):Array<String> {
 		var absNames:Array<String> = [];
 		var mi = 0;
 		while (mi < prog.modules.length) {
@@ -1502,7 +2158,7 @@ class SwiftAstPipeline {
 			mi = mi + 1;
 		}
 		var out:Array<String> = [];
-		var typeLower = new SwiftLowerType();
+		var typeLower = new SwiftLowerType(null, null, useF32);
 		var emitted:Array<String> = [];
 		mi = 0;
 		while (mi < prog.modules.length) {
@@ -1819,7 +2475,8 @@ class SwiftAstPipeline {
 				shortName = aliasTargets.get(shortName);
 				hops = hops + 1;
 			}
-			if (containsStr(declared, shortName) && !containsStr(out, shortName)) {
+			var skipFaultAlias = shortName == "BoringUStringFault" || (shortName == "UStringFault" && !hasModule(prog, "std.UStringFault"));
+			if (!skipFaultAlias && containsStr(declared, shortName) && !containsStr(out, shortName)) {
 				out.push(shortName);
 			}
 		}
@@ -1857,6 +2514,80 @@ class SwiftAstPipeline {
 				case _:
 			}
 		}
+		function visitExpr(expr:Null<IrExpr>):Void {
+			if (expr == null) return;
+			visitType(expr.ty);
+			switch (expr.kind) {
+				case EConst(_) | ETypeExpr(_) | EBreak | EContinue:
+				case ELocal(v):
+					visitType(v.ty);
+				case EArray(t, i):
+					visitExpr(t);
+					visitExpr(i);
+				case EBinOp(_, l, r):
+					visitExpr(l);
+					visitExpr(r);
+				case EUnOp(_, _, o):
+					visitExpr(o);
+				case EField(t, _, _):
+					visitExpr(t);
+				case ECall(callee, args):
+					visitExpr(callee);
+					for (a in args) visitExpr(a);
+				case ENew(_, tps, args):
+					for (tp in tps) visitType(tp);
+					for (a in args) visitExpr(a);
+				case EFunction(fn):
+					for (a in fn.args) visitType(a.ty);
+					visitType(fn.retTy);
+					visitExpr(fn.body);
+				case EVar(v, init):
+					visitType(v.ty);
+					visitExpr(init);
+				case EBlock(stmts):
+					for (st in stmts) visitExpr(st);
+				case EIf(cond, th, el):
+					visitExpr(cond);
+					visitExpr(th);
+					visitExpr(el);
+				case ERangeFor(iterVar, st, en, body):
+					visitType(iterVar.ty);
+					visitExpr(st);
+					visitExpr(en);
+					visitExpr(body);
+				case EWhile(cond, body, _):
+					visitExpr(cond);
+					visitExpr(body);
+				case ESwitch(subj, cases, defB, _):
+					visitExpr(subj);
+					for (cs in cases) {
+						for (cv in cs.values) visitExpr(cv);
+						visitExpr(cs.body);
+					}
+					visitExpr(defB);
+				case ETry(body, catches):
+					visitExpr(body);
+					for (ct in catches) {
+						visitType(ct.local.ty);
+						visitExpr(ct.body);
+					}
+				case EReturn(v):
+					visitExpr(v);
+				case EThrow(v):
+					visitExpr(v);
+				case ECast(inner, targetTy, _):
+					visitExpr(inner);
+					visitType(targetTy);
+				case EArrayDecl(elems):
+					for (el in elems) visitExpr(el);
+				case EObjectDecl(_, fields):
+					for (fl in fields) visitExpr(fl.expr);
+				case EMeta(_, inner):
+					visitExpr(inner);
+				case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
+					visitExpr(inner);
+			}
+		}
 		mi = 0;
 		while (mi < prog.modules.length) {
 			var mod = prog.modules[mi];
@@ -1864,18 +2595,29 @@ class SwiftAstPipeline {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls):
+						function visitField(fl:IrField):Void {
+							visitType(fl.ty);
+							visitExpr(fl.init);
+							switch (fl.kind) {
+								case IFKMethod(fn):
+									for (a in fn.args) visitType(a.ty);
+									visitType(fn.retTy);
+									visitExpr(fn.body);
+								case IFKVar(_, _):
+							}
+						}
 						var fi = 0;
 						while (fi < cls.fields.length) {
-							visitType(cls.fields[fi].ty);
+							visitField(cls.fields[fi]);
 							fi = fi + 1;
 						}
 						fi = 0;
 						while (fi < cls.statics.length) {
-							visitType(cls.statics[fi].ty);
+							visitField(cls.statics[fi]);
 							fi = fi + 1;
 						}
 						if (cls.ctor != null) {
-							visitType(cls.ctor.ty);
+							visitField(cls.ctor);
 						}
 					case IDEnum(en):
 						var ci = 0;
@@ -2341,6 +3083,9 @@ class SwiftAstPipeline {
 			lines.push("@_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }");
 			lines.push("@inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }");
 			lines.push("@_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }");
+			lines.push("public protocol BoringSortedComparable {");
+			lines.push("  func boringCompareTo(_ other: Any) -> Int32");
+			lines.push("}");
 			lines.push("public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {");
 			lines.push("  if let x = a as? Int32, let y = b as? Int32 { return x < y ? -1 : (x > y ? 1 : 0) }");
 			lines.push("  if let x = a as? Int64, let y = b as? Int64 { return x < y ? -1 : (x > y ? 1 : 0) }");
@@ -2725,9 +3470,9 @@ class SwiftAstPipeline {
 				var mask = 0;
 				var i = 0;
 				while (i < args.length && i < 31) {
-					var a:Dynamic = args[i];
-					var isInoutArg = (Reflect.field(a, "isInout") == true)
-						|| (Reflect.field(a, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					var a = args[i];
+					var isInoutArg = (a.isInout == true)
+						|| (a.ownership == bir.IrTypes.OwnershipKind.OKInout);
 					if (isInoutArg) {
 						mask = mask | (1 << i);
 					}
@@ -3022,7 +3767,41 @@ class SwiftAstPipeline {
 		return false;
 	}
 
+	public static function programUsesFsError(prog:IrProgram):Bool {
+		if (hasModule(prog, "std.FsError")) {
+			return true;
+		}
+		var mi = 0;
+		while (mi < prog.modules.length) {
+			var mod = prog.modules[mi];
+			if (StringTools.startsWith(mod.name, "std.")) {
+				mi = mi + 1;
+				continue;
+			}
+			if (mod.imports != null) {
+				var ii = 0;
+				while (ii < mod.imports.length) {
+					var imp = mod.imports[ii];
+					if (imp == "std.Fs" || imp == "std.FsError" || imp == "std.FsException") {
+						return true;
+					}
+					ii = ii + 1;
+				}
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
 	public static function hasModule(prog:IrProgram, moduleName:String):Bool {
+		if (moduleName == "std.FsError") {
+			var j = 0;
+			while (j < prog.modules.length) {
+				if (prog.modules[j].name == moduleName) return true;
+				j = j + 1;
+			}
+			return false;
+		}
 		var i = 0;
 		while (i < prog.modules.length) {
 			if (prog.modules[i].name == moduleName) {

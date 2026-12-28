@@ -72,7 +72,7 @@ function assertReferenceTreePresent(): boolean {
     );
     return false;
   }
-  expect(existsSync(join(GEN, "boring", "mod.rs"))).toBe(true);
+  expect(existsSync(join(GEN, "src", "boring", "mod.rs"))).toBe(true);
   return true;
 }
 
@@ -93,9 +93,9 @@ function assertReferenceTreePresent(): boolean {
  * list is updated when the consumer's imports change.
  */
 const REQUIRED_MODULE_FILES: ReadonlyArray<readonly [string, string]> = [
-  ["boring::data_class_string_compare", join("boring", "data_class_string_compare.rs")],
-  ["BufferHolder", join("boring", "buffer_holder.rs")],
-  ["BytesFrame", join("boring", "bytes_frame.rs")],
+  ["boring::data_class_string_compare", join("src", "boring", "data_class_string_compare.rs")],
+  ["BufferHolder", join("src", "boring", "buffer_holder.rs")],
+  ["BytesFrame", join("src", "boring", "bytes_frame.rs")],
 ];
 
 /** Modules that must be declared in boring/mod.rs for the above to resolve. */
@@ -113,7 +113,7 @@ describe("rust reference tree consistency", () => {
   test("the reference tree exists and is populated", () => {
     assertRepoRootLooksRight();
     if (!assertReferenceTreePresent()) return;
-    expect(readdirSync(join(GEN, "runtime")).length).toBeGreaterThan(0);
+    expect(readdirSync(join(GEN, "src", "runtime")).length).toBeGreaterThan(0);
   });
 
   test("every module the Rust test suite imports resolves in the generated tree", () => {
@@ -124,7 +124,7 @@ describe("rust reference tree consistency", () => {
     // (not a guess) is what gets updated, so assert the consumer still says so.
     const consumer = readFileSync(join(REPO_ROOT, "tests", "rust", "vector_gen.rs"), "utf8");
 
-    const boringMod = readFileSync(join(GEN, "boring", "mod.rs"), "utf8");
+    const boringMod = readFileSync(join(GEN, "src", "boring", "mod.rs"), "utf8");
     const declared = new Set(
       [...boringMod.matchAll(/^pub mod\s+([\w]+)\s*;/gm)].map((m) => m[1]),
     );
@@ -166,10 +166,10 @@ describe("rust reference tree consistency", () => {
       "samples/boring/DataClassStringCompare.hx is the source this check keys on",
     ).toBe(true);
 
-    const generated = join(GEN, "boring", "data_class_string_compare.rs");
+    const generated = join(GEN, "src", "boring", "data_class_string_compare.rs");
     expect(
       existsSync(generated),
-      "reference/rust/gen/boring/data_class_string_compare.rs must exist because " +
+      "reference/rust/gen/src/boring/data_class_string_compare.rs must exist because " +
         "tests/rust/vector_gen.rs imports it; regenerate with boring gen rust --project boring.json",
     ).toBe(true);
   });

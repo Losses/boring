@@ -57,8 +57,12 @@ class TsPrinterExpr {
 			parentUnOp,
 			childUnOp
 		);
+		var needsIntLitReceiverParen = side == PSReceiver && switch (expr.kind) {
+			case ELit(TLInt(_, _, _)): true;
+			case _: false;
+		};
 		var text = printExprInner(expr, writer);
-		if (wrap) {
+		if (wrap || needsIntLitReceiverParen) {
 			return "(" + text + ")";
 		}
 		return text;
@@ -127,8 +131,16 @@ class TsPrinterExpr {
 				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer) + "." + name;
 			case EIndex(recv, index):
 				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+				var recvBang = switch (recv.ty) {
+					case TTyNullable(_):
+						switch (recv.kind) {
+							case EExt(TENonNullAssert(_)): "";
+							case _: "!";
+						}
+					case _: "";
+				};
 				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer)
-					+ "[" + printExprInner(index, writer) + "]";
+					+ recvBang + "[" + printExprInner(index, writer) + "]";
 			case ECall(target, args):
 				printCall(target, args, writer);
 			case EUnary(op, operand):
@@ -171,7 +183,38 @@ class TsPrinterExpr {
 				}
 				var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
 				var rightText = printExprWithParent(effRight, parent, pop, PSRight, null, writer);
-				leftText + " " + binOpText(op) + " " + rightText;
+				var isNumBin = switch (op) {
+					case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: true;
+					case _: false;
+				};
+				if (isNumBin) {
+					switch (effLeft.ty) {
+						case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)):
+							switch (effLeft.kind) {
+								case EExt(TENonNullAssert(_)):
+								case _: leftText = leftText + "!";
+							}
+						case _:
+					}
+					switch (effRight.ty) {
+						case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)):
+							switch (effRight.kind) {
+								case EExt(TENonNullAssert(_)):
+								case _: rightText = rightText + "!";
+							}
+						case _:
+					}
+				}
+				if (op == TBAdd) {
+					var folded = tryFoldStringConcat(effLeft, effRight);
+					if (folded != null) {
+						printLit(TLString(folded));
+					} else {
+						leftText + " " + binOpText(op) + " " + rightText;
+					}
+				} else {
+					leftText + " " + binOpText(op) + " " + rightText;
+				}
 			case EArrayLit(elems):
 				"[" + joinExprs(elems, writer) + "]";
 			case ETupleLit(elems):
@@ -202,6 +245,26 @@ class TsPrinterExpr {
 			case EBinary(TBBitAnd | TBBitOr | TBBitXor, _, _): true;
 			case _: false;
 		};
+	}
+
+	static function tryStringLitValue(expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		return switch (expr.kind) {
+			case ELit(TLString(value)): value;
+			case EBinary(TBAdd, left, right): tryFoldStringConcat(left, right);
+			case _: null;
+		};
+	}
+
+	static function tryFoldStringConcat(left:TExpr<TsStmtExt, TsExprExt, TsTyExt>, right:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Null<String> {
+		var ls = tryStringLitValue(left);
+		if (ls == null) {
+			return null;
+		}
+		var rs = tryStringLitValue(right);
+		if (rs == null) {
+			return null;
+		}
+		return ls + rs;
 	}
 
 	static function printLit(lit:TLit):String {
@@ -285,7 +348,7 @@ class TsPrinterExpr {
 		return "<" + parts.join(", ") + ">";
 	}
 
-	static function printCall(
+	public static function printCall(
 		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
 		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
 		writer:Null<SourceWriter>
@@ -382,6 +445,13 @@ class TsPrinterExpr {
 	):String {
 		if (stmts.length == 0 && tail != null) {
 			return printExprInner(tail, writer);
+		}
+		if (stmts.length == 1 && tail == null) {
+			switch (stmts[0]) {
+				case SReturn(retVal, _) if (retVal != null):
+					return printExprInner(retVal, writer);
+				case _:
+			}
 		}
 		var blockWriter = new SourceWriter();
 		blockWriter.writeln("(() => {");

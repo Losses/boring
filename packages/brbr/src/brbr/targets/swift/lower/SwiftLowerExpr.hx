@@ -959,6 +959,15 @@ class SwiftLowerExpr {
 		if (fullName == "std.UStringRT" || fullName == "UStringRT") {
 			return "UString";
 		}
+		if (fullName == "Console.log" || fullName == "std.Console.log") {
+			return "Console.log";
+		}
+		if (fullName == "Console.println" || fullName == "std.Console.println") {
+			return "Console.println";
+		}
+		if (fullName == "Console.error" || fullName == "std.Console.error") {
+			return "Console.error";
+		}
 		var owner = ownership.ownerOf(fullName);
 		if (owner != null) {
 			switch (owner) {
@@ -1002,18 +1011,13 @@ class SwiftLowerExpr {
 		if (ownerFullName == "Std" || ownerFullName == "std.Std") {
 			return switch (fieldName) {
 				case "string" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "string"), args), CoreAst.stringType(), span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), args), CoreAst.stringType(), span);
 				case "int" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
-					lowerNilCoalesce(
-						CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), args), CoreAst.nullableType(outTy), span),
-						CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("Double"), outTy, span), "nan"), outTy, span),
-						outTy,
-						span
-					);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseFloat", null), args), outTy, span);
 				case "parseInt" if (args.length == 1):
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "parseInt"), args), outTy, span);
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseInt", null), args), outTy, span);
 				case _:
 					null;
 			};
@@ -1075,6 +1079,8 @@ class SwiftLowerExpr {
 		}
 		if (ownerFullName == "Type" || ownerFullName == "std.Type") {
 			return switch (fieldName) {
+				case "enumConstructor" if (args.length == 1):
+					CoreAst.mkExpr(ECall(TCTFreeFunc("boringEnumConstructor", null), [args[0]]), CoreAst.stringType(), span);
 				case "allEnums" if (args.length == 1):
 					CoreAst.mkExpr(EField(args[0], "allCases"), outTy, span);
 				case "createEnum" if (args.length >= 2):
@@ -1270,7 +1276,7 @@ class SwiftLowerExpr {
 							};
 							addArgs = [
 								useStdString
-									? CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("Std"), CoreAst.voidType(), args[0].span), "string"), [args[0]]), TTyScalar(TSString), args[0].span)
+									? CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), [args[0]]), TTyScalar(TSString), args[0].span)
 									: CoreAst.mkExpr(
 										EExt(SELabeledCall(TCTFreeFunc("String", null), [{label: "describing", value: args[0]}])),
 										TTyScalar(TSString),
@@ -1281,9 +1287,8 @@ class SwiftLowerExpr {
 					}
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), addArgs), outTy, span);
 				case "addChar" if (args.length == 1):
-					var strExpr = CoreAst.mkExpr(ECall(TCTFreeFunc("boringFromCharCode", null), args), TTyScalar(TSString), span);
 					CoreAst.mkExpr(
-						ECall(TCTMethod(recvExpr, "append"), [strExpr]),
+						ECall(TCTFreeFunc("boringStringBufAddChar", null), [CoreAst.mkExpr(EExt(SEInOut(recvExpr)), recvExpr.ty, recvExpr.span)].concat(args)),
 						outTy,
 						span
 					);
@@ -1311,19 +1316,23 @@ class SwiftLowerExpr {
 		outTy:TType<SwiftTyExt>,
 		span:IrSpan
 	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var floatTyName = switch (outTy) {
+			case TTyFloat(32, _): "Float";
+			case _: "Double";
+		};
 		return switch (fieldName) {
 			case "PI":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "pi"), outTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatTyName, "pi"), outTy, span);
 			case "NEGATIVE_INFINITY":
 				CoreAst.mkExpr(
-					EUnary(TUNeg, CoreAst.mkExpr(EQualifiedIdent("Double", "infinity"), outTy, span)),
+					EUnary(TUNeg, CoreAst.mkExpr(EQualifiedIdent(floatTyName, "infinity"), outTy, span)),
 					outTy,
 					span
 				);
 			case "POSITIVE_INFINITY":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "infinity"), outTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatTyName, "infinity"), outTy, span);
 			case "NaN":
-				CoreAst.mkExpr(EQualifiedIdent("Double", "nan"), outTy, span);
+				CoreAst.mkExpr(EQualifiedIdent(floatTyName, "nan"), outTy, span);
 			case _:
 				null;
 		};
@@ -1339,7 +1348,7 @@ class SwiftLowerExpr {
 		};
 		if (useStdString) {
 			return CoreAst.mkExpr(
-				ECall(TCTMethod(CoreAst.mkExpr(EIdent("Std"), CoreAst.voidType(), span), "string"), [inner]),
+				ECall(TCTFreeFunc("boringToString", null), [inner]),
 				CoreAst.stringType(),
 				span
 			);

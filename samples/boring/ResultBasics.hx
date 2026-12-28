@@ -2,11 +2,13 @@ package boring;
 
 import std.Result;
 
+@:keep
 enum LeafError {
     NegativeInput(value:Int);
     TooLarge(value:Int);
 }
 
+@:keep
 enum OuterError {
     Leaf(cause:LeafError);
     ZeroForbidden;
@@ -24,6 +26,7 @@ typedef EvalCountResult = {
  * `Result` values (docs/specs/features/06-errors-and-results.md).
  */
 @:mainOnly
+@:keep
 class ResultBasics {
     public static function validatePositive(n:Int):Result<Int, LeafError> {
         if (n < 0) {

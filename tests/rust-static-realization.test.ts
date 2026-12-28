@@ -233,7 +233,7 @@ test("a static whose value contains a handle lowers as ThreadAffine", () => {
     // The static is the owner-thread slot, never a process-global LazyLock:
     // the value holds Rc<RefCell<dyn Pattern>> through its field.
     expect(generated).toContain("thread_local! {");
-    expect(generated).toContain("pub static PAINT_DEFAULT: Paint =");
+    expect(generated).toContain("pub static PAINT_DEFAULT: std::cell::RefCell<Paint> =");
     expect(generated).not.toContain("LazyLock<Paint>");
   } finally {
     rmSync(dir, { recursive: true, force: true });

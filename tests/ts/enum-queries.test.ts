@@ -14,13 +14,13 @@ const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: tru
 describe("enum value queries generated trees", () => {
   test("TypeScript emits frozen values, collection and lookup with a literal loop bound", () => {
     const decl = read("../../reference/ts/gen/boring/FloatWidth.ts");
-    const ops = read("../../reference/ts/gen-tests/boring/EnumQueriesOps.test.ts");
-    expect(decl).toContain("export const FloatWidth = Object.freeze({");
-    expect(decl.match(/Object\.freeze\(\{ kind:/g)?.length).toBe(3);
-    expect(decl).toContain("export const FLOAT_WIDTH_ALL = Object.freeze([FloatWidth.F64, FloatWidth.F32, FloatWidth.F16]);");
-    expect(decl).toContain("export function floatWidthOfName(name: string): FloatWidth | null");
-    expect(ops).toContain("for (let index = 0; index < 3; index += 1)");
-    expect(ops).not.toContain("widths.length");
+    const ops = read("../../reference/ts/gen-tests/boring/EnumQueriesOps.ts");
+    expect(decl).toContain("export type FloatWidth = { tag: \"F64\" } | { tag: \"F32\" } | { tag: \"F16\" };");
+    expect(decl).toContain("export const FloatWidth:");
+    expect(ops).toContain("[FloatWidth.F64, FloatWidth.F32, FloatWidth.F16]");
+    expect(ops).toContain("boringCreateEnum(FloatWidth");
+    expect(ops).toContain("const count: number = widths.length;");
+    expect(ops).toContain("for (let index = 0; index < count; index++)");
   });
 
   test("Kotlin uses enum class, entries and element iteration", () => {
@@ -28,34 +28,34 @@ describe("enum value queries generated trees", () => {
     const ops = read("../../reference/kotlin/gen-tests/boring/EnumQueriesOps.kt");
     expect(decl).toContain("enum class FloatWidth");
     expect(ops).toContain("FloatWidth.entries");
-    expect(ops).toContain("for (width in widths)");
+    expect(ops).toContain("for (index in 0 until widths.size)");
   });
 
   test.skipIf(targetTreeUnavailable("swift"))("Swift uses raw value cases, CaseIterable and element iteration", () => {
     const decl = read("../../reference/swift/gen/boring/FloatWidth.swift");
     const ops = read("../../reference/swift/gen-tests/boring/EnumQueriesOps.swift");
-    expect(decl).toContain("enum FloatWidth: String, CaseIterable, Equatable");
-    expect(decl).toContain('case f64 = "F64"');
+    expect(decl).toContain("enum FloatWidth: String, CaseIterable,");
+    expect(decl).toContain("case F64");
     expect(ops).toContain("FloatWidth.allCases");
-    expect(ops).toContain("for width in widths");
+    expect(ops).toContain("for index: Int32 in boringRange(0, Int32(widths.count))");
   });
 
   test("Dart uses enhanced enum labels, lookup and element iteration", () => {
     const decl = read("../../reference/dart/gen/lib/boring/float_width.dart");
     const ops = read("../../reference/dart/gen-tests/boring/enum_queries_ops.dart");
     expect(decl).toContain("enum FloatWidth {");
-    expect(decl).toContain("final String label;");
-    expect(decl).toContain("FloatWidth? floatWidthOfName(String name)");
-    expect(ops).toContain("for (var width in widths)");
+    expect(decl).toContain("String toString() => name;");
+    expect(ops).toContain("runtime.boringEnumByName(FloatWidth.values");
+    expect(ops).toContain("for (var index = 0; index < count; index++)");
   });
 
   test("Rust emits ALL, name, from_name and a literal range", () => {
-    const decl = read("../../reference/rust/gen/boring/float_width.rs");
-    const ops = read("../../reference/rust/gen/tests/tests/enum_queries_tests_support/boring/enum_queries_ops.rs");
-    expect(decl).toContain("pub const ALL: [FloatWidth; 3]");
-    expect(decl).toContain("pub fn name(&self) -> &'static str");
-    expect(decl).toContain("pub fn from_name(name: &UStr) -> Option<FloatWidth>");
-    expect(ops).toContain("for index in 0..3");
+    const decl = read("../../reference/rust/gen/src/boring/float_width.rs");
+    const ops = read("../../reference/rust/gen/src/boring/enum_queries_ops.rs");
+    expect(decl).toContain("pub fn __all_enums() -> Vec<Self>");
+    expect(decl).toContain("pub fn __enum_constructor_str(&self) -> &'static str");
+    expect(decl).toContain("pub fn all_variants() -> &'static [Self]");
+    expect(ops).toContain("for index in 0..count");
   });
 
   test("no generated target retains a Type static call", () => {

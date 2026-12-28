@@ -562,6 +562,25 @@ class RustVecOptPass {
 		return count;
 	}
 
+	static function isPureCapacityExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_):
+				true;
+			case EField(recv, _):
+				isPureCapacityExpr(recv);
+			case EUnary(_, inner):
+				isPureCapacityExpr(inner);
+			case EBinary(_, lhs, rhs):
+				isPureCapacityExpr(lhs) && isPureCapacityExpr(rhs);
+			case ECall(TCTMethod(recv, "len"), args) if (args.length == 0):
+				isPureCapacityExpr(recv);
+			case EExt(REDeref(inner) | RERef(_, inner) | REClone(inner)):
+				isPureCapacityExpr(inner);
+			case _:
+				false;
+		};
+	}
+
 	static function tryPromoteCapacity(
 		vecName:String,
 		nextStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
@@ -571,6 +590,8 @@ class RustVecOptPass {
 			case SForRange(_, start, end, inclusive, body, _):
 				if (!exprMentionsIdent(start, vecName)
 					&& !exprMentionsIdent(end, vecName)
+					&& isPureCapacityExpr(start)
+					&& isPureCapacityExpr(end)
 					&& bodyUnconditionallyPushesTo(body, vecName)) {
 					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(start)) {
 						end;
@@ -587,7 +608,7 @@ class RustVecOptPass {
 					tryPromoteNestedFlattenCapacity(vecName, start, end, body, span);
 				}
 			case SForIter(_, src, body, _):
-				if (!exprMentionsIdent(src, vecName) && bodyUnconditionallyPushesTo(body, vecName)) {
+				if (!exprMentionsIdent(src, vecName) && isPureCapacityExpr(src) && bodyUnconditionallyPushesTo(body, vecName)) {
 					CoreAst.mkExpr(ECall(TCTMethod(src, "len"), []), CoreAst.uint64Type(), span);
 				} else {
 					null;

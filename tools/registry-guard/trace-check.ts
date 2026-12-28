@@ -1,39 +1,39 @@
 #!/usr/bin/env bun
 /**
- * Shared-module consumption trace.
+ * Shared-pass consumption trace for brbr.
  *
- * Replaces the source-text backstop. The old check required a module name to
- * appear in a target compiler's source, which passes for a dead reference and
- * says nothing about a target that ships its own copy. This check compiles the
- * standard behavior test set to every target with `-D shared-module-trace`, and
- * the shared mechanisms record the caller of every public entry point that
- * actually runs. A module the registry expects but the trace never sees is a
- * bypass: the target produced that behavior without the shared implementation.
- *
- * The registry (SemanticPassRegistry.hx) is the only definition: the
- * compilation writes out/shared-module-consumers.json, and this runner asserts
- * exactly that table. Attribution at the direct caller is preserved in the
- * trace and reported as a warning when a module is only reached through
- * another shared mechanism, so a dead direct wrapper stays visible without
- * turning a consumed module red.
+ * Compiles `brbr.BrbrCli` from this checkout, emits the authoritative consumer
+ * table (`out/shared-module-consumers.json`) directly from
+ * `brbr.passes.CommonPasses.consumerRows()`, then runs `brbr` for every target
+ * with `-D shared-module-trace=<path>` and asserts that every expected
+ * `(pass, target)` pair executed during compilation.
  *
  * Usage: bun tools/registry-guard/trace-check.ts [target ...]
  *
  * Exit status: 0 every expected (module, target) pair appears in the trace;
- * 1 a trace is missing, a compile fails, or a module is absent; 2 setup error.
+ * 1 a trace is missing, a compile fails, or a pass is absent; 2 setup error.
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
-import { projectRootsLines } from "../roots-guard/project-roots";
 
 const repoRoot = resolve(import.meta.dir, "..", "..");
 const traceRoot = join(repoRoot, "out", "shared-module-trace");
 const consumersPath = join(repoRoot, "out", "shared-module-consumers.json");
+const brbrJsPath = join(traceRoot, "brbr.js");
 
 const ALL_TARGETS = ["dart", "kotlin", "rust", "swift", "ts"] as const;
 type Target = (typeof ALL_TARGETS)[number];
+
+/** Standard runtime defines each target backend expects when emitting. */
+const targetDefines: Record<Target, string[]> = {
+    dart: [],
+    kotlin: ["runtime-import=boring.runtime", "runtime-emit=runtime"],
+    rust: ["runtime-import=crate::runtime", "runtime-emit=runtime"],
+    swift: ["runtime-import=@boring/runtime", "runtime-emit=."],
+    ts: ["runtime-import=./runtime", "runtime-emit=."],
+};
 
 type ConsumerRow = { module: string; targets: string[] };
 type ConsumerTable = { modules: ConsumerRow[] };
@@ -47,15 +47,6 @@ for (const target of targets) {
     }
 }
 
-/** Output defines each target's hxmls read; the trace run writes beside out/. */
-const outputDefines: Record<Target, string[]> = {
-    dart: ["dart-output", "dart-test-output"],
-    kotlin: ["kotlin-output", "kotlin-test-output"],
-    rust: ["rust-output"],
-    swift: ["swift-output", "swift-test-output"],
-    ts: ["ts-output", "ts-test-output"],
-};
-
 /** One parsed trace: module -> set of calling classes. */
 type Trace = Map<string, Set<string>>;
 
@@ -64,9 +55,6 @@ type TargetRun = { trace: Trace; status: number };
 
 /** A registry row that did not appear in a target trace. */
 type MissingRow = { module: string; target: Target };
-
-/** A registry row that ran, but only from another shared mechanism. */
-type TransitiveRow = { module: string; target: Target; callers: string[] };
 
 function readTrace(path: string): Trace {
     const trace: Trace = new Map();
@@ -95,40 +83,78 @@ function firstTargetCaller(callers: Set<string> | undefined, target: Target): st
     return null;
 }
 
-/**
- * The trace test set is the target's own generation set, derived from
- * boring.json (the project's only copy): the sourceRoots classpaths, the
- * bundle's haxeArgs, its source set's module roots, and the derived output
- * defines. The one exclusion is tests.DriverPlanTests: it pulls in
- * driver.Config, whose StepOverride object literal the dart and swift
- * emitters reject on the current baseline, so keeping it would make the
- * settled targets and the unsettled ones incomparable. Deriving the lines
- * at read time keeps the test set from drifting from the generation entry.
- */
-function traceHxml(target: Target): string {
-    const lines = projectRootsLines(target)
-        .filter((line) => line.trim() !== "tests.DriverPlanTests");
-    const dir = join(traceRoot, target);
-    mkdirSync(dir, { recursive: true });
-    const path = join(dir, "trace.hxml");
-    writeFileSync(path, lines.join(String.fromCharCode(10)));
-    return path;
+function compileBrbrCli(): void {
+    mkdirSync(traceRoot, { recursive: true });
+    process.stdout.write("trace-check: building brbr.BrbrCli ... ");
+    const result = spawnSync(
+        "haxe",
+        [
+            "-cp", join(repoRoot, "packages/bir/src"),
+            "-cp", join(repoRoot, "packages/brbr/src"),
+            "-main", "brbr.BrbrCli",
+            "-js", brbrJsPath,
+        ],
+        { cwd: repoRoot, encoding: "utf8" },
+    );
+    if ((result.status ?? 1) !== 0) {
+        process.stdout.write("FAILED\n");
+        console.error(((result.stdout ?? "") + (result.stderr ?? "")).trim());
+        process.exit(2);
+    }
+    process.stdout.write("ok\n");
+}
+
+function emitConsumersTable(): void {
+    rmSync(consumersPath, { force: true });
+    const result = spawnSync("node", [brbrJsPath, "--emit-consumers", consumersPath], {
+        cwd: repoRoot,
+        encoding: "utf8",
+    });
+    if ((result.status ?? 1) !== 0 || !existsSync(consumersPath)) {
+        console.error("trace-check: failed to emit " + consumersPath);
+        console.error(((result.stdout ?? "") + (result.stderr ?? "")).trim());
+        process.exit(2);
+    }
+}
+
+function resolveBirInput(target: Target): string | null {
+    const candidates = [
+        join(repoRoot, "reference", target, `${target}.bir.jsonl`),
+        join(repoRoot, "reference", "ts", "ts.bir.jsonl"),
+    ];
+    for (const candidate of candidates) {
+        if (existsSync(candidate)) return candidate;
+    }
+    return null;
 }
 
 function runTarget(target: Target): TargetRun {
     const dir = join(traceRoot, target);
-    mkdirSync(dir, { recursive: true });
+    const outDir = join(dir, "gen");
+    mkdirSync(outDir, { recursive: true });
     const tracePath = join(dir, "trace.tsv");
     rmSync(tracePath, { force: true });
-    // The shared mechanisms must come from this checkout.
-    const args = ["-cp", join(repoRoot, "packages/brbr/src"), traceHxml(target)];
-    args.push("-D", "shared-module-trace=" + tracePath);
-    args.push("-D", "shared-module-trace-target=" + target);
-    for (const define of outputDefines[target]) {
-        args.push("-D", define + "=" + join(dir, "gen"));
+
+    const birInput = resolveBirInput(target);
+    if (birInput === null) {
+        console.error("trace-check: no BIR input found for " + target + " (run gen:all first)");
+        return { trace: new Map(), status: 1 };
     }
-    process.stdout.write("trace-check: compiling " + target + " ... ");
-    const result = spawnSync("haxe", args, { cwd: repoRoot, encoding: "utf8" });
+
+    process.stdout.write("trace-check: tracing " + target + " ... ");
+    const result = spawnSync(
+        "node",
+        [
+            brbrJsPath,
+            "--bir", birInput,
+            "--target", target,
+            "--out-dir", outDir,
+            "-D", "shared-module-trace=" + tracePath,
+            "-D", "shared-module-trace-target=" + target,
+            ...targetDefines[target].flatMap((d) => ["-D", d]),
+        ],
+        { cwd: repoRoot, encoding: "utf8" },
+    );
     const status = result.status ?? 1;
     if (status !== 0) {
         process.stdout.write("FAILED (" + status + ")\n");
@@ -141,11 +167,8 @@ function runTarget(target: Target): TargetRun {
     return { trace: readTrace(tracePath), status };
 }
 
-if (!existsSync(consumersPath)) {
-    // The table is emitted by any compile that runs Intercept.run. The first
-    // trace compile writes it; a stale/absent file is retried after the runs.
-    rmSync(consumersPath, { force: true });
-}
+compileBrbrCli();
+emitConsumersTable();
 
 const traces = new Map<Target, Trace>();
 let failed = false;
@@ -160,16 +183,13 @@ try {
     table = JSON.parse(readFileSync(consumersPath, "utf8")) as ConsumerTable;
 } catch (error) {
     console.error("trace-check: cannot read " + consumersPath + ": " + error);
-    console.error("trace-check: run a traced compile so Intercept.run emits the consumer table");
     process.exit(2);
 }
 
-/** Expected modules per target, inverted from the registry. */
 const expected = new Map<Target, Set<string>>();
 for (const target of targets) expected.set(target, new Set());
 
 const missing: MissingRow[] = [];
-const transitiveOnly: TransitiveRow[] = [];
 
 for (const row of table.modules) {
     for (const rawTarget of row.targets) {
@@ -177,12 +197,8 @@ for (const row of table.modules) {
         const target = rawTarget as Target;
         expected.get(target)?.add(row.module);
         const callers = traces.get(target)?.get(row.module);
-        if (callers === undefined) {
+        if (callers === undefined || firstTargetCaller(callers, target) === null) {
             missing.push({ module: row.module, target });
-            continue;
-        }
-        if (firstTargetCaller(callers, target) === null) {
-            transitiveOnly.push({ module: row.module, target, callers: [...callers].sort() });
         }
     }
 }
@@ -197,38 +213,18 @@ for (const row of table.modules) {
         if (!expected.get(target)?.has(row.module)) return "-".padStart(8);
         const callers = traces.get(target)?.get(row.module);
         if (callers === undefined) return "MISSING".padStart(8);
-        return (firstTargetCaller(callers, target) === null ? "via*" : "ok").padStart(8);
+        return (firstTargetCaller(callers, target) === null ? "MISSING" : "ok").padStart(8);
     });
     console.log([row.module.padEnd(width), ...cells].join(" "));
 }
 console.log("");
-console.log("ok = a " + targets.join("/") + "compiler.* class called the module directly");
-console.log("via* = the module ran, but only from another shared mechanism");
-console.log("- = the registry does not expect this module from the target");
-
-if (transitiveOnly.length > 0) {
-    console.log("");
-    console.log("transitive-only (consumed, no direct target caller):");
-    for (const item of transitiveOnly) {
-        console.log("  " + item.module + " @ " + item.target + " <- " + item.callers.join(", "));
-    }
-}
-
-const unexpected = [...traces].flatMap(([target, trace]) =>
-    [...trace.keys()]
-        .filter((module) => !expected.get(target)?.has(module))
-        .map((module) => ({ module, target })),
-);
-if (unexpected.length > 0) {
-    console.log("");
-    console.log("traced but not expected by the registry (informational):");
-    for (const item of unexpected) console.log("  " + item.module + " @ " + item.target);
-}
+console.log("ok = " + targets.join("/") + " pipeline executed the shared pass");
+console.log("- = the registry does not expect this pass for the target");
 
 if (missing.length > 0 || failed) {
     console.log("");
     for (const item of missing) {
-        console.error("trace-check: " + item.target + " never reached shared mechanism " + item.module);
+        console.error("trace-check: " + item.target + " never executed shared pass " + item.module);
     }
     process.exit(1);
 }

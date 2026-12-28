@@ -23,6 +23,7 @@ import bir.IrTypes.DeclMetaFlags;
 import bir.IrTypes.IrType;
 import bir.IrTypes.IrTypeParamInfo;
 import bir.IrTypes.IrTypeUtil;
+import brbr.ir.IrView;
 import brbr.passes.TestLoweringPass;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
@@ -103,6 +104,8 @@ class DartLowerControlAndDecl {
 				decls.push(lowerDataTable(st.table));
 			}
 		}
+		decls = brbr.targets.dart.passes.DartExtensionPass.applyToModuleDecls(mod, decls, ctx.view);
+		wrapExtensionTypeDecls(decls, mod, ctx);
 		return {
 			moduleName: mod.name,
 			outputPath: outputPath,
@@ -1199,6 +1202,13 @@ class DartLowerControlAndDecl {
 			}
 		}
 		var loweredCond = ctx.lowerExpr(cond);
+		if (isNullableIrType(cond.ty)) {
+			loweredCond = CoreAst.mkExpr(
+				EBinary(TBEq, loweredCond, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), span)),
+				CoreAst.boolType(),
+				span
+			);
+		}
 		if (isDoWhile) {
 			return SDoWhile(bodyStmts, loweredCond, span);
 		}
@@ -1269,6 +1279,8 @@ class DartLowerControlAndDecl {
 				var enumName = enumFullNameOf(enumExpr.ty);
 				var isResultEnum = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
 				if (enumName != null && (isResultEnum || (ctx.isSealedEnum != null && ctx.isSealedEnum(enumName)))) {
+					var isStringFsError = enumName == "std.FsError";
+					var coveredCtorIndices = new Array<Int>();
 					var dartArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
 					var i = 0;
 					while (i < cases.length) {
@@ -1323,8 +1335,13 @@ class DartLowerControlAndDecl {
 						} else {
 							"_";
 						};
+						if (ctorIdx != null && coveredCtorIndices.indexOf(ctorIdx) < 0) {
+							coveredCtorIndices.push(ctorIdx);
+						}
 						var pattern:TDartPattern = if (ctorName == "_") {
 							DPWildcard;
+						} else if (isStringFsError) {
+							DPLit(TLString(ctorName));
 						} else {
 							DPObject(null, ctorName, fieldBindings);
 						};
@@ -1367,8 +1384,11 @@ class DartLowerControlAndDecl {
 								null;
 							};
 							if (extraName != null) {
+								if (extraIdx != null && coveredCtorIndices.indexOf(extraIdx) < 0) {
+									coveredCtorIndices.push(extraIdx);
+								}
 								dartArms.push({
-									pattern: DPObject(null, extraName, []),
+									pattern: isStringFsError ? DPLit(TLString(extraName)) : DPObject(null, extraName, []),
 									guard: null,
 									body: armBody
 								});
@@ -1377,7 +1397,21 @@ class DartLowerControlAndDecl {
 						}
 						i = i + 1;
 					}
-					return SExt(DSSwitchPattern(ctx.lowerExpr(enumExpr), dartArms, loweredDefault));
+					var effectiveDefault = loweredDefault;
+					if (!isResultEnum && !isStringFsError && ctx.lookupEnumCtor != null) {
+						var totalCtors = 0;
+						while (ctx.lookupEnumCtor(enumName, totalCtors) != null) {
+							totalCtors = totalCtors + 1;
+						}
+						if (totalCtors > 0 && coveredCtorIndices.length >= totalCtors) {
+							effectiveDefault = null;
+							dartArms = dartArms.filter(function(a) return !a.pattern.match(DPWildcard));
+						}
+					}
+					if (isStringFsError && effectiveDefault == null && returnLast) {
+						effectiveDefault = [SReturn(CoreAst.mkExpr(ELit(TLString("Other")), CoreAst.stringType(), subject.span), subject.span)];
+					}
+					return SExt(DSSwitchPattern(ctx.lowerExpr(enumExpr), dartArms, effectiveDefault));
 				}
 			case _:
 		}
@@ -1611,6 +1645,7 @@ class DartLowerControlAndDecl {
 				}
 			case _:
 		}
+		bodyStmts = wrapBoringThrownErrIfNeeded(bodyStmts, retTy, span);
 		return CoreAst.mkExpr(
 			ELambda(params, retTy, TLBBlock(bodyStmts)),
 			ctx.lowerType(exprTy),
@@ -1690,6 +1725,9 @@ class DartLowerControlAndDecl {
 		}
 		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVPrivate : TVPublic;
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
+		if (DartLowerType.isValueTypeAbstract(abs)) {
+			return [DExt(DDExtensionType(abs.name, typeParams, "value", ctx.lowerType(abs.underlying), []))];
+		}
 		return [DTypeAlias(abs.name, vis, typeParams, ctx.lowerType(abs.underlying), abs.span)];
 	}
 
@@ -1820,30 +1858,8 @@ class DartLowerControlAndDecl {
 			retTy = alignReturnedInoutFnType(retTy, body);
 			body = rewriteErrReturnsInBlockExprSwitches(body);
 		}
-		if (body != null && stmtsUseBoringThrownErr(body)) {
-			var errTy:Null<TType<DartTyExt>> = switch (retTy) {
-				case TTyResult(_, e):
-					e;
-				case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
-					args[1];
-				case _: null;
-			};
-			if (errTy != null) {
-				var exIdent = CoreAst.mkExpr(EIdent("__boring_ex"), CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []), f.span);
-				var payload = CoreAst.mkExpr(EField(exIdent, "payload"), errTy, f.span);
-				var castPayload = CoreAst.mkExpr(ECast(payload, errTy, TCDowncast), errTy, f.span);
-				var retErr = CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), [castPayload]), retTy, f.span);
-				body = [
-					STryCatch(
-						body,
-						"__boring_ex",
-						CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []),
-						[SReturn(retErr, f.span)],
-						null,
-						f.span
-					)
-				];
-			}
+		if (body != null) {
+			body = wrapBoringThrownErrIfNeeded(body, retTy, f.span);
 		}
 		return {
 			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : (f.name == "new" ? "new_" : f.name),
@@ -2068,6 +2084,7 @@ class DartLowerControlAndDecl {
 		};
 		var retIsFloat = switch (retTy) {
 			case TTyFloat(_, _): true;
+			case TTyNullable(TTyFloat(_, _)): true;
 			case _: false;
 		};
 		var valIsNullable = switch (val.ty) {
@@ -2092,7 +2109,7 @@ class DartLowerControlAndDecl {
 		if (retIsFloat && valIsInt) {
 			return CoreAst.mkExpr(ECall(TCTMethod(val, "toDouble"), []), retTy, val.span);
 		}
-		if (retIsFloat) {
+		if (retIsFloat || !retIsNullable) {
 			switch (val.kind) {
 				case ECond(c, t, el):
 					var nt = coerceReturnExpr(t, retTy);
@@ -2100,6 +2117,54 @@ class DartLowerControlAndDecl {
 					if (nt != t || ne != el) {
 						return CoreAst.mkExpr(ECond(c, nt, ne), retTy, val.span);
 					}
+				case EBlockExpr(bstmts, null) if (!retIsNullable && bstmts.length > 0):
+					var isResultRet = switch (retTy) {
+						case TTyResult(_, _) | TTyNamed(_, "BoringResult", _): true;
+						case _: false;
+					};
+					var lastSt = bstmts[bstmts.length - 1];
+					var needsThrow = switch (lastSt) {
+						case SIf(_, _, _, _): true;
+						case _: false;
+					};
+					if (needsThrow) {
+						var newB = bstmts.copy();
+						var errExpr = CoreAst.mkExpr(
+							ECall(TCTNew("StateError", []), [CoreAst.mkExpr(ELit(TLString("unreachable")), CoreAst.stringType(), val.span)]),
+							CoreAst.voidType(),
+							val.span
+						);
+						newB.push(SThrow(errExpr, val.span));
+						val = CoreAst.mkExpr(EBlockExpr(newB, null), retTy, val.span);
+					}
+					if (isResultRet) {
+						return CoreAst.mkExpr(ECast(val, retTy, TCDowncast), retTy, val.span);
+					}
+					if (needsThrow) {
+						return val;
+					}
+				case EBlockExpr(bstmts, btail) if (!retIsNullable && btail != null && btail.kind.match(ELit(TLNull))):
+					var newB = bstmts.copy();
+					if (newB.length > 0) {
+						switch (newB[newB.length - 1]) {
+							case SIf(ic, itb, ieb, isp) if (itb.length > 0):
+								var nt = itb.copy();
+								switch (nt[nt.length - 1]) {
+									case SExpr(e, esp):
+										nt[nt.length - 1] = SReturn(e, esp);
+										newB[newB.length - 1] = SIf(ic, nt, ieb, isp);
+									case _:
+								}
+							case _:
+						}
+					}
+					var errExpr = CoreAst.mkExpr(
+						ECall(TCTNew("StateError", []), [CoreAst.mkExpr(ELit(TLString("unreachable")), CoreAst.stringType(), val.span)]),
+						CoreAst.voidType(),
+						val.span
+					);
+					newB.push(SThrow(errExpr, val.span));
+					return CoreAst.mkExpr(EBlockExpr(newB, null), retTy, val.span);
 				case _:
 			}
 		}
@@ -2127,6 +2192,9 @@ class DartLowerControlAndDecl {
 					SForRange(item, s, e, inc, coerceReturnsInStmts(b, retTy), sp);
 				case SBlock(inner, sp):
 					SBlock(coerceReturnsInStmts(inner, retTy), sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var newArms = [for (arm in arms) {pattern: arm.pattern, guard: arm.guard, body: coerceReturnsInStmts(arm.body, retTy)}];
+					SExt(DSSwitchPattern(subj, newArms, def != null ? coerceReturnsInStmts(def, retTy) : null));
 				case STryCatch(tb, cn, ct, cb, fb, sp):
 					STryCatch(
 						coerceReturnsInStmts(tb, retTy),
@@ -2444,6 +2512,36 @@ class DartLowerControlAndDecl {
 		}
 	}
 
+	static function wrapBoringThrownErrIfNeeded(
+		body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		retTy:TType<DartTyExt>,
+		span:Null<IrSpan>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		if (!stmtsUseBoringThrownErr(body)) return body;
+		var errTy:Null<TType<DartTyExt>> = switch (retTy) {
+			case TTyResult(_, e):
+				e;
+			case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2):
+				args[1];
+			case _: null;
+		};
+		if (errTy == null) return body;
+		var exIdent = CoreAst.mkExpr(EIdent("__boring_ex"), CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []), span);
+		var payload = CoreAst.mkExpr(EField(exIdent, "payload"), errTy, span);
+		var castPayload = CoreAst.mkExpr(ECast(payload, errTy, TCDowncast), errTy, span);
+		var retErr = CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "BoringErr"), [castPayload]), retTy, span);
+		return [
+			STryCatch(
+				body,
+				"__boring_ex",
+				CoreAst.namedType("runtime.BoringThrownErr", "runtime.BoringThrownErr", []),
+				[SReturn(retErr, span)],
+				null,
+				span
+			)
+		];
+	}
+
 	static function exprUsesBoringThrownErr(e:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
 		if (e == null) return false;
 		return switch (e.kind) {
@@ -2478,11 +2576,9 @@ class DartLowerControlAndDecl {
 			case EField(recv, _): exprUsesBoringThrownErr(recv);
 			case EIndex(recv, idx): exprUsesBoringThrownErr(recv) || exprUsesBoringThrownErr(idx);
 			case ECond(c, t, el): exprUsesBoringThrownErr(c) || exprUsesBoringThrownErr(t) || exprUsesBoringThrownErr(el);
-			case ELambda(_, _, lbody):
-				switch (lbody) {
-					case TLBBlock(stmts): stmtsUseBoringThrownErr(stmts);
-					case TLBExpr(inner): exprUsesBoringThrownErr(inner);
-				}
+			case ELambda(_, _, _):
+				// A closure owns its own BoringThrownErr catch boundary when returning BoringResult.
+				false;
 			case EExt(ext):
 				switch (ext) {
 					case DENullAssert(inner) | DEIsCheck(inner, _, _) | DEConditionalAccess(inner, _) | DEConstLit(inner):
@@ -3402,19 +3498,82 @@ class DartLowerControlAndDecl {
 		return s.charAt(0).toUpperCase() + s.substr(1);
 	}
 
+	static function findRecordFieldTypesByShortName(
+		shortTyName:String,
+		view:Null<brbr.ir.IrView>
+	):Null<Array<{name:String, targetName:String}>> {
+		if (view == null || view.program == null) {
+			return null;
+		}
+		for (mod in view.program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDTypedef(td) if (td.name == shortTyName || shortName(td.fullName) == shortTyName):
+						var cur:Null<IrType> = td.target;
+						var guard = 0;
+						while (cur != null && guard < 8) {
+							guard = guard + 1;
+							switch (cur) {
+								case TNull(inner) | TTypeRef(inner): cur = inner;
+								case TTypedef(_, _, _, inner): cur = inner;
+								case TAnon(_, afs):
+									var out = new Array<{name:String, targetName:String}>();
+									for (af in afs) {
+										var fCur:Null<IrType> = af.ty;
+										var fg = 0;
+										while (fCur != null && fg < 4) {
+											fg = fg + 1;
+											switch (fCur) {
+												case TNull(inner) | TTypeRef(inner): fCur = inner;
+												case TTypedef(_, ffn, _, _):
+													out.push({name: af.name, targetName: shortName(ffn)});
+													fCur = null;
+												case _:
+													fCur = null;
+											}
+										}
+									}
+									return out;
+								case _:
+									cur = null;
+							}
+						}
+					case _:
+				}
+			}
+		}
+		return null;
+	}
+
 	static function rewriteAnonStructInExpr(
 		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
-		targetName:String
+		targetName:String,
+		?view:brbr.ir.IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		if (StringTools.startsWith(targetName, "AnonStruct_")) {
 			return e;
 		}
 		return switch (e.kind) {
 			case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
-				CoreAst.mkExpr(ERecordLit(targetName, rfields), e.ty, e.span);
+				var ftList = findRecordFieldTypesByShortName(targetName, view);
+				var newFields = if (ftList != null) {
+					[for (rf in rfields) {
+						var nv = rf.value;
+						for (ft in ftList) {
+							if (ft.name == rf.name) {
+								nv = rewriteAnonStructInExpr(rf.value, ft.targetName, view);
+								break;
+							}
+						}
+						{name: rf.name, value: nv};
+					}];
+				} else {
+					rfields;
+				};
+				CoreAst.mkExpr(ERecordLit(targetName, newFields), e.ty, e.span);
 			case ECond(c, t, el):
-				var nt = rewriteAnonStructInExpr(t, targetName);
-				var nel = rewriteAnonStructInExpr(el, targetName);
+				var nt = rewriteAnonStructInExpr(t, targetName, view);
+				var nel = rewriteAnonStructInExpr(el, targetName, view);
 				(nt != t || nel != el) ? CoreAst.mkExpr(ECond(c, nt, nel), e.ty, e.span) : e;
 			case _: e;
 		};
@@ -3740,7 +3899,7 @@ class DartLowerControlAndDecl {
 							case _: null;
 						};
 						if (targetName != null) {
-							newInit = rewriteAnonStructInExpr(newInit, targetName);
+							newInit = rewriteAnonStructInExpr(newInit, targetName, view);
 						}
 						switch [newTy, newInit.kind] {
 							case [TTyArray(et, _), EArrayLit(elems)] if (elems.length >= 2):
@@ -3797,7 +3956,7 @@ class DartLowerControlAndDecl {
 							case _: null;
 						};
 						if (targetName != null) {
-							nr = rewriteAnonStructInExpr(nr, targetName);
+							nr = rewriteAnonStructInExpr(nr, targetName, view);
 						}
 					}
 					out.push(SAssign(lhs, op, nr, sp));
@@ -3915,6 +4074,695 @@ class DartLowerControlAndDecl {
 			}
 		}
 		return out;
+	}
+
+
+	static function extTypeInfo(
+		ty:Null<TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):Null<{shortName:String, fullName:String, fieldName:String, underlying:TType<DartTyExt>}> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNamed(fullName, shortName, _):
+				if (localExtTypes.exists(shortName)) {
+					var info = localExtTypes.get(shortName);
+					return {shortName: shortName, fullName: fullName, fieldName: info.fieldName, underlying: info.underlying};
+				}
+				if (view != null) {
+					var abs = view.getAbstract(fullName);
+					if (abs != null && DartLowerType.isValueTypeAbstract(abs)) {
+						var lt = new DartLowerType(view);
+						return {shortName: shortName, fullName: fullName, fieldName: "value", underlying: lt.lowerType(abs.underlying)};
+					}
+					if (shortName != fullName) {
+						var abs2 = view.getAbstract(shortName);
+						if (abs2 != null && DartLowerType.isValueTypeAbstract(abs2)) {
+							var lt2 = new DartLowerType(view);
+							return {shortName: shortName, fullName: shortName, fieldName: "value", underlying: lt2.lowerType(abs2.underlying)};
+						}
+					}
+				}
+				null;
+			case _: null;
+		};
+	}
+
+	static function unwrapNullableExtType(ty:Null<TType<DartTyExt>>):Null<TType<DartTyExt>> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNullable(inner): inner;
+			case _: ty;
+		};
+	}
+
+	static function isSameExtType(ty:Null<TType<DartTyExt>>, fullName:String, shortName:String):Bool {
+		if (ty == null) return false;
+		var u = unwrapNullableExtType(ty);
+		return switch (u) {
+			case TTyNamed(f, s, _):
+				s == shortName || f == fullName || f == shortName || s == fullName;
+			case _: false;
+		};
+	}
+
+	static function isInlinedExtCtorStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		tail:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>,
+		info:{shortName:String, fullName:String, fieldName:String, underlying:TType<DartTyExt>}
+	):Bool {
+		if (stmts.length == 0) return false;
+		var hasRawThisLocal = false;
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, ty, _, _, _) if (n == "this_" || n == "this"):
+					if (ty != null && !isSameExtType(ty, info.fullName, info.shortName)) {
+						hasRawThisLocal = true;
+					}
+				case _:
+			}
+		}
+		if (hasRawThisLocal) {
+			if (tail != null) {
+				switch (tail.kind) {
+					case EIdent(n) if (n == "this_" || n == "this"): return true;
+					case _:
+				}
+			}
+			var last = stmts[stmts.length - 1];
+			switch (last) {
+				case SReturn(val, _) if (val != null):
+					switch (val.kind) {
+						case EIdent(n) if (n == "this_" || n == "this"): return true;
+						case _:
+					}
+				case _:
+			}
+		}
+		if (tail == null) {
+			var last2 = stmts[stmts.length - 1];
+			switch (last2) {
+				case SBlock(inner, _):
+					return isInlinedExtCtorStmts(inner, null, info);
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function isInlinedExtCtorBlock(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		tail:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>,
+		info:{shortName:String, fullName:String, fieldName:String, underlying:TType<DartTyExt>}
+	):Bool {
+		return isInlinedExtCtorStmts(stmts, tail, info);
+	}
+
+	static function exprActualType(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		varTypes:Map<String, TType<DartTyExt>>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		?view:Null<IrView>
+	):Null<TType<DartTyExt>> {
+		return switch (expr.kind) {
+			case EIdent(n):
+				var vt = varTypes.get(n);
+				vt != null ? vt : expr.ty;
+			case EField(recv, fName):
+				switch (recv.kind) {
+					case EIdent(cls):
+						var sft = staticFieldTypes.get(cls + "." + fName);
+						if (sft != null) return sft;
+					case _:
+				}
+				if (view != null) {
+					var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes, view));
+					switch (recvTy) {
+						case TTyNamed(fullName, shortName, _):
+							var cls = view.getClass(fullName);
+							if (cls == null && shortName != fullName) cls = view.getClass(shortName);
+							if (cls != null) {
+								for (cf in cls.fields) {
+									if (cf.name == fName) {
+										var lt = new DartLowerType(view);
+										return lt.lowerType(cf.ty);
+									}
+								}
+							}
+						case _:
+					}
+				}
+				expr.ty;
+			case ECall(TCTStaticMethod(cls, fn), _):
+				var dot = cls.lastIndexOf(".");
+				var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
+				var rt = callRetTypes.get(cls + "." + fn);
+				if (rt == null && shortCls != cls) rt = callRetTypes.get(shortCls + "." + fn);
+				rt != null ? rt : expr.ty;
+			case ECall(TCTMethod(recv, fn), _):
+				var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes, view));
+				var rtM:Null<TType<DartTyExt>> = switch (recvTy) {
+					case TTyNamed(_, shortCls, _): callRetTypes.get(shortCls + "." + fn);
+					case _: null;
+				};
+				rtM != null ? rtM : expr.ty;
+			case ECall(TCTFreeFunc(fn, _), _):
+				var rt2 = callRetTypes.get(fn);
+				rt2 != null ? rt2 : expr.ty;
+			case _: expr.ty;
+		};
+	}
+
+	static function unwrapExtTypeExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		varTypes:Map<String, TType<DartTyExt>>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var ty = unwrapNullableExtType(exprActualType(expr, varTypes, staticFieldTypes, callRetTypes, view));
+		var info = extTypeInfo(ty, view, localExtTypes);
+		if (info == null) return expr;
+		return switch (expr.kind) {
+			case EField(_, fn) if (fn == info.fieldName): expr;
+			case EBlockExpr(stmts, tail) if (isInlinedExtCtorBlock(stmts, tail, info)): expr;
+			case _: CoreAst.mkExpr(EField(expr, info.fieldName), info.underlying, expr.span);
+		};
+	}
+
+	static function adaptExtTypeExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		expectedTy:Null<TType<DartTyExt>>,
+		varTypes:Map<String, TType<DartTyExt>>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		if (expectedTy == null) return expr;
+		var targetNonNull = unwrapNullableExtType(expectedTy);
+		var info = extTypeInfo(targetNonNull, view, localExtTypes);
+		if (info == null) {
+			// Check BoringResult<ExtType, E> payload wrapping.
+			switch [targetNonNull, expr.kind] {
+				case [TTyResult(okTy, errTy), ECall(TCTStaticMethod("runtime", variant), args)] if (args.length == 1 && (variant == "BoringOk" || variant == "BoringErr")):
+					var innerTarget = variant == "BoringOk" ? okTy : errTy;
+					var adapted = adaptExtTypeExpr(args[0], innerTarget, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					return adapted == args[0] ? expr : CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", variant), [adapted]), expr.ty, expr.span);
+				case [TTyNamed(nm, _, typeArgs), ECall(TCTStaticMethod("runtime", variant), args)] if (args.length == 1 && typeArgs.length == 2 && (nm == "BoringResult" || nm == "std.Result") && (variant == "BoringOk" || variant == "BoringErr")):
+					var innerTarget = variant == "BoringOk" ? typeArgs[0] : typeArgs[1];
+					var adapted = adaptExtTypeExpr(args[0], innerTarget, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					return adapted == args[0] ? expr : CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", variant), [adapted]), expr.ty, expr.span);
+				case _:
+			}
+			// If expected type is NOT an extension type, unwrap if actual expr IS an extension type.
+			var actualTy = unwrapNullableExtType(exprActualType(expr, varTypes, staticFieldTypes, callRetTypes, view));
+			var actualInfo = extTypeInfo(actualTy, view, localExtTypes);
+			if (actualInfo != null) {
+				var targetIsDynamicOrObject = switch (targetNonNull) {
+					case TTyParam(_): true;
+					case TTyNamed(_, s, _): s == "Object" || s == "dynamic";
+					case _: false;
+				};
+				if (!targetIsDynamicOrObject) {
+					return switch (expr.kind) {
+						case EField(_, fn) if (fn == actualInfo.fieldName): expr;
+						case EBlockExpr(stmts, tail) if (isInlinedExtCtorBlock(stmts, tail, actualInfo)): expr;
+						case _: CoreAst.mkExpr(EField(expr, actualInfo.fieldName), actualInfo.underlying, expr.span);
+					};
+				}
+			}
+			return expr;
+		}
+		// Expected type IS an extension type (or nullable extension type).
+		switch (expr.kind) {
+			case ELit(TLNull): return expr;
+			case ECall(TCTFreeFunc(fn, _), _) if (fn == info.shortName): return expr;
+			case ECall(TCTNew(tn, _), _) if (tn == info.shortName): return expr;
+			case EBlockExpr(stmts, tail):
+				if (isInlinedExtCtorBlock(stmts, tail, info)) {
+					return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+				}
+				if (tail != null) {
+					var adaptedTail = adaptExtTypeExpr(tail, expectedTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					if (adaptedTail != tail) {
+						return CoreAst.mkExpr(EBlockExpr(stmts, adaptedTail), targetNonNull, expr.span);
+					}
+				} else if (stmts.length > 0) {
+					switch (stmts[stmts.length - 1]) {
+						case SReturn(val, sp) if (val != null):
+							var adaptedVal = adaptExtTypeExpr(val, expectedTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+							if (adaptedVal != val) {
+								var nextStmts = stmts.copy();
+								nextStmts[nextStmts.length - 1] = SReturn(adaptedVal, sp);
+								return CoreAst.mkExpr(EBlockExpr(nextStmts, null), targetNonNull, expr.span);
+							}
+						case _:
+					}
+				}
+			case _:
+		}
+		var actualTy = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+		if (isSameExtType(actualTy, info.fullName, info.shortName)) {
+			return expr;
+		}
+		return CoreAst.mkExpr(ECall(TCTFreeFunc(info.shortName, null), [expr]), targetNonNull, expr.span);
+	}
+
+	static function isNumericExtOp(op:TBinOp):Bool {
+		return switch (op) {
+			case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBLt | TBLtEq | TBGt | TBGtEq: true;
+			case _: false;
+		};
+	}
+
+	static function rewriteExtTypeExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		varTypes:Map<String, TType<DartTyExt>>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callParamTypes:Map<String, Array<TType<DartTyExt>>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var nextKind = switch (expr.kind) {
+			case EUnary(op, inner):
+				var ri = rewriteExtTypeExpr(inner, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				if (op == TUNeg || op == TUPlus) {
+					ri = unwrapExtTypeExpr(ri, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+				}
+				EUnary(op, ri);
+			case EBinary(op, left, right):
+				var rl = rewriteExtTypeExpr(left, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				var rr = rewriteExtTypeExpr(right, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				if (isNumericExtOp(op)) {
+					rl = unwrapExtTypeExpr(rl, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					rr = unwrapExtTypeExpr(rr, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+				}
+				EBinary(op, rl, rr);
+			case ECall(target, args):
+				var nextTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(rewriteExtTypeExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), m);
+					case TCTClosure(callee): TCTClosure(rewriteExtTypeExpr(callee, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes));
+					case _: target;
+				};
+				var paramTys:Null<Array<TType<DartTyExt>>> = switch (target) {
+					case TCTStaticMethod(cls, fn):
+						var dot = cls.lastIndexOf(".");
+						var shortCls = dot >= 0 ? cls.substr(dot + 1) : cls;
+						var baseFn = StringTools.endsWith(fn, "_") ? fn.substr(0, fn.length - 1) : fn;
+						var pt = callParamTypes.get(cls + "." + fn);
+						if (pt == null && baseFn != fn) pt = callParamTypes.get(cls + "." + baseFn);
+						if (pt == null && shortCls != cls) pt = callParamTypes.get(shortCls + "." + fn);
+						if (pt == null && shortCls != cls && baseFn != fn) pt = callParamTypes.get(shortCls + "." + baseFn);
+						if (pt == null) pt = callParamTypes.get(shortCls + "_Impl_." + fn);
+						if (pt == null && baseFn != fn) pt = callParamTypes.get(shortCls + "_Impl_." + baseFn);
+						pt;
+					case TCTMethod(recv, fn):
+						var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+						switch (recvTy) {
+							case TTyNamed(_, shortCls, _):
+								var baseFn = StringTools.endsWith(fn, "_") ? fn.substr(0, fn.length - 1) : fn;
+								var pt = callParamTypes.get(shortCls + "." + fn);
+								if (pt == null && baseFn != fn) pt = callParamTypes.get(shortCls + "." + baseFn);
+								pt;
+							case _: null;
+						};
+					case TCTNew(cls, _):
+						var pt = callParamTypes.get(cls + ".new");
+						if (pt == null) {
+							var dot = cls.lastIndexOf(".");
+							if (dot >= 0) pt = callParamTypes.get(cls.substr(dot + 1) + ".new");
+						}
+						pt;
+					case TCTFreeFunc(fn, _): callParamTypes.get(fn);
+					case _: null;
+				};
+				var nextArgs = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				var ai = 0;
+				while (ai < args.length) {
+					var ra = rewriteExtTypeExpr(args[ai], varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+					if (paramTys != null && ai < paramTys.length) {
+						ra = adaptExtTypeExpr(ra, paramTys[ai], varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					}
+					nextArgs.push(ra);
+					ai = ai + 1;
+				}
+				ECall(nextTarget, nextArgs);
+
+			case EField(recv, name):
+				EField(rewriteExtTypeExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), name);
+			case EIndex(recv, idx):
+				EIndex(rewriteExtTypeExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), rewriteExtTypeExpr(idx, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes));
+			case ECond(c, t, e):
+				ECond(rewriteExtTypeExpr(c, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), rewriteExtTypeExpr(t, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), rewriteExtTypeExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes));
+			case EBlockExpr(stmts, tail):
+				var blockVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) blockVars.set(k, varTypes.get(k));
+				var nextStmts = [for (st in stmts) rewriteExtTypeStmt(st, null, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+				var nextTail = tail != null ? rewriteExtTypeExpr(tail, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes) : null;
+				EBlockExpr(nextStmts, nextTail);
+			case _:
+				expr.kind;
+		};
+		return {kind: nextKind, ty: expr.ty, span: expr.span};
+	}
+
+	static function rewriteExtTypeStmt(
+		stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>,
+		retTy:Null<TType<DartTyExt>>,
+		varTypes:Map<String, TType<DartTyExt>>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callParamTypes:Map<String, Array<TType<DartTyExt>>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
+		return switch (stmt) {
+			case SReturn(val, sp):
+				if (val == null) stmt else {
+					var rv = rewriteExtTypeExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+					if (retTy != null) rv = adaptExtTypeExpr(rv, retTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					SReturn(rv, sp);
+				}
+			case SLocal(name, ty, mut, init, sp):
+				var nextInit = if (init == null) null else {
+					var ri = rewriteExtTypeExpr(init, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+					if (ty != null) ri = adaptExtTypeExpr(ri, ty, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+					ri;
+				};
+				if (ty != null) varTypes.set(name, ty);
+				SLocal(name, ty, mut, nextInit, sp);
+			case SAssign(lhs, op, rhs, sp):
+				var rl = rewriteExtTypeExpr(lhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				var rr = rewriteExtTypeExpr(rhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				var lhsTy = exprActualType(rl, varTypes, staticFieldTypes, callRetTypes);
+				if (lhsTy != null) rr = adaptExtTypeExpr(rr, lhsTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+				SAssign(rl, op, rr, sp);
+			case SExpr(e, sp):
+				SExpr(rewriteExtTypeExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), sp);
+			case SBlock(stmts, sp):
+				SBlock([for (st in stmts) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)], sp);
+			case STryCatch(tryBody, catchName, catchTy, catchBody, finallyBody, sp):
+				var tryVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) tryVars.set(k, varTypes.get(k));
+				var nextTry = [for (st in tryBody) rewriteExtTypeStmt(st, retTy, tryVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+				var catchVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) catchVars.set(k, varTypes.get(k));
+				if (catchName != null && catchTy != null) catchVars.set(catchName, catchTy);
+				var nextCatch = [for (st in catchBody) rewriteExtTypeStmt(st, retTy, catchVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+				var nextFinally = finallyBody != null ? [for (st in finallyBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				STryCatch(nextTry, catchName, catchTy, nextCatch, nextFinally, sp);
+			case SIf(cond, tBody, eBody, sp):
+				SIf(
+					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+					[for (st in tBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					eBody != null ? [for (st in eBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null,
+					sp
+				);
+			case SWhile(cond, body, sp):
+				SWhile(
+					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					sp
+				);
+			case SForIter(n, it, body, sp):
+				SForIter(
+					n,
+					rewriteExtTypeExpr(it, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					sp
+				);
+			case SExt(DSSwitchPattern(subj, arms, def)):
+				var rs = rewriteExtTypeExpr(subj, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				var nextArms = [];
+				for (arm in arms) {
+					var armVars = new Map<String, TType<DartTyExt>>();
+					for (k in varTypes.keys()) armVars.set(k, varTypes.get(k));
+					switch [unwrapNullableExtType(subj.ty), arm.pattern] {
+						case [TTyResult(okTy, _), DPObject(_, "BoringOk", fields)]:
+							for (fld in fields) {
+								switch (fld.pattern) {
+									case DPBind(bName, _): armVars.set(bName, okTy);
+									case _:
+								}
+							}
+						case [TTyResult(_, errTy), DPObject(_, "BoringErr", fields)]:
+							for (fld in fields) {
+								switch (fld.pattern) {
+									case DPBind(bName, _): armVars.set(bName, errTy);
+									case _:
+								}
+							}
+						case _:
+					}
+					nextArms.push({
+						pattern: arm.pattern,
+						guard: arm.guard != null ? rewriteExtTypeExpr(arm.guard, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes) : null,
+						body: [for (st in arm.body) rewriteExtTypeStmt(st, retTy, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]
+					});
+				}
+				var nextDef = def != null ? [for (st in def) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				SExt(DSSwitchPattern(rs, nextArms, nextDef));
+			case _:
+				stmt;
+		};
+	}
+
+	static function rewriteExtTypeFunc(
+		fn:TFunc<DartStmtExt, DartExprExt, DartTyExt>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callParamTypes:Map<String, Array<TType<DartTyExt>>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):TFunc<DartStmtExt, DartExprExt, DartTyExt> {
+		if (fn.body == null) return fn;
+		var varTypes = new Map<String, TType<DartTyExt>>();
+		for (p in fn.params) {
+			varTypes.set(p.name, p.ty);
+		}
+		var nextBody = [for (st in fn.body) rewriteExtTypeStmt(st, fn.retType, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: nextBody,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function rewriteExtTypeField(
+		f:TField<DartStmtExt, DartExprExt, DartTyExt>,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callParamTypes:Map<String, Array<TType<DartTyExt>>>,
+		callRetTypes:Map<String, TType<DartTyExt>>,
+		view:Null<IrView>,
+		localExtTypes:Map<String, {fieldName:String, underlying:TType<DartTyExt>}>
+	):TField<DartStmtExt, DartExprExt, DartTyExt> {
+		if (f.init == null) return f;
+		var varTypes = new Map<String, TType<DartTyExt>>();
+		var ri = rewriteExtTypeExpr(f.init, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+		ri = adaptExtTypeExpr(ri, f.ty, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
+		return {
+			name: f.name,
+			visibility: f.visibility,
+			mutability: f.mutability,
+			isStatic: f.isStatic,
+			ty: f.ty,
+			init: ri,
+			span: f.span
+		};
+	}
+
+	static function registerModuleSignatures(
+		mod:IrModule,
+		view:IrView,
+		ctx:DartLowerCtx,
+		staticFieldTypes:Map<String, TType<DartTyExt>>,
+		callParamTypes:Map<String, Array<TType<DartTyExt>>>,
+		callRetTypes:Map<String, TType<DartTyExt>>
+	):Void {
+		for (decl in mod.decls) {
+			switch (decl) {
+				case IDClass(cls):
+					if (cls.ctor != null) {
+						switch (cls.ctor.kind) {
+							case IFKMethod(fn):
+								if (fn.args.length > 0 || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+									callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+								} else {
+									callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
+								}
+							case _:
+						}
+					} else if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+						callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
+					}
+					for (mf in cls.fields) {
+						switch (mf.kind) {
+							case IFKMethod(fn):
+								var mKey = cls.name + "." + mf.name;
+								callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
+								callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
+							case _:
+						}
+					}
+					for (sf in cls.statics) {
+						switch (sf.kind) {
+							case IFKVar(_, _):
+								staticFieldTypes.set(cls.name + "." + sf.name, ctx.lowerType(sf.ty));
+							case IFKMethod(fn):
+								var key = cls.name + "." + sf.name;
+								callParamTypes.set(key, [for (p in fn.args) ctx.lowerType(p.ty)]);
+								callRetTypes.set(key, ctx.lowerType(fn.retTy));
+								// Dart escapes toString -> toString_
+								if (sf.name == "toString") {
+									callParamTypes.set(cls.name + ".toString_", [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(cls.name + ".toString_", ctx.lowerType(fn.retTy));
+								}
+						}
+					}
+				case _:
+			}
+		}
+	}
+
+	static function wrapExtensionTypeDecls(
+		decls:Array<TDecl<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>,
+		mod:IrModule,
+		ctx:DartLowerCtx
+	):Void {
+		var view = ctx.view;
+		var localExtTypes = new Map<String, {fieldName:String, underlying:TType<DartTyExt>}>();
+		var staticFieldTypes = new Map<String, TType<DartTyExt>>();
+		var callParamTypes = new Map<String, Array<TType<DartTyExt>>>();
+		var callRetTypes = new Map<String, TType<DartTyExt>>();
+		for (d in decls) {
+			switch (d) {
+				case DExt(DDExtensionType(extName, _, extField, extUnder, _)):
+					localExtTypes.set(extName, {fieldName: extField, underlying: extUnder});
+				case DClass(cs):
+					if (cs.ctor != null) {
+						callParamTypes.set(cs.name + ".new", [for (p in cs.ctor.params) p.ty]);
+					}
+					for (m in cs.methods) {
+						var mKey = cs.name + "." + m.name;
+						callParamTypes.set(mKey, [for (p in m.params) p.ty]);
+						callRetTypes.set(mKey, m.retType);
+					}
+					for (sf in cs.statics) {
+						staticFieldTypes.set(cs.name + "." + sf.name, sf.ty);
+					}
+					for (sm in cs.staticMethods) {
+						var key = cs.name + "." + sm.name;
+						callParamTypes.set(key, [for (p in sm.params) p.ty]);
+						callRetTypes.set(key, sm.retType);
+						if (sm.name == "toString") {
+							callParamTypes.set(cs.name + ".toString_", [for (p in sm.params) p.ty]);
+							callRetTypes.set(cs.name + ".toString_", sm.retType);
+						}
+					}
+				case DFunc(fn):
+					callParamTypes.set(fn.name, [for (p in fn.params) p.ty]);
+					callRetTypes.set(fn.name, fn.retType);
+				case _:
+			}
+		}
+		if (view != null) {
+			for (imp in mod.imports) {
+				var impMod = view.getModule(imp);
+				if (impMod != null) {
+					registerModuleSignatures(impMod, view, ctx, staticFieldTypes, callParamTypes, callRetTypes);
+				}
+			}
+			for (entry in view.allDeclsInOrder()) {
+				var cls = view.getClass(entry.fullName);
+				if (cls != null) {
+					if (!callParamTypes.exists(cls.name + ".new")) {
+						if (cls.ctor != null) {
+							switch (cls.ctor.kind) {
+								case IFKMethod(fn):
+									if (fn.args.length > 0 || !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+										callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+									} else {
+										callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
+									}
+								case _:
+							}
+						} else if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)) {
+							callParamTypes.set(cls.name + ".new", [for (cf in cls.fields) ctx.lowerType(cf.ty)]);
+						}
+					}
+					for (mf in cls.fields) {
+						switch (mf.kind) {
+							case IFKMethod(fn):
+								var mKey = cls.name + "." + mf.name;
+								if (!callParamTypes.exists(mKey)) {
+									callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
+								}
+							case _:
+						}
+					}
+					for (sf in cls.statics) {
+						switch (sf.kind) {
+							case IFKVar(_, _):
+								if (!staticFieldTypes.exists(cls.name + "." + sf.name)) {
+									staticFieldTypes.set(cls.name + "." + sf.name, ctx.lowerType(sf.ty));
+								}
+							case IFKMethod(fn):
+								var key = cls.name + "." + sf.name;
+								if (!callParamTypes.exists(key)) {
+									callParamTypes.set(key, [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(key, ctx.lowerType(fn.retTy));
+								}
+								if (sf.name == "toString" && !callParamTypes.exists(cls.name + ".toString_")) {
+									callParamTypes.set(cls.name + ".toString_", [for (p in fn.args) ctx.lowerType(p.ty)]);
+									callRetTypes.set(cls.name + ".toString_", ctx.lowerType(fn.retTy));
+								}
+						}
+					}
+				}
+			}
+		}
+		var i = 0;
+		while (i < decls.length) {
+			decls[i] = switch (decls[i]) {
+				case DExt(DDExtensionType(extName, extTp, extField, extUnder, extMethods)):
+					DExt(DDExtensionType(extName, extTp, extField, extUnder, [for (m in extMethods) rewriteExtTypeFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]));
+				case DClass(cs):
+					DClass({
+						fullName: cs.fullName,
+						name: cs.name,
+						visibility: cs.visibility,
+						isValueType: cs.isValueType,
+						isDataClass: cs.isDataClass,
+						isFinal: cs.isFinal,
+						typeParams: cs.typeParams,
+						superType: cs.superType,
+						interfaces: cs.interfaces,
+						ctor: cs.ctor != null ? rewriteExtTypeFunc(cs.ctor, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes) : null,
+						fields: [for (f in cs.fields) rewriteExtTypeField(f, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+						methods: [for (m in cs.methods) rewriteExtTypeFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+						statics: [for (f in cs.statics) rewriteExtTypeField(f, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+						staticMethods: [for (m in cs.staticMethods) rewriteExtTypeFunc(m, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+						span: cs.span
+					});
+				case DFunc(fn):
+					DFunc(rewriteExtTypeFunc(fn, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes));
+				case other:
+					other;
+			};
+			i = i + 1;
+		}
 	}
 
 	public static function seqEqualsSource():String {

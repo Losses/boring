@@ -27,6 +27,7 @@ import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
 import brbr.targets.rust.passes.RustSharedCapturePass;
 import brbr.targets.rust.passes.RustSharedCellPass;
+import brbr.targets.rust.passes.RustSharedLocalPass;
 import brbr.targets.rust.passes.RustVecOptPass;
 
 /**
@@ -37,11 +38,12 @@ class RustAstPipeline {
 	public static function lowerProgram(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (mod in view.program.modules) {
-			files.push(lowerModule(mod, view, ownership, plan));
+			files.push(lowerModule(mod, view, ownership, plan, useF32));
 		}
 		return {
 			target: TTRust,
@@ -58,11 +60,12 @@ class RustAstPipeline {
 		mod:IrModule,
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var prevBeepMode = RustLowerType.activeBeepFloatRoleMode;
 		RustLowerType.activeBeepFloatRoleMode = isBeepModule(mod, view != null ? view.program : null);
-		var ctx = buildDeclCtx(view, ownership);
+		var ctx = buildDeclCtx(view, ownership, useF32);
 		var file = RustLowerDecl.lowerModuleWithPlan(mod, plan, ctx);
 		RustLowerType.activeBeepFloatRoleMode = prevBeepMode;
 		return file;
@@ -168,6 +171,7 @@ class RustAstPipeline {
 		p = RustSharedCellPass.run(p);
 		p = RustImmutableRcPass.run(p);
 		p = RustSharedCapturePass.run(p);
+		p = RustSharedLocalPass.run(p);
 		return p;
 	}
 
@@ -195,9 +199,10 @@ class RustAstPipeline {
 
 	public static function buildDeclCtx(
 		view:IrView,
-		ownership:SymbolOwnershipTable
+		ownership:SymbolOwnershipTable,
+		useF32:Bool = false
 	):RustLowerDeclCtx {
-		var typeLowerer = new RustLowerType(view, ownership);
+		var typeLowerer = new RustLowerType(view, ownership, useF32);
 		var mutableStatics = collectMutableStaticVars(view);
 		var lowerTypeFn:Null<IrType>->TType<RustTyExt> = function(t:Null<IrType>):TType<RustTyExt> {
 			return typeLowerer.lowerType(t, false);
@@ -501,7 +506,7 @@ class RustAstPipeline {
 								CoreAst.int32Type(),
 								e.span
 							);
-						case TTyNullable(_):
+						case TTyNullable(_) if (!(switch (inner.ty) { case TNull(TEnum(_, _)): true; case _: false; })):
 							CoreAst.mkExpr(
 								EExt(REMatchArm(loweredInner, [
 									{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), e.span)},
@@ -513,6 +518,7 @@ class RustAstPipeline {
 						case _:
 							var enDeclIdx = switch (inner.ty) {
 								case TEnum(efn, _): view.getEnum(efn);
+								case TNull(TEnum(efn, _)): view.getEnum(efn);
 								case _: null;
 							};
 							if (enDeclIdx != null && enDeclIdx.ctors.length > 0) {
@@ -652,6 +658,38 @@ class RustAstPipeline {
 			isOrdType: isOrdTypeFn,
 			isHashWithFloatBits: isHashWithFloatBitsFn,
 			resolveHashFieldTy: resolveHashFieldTyFn,
+			getSuperFields: function(classFullName:String):Array<bir.IrAst.IrField> {
+				var out:Array<bir.IrAst.IrField> = [];
+				var seen = new Map<String, Bool>();
+				var selfCls = view.getClass(classFullName);
+				if (selfCls == null) return out;
+				for (f in selfCls.fields) seen.set(f.name, true);
+				var curSuper:Null<String> = switch (selfCls.superClass) {
+					case TClass(sfn, _): sfn;
+					case _: null;
+				};
+				var depth = 0;
+				while (curSuper != null && depth < 16) {
+					var sc = view.getClass(curSuper);
+					if (sc == null) break;
+					for (sf in sc.fields) {
+						if (!sf.isExtern && !seen.exists(sf.name)) {
+							switch (sf.kind) {
+								case IFKVar(_, _):
+									seen.set(sf.name, true);
+									out.push(sf);
+								case IFKMethod(_):
+							}
+						}
+					}
+					curSuper = switch (sc.superClass) {
+						case TClass(sfn, _): sfn;
+						case _: null;
+					};
+					depth++;
+				}
+				return out;
+			},
 			getSuperMethods: function(classFullName:String):Array<bir.IrAst.IrField> {
 				var out:Array<bir.IrAst.IrField> = [];
 				var seen = new Map<String, Bool>();
@@ -689,6 +727,9 @@ class RustAstPipeline {
 					depth = depth + 1;
 				}
 				return out;
+			},
+			isHandleClassType: function(t:Null<IrType>):Bool {
+				return t != null && brbr.targets.rust.RustCompiler.isHandleClassStaticType(t, view.symtab);
 			}
 		};
 	}
@@ -771,9 +812,9 @@ class RustAstPipeline {
 				var mask = 0;
 				var ai = 0;
 				while (ai < args.length && ai < 31) {
-					var a:Dynamic = args[ai];
-					var isInoutArg = (Reflect.field(a, "isInout") == true)
-						|| (Reflect.field(a, "ownership") == bir.IrTypes.OwnershipKind.OKInout);
+					var a = args[ai];
+					var isInoutArg = (a.isInout == true)
+						|| (a.ownership == bir.IrTypes.OwnershipKind.OKInout);
 					if (isInoutArg) {
 						mask = mask | (1 << ai);
 					}
@@ -1106,6 +1147,15 @@ class RustAstPipeline {
 				}
 			case TTypedef(_, _, params, target):
 				params.length == 0 && isOrdIrType(target, view, visiting);
+			case TAnon(_, anonFields):
+				var aOrd = anonFields.length > 0;
+				for (af in anonFields) {
+					if (!isOrdIrType(af.ty, view, visiting)) {
+						aOrd = false;
+						break;
+					}
+				}
+				aOrd;
 			case TClass(fullName, params):
 				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isOrdIrType(params[0], view, visiting);
@@ -1274,7 +1324,7 @@ class RustAstPipeline {
 							switch (sf.kind) {
 								case IFKVar(isFinal, isConst):
 									if (!sf.isFinal && !isFinal && !isConst) {
-										var key = (cls.name + "_" + sf.name).toUpperCase();
+										var key = RustImports.toScreamingSnakeCase(cls.name) + "_" + RustImports.toScreamingSnakeCase(sf.name);
 										if (out.indexOf(key) < 0) {
 											out.push(key);
 										}
@@ -1319,7 +1369,7 @@ class RustAstPipeline {
 					case _: "";
 				};
 				if (owner.length > 0) {
-					var key = (owner + "_" + fieldName).toUpperCase();
+					var key = RustImports.toScreamingSnakeCase(owner) + "_" + RustImports.toScreamingSnakeCase(fieldName);
 					mutableStatics.indexOf(key) >= 0 ? key : null;
 				} else {
 					null;

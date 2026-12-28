@@ -47,7 +47,9 @@ typedef RustLowerDeclCtx = {
 	?isOrdType:Null<IrType->Bool>,
 	?isHashWithFloatBits:Null<IrType->Bool>,
 	?resolveHashFieldTy:Null<IrType->TType<RustTyExt>>,
-	?getSuperMethods:Null<String->Array<IrField>>
+	?getSuperMethods:Null<String->Array<IrField>>,
+	?getSuperFields:Null<String->Array<IrField>>,
+	?isHandleClassType:Null<IrType->Bool>
 }
 
 /**
@@ -192,7 +194,7 @@ class RustLowerDecl {
 		if (hasMeta(cls.meta, ":test")) {
 			return [lowerTestSuite(cls, ctx)];
 		}
-		if (cls.classKind == CKTopLevel) {
+		if (cls.classKind == CKTopLevel || isTopLevelStaticNamespace(cls)) {
 			return lowerTopLevelClass(cls, ctx);
 		}
 
@@ -234,6 +236,11 @@ class RustLowerDecl {
 			}
 			return a.origIdx - b.origIdx;
 		});
+		if (cls.superClass != null && ctx.getSuperFields != null) {
+			for (sf in ctx.getSuperFields(cls.fullName)) {
+				fields.push(lowerField(sf, false, ctx));
+			}
+		}
 		for (vf in varFields) {
 			fields.push(lowerField(vf.field, false, ctx));
 		}
@@ -282,6 +289,7 @@ class RustLowerDecl {
 		}
 
 		var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var topLevelMethods:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var staticVars:Array<IrField> = [];
 		var si = 0;
 		while (si < cls.statics.length) {
@@ -291,8 +299,13 @@ class RustLowerDecl {
 					case IFKVar(_, _):
 						staticVars.push(sf);
 					case IFKMethod(func):
-						var sTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
-						staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx, sf.meta));
+						if (hasMeta(sf.meta, ":topLevel") || hasMeta(sf.meta, ":free")) {
+							var fnTps = collectFuncTypeParams(func, [], ctx);
+							topLevelMethods.push(DFunc(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, fnTps, ctx, sf.meta)));
+						} else {
+							var sTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
+							staticMethods.push(lowerFunc(sf.name, func, fieldVisibility(sf), true, sf.isOverride, sTps, ctx, sf.meta));
+						}
 				}
 			}
 			si = si + 1;
@@ -449,6 +462,9 @@ class RustLowerDecl {
 			derives.push("Hash");
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
+		for (tlm in topLevelMethods) {
+			out.push(tlm);
+		}
 		if (allFieldsHashWithFloatBits) {
 			var hashFields:Array<{name:String, ty:TType<RustTyExt>}> = [];
 			for (cf in cls.fields) {
@@ -497,7 +513,7 @@ class RustLowerDecl {
 				var tfi = 0;
 				while (tfi < cls.fields.length) {
 					var cf = cls.fields[tfi];
-					if (!cf.isExtern && (thisIfaceMethods.length == 0 || thisIfaceMethods.indexOf(cf.name) >= 0)) {
+					if (!cf.isExtern && (thisIfaceMethods.indexOf(cf.name) >= 0 || (thisIfaceMethods.length == 0 && cf.name != "to_string" && cf.name != "toString"))) {
 						switch (cf.kind) {
 							case IFKMethod(func):
 								var mTps = collectFuncTypeParams(func, enclosingTpNames, ctx);
@@ -508,7 +524,7 @@ class RustLowerDecl {
 					}
 					tfi = tfi + 1;
 				}
-				if (traitMethods.length > 0) {
+				if (traitMethods.length > 0 || thisIfaceMethods.length == 0) {
 					out.push(DExt(RDTraitImpl(ifaceShort, cls.name, typeParams, traitMethods)));
 				}
 			}
@@ -738,7 +754,19 @@ class RustLowerDecl {
 					staticMethods: [],
 					span: def.span
 				};
-				[DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(structDecl)))];
+				var tdAllOrd = ctx.isOrdType != null;
+				if (tdAllOrd) {
+					for (af in anonFields) {
+						if (!ctx.isOrdType(af.ty)) {
+							tdAllOrd = false;
+							break;
+						}
+					}
+				}
+				var tdDerives = tdAllOrd
+					? ["Clone", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash"]
+					: ["Clone", "Debug", "PartialEq"];
+				[DExt(RDAttr(RADerive(tdDerives), DClass(structDecl)))];
 			case _:
 				[DTypeAlias(def.name, vis, typeParams, ctx.lowerType(def.target), def.span)];
 		};
@@ -930,19 +958,7 @@ class RustLowerDecl {
 				case _: false;
 			};
 			if (!isUnitRet && body.length > 0) {
-				var lastIdx = body.length - 1;
-				switch (body[lastIdx]) {
-					case SExpr(expr, sp):
-						switch (retType) {
-							case TTyNullable(_):
-								body[lastIdx] = SReturn(wrapOptionExpr(expr), sp);
-							case _:
-								body[lastIdx] = SReturn(expr, sp);
-						}
-					case SIf(cond, thenB, elseB, sp) if (elseB != null):
-						body[lastIdx] = SIf(cond, convertTailExprToReturn(thenB, retType), convertTailExprToReturn(elseB, retType), sp);
-					case _:
-				}
+				body = convertTailExprToReturn(body, retType);
 			}
 		}
 		var fnName = name == "new" ? "new" : RustImports.toSnakeCase(name);
@@ -991,14 +1007,22 @@ class RustLowerDecl {
 		var lastIdx = out.length - 1;
 		switch (out[lastIdx]) {
 			case SExpr(expr, sp):
+				var retExpr = switch (expr.kind) {
+					case EExt(REStructEnumMatch(_, _)) if (expr.ty != null && switch (expr.ty) { case TTyScalar(TSVoid | TSUnit): true; case _: false; }):
+						CoreAst.mkExpr(expr.kind, retType, expr.span);
+					case _:
+						expr;
+				};
 				switch (retType) {
 					case TTyNullable(_):
-						out[lastIdx] = SReturn(wrapOptionExpr(expr), sp);
+						out[lastIdx] = SReturn(wrapOptionExpr(retExpr), sp);
 					case _:
-						out[lastIdx] = SReturn(expr, sp);
+						out[lastIdx] = SReturn(retExpr, sp);
 				}
 			case SIf(cond, thenB, elseB, sp) if (elseB != null):
 				out[lastIdx] = SIf(cond, convertTailExprToReturn(thenB, retType), convertTailExprToReturn(elseB, retType), sp);
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(convertTailExprToReturn(inner, retType), sp);
 			case _:
 		}
 		return out;
@@ -1143,6 +1167,58 @@ class RustLowerDecl {
 			partitionCtorBody(func.body, hoistedFields, extraStmts);
 		}
 		var deferredSelfFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ty:TType<RustTyExt>, span:IrSpan}> = [];
+		if (cls.superClass != null && ctx.getSuperFields != null) {
+			var superArgs:Array<IrExpr> = [];
+			var hasSuperCall = false;
+			if (func.body != null) {
+				switch (func.body.kind) {
+					case EBlock(bStmts):
+						for (bs in bStmts) {
+							switch (bs.kind) {
+								case ECall({kind: EConst(ICSuper)}, sa):
+									superArgs = sa;
+									hasSuperCall = true;
+								case _:
+							}
+						}
+					case ECall({kind: EConst(ICSuper)}, sa):
+						superArgs = sa;
+						hasSuperCall = true;
+					case _:
+				}
+			}
+			var sFields = ctx.getSuperFields(cls.fullName);
+			var superRustTy = ctx.lowerType(cls.superClass);
+			var superTypeName:Null<String> = switch (superRustTy) {
+				case TTyNamed(_, sname, _): sname;
+				case _: null;
+			};
+			if (hasSuperCall && superTypeName != null) {
+				var loweredSuperArgs = [for (sa in superArgs) ctx.lowerExpr(sa)];
+				bodyStmts.push(SLocal(
+					"__super",
+					superRustTy,
+					TMLet,
+					CoreAst.mkExpr(EExt(REPathCall([superTypeName, "new"], loweredSuperArgs)), superRustTy, func.span),
+					func.span
+				));
+				for (sf in sFields) {
+					var sSnake = RustImports.toSnakeCase(sf.name);
+					var sfTy = ctx.lowerType(sf.ty);
+					var superIdent = CoreAst.mkExpr(EIdent("__super"), superRustTy, sf.span);
+					var fieldAccess = CoreAst.mkExpr(EField(superIdent, sSnake), sfTy, sf.span);
+					var clonedField = CoreAst.mkExpr(ECall(TCTMethod(fieldAccess, "clone"), []), sfTy, sf.span);
+					initFields.push({name: sSnake, value: clonedField});
+				}
+			} else {
+				for (sfi in 0...sFields.length) {
+					var sf = sFields[sfi];
+					var sSnake = RustImports.toSnakeCase(sf.name);
+					var sVal = sf.init != null ? ctx.lowerExpr(sf.init) : CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(sf.ty), sf.span);
+					initFields.push({name: sSnake, value: sVal});
+				}
+			}
+		}
 		var fi = 0;
 		while (fi < cls.fields.length) {
 			var cf = cls.fields[fi];
@@ -1167,8 +1243,39 @@ class RustLowerDecl {
 								: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(cf.ty), cf.span));
 						if (exprMentionsIdent(valExpr, "self")) {
 							var fieldTy = ctx.lowerType(cf.ty);
-							deferredSelfFields.push({name: snakeName, value: valExpr, ty: fieldTy, span: cf.span});
-							initFields.push({name: snakeName, value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span)});
+							var isVoidFnField = switch (cf.ty) {
+								case TFn(_, fnRet): switch (fnRet) { case TVoid: true; case _: false; };
+								case _: false;
+							};
+							var normalizedVal = if (isVoidFnField) {
+								switch (valExpr.kind) {
+									case EExt(RERcRefCellNew(cInner)):
+										switch (cInner.kind) {
+											case EExt(REMoveClosure(cps, _, cBody)):
+												var nb = cBody.copy();
+												if (nb.length > 0) {
+													switch (nb[nb.length - 1]) {
+														case SReturn(rv, rsp) if (rv != null): nb[nb.length - 1] = SExpr(rv, rsp);
+														case _:
+													}
+												}
+												CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(EExt(REMoveClosure(cps, CoreAst.unitType(), nb)), cInner.ty, cInner.span))), valExpr.ty, valExpr.span);
+											case _: valExpr;
+										}
+									case _: valExpr;
+								}
+							} else valExpr;
+							deferredSelfFields.push({name: snakeName, value: normalizedVal, ty: fieldTy, span: cf.span});
+							var placeholder = switch (cf.ty) {
+								case TFn(fnArgs, fnRet) if (switch (fnRet) { case TVoid: true; case _: false; }):
+									var pList:Array<TParam<RustTyExt>> = [for (pi in 0...fnArgs.length) {
+										name: "__p" + pi, label: null, ty: ctx.lowerType(fnArgs[pi].ty), isMutable: false, isOptional: false, isInout: false, span: cf.span
+									}];
+									CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(EExt(REMoveClosure(pList, CoreAst.unitType(), [])), fieldTy, cf.span))), fieldTy, cf.span);
+								case _:
+									CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span);
+							};
+							initFields.push({name: snakeName, value: placeholder});
 						} else {
 							initFields.push({name: snakeName, value: valExpr});
 						}
@@ -1194,18 +1301,27 @@ class RustLowerDecl {
 				);
 				postStmts.push(renameSelfIdentInStmt(assignStmt, "self_val"));
 			}
+			var postLocals = new Map<String, Bool>();
 			for (es in extraStmts) {
 				var lowered = ctx.lowerStmts(es);
 				for (st in lowered) {
 					if (!isSuperCtorCallStmt(st)) {
 						var renamed = renameSelfIdentInStmt(st, "self_val");
-						var isPre = switch (renamed) {
-							case SLocal(_, _, _, init, _): init == null || !exprMentionsIdent(init, "self_val");
-							case _: false;
-						};
-						if (isPre) {
+						var mentionsSelf = stmtMentionsIdentLocal(renamed, "self_val");
+						var mentionsPostLocal = false;
+						for (pl in postLocals.keys()) {
+							if (stmtMentionsIdentLocal(renamed, pl)) {
+								mentionsPostLocal = true;
+								break;
+							}
+						}
+						if (!mentionsSelf && !mentionsPostLocal) {
 							preStmts.push(renamed);
 						} else {
+							switch (renamed) {
+								case SLocal(lname, _, _, _, _): postLocals.set(lname, true);
+								case _:
+							}
 							postStmts.push(renamed);
 						}
 					}
@@ -1305,6 +1421,65 @@ class RustLowerDecl {
 		};
 	}
 
+	static function stmtMentionsIdentLocal(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		if (stmt == null) return false;
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
+			case SExpr(e, _): exprMentionsIdent(e, name);
+			case SAssign(t, _, v, _): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
+			case SReturn(e, _): e != null && exprMentionsIdent(e, name);
+			case SThrow(e, _): exprMentionsIdent(e, name);
+			case SIf(cond, thenBody, elseBody, _):
+				if (exprMentionsIdent(cond, name)) return true;
+				for (s in thenBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				if (elseBody != null) for (s in elseBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SWhile(cond, body, _):
+				if (exprMentionsIdent(cond, name)) return true;
+				for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SForRange(_, start, end, _, body, _):
+				if (exprMentionsIdent(start, name) || exprMentionsIdent(end, name)) return true;
+				for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SBlock(body, _):
+				for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case STryCatch(tryBody, _, _, catchBody, _):
+				for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				for (s in catchBody) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, elseBody):
+						if (exprMentionsIdent(init, name)) return true;
+						for (s in elseBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSMatchArmBlock(_, guard, body):
+						if (guard != null && exprMentionsIdent(guard, name)) return true;
+						for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSMutAssign(target, value):
+						exprMentionsIdent(target, name) || exprMentionsIdent(value, name);
+					case RSLoop(body):
+						for (s in body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSExprTail(expr) | RSThrowPanic(expr):
+						exprMentionsIdent(expr, name);
+					case RSTryCatchPanic(tryBody, _, _, catchBody):
+						for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						for (s in catchBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSTryCatchMultiPanic(tryBody, catches):
+						for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
+						for (c in catches) for (s in c.body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+				};
+			case _:
+				false;
+		};
+	}
+
 	static function exprMentionsIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (expr.kind) {
 			case EIdent(id): id == name;
@@ -1323,31 +1498,45 @@ class RustLowerDecl {
 				if (hit) return true;
 				for (a in args) if (exprMentionsIdent(a, name)) return true;
 				false;
+			case EArrayLit(elems):
+				for (el in elems) if (exprMentionsIdent(el, name)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
+				false;
 			case EBlockExpr(stmts, tail):
-				for (s in stmts) {
-					switch (s) {
-						case SLocal(_, _, _, init, _) if (init != null && exprMentionsIdent(init, name)): return true;
-						case SAssign(t, _, v, _) if (exprMentionsIdent(t, name) || exprMentionsIdent(v, name)): return true;
-						case SExpr(e, _) if (exprMentionsIdent(e, name)): return true;
-						case _:
-					}
-				}
+				for (s in stmts) if (stmtMentionsIdentLocal(s, name)) return true;
 				tail != null && exprMentionsIdent(tail, name);
 			case EExt(REBorrowCall(recv, _)): exprMentionsIdent(recv, name);
 			case EExt(REClone(inner)): exprMentionsIdent(inner, name);
 			case EExt(RERef(_, inner)): exprMentionsIdent(inner, name);
 			case EExt(REDeref(inner)): exprMentionsIdent(inner, name);
+			case EExt(RETryOp(inner)): exprMentionsIdent(inner, name);
+			case EExt(RERcRefCellNew(inner)): exprMentionsIdent(inner, name);
+			case EExt(REBoxNew(inner)): exprMentionsIdent(inner, name);
+			case EExt(REVecWithCapacity(cap)): exprMentionsIdent(cap, name);
+			case EExt(REStaticMutexSet(_, value)): exprMentionsIdent(value, name);
+			case EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)) | EExt(REFormatMacro(_, elems)) | EExt(REPathCall(_, elems)):
+				for (el in elems) if (exprMentionsIdent(el, name)) return true;
+				false;
+			case EExt(REBlockUnit(stmts)) | EExt(REUnsafe(stmts)) | EExt(REMoveClosure(_, _, stmts)) | EExt(REBorrowClosure(_, _, stmts)):
+				for (s in stmts) if (stmtMentionsIdentLocal(s, name)) return true;
+				false;
 			case EExt(REIfExpr(cond, thenExpr, elseExpr)):
 				exprMentionsIdent(cond, name) || exprMentionsIdent(thenExpr, name) || exprMentionsIdent(elseExpr, name);
 			case EExt(REMatchArm(subject, arms)):
 				if (exprMentionsIdent(subject, name)) return true;
-				for (a in arms) if (exprMentionsIdent(a.value, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMentionsIdent(a.guard, name)) return true;
+					if (exprMentionsIdent(a.value, name)) return true;
+				}
 				false;
 			case EExt(REStructEnumMatch(subject, arms)):
 				if (exprMentionsIdent(subject, name)) return true;
 				for (a in arms) if (exprMentionsIdent(a.value, name)) return true;
 				false;
-			case EExt(REStructLit(_, fields, _)):
+			case EExt(REStructLit(_, fields, spread)):
+				if (spread != null && exprMentionsIdent(spread, name)) return true;
 				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
 				false;
 			case _: false;
@@ -1528,6 +1717,31 @@ class RustLowerDecl {
 		return out;
 	}
 
+
+	static function isTopLevelStaticNamespace(cls:IrClassDecl):Bool {
+		if (cls.ctor != null || cls.superClass != null || cls.interfaces.length > 0 || cls.fields.length > 0) {
+			return false;
+		}
+		if (cls.statics.length == 0) {
+			return false;
+		}
+		var sawTopLevel = false;
+		for (sf in cls.statics) {
+			if (sf.isExtern) continue;
+			switch (sf.kind) {
+				case IFKMethod(_):
+					if (hasMeta(sf.meta, ":topLevel") || hasMeta(sf.meta, ":free")) {
+						sawTopLevel = true;
+					} else {
+						return false;
+					}
+				case IFKVar(_, _):
+					return false;
+			}
+		}
+		return sawTopLevel;
+	}
+
 	static function lowerTopLevelClass(
 		cls:IrClassDecl,
 		ctx:RustLowerDeclCtx
@@ -1629,17 +1843,47 @@ class RustLowerDecl {
 		ctx:RustLowerDeclCtx
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var ty = ctx.lowerType(field.ty);
+		var isNullInit = field.init != null && switch (field.init.kind) {
+			case EConst(ICNull): true;
+			case _: false;
+		};
+		var isHandleStatic = ctx.isHandleClassType != null && ctx.isHandleClassType(field.ty);
+		if (isHandleStatic) {
+			var innerTy = switch (ty) {
+				case TTyNullable(inner): inner;
+				case _: ty;
+			};
+			var alreadyRc = switch (innerTy) {
+				case TTyExt(RTRcRefCell(_)): true;
+				case _: false;
+			};
+			var rcTy:TType<RustTyExt> = alreadyRc ? innerTy : TTyExt(RTRcRefCell(innerTy));
+			ty = (isNullInit || (switch (ty) { case TTyNullable(_): true; case _: false; }))
+				? CoreAst.nullableType(rcTy)
+				: rcTy;
+		} else if (isNullInit && !(switch (ty) { case TTyNullable(_): true; case _: false; })) {
+			ty = CoreAst.nullableType(ty);
+		}
 		var initExpr = field.init != null
 			? ctx.lowerExpr(field.init)
 			: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ty, field.span);
+		if (isHandleStatic && !isNullInit) {
+			var initAlreadyRc = initExpr.ty != null && switch (initExpr.ty) {
+				case TTyExt(RTRcRefCell(_)): true;
+				case _: false;
+			};
+			if (!initAlreadyRc) {
+				initExpr = CoreAst.mkExpr(EExt(RERcRefCellNew(initExpr)), ty, field.span);
+			}
+		}
 		var isConstOrFinal = field.isFinal || switch (field.kind) {
 			case IFKVar(isFinal, isConst): isFinal || isConst;
 			case IFKMethod(_): true;
 		};
 		var mode = ctx.staticMode != null
 			? ctx.staticMode
-			: (isConstOrFinal ? RSMImmutableLazy : RSMThreadSafeShared);
-		var staticName = ownerName != null ? (ownerName + "_" + field.name).toUpperCase() : field.name.toUpperCase();
+			: (isHandleStatic ? RSMThreadAffine : (isConstOrFinal ? RSMImmutableLazy : RSMThreadSafeShared));
+		var staticName = ownerName != null ? RustImports.toScreamingSnakeCase(ownerName) + "_" + RustImports.toScreamingSnakeCase(field.name) : RustImports.toScreamingSnakeCase(field.name);
 		return DExt(RDStaticLazyLock(staticName, ty, initExpr, mode, null));
 	}
 

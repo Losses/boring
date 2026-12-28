@@ -28,20 +28,20 @@ interface TargetConfig {
 const memberTrees: MemberTree[] = [
   {
     target: "ts",
-    file: "reference/ts/gen-tests/boring/PrintedRecord.test.ts",
+    file: "reference/ts/gen-tests/boring/PrintedRecord.ts",
     signature: "public toString(): string",
     fields: ["this.count", "this.ratio", "this.inner"],
   },
   {
     target: "swift",
     file: "reference/swift/gen-tests/boring/PrintedRecord.swift",
-    signature: "func toString() -> [UInt16]",
+    signature: "func toString() -> String",
     fields: ["self.count", "self.ratio", "self.inner"],
   },
   {
     target: "swift-f32",
     file: "reference/swift-f32/gen-tests/boring/PrintedRecord.swift",
-    signature: "func toString() -> [UInt16]",
+    signature: "func toString() -> String",
     fields: ["self.count", "self.ratio", "self.inner"],
   },
   {
@@ -52,14 +52,14 @@ const memberTrees: MemberTree[] = [
   },
   {
     target: "rust",
-    file: "reference/rust/gen/tests/tests/printed_record_tests_support/boring/printed_record.rs",
-    signature: "pub fn to_string(&self) -> UString",
+    file: "reference/rust/gen/src/boring/printed_record.rs",
+    signature: "pub fn to_string(&self) -> String",
     fields: ["self.count", "self.ratio", "self.inner"],
   },
   {
     target: "rust-f32",
-    file: "reference/rust-f32/gen/tests/tests/printed_record_tests_support/boring/printed_record.rs",
-    signature: "pub fn to_string(&self) -> UString",
+    file: "reference/rust-f32/gen/src/boring/printed_record.rs",
+    signature: "pub fn to_string(&self) -> String",
     fields: ["self.count", "self.ratio", "self.inner"],
   },
 ];
@@ -79,7 +79,7 @@ const mutationTargets: TargetConfig[] = [
     file: "boring/PrintedRecord.swift",
     id: "swift",
     runtimeImport: "@boring/runtime",
-    signature: "func toString() -> [UInt16]",
+    signature: "func toString() -> String",
   },
   {
     compilerClass: "dartcompiler.Compiler.use()",
@@ -96,7 +96,7 @@ const mutationTargets: TargetConfig[] = [
     file: "src/boring/printed_record.rs",
     id: "rust",
     runtimeImport: "crate::runtime",
-    signature: "pub fn to_string(&self) -> UString",
+    signature: "pub fn to_string(&self) -> String",
   },
 ];
 
@@ -118,6 +118,7 @@ function outerClass(content: string): string {
   const boundaries = [
     content.indexOf("export class PrintedInner"),
     content.indexOf("final class PrintedInner"),
+    content.indexOf("class PrintedInner"),
     content.indexOf("pub struct PrintedInner"),
   ].filter((position) => position >= 0);
   expect(boundaries.length).toBeGreaterThan(0);

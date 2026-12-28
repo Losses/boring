@@ -89,15 +89,7 @@ class DartLowerType {
 				var namedParams:Array<{name:String, ty:TType<DartTyExt>, required:Bool}> = [];
 				for (a in args) {
 					var argTy = lowerType(a.ty);
-					if (a.isOptional) {
-						namedParams.push({
-							name: a.name,
-							ty: argTy,
-							required: false
-						});
-					} else {
-						posParams.push(argTy);
-					}
+					posParams.push(argTy);
 				}
 				TTyExt(DTFunction(posParams, namedParams, lowerReturnType(ret)));
 			case TParam(info):

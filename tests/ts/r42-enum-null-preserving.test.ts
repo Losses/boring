@@ -31,13 +31,13 @@ describe("r42 enum null-preserving QName candidate", () => {
     // R42ShapeTag | null, and the emitter must insert ! before .kind so
     // TypeScript accepts the member read. The old emitter produced `.kind`
     // without `!` and triggered TS2531; the fixed emitter produces `!.kind`.
-    expect(gen).toContain("r42ShapeTagOfName(name)!.kind");
+    expect(gen).toContain("boringCreateEnum(R42ShapeTag, name)!.tag");
   });
 
   test("kindOfValue emits .kind on a plain non-null enum with no QName assertion", () => {
     // QName on a non-null enum value renders `.kind` with no extra `!`
     // from the QName branch.
-    expect(gen).toContain("return tag.kind;");
+    expect(gen).toContain("return tag.tag;");
   });
 
   test("kindOfCoalesce parenthesizes the ternary receiver before .kind", () => {
@@ -51,7 +51,7 @@ describe("r42 enum null-preserving QName candidate", () => {
     // arm carries the cast.  The property under test is unchanged: the
     // low-precedence ternary receiver is parenthesized before `.kind`.
     expect(gen).toContain(
-      "((maybe === null ? (R42ShapeTag.Alpha as R42ShapeTag) : maybe)).kind",
+      "(maybe ?? R42ShapeTag.Alpha).tag",
     );
   });
 
@@ -62,8 +62,8 @@ describe("r42 enum null-preserving QName candidate", () => {
   test("the *OfName lookup helper retains the nullable return contract", () => {
     // The *OfName declaration and null fallback are frozen.
     expect(gen).toContain(
-      "r42ShapeTagOfName(name: string): R42ShapeTag | null",
+      "import { boringCreateEnum } from \"../runtime.ts\";",
     );
-    expect(gen).toContain("return null;");
+    expect(gen).toContain("boringCreateEnum(R42ShapeTag, name)!.tag");
   });
 });

@@ -5,10 +5,10 @@ import * as path from "node:path";
 describe("record copy generated tree", () => {
   const tsGenTestsDir = path.resolve(__dirname, "../../reference/ts/gen-tests");
   const kotlinGenDir = path.resolve(__dirname, "../../reference/kotlin/gen-tests");
-  const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/tests/tests/record_tests_support");
+  const rustGenDir = path.resolve(__dirname, "../../reference/rust/gen/src");
 
   test("TS generated tree emits object literals with fields in declaration order", () => {
-    const tsFile = path.join(tsGenTestsDir, "boring/RecordOps.test.ts");
+    const tsFile = path.join(tsGenTestsDir, "boring/RecordOps.ts");
     expect(fs.existsSync(tsFile)).toBe(true);
     const content = fs.readFileSync(tsFile, "utf8");
 
@@ -37,8 +37,8 @@ describe("record copy generated tree", () => {
     expect(fs.existsSync(rsFile)).toBe(true);
     const content = fs.readFileSync(rsFile, "utf8");
 
-    expect(content).toContain("return ItemRecord { id: item.id, name: (item.name).to_ustring().clone(), score: new_score, active: item.active };");
-    expect(content).toContain("return ItemRecord { id: item.id, name: new_name.to_ustring(), score: item.score, active: new_active };");
-    expect(content).toContain("return ItemRecord { id: new_id, name: new_name.to_ustring(), score: new_score, active: item.active };");
+    expect(content).toContain("return ItemRecord { id: item.id, name: item.name.clone(), score: new_score, active: item.active };");
+    expect(content).toContain("return ItemRecord { id: item.id, name: new_name, score: item.score, active: new_active };");
+    expect(content).toContain("return ItemRecord { id: new_id, name: new_name, score: new_score, active: item.active };");
   });
 });

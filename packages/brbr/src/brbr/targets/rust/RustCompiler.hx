@@ -8,6 +8,7 @@ import bir.IrModule.IrModule;
 import bir.IrTypes.IrType;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
+import brbr.passes.TestCollectorPass.CollectedTest;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitSink;
@@ -75,9 +76,10 @@ class RustCompiler {
 	public static function emitProgramViaTast(
 		view:IrView,
 		ownership:SymbolOwnershipTable,
-		plan:EmitPlan
+		plan:EmitPlan,
+		useF32:Bool = false
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
-		var lowered = RustAstPipeline.lowerProgram(view, ownership, plan);
+		var lowered = RustAstPipeline.lowerProgram(view, ownership, plan, useF32);
 		return RustAstPipeline.optimizeProgram(lowered);
 	}
 
@@ -102,6 +104,55 @@ class RustCompiler {
 		sink:EmitSink
 	):Void {
 		var collectedTests = TestCollectorPass.collect(view, ctx);
+		if (ctx.hasErrors() || ctx.hasFatal) {
+			return;
+		}
+		var isSharedStatic = function(_cls:IrClassDecl, f:IrField):Bool {
+			if (!f.isStatic || f.isFinal || f.isExtern) {
+				return false;
+			}
+			return !isHandleClassStaticType(f.ty, view.symtab);
+		};
+		var checkHarnessSetting = ctx.definedValue("rust-test-threads");
+		for (m in view.program.modules) {
+			if (m.name == "__extern__" || SymbolOwnershipTable.isRuntimeProvidedStdModule(m.name)) {
+				continue;
+			}
+			for (d in m.decls) {
+				switch (d) {
+					case IDClass(cls):
+						for (sf in cls.statics) {
+							switch (sf.kind) {
+								case IFKMethod(fn):
+									if (fn.body != null) {
+										RustStaticCompound.audit(fn.body, view.symtab, ctx, isSharedStatic);
+									}
+								case IFKVar(_, _):
+									if (checkHarnessSetting != null && !sf.isExtern) {
+										var isHandleStatic = switch (sf.ty) {
+											case TClass(tName, _):
+												var sc = view.symtab.findClass(tName);
+												sc != null && sc.reprRole != RRDataClass && sc.reprRole != RRValueType && sc.reprRole != RRInterface;
+											case _: false;
+										};
+										var mode = RustStaticRealization.modeOf(isHandleStatic, false, true, false);
+										RustStaticRealization.checkHarness(mode, cls.fullName + "." + sf.name, ctx, sf.span);
+									}
+							}
+						}
+						for (inf in cls.fields) {
+							switch (inf.kind) {
+								case IFKMethod(fn):
+									if (fn.body != null) {
+										RustStaticCompound.audit(fn.body, view.symtab, ctx, isSharedStatic);
+									}
+								case IFKVar(_, _):
+							}
+						}
+					case _:
+				}
+			}
+		}
 		if (ctx.hasErrors() || ctx.hasFatal) {
 			return;
 		}
@@ -159,8 +210,8 @@ class RustCompiler {
 		}
 
 		var plan = planBuilder.build();
-		var tastProg = emitProgramViaTast(view, ownership, plan);
 		var isF32 = FloatPrecision.isF32(ctx);
+		var tastProg = emitProgramViaTast(view, ownership, plan, isF32);
 		var crateName = resolveCrateName(ctx);
 		var packageName = resolvePackageName(ctx);
 		var allShimsUsed:Array<String> = [];
@@ -185,13 +236,15 @@ class RustCompiler {
 
 		// Populate sibling `use crate::...::*;` imports and print each module file.
 		sanitizeTransitiveDerives(tastProg.files);
+		var pkgDeps = new PackageDependencies();
+		pkgDeps.load(ctx);
 		var printCtx = RustPrintContext.create();
 		RustPrinterDecl.computePartialEqTypes(printCtx, tastProg.files);
 		var printedFiles:Array<{outputPath:String, content:String}> = [];
 		var fi = 0;
 		while (fi < tastProg.files.length) {
 			var f = tastProg.files[fi];
-			if (f.moduleName == "__extern__") {
+			if (f.moduleName == "__extern__" || pkgDeps.crateOf(f.moduleName) != null) {
 				fi = fi + 1;
 				continue;
 			}
@@ -210,21 +263,46 @@ class RustCompiler {
 				sortStrings(deps);
 				for (dep in deps) {
 					if (dep != f.moduleName && modNames.indexOf(dep) >= 0) {
-						var rustDepPath = "crate::" + RustImports.moduleToRustPath(dep);
+						var depCrate = pkgDeps.crateOf(dep);
+						var rustDepPath = (depCrate != null ? depCrate : "crate") + "::" + RustImports.moduleToRustPath(dep);
 						if (!hasImportPath(f.imports, rustDepPath)) {
-							f.imports.push({
-								kind: TIKWildcard(null),
-								canonicalPath: rustDepPath,
-								isTestOnly: false,
-								sortKey: rustDepPath
-							});
+							if (depCrate != null) {
+								var depMod = findModuleByName(sortedMods, dep);
+								var namedItems:Array<TImportItem> = [];
+								if (depMod != null) {
+									for (d in depMod.decls) {
+										switch (d) {
+											case IDClass(c): namedItems.push({name: c.name, alias: null});
+											case IDEnum(e): namedItems.push({name: e.name, alias: null});
+											case IDAbstract(a): namedItems.push({name: a.name, alias: null});
+											case IDTypedef(t): namedItems.push({name: t.name, alias: null});
+											case _:
+										}
+									}
+								}
+								f.imports.push({
+									kind: namedItems.length > 0 ? TIKNamed(namedItems) : TIKWildcard(null),
+									canonicalPath: rustDepPath,
+									isTestOnly: false,
+									sortKey: rustDepPath
+								});
+							} else {
+								f.imports.push({
+									kind: TIKWildcard(null),
+									canonicalPath: rustDepPath,
+									isTestOnly: false,
+									sortKey: rustDepPath
+								});
+							}
 						}
 					}
 				}
 				detectRequestedShims(deps, allShimsUsed);
 			}
 			var prevEmitBeepEnum = printCtx.emitBeepEnumImpl;
+			var prevCompressStaticTables = printCtx.compressStaticTables;
 			printCtx.emitBeepEnumImpl = (srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program));
+			printCtx.compressStaticTables = ctx.definedValue("rust_static_table_compress") != "none";
 			var printed = RustPrinterDecl.printFile(printCtx, f);
 			var extraDeps = collectAstQualDeps(printed, f.moduleName, typeNames, typeMods, modNames, f.imports);
 			if (extraDeps.length > 0) {
@@ -244,21 +322,176 @@ class RustCompiler {
 				printed = RustPrinterDecl.printFile(printCtx, f);
 			}
 			printCtx.emitBeepEnumImpl = prevEmitBeepEnum;
+			printCtx.compressStaticTables = prevCompressStaticTables;
 			detectRuntimeShimsInSource(printed, allShimsUsed);
 			if (f.moduleName == "__beep_builtins__") {
 				printed = printed + "\npub use crate::beep_builtins::*;\n";
 			} else if (((srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program)) || printed.indexOf("BeepVm") >= 0 || printed.indexOf("CompiledModule") >= 0 || printed.indexOf("VmError") >= 0 || printed.indexOf("VmFuel") >= 0) && printed.indexOf("use crate::beep_builtins::*;") < 0) {
 				printed = "use crate::beep_builtins::*;\n" + printed;
 			}
+			if (f.moduleName != "runtime.process" && (printed.indexOf("ProcessEnv") >= 0 || printed.indexOf("ProcessResult") >= 0) && printed.indexOf("use crate::runtime::process") < 0) {
+				printed = "use crate::runtime::process::{ProcessEnv, ProcessResult};\n" + printed;
+			}
+			if (printed.indexOf("use crate::std::u_string_fault::*;") >= 0 && printed.indexOf("use crate::runtime::u_string::*;") >= 0) {
+				printed = StringTools.replace(printed, "UStringFault::", "crate::std::u_string_fault::UStringFault::");
+				printed = StringTools.replace(printed, "crate::std::u_string_fault::crate::std::u_string_fault::", "crate::std::u_string_fault::");
+			}
+			if (f.moduleName == "runtime.Graphemes" && printed.indexOf("pub static TABLE") < 0) {
+				printed = RustRuntime.GRAPHEMES_TABLE_SOURCE + "\n" + printed;
+			}
 			printedFiles.push({outputPath: f.outputPath, content: HEADER + printed + "\n"});
 			fi = fi + 1;
 		}
 
+		if (collectedTests.length > 0) {
+			addUnique(allShimsUsed, "std.Test");
+		}
 		var hasStdProcess = modPaths.indexOf("std/process") >= 0;
-		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink, hasStdProcess);
+		var emittedRuntimeMods = emitDemandRuntime(allShimsUsed, sink, hasStdProcess, isF32);
 
+		var testOut = ctx.definedValue("rust-test-output");
+		var splitTestCrates = testOut != null && testOut != "" && testModules.length > 0;
+		var unitTestMods:Array<String> = splitTestCrates ? computeRustTestUnitModules(sortedMods, testModules) : [];
+		var workspaceMembers:Array<String> = [];
+		var workspaceDefaults:Array<String> = [];
+		var splitSkipPaths:Map<String, Bool> = new Map();
+		var splitExtraFiles:Array<{outputPath:String, content:String}> = [];
+		if (splitTestCrates && unitTestMods.length > 0) {
+			var printedByPath:Map<String, String> = new Map();
+			for (pf in printedFiles) {
+				printedByPath.set(pf.outputPath, pf.content);
+			}
+			var modByName:Map<String, IrModule> = new Map();
+			var modDepsList:Array<Array<String>> = [];
+			for (m in sortedMods) {
+				modByName.set(m.name, m);
+				var d:Array<String> = [];
+				collectModuleDeps(m, typeNames, typeMods, d);
+				modDepsList.push(d);
+			}
+			for (um in unitTestMods) {
+				splitSkipPaths.set("src/" + moduleCrateRelPath(um) + ".rs", true);
+			}
+			var filteredModPaths:Array<String> = [];
+			for (rel in modPaths) {
+				if (!splitSkipPaths.exists("src/" + rel + ".rs")) {
+					filteredModPaths.push(rel);
+				}
+			}
+			modPaths = filteredModPaths;
+			for (tm in testModules) {
+				var tmRel = moduleCrateRelPath(tm);
+				var tmDir = "tests/" + tmRel;
+				var supDir = tmDir + "_support";
+				var tmCrate = crateName + "_tests_" + StringTools.replace(tmRel, "/", "_");
+				var supCrate = tmCrate + "_support";
+				var reachable = computeReachableMods([tm], modNames, modDepsList);
+				var supMods:Array<String> = [];
+				for (rm in reachable) {
+					if (rm != tm && testModules.indexOf(rm) < 0 && unitTestMods.indexOf(rm) >= 0) {
+						addUnique(supMods, rm);
+					}
+				}
+				sortStrings(supMods);
+				var supReplacements:Array<{from:String, to:String}> = [];
+				if (supMods.length > 0) {
+					workspaceMembers.push(supDir + "/");
+					var supLibLines:Array<String> = [HEADER + "#![allow(dead_code, unused_imports)]"];
+					for (sm in supMods) {
+						var smRel = moduleCrateRelPath(sm);
+						var smPath = RustImports.moduleToRustPath(sm);
+						var smContent = printedByPath.get("src/" + smRel + ".rs");
+						if (smContent != null) {
+							splitExtraFiles.push({outputPath: supDir + "/" + smRel + ".rs", content: smContent});
+						}
+						var smMod = modByName.get(sm);
+						var symName:Null<String> = null;
+						if (smMod != null) {
+							for (d in smMod.decls) {
+								var dn = switch (d) {
+									case IDClass(c): c.name;
+									case IDInterface(i): i.name;
+									case IDEnum(e): e.name;
+									case IDTypedef(t): t.name;
+									case IDAbstract(a): a.name;
+								};
+								if (dn != null && dn.length > 0) {
+									symName = dn;
+									break;
+								}
+							}
+						}
+						supReplacements.push({
+							from: "use crate::" + smPath + "::*;",
+							to: symName != null
+								? "use " + supCrate + "::" + smPath + "::" + symName + ";"
+								: "use " + supCrate + "::" + smPath + "::*;"
+						});
+						supLibLines.push('#[path = "' + smRel + '.rs"]');
+						var smSegs = smRel.split("/");
+						supLibLines.push("pub mod " + smSegs[smSegs.length - 1] + ";");
+					}
+					splitExtraFiles.push({
+						outputPath: supDir + "/Cargo.toml",
+						content: '[package]
+name = "' + supCrate + '"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+' + packageName + ' = { path = "../../.." }
+'
+					});
+					splitExtraFiles.push({
+						outputPath: supDir + "/lib.rs",
+						content: supLibLines.join("
+") + "
+"
+					});
+				}
+				workspaceMembers.push(tmDir + "/");
+				workspaceDefaults.push(tmDir + "/");
+				var tmContent = printedByPath.get("src/" + tmRel + ".rs");
+				if (tmContent == null) tmContent = "";
+				if (StringTools.startsWith(tmContent, "#![cfg(test)]")) {
+					tmContent = StringTools.ltrim(tmContent.substr("#![cfg(test)]".length));
+				}
+				for (rep in supReplacements) {
+					tmContent = StringTools.replace(tmContent, rep.from, rep.to);
+				}
+				var testlibUse = "use " + crateName + "::runtime::test as testlib;";
+				if (tmContent.indexOf(testlibUse) < 0) {
+					var hdrEnd = StringTools.startsWith(tmContent, HEADER) ? HEADER.length : 0;
+					tmContent = tmContent.substr(0, hdrEnd) + testlibUse + "
+" + tmContent.substr(hdrEnd);
+				}
+				splitExtraFiles.push({outputPath: tmDir + "/" + tmRel + ".rs", content: tmContent});
+				var tmDeps = packageName + ' = { path = "../../.." }
+';
+				if (supMods.length > 0) {
+					tmDeps = tmDeps + supCrate + ' = { path = "../' + tmRel.split("/")[tmRel.split("/").length - 1] + '_support" }
+';
+				}
+				splitExtraFiles.push({
+					outputPath: tmDir + "/Cargo.toml",
+					content: '[package]
+name = "' + tmCrate + '"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "' + tmRel + '.rs"
+
+[dependencies]
+' + tmDeps
+				});
+			}
+		}
 		var hasAnyMain = mainCandidates.length > 0;
-		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx);
+		var cargo = renderCargoToml(packageName, crateName, hasAnyMain, isF32, ctx, workspaceMembers, workspaceDefaults);
 		sink.write("Cargo.toml", cargo);
 
 		var topMods:Array<String> = [];
@@ -295,7 +528,7 @@ class RustCompiler {
 
 		var libLines:Array<String> = [
 			"// Generated by the brbr Rust AST pipeline. Do not edit.",
-			"#![allow(dead_code, unused_imports, unused_variables, unused_mut, non_snake_case, non_camel_case_types, unused_parens)]",
+			"#![allow(dead_code, unused_imports, unused_variables, unused_mut, non_snake_case, non_camel_case_types, non_upper_case_globals, unused_parens, unused_assignments, unreachable_patterns, path_statements, unused_must_use, private_interfaces)]",
 			""
 		];
 		var hasBeepModule = false;
@@ -305,7 +538,14 @@ class RustCompiler {
 				break;
 			}
 		}
-		if (emittedRuntimeMods.length > 0 || hasBeepModule) {
+		var usesBoringRt = false;
+		for (pf in printedFiles) {
+			if (pf.content.indexOf("crate::boring_rt::") >= 0) {
+				usesBoringRt = true;
+				break;
+			}
+		}
+		if (emittedRuntimeMods.length > 0 || hasBeepModule || usesBoringRt) {
 			if (emittedRuntimeMods.length > 0) {
 				libLines.push("pub mod runtime;");
 			}
@@ -317,39 +557,83 @@ class RustCompiler {
 			libLines.push("    pub fn bytes_alloc(len: i32) -> Vec<u8> { vec![0u8; len.max(0) as usize] }");
 			libLines.push("    pub fn bytes_of_string(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }");
 			libLines.push("    pub fn bytes_get_string(b: &[u8], pos: i32, len: i32) -> String { let s = pos.max(0) as usize; let e = s.saturating_add(len.max(0) as usize).min(b.len()); String::from_utf8_lossy(&b[s..e]).into_owned() }");
-			libLines.push("    pub fn parse_int(s: &str) -> Option<i32> { s.trim().parse::<i32>().ok() }");
-			libLines.push("    pub fn parse_float(s: &str) -> f64 { s.trim().parse::<f64>().unwrap_or(f64::NAN) }");
-			libLines.push("    pub fn array_slice<T: Clone>(a: &[T], pos: i32, end: i32) -> Vec<T> { let l = a.len() as i32; let s = pos.clamp(0, l) as usize; let e = end.clamp(s as i32, l) as usize; a[s..e].to_vec() }");
-			libLines.push("    pub fn array_index_of<T: PartialEq>(a: &[T], x: T) -> i32 { a.iter().position(|it| *it == x).map(|i| i as i32).unwrap_or(-1) }");
+			libLines.push("    pub fn parse_int(s: &str) -> Option<i32> { let t = s.trim(); if t.is_empty() { return None; } let (neg, rest) = if let Some(r) = t.strip_prefix(\'-\') { (true, r) } else if let Some(r) = t.strip_prefix(\'+\') { (false, r) } else { (false, t) }; if let Some(hex) = rest.strip_prefix(\"0x\").or_else(|| rest.strip_prefix(\"0X\")) { if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; } if neg { let mag = u32::from_str_radix(hex, 16).ok()?; if mag == 0x8000_0000 { return Some(i32::MIN); } if mag > 0x7FFF_FFFF { return None; } return Some(-(mag as i32)); } else { let mag = u32::from_str_radix(hex, 16).ok()?; if mag > 0x7FFF_FFFF { return None; } return Some(mag as i32); } } if !rest.bytes().all(|b| b.is_ascii_digit()) { return None; } t.parse::<i32>().ok() }");
+			var rtFloatEarly = isF32 ? "f32" : "f64";
+			libLines.push("    pub fn parse_float(s: &str) -> " + rtFloatEarly + " { let t = s.trim_matches(|c: char| matches!(c, \' \' | \'\\t\' | \'\\n\' | \'\\r\' | \'\\x0b\' | \'\\x0c\')); if t.is_empty() { return " + rtFloatEarly + "::NAN; } let b = t.as_bytes(); let mut i = 0; if i < b.len() && (b[i] == b\'+\' || b[i] == b\'-\') { i += 1; } let mut digits = 0; while i < b.len() && b[i].is_ascii_digit() { i += 1; digits += 1; } if i < b.len() && b[i] == b\'.\' { i += 1; while i < b.len() && b[i].is_ascii_digit() { i += 1; digits += 1; } } if digits == 0 { return " + rtFloatEarly + "::NAN; } if i < b.len() && (b[i] == b\'e\' || b[i] == b\'E\') { i += 1; if i < b.len() && (b[i] == b\'+\' || b[i] == b\'-\') { i += 1; } let mut ed = 0; while i < b.len() && b[i].is_ascii_digit() { i += 1; ed += 1; } if ed == 0 { return " + rtFloatEarly + "::NAN; } } if i != b.len() { return " + rtFloatEarly + "::NAN; } t.parse::<" + rtFloatEarly + ">().unwrap_or(" + rtFloatEarly + "::NAN) }");
+			libLines.push("    pub fn array_slice<T: Clone>(a: &[T], pos: i32, end: i32) -> Vec<T> { let l = a.len() as i32; let s = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) }; let e = if end < 0 { (l + end).clamp(0, l) } else { end.clamp(0, l) }; let e = e.max(s); a[s as usize..e as usize].to_vec() }");
+			libLines.push("    pub fn array_insert<T>(a: &mut Vec<T>, pos: i32, x: T) { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; a.insert(p, x); }");
+			libLines.push("    pub fn lock_guard<'a, T>(m: &'a std::sync::Mutex<T>) -> std::sync::MutexGuard<'a, T> { match m.lock() { Ok(g) => g, Err(e) => e.into_inner() } }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_0<R>(f: fn() -> R) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_1<A, R>(f: fn(A) -> R, a: A) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a))) }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_2<A, B, R>(f: fn(A, B) -> R, a: A, b: B) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a, b))) }");
+				libLines.push("    #[allow(dead_code)] pub fn catch_call_3<A, B, C, R>(f: fn(A, B, C) -> R, a: A, b: B, c: C) -> Result<R, Box<dyn std::any::Any + Send>> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(a, b, c))) }");
+			libLines.push("    pub fn str_index_of(s: &str, needle: &str) -> i32 { match s.find(needle) { Some(i) => i as i32, None => -1 } }");
+			libLines.push("    pub trait BoringJoinDisplay { fn boring_join_display(&self, sep: &str) -> String; }");
+			libLines.push("    impl<T: std::fmt::Display> BoringJoinDisplay for [T] { fn boring_join_display(&self, sep: &str) -> String { let mut out = String::new(); let mut i = 0usize; while i < self.len() { if i > 0 { out.push_str(sep); } out.push_str(&self[i].to_string()); i += 1; } out } }");
+			libLines.push("    impl<T: std::fmt::Display> BoringJoinDisplay for Vec<T> { fn boring_join_display(&self, sep: &str) -> String { self.as_slice().boring_join_display(sep) } }");
+			libLines.push("    impl<T: std::fmt::Display> BoringJoinDisplay for Option<Vec<T>> { fn boring_join_display(&self, sep: &str) -> String { match self { Option::Some(v) => v.as_slice().boring_join_display(sep), Option::None => String::new() } } }");
+			libLines.push("    impl<T: BoringJoinDisplay + ?Sized> BoringJoinDisplay for &T { fn boring_join_display(&self, sep: &str) -> String { (**self).boring_join_display(sep) } }");
+			libLines.push("    pub fn vec_join_display<T: BoringJoinDisplay + ?Sized>(items: &T, sep: &str) -> String { items.boring_join_display(sep) }");
+			libLines.push("    pub fn array_index_of<T: PartialEq>(a: &[T], x: T) -> i32 { let mut i = 0usize; while i < a.len() { if a[i] == x { return i as i32; } i += 1; } -1 }");
 			libLines.push("    pub fn array_concat<T: Clone>(a: impl AsRef<[T]>, b: impl AsRef<[T]>) -> Vec<T> { let mut out = a.as_ref().to_vec(); out.extend_from_slice(b.as_ref()); out }");
 			libLines.push("    pub fn array_splice<T>(a: &mut Vec<T>, pos: i32, len: i32) -> Vec<T> { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; let k = if len < 0 { 0 } else { len.min(l - p as i32) } as usize; a.drain(p..(p + k)).collect() }");
-			libLines.push("    pub fn str_char_at(s: &str, i: i32) -> String { if i < 0 { return String::new(); } if i == 0 { return s.chars().next().map(|c| c.to_string()).unwrap_or_default(); } if s.is_ascii() { return s.as_bytes().get(i as usize).map(|&b| (b as char).to_string()).unwrap_or_default(); } s.chars().nth(i as usize).map(|c| c.to_string()).unwrap_or_default() }");
-			libLines.push("    pub fn str_char_at_view<'a>(s: &'a str, i: i32) -> &'a str { if i < 0 { return \"\"; } if i == 0 { return s.chars().next().map(|c| &s[..c.len_utf8()]).unwrap_or(\"\"); } if s.is_ascii() { let p = i as usize; return if p < s.len() { &s[p..p + 1] } else { \"\" }; } if let Some((bi, ch)) = s.char_indices().nth(i as usize) { return &s[bi..bi + ch.len_utf8()]; } \"\" }");
-			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { return -1; } if i == 0 { return s.chars().next().map(|c| c as i32).unwrap_or(-1); } if s.is_ascii() { return s.as_bytes().get(i as usize).map(|&b| b as i32).unwrap_or(-1); } s.chars().nth(i as usize).map(|c| c as i32).unwrap_or(-1) }");
+			libLines.push("    pub fn str_char_at(s: &str, i: i32) -> String { if i < 0 { return String::new(); } if i == 0 { return match s.chars().next() { Some(c) => c.to_string(), None => String::new() }; } if s.is_ascii() { return match s.as_bytes().get(i as usize) { Some(&b) => (b as char).to_string(), None => String::new() }; } match s.chars().nth(i as usize) { Some(c) => c.to_string(), None => String::new() } }");
+			libLines.push("    pub fn str_char_at_view<'a>(s: &'a str, i: i32) -> &'a str { if i < 0 { return \"\"; } if i == 0 { return match s.chars().next() { Some(c) => &s[..c.len_utf8()], None => \"\" }; } if s.is_ascii() { let p = i as usize; return if p < s.len() { &s[p..p + 1] } else { \"\" }; } if let Some((bi, ch)) = s.char_indices().nth(i as usize) { return &s[bi..bi + ch.len_utf8()]; } \"\" }");
+			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { return -1; } if s.is_ascii() { return match s.as_bytes().get(i as usize) { Some(&b) => b as i32, None => -1 }; } match Utf16Cursor::code_unit_at(s, i as usize) { Some(u) => u as i32, None => -1 } }");
+			libLines.push("    pub fn str_char_code_at_opt(s: &str, i: i32) -> Option<i32> { let c = str_char_code_at(s, i); if c < 0 { None } else { Some(c) } }");
 			libLines.push("    pub enum Utf16View<'a> { Ascii(&'a [u8]), Stack { buf: [u16; 512], len: usize }, Heap(Vec<u16>) }");
 			libLines.push("    impl<'a> Utf16View<'a> {");
 			libLines.push("        #[inline] pub fn new(s: &'a str) -> Self { if s.is_ascii() { return Utf16View::Ascii(s.as_bytes()); } let mut buf = [0u16; 512]; let mut len = 0usize; let mut iter = s.encode_utf16(); while let Some(u) = iter.next() { if len < 512 { buf[len] = u; len += 1; } else { let mut v = Vec::with_capacity(len + 16); v.extend_from_slice(&buf[..len]); v.push(u); v.extend(iter); return Utf16View::Heap(v); } } Utf16View::Stack { buf, len } }");
 			libLines.push("        #[inline] pub fn len(&self) -> i32 { match self { Utf16View::Ascii(b) => b.len() as i32, Utf16View::Stack { len, .. } => *len as i32, Utf16View::Heap(v) => v.len() as i32 } }");
-			libLines.push("        #[inline] pub fn char_code_at(&self, i: i32) -> i32 { if i < 0 { return -1; } let idx = i as usize; match self { Utf16View::Ascii(b) => b.get(idx).map(|&c| c as i32).unwrap_or(-1), Utf16View::Stack { buf, len } => if idx < *len { buf[idx] as i32 } else { -1 }, Utf16View::Heap(v) => v.get(idx).map(|&c| c as i32).unwrap_or(-1) } }");
+			libLines.push("        #[inline] pub fn char_code_at(&self, i: i32) -> i32 { if i < 0 { return -1; } let idx = i as usize; match self { Utf16View::Ascii(b) => match b.get(idx) { Some(&c) => c as i32, None => -1 }, Utf16View::Stack { buf, len } => if idx < *len { buf[idx] as i32 } else { -1 }, Utf16View::Heap(v) => match v.get(idx) { Some(&c) => c as i32, None => -1 } } }");
 			libLines.push("    }");
-			libLines.push("    pub fn str_from_char_code(code: i32) -> String { char::from_u32(code.max(0) as u32).map(|c| c.to_string()).unwrap_or_default() }");
+			libLines.push("    pub fn str_from_char_code(code: i32) -> String { match char::from_u32(code.max(0) as u32) { Some(c) => c.to_string(), None => String::new() } }");
+			libLines.push("    pub fn string_buf_add_char(buf: &mut String, code: i32) { thread_local! { static PENDING: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) }; } let c = code as u32; let key = buf as *const String as usize; if (0xD800..=0xDBFF).contains(&c) { PENDING.with(|p| p.set(Some((key, c)))); return; } if (0xDC00..=0xDFFF).contains(&c) { let lead = PENDING.with(|p| { match p.get() { Some((k, l)) if k == key => { p.set(None); Some(l) } _ => None } }); if let Some(l) = lead { let scalar = 0x10000 + (((l - 0xD800) << 10) | (c - 0xDC00)); if let Some(ch) = char::from_u32(scalar) { buf.push(ch); } return; } } if let Some(ch) = char::from_u32(c) { buf.push(ch); } }");
 			libLines.push("    pub fn str_substring(s: &str, a: i32, b: i32) -> String { str_substring_view(s, a, b).to_string() }");
-			libLines.push("    pub fn str_substring_view<'a>(s: &'a str, a: i32, b: i32) -> &'a str { let s1 = a.max(0) as usize; let e1 = b.max(s1 as i32) as usize; if s.is_ascii() { let e = e1.min(s.len()); return if s1 >= e { \"\" } else { &s[s1..e] }; } let mut start = s.len(); let mut end = s.len(); for (ci, (bi, _)) in s.char_indices().enumerate() { if ci == s1 { start = bi; } if ci == e1 { end = bi; break; } } if start >= end { \"\" } else { &s[start..end] } }");
-			libLines.push("    pub fn str_last_index_of(s: &str, sub: &str) -> i32 { s.rfind(sub).map(|i| i as i32).unwrap_or(-1) }");
+			libLines.push("    pub fn str_substring_view<'a>(s: &'a str, a: i32, b: i32) -> &'a str { let a0 = a.max(0) as usize; let b0 = b.max(0) as usize; let (s1, e1) = if a0 <= b0 { (a0, b0) } else { (b0, a0) }; if s.is_ascii() { let ss = s1.min(s.len()); let ee = e1.min(s.len()); return if ss >= ee { \"\" } else { &s[ss..ee] }; } let mut u = 0usize; let mut start = s.len(); let mut end = s.len(); let mut got_s = false; for (bi, ch) in s.char_indices() { let w = ch.len_utf16(); if !got_s && u >= s1 { start = bi; got_s = true; } if u >= e1 { end = bi; break; } u += w; } if !got_s { return \"\"; } if start >= end { \"\" } else { &s[start..end] } }");
+			libLines.push("    pub fn str_substr(s: &str, pos: i32, len: i32) -> String { if len <= 0 { return String::new(); } let ulen = s.encode_utf16().count() as i32; let start = if pos < 0 { (ulen + pos).clamp(0, ulen) } else { pos.clamp(0, ulen) }; let end = start.saturating_add(len).min(ulen); str_substring_view(s, start, end).to_string() }");
+			libLines.push("    pub fn str_substr_from(s: &str, pos: i32) -> String { let ulen = s.encode_utf16().count() as i32; let start = if pos < 0 { (ulen + pos).clamp(0, ulen) } else { pos.clamp(0, ulen) }; str_substring_view(s, start, ulen).to_string() }");
+			libLines.push("    pub fn str_split(s: &str, delim: &str) -> Vec<String> { if delim.is_empty() { let mut out = Vec::new(); for u in s.encode_utf16() { out.push(char::from_u32(u as u32).unwrap_or(\'\\u{FFFD}\').to_string()); } return out; } let mut out = Vec::new(); for p in s.split(delim) { out.push(p.to_string()); } out }");
+			libLines.push("    pub fn str_last_index_of(s: &str, sub: &str) -> i32 { match s.rfind(sub) { Some(i) => i as i32, None => -1 } }");
+			var rtFloat = isF32 ? "f32" : "f64";
+			libLines.push("    pub fn math_min(a: " + rtFloat + ", b: " + rtFloat + ") -> " + rtFloat + " { if a.is_nan() || b.is_nan() { " + rtFloat + "::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 } } else if a < b { a } else { b } }");
+			libLines.push("    pub fn math_max(a: " + rtFloat + ", b: " + rtFloat + ") -> " + rtFloat + " { if a.is_nan() || b.is_nan() { " + rtFloat + "::NAN } else if a == 0.0 && b == 0.0 { if a.is_sign_positive() || b.is_sign_positive() { 0.0 } else { -0.0 } } else if a > b { a } else { b } }");
+			libLines.push("    pub fn fmt_float(v: f64) -> String { if v == 0.0 { return \"0\".to_string(); } if v.is_nan() { return \"NaN\".to_string(); } if v.is_infinite() { return if v.is_sign_positive() { \"Infinity\" } else { \"-Infinity\" }.to_string(); } let abs = v.abs(); if abs >= 1e21 || abs < 1e-6 { let raw = format!(\"{:e}\", v); if let Some((m, e)) = raw.split_once(\'e\') { if e.starts_with(\'-\') { return format!(\"{}e{}\", m, e); } return format!(\"{}e+{}\", m, e); } return raw; } v.to_string() }");
+			libLines.push("    pub fn fmt_float_f32(v: f32) -> String { if v == 0.0 { return \"0\".to_string(); } if v.is_nan() { return \"NaN\".to_string(); } if v.is_infinite() { return if v.is_sign_positive() { \"Infinity\" } else { \"-Infinity\" }.to_string(); } let abs = v.abs(); if abs >= 1e21_f32 || abs < 1e-6_f32 { let raw = format!(\"{:e}\", v); if let Some((m, e)) = raw.split_once(\'e\') { if e.starts_with(\'-\') { return format!(\"{}e{}\", m, e); } return format!(\"{}e+{}\", m, e); } return raw; } v.to_string() }");
+			libLines.push("    pub fn fmt_slice<T: std::fmt::Display>(items: &[T]) -> String { let mut out = String::from(\"[\"); for (i, x) in items.iter().enumerate() { if i > 0 { out.push_str(\", \"); } out.push_str(&x.to_string()); } out.push(\']\'); out }");
+			libLines.push("    pub fn fmt_slice2<T: std::fmt::Display>(items: &[Vec<T>]) -> String { let mut out = String::from(\"[\"); for (i, x) in items.iter().enumerate() { if i > 0 { out.push_str(\", \"); } out.push_str(&fmt_slice(x)); } out.push(\']\'); out }");
+			libLines.push("    pub fn fmt_opt_elem_slice<T: std::fmt::Display>(items: &[Option<T>]) -> String { let mut out = String::from(\"[\"); for (i, x) in items.iter().enumerate() { if i > 0 { out.push_str(\", \"); } out.push_str(&match x { Option::Some(v) => v.to_string(), Option::None => \"null\".to_string() }); } out.push(\']\'); out }");
+			libLines.push("    pub trait BoringOptDisplay { fn boring_opt_fmt(&self) -> String; }");
+			libLines.push("    impl<T: std::fmt::Display> BoringOptDisplay for Option<T> { fn boring_opt_fmt(&self) -> String { match self { Option::Some(v) => v.to_string(), Option::None => \"null\".to_string() } } }");
+			libLines.push("    impl BoringOptDisplay for String { fn boring_opt_fmt(&self) -> String { self.clone() } }");
+			libLines.push("    impl<T: BoringOptDisplay + ?Sized> BoringOptDisplay for &T { fn boring_opt_fmt(&self) -> String { (**self).boring_opt_fmt() } }");
+			libLines.push("    impl BoringOptDisplay for str { fn boring_opt_fmt(&self) -> String { self.to_string() } }");
+			libLines.push("    impl BoringOptDisplay for i32 { fn boring_opt_fmt(&self) -> String { self.to_string() } }");
+			libLines.push("    impl BoringOptDisplay for i64 { fn boring_opt_fmt(&self) -> String { self.to_string() } }");
+			libLines.push("    impl BoringOptDisplay for f64 { fn boring_opt_fmt(&self) -> String { fmt_float(*self) } }");
+			libLines.push("    impl BoringOptDisplay for f32 { fn boring_opt_fmt(&self) -> String { fmt_float_f32(*self) } }");
+			libLines.push("    impl BoringOptDisplay for bool { fn boring_opt_fmt(&self) -> String { self.to_string() } }");
+			libLines.push("    pub fn fmt_opt<T: BoringOptDisplay>(opt: &T) -> String { opt.boring_opt_fmt() }");
+			libLines.push("    pub fn fmt_opt_slice<T: std::fmt::Display, S: AsRef<[T]>>(opt: &Option<S>) -> String { match opt { Option::Some(v) => fmt_slice(v.as_ref()), Option::None => \"null\".to_string() } }");
+			libLines.push("    pub fn fmt_map<K: std::fmt::Display, V: std::fmt::Display>(_m: &std::collections::HashMap<K, V>) -> String { \"{}\".to_string() }");
 			libLines.push("    pub fn string_tools_hex(n: i32, digits: i32) -> String { format!(\"{:0width$X}\", n as u32, width = digits.max(0) as usize) }");
 			libLines.push("    pub fn string_tools_starts_with(s: &str, start: &str) -> bool { s.starts_with(start) }");
 			libLines.push("    pub fn string_tools_ends_with(s: &str, end: &str) -> bool { s.ends_with(end) }");
 			libLines.push("    pub fn string_tools_lpad(s: &str, c: &str, l: i32) -> String { if c.is_empty() { return s.to_string(); } let target = l.max(0) as usize; let mut out = String::new(); let mut cur = s.chars().count(); while cur < target { out.push_str(c); cur += c.chars().count().max(1); } out.push_str(s); out }");
 			libLines.push("    pub fn string_tools_ltrim(s: &str) -> String { s.trim_start().to_string() }");
+			libLines.push("    pub fn string_tools_rtrim(s: &str) -> String { s.trim_end().to_string() }");
+			libLines.push("    pub fn bytes_concat(a: &[u8], b: &[u8]) -> Vec<u8> { let mut out = Vec::with_capacity(a.len() + b.len()); out.extend_from_slice(a); out.extend_from_slice(b); out }");
+			libLines.push("    pub fn bytes_blit(dst: &mut [u8], pos: i32, src: &[u8], srcpos: i32, len: i32) { if len <= 0 || pos < 0 || srcpos < 0 { return; } let (p, sp, n) = (pos as usize, srcpos as usize, len as usize); let count = n.min(dst.len().saturating_sub(p)).min(src.len().saturating_sub(sp)); if count > 0 { let tmp = src[sp..sp + count].to_vec(); dst[p..p + count].copy_from_slice(&tmp); } }");
+			libLines.push("    pub fn bytes_fill(dst: &mut [u8], pos: i32, len: i32, value: i32) { if len <= 0 || pos < 0 { return; } let p = pos as usize; let end = p.saturating_add(len as usize).min(dst.len()); let b = (value & 0xff) as u8; for slot in &mut dst[p..end] { *slot = b; } }");
 			libLines.push("    pub fn string_tools_trim(s: &str) -> String { s.trim().to_string() }");
 			libLines.push("    pub fn string_tools_replace(s: &str, sub: &str, by: &str) -> String { s.replace(sub, by) }");
-			libLines.push("    pub fn string_tools_is_space(s: &str, pos: i32) -> bool { if pos < 0 { return false; } if s.is_ascii() { return s.as_bytes().get(pos as usize).map(|&b| (b as char).is_whitespace()).unwrap_or(false); } s.chars().nth(pos as usize).map(|c| c.is_whitespace()).unwrap_or(false) }");
+			libLines.push("    pub fn string_tools_is_space(s: &str, pos: i32) -> bool { if pos < 0 { return false; } if s.is_ascii() { return match s.as_bytes().get(pos as usize) { Some(&b) => (b as char).is_whitespace(), None => false }; } match s.chars().nth(pos as usize) { Some(c) => c.is_whitespace(), None => false } }");
 			libLines.push("    pub struct Test;");
 			libLines.push("    impl Test {");
 			libLines.push("        pub fn equals<T: PartialEq>(expected: T, actual: T) { assert!(actual == expected, \"values not equal\"); }");
 			libLines.push("        pub fn equals_msg<T: PartialEq>(expected: T, actual: T, msg: String) { assert!(actual == expected, \"{}\", msg); }");
-			libLines.push("        pub fn equals_float(expected: f64, actual: f64, tolerance: f64) { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
-			libLines.push("        pub fn equals_float_msg(expected: f64, actual: f64, tolerance: f64, msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float(expected: " + rtFloat + ", actual: " + rtFloat + ", tolerance: " + rtFloat + ") { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float_msg(expected: " + rtFloat + ", actual: " + rtFloat + ", tolerance: " + rtFloat + ", msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
 			libLines.push("        pub fn ok(cond: bool, msg: String) { assert!(cond, \"{}\", msg); }");
 			libLines.push("        pub fn expect_err<T, E>(res: Result<T, E>) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"expected Err, got Ok\") } }");
 			libLines.push("        pub fn expect_err_msg<T, E>(res: Result<T, E>, msg: String) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"{}\", msg) } }");
@@ -404,11 +688,22 @@ class RustCompiler {
 			libLines.push("        pub fn gt(a: i64, b: i64) -> bool { a > b }");
 			libLines.push("        pub fn lt(a: i64, b: i64) -> bool { a < b }");
 			libLines.push("        pub fn eq(a: i64, b: i64) -> bool { a == b }");
+			libLines.push("        pub fn make(high: i32, low: i32) -> i64 { ((high as i64) << 32) | ((low as u32) as i64) }");
+			libLines.push("        pub fn and(a: i64, b: i64) -> i64 { a & b }");
+			libLines.push("        pub fn or(a: i64, b: i64) -> i64 { a | b }");
+			libLines.push("        pub fn xor(a: i64, b: i64) -> i64 { a ^ b }");
+			libLines.push("        pub fn complement(a: i64) -> i64 { !a }");
 			libLines.push("        pub fn neq(a: i64, b: i64) -> bool { a != b }");
+			libLines.push("    }");
+			libLines.push("    pub struct Lambda;");
+			libLines.push("    impl Lambda {");
+			libLines.push("        pub fn has<T: PartialEq>(it: Vec<T>, elt: T) -> bool { it.iter().any(|x| x == &elt) }");
+			libLines.push("        pub fn iter<T>(it: Vec<T>, f: std::rc::Rc<std::cell::RefCell<dyn FnMut(T)>>) { for x in it { (f.borrow_mut())(x); } }");
 			libLines.push("    }");
 			libLines.push("}");
 		}
 		for (tm in topMods) {
+			if (tm == "runtime" && emittedRuntimeMods.length > 0) continue;
 			libLines.push("pub mod " + tm + ";");
 		}
 		var hasRustBeepMod = false;
@@ -795,6 +1090,41 @@ class RustCompiler {
 			}
 		}
 
+		if (collectedTests.length > 0) {
+			// Classes carrying `@:test` lower to `#[cfg(test)] mod tests` (`DTestSuite`)
+			// inside the lib crate with no `pub struct <Class>`, so external integration
+			// tests in `tests/boring_generated_tests.rs` cannot reference them. They run
+			// natively via `cargo test --lib`.
+			var testSuiteKeys = new Map<String, Bool>();
+			for (m in sortedMods) {
+				for (d in m.decls) {
+					switch (d) {
+						case IDClass(cls):
+							var isSuite = false;
+							for (me in cls.meta) {
+								if (me.name == ":test") {
+									isSuite = true;
+									break;
+								}
+							}
+							if (isSuite) {
+								testSuiteKeys.set(m.name + "::" + cls.name, true);
+							}
+						case _:
+					}
+				}
+			}
+			var integrationTests:Array<CollectedTest> = [];
+			for (ct in collectedTests) {
+				if (!testSuiteKeys.exists(ct.moduleName + "::" + ct.className)) {
+					integrationTests.push(ct);
+				}
+			}
+			if (integrationTests.length > 0) {
+				sink.write("tests/boring_generated_tests.rs", renderGeneratedTestsRs(crateName, integrationTests));
+			}
+		}
+
 		var dirs:Array<String> = [];
 		for (dc in dirChildren) {
 			addUnique(dirs, dc.dir);
@@ -807,8 +1137,13 @@ class RustCompiler {
 					addUnique(children, dc.child);
 				}
 			}
+			if (d == "runtime") {
+				for (em in emittedRuntimeMods) {
+					addUnique(children, em);
+				}
+			}
 			sortStrings(children);
-			var mLines:Array<String> = [];
+			var mLines:Array<String> = d == "runtime" ? [HEADER + "#![allow(dead_code, unused_imports)]"] : [];
 			for (c in children) {
 				mLines.push("pub mod " + c + ";");
 			}
@@ -816,8 +1151,182 @@ class RustCompiler {
 		}
 
 		for (pf in printedFiles) {
-			sink.write(pf.outputPath, pf.content);
+			var skipShimOverwrite = false;
+			for (em in emittedRuntimeMods) {
+				if (pf.outputPath == "src/runtime/" + em + ".rs") {
+					skipShimOverwrite = true;
+					break;
+				}
+			}
+			if (!skipShimOverwrite && !splitSkipPaths.exists(pf.outputPath)) {
+				sink.write(pf.outputPath, pf.content);
+			}
 		}
+		for (ef in splitExtraFiles) {
+			sink.write(ef.outputPath, ef.content);
+		}
+		var unitsDump = ctx.definedValue("compilation_units_dump");
+		if (unitsDump != null && unitsDump != "") {
+			var testOut = ctx.definedValue("rust-test-output");
+			var unitTestMods:Array<String> = [];
+			if (testOut != null && testOut != "") {
+				unitTestMods = computeRustTestUnitModules(sortedMods, testModules);
+			}
+			var unitLines:Array<String> = [];
+			for (m in sortedMods) {
+				var isTestMod = unitTestMods.indexOf(m.name) >= 0;
+				var unitKind = (isTestMod && testOut != null && testOut != "") ? "tests" : "main";
+				unitLines.push(m.name + "\t" + unitKind);
+			}
+			var relDump = brbr.targets.kotlin.KotlinCompiler.computeRelativePath(ctx.target.outDir != null ? ctx.target.outDir : "", unitsDump);
+			sink.write(relDump, unitLines.join("\n") + (unitLines.length > 0 ? "\n" : ""));
+		}
+		if (brbr.PackageArtifacts.enabled(ctx)) {
+			var rustShell = ctx.definedValue("package-shell");
+			if (brbr.PackageArtifacts.requireShell(ctx, rustShell != "none")) {
+				brbr.PackageArtifacts.emitTarGz(ctx, sink.files, ".crate", null, true);
+			}
+		}
+	}
+
+	public static function isHandleClassStaticType(ty:IrType, symtab:bir.IrModule.IrSymtab):Bool {
+		return switch (ty) {
+			case TNull(inner):
+				isHandleClassStaticType(inner, symtab);
+			case TClass(tName, _):
+				switch (tName) {
+					case "Array" | "std.Array" | "ReadOnlyArray" | "std.ReadOnlyArray" | "haxe.ds.ReadOnlyArray"
+						| "String" | "std.String" | "haxe.Int64" | "Int64"
+						| "haxe.io.Bytes" | "std.Bytes" | "Bytes" | "std.BytesView" | "BytesView"
+						| "std.ReadOnlySlice" | "ReadOnlySlice" | "haxe.io.BytesBuffer"
+						| "haxe.ds.StringMap" | "haxe.ds.IntMap" | "std.HashMap" | "haxe.ds.Map" | "Map" | "std.Map" | "haxe.ds.HashMap"
+						| "std.SortedMap" | "std.SortedMapBuilder" | "std.SortedSet" | "std.SortedSetBuilder"
+						| "runtime.SortedMapTable" | "runtime.SortedMapTableBuilder" | "runtime.SortedSetTable" | "runtime.SortedSetTableBuilder":
+						false;
+					case _:
+						var sc = symtab.findClass(tName);
+						if (sc == null || sc.reprRole == RRDataClass || sc.reprRole == RRValueType || sc.reprRole == RRInterface) {
+							false;
+						} else if (sc.interfaces.length > 0 || sc.superClass != null || sc.fields.length == 0) {
+							true;
+						} else {
+							var hasMutField = false;
+							for (fl in sc.fields) {
+								switch (fl.kind) {
+									case IFKVar(isFinal, isConst) if (!isFinal && !isConst && !fl.isFinal):
+										hasMutField = true;
+									case _:
+								}
+							}
+							hasMutField;
+						}
+				}
+			case _:
+				false;
+		};
+	}
+
+	static function isTestSupportModule(module:String):Bool {
+		var segments = module.split(".");
+		if (segments.length == 0) return false;
+		if (StringTools.endsWith(segments[segments.length - 1], "TestSupport")) return true;
+		var i = 0;
+		while (i < segments.length - 1) {
+			if (segments[i] == "test") return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function moduleHasMainMethod(mod:IrModule):Bool {
+		for (d in mod.decls) {
+			switch (d) {
+				case IDClass(cls):
+					for (sf in cls.statics) {
+						if (sf.name == "main") {
+							switch (sf.kind) {
+								case IFKMethod(fn) if (fn.args.length == 0): return true;
+								case _:
+							}
+						}
+					}
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function computeReachableMods(roots:Array<String>, modNames:Array<String>, modDeps:Array<Array<String>>):Array<String> {
+		var visited:Array<String> = [];
+		var queue:Array<String> = [];
+		for (r in roots) {
+			if (visited.indexOf(r) < 0) {
+				visited.push(r);
+				queue.push(r);
+			}
+		}
+		var qi = 0;
+		while (qi < queue.length) {
+			var cur = queue[qi++];
+			var idx = modNames.indexOf(cur);
+			if (idx >= 0) {
+				for (dep in modDeps[idx]) {
+					if (visited.indexOf(dep) < 0) {
+						visited.push(dep);
+						queue.push(dep);
+					}
+				}
+			}
+		}
+		return visited;
+	}
+
+	static function computeRustTestUnitModules(mods:Array<IrModule>, baseTestModules:Array<String>):Array<String> {
+		var roots:Array<String> = [];
+		for (tm in baseTestModules) addUnique(roots, tm);
+		var typeNames:Array<String> = [];
+		var typeMods:Array<String> = [];
+		for (m in mods) {
+			if (isTestSupportModule(m.name)) addUnique(roots, m.name);
+			for (d in m.decls) {
+				var fn = switch (d) {
+					case IDClass(c): c.fullName;
+					case IDInterface(i): i.fullName;
+					case IDEnum(e): e.fullName;
+					case IDTypedef(t): t.fullName;
+					case IDAbstract(a): a.fullName;
+				};
+				if (fn != null && fn.length > 0 && typeNames.indexOf(fn) < 0) {
+					typeNames.push(fn);
+					typeMods.push(m.name);
+				}
+			}
+		}
+		if (roots.length == 0) return roots;
+		var modNames:Array<String> = [];
+		var modDeps:Array<Array<String>> = [];
+		for (m in mods) {
+			var deps:Array<String> = [];
+			collectModuleDeps(m, typeNames, typeMods, deps);
+			modNames.push(m.name);
+			modDeps.push(deps);
+		}
+		var testReachable = computeReachableMods(roots, modNames, modDeps);
+		var mainRoots:Array<String> = [];
+		for (m in mods) {
+			if (roots.indexOf(m.name) < 0 && (moduleHasMainMethod(m) || testReachable.indexOf(m.name) < 0)) {
+				addUnique(mainRoots, m.name);
+			}
+		}
+		var mainReachable = computeReachableMods(mainRoots, modNames, modDeps);
+		var result:Array<String> = [];
+		for (r in roots) addUnique(result, r);
+		for (m in mods) {
+			if (testReachable.indexOf(m.name) >= 0 && mainReachable.indexOf(m.name) < 0) {
+				addUnique(result, m.name);
+			}
+		}
+		return result;
 	}
 
 	static function hasImportPath(imports:Array<TImport>, canonicalPath:String):Bool {
@@ -888,7 +1397,7 @@ class RustCompiler {
 		}
 	}
 
-	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink, hasStdProcess:Bool = true):Array<String> {
+	static function emitDemandRuntime(shimsUsed:Array<String>, sink:EmitSink, hasStdProcess:Bool = true, isF32:Bool = false):Array<String> {
 		var emitted:Array<String> = [];
 		if (shimsUsed.length == 0) {
 			return emitted;
@@ -912,7 +1421,16 @@ class RustCompiler {
 					addUnique(emitted, "sha256");
 				case "haxe.io.FPHelper":
 					writeUStringShim(sink, emitted);
-					sink.write("src/runtime/fp_helper.rs", wrapShim(RustRuntime.FP_HELPER_SOURCE));
+					var fpSrc = RustRuntime.FP_HELPER_SOURCE;
+					if (isF32) {
+						fpSrc = StringTools.replace(fpSrc, "pub fn float_to_i32(v: f64) -> i32 {\n        (v as f32).to_bits() as i32", "pub fn float_to_i32(v: f32) -> i32 {\n        v.to_bits() as i32");
+						fpSrc = StringTools.replace(fpSrc, "pub fn i32_to_float(v: i32) -> f64 {\n        f32::from_bits(v as u32) as f64", "pub fn i32_to_float(v: i32) -> f32 {\n        f32::from_bits(v as u32)");
+						fpSrc = StringTools.replace(fpSrc, "pub fn i64_to_double(low: u32, high: u32) -> f64 {", "pub fn i64_to_double(low: u32, high: u32) -> f32 {");
+						fpSrc = StringTools.replace(fpSrc, "f64::from_bits(bits)\n    }\n\n    pub fn double_to_i64(v: f64) -> i64 {", "f64::from_bits(bits) as f32\n    }\n\n    pub fn double_to_i64(v: f32) -> i64 {");
+						fpSrc = StringTools.replace(fpSrc, "v.to_bits() as i64", "(v as f64).to_bits() as i64");
+						fpSrc = StringTools.replace(fpSrc, "Self::double_to_i64(v as f64)", "Self::double_to_i64(v)");
+					}
+					sink.write("src/runtime/fp_helper.rs", wrapShim(fpSrc));
 					addUnique(emitted, "fp_helper");
 				case "std.Console":
 					writeUStringShim(sink, emitted);
@@ -1108,12 +1626,84 @@ class RustCompiler {
 		return resolveCrateName(ctx);
 	}
 
+	static function escapeRustStringLiteral(s:String):String {
+		var out = "";
+		var i = 0;
+		while (i < s.length) {
+			var ch = s.charAt(i);
+			if (ch == "\\") {
+				out += "\\\\";
+			} else if (ch == '"') {
+				out += '\\"';
+			} else if (ch == "\n") {
+				out += "\\n";
+			} else if (ch == "\r") {
+				out += "\\r";
+			} else if (ch == "\t") {
+				out += "\\t";
+			} else {
+				out += ch;
+			}
+			i = i + 1;
+		}
+		return out;
+	}
+
+	static function renderGeneratedTestsRs(crateName:String, collectedTests:Array<CollectedTest>):String {
+		var lines:Array<String> = [
+			"// Generated by the brbr Rust AST pipeline. Do not edit.",
+			"#![allow(non_snake_case)]",
+			"#[allow(dead_code)]",
+			"trait BoringTestOutcome {",
+			"    fn into_test_result(self);",
+			"}",
+			"impl BoringTestOutcome for () {",
+			"    fn into_test_result(self) {}",
+			"}",
+			"impl<T, E: std::fmt::Debug> BoringTestOutcome for Result<T, E> {",
+			"    fn into_test_result(self) {",
+			"        if let Err(e) = self {",
+			'            panic!("{:?}", e);',
+			"        }",
+			"    }",
+			"}",
+			""
+		];
+		var seen = new Map<String, Int>();
+		for (ct in collectedTests) {
+			var modPath = RustImports.moduleToRustPath(ct.moduleName);
+			var modIdent = StringTools.replace(StringTools.replace(modPath, "::", "_"), "r#", "");
+			var fnName = RustImports.toSnakeCase(ct.fieldName);
+			var fnIdent = StringTools.replace(fnName, "r#", "");
+			var baseTestName = modIdent + "__" + fnIdent;
+			var count = seen.exists(baseTestName) ? seen.get(baseTestName) : 0;
+			seen.set(baseTestName, count + 1);
+			var testFnName = count == 0 ? baseTestName : baseTestName + "_" + Std.string(count);
+			var idEsc = escapeRustStringLiteral(ct.id);
+			var nameEsc = escapeRustStringLiteral(ct.name);
+			lines.push("#[test]");
+			lines.push("fn " + testFnName + "() {");
+			if (ct.excluded) {
+				lines.push('    ' + crateName + '::runtime::test::record_not_applicable("' + idEsc + '", "' + nameEsc + '");');
+			} else {
+				lines.push('    ' + crateName + '::runtime::test::run("' + idEsc + '", "' + nameEsc + '", || {');
+				lines.push("        BoringTestOutcome::into_test_result(" + crateName + "::" + modPath + "::" + ct.className + "::" + fnName + "());");
+				lines.push("    });");
+			}
+			lines.push("}");
+			lines.push("");
+		}
+		return lines.join("\n");
+	}
+
 	static function renderCargoToml(
 		packageName:String,
 		crateName:String,
 		hasBin:Bool,
 		isF32:Bool,
-		ctx:CompileContext
+		ctx:CompileContext,
+		?workspaceMembers:Array<String>,
+		?workspaceDefaults:Array<String>
 	):String {
 		var lines:Array<String> = [
 			"[package]",
@@ -1148,6 +1738,26 @@ class RustCompiler {
 			}
 			lines.push("");
 		}
+		// Standalone workspace root so cargo check/test works even when the
+		// generated crate sits under a parent workspace tree.
+		lines.push("[workspace]");
+		if (workspaceMembers != null && workspaceMembers.length > 0) {
+			lines.push("members = [");
+			lines.push('    ".",');
+			for (wm in workspaceMembers) {
+				lines.push('    "' + wm + '",');
+			}
+			lines.push("]");
+		}
+		if (workspaceDefaults != null && workspaceDefaults.length > 0) {
+			lines.push("default-members = [");
+			lines.push('    ".",');
+			for (wd in workspaceDefaults) {
+				lines.push('    "' + wd + '",');
+			}
+			lines.push("]");
+		}
+		lines.push("");
 		return lines.join("\n");
 	}
 

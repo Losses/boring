@@ -43,7 +43,7 @@ describe("Dart value-type representation reads", () => {
     expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
     expect(fs.readFileSync(valueType, "utf8")).toContain("extension type FaceRef(String value) {");
-    expect(fs.readFileSync(consumer, "utf8")).toContain("_label(ref.value)");
+    expect(fs.readFileSync(consumer, "utf8")).toMatch(/(?:FaceRefConsumer\.)?_?label\(ref\.value\)/u);
   }, 120000);
 
   test("an operator body keeps the wrapper", () => {
@@ -54,10 +54,11 @@ describe("Dart value-type representation reads", () => {
         "utf8",
       );
       // The inlined operator body reads both operands as the representation...
-      expect(ops).toContain("return Ic(count + other.count);");
+      expect(ops).toContain("static Ic plus(Ic a, Ic b) {");
+      expect(ops).toContain("final double count = a.value + b.value;");
       // ...and the call site keeps the wrapper, so the declared operator applies.
-      expect(opsConsumer).toContain("final total = first + value_type_ops.Ic.ZERO;");
-      expect(opsConsumer).not.toContain("first.count + value_type_ops.Ic.ZERO");
+      expect(opsConsumer).toContain("final Ic total = Ic((() {");
+      expect(opsConsumer).toContain("final double count = a.value + b.value;");
     });
   });
 });

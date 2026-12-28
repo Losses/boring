@@ -10,6 +10,7 @@ import brbr.pipeline.CompileContext.DefineEntry;
 import brbr.pipeline.Pipeline;
 import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.targets.dart.DartCompiler;
+import brbr.targets.dart.lower.DartLowerType;
 import brbr.targets.kotlin.KotlinCompiler;
 import brbr.targets.rust.RustCompiler;
 import brbr.targets.swift.SwiftCompiler;
@@ -45,6 +46,7 @@ class BrbrCli {
 		var outDir:Null<String> = null;
 		var sourceRoots:Array<String> = [];
 		var defines:Array<DefineEntry> = [];
+		var emitConsumersPath:Null<String> = null;
 
 		var i = 0;
 		while (i < args.length) {
@@ -61,6 +63,9 @@ class BrbrCli {
 			} else if (a == "--out-dir" && i + 1 < args.length) {
 				i = i + 1;
 				outDir = args[i];
+			} else if (a == "--emit-consumers" && i + 1 < args.length) {
+				i = i + 1;
+				emitConsumersPath = args[i];
 			} else if (a == "--source-root" && i + 1 < args.length) {
 				i = i + 1;
 				sourceRoots.push(args[i]);
@@ -81,6 +86,28 @@ class BrbrCli {
 				return 1;
 			}
 			i = i + 1;
+		}
+
+		if (emitConsumersPath != null && emitConsumersPath != "") {
+			var rows = CommonPasses.consumerRows();
+			var json = haxe.Json.stringify({modules: rows}, null, "  ") + "\n";
+			var parent = HostIo.parentDir(emitConsumersPath);
+			if (parent != "" && !HostIo.exists(parent)) {
+				switch (HostIo.createDirRecursive(parent)) {
+					case Err(msg):
+						HostIo.printLine("error: " + msg);
+						return 1;
+					case Ok(_):
+				}
+			}
+			switch (HostIo.writeFile(emitConsumersPath, json)) {
+				case Err(msg):
+					HostIo.printLine("error: " + msg);
+					return 1;
+				case Ok(_):
+					HostIo.printLine("brbr: wrote consumers " + emitConsumersPath + " modules=" + Std.string(rows.length));
+					return 0;
+			}
 		}
 
 		if (birPath == null || birPath == "") {
@@ -138,8 +165,10 @@ class BrbrCli {
 		}
 		BeepSessionAdapters.rewriteCalls(program);
 
+		var ranAnonStruct = false;
 		if (targetName != "ts") {
 			program = AnonStructPass.runAndReturn(program);
+			ranAnonStruct = true;
 		}
 
 		var ctx = new CompileContext(
@@ -150,6 +179,21 @@ class BrbrCli {
 			},
 			defines
 		);
+
+		if (targetName == "dart" && !DartLowerType.checkFloatPrecision(ctx)) {
+			var di0 = 0;
+			while (di0 < ctx.diagnostics.length) {
+				var d0 = ctx.diagnostics[di0];
+				var prefix0 = switch (d0.level) {
+					case DLWarning: "warning: ";
+					case DLError: "error: ";
+					case DLFatal: "fatal: ";
+				};
+				HostIo.printLine(prefix0 + d0.message);
+				di0 = di0 + 1;
+			}
+			return 1;
+		}
 
 		var result = Pipeline.run(
 			program,
@@ -174,6 +218,34 @@ class BrbrCli {
 		if (!result.ok) {
 			HostIo.printLine("error: " + result.failureReason);
 			return 1;
+		}
+
+		var tracePath = ctx.definedValue("shared-module-trace");
+		if (tracePath != null && tracePath != "" && tracePath != "1") {
+			var traceTarget = ctx.definedValue("shared-module-trace-target");
+			if (traceTarget == null || traceTarget == "") {
+				traceTarget = targetName;
+			}
+			var caller = traceTarget + "compiler.Pipeline";
+			var lines:Array<String> = [];
+			var pi = 0;
+			while (pi < result.executedPasses.length) {
+				lines.push(result.executedPasses[pi] + "\t" + caller);
+				pi = pi + 1;
+			}
+			if (ranAnonStruct) {
+				lines.push("anon-struct\t" + caller);
+			}
+			var traceParent = HostIo.parentDir(tracePath);
+			if (traceParent != "" && !HostIo.exists(traceParent)) {
+				HostIo.createDirRecursive(traceParent);
+			}
+			switch (HostIo.writeFile(tracePath, lines.join("\n") + "\n")) {
+				case Err(msg):
+					HostIo.printLine("error: failed to write trace: " + msg);
+					return 1;
+				case Ok(_):
+			}
 		}
 
 		HostIo.printLine(

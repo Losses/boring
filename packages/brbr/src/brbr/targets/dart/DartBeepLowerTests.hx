@@ -216,8 +216,8 @@ class DartBeepLowerTests {
 
 	static function writeFiles(dir:String, files:Array<{path:String, content:String}>):Void {
 		#if js
-		var fs:Dynamic = untyped require("node:fs");
-		var pathMod:Dynamic = untyped require("node:path");
+		var fs:{mkdirSync:String -> {recursive:Bool} -> Void, writeFileSync:String -> String -> String -> Void} = untyped require("node:fs");
+		var pathMod:{join:String -> String -> String, dirname:String -> String} = untyped require("node:path");
 		for (f in files) {
 			var full = pathMod.join(dir, f.path);
 			fs.mkdirSync(pathMod.dirname(full), {recursive: true});

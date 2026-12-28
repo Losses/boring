@@ -58,6 +58,17 @@ class DartPrinterStmt {
 					w.writeln(declPrefix + name + ";");
 				}
 			case SAssign(target, op, value, _):
+				if (op == null) {
+					switch (target.kind) {
+						case EIndex(recv, idx) if (switch (recv.ty) {
+							case TTyArray(_, false): true;
+							case _: false;
+						}):
+							w.writeln("runtime.listSetGrowNonNull(" + DartPrinterExpr.printExpr(recv) + ", " + DartPrinterExpr.printExpr(idx) + ", " + DartPrinterExpr.printExpr(value) + ");");
+							return;
+						case _:
+					}
+				}
 				var opStr = op != null ? DartPrinterExpr.printBinOp(op) + "=" : "=";
 				var valText = DartPrinterExpr.printExpr(value);
 				if (op == null) {

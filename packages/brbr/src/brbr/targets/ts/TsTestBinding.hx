@@ -23,6 +23,9 @@ class TsTestBinding {
 		if (!IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.EXTERN)) {
 			return false;
 		}
+		if (isTestPlatformExtern(cls.fullName)) {
+			return true;
+		}
 		var dot = cls.fullName.lastIndexOf(".");
 		var modName = dot < 0 ? cls.fullName : cls.fullName.substr(0, dot);
 		return isTestPlatformExtern(modName);

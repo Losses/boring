@@ -139,12 +139,12 @@ class CompileContext {
 
 	/** Returns the define value for key, or null if absent (replaces Context.definedValue). */
 	public function definedValue(key:String):Null<String> {
-		var i = 0;
-		while (i < defines.length) {
+		var i = defines.length - 1;
+		while (i >= 0) {
 			if (defines[i].key == key) {
 				return defines[i].value;
 			}
-			i = i + 1;
+			i = i - 1;
 		}
 		return null;
 	}

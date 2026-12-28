@@ -29,6 +29,7 @@ private typedef RcCandidateInfo = {
 class RustImmutableRcPass {
 	public static var lastWrappedCount:Int = 0;
 	public static var lastWrappedNames:Array<String> = [];
+	static var curMutSelfMethods:Map<String, Bool> = new Map();
 
 	static var mutatingMethods:Map<String, Bool> = [
 		"push" => true,
@@ -83,6 +84,15 @@ class RustImmutableRcPass {
 		}
 
 		var staticReachable = collectStaticReachableTypes(prog, allStructs);
+		curMutSelfMethods = new Map();
+		for (name in allStructs.keys()) {
+			var sd = allStructs.get(name);
+			if (sd != null) {
+				for (m in sd.methods) {
+					if (funcHasMutSelf(m)) curMutSelfMethods.set(name + "." + m.name, true);
+				}
+			}
+		}
 		var disqualified = new Map<String, Bool>();
 
 		for (file in prog.files) {
@@ -598,12 +608,7 @@ class RustImmutableRcPass {
 			case SLocal(_, _, _, init, _):
 				if (init != null) scanExprDisq(init, disqualified, currentStruct);
 			case SAssign(target, _, val, _):
-				switch (target.kind) {
-					case EField(obj, _):
-						var tn = unwrapStructName(obj.ty);
-						if (tn != null) disqualified.set(tn, true);
-					case _:
-				}
+				disqualifyFieldChain(target, disqualified);
 				scanExprDisq(target, disqualified, currentStruct);
 				scanExprDisq(val, disqualified, currentStruct);
 			case SExpr(e, _) | SReturn(e, _) | SThrow(e, _):
@@ -638,12 +643,7 @@ class RustImmutableRcPass {
 				scanStmtsDisq(body, disqualified, currentStruct);
 			case SBreak(_) | SContinue(_) | SComment(_):
 			case SExt(RSMutAssign(target, val)):
-				switch (target.kind) {
-					case EField(obj, _):
-						var tn = unwrapStructName(obj.ty);
-						if (tn != null) disqualified.set(tn, true);
-					case _:
-				}
+				disqualifyFieldChain(target, disqualified);
 				scanExprDisq(target, disqualified, currentStruct);
 				scanExprDisq(val, disqualified, currentStruct);
 			case SExt(RSLetElse(pat, init, elseBody)):
@@ -695,6 +695,8 @@ class RustImmutableRcPass {
 					var tn = unwrapStructName(obj.ty);
 					if (tn != null) disqualified.set(tn, true);
 					cur = obj;
+				case EIndex(recv, _):
+					cur = recv;
 				case EExt(REDeref(inner) | REClone(inner)):
 					cur = inner;
 				case _:
@@ -732,13 +734,9 @@ class RustImmutableRcPass {
 			case ECall(target, args):
 				switch (target) {
 					case TCTMethod(recv, methodName):
-						switch (recv.kind) {
-							case EField(obj, _):
-								var tn = unwrapStructName(obj.ty);
-								if (tn != null && mutatingMethods.exists(methodName)) {
-									disqualified.set(tn, true);
-								}
-							case _:
+						var recvStruct = unwrapStructName(recv.ty);
+						if (mutatingMethods.exists(methodName) || (recvStruct != null && curMutSelfMethods.exists(recvStruct + "." + methodName))) {
+							disqualifyFieldChain(recv, disqualified);
 						}
 						scanExprDisq(recv, disqualified, currentStruct);
 					case TCTClosure(callee):

@@ -6,6 +6,8 @@ import bir.IrAst.IrFunc;
 import bir.IrModule.IrModule;
 import brbr.ir.IrView;
 import brbr.passes.TestCollectorPass;
+import brbr.passes.UnitClosure;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.EmitPlan.EmitPlanBuilder;
@@ -52,6 +54,13 @@ class DartCompiler {
 		"Sha256",
 		"BytesBuffer",
 		"Fs",
+		"Env",
+		"HostIo",
+		"Process",
+		"ProcessEnv",
+		"ProcessResult",
+		"Lambda",
+		"Graphemes",
 		"Test"
 	];
 
@@ -150,13 +159,29 @@ class DartCompiler {
 		}
 		sortModulesByName(sortedMods);
 
+		var testRoots:Array<String> = [];
+		var residentMods:Array<String> = [];
+		var ri = 0;
+		while (ri < sortedMods.length) {
+			var rmod = sortedMods[ri];
+			var rIsRes = DartImports.isResidentModule(rmod.name)
+				|| DartImports.isTestResidentModule(rmod.name)
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name);
+			if (rIsRes || packageDeps.packageOf(rmod.name) != null) {
+				residentMods.push(rmod.name);
+			} else if (testModules.indexOf(rmod.name) >= 0 || moduleHasTestClass(rmod)) {
+				testRoots.push(rmod.name);
+			}
+			ri = ri + 1;
+		}
+		var unitTestMods = UnitClosure.computeTestUnitModules(sortedMods, testRoots, residentMods);
 		var si = 0;
 		while (si < sortedMods.length) {
 			var mod = sortedMods[si];
 			var isRes = DartImports.isResidentModule(mod.name)
 				|| DartImports.isTestResidentModule(mod.name)
 				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(mod.name);
-			var isTestMod = testModules.indexOf(mod.name) >= 0 || moduleHasTestClass(mod);
+			var isTestMod = unitTestMods.indexOf(mod.name) >= 0;
 			if (isTestMod && testModules.indexOf(mod.name) < 0) {
 				testModules.push(mod.name);
 			}
@@ -172,6 +197,7 @@ class DartCompiler {
 		var anyRuntime = false;
 		var anyRuntimeTest = false;
 		var anyPlatformHost = false;
+		var emittedAssets:Array<String> = [];
 		var anyProcessArgs = false;
 		var anyFixnum = false;
 		var testEntries:Array<DartTestMainEntry> = [];
@@ -492,17 +518,81 @@ class DartCompiler {
 			var impIdx = 0;
 			while (impIdx < referencedMods.length) {
 				var impMod = referencedMods[impIdx];
+				var pkgSpec = impMod != mod.name ? packageDeps.specifier(impMod) : null;
+				if (pkgSpec != null) {
+					var pkgImpLine = "import '" + pkgSpec + "';";
+					if (moduleImportLines.indexOf(pkgImpLine) < 0) {
+						moduleImportLines.push(pkgImpLine);
+					}
+					collectModuleTopLevelNames(impMod, view, importedDeclNames);
+					impIdx = impIdx + 1;
+					continue;
+				}
 				if (impMod != mod.name && impMod != "__beep_builtins__" && emittedModNames.indexOf(impMod) >= 0 && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
 					var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
 					if (impRoute != null) {
-						var targetPath = impRoute.isTest
-							? (effectiveTestOutput + "/" + DartImports.libraryPathOf(impMod))
-							: (dartOutput + "/lib/" + DartImports.libraryPathOf(impMod));
-						var impLine = "import '" + importSpecifier(filePath, targetPath) + "';";
-						if (moduleImportLines.indexOf(impLine) < 0) {
-							moduleImportLines.push(impLine);
+						var impNames:Array<String> = [];
+						collectModuleTopLevelNames(impMod, view, impNames);
+						var impModDecl = impMod == "std.FsError" ? null : view.getModule(impMod);
+						if (impModDecl != null) {
+							for (md in impModDecl.decls) {
+								switch (md) {
+									case IDEnum(en):
+										for (ct in en.ctors) {
+											if (impNames.indexOf(ct.name) < 0) {
+												impNames.push(ct.name);
+											}
+										}
+									case _:
+								}
+							}
+							var extEntries = brbr.targets.dart.passes.DartExtensionPass.analyzeModule(impModDecl);
+							for (ee in extEntries) {
+								if (ee.promoted && impNames.indexOf(ee.field.name) < 0) {
+									impNames.push(ee.field.name);
+								}
+							}
 						}
-						collectModuleTopLevelNames(impMod, view, importedDeclNames);
+						var impPrefix = DartImports.importPrefixOf(impMod);
+						var usedPrefixed = false;
+						if (impNames.length == 0) {
+							usedPrefixed = body.indexOf(impPrefix + ".") >= 0;
+						} else {
+							for (iname in impNames) {
+								if (containsWord(body, impPrefix + "." + iname)) {
+									usedPrefixed = true;
+									break;
+								}
+							}
+						}
+						var isImpUsed = impNames.length == 0;
+						for (iname in impNames) {
+							if (containsWord(body, iname)) {
+								if (!usedPrefixed || body.indexOf(impPrefix + "." + iname) < 0) {
+									isImpUsed = true;
+									break;
+								}
+							}
+						}
+						if (usedPrefixed || isImpUsed) {
+							var targetPath = impRoute.isTest
+								? (effectiveTestOutput + "/" + DartImports.libraryPathOf(impMod))
+								: (dartOutput + "/lib/" + DartImports.libraryPathOf(impMod));
+							var impSpec = importSpecifier(filePath, targetPath);
+							if (usedPrefixed) {
+								var prefLine = "import '" + impSpec + "' as " + impPrefix + ";";
+								if (moduleImportLines.indexOf(prefLine) < 0) {
+									moduleImportLines.push(prefLine);
+								}
+							}
+							if (isImpUsed) {
+								var impLine = "import '" + impSpec + "';";
+								if (moduleImportLines.indexOf(impLine) < 0) {
+									moduleImportLines.push(impLine);
+								}
+								collectModuleTopLevelNames(impMod, view, importedDeclNames);
+							}
+						}
 					}
 				}
 				impIdx = impIdx + 1;
@@ -596,23 +686,32 @@ class DartCompiler {
 			var usesIoAlias = body.indexOf("io.stdin") >= 0 || body.indexOf("io.stdout") >= 0;
 			var usesConvert = body.indexOf("utf8.") >= 0;
 			var usesRtAlias = body.indexOf("runtime.") >= 0;
-			var usesRtBare = mod.name != "__beep_builtins__" && (body.indexOf("BoringResult") >= 0
-				|| body.indexOf("BoringOk") >= 0
-				|| body.indexOf("BoringErr") >= 0
-				|| body.indexOf("BoringSlot") >= 0
-				|| body.indexOf("BoringException") >= 0
-				|| body.indexOf("BoringThrownErr") >= 0
-				|| (body.indexOf("SortedSet") >= 0 && rtHideNames.indexOf("SortedSet") < 0)
-				|| (body.indexOf("SortedMap") >= 0 && rtHideNames.indexOf("SortedMap") < 0)
-				|| (body.indexOf("SortedTable") >= 0 && rtHideNames.indexOf("SortedTable") < 0)
-				|| (body.indexOf("StringTools") >= 0 && rtHideNames.indexOf("StringTools") < 0)
-				|| (body.indexOf("UString.") >= 0 && rtHideNames.indexOf("UString") < 0)
-				|| (body.indexOf("FPHelper") >= 0 && rtHideNames.indexOf("FPHelper") < 0)
-				|| (body.indexOf("Int64") >= 0 && body.indexOf("fixnum.Int64") < 0 && rtHideNames.indexOf("Int64") < 0)
-				|| (body.indexOf("Sha256") >= 0 && rtHideNames.indexOf("Sha256") < 0)
-				|| (body.indexOf("BytesBuffer") >= 0 && rtHideNames.indexOf("BytesBuffer") < 0)
-				|| (body.indexOf("Fs.") >= 0 && rtHideNames.indexOf("Fs") < 0)
-				|| (body.indexOf("Test.") >= 0 && rtHideNames.indexOf("Test") < 0));
+			var usesRtBare = mod.name != "__beep_builtins__" && (containsWord(body, "BoringResult")
+				|| containsWord(body, "BoringOk")
+				|| containsWord(body, "BoringErr")
+				|| containsWord(body, "BoringSlot")
+				|| containsWord(body, "BoringException")
+				|| containsWord(body, "BoringThrownErr")
+				|| (containsWord(body, "SortedSet") && rtHideNames.indexOf("SortedSet") < 0)
+				|| (containsWord(body, "SortedMap") && rtHideNames.indexOf("SortedMap") < 0)
+				|| (containsWord(body, "SortedTable") && rtHideNames.indexOf("SortedTable") < 0)
+				|| containsWord(body, "SortedSetTable")
+				|| containsWord(body, "SortedMapTable")
+				|| (containsWord(body, "StringTools") && rtHideNames.indexOf("StringTools") < 0)
+				|| (containsWord(body, "UString") && rtHideNames.indexOf("UString") < 0)
+				|| (containsWord(body, "FPHelper") && rtHideNames.indexOf("FPHelper") < 0)
+				|| (containsWord(body, "Int64") && body.indexOf("fixnum.Int64") < 0 && rtHideNames.indexOf("Int64") < 0)
+				|| (containsWord(body, "Sha256") && rtHideNames.indexOf("Sha256") < 0)
+				|| (containsWord(body, "BytesBuffer") && rtHideNames.indexOf("BytesBuffer") < 0)
+				|| (containsWord(body, "Fs") && rtHideNames.indexOf("Fs") < 0)
+				|| (containsWord(body, "Env") && rtHideNames.indexOf("Env") < 0)
+				|| (containsWord(body, "HostIo") && rtHideNames.indexOf("HostIo") < 0)
+				|| (containsWord(body, "Process") && rtHideNames.indexOf("Process") < 0)
+				|| (containsWord(body, "ProcessEnv") && rtHideNames.indexOf("ProcessEnv") < 0)
+				|| (containsWord(body, "ProcessResult") && rtHideNames.indexOf("ProcessResult") < 0)
+				|| (containsWord(body, "Lambda") && rtHideNames.indexOf("Lambda") < 0)
+				|| (containsWord(body, "Graphemes") && rtHideNames.indexOf("Graphemes") < 0)
+				|| (containsWord(body, "Test") && rtHideNames.indexOf("Test") < 0));
 			var usesRt = usesRtAlias || usesRtBare;
 			var usesPh = body.indexOf("platform_host.") >= 0;
 			var usesTh = body.indexOf("test_host.") >= 0;
@@ -676,6 +775,19 @@ class DartCompiler {
 			}
 
 			var importsBlock = importLines.join("\n");
+			var modAssets = AssetExtractor.forModule(mod);
+			if (modAssets.length > 0) {
+				if (importLines.indexOf("import 'dart:io';") < 0) {
+					importLines.unshift("import 'dart:io';");
+					importsBlock = importLines.join("\n");
+				}
+				for (asset in modAssets) {
+					var assetRel = "assets/" + asset.fileName;
+					sink.write(assetRel, asset.content);
+					emittedAssets.push(assetRel);
+					body = AssetExtractor.replaceLiteral(body, asset.content, 'File("' + assetRel + '").readAsStringSync()');
+				}
+			}
 			var content = HEADER + "\n" + (importsBlock.length > 0 ? importsBlock + "\n\n" : "") + body;
 			sink.write(route.outputRelPath, content);
 
@@ -761,11 +873,11 @@ class DartCompiler {
 
 		// Emit runtime.dart (and test_host.dart if needed).
 		if (emitDir != null && (anyRuntime || anyPlatformHost || testEntries.length > 0)) {
-			var rtBody = HEADER + "\nimport 'dart:io';\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
+			var rtBody = HEADER + "\nimport 'dart:convert';\nimport 'dart:io';\nimport 'dart:io' as io;\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
 			sink.write(rtPath, rtBody);
 
 			if (testEntries.length > 0 || anyRuntimeTest) {
-				var hostImports = "import 'dart:io';\nimport 'dart:typed_data';\nimport '"
+				var hostImports = "import 'dart:io';\nimport '"
 					+ importSpecifier(effectiveTestOutput + "/test_host.dart", dartOutput + "/" + rtPath)
 					+ "' as runtime;";
 				var hostRes = StringTools.trim(DartRuntime.DEFAULT_TEST_CORE_SOURCE);
@@ -775,6 +887,10 @@ class DartCompiler {
 			}
 		}
 
+		if (emittedAssets.length > 0) {
+			var quotedAssets = [for (a in emittedAssets) '"' + a + '"'];
+			sink.write("assets-manifest.json", "[" + quotedAssets.join(", ") + "]\n");
+		}
 		if (anyPlatformHost) {
 			sink.write(phPath, DartRuntime.PLATFORM_HOST_SOURCE);
 		}
@@ -812,6 +928,13 @@ class DartCompiler {
 					+ (helperImportLines.length > 0 ? helperImportLines.join("\n") + "\n\n" : "")
 					+ helperBody;
 				sink.write(testRel + "/test_helper.dart", helperSrc);
+			}
+		}
+		if (brbr.PackageArtifacts.enabled(ctx)) {
+			var shellOk = shellVal != "none";
+			if (brbr.PackageArtifacts.requireShell(ctx, shellOk)) {
+				var pubName = brbr.PackageArtifacts.artifactStem(ctx);
+				brbr.PackageArtifacts.emitTarGz(ctx, sink.files, ".tar.gz", pubName, false);
 			}
 		}
 	}
@@ -1287,25 +1410,21 @@ class DartCompiler {
 		}
 	}
 
-	static function isIdentCharCode(code:Int):Bool {
-		return (code >= 48 && code <= 57)
-			|| (code >= 65 && code <= 90)
-			|| (code >= 97 && code <= 122)
-			|| code == 95;
+	static function isIdentChar(c:Int):Bool {
+		return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
 	}
 
 	static function containsWord(haystack:String, needle:String):Bool {
-		var from = 0;
-		var nlen = needle.length;
-		var hlen = haystack.length;
+		if (needle.length == 0) return false;
+		var pos = 0;
 		while (true) {
-			var idx = haystack.indexOf(needle, from);
+			var idx = haystack.indexOf(needle, pos);
 			if (idx < 0) return false;
-			var beforeOk = idx == 0 || !isIdentCharCode(haystack.charCodeAt(idx - 1));
-			var afterIdx = idx + nlen;
-			var afterOk = afterIdx >= hlen || !isIdentCharCode(haystack.charCodeAt(afterIdx));
+			var beforeOk = idx == 0 || !isIdentChar(haystack.charCodeAt(idx - 1));
+			var afterIdx = idx + needle.length;
+			var afterOk = afterIdx >= haystack.length || !isIdentChar(haystack.charCodeAt(afterIdx));
 			if (beforeOk && afterOk) return true;
-			from = idx + 1;
+			pos = idx + 1;
 		}
 	}
 }

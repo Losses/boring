@@ -125,6 +125,7 @@ class SymbolOwnershipTable {
 		"std.Functional",
 		"std.Graphemes",
 		"std.HashMap",
+		"std.IntRange",
 		"std.Process",
 		"std.ReadOnlyArray",
 		"std.Result",

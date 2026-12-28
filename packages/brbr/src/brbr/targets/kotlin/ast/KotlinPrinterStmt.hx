@@ -12,21 +12,155 @@ class KotlinPrinterStmt {
 	public static var activeReturnType:Null<String> = null;
 	public static var inRunBlockExpr:Bool = false;
 	static var declaredArrayElems:Map<String, String> = new Map();
+	static var smartCastNonNull:Map<String, Bool> = new Map();
+	static var finalLocalNames:Map<String, Bool> = new Map();
+	static var mutableLocalNames:Map<String, Bool> = new Map();
+
+	static function assertNonNullCondBranch(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, targetTy:String):String {
+		var s = KotlinPrinterExpr.printExprRoot(e);
+		var eTy = KotlinPrinterType.printType(e.ty);
+		if (s != "null" && eTy == targetTy + "?") {
+			var isAtom = switch (e.kind) {
+				case EIdent(_) | EField(_, _) | EQualifiedIdent(_, _) | EIndex(_, _) | ECall(_, _): true;
+				case EExt(KEArrayGet(_, _)): true;
+				case _: false;
+			};
+			return isAtom ? s + "!!" : "(" + s + ")!!";
+		}
+		return s;
+	}
+
+	static function isStmtListAlwaysExit(stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Bool {
+		if (stmts.length == 0) return false;
+		return switch (stmts[stmts.length - 1]) {
+			case SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_): true;
+			case SBlock(inner, _): isStmtListAlwaysExit(inner);
+			case _: false;
+		};
+	}
+
+	static function extractNullCheckIdent(cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, isEq:Bool):Null<String> {
+		var wantOp:TBinOp = isEq ? TBEq : TBNotEq;
+		return switch (cond.kind) {
+			case EBinary(op, left, right) if (op == wantOp):
+				switch [left.kind, right.kind] {
+					case [EIdent(n), ELit(TLNull)] | [ELit(TLNull), EIdent(n)]: n;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function renameIdentInExpr(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, fromName:String, toName:String):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var k = switch (e.kind) {
+			case EIdent(n) if (n == fromName): EIdent(toName);
+			case EBinary(op, l, r):
+				EBinary(op, renameIdentInExpr(l, fromName, toName), renameIdentInExpr(r, fromName, toName));
+			case EUnary(op, o):
+				EUnary(op, renameIdentInExpr(o, fromName, toName));
+			case EField(recv, n):
+				EField(renameIdentInExpr(recv, fromName, toName), n);
+			case EIndex(recv, idx):
+				EIndex(renameIdentInExpr(recv, fromName, toName), renameIdentInExpr(idx, fromName, toName));
+			case ECond(c, t, el):
+				ECond(renameIdentInExpr(c, fromName, toName), renameIdentInExpr(t, fromName, toName), renameIdentInExpr(el, fromName, toName));
+			case ECast(inner, ty, kind):
+				ECast(renameIdentInExpr(inner, fromName, toName), ty, kind);
+			case ECall(target, args):
+				var newTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(renameIdentInExpr(recv, fromName, toName), m);
+					case _: target;
+				};
+				var newArgs:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (a in args) newArgs.push(renameIdentInExpr(a, fromName, toName));
+				ECall(newTarget, newArgs);
+			case EArrayLit(elems):
+				var ne:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (el in elems) ne.push(renameIdentInExpr(el, fromName, toName));
+				EArrayLit(ne);
+			case ETupleLit(elems):
+				var ne:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (el in elems) ne.push(renameIdentInExpr(el, fromName, toName));
+				ETupleLit(ne);
+			case _: e.kind;
+		};
+		return k == e.kind ? e : CoreAst.mkExpr(k, e.ty, e.span);
+	}
+
+	static function renameIdentInStmt(st:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, fromName:String, toName:String):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (st) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? renameIdentInExpr(init, fromName, toName) : null, sp);
+			case SReturn(v, sp):
+				SReturn(v != null ? renameIdentInExpr(v, fromName, toName) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(renameIdentInExpr(t, fromName, toName), op, renameIdentInExpr(v, fromName, toName), sp);
+			case SExpr(e, sp):
+				SExpr(renameIdentInExpr(e, fromName, toName), sp);
+			case SIf(c, tb, eb, sp):
+				var ntb:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (x in tb) ntb.push(renameIdentInStmt(x, fromName, toName));
+				var neb:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = null;
+				if (eb != null) {
+					neb = [];
+					for (x in eb) neb.push(renameIdentInStmt(x, fromName, toName));
+				}
+				SIf(renameIdentInExpr(c, fromName, toName), ntb, neb, sp);
+			case SBlock(inner, sp):
+				var ni:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (x in inner) ni.push(renameIdentInStmt(x, fromName, toName));
+				SBlock(ni, sp);
+			case _: st;
+		};
+	}
 
 	public static function printStmts(w:SourceWriter, stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>):Void {
 		var declaredMutable = new Map<String, Bool>();
+		var activeShadowRenames = new Map<String, String>();
+		var shadowCounts = new Map<String, Int>();
 		var savedElems = new Map<String, Null<String>>();
 		var touchedElems:Array<String> = [];
+		var savedSmartCast = new Map<String, Bool>();
+		var touchedSmartCast:Array<String> = [];
+		var savedFinal = new Map<String, Bool>();
+		var touchedFinal:Array<String> = [];
 		for (s in stmts) {
+			var effectiveStmt = s;
+			for (k in activeShadowRenames.keys()) {
+				var rv = activeShadowRenames.get(k);
+				if (rv != null) {
+					effectiveStmt = renameIdentInStmt(effectiveStmt, k, rv);
+				}
+			}
+			s = effectiveStmt;
 			switch (s) {
-				case SLocal(name, ty, mutability, init, _):
+				case SLocal(name, ty, mutability, init, sp):
 					if (declaredMutable.exists(name) && declaredMutable.get(name) == true) {
 						if (init != null) {
 							w.writeln(name + " = " + KotlinPrinterExpr.printExprRoot(init));
 						}
 						continue;
 					}
+					if (declaredMutable.exists(name) && declaredMutable.get(name) == false && mutability != TMVar) {
+						var sc = shadowCounts.exists(name) ? shadowCounts.get(name) + 1 : 1;
+						shadowCounts.set(name, sc);
+						var newName = name + "_" + Std.string(sc);
+						activeShadowRenames.set(name, newName);
+						name = newName;
+						s = SLocal(name, ty, mutability, init, sp);
+					}
 					declaredMutable.set(name, mutability == TMVar);
+					if (!savedFinal.exists(name)) {
+						savedFinal.set(name, finalLocalNames.exists(name) ? finalLocalNames.get(name) : false);
+						touchedFinal.push(name);
+					}
+					if (mutability != TMVar) {
+						finalLocalNames.set(name, true);
+						mutableLocalNames.remove(name);
+					} else {
+						finalLocalNames.remove(name);
+						mutableLocalNames.set(name, true);
+					}
 					if (ty != null) {
 						var elemTy = extractListElemTypeName(KotlinPrinterType.printType(ty));
 						if (elemTy != null) {
@@ -40,6 +174,18 @@ class KotlinPrinterStmt {
 				case _:
 			}
 			printStmt(w, s);
+			switch (s) {
+				case SIf(cond, thenBranch, elseBranch, _) if (elseBranch == null && isStmtListAlwaysExit(thenBranch)):
+					var guarded = extractNullCheckIdent(cond, true);
+					if (guarded != null && !mutableLocalNames.exists(guarded)) {
+						if (!savedSmartCast.exists(guarded)) {
+							savedSmartCast.set(guarded, smartCastNonNull.exists(guarded) ? smartCastNonNull.get(guarded) : false);
+							touchedSmartCast.push(guarded);
+						}
+						smartCastNonNull.set(guarded, true);
+					}
+				case _:
+			}
 		}
 		for (name in touchedElems) {
 			var prev = savedElems.get(name);
@@ -47,6 +193,20 @@ class KotlinPrinterStmt {
 				declaredArrayElems.remove(name);
 			} else {
 				declaredArrayElems.set(name, prev);
+			}
+		}
+		for (name in touchedSmartCast) {
+			if (savedSmartCast.get(name) == true) {
+				smartCastNonNull.set(name, true);
+			} else {
+				smartCastNonNull.remove(name);
+			}
+		}
+		for (name in touchedFinal) {
+			if (savedFinal.get(name) == true) {
+				finalLocalNames.set(name, true);
+			} else {
+				finalLocalNames.remove(name);
 			}
 		}
 	}
@@ -87,6 +247,12 @@ class KotlinPrinterStmt {
 						var initTyStr = KotlinPrinterType.printType(init.ty);
 						if (!endsWithQuestion(initTyStr) && isPrimitiveTypeName(initTyStr) && tyStr == initTyStr + "?") {
 							tyStr = initTyStr;
+						} else {
+							switch (init.kind) {
+								case EIdent(srcName) if (smartCastNonNull.exists(srcName)):
+									tyStr = tyStr.substr(0, tyStr.length - 1);
+								case _:
+							}
 						}
 					} else if (init != null && !endsWithQuestion(tyStr) && isCondWithNullBranch(init)) {
 						tyStr = tyStr + "?";
@@ -141,6 +307,25 @@ class KotlinPrinterStmt {
 						}
 					}
 					initPart = " = " + initStr;
+				}
+				if (init != null && ty != null) {
+					var cleanTarget = tyPart.substr(2);
+					switch (init.kind) {
+						case ELambda(_, _, _) if (tyPart.indexOf("->") >= 0 && tyPart.indexOf("?") >= 0):
+							tyPart = "";
+						case ECond(cc, ct, ce) if (!endsWithQuestion(cleanTarget) && cleanTarget != "Any" && cleanTarget != "Unit"):
+							var ctTy = KotlinPrinterType.printType(ct.ty);
+							var ceTy = KotlinPrinterType.printType(ce.ty);
+							if (ctTy == cleanTarget + "?" || ceTy == cleanTarget + "?") {
+								initPart = " = if (" + KotlinPrinterExpr.printExprRoot(cc) + ") " + assertNonNullCondBranch(ct, cleanTarget) + " else " + assertNonNullCondBranch(ce, cleanTarget);
+							}
+						case _:
+					}
+				}
+				if (initPart.indexOf(" as BoringResult.Ok<*>).value as ") >= 0 || initPart.indexOf(" as BoringResult.Err<*>).error as ") >= 0) {
+					if (tyPart.indexOf("<") >= 0) {
+						w.writeln("@Suppress(\"UNCHECKED_CAST\")");
+					}
 				}
 				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 				w.writeln(kw + " " + name + tyPart + initPart);
@@ -202,15 +387,23 @@ class KotlinPrinterStmt {
 					ifCondStr = "(" + ifCondStr + ") == true";
 					KotlinEmitOrigin.recordPending("== true", "Condition", "MaybeAbsent", false);
 				}
+				var thenNn = extractNullCheckIdent(cond, false);
+				var elseNn = extractNullCheckIdent(cond, true);
 				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 				w.writeln("if (" + ifCondStr + ") {");
 				w.withIndent(function() {
+					var addedThen = thenNn != null && !mutableLocalNames.exists(thenNn) && !smartCastNonNull.exists(thenNn);
+					if (addedThen) smartCastNonNull.set(thenNn, true);
 					printStmts(w, thenBranch);
+					if (addedThen) smartCastNonNull.remove(thenNn);
 				});
 				if (elseBranch != null) {
 					w.writeln("} else {");
 					w.withIndent(function() {
+						var addedElse = elseNn != null && !mutableLocalNames.exists(elseNn) && !smartCastNonNull.exists(elseNn);
+						if (addedElse) smartCastNonNull.set(elseNn, true);
 						printStmts(w, elseBranch);
+						if (addedElse) smartCastNonNull.remove(elseNn);
 					});
 				}
 				w.writeln("}");
@@ -308,7 +501,9 @@ class KotlinPrinterStmt {
 				w.writeln("}");
 			case SReturn(value, _):
 				var kw = activeReturnLabel != null ? ("return@" + activeReturnLabel) : "return";
-				if (activeReturnLabel == null && inRunBlockExpr && value != null && activeReturnType != null) {
+				if (activeReturnLabel == null && inRunBlockExpr && value != null && activeReturnType == null) {
+					kw = "return@run";
+				} else if (activeReturnLabel == null && inRunBlockExpr && value != null && activeReturnType != null) {
 					var rvTy = KotlinPrinterType.printType(value.ty);
 					var retBase = activeReturnType;
 					var ltIdx = retBase.indexOf("<");
@@ -354,12 +549,29 @@ class KotlinPrinterStmt {
 						} else if (!endsWithQuestion(activeReturnType) && activeReturnType != "Any" && activeReturnType != "Unit") {
 							var valTyStr = KotlinPrinterType.printType(value.ty);
 							if (valTyStr == activeReturnType + "?") {
-								switch (value.kind) {
-									case EIdent(_) | EField(_, _) | EQualifiedIdent(_, _):
-										valStr = valStr + "!!";
-										KotlinEmitOrigin.recordPending("!!", "Return", "MaybeAbsent", false);
-									case _:
+								var skipBang = switch (value.kind) {
+									case EIdent(vn) if (smartCastNonNull.exists(vn)): true;
+									case _: false;
+								};
+								if (!skipBang) {
+									switch (value.kind) {
+										case EIdent(_) | EField(_, _) | EQualifiedIdent(_, _):
+											valStr = valStr + "!!";
+											KotlinEmitOrigin.recordPending("!!", "Return", "MaybeAbsent", false);
+										case _:
+									}
 								}
+							}
+						}
+						if (!endsWithQuestion(activeReturnType) && activeReturnType != "Any" && activeReturnType != "Unit") {
+							switch (value.kind) {
+								case ECond(cc, ct, ce):
+									var ctTy = KotlinPrinterType.printType(ct.ty);
+									var ceTy = KotlinPrinterType.printType(ce.ty);
+									if (ctTy == activeReturnType + "?" || ceTy == activeReturnType + "?") {
+										valStr = "if (" + KotlinPrinterExpr.printExprRoot(cc) + ") " + assertNonNullCondBranch(ct, activeReturnType) + " else " + assertNonNullCondBranch(ce, activeReturnType);
+									}
+								case _:
 							}
 						}
 					}

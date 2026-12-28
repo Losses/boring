@@ -1720,7 +1720,7 @@ class TyperLowerSync {
 				if (typedFn == null) {
 					typedFn = typedMod.fns.get(m.name);
 				}
-				fields.push(lowerFnField(modName, m, typedFn, false, fields.length, TClass(fullTypeName(modName, targetName), [])));
+				fields.push(lowerFnField(modName, m, typedFn, false, fields.length, TClass(fullTypeName(modName, rec.name), [])));
 			}
 			mi = mi + 1;
 		}
@@ -2139,7 +2139,6 @@ class TyperLowerSync {
 				}
 				di = di + 1;
 			}
-			mIdx = mIdx + 1;
 		}
 		return false;
 	}
@@ -2489,13 +2488,9 @@ class TyperLowerSync {
 		var savedTps = activeTypeParams;
 		if (fn.typeParams.length > 0) {
 			var nextTps = new HashMap<String, IrTypeParamInfo>();
-			var existingKeys = activeTypeParams.keys();
-			var eki = 0;
-			while (eki < existingKeys.length) {
-				var ek = existingKeys[eki];
+			for (ek in activeTypeParams.keys()) {
 				var ev = activeTypeParams.get(ek);
 				if (ev != null) nextTps.set(ek, ev);
-				eki = eki + 1;
 			}
 			activeTypeParams = nextTps;
 			lowerTypeParams(fn.typeParams, nextTypeId);
@@ -3689,9 +3684,21 @@ class TyperLowerSync {
 					return { val: parsedHex, raw64: null, ok: true };
 				}
 				var lowHexStr = digitsHex.length > 8 ? digitsHex.substr(digitsHex.length - 8) : digitsHex;
-				var lowHexVal = Std.parseInt("0x" + lowHexStr);
-				var low32 = lowHexVal != null ? (neg ? -lowHexVal : lowHexVal) : 0;
-				return { val: low32 | 0, raw64: canonicalHex, ok: true };
+				var lowHexVal = 0;
+				var li = 0;
+				while (li < lowHexStr.length) {
+					var lc = lowHexStr.charCodeAt(li);
+					var d = 0;
+					if (lc != null) {
+						if (lc >= 48 && lc <= 57) d = lc - 48;
+						else if (lc >= 65 && lc <= 70) d = lc - 55;
+						else if (lc >= 97 && lc <= 102) d = lc - 87;
+					}
+					lowHexVal = ((lowHexVal << 4) | d) | 0;
+					li = li + 1;
+				}
+				var low32 = neg ? -lowHexVal : lowHexVal;
+				return { val: low32 | 0, raw64: exceedsHex32 ? canonicalHex : null, ok: true };
 			} else if (pfx == "b" || pfx == "B") {
 				var bits = clean.substr(start + 2);
 				if (bits.length == 0) {
@@ -5961,7 +5968,7 @@ class TyperLowerSync {
 			case TAnon(tid, anonFields):
 				var nextFields:Array<IrAnonField> = [];
 				for (af in anonFields) {
-					nextFields.push({ name: af.name, ty: substIrTypeParams(af.ty, tps, args), isOptional: af.isOptional });
+					nextFields.push({ name: af.name, ty: substIrTypeParams(af.ty, tps, args), isOptional: af.isOptional, isFinal: af.isFinal });
 				}
 				TAnon(tid, nextFields);
 			case _:
@@ -5987,7 +5994,7 @@ class TyperLowerSync {
 						var substMap = new HashMap<String, IrType>();
 						for (k in direct.keys()) {
 							var ft = direct.get(k);
-							substMap.set(k, ft != null ? substIrTypeParams(ft, tps, args) : ft);
+							if (ft != null) substMap.set(k, substIrTypeParams(ft, tps, args));
 						}
 						substMap;
 					} else {

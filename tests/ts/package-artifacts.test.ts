@@ -47,19 +47,41 @@ function runBrbrBundle(
   const doc = readProject();
   const bundle = projectBundle(doc, bundleId);
   const target = bundle.target as BrbrTarget;
-  const outDir = path.join(root, bundleId);
+  const outDir = path.join(root, bundleId, "gen");
   const sourceRoots = doc.sourceRoots.map((r) => path.resolve(REPO_ROOT, r));
 
-  const defines: string[] = ["runtime-import=./runtime"];
+  const defines: string[] = [];
+  if (bundle.haxeArgs) {
+    for (let i = 0; i < bundle.haxeArgs.length; i++) {
+      const arg = bundle.haxeArgs[i];
+      if (arg === "-D" && i + 1 < bundle.haxeArgs.length) {
+        const kv = bundle.haxeArgs[i + 1];
+        if (
+          kv !== undefined &&
+          (kv.startsWith("package-name=") ||
+          kv.startsWith("package-artifact-stem=") ||
+          kv.startsWith("package-version=") ||
+          kv.startsWith("package-license=") ||
+          kv.startsWith("runtime-emit=") ||
+          kv.startsWith("runtime-import="))
+        ) {
+          defines.push(kv === "runtime-import=@boring/runtime" ? "runtime-import=./runtime" : kv);
+        }
+        i++;
+      }
+    }
+  }
   if (bundle.precision === "f32") defines.push("float-precision=f32");
   if (keepShellOptOut) defines.push("package-shell=none");
   defines.push("package-artifacts=emit");
   for (const line of extra) {
     defines.push(line.startsWith("-D ") ? line.slice(3) : line);
   }
+  const sourceSetTypes = bundle.sourceSet ? doc.sourceSets?.[bundle.sourceSet]?.types : undefined;
 
   const result = compileWithBrbr({
     sourceRoots,
+    types: sourceSetTypes,
     target,
     outDir,
     defines,
@@ -214,7 +236,7 @@ describe("package artifact emission", () => {
       expect(crateTopLevel).toEqual(["boring-codec-gen-0.1.0"]);
       expect(crateEntries.every(entry => entry.startsWith("boring-codec-gen-0.1.0/"))).toBe(true);
       expect(crateEntries).toContain("boring-codec-gen-0.1.0/Cargo.toml");
-      expect(crateEntries).toContain("boring-codec-gen-0.1.0/lib.rs");
+      expect(crateEntries).toContain("boring-codec-gen-0.1.0/src/lib.rs");
       expect(crateEntries).not.toContain("_GeneratedFiles.txt");
       for(const entry of crateEntries) {
         expect(entry.startsWith("/")).toBe(false);

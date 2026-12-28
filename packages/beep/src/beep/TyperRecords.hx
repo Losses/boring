@@ -13,7 +13,7 @@ import beep.Typer;
  * Never uses regexes on type names to distinguish nominal vs anonymous records.
  */
 class TyperRecords {
-	static var HEX_CHARS:Array<String> = [
+	static final HEX_CHARS:Array<String> = [
 		"0", "1", "2", "3", "4", "5", "6", "7",
 		"8", "9", "a", "b", "c", "d", "e", "f"
 	];

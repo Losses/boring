@@ -15,6 +15,14 @@ class SwiftRuntime {
 import Foundation
 #endif
 
+/// Addressable storage wrapper for C out-parameters (`swift.Out<T>`).
+public final class Out<T> {
+    public var value: T
+    public init(_ value: T) {
+        self.value = value
+    }
+}
+
 /// The two 32-bit halves of a binary64 value (stdlib/05).
 public struct Int64Halves {
     public let high: Int32
@@ -909,6 +917,22 @@ public final class BoringArray<Element>: Sequence, Collection {
     public func compactMap<U>(_ transform: (Element) -> U?) -> BoringArray<U> { return BoringArray<U>(items.compactMap(transform)) }
 }
 
+extension BoringArray where Element == Double {
+    public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
+}
+
+extension BoringArray where Element == Float {
+    public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
+}
+
+@inline(__always) public func boringArrayJoin(_ arr: [Double], _ sep: String) -> String {
+    return arr.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: sep)
+}
+
+@inline(__always) public func boringArrayJoin(_ arr: [Float], _ sep: String) -> String {
+    return arr.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: sep)
+}
+
 extension BoringArray where Element: Comparable {
     public func sorted() -> BoringArray<Element> { return BoringArray<Element>(items.sorted()) }
 }
@@ -995,7 +1019,63 @@ public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
     if let x = a as? BoringSortedComparable {
         return x.boringCompareTo(b)
     }
+    return boringSortedCompareAny(a, b)
+}
+
+private func boringSortedCompareAny(_ a: Any, _ b: Any) -> Int32 {
+    let ma = Mirror(reflecting: a)
+    let mb = Mirror(reflecting: b)
+    if ma.displayStyle == .optional && mb.displayStyle == .optional {
+        let ca = ma.children.first
+        let cb = mb.children.first
+        switch (ca, cb) {
+        case (nil, nil): return 0
+        case (nil, _): return -1
+        case (_, nil): return 1
+        case (let x?, let y?): return boringSortedCompareAnyVal(x.value, y.value)
+        }
+    }
+    if ma.displayStyle == .collection && mb.displayStyle == .collection {
+        let ea = Array(ma.children)
+        let eb = Array(mb.children)
+        let limit = Swift.min(ea.count, eb.count)
+        var i = 0
+        while i < limit {
+            let c = boringSortedCompareAnyVal(ea[i].value, eb[i].value)
+            if c != 0 { return c }
+            i += 1
+        }
+        return ea.count < eb.count ? -1 : (ea.count > eb.count ? 1 : 0)
+    }
+    if (ma.displayStyle == .struct || ma.displayStyle == .class) && ma.displayStyle == mb.displayStyle {
+        let ca = Array(ma.children)
+        let cb = Array(mb.children)
+        let limit = Swift.min(ca.count, cb.count)
+        var i = 0
+        while i < limit {
+            let c = boringSortedCompareAnyVal(ca[i].value, cb[i].value)
+            if c != 0 { return c }
+            i += 1
+        }
+        return ca.count < cb.count ? -1 : (ca.count > cb.count ? 1 : 0)
+    }
     return 0
+}
+
+private func boringSortedCompareAnyVal(_ a: Any, _ b: Any) -> Int32 {
+    if let x = a as? Int32, let y = b as? Int32 { return x < y ? -1 : (x > y ? 1 : 0) }
+    if let x = a as? Int64, let y = b as? Int64 { return x < y ? -1 : (x > y ? 1 : 0) }
+    if let x = a as? [UInt16], let y = b as? [UInt16] { return boringSortedCompareStrings(x, y) }
+    if let x = a as? String, let y = b as? String { return compareStrings(x, y) }
+    if let x = a as? Double, let y = b as? Double {
+        if x.isNaN && y.isNaN { return 0 }
+        if x.isNaN { return 1 }
+        if y.isNaN { return -1 }
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
+    if let x = a as? Bool, let y = b as? Bool { return x == y ? 0 : (x ? 1 : -1) }
+    if let x = a as? BoringSortedComparable { return x.boringCompareTo(b) }
+    return boringSortedCompareAny(a, b)
 }
 
 public func boringSortedCompare(_ a: [UInt16], _ b: [UInt16]) -> Int32 {
@@ -1023,9 +1103,7 @@ public func boringSortedCompare<T>(_ a: T?, _ b: T?) -> Int32 {
 }
 
 public func compareStrings(_ a: String, _ b: String) -> Int32 {
-    if a < b { return -1 }
-    if a > b { return 1 }
-    return 0
+    return boringSortedCompareStrings(Array(a.utf16), Array(b.utf16))
 }
 
 public func mapBuilder<K, V>(_ compare: ((K, K) -> Int32)? = nil) -> SortedMapTableBuilder<K, V> {
@@ -1283,6 +1361,17 @@ extension SortedSetTable: Hashable where K: Hashable {
     }
 }
 
+extension SortedMapTable: CustomStringConvertible {
+    public var description: String {
+        var parts: [String] = []
+        parts.reserveCapacity(keys.count)
+        for i in 0..<keys.count {
+            parts.append(String(describing: keys[i]) + "=" + String(describing: values[i]))
+        }
+        return "{" + parts.joined(separator: ", ") + "}"
+    }
+}
+
 extension SortedSetTable: CustomStringConvertible {
     public var description: String {
         return "[" + keys.map { String(describing: $0) }.joined(separator: ", ") + "]"
@@ -1298,12 +1387,28 @@ extension BoringArray: CustomStringConvertible {
 @inline(__always)
 public func boringMathMin(_ a: Double, _ b: Double) -> Double {
     if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .minus ? a : b }
     return a < b ? a : b
 }
 
 @inline(__always)
 public func boringMathMax(_ a: Double, _ b: Double) -> Double {
     if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .plus ? a : b }
+    return a > b ? a : b
+}
+
+@inline(__always)
+public func boringMathMin(_ a: Float, _ b: Float) -> Float {
+    if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .minus ? a : b }
+    return a < b ? a : b
+}
+
+@inline(__always)
+public func boringMathMax(_ a: Float, _ b: Float) -> Float {
+    if a.isNaN || b.isNaN { return .nan }
+    if a == 0 && b == 0 { return a.sign == .plus ? a : b }
     return a > b ? a : b
 }
 
@@ -1330,10 +1435,222 @@ public func withoutDirectory(_ path: String) -> String {
 @inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }
 @_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }
 
+private func boringTrimAsciiWhitespace(_ text: String) -> Substring {
+  let units = text.utf8
+  var start = units.startIndex
+  while start < units.endIndex {
+    let b = units[start]
+    if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 {
+      start = units.index(after: start)
+    } else {
+      break
+    }
+  }
+  var end = units.endIndex
+  while end > start {
+    let prev = units.index(before: end)
+    let b = units[prev]
+    if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 {
+      end = prev
+    } else {
+      break
+    }
+  }
+  return text[start..<end]
+}
+public func boringToString(_ value: Double) -> String { return boringFormatFloat(value) }
+public func boringToString(_ value: Float) -> String { return boringFormatFloat(Double(value)) }
+public func boringToString(_ value: Double?) -> String { guard let v = value else { return "null" }; return boringFormatFloat(v) }
+public func boringToString(_ value: Float?) -> String { guard let v = value else { return "null" }; return boringFormatFloat(Double(v)) }
+public func boringToString(_ value: String) -> String { return value }
+public func boringToString(_ value: String?) -> String { return value ?? "null" }
+public func boringToString(_ value: Bool) -> String { return value ? "true" : "false" }
+public func boringToString<T>(_ value: [T]) -> String {
+  var out = "["
+  var i = 0
+  let n = value.count
+  while i < n {
+    if i > 0 { out.append(", ") }
+    out.append(boringToString(value[i]))
+    i += 1
+  }
+  out.append("]")
+  return out
+}
+public func boringToString<T>(_ value: T?) -> String {
+  guard let v = value else { return "null" }
+  return boringToString(v)
+}
+public func boringToString<T>(_ value: T) -> String {
+  if let d = value as? Double { return boringFormatFloat(d) }
+  if let f = value as? Float { return boringFormatFloat(Double(f)) }
+  if let b = value as? Bool { return b ? "true" : "false" }
+  if let s = value as? String { return s }
+  if let arr = value as? [Any] {
+    var out = "["
+    var i = 0
+    let n = arr.count
+    while i < n {
+      if i > 0 { out.append(", ") }
+      out.append(boringToString(arr[i]))
+      i += 1
+    }
+    out.append("]")
+    return out
+  }
+  let mirror = Mirror(reflecting: value)
+  if mirror.displayStyle == .optional {
+    if let child = mirror.children.first {
+      return boringToString(child.value)
+    }
+    return "null"
+  }
+  if mirror.displayStyle == .dictionary {
+    return "{}"
+  }
+  if mirror.displayStyle == .collection {
+    var out = "["
+    var first = true
+    for child in mirror.children {
+      if !first { out.append(", ") }
+      first = false
+      out.append(boringToString(child.value))
+    }
+    out.append("]")
+    return out
+  }
+  return String(describing: value)
+}
+public func boringParseInt(_ text: String) -> Int32? {
+  let trimmed = boringTrimAsciiWhitespace(text)
+  if trimmed.isEmpty { return nil }
+  let bytes = Array(trimmed.utf8)
+  var i = 0
+  var negative = false
+  if bytes[0] == 43 { // plus
+    i = 1
+  } else if bytes[0] == 45 { // minus
+    negative = true
+    i = 1
+  }
+  if i >= bytes.count { return nil }
+  var radix: Int64 = 10
+  if i + 1 < bytes.count && bytes[i] == 48 && (bytes[i + 1] == 120 || bytes[i + 1] == 88) {
+    radix = 16
+    i += 2
+  }
+  if i >= bytes.count { return nil }
+  let limit: Int64 = negative ? 2147483648 : 2147483647
+  var acc: Int64 = 0
+  while i < bytes.count {
+    let b = bytes[i]
+    let d: Int64
+    if b >= 48 && b <= 57 {
+      d = Int64(b - 48)
+    } else if radix == 16 && b >= 97 && b <= 102 {
+      d = Int64(b - 87)
+    } else if radix == 16 && b >= 65 && b <= 70 {
+      d = Int64(b - 55)
+    } else {
+      return nil
+    }
+    if acc > (limit - d) / radix { return nil }
+    acc = acc * radix + d
+    i += 1
+  }
+  return negative ? Int32(truncatingIfNeeded: -acc) : Int32(acc)
+}
+public func boringParseFloat(_ text: String) -> Double {
+  let trimmed = boringTrimAsciiWhitespace(text)
+  if trimmed.isEmpty { return .nan }
+  let bytes = Array(trimmed.utf8)
+  var i = 0
+  if bytes[i] == 43 || bytes[i] == 45 { i += 1 }
+  if i >= bytes.count { return .nan }
+  var intDigits = 0
+  while i < bytes.count && bytes[i] >= 48 && bytes[i] <= 57 {
+    intDigits += 1
+    i += 1
+  }
+  var fracDigits = 0
+  if i < bytes.count && bytes[i] == 46 { // dot
+    i += 1
+    while i < bytes.count && bytes[i] >= 48 && bytes[i] <= 57 {
+      fracDigits += 1
+      i += 1
+    }
+  }
+  if intDigits == 0 && fracDigits == 0 { return .nan }
+  if i < bytes.count && (bytes[i] == 101 || bytes[i] == 69) { // exponent
+    i += 1
+    if i < bytes.count && (bytes[i] == 43 || bytes[i] == 45) { i += 1 }
+    var expDigits = 0
+    while i < bytes.count && bytes[i] >= 48 && bytes[i] <= 57 {
+      expDigits += 1
+      i += 1
+    }
+    if expDigits == 0 { return .nan }
+  }
+  if i != bytes.count { return .nan }
+  guard let parsed = Double(trimmed), parsed.isFinite else { return .nan }
+  return parsed
+}
 public func boringFormatFloat(_ value: Double) -> String {
     if value.isNaN { return "NaN" }
     if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
-    return String(value)
+    if value == 0.0 { return "0" }
+    let neg = value < 0
+    let a = neg ? -value : value
+    let sign = neg ? "-" : ""
+    let raw = String(a)
+    if a >= 1e21 {
+        if let eIdx = raw.firstIndex(of: "e") {
+            var mant = String(raw[..<eIdx])
+            if mant.hasSuffix(".0") { mant.removeLast(2) }
+            let exp = String(raw[raw.index(after: eIdx)...])
+            return sign + mant + "e" + exp
+        }
+        return sign + raw
+    }
+    if a < 1e-6 {
+        if let eIdx = raw.firstIndex(of: "e") {
+            var mant = String(raw[..<eIdx])
+            if mant.hasSuffix(".0") { mant.removeLast(2) }
+            var expStr = String(raw[raw.index(after: eIdx)...])
+            if expStr.hasPrefix("-0") && expStr.count > 2 {
+                expStr = "-" + String(expStr.dropFirst(2))
+            }
+            return sign + mant + "e" + expStr
+        }
+        return sign + raw
+    }
+    if let eIdx = raw.firstIndex(of: "e") {
+        let mant = String(raw[..<eIdx])
+        let exp = Int(String(raw[raw.index(after: eIdx)...])) ?? 0
+        var digits = ""
+        var fracLen = 0
+        if let dotIdx = mant.firstIndex(of: ".") {
+            digits = String(mant[..<dotIdx]) + String(mant[mant.index(after: dotIdx)...])
+            fracLen = mant.distance(from: mant.index(after: dotIdx), to: mant.endIndex)
+        } else {
+            digits = mant
+        }
+        while digits.hasSuffix("0") && fracLen > 0 { digits.removeLast(); fracLen -= 1 }
+        let shift = exp - fracLen
+        if shift >= 0 {
+            return sign + digits + String(repeating: "0", count: shift)
+        } else {
+            let split = digits.count + shift
+            if split <= 0 {
+                return sign + "0." + String(repeating: "0", count: -split) + digits
+            } else {
+                let idx = digits.index(digits.startIndex, offsetBy: split)
+                return sign + String(digits[..<idx]) + "." + String(digits[idx...])
+            }
+        }
+    }
+    if raw.hasSuffix(".0") { return sign + String(raw.dropLast(2)) }
+    return sign + raw
 }
 
 public func boringJoinUtf16(_ parts: BoringArray<[UInt16]>, _ sep: [UInt16]) -> [UInt16] {
@@ -1441,8 +1758,21 @@ public enum SortedTable {
 
 	static final ARRAY_MARKER = "/// Reference-semantics array:";
 	public static final ARRAY_CLASS = "BoringArray";
-	public static function arraySource():String {
-		return TEST_SOURCE.substr(TEST_SOURCE.indexOf(ARRAY_MARKER));
+	public static function arraySource(useF32:Bool = false):String {
+		var src = TEST_SOURCE.substr(TEST_SOURCE.indexOf(ARRAY_MARKER));
+		if (useF32) {
+			src = StringTools.replace(
+				src,
+				"public func boringParseFloat(_ text: String) -> Double {",
+				"public func boringParseFloat(_ text: String) -> Float {"
+			);
+			src = StringTools.replace(
+				src,
+				"guard let parsed = Double(trimmed), parsed.isFinite else { return .nan }", 
+				"guard let parsed = Float(trimmed), parsed.isFinite else { return .nan }"
+			);
+		}
+		return src;
 	}
 	public static function testHostSource():String {
 		return TEST_SOURCE.substr(0, TEST_SOURCE.indexOf(ARRAY_MARKER));
