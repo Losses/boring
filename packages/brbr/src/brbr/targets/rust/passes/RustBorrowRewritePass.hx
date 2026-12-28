@@ -1751,8 +1751,8 @@ class RustBorrowRewritePass {
 			switch (expr.kind) {
 				case EIdent(n) if (n == paramName):
 					ok = false;
-				case EExt(REClone(inner)):
-					checkVal(inner);
+				case EExt(REClone(_)):
+					// `(&mut T).clone()` is type-safe via auto-deref in Rust and does not move the reference.
 				case _:
 			}
 		}
@@ -2507,10 +2507,15 @@ class RustBorrowRewritePass {
 			case EIdent(n) if (mutRefNames.indexOf(n) >= 0):
 				arg;
 			case EExt(REClone(inner)):
-				{
-					kind: EExt(RERef(true, inner)),
-					ty: TTyExt(RTRef(true, null, inner.ty)),
-					span: arg.span
+				switch (inner.kind) {
+					case EIdent(n) if (mutRefNames.indexOf(n) >= 0):
+						inner;
+					case _:
+						{
+							kind: EExt(RERef(true, inner)),
+							ty: TTyExt(RTRef(true, null, inner.ty)),
+							span: arg.span
+						};
 				};
 			case _:
 				{

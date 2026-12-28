@@ -1345,7 +1345,7 @@ class SyncTrywriteBatch1Test {
 						lblOut = "lblA=" + rLblA + ";lblP=" + rLblP + ";lblR=" + rLblR + ";zhA=" + rZhA + ";prioJ=" + rPrioJ;
 					}
 					passed = passed + 1;
-					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " htmlSelect=77 parity=" + lblOut + " bytes=" + bbcBytesLen + " executeTypeFns=false");
+					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.metaDecls.length + " fns=" + flatMod.functions.length + " htmlSelect=parity parity=" + lblOut + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
 		}

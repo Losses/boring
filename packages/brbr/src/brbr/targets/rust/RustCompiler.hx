@@ -730,7 +730,31 @@ class RustCompiler {
 				rsBb.push("        if i != b.len() { return Err(JsonError::InvalidJson { message: \"trailing characters\".to_string() }); }");
 				rsBb.push("        Ok(raw_json)");
 				rsBb.push("    }");
-				rsBb.push("    pub fn decode_as<T>(doc: String) -> Result<T, JsonError> { Self::parse_json_strict(doc, 64)?; Err(JsonError::TypeMismatch { message: \"schema decoder not registered\".to_string() }) }");
+				rsBb.push("    fn decoder_registry() -> &'static std::sync::Mutex<std::collections::HashMap<std::any::TypeId, std::sync::Arc<dyn Fn(&str) -> Result<Box<dyn std::any::Any>, JsonError> + Send + Sync>>> {");
+				rsBb.push("        static REGISTRY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::any::TypeId, std::sync::Arc<dyn Fn(&str) -> Result<Box<dyn std::any::Any>, JsonError> + Send + Sync>>>> = std::sync::OnceLock::new();");
+				rsBb.push("        REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))");
+				rsBb.push("    }");
+				rsBb.push("    pub fn register_decoder<T: 'static, F: Fn(&str) -> Result<T, JsonError> + Send + Sync + 'static>(decoder: F) {");
+				rsBb.push("        if let Ok(mut map) = Self::decoder_registry().lock() {");
+				rsBb.push("            map.insert(std::any::TypeId::of::<T>(), std::sync::Arc::new(move |s: &str| decoder(s).map(|v| Box::new(v) as Box<dyn std::any::Any>)));");
+				rsBb.push("        }");
+				rsBb.push("    }");
+				rsBb.push("    pub fn decode_as<T: 'static>(doc: impl AsRef<str>) -> Result<T, JsonError> {");
+				rsBb.push("        let validated = Self::parse_json_strict(doc.as_ref().to_string(), 64)?;");
+				rsBb.push("        let decoder = {");
+				rsBb.push("            let map = Self::decoder_registry().lock().map_err(|_| JsonError::TypeMismatch { message: \"decoder registry lock poisoned\".to_string() })?;");
+				rsBb.push("            map.get(&std::any::TypeId::of::<T>()).cloned()");
+				rsBb.push("        };");
+				rsBb.push("        let Some(decoder) = decoder else {");
+				rsBb.push("            return Err(JsonError::TypeMismatch { message: format!(\"schema decoder not registered for {}\", std::any::type_name::<T>()) });");
+				rsBb.push("        };");
+				rsBb.push("        let boxed = decoder(&validated)?;");
+				rsBb.push("        match boxed.downcast::<T>() {");
+				rsBb.push("            Ok(v) => Ok(*v),");
+				rsBb.push("            Err(_) => Err(JsonError::TypeMismatch { message: format!(\"schema decoder returned wrong type for {}\", std::any::type_name::<T>()) }),");
+				rsBb.push("        }");
+				rsBb.push("    }");
+				rsBb.push("    pub fn decode_as_with<T>(doc: impl AsRef<str>, decoder: fn(&str) -> Result<T, JsonError>) -> Result<T, JsonError> { let validated = Self::parse_json_strict(doc.as_ref().to_string(), 64)?; decoder(&validated) }");
 				rsBb.push("}");
 			}
 			if (needHtml) {

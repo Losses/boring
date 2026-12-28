@@ -327,10 +327,6 @@ class VmPluginInstance {
 				this.terminationReason = pErr;
 				Err(pErr);
 			case Ok(stats):
-				var curFuel = this.remainingFuel();
-				if (stats.remainingFuel < curFuel) {
-					var _ = this.meter.chargeFuel(curFuel - stats.remainingFuel);
-				}
 				Ok({
 					slots: slots,
 					stats: stats,
