@@ -889,8 +889,8 @@ class Main {
     }
 
     static function runPackCompileCheck(project:Project, bundle:BundleSpec, generated:String):Void {
-        final buildEnv:Array<EnvVar> = bundle.build != null ? bundle.build.env : [];
-        final buildArgs:Array<String> = bundle.build != null ? bundle.build.args : [];
+        final buildEnv:Array<EnvVar> = bundle.build.env;
+        final buildArgs:Array<String> = bundle.build.args;
         switch (bundle.target) {
             case "ts" | "kotlin":
                 // TypeScript compiles inside emitNpmTarGz (package-tsc); Kotlin

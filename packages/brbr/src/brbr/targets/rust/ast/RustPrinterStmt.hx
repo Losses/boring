@@ -867,7 +867,8 @@ class RustPrinterStmt {
 						case _:
 					}
 				}
-				w.writeln("match " + RustPrinterExpr.printCondExpr(subject) + " {");
+				var switchSubjStr = RustPrinterExpr.coerceStringMatchSubject(subject, RustPrinterExpr.printCondExpr(subject), [for (arm in arms) arm.pattern]);
+				w.writeln("match " + switchSubjStr + " {");
 				w.indent();
 				for (arm in arms) {
 					var binds:Array<String> = [];
@@ -2607,7 +2608,8 @@ class RustPrinterStmt {
 					}
 					w.writeln("}");
 				case SSwitch(subj, arms, def, _):
-					w.writeln("match " + RustPrinterExpr.printCondExpr(subj) + " {");
+					var switchSubjStr = RustPrinterExpr.coerceStringMatchSubject(subj, RustPrinterExpr.printCondExpr(subj), [for (a in arms) a.pattern]);
+					w.writeln("match " + switchSubjStr + " {");
 					w.indent();
 					for (a in arms) {
 						var binds:Array<String> = [];
