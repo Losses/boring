@@ -198,11 +198,13 @@ examples=""
 repo_override="${ROOTS_GUARD_REPO_ROOT:-}"
 strict_dups=0
 print_baseline=0
+from_inspect=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --repo-root=*)       repo_override="${1#*=}" ;;
         --strict-duplicates) strict_dups=1 ;;
         --print-baseline)    print_baseline=1 ;;
+        --from-inspect)      from_inspect=1 ;;
         -h|--help)           usage; exit 0 ;;
         -*)                  echo "FAIL: unknown option: $1"; exit 2 ;;
         *)                   if [ -z "$examples" ]; then examples="$1";
@@ -213,13 +215,17 @@ done
 
 here="$(cd "$(dirname "$0")" && pwd)"
 baseline="$here/roots-baseline.txt"
-examples="${examples:-$here/../../examples}"
-if [ ! -d "$examples" ]; then
-    echo "FAIL: examples directory not found: $examples"
-    echo "roots guard: FAILED"
-    exit 1
+if [ "$from_inspect" -eq 0 ]; then
+    examples="${examples:-$here/../../examples}"
+    if [ ! -d "$examples" ]; then
+        echo "FAIL: examples directory not found: $examples"
+        echo "roots guard: FAILED"
+        exit 1
+    fi
+    examples="$(cd "$examples" && pwd)"
+elif [ -n "$examples" ] && [ -d "$examples" ]; then
+    examples="$(cd "$examples" && pwd)"
 fi
-examples="$(cd "$examples" && pwd)"
 
 # ---------------------------------------------------------------- repo root --
 looks_like_repo() {
@@ -264,11 +270,95 @@ trap 'rm -rf "$tmpd"' EXIT
 # marker as a free pass.
 project="$repo/boring.json"
 if [ ! -f "$project" ]; then
-    echo "FAIL: bundle project file not found: $project; the target-only declarations are read from its // markers and the rootsFile entries of its bundles"
+    echo "FAIL: bundle project file not found: $project; the target-only declarations are read from its rootsPolicy (or legacy // markers) and the rootsFile entries of its bundles"
     echo "roots guard: FAILED"
     exit 1
 fi
-node -e '
+driver_js="$repo/out/driver/driver.js"
+use_inspect=0
+if [ "$from_inspect" -eq 1 ]; then
+    if [ ! -f "$driver_js" ]; then
+        echo "FAIL: driver binary not found: $driver_js (required for --from-inspect)"
+        echo "roots guard: FAILED"
+        exit 1
+    fi
+    use_inspect=1
+elif [ -f "$driver_js" ]; then
+    use_inspect=1
+fi
+: > "$tmpd/bundles.txt"
+if [ "$use_inspect" -eq 1 ]; then
+    if ! (cd "$repo" && bun "$driver_js" inspect --project "$project" --json > "$tmpd/inspect.json"); then
+        echo "FAIL: driver inspect failed for $project"
+        echo "roots guard: FAILED"
+        exit 1
+    fi
+    node -e '
+const fs = require("fs");
+let doc;
+try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+catch (error) { console.log("FAIL: driver inspect output is not valid JSON: " + error.message); process.exit(1); }
+const bundles = doc && Array.isArray(doc.bundles) ? doc.bundles : null;
+if (bundles === null) { console.log("FAIL: driver inspect output has no bundles array"); process.exit(1); }
+const topRoots = Array.isArray(doc.sourceRoots) ? doc.sourceRoots : [];
+const sourceSets = doc && doc.sourceSets && typeof doc.sourceSets === "object" ? doc.sourceSets : {};
+for (const bundle of bundles) {
+    if (bundle === null || typeof bundle !== "object") { console.log("FAIL: driver inspect output has a non-object bundle"); process.exit(1); }
+    const id = typeof bundle.id === "string" ? bundle.id : "";
+    if (!id) { console.log("FAIL: driver inspect output has a bundle without an id"); process.exit(1); }
+    const roots = typeof bundle.rootsFile === "string" ? bundle.rootsFile : "";
+    const target = typeof bundle.target === "string" ? bundle.target : "";
+    const precision = typeof bundle.precision === "string" && bundle.precision !== "" ? bundle.precision : "binary64";
+    const bRoots = Array.isArray(bundle.sourceRoots) && bundle.sourceRoots.length > 0 ? bundle.sourceRoots : topRoots;
+    for (const cp of bRoots) {
+        if (typeof cp === "string" && cp !== "") console.log(["CP", id, cp].join("|"));
+    }
+    const resolved = Array.isArray(bundle.resolvedRoots)
+        ? bundle.resolvedRoots
+        : (typeof bundle.sourceSet === "string" && sourceSets[bundle.sourceSet] && Array.isArray(sourceSets[bundle.sourceSet].resolvedTypes)
+            ? sourceSets[bundle.sourceSet].resolvedTypes
+            : []);
+    for (const mod of resolved) {
+        if (typeof mod === "string" && mod !== "") console.log(["R", id, mod].join("|"));
+    }
+    const haxeArgs = Array.isArray(bundle.haxeArgs) ? bundle.haxeArgs : [];
+    for (const arg of haxeArgs) {
+        if (typeof arg !== "string" || !arg.includes("TestCollector.generate")) continue;
+        const open = arg.indexOf("[");
+        const close = open >= 0 ? arg.indexOf("]", open) : -1;
+        if (open >= 0 && close > open) {
+            for (const part of arg.slice(open + 1, close).split(",")) {
+                const scan = part.replace(/[\x27"]/g, "").trim();
+                if (scan !== "") console.log(["S", id, scan].join("|"));
+            }
+        }
+    }
+    console.log(["B", id, roots, target, precision].join("|"));
+}
+const policy = doc && doc.rootsPolicy && typeof doc.rootsPolicy === "object" ? doc.rootsPolicy : null;
+if (policy !== null) {
+    if (Array.isArray(policy.onlyIn)) {
+        for (const entry of policy.onlyIn) {
+            if (entry && typeof entry.scope === "string" && typeof entry.module === "string" && entry.scope !== "" && entry.module !== "") {
+                console.log(["D", "only-in", entry.scope, entry.module].join("|"));
+            }
+        }
+    }
+    if (Array.isArray(policy.dormant)) {
+        for (const entry of policy.dormant) {
+            if (entry && typeof entry.target === "string" && typeof entry.module === "string" && entry.target !== "" && entry.module !== "") {
+                console.log(["D", "dormant", entry.target, entry.module].join("|"));
+            }
+        }
+    }
+}
+' "$tmpd/inspect.json" > "$tmpd/bundles.txt"
+    if [ $? -ne 0 ]; then
+        echo "roots guard: FAILED"
+        exit 1
+    fi
+else
+    node -e '
 const fs = require("fs");
 const raw = fs.readFileSync(process.argv[1], "utf8").split("\n").filter(function (line) {
     const text = line.trim();
@@ -285,17 +375,34 @@ for (const bundle of bundles) {
     if (!id) { console.log("FAIL: boring.json has a bundle without an id"); process.exit(1); }
     const roots = typeof bundle.rootsFile === "string" ? bundle.rootsFile : "";
     const target = typeof bundle.target === "string" ? bundle.target : "";
-    const precision = typeof bundle.precision === "string" ? bundle.precision : "binary64";
+    const precision = typeof bundle.precision === "string" && bundle.precision !== "" ? bundle.precision : "binary64";
     console.log(["B", id, roots, target, precision].join("|"));
 }
+const policy = doc && doc.rootsPolicy && typeof doc.rootsPolicy === "object" ? doc.rootsPolicy : null;
+if (policy !== null) {
+    if (Array.isArray(policy.onlyIn)) {
+        for (const entry of policy.onlyIn) {
+            if (entry && typeof entry.scope === "string" && typeof entry.module === "string" && entry.scope !== "" && entry.module !== "") {
+                console.log(["D", "only-in", entry.scope, entry.module].join("|"));
+            }
+        }
+    }
+    if (Array.isArray(policy.dormant)) {
+        for (const entry of policy.dormant) {
+            if (entry && typeof entry.target === "string" && typeof entry.module === "string" && entry.target !== "" && entry.module !== "") {
+                console.log(["D", "dormant", entry.target, entry.module].join("|"));
+            }
+        }
+    }
+}
 ' "$project" > "$tmpd/bundles.txt"
-if [ $? -ne 0 ]; then
-    echo "roots guard: FAILED"
-    exit 1
+    if [ $? -ne 0 ]; then
+        echo "roots guard: FAILED"
+        exit 1
+    fi
 fi
-# The project file's own // @only-in and // @dormant markers.  A project whose
-# bundles take their roots from sourceSets declares them here, next to the
-# roots, because a second roots file would be a second copy.
+# Legacy backward compatibility: also honour // @only-in and // @dormant
+# comment markers if present in boring.json.
 node -e '
 const fs = require("fs");
 const raw = fs.readFileSync(process.argv[1], "utf8");
@@ -450,11 +557,22 @@ declare_declaration() {
     fi
 }
 
+declare -A INSPECT_CP=() INSPECT_HAS_ROOTS=()
 while IFS='|' read -r record a b c d; do
     [ -n "$record" ] || continue
     case "$record" in
         D)
             declare_declaration "$a" "$b" "$c" "boring.json"
+            continue ;;
+        R)
+            echo "$b" >> "$tmpd/bundle.$a.inspect.roots"
+            INSPECT_HAS_ROOTS["$a"]=1
+            continue ;;
+        S)
+            echo "$b" >> "$tmpd/bundle.$a.inspect.scan"
+            continue ;;
+        CP)
+            INSPECT_CP["$a"]="${INSPECT_CP[$a]:-}${INSPECT_CP[$a]:+$'\n'}$b"
             continue ;;
         B) : ;;
         *) continue ;;
@@ -464,13 +582,30 @@ while IFS='|' read -r record a b c d; do
     B_TARGET["$bid"]="$btarget"
     B_PRECISION["$bid"]="$bprec"
     if [ -z "$rfile" ]; then
+        if [ "$from_inspect" -eq 1 ]; then
+            : > "$tmpd/bundle.$bid.roots"
+            : > "$tmpd/bundle.$bid.scan"
+            if [ -f "$tmpd/bundle.$bid.inspect.roots" ]; then
+                cp "$tmpd/bundle.$bid.inspect.roots" "$tmpd/bundle.$bid.roots"
+            fi
+            if [ -f "$tmpd/bundle.$bid.inspect.scan" ]; then
+                cp "$tmpd/bundle.$bid.inspect.scan" "$tmpd/bundle.$bid.scan"
+            fi
+            continue
+        fi
         # A project that selects its roots through sourceSets names no roots
-        # file: check-project-roots.sh materializes one per bundle from
-        # boring.json and passes its directory as the examples dir.  A missing
-        # materialized file does not affect declarations; the bundle then
-        # roots nothing here.
-        if [ -f "$examples/$bid.hxml" ]; then
+        # file: either inspect JSON supplies resolvedRoots or an HXML view is
+        # passed in $examples.
+        if [ -n "$examples" ] && [ -f "$examples/$bid.hxml" ]; then
             rfile="$examples/$bid.hxml"
+        elif [ -f "$tmpd/bundle.$bid.inspect.roots" ]; then
+            : > "$tmpd/bundle.$bid.roots"
+            : > "$tmpd/bundle.$bid.scan"
+            cp "$tmpd/bundle.$bid.inspect.roots" "$tmpd/bundle.$bid.roots"
+            if [ -f "$tmpd/bundle.$bid.inspect.scan" ]; then
+                cp "$tmpd/bundle.$bid.inspect.scan" "$tmpd/bundle.$bid.scan"
+            fi
+            continue
         else
             echo "NOTE: bundle $bid declares no rootsFile and no materialized roots file exists; its roots are not read"
             : > "$tmpd/bundle.$bid.roots"
@@ -837,11 +972,30 @@ make_cp_index() {
 # Populate the global classpath union (and per-file sets) before coverage.
 for t in kotlin rust swift; do
     for suff in "" "-f32"; do
-        f="$examples/$t$suff.hxml"
-        if [ -f "$f" ]; then
+        bid="$t$suff"
+        f="${examples:+$examples/$bid.hxml}"
+        if [ "$from_inspect" -eq 1 ]; then
+            if [ -n "${INSPECT_CP[$bid]:-}" ]; then
+                while IFS= read -r cpdir; do
+                    [ -n "$cpdir" ] || continue
+                    case "$cpdir" in
+                        /*) note_cp_for "inspect:$bid" "$cpdir" ;;
+                        *)  note_cp_for "inspect:$bid" "$repo/$cpdir" ;;
+                    esac
+                done <<< "${INSPECT_CP[$bid]}"
+            fi
+        elif [ -n "$f" ] && [ -f "$f" ]; then
             C_QUIET=1
             collect_roots "$f" 0 "$f" > /dev/null
             C_QUIET=0
+        elif [ "$use_inspect" -eq 1 ] && [ -n "${INSPECT_CP[$bid]:-}" ]; then
+            while IFS= read -r cpdir; do
+                [ -n "$cpdir" ] || continue
+                case "$cpdir" in
+                    /*) note_cp_for "inspect:$bid" "$cpdir" ;;
+                    *)  note_cp_for "inspect:$bid" "$repo/$cpdir" ;;
+                esac
+            done <<< "${INSPECT_CP[$bid]}"
         fi
     done
 done
@@ -1043,12 +1197,27 @@ done
 if [ "$print_baseline" -eq 1 ]; then
     : > "$tmpd/pb.out"
     for t in kotlin rust swift; do
-        b="$examples/$t.hxml"
-        f="$examples/$t-f32.hxml"
         : > "$tmpd/pb.$t.base"
         : > "$tmpd/pb.$t.f32"
-        collect_roots "$b" 0 "$b" > "$tmpd/pb.$t.base"
-        collect_roots "$f" 0 "$f" > "$tmpd/pb.$t.f32"
+        if [ "$from_inspect" -eq 1 ]; then
+            if [ -f "$tmpd/bundle.$t.roots" ]; then
+                awk '{ print $0 "\tboring.json:" "'"$t"'" "\t1" }' "$tmpd/bundle.$t.roots" > "$tmpd/pb.$t.base"
+            else
+                echo "FAIL: missing bundle $t in driver inspect output"
+                fail=1
+            fi
+            if [ -f "$tmpd/bundle.$t-f32.roots" ]; then
+                awk '{ print $0 "\tboring.json:" "'"$t-f32"'" "\t1" }' "$tmpd/bundle.$t-f32.roots" > "$tmpd/pb.$t.f32"
+            else
+                echo "FAIL: missing bundle $t-f32 in driver inspect output"
+                fail=1
+            fi
+        else
+            b="$examples/$t.hxml"
+            f="$examples/$t-f32.hxml"
+            collect_roots "$b" 0 "$b" > "$tmpd/pb.$t.base"
+            collect_roots "$f" 0 "$f" > "$tmpd/pb.$t.f32"
+        fi
 
         cat "$tmpd/pb.$t.base" "$tmpd/pb.$t.f32" | cut -f1 | sort -u | while IFS= read -r m; do
             [ -n "$m" ] && printf '%s\t%s\n' "$t" "$m"
@@ -1095,29 +1264,52 @@ while IFS= read -r d; do
 done < <(printf '%s\n' ${CP_ALL[@]+"${CP_ALL[@]}"})
 
 for target in kotlin rust swift; do
-    base="$examples/$target.hxml"
-    f32="$examples/$target-f32.hxml"
-    ok=1
-    for f in "$base" "$f32"; do
-        if [ ! -f "$f" ]; then
-            echo "FAIL: missing file: $f"
+    : > "$tmpd/roots.base"
+    : > "$tmpd/roots.f32"
+    if [ "$from_inspect" -eq 1 ]; then
+        base="inspect:$target"
+        f32="inspect:$target-f32"
+        base_name="boring.json:$target"
+        f32_name="boring.json:$target-f32"
+        ok=1
+        if [ -z "${B_TARGET[$target]:-}" ]; then
+            echo "FAIL: missing bundle $target in driver inspect output"
             fail=1
             ok=0
         fi
-    done
-    [ "$ok" -eq 1 ] || continue
-    base_name="$(basename "$base")"
-    f32_name="$(basename "$f32")"
-
-    : > "$tmpd/roots.base"
-    : > "$tmpd/roots.f32"
-    C_QUIET=0
-    collect_roots "$base" 0 "$base" > "$tmpd/roots.base"
-    collect_roots "$f32" 0 "$f32" > "$tmpd/roots.f32"
-    # (1-iv) include() reject check, per file (needs the per-file cp sets)
-    include_reject_check "$base"
-    include_reject_check "$f32"
-
+        if [ -z "${B_TARGET[$target-f32]:-}" ]; then
+            echo "FAIL: missing bundle $target-f32 in driver inspect output"
+            fail=1
+            ok=0
+        fi
+        [ "$ok" -eq 1 ] || continue
+        if [ -f "$tmpd/bundle.$target.roots" ]; then
+            awk -v src="$base_name" '{ print $0 "\t" src "\t" NR }' "$tmpd/bundle.$target.roots" > "$tmpd/roots.base"
+        fi
+        if [ -f "$tmpd/bundle.$target-f32.roots" ]; then
+            awk -v src="$f32_name" '{ print $0 "\t" src "\t" NR }' "$tmpd/bundle.$target-f32.roots" > "$tmpd/roots.f32"
+        fi
+    else
+        base="$examples/$target.hxml"
+        f32="$examples/$target-f32.hxml"
+        ok=1
+        for f in "$base" "$f32"; do
+            if [ ! -f "$f" ]; then
+                echo "FAIL: missing file: $f"
+                fail=1
+                ok=0
+            fi
+        done
+        [ "$ok" -eq 1 ] || continue
+        base_name="$(basename "$base")"
+        f32_name="$(basename "$f32")"
+        C_QUIET=0
+        collect_roots "$base" 0 "$base" > "$tmpd/roots.base"
+        collect_roots "$f32" 0 "$f32" > "$tmpd/roots.f32"
+        # (1-iv) include() reject check, per file (needs the per-file cp sets)
+        include_reject_check "$base"
+        include_reject_check "$f32"
+    fi
 
     # (3) per-file classpath existence, strict (no repo-wide fallback)
     printf '%s\n' ${FILE_CP[$base]:-} | sort -u > "$tmpd/cp.base"
@@ -1125,7 +1317,7 @@ for target in kotlin rust swift; do
     make_cp_index "$tmpd/cp.base" "$tmpd/idx.base"
     make_cp_index "$tmpd/cp.f32" "$tmpd/idx.f32"
     for side in base f32; do
-        if [ "$side" = "base" ]; then rname="$(basename "$base")"; else rname="$f32_name"; fi
+        if [ "$side" = "base" ]; then rname="$base_name"; else rname="$f32_name"; fi
         rf="$tmpd/roots.$side"
         idx="$tmpd/idx.$side"
         comm -23 <(cut -f1 "$rf" | sort -u) "$idx" > "$tmpd/missing.$side"

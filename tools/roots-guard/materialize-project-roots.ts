@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { projectRootsLines, readProject } from "./project-roots";
+import { inspectProject, projectRootsLines } from "./project-roots";
 
 /**
  * Writes one roots HXML per bundle of boring.json into the given directory.
@@ -21,7 +21,7 @@ if(!outDir) {
     process.exit(2);
 }
 
-const doc = readProject();
+const doc = inspectProject();
 mkdirSync(outDir, { recursive: true });
 for(const bundle of doc.bundles) {
     const path = join(outDir, bundle.id + ".hxml");
