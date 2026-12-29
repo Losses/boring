@@ -902,10 +902,15 @@ class RustBackendTests {
 
 		var pkgSink = emitCrate(
 			[mkMod("demo.Lib", [IDClass(mkClass(951, ["demo"], "Lib", [], []))])],
-			[{key: "package-name", value: "custom_pkg"}, {key: "package-license", value: "Apache-2.0"}]
+			[
+				{key: "package-name", value: "custom_pkg"},
+				{key: "package-version", value: "0.0.0-staging.e9c60d6"},
+				{key: "package-license", value: "Apache-2.0"}
+			]
 		);
 		var pkgCargo = pkgSink.get("Cargo.toml");
 		assert(pkgCargo != null && contains(pkgCargo, 'name = "custom_pkg"'), "Cargo.toml honors -D package-name");
+		assert(pkgCargo != null && contains(pkgCargo, 'version = "0.0.0-staging.e9c60d6"'), "Cargo.toml honors -D package-version");
 		assert(pkgCargo != null && contains(pkgCargo, 'license = "Apache-2.0"'), "Cargo.toml honors -D package-license");
 	}
 

@@ -1599,10 +1599,12 @@ path = "' + tmRel + '.rs"
 		?workspaceMembers:Array<String>,
 		?workspaceDefaults:Array<String>
 	):String {
+		var verVal = ctx.definedValue("package-version");
+		var pkgVersion = verVal != null && verVal != "" ? verVal : "0.1.0";
 		var lines:Array<String> = [
 			"[package]",
 			'name = "' + packageName + '"',
-			'version = "0.1.0"',
+			'version = "' + pkgVersion + '"',
 			'edition = "2021"'
 		];
 		var license = ctx.definedValue("package-license");
