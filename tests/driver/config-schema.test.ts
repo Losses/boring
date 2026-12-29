@@ -180,7 +180,7 @@ test("defaults < targetDefaults < bundle precedence and shallow merges", () => {
       build: { args: ["--def"], env: { A: "1", B: "2" }, cargoArgs: ["--no-default-features"] },
       run: { args: ["--rdef"], env: { R1: "def", R2: "def2" } },
       sourceRoots: ["shared-src", "src"],
-      haxeArgs: ["-D", "from_def"],
+      haxeArgs: ["--from-def"],
     },
     targetDefaults: {
       ts: {
@@ -190,12 +190,12 @@ test("defaults < targetDefaults < bundle precedence and shallow merges", () => {
         build: { env: { B: "ts2", C: "ts3" } },
         run: { env: { R2: "ts2" } },
         sourceRoots: ["ts-src", "shared-src"],
-        haxeArgs: ["-D", "from_td"],
+        haxeArgs: ["--from-td"],
       },
       swift: {
         swiftTestImport: "SwiftTargetMod",
         sourceRoots: ["swift-src"],
-        haxeArgs: ["-D", "from_swift_td"],
+        haxeArgs: ["--from-swift-td"],
       },
     },
     bundles: [
@@ -209,7 +209,7 @@ test("defaults < targetDefaults < bundle precedence and shallow merges", () => {
         build: { args: ["--bundle"], env: { A: null, D: "4" }, cargoArgs: null },
         run: { env: { R1: null, R3: "b3" } },
         sourceRoots: ["bundle-src", "ts-src"],
-        haxeArgs: ["-D", "from_bundle"],
+        haxeArgs: ["--from-bundle"],
       },
       {
         id: "swift-cleared",
@@ -258,7 +258,7 @@ test("defaults < targetDefaults < bundle precedence and shallow merges", () => {
   expect(ts.runArgs).toEqual(["--rdef"]);
   expect(ts.runEnv).toEqual({ R2: "ts2", R3: "b3" });
   expect(ts.sourceRoots).toEqual(["src", "shared-src", "ts-src", "bundle-src"]);
-  expect(ts.haxeArgs).toEqual(["-D", "from_def", "-D", "from_td", "-D", "from_bundle"]);
+  expect(ts.haxeArgs).toEqual(["--from-def", "--from-td", "--from-bundle"]);
 
   const sw = res.data.bundles[1];
   expect(sw.swiftTestImport).toBeNull();
@@ -273,7 +273,7 @@ test("defaults < targetDefaults < bundle precedence and shallow merges", () => {
 
   const swInherited = res.data.bundles[2];
   expect(swInherited.sourceRoots).toEqual(["src", "shared-src", "swift-src"]);
-  expect(swInherited.haxeArgs).toEqual(["-D", "from_def", "-D", "from_swift_td"]);
+  expect(swInherited.haxeArgs).toEqual(["--from-def", "--from-swift-td"]);
 });
 
 test("rejects invalid define value, invalid package.shell, empty artifactStem, and unknown targetDefaults key", () => {
@@ -421,4 +421,193 @@ test("driver CLI roots command honors sourceSets extends and excludeTypes", () =
   });
   expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
   expect(readFileSync(join(dir, "out.hxml"), "utf8")).toBe("demo.Extra\ndemo.Keep\n");
+});
+
+const BRBR_TARGETS = ["ts", "kotlin", "rust", "swift", "dart"] as const;
+
+const FORBIDDEN_HAXE_ARGS: Array<{ label: string; args: string[]; expectedFlag: string; expectedField: string }> = [
+  { label: "-D separate", args: ["-D", "foo=bar"], expectedFlag: "-D", expectedField: "defines" },
+  { label: "-D attached", args: ["-Dfoo=bar"], expectedFlag: "-Dfoo=bar", expectedField: "defines" },
+  { label: "--define separate", args: ["--define", "foo=bar"], expectedFlag: "--define", expectedField: "defines" },
+  { label: "--define attached", args: ["--define=foo=bar"], expectedFlag: "--define=foo=bar", expectedField: "defines" },
+  { label: "--macro separate", args: ["--macro", "Foo.bar()"], expectedFlag: "--macro", expectedField: "sourceSet" },
+  { label: "--macro attached", args: ["--macro=Foo.bar()"], expectedFlag: "--macro=Foo.bar()", expectedField: "sourceSet" },
+  { label: "-cp separate", args: ["-cp", "extra"], expectedFlag: "-cp", expectedField: "sourceRoots" },
+  { label: "-cp attached", args: ["-cp=extra"], expectedFlag: "-cp=extra", expectedField: "sourceRoots" },
+  { label: "--class-path separate", args: ["--class-path", "extra"], expectedFlag: "--class-path", expectedField: "sourceRoots" },
+  { label: "--class-path attached", args: ["--class-path=extra"], expectedFlag: "--class-path=extra", expectedField: "sourceRoots" },
+  { label: "-lib separate", args: ["-lib", "utest"], expectedFlag: "-lib", expectedField: "dependsOn" },
+  { label: "-lib attached", args: ["-lib=utest"], expectedFlag: "-lib=utest", expectedField: "dependsOn" },
+  { label: "--library separate", args: ["--library", "utest"], expectedFlag: "--library", expectedField: "dependsOn" },
+  { label: "--library attached", args: ["--library=utest"], expectedFlag: "--library=utest", expectedField: "dependsOn" },
+  { label: "-js separate", args: ["-js", "out.js"], expectedFlag: "-js", expectedField: "outRoot" },
+  { label: "-js attached", args: ["-js=out.js"], expectedFlag: "-js=out.js", expectedField: "outRoot" },
+  { label: "--interp", args: ["--interp"], expectedFlag: "--interp", expectedField: "haxe" },
+  { label: "--interp attached", args: ["--interp=1"], expectedFlag: "--interp=1", expectedField: "haxe" },
+  { label: "-main separate", args: ["-main", "demo.Main"], expectedFlag: "-main", expectedField: "sourceSet" },
+  { label: "-main attached", args: ["-main=demo.Main"], expectedFlag: "-main=demo.Main", expectedField: "sourceSet" },
+];
+
+for (const target of BRBR_TARGETS) {
+  test(`rejects rootsFile on brbr target "${target}"`, () => {
+    const res = parseConfig({
+      outRoot: "out",
+      resultsDir: "results",
+      baseline: "app",
+      sourceRoots: ["src"],
+      sourceSets: { base: { types: ["demo.Base"] } },
+      bundles: [{ id: "app", target, sourceSet: "base", rootsFile: "classes.hxml" }],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("rootsFile");
+      expect(res.error).toContain(target);
+      expect(res.error).toContain("sourceSet");
+      expect(res.error).toContain("sourceRoots");
+    }
+  });
+
+  test(`rejects project-level rootsFile when brbr target "${target}" is present`, () => {
+    const res = parseConfig({
+      outRoot: "out",
+      resultsDir: "results",
+      baseline: "app",
+      sourceRoots: ["src"],
+      rootsFile: "project.hxml",
+      sourceSets: { base: { types: ["demo.Base"] } },
+      bundles: [{ id: "app", target, sourceSet: "base" }],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("rootsFile");
+      expect(res.error).toContain("project.hxml");
+      expect(res.error).toContain(target);
+    }
+  });
+
+  test(`rejects forbidden haxeArgs flags on brbr target "${target}"`, () => {
+    for (const item of FORBIDDEN_HAXE_ARGS) {
+      const res = parseConfig({
+        outRoot: "out",
+        resultsDir: "results",
+        baseline: "app",
+        sourceRoots: ["src"],
+        sourceSets: { base: { types: ["demo.Base"] } },
+        bundles: [{ id: "app", target, sourceSet: "base", haxeArgs: item.args }],
+      });
+      expect(res.ok, `${target} should reject ${item.label}`).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toContain(item.expectedFlag);
+        expect(res.error).toContain(target);
+        expect(res.error).toContain(item.expectedField);
+      }
+    }
+  });
+
+  test(`rejects forbidden project-level haxeArgs on brbr target "${target}"`, () => {
+    const res = parseConfig({
+      outRoot: "out",
+      resultsDir: "results",
+      baseline: "app",
+      sourceRoots: ["src"],
+      haxeArgs: ["-D", "legacy=1"],
+      sourceSets: { base: { types: ["demo.Base"] } },
+      bundles: [{ id: "app", target, sourceSet: "base" }],
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain('"-D"');
+      expect(res.error).toContain("project haxeArgs");
+      expect(res.error).toContain(target);
+      expect(res.error).toContain("defines");
+    }
+  });
+}
+
+test("allows rootsFile and raw haxeArgs on haxe target", () => {
+  const res = parseConfig({
+    outRoot: "out",
+    resultsDir: "results",
+    baseline: "reference",
+    sourceRoots: ["src"],
+    rootsFile: "classes.hxml",
+    haxeArgs: ["-D", "oracle", "--define=extra", "-cp", "extra-src"],
+    sourceSets: { base: { types: ["demo.Base"] } },
+    bundles: [{
+      id: "reference",
+      target: "haxe",
+      sourceSet: "base",
+      rootsFile: "bundle.hxml",
+      haxeArgs: ["-Dfoo", "--macro", "Compiler.include('demo')", "-lib", "utest", "-js", "out.js", "--interp", "-main", "demo.Main"],
+    }],
+  });
+  expect(res.ok).toBe(true);
+});
+
+test("defaults.haxeArgs and targetDefaults.haxeArgs inherited by brbr bundle are rejected, cleared via null are accepted", () => {
+  const defInherited = parseConfig(baseProject({
+    defaults: { haxeArgs: ["-D", "fromDefault"] },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base" }],
+  }));
+  expect(defInherited.ok).toBe(false);
+  if (!defInherited.ok) expect(defInherited.error).toContain('"-D"');
+
+  const defCleared = parseConfig(baseProject({
+    defaults: { haxeArgs: ["-D", "fromDefault"] },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base", haxeArgs: null }],
+  }));
+  expect(defCleared.ok).toBe(true);
+
+  const tdInherited = parseConfig(baseProject({
+    targetDefaults: { ts: { haxeArgs: ["--macro=Foo.bar()"] } },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base" }],
+  }));
+  expect(tdInherited.ok).toBe(false);
+  if (!tdInherited.ok) expect(tdInherited.error).toContain('"--macro=Foo.bar()"');
+
+  const tdCleared = parseConfig(baseProject({
+    targetDefaults: { ts: { haxeArgs: ["--macro=Foo.bar()"] } },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base", haxeArgs: null }],
+  }));
+  expect(tdCleared.ok).toBe(true);
+});
+
+test("defaults.rootsFile and targetDefaults.rootsFile inherited by brbr bundle are rejected, cleared via null are accepted", () => {
+  const defInherited = parseConfig(baseProject({
+    defaults: { rootsFile: "default.hxml" },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base" }],
+  }));
+  expect(defInherited.ok).toBe(false);
+  if (!defInherited.ok) expect(defInherited.error).toContain("rootsFile");
+
+  const defCleared = parseConfig(baseProject({
+    defaults: { rootsFile: "default.hxml" },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base", rootsFile: null }],
+  }));
+  expect(defCleared.ok).toBe(true);
+
+  const tdInherited = parseConfig(baseProject({
+    targetDefaults: { ts: { rootsFile: "ts.hxml" } },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base" }],
+  }));
+  expect(tdInherited.ok).toBe(false);
+  if (!tdInherited.ok) expect(tdInherited.error).toContain("rootsFile");
+
+  const tdCleared = parseConfig(baseProject({
+    targetDefaults: { ts: { rootsFile: "ts.hxml" } },
+    bundles: [{ id: "ts-app", target: "ts", sourceSet: "base", rootsFile: null }],
+  }));
+  expect(tdCleared.ok).toBe(true);
+});
+
+test("accepts harmless prefix-adjacent flags on brbr targets", () => {
+  const res = parseConfig(baseProject({
+    bundles: [{
+      id: "ts-app",
+      target: "ts",
+      sourceSet: "base",
+      haxeArgs: ["-cpp", "-cppia", "-json", "-js-es", "--js-modern", "--define-foo", "--macro-foo"],
+    }],
+  }));
+  expect(res.ok).toBe(true);
 });

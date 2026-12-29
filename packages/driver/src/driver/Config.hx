@@ -53,6 +53,50 @@ class Config {
     static final TARGETS = ["haxe", "ts", "kotlin", "rust", "swift", "dart"];
     static final SHELL_VALUES = ["none", "emit"];
 
+    static function isBrbrTarget(target:String):Bool {
+        return target == "ts" || target == "kotlin" || target == "rust" || target == "swift" || target == "dart";
+    }
+
+    static function forbiddenBrbrFlagSuggestion(arg:String):Null<String> {
+        if (arg == "-D" || arg == "--define"
+            || (StringTools.startsWith(arg, "-D") && arg.length > 2)
+            || StringTools.startsWith(arg, "--define=")) {
+            return 'use "defines" (or structured fields such as "runtime", "package", "emitOrigins", "swiftTestImport", "precision")';
+        }
+        if (arg == "--macro" || StringTools.startsWith(arg, "--macro=")) {
+            return 'use "sourceSet" (packages, types, or discover)';
+        }
+        if (arg == "-cp" || arg == "--class-path"
+            || StringTools.startsWith(arg, "-cp=")
+            || StringTools.startsWith(arg, "--class-path=")) {
+            return 'use "sourceRoots"';
+        }
+        if (arg == "-lib" || arg == "--library"
+            || StringTools.startsWith(arg, "-lib=")
+            || StringTools.startsWith(arg, "--library=")) {
+            return 'use "dependsOn" or structured dependency fields';
+        }
+        if (arg == "-js" || StringTools.startsWith(arg, "-js=")) {
+            return 'output target and path are controlled by "target" and "outRoot"';
+        }
+        if (arg == "--interp" || StringTools.startsWith(arg, "--interp=")) {
+            return 'use target "haxe" instead of passing --interp to a brbr target';
+        }
+        if (arg == "-main" || StringTools.startsWith(arg, "-main=")) {
+            return 'use "sourceSet" (types/packages) instead of -main';
+        }
+        return null;
+    }
+
+    static function validateBrbrHaxeArgs(args:Array<String>, where:String, target:String):Void {
+        for (arg in args) {
+            final suggestion = forbiddenBrbrFlagSuggestion(arg);
+            if (suggestion != null) {
+                fail('$where: raw compiler flag "$arg" is not allowed on brbr target "$target"; $suggestion');
+            }
+        }
+    }
+
     static function failIf(condition:Bool, message:String):String {
         return condition ? failAndReturn(message) : "";
     }
@@ -746,6 +790,7 @@ class Config {
         final resultsDir = optionalString(fields, "resultsDir", "boring.json");
         final rootsFileValue = optionalString(fields, "rootsFile", "boring.json");
         final rootsFile = rootsFileValue == null ? "" : rootsFileValue + "";
+        final projectHaxeArgs = strings(fields, "haxeArgs", "boring.json");
         if (!has(fields, "sourceRoots")) fail('boring.json: missing required field "sourceRoots" (an array of classpaths)');
         final sourceRoots = strings(fields, "sourceRoots", "boring.json");
         final sourceSets = parseSourceSets(fields);
@@ -893,6 +938,16 @@ class Config {
 
             final bundleRootsValue = mergeNullableString(layers, "rootsFile", bundleWhere);
             final bundleRoots = bundleRootsValue == null ? "" : bundleRootsValue + "";
+            final bundleHaxeArgs = mergeBundleHaxeArgs(layers, bundleWhere);
+
+            if (isBrbrTarget(target)) {
+                final effectiveRoots = bundleRoots != "" ? bundleRoots : rootsFile;
+                if (effectiveRoots != "") {
+                    fail('$bundleWhere: field "rootsFile" ("$effectiveRoots") is not allowed on brbr target "$target"; use "sourceSet" (and "sourceRoots" for classpaths) instead');
+                }
+                validateBrbrHaxeArgs(projectHaxeArgs, '$bundleWhere (from project haxeArgs)', target);
+                validateBrbrHaxeArgs(bundleHaxeArgs, '$bundleWhere: haxeArgs', target);
+            }
 
             final sourceSetValue = mergeNullableString(layers, "sourceSet", bundleWhere);
             final sourceSet = sourceSetValue == null ? "" : sourceSetValue + "";
@@ -917,7 +972,7 @@ class Config {
 
             final bundle:BundleSpec = new BundleSpec(
                 id, target, precision == null ? "" : precision + "",
-                mergeBundleHaxeArgs(layers, bundleWhere), bundleRoots, sourceSet,
+                bundleHaxeArgs, bundleRoots, sourceSet,
                 buildOverride, runOverride,
                 packageName, packageVersion, packageLicense, packageNpmName, packageCargoName, packagePubName,
                 packageMavenName, packageSwiftUrl, packageSwiftPath, packageMavenGroup, dependencyMode,
@@ -935,7 +990,7 @@ class Config {
         for (bundle in bundles) if (bundle.id == baseline && !bundle.hasComparison) fail('boring.json: baseline "$baseline" must participate in compare');
         return new Project(projectPath, root, outRoot,
             resultsDir == null ? "out/test-results" : resultsDir, baseline, sourceRoots, sourceSets,
-            rootsFile, strings(fields, "haxeArgs", "boring.json"), bundles, rootsPolicy);
+            rootsFile, projectHaxeArgs, bundles, rootsPolicy);
     }
 
     static function parseDependencyModeFromLayers(layers:Array<Array<JsonField>>, id:String):String {

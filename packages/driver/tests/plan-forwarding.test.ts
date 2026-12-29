@@ -89,16 +89,28 @@ function collectDefines(args: string[]): string[] {
   return out;
 }
 
-test("forwards project and bundle -D defines to typer and brbr with bundle overriding project and no duplicates", () => {
+test("forwards structured defaults and bundle defines to typer and brbr with bundle overriding defaults and no duplicates", () => {
   const { dir, file } = fixture({
-    haxeArgs: ["-D", "shared_flag", "-D", "mode=project", "-Dts-test-runner=project-runner", "--define", "extra=1"],
+    defaults: {
+      defines: {
+        shared_flag: true,
+        mode: "default",
+        "ts-test-runner": "project-runner",
+        extra: "1",
+      },
+    },
     bundles: [
       {
         id: "ts-app",
         target: "ts",
         sourceSet: "demo",
         precision: "f32",
-        haxeArgs: ["-D", "bundle_flag", "-D", "mode=bundle", "-D", "float-precision=f64", "-Dts-test-runner=custom-bun"],
+        defines: {
+          bundle_flag: true,
+          mode: "bundle",
+          "float-precision": "f64",
+          "ts-test-runner": "custom-bun",
+        },
       },
     ],
   });
@@ -117,11 +129,11 @@ test("forwards project and bundle -D defines to typer and brbr with bundle overr
   const typerDefines = collectDefines(readArgLines(typerLog)[0]);
   expect(typerDefines).toEqual([
     "ts-test-runner=custom-bun",
-    "shared_flag",
-    "mode=bundle",
-    "extra=1",
     "bundle_flag",
+    "extra=1",
     "float-precision=f32",
+    "mode=bundle",
+    "shared_flag",
     `ts-output=${genDir}`,
   ]);
 
@@ -130,11 +142,11 @@ test("forwards project and bundle -D defines to typer and brbr with bundle overr
   const brbrDefines = collectDefines(readArgLines(brbrLog)[0]);
   expect(brbrDefines).toEqual([
     "ts-test-runner=custom-bun",
-    "shared_flag",
-    "mode=bundle",
-    "extra=1",
     "bundle_flag",
+    "extra=1",
     "float-precision=f32",
+    "mode=bundle",
+    "shared_flag",
     `ts-output=${genDir}`,
     `ts-test-output=${genTests}`,
     `package-modules-file=${modulesFile}`,
@@ -147,7 +159,7 @@ for (const target of ["kotlin", "swift", "dart", "ts"] as const) {
       bundles: [
         { id: `${target}-default`, target, sourceSet: "demo" },
         { id: `${target}-notest`, target, sourceSet: "demo", test: false },
-        { id: `${target}-override`, target, sourceSet: "demo", haxeArgs: ["-D", `${target}-test-output=/custom/tests`] },
+        { id: `${target}-override`, target, sourceSet: "demo", defines: { [`${target}-test-output`]: "/custom/tests" } },
       ],
     });
     const typerLog = join(dir, "typer.log");
@@ -182,8 +194,8 @@ test("rust forwards rust-package-name from package.cargoName, package.name, or -
     bundles: [
       { id: "rs-cargo", target: "rust", sourceSet: "demo", package: { name: "base-pkg", cargoName: "custom_crate", version: "1.0.0" } },
       { id: "rs-name", target: "rust", sourceSet: "demo", package: { name: "plain_crate", version: "1.0.0" } },
-      { id: "rs-define", target: "rust", sourceSet: "demo", haxeArgs: ["-D", "package-name=from_define"] },
-      { id: "rs-explicit", target: "rust", sourceSet: "demo", package: { name: "ignored_crate", version: "1.0.0" }, haxeArgs: ["-D", "rust-package-name=explicit_crate"] },
+      { id: "rs-define", target: "rust", sourceSet: "demo", defines: { "package-name": "from_define" } },
+      { id: "rs-explicit", target: "rust", sourceSet: "demo", package: { name: "ignored_crate", version: "1.0.0" }, defines: { "rust-package-name": "explicit_crate" } },
     ],
   });
   const typerLog = join(dir, "typer.log");
@@ -275,7 +287,7 @@ test("excludes Package.swift from swiftc library and test inputs", () => {
         id: "swift-app",
         target: "swift",
         sourceSet: "demo",
-        haxeArgs: ["-D", "swift-test-import=DemoEngine"],
+        swiftTestImport: "DemoEngine",
       },
     ],
   });

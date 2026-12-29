@@ -568,11 +568,11 @@ test("dependsOn skips provided modules and imports the dependency package", () =
       { id: "base", target: "ts", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=./runtime", "-D", "runtime-emit=.", "-D", "package-shell=none",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "./runtime", emit: "." };
+    bundle.package.shell = "none";
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
@@ -600,11 +600,10 @@ test("dependsOn skips provided modules and imports the Rust crate", () => {
       { id: "base", target: "rust", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=crate::runtime", "-D", "runtime-emit=runtime",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "crate::runtime", emit: "runtime" };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
@@ -631,11 +630,11 @@ test("dependsOn skips provided modules on the Kotlin target", () => {
       { id: "base", target: "kotlin", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0", mavenGroup: "org.tiqian" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "kotlin_emit_origins", "-D", "runtime-import=boring.runtime", "-D", "runtime-emit=runtime",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.emitOrigins = true;
+    bundle.runtime = { import: "boring.runtime", emit: "runtime" };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
@@ -663,11 +662,10 @@ test("dependsOn skips provided modules and imports the Dart package", () => {
       { id: "base", target: "dart", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=@boring/runtime", "-D", "runtime-emit=.",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "@boring/runtime", emit: "." };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
@@ -695,11 +693,10 @@ test("dependsOn skips provided modules and imports the Swift module", () => {
       { id: "base", target: "swift", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.0.0" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=Runtime", "-D", "runtime-emit=.",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "Runtime", emit: "." };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
@@ -729,11 +726,10 @@ test("pack writes declared dependencies into the package manifest", () => {
       { id: "base", target: "ts", sourceSet: "base", test: false, compare: false, package: { name: "base", npmName: "base-pkg", version: "1.2.3" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=./runtime", "-D", "runtime-emit=.",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "./runtime", emit: "." };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
@@ -764,11 +760,10 @@ test("gen writes declared Rust dependencies into Cargo.toml", () => {
       { id: "base", target: "rust", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: "1.2.3" } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=crate::runtime", "-D", "runtime-emit=runtime",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "crate::runtime", emit: "runtime" };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");

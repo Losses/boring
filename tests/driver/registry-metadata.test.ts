@@ -122,7 +122,7 @@ test("pack runs the publication command and labels every Gradle maven file", asy
   const current = fixture({
     id: "reference",
     target: "kotlin",
-    haxeArgs: ["-D", "package-artifact-stem=" + ROOT_ID],
+    defines: { "package-artifact-stem": ROOT_ID },
     package: { name: ROOT_ID, version: VERSION, license: "MPL-2.0" },
   });
   fakeToolchain(current.dir);
@@ -198,7 +198,7 @@ test("pack collects every publication directory in the staged maven tree", async
   const current = fixture({
     id: "reference",
     target: "kotlin",
-    haxeArgs: ["-D", "package-artifact-stem=" + ROOT_ID],
+    defines: { "package-artifact-stem": ROOT_ID },
     package: { name: ROOT_ID, version: VERSION, license: "MPL-2.0" },
   });
   fakeToolchain(current.dir);
