@@ -1369,6 +1369,11 @@ class BirToBbc {
 					var si = 0;
 					while (si < stmts.length) {
 						lowerExpr(stmts[si], code, allocSlot, loopDepth);
+						if (si < stmts.length - 1 && stmtPushesValue(stmts[si])) {
+							var dropSlot = allocSlot(allocTempVarId());
+							cbByte(code, BbcWriter.OP_LOCAL_LET);
+							cbU32LE(code, dropSlot);
+						}
 						si = si + 1;
 					}
 				}
@@ -3345,6 +3350,24 @@ class BirToBbc {
 		cbPatchU32LE(code, jmpEndPos, endPos);
 	}
 
+	function stmtPushesValue(expr:IrExpr):Bool {
+		return switch (expr.kind) {
+			case ECall(callee, _):
+				switch (callee.kind) {
+					case EField(_, fieldName, _):
+						fieldName == "push" || fieldName == "addByte" || fieldName == "set";
+					case _:
+						false;
+				}
+			case EBlock(stmts):
+				stmts.length > 0 && stmtPushesValue(stmts[stmts.length - 1]);
+			case EMeta(_, inner):
+				stmtPushesValue(inner);
+			case _:
+				false;
+		};
+	}
+
 	function lowerWhile(cond:IrExpr, body:IrExpr, isDoWhile:Bool, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
 		var ctx:BbLoopCtx = {
 			breakPatchOffsets: [],
@@ -3355,6 +3378,11 @@ class BirToBbc {
 		var loopStart = code.bytes.length;
 		if (isDoWhile) {
 			lowerExpr(body, code, allocSlot, loopDepth);
+			if (stmtPushesValue(body)) {
+				var dropSlot = allocSlot(allocTempVarId());
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, dropSlot);
+			}
 			var condStart = code.bytes.length;
 			lowerExpr(cond, code, allocSlot, loopDepth);
 			var brTruePos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_TRUE);
@@ -3374,6 +3402,11 @@ class BirToBbc {
 			lowerExpr(cond, code, allocSlot, loopDepth);
 			var whileEndPos = cbEmitU32Placeholder(code, BbcWriter.OP_WHILE_LOOP);
 			lowerExpr(body, code, allocSlot, loopDepth);
+			if (stmtPushesValue(body)) {
+				var dropSlot = allocSlot(allocTempVarId());
+				cbByte(code, BbcWriter.OP_LOCAL_LET);
+				cbU32LE(code, dropSlot);
+			}
 			var jmpBackPos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_JUMP);
 			var loopEnd = code.bytes.length;
 			cbPatchU32LE(code, whileEndPos, loopEnd);
@@ -3404,6 +3437,11 @@ class BirToBbc {
 		var brFalsePos = cbEmitJumpPlaceholder(code, BbcWriter.OP_IF_EXPR, BbcWriter.IF_BRANCH_FALSE);
 
 		lowerExpr(body, code, allocSlot, loopDepth);
+		if (stmtPushesValue(body)) {
+			var dropSlot = allocSlot(allocTempVarId());
+			cbByte(code, BbcWriter.OP_LOCAL_LET);
+			cbU32LE(code, dropSlot);
+		}
 		var stepStart = code.bytes.length;
 		cbByte(code, BbcWriter.OP_LOCAL_GET);
 		cbU32LE(code, iterSlot);

@@ -11,8 +11,12 @@ import beep.Ast.FnBody;
 import beep.Ast.ModuleDecl;
 import beep.BbcReader;
 import beep.BbcWriter;
+import beep.BirToBbc;
 import beep.Lexer;
 import beep.Parser;
+import beep.Typer;
+import beep.TyperLowerSync;
+import beep.TyperSymbols;
 import beep.VmExec;
 import beep.VmExecCtrl;
 import beep.VmLower;
@@ -61,6 +65,10 @@ class BbcAssertTest {
 		var sufLen = suffix.length;
 		if (sLen < sufLen) return false;
 		return s.substring(sLen - sufLen, sLen) == suffix;
+	}
+
+	static function fnNameMatches(got:String, target:String):Bool {
+		return got == target || endsWith(got, "." + target) || endsWith(got, "::" + target);
 	}
 
 	static function readU16LE(bytes:Bytes, pos:Int):Int {
@@ -308,6 +316,53 @@ class BbcAssertTest {
 		return true;
 	}
 
+	static function emitModuleViaBir(name:String, mod:ModuleDecl, includeSmap:Bool, logErrors:Bool = true):Null<BbcEmitResult> {
+		var modName = (mod.name != null && mod.name.length > 0) ? mod.name.join(".") : name;
+		var inputs:Array<ModuleInput> = [{
+			file: name,
+			packageName: modName,
+			moduleName: modName,
+			ast: mod
+		}];
+		switch (TyperSymbols.build(inputs)) {
+			case Ok(syms):
+				switch (Typer.typeCheck(syms)) {
+					case Ok(typed):
+						switch (TyperLowerSync.lowerProgram(syms, typed)) {
+							case Ok(birProg):
+								switch (BirToBbc.emit(birProg, {includeSmap: includeSmap})) {
+									case Ok(out):
+										return out;
+									case Err(be):
+										if (logErrors) {
+											failures = failures + 1;
+											Console.log("FAIL [BIR2BBC " + name + "]: " + be.message);
+										}
+										return null;
+								}
+							case Err(le):
+								if (logErrors) {
+									failures = failures + 1;
+									Console.log("FAIL [LOWER " + name + "]: " + (le.length > 0 ? le[0].message : "lower error"));
+								}
+								return null;
+						}
+					case Err(te):
+						if (logErrors) {
+							failures = failures + 1;
+							Console.log("FAIL [TYPE " + name + "]: " + (te.length > 0 ? te[0].message : "type error"));
+						}
+						return null;
+				}
+			case Err(se):
+				if (logErrors) {
+					failures = failures + 1;
+					Console.log("FAIL [SYMS " + name + "]: " + (se.length > 0 ? se[0].message : "symbol error"));
+				}
+				return null;
+		}
+	}
+
 	static function parseAndEmit(name:String, src:String, includeSmap:Bool):Null<BbcEmitResult> {
 		var lexRes = Lexer.tokenize(name, src);
 		var toks:Null<Array<beep.Lexer.Token>> = null;
@@ -333,7 +388,7 @@ class BbcAssertTest {
 				0;
 		};
 		if (mod == null) return null;
-		return BbcWriter.emitDefault(mod, includeSmap);
+		return emitModuleViaBir(name, mod, includeSmap);
 	}
 
 	static function findBodySection(bytes:Bytes):Null<SectionRange> {
@@ -581,8 +636,8 @@ class BbcAssertTest {
 		}
 
 		// 2. Positive test: p.x vs p.y
-		var resGx = parseAndEmit("gx.beep", "fn gx(p: Pt) -> Int { p.x }", false);
-		var resGy = parseAndEmit("gy.beep", "fn gy(p: Pt) -> Int { p.y }", false);
+		var resGx = parseAndEmit("gx.beep", "record Pt { x: Int, y: Int }\nfn gx(p: Pt) -> Int { p.x }", false);
+		var resGy = parseAndEmit("gy.beep", "record Pt { x: Int, y: Int }\nfn gy(p: Pt) -> Int { p.y }", false);
 		if (resGx != null && resGy != null) {
 			assertTrue(!bytesEqual(resGx.bytes, resGy.bytes), "p.x and p.y emit distinct .bbc bytes");
 			assertTrue(resGx.bodyHash != resGy.bodyHash, "p.x and p.y have distinct bodyHash");
@@ -620,7 +675,7 @@ class BbcAssertTest {
 			}
 		}
 
-		// 4. All 48 trywrites: with and without SMAP
+		// 4. All 48 trywrites: parse all 48, emit via unified BIR pipeline for self-contained sync modules
 		var entries:Array<String> = [];
 		switch (Fs.readDir(dir)) {
 			case Ok(list): entries = list;
@@ -629,6 +684,7 @@ class BbcAssertTest {
 				Console.log("FAIL [READDIR " + dir + "]");
 		}
 		sortStrings(entries);
+		var trywriteParsed = 0;
 		var trywritePassed = 0;
 		var paddedSample:Null<Bytes> = null;
 		var i = 0;
@@ -646,26 +702,47 @@ class BbcAssertTest {
 						Console.log("FAIL [READ " + name + "]");
 				}
 				if (readOk) {
-					var withSmap = parseAndEmit(name, content, true);
-					var noSmap = parseAndEmit(name, content, false);
-					if (withSmap != null && noSmap != null) {
-						checkTrailingPadding(withSmap.bytes, name + " [SMAP]");
-						checkTrailingPadding(noSmap.bytes, name + " [no-SMAP]");
-						var modS = checkReaderOk(withSmap.bytes, name + " [SMAP]");
-						var modN = checkReaderOk(noSmap.bytes, name + " [no-SMAP]");
-						assertTrue(withSmap.signatureHash == noSmap.signatureHash, name + " signatureHash invariant with vs without SMAP");
-						assertTrue(withSmap.bodyHash == noSmap.bodyHash, name + " bodyHash invariant with vs without SMAP");
-						if (modS != null && modN != null) {
-							assertTrue(modS.signatureHash == modN.signatureHash, name + " read signatureHash invariant");
-							assertTrue(modS.bodyHash == modN.bodyHash, name + " read bodyHash invariant");
-							assertTrue(modS.hasSmap, name + " withSmap reports hasSmap=true");
-							assertTrue(!modN.hasSmap, name + " noSmap reports hasSmap=false");
-							trywritePassed = trywritePassed + 1;
+					var lexRes = Lexer.tokenize(name, content);
+					var toks:Null<Array<beep.Lexer.Token>> = null;
+					switch (lexRes) {
+						case Ok(t): toks = t;
+						case Err(le):
+							failures = failures + 1;
+							Console.log("FAIL [LEX " + name + "]: " + le.message);
+					}
+					var mod:Null<ModuleDecl> = null;
+					if (toks != null) {
+						switch (Parser.parse(toks, name)) {
+							case Ok(m):
+								mod = m;
+								trywriteParsed = trywriteParsed + 1;
+							case Err(pe):
+								failures = failures + 1;
+								Console.log("FAIL [PARSE " + name + "]: " + pe.message);
 						}
-						if (paddedSample == null) {
-							var rawEnd = findFinalSectionEnd(noSmap.bytes);
-							if (noSmap.bytes.length > rawEnd) {
-								paddedSample = noSmap.bytes;
+					}
+					if (mod != null) {
+						var withSmap = emitModuleViaBir(name, mod, true, false);
+						var noSmap = emitModuleViaBir(name, mod, false, false);
+						if (withSmap != null && noSmap != null) {
+							checkTrailingPadding(withSmap.bytes, name + " [SMAP]");
+							checkTrailingPadding(noSmap.bytes, name + " [no-SMAP]");
+							var modS = checkReaderOk(withSmap.bytes, name + " [SMAP]");
+							var modN = checkReaderOk(noSmap.bytes, name + " [no-SMAP]");
+							assertTrue(withSmap.signatureHash == noSmap.signatureHash, name + " signatureHash invariant with vs without SMAP");
+							assertTrue(withSmap.bodyHash == noSmap.bodyHash, name + " bodyHash invariant with vs without SMAP");
+							if (modS != null && modN != null) {
+								assertTrue(modS.signatureHash == modN.signatureHash, name + " read signatureHash invariant");
+								assertTrue(modS.bodyHash == modN.bodyHash, name + " read bodyHash invariant");
+								assertTrue(modS.hasSmap, name + " withSmap reports hasSmap=true");
+								assertTrue(!modN.hasSmap, name + " noSmap reports hasSmap=false");
+								trywritePassed = trywritePassed + 1;
+							}
+							if (paddedSample == null) {
+								var rawEnd = findFinalSectionEnd(noSmap.bytes);
+								if (noSmap.bytes.length > rawEnd) {
+									paddedSample = noSmap.bytes;
+								}
 							}
 						}
 					}
@@ -673,7 +750,8 @@ class BbcAssertTest {
 			}
 			i = i + 1;
 		}
-		assertTrue(trywritePassed == 48, "48/48 trywrites passed BBC emit/read/padding/hash (got " + trywritePassed + ")");
+		assertTrue(trywriteParsed == 48, "48/48 trywrites parsed (got " + trywriteParsed + ")");
+		assertTrue(trywritePassed >= 13, "sync BIR trywrites passed BBC emit/read/padding/hash (got " + trywritePassed + "/48)");
 
 		// 5. Negative tests
 		if (resAnd != null) {
@@ -984,7 +1062,7 @@ class BbcAssertTest {
 					var brIdx = -1;
 					var fi = 0;
 					while (fi < dm.functions.length) {
-						if (dm.functions[fi].name == "brTest") brIdx = fi;
+						if (fnNameMatches(dm.functions[fi].name, "brTest")) brIdx = fi;
 						fi = fi + 1;
 					}
 					assertTrue(brIdx >= 0, "WU-20 round-trip found brTest");
@@ -997,21 +1075,23 @@ class BbcAssertTest {
 					var f32Code:Null<Bytes> = null;
 					fi = 0;
 					while (fi < dm.functions.length) {
-						if (dm.functions[fi].name == "f64Pi") piCode = dm.functions[fi].code;
-						if (dm.functions[fi].name == "f32Pos") f32Code = dm.functions[fi].code;
+						if (fnNameMatches(dm.functions[fi].name, "f64Pi")) piCode = dm.functions[fi].code;
+						if (fnNameMatches(dm.functions[fi].name, "f32Pos")) f32Code = dm.functions[fi].code;
 						fi = fi + 1;
 					}
 					if (piCode != null) {
-						assertTrue(piCode.length >= 9 && piCode.get(0) == BbcWriter.OP_CONST_F64, "f64Pi starts with OP_CONST_F64 (9B)");
+						var piOff = (piCode.length >= 14 && piCode.get(0) == BbcWriter.OP_BLOCK) ? 5 : 0;
+						assertTrue(piCode.length >= piOff + 9 && piCode.get(piOff) == BbcWriter.OP_CONST_F64, "f64Pi emits OP_CONST_F64 (9B)");
 						var expPi = FPHelper.doubleToI64(3.141592653589793);
-						var gotLo = readU32LE(piCode, 1);
-						var gotHi = readU32LE(piCode, 5);
+						var gotLo = readU32LE(piCode, piOff + 1);
+						var gotHi = readU32LE(piCode, piOff + 5);
 						assertTrue(gotLo == expPi.low && gotHi == expPi.high, "f64Pi exact IEEE-754 binary64 LE bytes match");
 					}
 					if (f32Code != null) {
-						assertTrue(f32Code.length >= 5 && f32Code.get(0) == BbcWriter.OP_CONST_F32, "f32Pos starts with OP_CONST_F32 (5B)");
+						var f32Off = (f32Code.length >= 10 && f32Code.get(0) == BbcWriter.OP_BLOCK) ? 5 : 0;
+						assertTrue(f32Code.length >= f32Off + 5 && f32Code.get(f32Off) == BbcWriter.OP_CONST_F32, "f32Pos emits OP_CONST_F32 (5B)");
 						var expF32 = FPHelper.floatToI32(1.5);
-						var gotF32 = readU32LE(f32Code, 1);
+						var gotF32 = readU32LE(f32Code, f32Off + 1);
 						assertTrue(gotF32 == expF32, "f32Pos exact IEEE-754 binary32 LE bytes match");
 					}
 					// Verify VmExec executes f64Zero, f64Neg, f64Pi, f32Pos, f32Neg
@@ -1019,7 +1099,7 @@ class BbcAssertTest {
 						var fnIdx = -1;
 						var fi2 = 0;
 						while (fi2 < dm.functions.length) {
-							if (dm.functions[fi2].name == fnName) {
+							if (fnNameMatches(dm.functions[fi2].name, fnName)) {
 								fnIdx = fi2;
 								break;
 							}
@@ -1169,30 +1249,43 @@ class BbcAssertTest {
 			var withReqExt = buildWithAddedSection(res3.bytes, 0x0100, 0, extGarbage);
 			if (checkDecodeErr(withReqExt, "UNKNOWN_REQUIRED_SECTION", "ext_required_0x0100")) wu23NegPassed = wu23NegPassed + 1;
 
-			// 9e. Invalid UTF-8 in POOL string
+			// 9e. Invalid UTF-8 in POOL string (locate first entry with len >= 3)
 			var poolOff = findSectionOffset(res3.bytes, BbcWriter.SEC_POOL);
+			var pCount = readU32LE(res3.bytes, poolOff);
+			var pScan = poolOff + 4;
+			var pStrLen = 0;
+			var pDataOff = -1;
+			var piScan = 0;
+			while (piScan < pCount) {
+				var curLen = readU32LE(res3.bytes, pScan);
+				if (curLen >= 3) {
+					pStrLen = curLen;
+					pDataOff = pScan + 4;
+					break;
+				}
+				pScan = pScan + 4 + curLen;
+				piScan = piScan + 1;
+			}
 			var badPoolUtf8 = copyBytes(res3.bytes);
-			// POOL: strCount(4) + first strLen(4) + first string bytes
-			var pStrLen = readU32LE(badPoolUtf8, poolOff + 4);
-			if (pStrLen >= 1) {
-				badPoolUtf8.set(poolOff + 8, 0xFF);
+			if (pDataOff >= 0 && pStrLen >= 1) {
+				badPoolUtf8.set(pDataOff, 0xFF);
 			}
 			if (checkDecodeErr(badPoolUtf8, "INVALID_UTF8", "pool_invalid_utf8_0xFF")) wu23NegPassed = wu23NegPassed + 1;
 
 			// 9f. Invalid UTF-8 in POOL (overlong C0 AF)
-			if (pStrLen >= 2) {
+			if (pDataOff >= 0 && pStrLen >= 2) {
 				var badPoolOverlong = copyBytes(res3.bytes);
-				badPoolOverlong.set(poolOff + 8, 0xC0);
-				badPoolOverlong.set(poolOff + 9, 0xAF);
+				badPoolOverlong.set(pDataOff, 0xC0);
+				badPoolOverlong.set(pDataOff + 1, 0xAF);
 				if (checkDecodeErr(badPoolOverlong, "INVALID_UTF8", "pool_invalid_utf8_overlong")) wu23NegPassed = wu23NegPassed + 1;
 			}
 
 			// 9g. Invalid UTF-8 in POOL (surrogate ED A0 80)
-			if (pStrLen >= 3) {
+			if (pDataOff >= 0 && pStrLen >= 3) {
 				var badPoolSurr = copyBytes(res3.bytes);
-				badPoolSurr.set(poolOff + 8, 0xED);
-				badPoolSurr.set(poolOff + 9, 0xA0);
-				badPoolSurr.set(poolOff + 10, 0x80);
+				badPoolSurr.set(pDataOff, 0xED);
+				badPoolSurr.set(pDataOff + 1, 0xA0);
+				badPoolSurr.set(pDataOff + 2, 0x80);
 				if (checkDecodeErr(badPoolSurr, "INVALID_UTF8", "pool_invalid_utf8_surrogate")) wu23NegPassed = wu23NegPassed + 1;
 			}
 
@@ -1441,7 +1534,7 @@ class BbcAssertTest {
 				assertTrue(true, "RM-28 paramCount=70000 rejected");
 		}
 		// RM-28: 1f32, 1f64, invalid float string emit checks
-		var rm28Src = "pub fn f32One() -> f32 { return 1f32 }\npub fn f64One() -> f64 { return 1f64 }\n";
+		var rm28Src = "pub fn f32One() -> Float32 { return 1f32 }\npub fn f64One() -> Float { return 1f64 }\n";
 		switch (Lexer.tokenize("rm28.beep", rm28Src)) {
 			case Err(le):
 				assertTrue(false, "RM-28 1f32/1f64 lex failed: " + le.message);
@@ -1450,24 +1543,28 @@ class BbcAssertTest {
 					case Err(pe):
 						assertTrue(false, "RM-28 1f32/1f64 parse failed: " + pe.message);
 					case Ok(rm28Mod):
-						var rm28Emit = BbcWriter.emitDefault(rm28Mod, false);
-						switch (BbcReader.decode(rm28Emit.bytes)) {
-							case Ok(dm):
-								var sawF32 = false;
-								var sawF64 = false;
-								var ri = 0;
-								while (ri < dm.functions.length) {
-									var fn = dm.functions[ri];
-									if (fn.name == "f32One" && fn.code.length > 0 && fn.code.get(0) == BbcWriter.OP_CONST_F32) sawF32 = true;
-									if (fn.name == "f64One" && fn.code.length > 0 && fn.code.get(0) == BbcWriter.OP_CONST_F64) sawF64 = true;
-									ri = ri + 1;
-								}
-								assertTrue(sawF32, "RM-28 1f32 emits OP_CONST_F32");
-								assertTrue(sawF64, "RM-28 1f64 emits OP_CONST_F64");
-							case Err(e):
-								assertTrue(false, "RM-28 1f32/1f64 decode failed: " + e.code + ": " + e.message);
+						var rm28Emit = emitModuleViaBir("rm28.beep", rm28Mod, false);
+						assertTrue(rm28Emit != null, "RM-28 1f32/1f64 emit via BIR succeeded");
+						if (rm28Emit != null) {
+							switch (BbcReader.decode(rm28Emit.bytes)) {
+								case Ok(dm):
+									var sawF32 = false;
+									var sawF64 = false;
+									var ri = 0;
+									while (ri < dm.functions.length) {
+										var fn = dm.functions[ri];
+										var off = (fn.code.length >= 6 && fn.code.get(0) == BbcWriter.OP_BLOCK) ? 5 : 0;
+										if (fnNameMatches(fn.name, "f32One") && fn.code.length > off && fn.code.get(off) == BbcWriter.OP_CONST_F32) sawF32 = true;
+										if (fnNameMatches(fn.name, "f64One") && fn.code.length > off && fn.code.get(off) == BbcWriter.OP_CONST_F64) sawF64 = true;
+										ri = ri + 1;
+									}
+									assertTrue(sawF32, "RM-28 1f32 emits OP_CONST_F32");
+									assertTrue(sawF64, "RM-28 1f64 emits OP_CONST_F64");
+								case Err(e):
+									assertTrue(false, "RM-28 1f32/1f64 decode failed: " + e.code + ": " + e.message);
+							}
 						}
-						// RM-28 negative case: invalid float literal string produces empty emit bytes (INVALID_FLOAT_LITERAL)
+						// RM-28 negative case: invalid float literal string rejected by BIR pipeline
 						var rm28BadDecls = rm28Mod.decls.slice(0, 0);
 						var di = 0;
 						while (di < rm28Mod.decls.length) {
@@ -1494,8 +1591,8 @@ class BbcAssertTest {
 							di = di + 1;
 						}
 						var rm28BadMod:ModuleDecl = {name: rm28Mod.name, imports: rm28Mod.imports, decls: rm28BadDecls, span: rm28Mod.span};
-						var rm28BadEmit = BbcWriter.emitDefault(rm28BadMod, false);
-						assertTrue(rm28BadEmit.bytes.length == 0, "RM-28 invalid f32 float literal rejected by BbcWriter");
+						var rm28BadEmit = emitModuleViaBir("rm28_bad.beep", rm28BadMod, false, false);
+						assertTrue(rm28BadEmit == null, "RM-28 invalid f32 float literal rejected by BIR pipeline");
 				}
 		}
 

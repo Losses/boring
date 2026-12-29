@@ -1016,6 +1016,10 @@ class TsLowerExpr {
 							case _:
 								if (isBytesType(lhs.ty) && isBytesType(rhs.ty)) {
 									CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", "equal"), [lExpr, rExpr]), tsTy, span);
+								} else if (isValueWrapperType(lhs.ty) && isValueWrapperType(rhs.ty)) {
+									var lVal = CoreAst.mkExpr(EField(lExpr, "value"), TTyScalar(TSInt32), lhs.span);
+									var rVal = CoreAst.mkExpr(EField(rExpr, "value"), TTyScalar(TSInt32), rhs.span);
+									CoreAst.mkExpr(EExt(TEStrictEq(lVal, rVal, false)), tsTy, span);
 								} else {
 									CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, false)), tsTy, span);
 								}
@@ -1033,6 +1037,10 @@ class TsLowerExpr {
 								if (isBytesType(lhs.ty) && isBytesType(rhs.ty)) {
 									var eqCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Bytes", "equal"), [lExpr, rExpr]), tsTy, span);
 									CoreAst.mkExpr(EUnary(TUNot, eqCall), tsTy, span);
+								} else if (isValueWrapperType(lhs.ty) && isValueWrapperType(rhs.ty)) {
+									var lVal = CoreAst.mkExpr(EField(lExpr, "value"), TTyScalar(TSInt32), lhs.span);
+									var rVal = CoreAst.mkExpr(EField(rExpr, "value"), TTyScalar(TSInt32), rhs.span);
+									CoreAst.mkExpr(EExt(TEStrictEq(lVal, rVal, true)), tsTy, span);
 								} else {
 									CoreAst.mkExpr(EExt(TEStrictEq(lExpr, rExpr, true)), tsTy, span);
 								}
@@ -3067,6 +3075,21 @@ class TsLowerExpr {
 			case TNull(inner): isBytesType(inner);
 			case TTypedef(_, _, _, target): isBytesType(target);
 			case TClass(fullName, _): fullName == "haxe.io.Bytes" || fullName == "Bytes" || fullName == "std.Bytes";
+			case _: false;
+		};
+	}
+
+	static function isValueWrapperType(ty:IrType):Bool {
+		return switch (ty) {
+			case TTypedef(_, _, _, target): isValueWrapperType(target);
+			case TClass(fullName, _):
+				fullName == "CodePoint" || fullName == "std.CodePoint" || fullName == "std.unicode.CodePoint"
+				|| fullName == "Utf16Offset" || fullName == "std.Utf16Offset" || fullName == "std.unicode.Utf16Offset"
+				|| fullName == "ByteOffset" || fullName == "std.ByteOffset" || fullName == "std.unicode.ByteOffset";
+			case TAbstract(fullName, _):
+				fullName == "CodePoint" || fullName == "std.CodePoint" || fullName == "std.unicode.CodePoint"
+				|| fullName == "Utf16Offset" || fullName == "std.Utf16Offset" || fullName == "std.unicode.Utf16Offset"
+				|| fullName == "ByteOffset" || fullName == "std.ByteOffset" || fullName == "std.unicode.ByteOffset";
 			case _: false;
 		};
 	}

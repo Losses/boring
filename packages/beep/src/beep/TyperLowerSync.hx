@@ -5305,11 +5305,12 @@ class TyperLowerSync {
 						decTy,
 						span
 					);
+				} else if (suffix == SF32 || suffix == SF64) {
+					var fr:FloatRole = suffix == SF32 ? FRValue : FRAccumulator;
+					makeExpr(EConst(ICFloat(raw)), TFloat(fr), span, fr);
 				} else {
 					var ty:IrType = switch (suffix) {
 						case SI64, SU64: TInt(64);
-						case SF32: TFloat(FRValue);
-						case SF64: TFloat(FRAccumulator);
 						default: TInt(32);
 					};
 					makeExpr(EConst(ICInt(parsed.val)), ty, span);

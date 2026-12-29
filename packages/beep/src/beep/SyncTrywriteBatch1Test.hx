@@ -682,6 +682,32 @@ class SyncTrywriteBatch1Test {
 				}
 		}
 
+		// 1b) decodeTable([1, 2, 3]) -> Err(TableError.Truncated(3, 4))
+		var trunc3Str = "ERR";
+		var b3Ref = makeVmBytes([1, 2, 3]);
+		var lTrunc3 = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+		lTrunc3.pushHeapRef(b3Ref);
+		switch (VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, lTrunc3, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
+			case Err(e):
+				failed = failed + 1;
+				Console.log("FAIL " + fname + " [vm-exec-trunc3]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
+				return;
+			case Ok(res):
+				var top = VmExecCtrl.popSaved(res.slots);
+				if (top != null && top.tag == VmMemory.TAG_HEAP_REF) {
+					switch (VmExecAgg2.readEnumPayload(top.lo, 0, heap)) {
+						case Ok(errSlot) if (errSlot.tag == VmMemory.TAG_HEAP_REF):
+							var atSlot = VmExecAgg2.readEnumPayload(errSlot.lo, 0, heap);
+							var needSlot = VmExecAgg2.readEnumPayload(errSlot.lo, 1, heap);
+							var atV = switch (atSlot) { case Ok(x): x.lo; case Err(_): -1; };
+							var needV = switch (needSlot) { case Ok(x): x.lo; case Err(_): -1; };
+							trunc3Str = "Truncated(" + atV + "," + needV + ")";
+						case _:
+							trunc3Str = "ERR_PAYLOAD";
+					}
+				}
+		}
+
 		// 2) crc32("TQT1") executed natively on BeepVM bytecode (fn 4)
 		var tqt1 = [84, 81, 84, 49];
 		var sCrc = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
@@ -708,35 +734,42 @@ class SyncTrywriteBatch1Test {
 				}
 		}
 
-		// 3) encodeTable([GlyphRow { cp: 65, advance: 1.0, flags: 1, name: "A" }]) -> decodeTable
-		var cpSlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		cpSlots.pushI32(65);
-		var cpRef = switch (VmExecAgg.execRecordNew(1, [valIdx >= 0 ? valIdx : 0], cpSlots, meter, heap, slices)) {
-			case Ok(_):
-				var saved = VmExecCtrl.popSaved(cpSlots);
-				saved != null ? saved.lo : -1;
-			case Err(_): -1;
+		// 3) encodeTable(3 rows: A, comma, han/U+4E2D) -> decodeTable round-trip + bad-checksum boundary
+		var mkGlyphRow = function(cpVal:Int, adv:Float, fl:Int, nm:String):Int {
+			var cpS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			cpS.pushI32(cpVal);
+			var cpR = switch (VmExecAgg.execRecordNew(1, [valIdx >= 0 ? valIdx : 0], cpS, meter, heap, slices)) {
+				case Ok(_):
+					var saved = VmExecCtrl.popSaved(cpS);
+					saved != null ? saved.lo : -1;
+				case Err(_): -1;
+			};
+			var nmR = allocHeapString(nm, heap);
+			var rwS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			rwS.pushHeapRef(cpR);
+			rwS.pushF64(adv);
+			rwS.pushI32(fl);
+			rwS.pushHeapRef(nmR);
+			return switch (VmExecAgg.execRecordNew(4, [
+				cpIdx >= 0 ? cpIdx : 0,
+				advIdx >= 0 ? advIdx : 1,
+				flagsIdx >= 0 ? flagsIdx : 2,
+				nameIdx >= 0 ? nameIdx : 3
+			], rwS, meter, heap, slices)) {
+				case Ok(_):
+					var saved = VmExecCtrl.popSaved(rwS);
+					saved != null ? saved.lo : -1;
+				case Err(_): -1;
+			};
 		};
-		var aStrRef = allocHeapString("A", heap);
-		var rowSlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		rowSlots.pushHeapRef(cpRef);
-		rowSlots.pushF64(1.0);
-		rowSlots.pushI32(1);
-		rowSlots.pushHeapRef(aStrRef);
-		var rowRef = switch (VmExecAgg.execRecordNew(4, [
-			cpIdx >= 0 ? cpIdx : 0,
-			advIdx >= 0 ? advIdx : 1,
-			flagsIdx >= 0 ? flagsIdx : 2,
-			nameIdx >= 0 ? nameIdx : 3
-		], rowSlots, meter, heap, slices)) {
-			case Ok(_):
-				var saved = VmExecCtrl.popSaved(rowSlots);
-				saved != null ? saved.lo : -1;
-			case Err(_): -1;
-		};
+		var row0Ref = mkGlyphRow(65, 1.0, 1, "A");
+		var row1Ref = mkGlyphRow(44, 0.5, 2, ",");
+		var row2Ref = mkGlyphRow(20013, 2.0, 3, "han");
 		var arrSlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-		arrSlots.pushHeapRef(rowRef);
-		var rowsRef = switch (VmExecAgg.execArrayNew(0, 1, arrSlots, meter, heap, slices)) {
+		arrSlots.pushHeapRef(row0Ref);
+		arrSlots.pushHeapRef(row1Ref);
+		arrSlots.pushHeapRef(row2Ref);
+		var rowsRef = switch (VmExecAgg.execArrayNew(0, 3, arrSlots, meter, heap, slices)) {
 			case Ok(_):
 				var saved = VmExecCtrl.popSaved(arrSlots);
 				saved != null ? saved.lo : -1;
@@ -745,6 +778,7 @@ class SyncTrywriteBatch1Test {
 		var lEnc = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
 		lEnc.pushHeapRef(rowsRef);
 		var rtStr = "ERR";
+		var csumStr = "ERR";
 		switch (VmExec.execModuleEx(flatMod, 1, cfg, meter, heap, lEnc, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 			case Err(e):
 				failed = failed + 1;
@@ -771,20 +805,53 @@ class SyncTrywriteBatch1Test {
 									if (decTop != null && decTop.tag == VmMemory.TAG_HEAP_REF) {
 										var tagR = VmExecAgg2.readEnumTag(decTop.lo, heap);
 										switch (tagR) {
-											case Ok(0) if (arrStore.length > 0 && arrStore[0].length == 1):
-												var decodedRow = arrStore[0][0];
-												var cpF = readRecField(decodedRow.lo, cpIdx, cfg, heap, slices);
-												var cpVal = (cpF != null) ? readRecField(cpF.lo, valIdx, cfg, heap, slices) : null;
-												var nameF = readRecField(decodedRow.lo, nameIdx, cfg, heap, slices);
-												var flagsF = readRecField(decodedRow.lo, flagsIdx, cfg, heap, slices);
-												var cpNum = cpVal != null ? cpVal.lo : -1;
-												var nameStr = (nameF != null && nameF.tag == VmMemory.TAG_HEAP_REF) ? readHeapString(nameF.lo, heap) : "";
-												var flagsNum = flagsF != null ? flagsF.lo : -1;
-												rtStr = "Ok(" + arrStore[0].length + ":" + cpNum + ":" + nameStr + ":" + flagsNum + ")";
+											case Ok(0) if (arrStore.length > 0 && arrStore[0].length == 3):
+												var rParts:Array<String> = [];
+												var ri = 0;
+												while (ri < 3) {
+													var decodedRow = arrStore[0][ri];
+													var cpF = readRecField(decodedRow.lo, cpIdx, cfg, heap, slices);
+													var cpVal = (cpF != null) ? readRecField(cpF.lo, valIdx, cfg, heap, slices) : null;
+													var nameF = readRecField(decodedRow.lo, nameIdx, cfg, heap, slices);
+													var flagsF = readRecField(decodedRow.lo, flagsIdx, cfg, heap, slices);
+													var cpNum = cpVal != null ? cpVal.lo : -1;
+													var nameStr = (nameF != null && nameF.tag == VmMemory.TAG_HEAP_REF) ? readHeapString(nameF.lo, heap) : "";
+													var flagsNum = flagsF != null ? flagsF.lo : -1;
+													rParts.push(cpNum + ":" + nameStr + ":" + flagsNum);
+													ri = ri + 1;
+												}
+												rtStr = "Ok(3:" + rParts.join("|") + ")";
 											case _:
 												rtStr = "DEC_FAIL";
 										}
 									}
+							}
+							// Boundary: flip last byte of encoded buffer -> BadChecksum
+							var rawBuf = readVmBytes(bufSlot);
+							if (rawBuf.length >= 4) {
+								var corrupt = rawBuf.copy();
+								corrupt[corrupt.length - 1] = corrupt[corrupt.length - 1] ^ 0xFF;
+								var corRef = makeVmBytes(corrupt);
+								var lCor = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+								lCor.pushHeapRef(corRef);
+								switch (VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, lCor, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
+									case Ok(corRes):
+										var corTop = VmExecCtrl.popSaved(corRes.slots);
+										if (corTop != null && corTop.tag == VmMemory.TAG_HEAP_REF) {
+											switch (VmExecAgg2.readEnumPayload(corTop.lo, 0, heap)) {
+												case Ok(es) if (es.tag == VmMemory.TAG_HEAP_REF):
+													switch (VmExecAgg2.readEnumTag(es.lo, heap)) {
+														case Ok(7): csumStr = "BadChecksum";
+														case Ok(t): csumStr = "ERR_TAG:" + t;
+														case Err(_): csumStr = "ERR_TAG_READ";
+													}
+												case _: csumStr = "ERR_PAYLOAD";
+											}
+										}
+									case Err(e): csumStr = "EXEC_ERR:" + VmExec.errorCodeName(e.code);
+								}
+							} else {
+								csumStr = "NO_BUF";
 							}
 						case Err(_):
 							rtStr = "ENC_ERR";
@@ -792,8 +859,8 @@ class SyncTrywriteBatch1Test {
 				}
 		}
 
-		var parityStr = "trunc=" + truncStr + ";crc=" + crcStr + ";rt=" + rtStr;
-		var expectedParity = "trunc=Truncated(0,4);crc=2270993156;rt=Ok(1:65:A:1)";
+		var parityStr = "trunc=" + truncStr + ";trunc3=" + trunc3Str + ";crc=" + crcStr + ";rt=" + rtStr + ";csum=" + csumStr;
+		var expectedParity = "trunc=Truncated(0,4);trunc3=Truncated(3,4);crc=2270993156;rt=Ok(3:65:A:1|44:,:2|20013:han:3);csum=BadChecksum";
 		if (parityStr != expectedParity) {
 			failed = failed + 1;
 			Console.log("FAIL " + fname + " [vm-assert]: expected parity=" + expectedParity + ", got " + parityStr);
@@ -1677,7 +1744,53 @@ class SyncTrywriteBatch1Test {
 						Console.log("FAIL " + fname + " [vm-assert]: expected [0,1,3,6,10], got len=" + pushed.length);
 						return;
 					}
-					var parity31 = "[" + pushed.join(",") + "]";
+					// Stress pass: count=10000 with sufficient fuel and O(1) recording push callback
+					var pushed10k:Array<Int> = [];
+					var meter10k = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(5000000))) {
+						case Ok(m): m;
+						case Err(e):
+							failed = failed + 1;
+							Console.log("FAIL " + fname + " [vm-meter-10k]: " + e.message);
+							return;
+					};
+					var mem10k = new VmPagedMemory(cfg);
+					var heap10k = new VmSlabHeap(mem10k);
+					var slices10k = new VmExec.VmSliceTable();
+					var hosts10k = new VmHostTable();
+					if (pushId >= 0) {
+						hosts10k.register(pushId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+							var hs = h != null ? h : heap10k;
+							if (args.length >= 2) {
+								pushed10k.push(args[args.length - 1].lo);
+								if (args[0].tag == VmMemory.TAG_HEAP_REF) {
+									switch (hs.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+									return Ok(args[0]);
+								}
+							}
+							return Ok(mkUnitSlot());
+						});
+					}
+					var locals10k = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+					switch (locals10k.pushI32(10000)) {
+						case Ok(_):
+						case Err(e):
+							failed = failed + 1;
+							Console.log("FAIL " + fname + " [vm-args-10k]: " + e.message);
+							return;
+					}
+					switch (VmExec.execModuleEx(flatMod, 0, cfg, meter10k, heap10k, locals10k, null, null, slices10k, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts10k)) {
+						case Err(e):
+							failed = failed + 1;
+							Console.log("FAIL " + fname + " [vm-exec-10k]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
+							return;
+						case Ok(_):
+							if (pushed10k.length != 10000 || pushed10k[4999] != 17500 || pushed10k[9999] != 35000) {
+								failed = failed + 1;
+								Console.log("FAIL " + fname + " [vm-assert-10k]: len=" + pushed10k.length + " mid=" + (pushed10k.length > 4999 ? Std.string(pushed10k[4999]) : "NA") + " last=" + (pushed10k.length > 0 ? Std.string(pushed10k[pushed10k.length - 1]) : "NA"));
+								return;
+							}
+					}
+					var parity31 = "[" + pushed.join(",") + "];n=" + pushed10k.length + ";mid=" + pushed10k[4999] + ";last=" + pushed10k[9999];
 					passed = passed + 1;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity31 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
@@ -1985,12 +2098,128 @@ class SyncTrywriteBatch1Test {
 						} else "NON_REF:" + top.tag;
 				};
 			};
+			var mapId32 = findPoolIdx(pool, "Array.map");
+			if (mapId32 >= 0) {
+				var parseRowFnIdx32 = findFnIdx(flatMod, ".parseRow");
+				hosts.register(mapId32, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+					var hs = h != null ? h : heap;
+					if (args.length < 2 || args[0].tag != VmMemory.TAG_HEAP_REF) {
+						return Ok(mkUnitSlot());
+					}
+					var srcLen = switch (hs.getMeta16(args[0].lo)) {
+						case Ok(n): n;
+						case Err(e): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: e.message, fnIdx: 0, pc: 0, opcode: 0 });
+					};
+					var cbFnIdx = parseRowFnIdx32;
+					if (args[1].tag == VmMemory.TAG_I32 && args[1].lo >= 0 && args[1].lo < flatMod.functions.length) {
+						cbFnIdx = args[1].lo;
+					}
+					var outSlots = new VmL1Slots(srcLen + 4, cfg.config.pageSize);
+					var mi = 0;
+					while (mi < srcLen) {
+						var getSlots = new VmL1Slots(4, cfg.config.pageSize);
+						switch (hs.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+						getSlots.pushRaw(args[0].tag, args[0].lo, args[0].hi, args[0].f64);
+						getSlots.pushI32(mi);
+						switch (VmExecAgg.execIndexGet(getSlots, hs, slices)) {
+							case Err(ae): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+							case Ok(_):
+						}
+						var elem = VmExecCtrl.popSaved(getSlots);
+						var cbLocals = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+						if (elem != null) {
+							cbLocals.pushRaw(elem.tag, elem.lo, elem.hi, elem.f64);
+						}
+						switch (VmExec.execModuleEx(flatMod, cbFnIdx, cfg, m, hs, cbLocals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
+							case Err(ce): return Err(ce);
+							case Ok(cres):
+								var mapped = VmExecCtrl.popSaved(cres.slots);
+								if (mapped != null) {
+									outSlots.pushRaw(mapped.tag, mapped.lo, mapped.hi, mapped.f64);
+								}
+						}
+						mi = mi + 1;
+					}
+					switch (VmExecAgg.execArrayNew(0, srcLen, outSlots, m, hs, slices)) {
+						case Err(ae): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+						case Ok(_):
+					}
+					var mappedArr = VmExecCtrl.popSaved(outSlots);
+					return mappedArr != null ? Ok(mappedArr) : Ok(mkUnitSlot());
+				});
+			}
+			var collectAllIdx = findFnIdx(flatMod, ".collectAll");
+			var runCollectAll = function(lines:Array<String>):String {
+				var arrS = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+				for (ln in lines) {
+					arrS.pushHeapRef(allocHeapString(ln, heap));
+				}
+				var arrRef = switch (VmExecAgg.execArrayNew(0, lines.length, arrS, meter, heap, slices)) {
+					case Ok(_):
+						var sv = VmExecCtrl.popSaved(arrS);
+						sv != null ? sv.lo : -1;
+					case Err(_): -1;
+				};
+				var l = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+				l.pushHeapRef(arrRef);
+				return switch (VmExec.execModuleEx(flatMod, collectAllIdx, cfg, meter, heap, l, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
+					case Err(e): "ERR:" + VmExec.errorCodeName(e.code) + ":" + e.message;
+					case Ok(res):
+						var top = VmExecCtrl.popSaved(res.slots);
+						if (top == null || top.tag != VmMemory.TAG_HEAP_REF) {
+							"NON_ARR";
+						} else {
+							var n = switch (heap.getMeta16(top.lo)) {
+								case Ok(cnt): cnt;
+								case Err(_): -1;
+							};
+							var parts:Array<String> = [];
+							var ci = 0;
+							while (ci < n) {
+								var gSlots = new VmL1Slots(4, cfg.config.pageSize);
+								switch (heap.incRef(top.lo)) { case Ok(_): case Err(_): }
+								gSlots.pushHeapRef(top.lo);
+								gSlots.pushI32(ci);
+								switch (VmExecAgg.execIndexGet(gSlots, heap, slices)) {
+									case Ok(_):
+										var item = VmExecCtrl.popSaved(gSlots);
+										if (item != null && item.tag == VmMemory.TAG_HEAP_REF) {
+											switch (VmExecAgg2.readEnumTag(item.lo, heap)) {
+												case Ok(0):
+													switch (VmExecAgg2.readEnumPayload(item.lo, 0, heap)) {
+														case Ok(pv): parts.push("Ok(" + pv.lo + ")");
+														case Err(_): parts.push("OK_ERR");
+													}
+												case Ok(1):
+													switch (VmExecAgg2.readEnumPayload(item.lo, 0, heap)) {
+														case Ok(ev) if (ev.tag == VmMemory.TAG_HEAP_REF):
+															switch (VmExecAgg2.readEnumPayload(ev.lo, 0, heap)) {
+																case Ok(sv) if (sv.tag == VmMemory.TAG_HEAP_REF):
+																	parts.push("Err(BadInt:" + readHeapString(sv.lo, heap) + ")");
+																case _: parts.push("ERR_INNER");
+															}
+														case _: parts.push("ERR_PAYLOAD");
+													}
+												case _: parts.push("ERR_TAG");
+											}
+										} else {
+											parts.push("NON_REF");
+										}
+									case Err(_): parts.push("IDX_ERR");
+								}
+								ci = ci + 1;
+							}
+							"[" + parts.join(",") + "]";
+						}
+				};
+			};
 			var okStr = runParseRow("42");
 			var badStr = runParseRow("abc");
 			var sumStr = runSumRows(["10", "20", "12"]);
 			var emptyStr = runSumRows([]);
-			var parity32 = "ok=" + okStr + ";bad=" + badStr + ";sum=" + sumStr + ";empty=" + emptyStr;
-			var exp32 = "ok=Ok(42);bad=Err(BadInt:abc);sum=Ok(42);empty=Err(Empty)";
+			var allStr = runCollectAll(["10", "bad", "32"]);
+			var parity32 = "ok=" + okStr + ";bad=" + badStr + ";sum=" + sumStr + ";empty=" + emptyStr + ";all=" + allStr;
+			var exp32 = "ok=Ok(42);bad=Err(BadInt:abc);sum=Ok(42);empty=Err(Empty);all=[Ok(10),Err(BadInt:bad),Ok(32)]";
 			if (parity32 != exp32) {
 				failed = failed + 1;
 				Console.log("FAIL " + fname + " [vm-assert]: expected parity=" + exp32 + ", got " + parity32);

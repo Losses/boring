@@ -156,7 +156,8 @@ class TsCompiler {
 					+ "const _CodePoint = CodePoint;\n"
 					+ "export { _CodePoint as CodePoint };\n"
 					+ "type _Utf16Offset = Utf16Offset;\n"
-					+ "export type { _Utf16Offset as Utf16Offset };\n"
+					+ "const _Utf16Offset = Utf16Offset;\n"
+					+ "export { _Utf16Offset as Utf16Offset };\n"
 					+ "type _Union<A = any, B = any, C = any, D = any, E = any, F = any, G = any, H = any> = A | B | C | D | E | F | G | H;\n"
 					+ "export type { _Union as Union };\n"
 					+ "type _Iso<T = any> = T;\n"
@@ -619,6 +620,9 @@ class TsCompiler {
 				"}",
 				"if (_g.CodePoint === undefined) {",
 				"  _g.CodePoint = class { readonly value: number; constructor(v: number) { this.value = v >>> 0; } static tryFrom(raw: number) { return raw >= 0 && raw <= 0x10FFFF ? new (globalThis as any).CodePoint(raw) : null; } };",
+				"}",
+				"if (_g.Utf16Offset === undefined) {",
+				"  _g.Utf16Offset = class { readonly value: number; constructor(v: number) { this.value = v | 0; } };",
 				"}",
 				"if (_g.ByteWriter === undefined) {",
 				"  const _enc = new TextEncoder();",

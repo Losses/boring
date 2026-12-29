@@ -18,8 +18,7 @@ import beep.TyperSymbols;
  * CLI driver for Beep verification (pure Boring):
  * Default mode (strict sync): Lexer.tokenize -> Parser.parse -> TyperSymbols
  * -> Typer -> TyperLowerSync -> BirToBbc -> BbcReader.read round-trip.
- * Explicit `--parse-only` mode: Lexer.tokenize -> Parser.parse
- * -> BbcWriter.emitDefault -> BbcReader.read round-trip.
+ * Explicit `--parse-only` mode: Lexer.tokenize -> Parser.parse validation only.
  */
 class Main {
 	public static function main():Void {
@@ -148,7 +147,7 @@ class Main {
 		}
 		if (mod == null) return false;
 
-		// Explicit `--parse-only` mode: validate Lexer -> Parser -> BbcWriter -> BbcReader round-trip.
+		// Explicit `--parse-only` mode: validate Lexer -> Parser only (no AST -> .bbc bypass).
 		// Default mode: strictly require TyperSymbols -> Typer -> TyperLowerSync -> BirToBbc.
 		var withSmap:Null<BbcEmitResult> = null;
 		var stripped:Null<BbcEmitResult> = null;
@@ -156,8 +155,8 @@ class Main {
 		var birErrMsg:String = "";
 
 		if (parseOnly) {
-			withSmap = BbcWriter.emitDefault(mod, true);
-			stripped = BbcWriter.emitDefault(mod, false);
+			Console.log("PASS " + path + " [parse-only]: decls=" + mod.decls.length);
+			return true;
 		} else if (!hasAsyncDecls(mod) && mod.imports.length == 0) {
 			var modName = (mod.name != null && mod.name.length > 0) ? mod.name.join(".") : deriveModuleName(path);
 			var inputs:Array<ModuleInput> = [{
