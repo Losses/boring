@@ -207,10 +207,11 @@ class RustSharedCellPass {
 					return;
 				}
 				for (f in c.fields) {
-					if (f.init != null || isAlreadyWrappedType(f.ty)) {
+					if (isAlreadyWrappedType(f.ty)) {
 						continue;
 					}
-					var wantScalar = f.mutability == TMVar
+					var wantScalar = f.init == null
+						&& f.mutability == TMVar
 						&& isScalarFieldType(f.ty)
 						&& classHasFieldAssignMethod(prog, c.name, f.name);
 					var wantVec = isVecFieldType(f.ty)
