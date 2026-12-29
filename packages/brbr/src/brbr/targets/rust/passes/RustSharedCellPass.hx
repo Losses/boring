@@ -130,6 +130,31 @@ class RustSharedCellPass {
 		}
 		return switch (ty) {
 			case TTyScalar(_) | TTyFloat(_, _): true;
+			case TTyNullable(inner): isScalarFieldType(inner);
+			case TTyNamed(_, "Option", args) if (args.length == 1): isScalarFieldType(args[0]);
+			case _: false;
+		};
+	}
+
+	static function isVecFieldType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case TTyNamed(_, "Vec", _): true;
+			case _: false;
+		};
+	}
+
+	static function isMutatingVecMethod(mName:String):Bool {
+		return switch (mName) {
+			case "push" | "pop" | "insert" | "remove" | "swap_remove" | "clear"
+				| "retain" | "truncate" | "sort" | "sort_by" | "sort_by_key"
+				| "sort_unstable" | "sort_unstable_by" | "reverse" | "extend"
+				| "extend_from_slice" | "append" | "swap" | "splice"
+				| "resize_with" | "resize" | "dedup" | "drain" | "split_off"
+				| "fill" | "fill_with": true;
 			case _: false;
 		};
 	}
@@ -182,16 +207,16 @@ class RustSharedCellPass {
 					return;
 				}
 				for (f in c.fields) {
-					if (
-						f.mutability == TMVar
-						&& f.init == null
-						&& !isAlreadyWrappedType(f.ty)
+					if (f.init != null || isAlreadyWrappedType(f.ty)) {
+						continue;
+					}
+					var wantScalar = f.mutability == TMVar
 						&& isScalarFieldType(f.ty)
-						&& classHasFieldAssignMethod(prog, c.name, f.name)
-					) {
-						if (!hasCell(candidates, c.name, f.name)) {
-							candidates.push({className: c.name, fieldName: f.name});
-						}
+						&& classHasFieldAssignMethod(prog, c.name, f.name);
+					var wantVec = isVecFieldType(f.ty)
+						&& classHasFieldAssignMethod(prog, c.name, f.name);
+					if ((wantScalar || wantVec) && !hasCell(candidates, c.name, f.name)) {
+						candidates.push({className: c.name, fieldName: f.name});
 					}
 				}
 			case DExt(RDAttr(_, inner)):
@@ -393,13 +418,39 @@ class RustSharedCellPass {
 		return false;
 	}
 
+	static function isSelfFieldTargetExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+		return switch (e.kind) {
+			case EField({kind: EIdent("self" | "this")}, fName): fName == fieldName;
+			case EIndex(recv, _): isSelfFieldExpr(recv, fieldName);
+			case _: false;
+		};
+	}
+
+	static function exprMutatesSelfField(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fieldName:String):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), args):
+				if (isSelfFieldExpr(recv, fieldName) && isMutatingVecMethod(mName)) return true;
+				for (a in args) if (exprMutatesSelfField(a, fieldName)) return true;
+				false;
+			case EBlockExpr(st, tail):
+				stmtsAssignSelfField(st, fieldName) || (tail != null && exprMutatesSelfField(tail, fieldName));
+			case EExt(REIfExpr(c, t, f)):
+				exprMutatesSelfField(c, fieldName) || exprMutatesSelfField(t, fieldName) || exprMutatesSelfField(f, fieldName);
+			case EExt(REBlockUnit(b)): stmtsAssignSelfField(b, fieldName);
+			case _: false;
+		};
+	}
+
 	static function stmtAssignsSelfField(
 		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		fieldName:String
 	):Bool {
 		return switch (stmt) {
-			case SAssign(t, _, _, _): isSelfFieldExpr(t, fieldName);
-			case SExt(RSMutAssign(t, _)): isSelfFieldExpr(t, fieldName);
+			case SAssign(t, _, v, _): isSelfFieldTargetExpr(t, fieldName) || exprMutatesSelfField(v, fieldName);
+			case SExt(RSMutAssign(t, v)): isSelfFieldTargetExpr(t, fieldName) || exprMutatesSelfField(v, fieldName);
+			case SLocal(_, _, _, init, _): init != null && exprMutatesSelfField(init, fieldName);
+			case SExpr(e, _): exprMutatesSelfField(e, fieldName);
+			case SReturn(e, _): e != null && exprMutatesSelfField(e, fieldName);
 			case SIf(_, tb, eb, _):
 				stmtsAssignSelfField(tb, fieldName) || (eb != null && stmtsAssignSelfField(eb, fieldName));
 			case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
@@ -866,9 +917,40 @@ class RustSharedCellPass {
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (s in stmts) {
-			out.push(rewriteStmt(s, cells));
+			var expanded = tryExpandCellIndexRefLocal(s, cells);
+			if (expanded != null) {
+				for (es in expanded) out.push(es);
+			} else {
+				out.push(rewriteStmt(s, cells));
+			}
 		}
 		return rewriteMemoSlotBorrows(out);
+	}
+
+	static function tryExpandCellIndexRefLocal(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		cells:Array<SharedCellEntry>
+	):Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> {
+		return switch (stmt) {
+			case SLocal(name, ty, mutability, {kind: EExt(RERef(false, {kind: EIndex(idxRecv, idxExpr), ty: elemTy, span: idxSpan})), ty: refTy, span: refSpan}, span):
+				switch (idxRecv.kind) {
+					case EField(rRecv, fName) if (cellForExpr(cells, rRecv, fName) != null):
+						var guardName = "__rc_guard_" + name;
+						var newRRecv = rewriteExpr(rRecv, cells);
+						var rawField = CoreAst.mkExpr(EField(newRRecv, fName), TTyExt(RTRcRefCell(idxRecv.ty)), idxRecv.span);
+						var borrowExpr = CoreAst.mkExpr(EExt(REBorrowCall(rawField, false)), idxRecv.ty, idxRecv.span);
+						var guardIdent = CoreAst.mkExpr(EIdent(guardName), idxRecv.ty, idxRecv.span);
+						var newIdx = rewriteExpr(idxExpr, cells);
+						var indexed = CoreAst.mkExpr(EIndex(guardIdent, newIdx), elemTy, idxSpan);
+						var newRef = CoreAst.mkExpr(EExt(RERef(false, indexed)), refTy, refSpan);
+						[
+							SLocal(guardName, null, TMLet, borrowExpr, span),
+							SLocal(name, ty, mutability, newRef, span)
+						];
+					case _: null;
+				}
+			case _: null;
+		};
 	}
 
 	static function rewriteStmt(
@@ -903,6 +985,31 @@ class RustSharedCellPass {
 							var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawField, true)), target.ty, target.span);
 							var derefTarget = CoreAst.mkExpr(EExt(REDeref(borrowMut)), target.ty, target.span);
 							SAssign(derefTarget, null, newValue, span);
+						}
+					case EIndex({kind: EField(rRecv, fName), ty: vecTy, span: vecSpan}, idxExpr) if (cellForExpr(cells, rRecv, fName) != null):
+						var newIdx = rewriteExpr(idxExpr, cells);
+						if (op != null) {
+							var readRecv = rewriteExpr(rRecv, cells);
+							var rawReadField = CoreAst.mkExpr(EField(readRecv, fName), TTyExt(RTRcRefCell(vecTy)), vecSpan);
+							var borrowRead = CoreAst.mkExpr(EExt(REBorrowCall(rawReadField, false)), vecTy, vecSpan);
+							var readElem = CoreAst.mkExpr(EIndex(borrowRead, newIdx), target.ty, target.span);
+							var readClone = CoreAst.mkExpr(EExt(REClone(readElem)), target.ty, target.span);
+							var nextExpr = CoreAst.mkExpr(EBinary(op, readClone, newValue), target.ty, span);
+							var nextIdent = CoreAst.mkExpr(EIdent("__rc_next"), target.ty, span);
+							var writeRecv = rewriteExpr(rRecv, cells);
+							var rawWriteField = CoreAst.mkExpr(EField(writeRecv, fName), TTyExt(RTRcRefCell(vecTy)), vecSpan);
+							var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawWriteField, true)), vecTy, vecSpan);
+							var writeTarget = CoreAst.mkExpr(EIndex(borrowMut, rewriteExpr(idxExpr, cells)), target.ty, target.span);
+							SBlock([
+								SLocal("__rc_next", target.ty, TMLet, nextExpr, span),
+								SAssign(writeTarget, null, nextIdent, span)
+							], span);
+						} else {
+							var writeRecv = rewriteExpr(rRecv, cells);
+							var rawWriteField = CoreAst.mkExpr(EField(writeRecv, fName), TTyExt(RTRcRefCell(vecTy)), vecSpan);
+							var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawWriteField, true)), vecTy, vecSpan);
+							var writeTarget = CoreAst.mkExpr(EIndex(borrowMut, newIdx), target.ty, target.span);
+							SAssign(writeTarget, null, newValue, span);
 						}
 					case _:
 						SAssign(rewriteExpr(target, cells), op, newValue, span);
@@ -946,6 +1053,12 @@ class RustSharedCellPass {
 								var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawField, true)), target.ty, target.span);
 								var derefTarget = CoreAst.mkExpr(EExt(REDeref(borrowMut)), target.ty, target.span);
 								RSMutAssign(derefTarget, newVal);
+							case EIndex({kind: EField(rRecv, fName), ty: vecTy, span: vecSpan}, idxExpr) if (cellForExpr(cells, rRecv, fName) != null):
+								var newRecv = rewriteExpr(rRecv, cells);
+								var rawField = CoreAst.mkExpr(EField(newRecv, fName), TTyExt(RTRcRefCell(vecTy)), vecSpan);
+								var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(rawField, true)), vecTy, vecSpan);
+								var writeTarget = CoreAst.mkExpr(EIndex(borrowMut, rewriteExpr(idxExpr, cells)), target.ty, target.span);
+								RSMutAssign(writeTarget, newVal);
 							case _:
 								RSMutAssign(rewriteExpr(target, cells), newVal);
 						}
@@ -1010,7 +1123,7 @@ class RustSharedCellPass {
 							case EField(rRecv, fName) if (cellForExpr(cells, rRecv, fName) != null):
 								var newRRecv = rewriteExpr(rRecv, cells);
 								var rawField = CoreAst.mkExpr(EField(newRRecv, fName), TTyExt(RTRcRefCell(recv.ty)), recv.span);
-								TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(rawField, false)), recv.ty, recv.span), mName);
+								TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(rawField, isMutatingVecMethod(mName))), recv.ty, recv.span), mName);
 							case _:
 								TCTMethod(rewriteExpr(recv, cells), mName);
 						}
@@ -1019,7 +1132,15 @@ class RustSharedCellPass {
 				};
 				CoreAst.mkExpr(ECall(nTarget, nArgs), ty, span);
 			case EIndex(recv, idx):
-				CoreAst.mkExpr(EIndex(rewriteExpr(recv, cells), rewriteExpr(idx, cells)), ty, span);
+				switch (recv.kind) {
+					case EField(rRecv, fName) if (cellForExpr(cells, rRecv, fName) != null):
+						var newRRecv = rewriteExpr(rRecv, cells);
+						var rawField = CoreAst.mkExpr(EField(newRRecv, fName), TTyExt(RTRcRefCell(recv.ty)), recv.span);
+						var borrowed = CoreAst.mkExpr(EExt(REBorrowCall(rawField, false)), recv.ty, recv.span);
+						CoreAst.mkExpr(EIndex(borrowed, rewriteExpr(idx, cells)), ty, span);
+					case _:
+						CoreAst.mkExpr(EIndex(rewriteExpr(recv, cells), rewriteExpr(idx, cells)), ty, span);
+				}
 			case EBinary(op, l, r):
 				CoreAst.mkExpr(EBinary(op, rewriteExpr(l, cells), rewriteExpr(r, cells)), ty, span);
 			case EUnary(op, inner):
