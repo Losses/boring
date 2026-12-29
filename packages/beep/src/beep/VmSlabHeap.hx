@@ -184,6 +184,7 @@ class VmSlabHeap {
 
 	public var liveObjects:Int;
 	public var liveSlabPages:Int;
+	public var emptySlabPages:Int;
 	public var liveLargePages:Int;
 	public var shrinkReleasedPages:Int;
 	public var consecutiveShrinkTicks:Int;
@@ -211,6 +212,7 @@ class VmSlabHeap {
 		this.objNodes = new Map<Int, Int>();
 		this.liveObjects = 0;
 		this.liveSlabPages = 0;
+		this.emptySlabPages = 0;
 		this.liveLargePages = 0;
 		this.shrinkReleasedPages = 0;
 		this.consecutiveShrinkTicks = 0;
@@ -283,26 +285,11 @@ class VmSlabHeap {
 	}
 
 	public function countEmptySlabPages():Int {
-		var count = 0;
-		var i = 0;
-		while (i < this.pageMeta.length) {
-			var m = this.pageMeta[i];
-			switch (m.kind) {
-				case PK_SLAB:
-					if (m.usedCount == 0) {
-						count = count + 1;
-					}
-				case PK_FREE:
-				case PK_LARGE_HEAD:
-				case PK_LARGE_CONT:
-			};
-			i = i + 1;
-		}
-		return count;
+		return this.emptySlabPages;
 	}
 
 	public function getStats():SlabStats {
-		var empty = this.countEmptySlabPages();
+		var empty = this.emptySlabPages;
 		var managed = this.liveSlabPages + this.liveLargePages;
 		var usedPages = (this.liveSlabPages - empty) + this.liveLargePages;
 		var util = managed > 0 ? (usedPages * 1.0) / (managed * 1.0) : 0.0;
@@ -367,6 +354,7 @@ class VmSlabHeap {
 		this.pageMeta[pageIdx] = meta;
 		this.addPartialPage(classIdx, pageIdx);
 		this.liveSlabPages = this.liveSlabPages + 1;
+		this.emptySlabPages = this.emptySlabPages + 1;
 		return this.pageMeta[pageIdx];
 	}
 
@@ -727,9 +715,13 @@ class VmSlabHeap {
 		this.mem.pages[chosenPageIdx] = pageBytes;
 		this.setSlotOccupied(chosenPageIdx, chosenSlot, true);
 		chosenMeta = this.pageMeta[chosenPageIdx];
+		var wasEmpty = chosenMeta.usedCount == 0;
 		chosenMeta.usedCount = chosenMeta.usedCount + 1;
 		chosenMeta.idleTicks = 0;
 		this.pageMeta[chosenPageIdx] = chosenMeta;
+		if (wasEmpty) {
+			this.emptySlabPages = this.emptySlabPages - 1;
+		}
 		if (!this.hasFreeSlot(chosenMeta)) {
 			this.removePartialPage(classIdx, chosenPageIdx);
 		}
@@ -1244,6 +1236,7 @@ class VmSlabHeap {
 					this.liveObjects = this.liveObjects - 1;
 					if (pm.usedCount == 0) {
 						pm.idleTicks = 0;
+						this.emptySlabPages = this.emptySlabPages + 1;
 					}
 					var wasUnlinked = pm.listPos == -1;
 					var relinkClassIdx = pm.sizeClassIdx;
@@ -1720,7 +1713,7 @@ class VmSlabHeap {
 			this.consecutiveShrinkTicks = 0;
 			return 0;
 		}
-		var emptyCount = this.countEmptySlabPages();
+		var emptyCount = this.emptySlabPages;
 		var emptyRatio = (emptyCount * 1.0) / (managed * 1.0);
 
 		if (emptyRatio < high) {
@@ -1738,57 +1731,41 @@ class VmSlabHeap {
 		}
 
 		this.consecutiveShrinkTicks = this.consecutiveShrinkTicks + 1;
-		var t = 0;
-		while (t < this.pageMeta.length) {
-			var tm = this.pageMeta[t];
-			switch (tm.kind) {
-				case PK_SLAB:
-					if (tm.usedCount == 0) {
-						tm.idleTicks = tm.idleTicks + 1;
-					} else {
-						tm.idleTicks = 0;
-					}
-					this.pageMeta[t] = tm;
-				case PK_FREE:
-				case PK_LARGE_HEAD:
-				case PK_LARGE_CONT:
-			};
-			t = t + 1;
-		}
-
-		if (this.consecutiveShrinkTicks < idleLimit) {
-			return 0;
-		}
-
+		var canRelease = this.consecutiveShrinkTicks >= idleLimit;
 		var released = 0;
 		var i = this.pageMeta.length - 1;
-		while (i >= 0 && managed > minRetained) {
-			var curEmptyRatio = (emptyCount * 1.0) / (managed * 1.0);
-			if (curEmptyRatio <= low) {
-				break;
-			}
+		while (i >= 0) {
 			var m = this.pageMeta[i];
 			switch (m.kind) {
 				case PK_SLAB:
-					if (m.usedCount == 0 && m.idleTicks >= idleLimit) {
-						this.removePartialPage(m.sizeClassIdx, m.pageIdx);
-						m.kind = PK_FREE;
-						m.sizeClassIdx = -1;
-						m.slotSize = 0;
-						m.slotCapacity = 0;
-						m.bumpCursor = 0;
-						m.freeHead = -1;
-						m.localFreeHead = -1;
-						m.bitmap = [];
+					if (m.usedCount == 0) {
+						m.idleTicks = m.idleTicks + 1;
+						if (canRelease && m.idleTicks >= idleLimit && managed > minRetained && ((emptyCount * 1.0) / (managed * 1.0)) > low) {
+							this.removePartialPage(m.sizeClassIdx, m.pageIdx);
+							m.kind = PK_FREE;
+							m.sizeClassIdx = -1;
+							m.slotSize = 0;
+							m.slotCapacity = 0;
+							m.bumpCursor = 0;
+							m.freeHead = -1;
+							m.localFreeHead = -1;
+							m.bitmap = [];
+							m.idleTicks = 0;
+							m.listPos = -1;
+							this.pageMeta[i] = m;
+							this.mem.freePage(m.pageIdx);
+							this.liveSlabPages = this.liveSlabPages - 1;
+							this.emptySlabPages = this.emptySlabPages - 1;
+							managed = managed - 1;
+							emptyCount = emptyCount - 1;
+							this.shrinkReleasedPages = this.shrinkReleasedPages + 1;
+							released = released + 1;
+						} else {
+							this.pageMeta[i] = m;
+						}
+					} else if (m.idleTicks != 0) {
 						m.idleTicks = 0;
-						m.listPos = -1;
 						this.pageMeta[i] = m;
-						this.mem.freePage(m.pageIdx);
-						this.liveSlabPages = this.liveSlabPages - 1;
-						managed = managed - 1;
-						emptyCount = emptyCount - 1;
-						this.shrinkReleasedPages = this.shrinkReleasedPages + 1;
-						released = released + 1;
 					}
 				case PK_FREE:
 				case PK_LARGE_HEAD:

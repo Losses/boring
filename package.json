@@ -49,6 +49,8 @@
     "check:brbr": "bash tools/brbr-verify/check.sh",
     "verify:selfhost": "bash tools/brbr-verify/verify-selfhost.sh",
     "verify:beep-bir": "bash tools/brbr-verify/verify-beep-bir.sh",
+    "verify:beep-trywrites-batch1": "bash tools/brbr-verify/verify-beep-trywrites-batch1.sh",
+    "verify:beep-trywrites-batch2": "bash tools/brbr-verify/verify-beep-trywrites-batch2.sh",
     "bootstrap:ts": "bash tools/brbr-verify/bootstrap-ts.sh",
     "bootstrap:rust": "bash tools/brbr-verify/bootstrap-rust.sh",
     "commit": "bun tools/commit/commit.ts",

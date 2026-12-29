@@ -1,12 +1,16 @@
 package beep;
 
 import std.HashMap;
+import bir.analysis.PlaceBorrow;
+import bir.analysis.PlaceBorrow.PlacePath;
+import bir.analysis.PlaceBorrow.PlaceRoot;
+import bir.analysis.PlaceBorrow.PlaceSegment;
 import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 
 /**
- * Root of a structured Beep place path mirroring `bir.analysis.PlaceBorrow.PlaceRoot`.
+ * Root of a structured Beep place path adapted to `bir.analysis.PlaceBorrow.PlaceRoot`.
  */
 enum InoutPlaceRoot {
 	IPRLocal(name:String);
@@ -15,7 +19,7 @@ enum InoutPlaceRoot {
 }
 
 /**
- * Projection segment of a structured Beep place path mirroring `bir.analysis.PlaceBorrow.PlaceSegment`.
+ * Projection segment of a structured Beep place path adapted to `bir.analysis.PlaceBorrow.PlaceSegment`.
  */
 enum InoutPlaceSegment {
 	IPSField(name:String);
@@ -79,7 +83,7 @@ typedef InoutCtx = {
 
 /**
  * Pure Beep `inout` 5-rule exclusivity checker (WU-15).
- * Mirrors the place-path and overlap semantics of `bir.analysis.PlaceBorrow`:
+ * Delegates place-path overlap semantics directly to `bir.analysis.PlaceBorrow` via a thin adapter:
  *  1. `TEInoutOverlap`: overlapping paths in the same call (`f(inout x, inout x)`,
  *     `f(inout a.b, inout a)`, `f(inout x, x)`), including transitive local aliases.
  *  2. `TEInoutEscapeCapture`: capturing an `inout` parameter (or its alias) into a closure.
@@ -491,31 +495,64 @@ class TyperInout {
 		};
 	}
 
+	static function toBirPlacePathPair(a:InoutPlacePath, b:InoutPlacePath):{a:PlacePath, b:PlacePath} {
+		var names:Array<String> = [];
+		function internRoot(r:InoutPlaceRoot):PlaceRoot {
+			return switch (r) {
+				case IPRThis:
+					PRThis;
+				case IPRState:
+					PRLocal(-1, "$state");
+				case IPRLocal(name):
+					var idx = names.indexOf(name);
+					if (idx < 0) {
+						idx = names.length;
+						names.push(name);
+					}
+					PRLocal(idx + 1, name);
+			};
+		}
+		function mapSegs(segs:Array<InoutPlaceSegment>):Array<PlaceSegment> {
+			var out:Array<PlaceSegment> = [];
+			var i = 0;
+			while (i < segs.length) {
+				switch (segs[i]) {
+					case IPSField(name):
+						out.push(PSField(name));
+					case IPSIndex:
+						out.push(PSIndex(null));
+				}
+				i = i + 1;
+			}
+			return out;
+		}
+		return {
+			a: {root: internRoot(a.root), segments: mapSegs(a.segments)},
+			b: {root: internRoot(b.root), segments: mapSegs(b.segments)}
+		};
+	}
+
 	/**
-	 * Compares two canonical place paths following `bir.analysis.PlaceBorrow.placePathsOverlap`,
-	 * distinguishing plain path overlap (`IOPathOverlap`) from simultaneous array index borrows
-	 * (`IOArrayIndexConflict`).
+	 * Compares two canonical place paths by delegating directly to
+	 * `bir.analysis.PlaceBorrow.placePathsOverlap`, distinguishing plain path overlap
+	 * (`IOPathOverlap`) from simultaneous array index borrows (`IOArrayIndexConflict`).
 	 */
 	public static function placePathsOverlapKind(a:InoutPlacePath, b:InoutPlacePath):InoutOverlapKind {
-		if (!rootsEqual(a.root, b.root)) {
+		var pair = toBirPlacePathPair(a, b);
+		if (!PlaceBorrow.placePathsOverlap(pair.a, pair.b)) {
 			return IONone;
 		}
-		var minLen = a.segments.length < b.segments.length ? a.segments.length : b.segments.length;
+		var minLen = pair.a.segments.length < pair.b.segments.length ? pair.a.segments.length : pair.b.segments.length;
 		var i = 0;
 		while (i < minLen) {
-			var sa = a.segments[i];
-			var sb = b.segments[i];
-			switch (sa) {
-				case IPSField(fa):
-					switch (sb) {
-						case IPSField(fb):
-							if (fa != fb) {
-								return IONone;
-							}
-						case IPSIndex:
+			switch (pair.a.segments[i]) {
+				case PSField(_):
+					switch (pair.b.segments[i]) {
+						case PSIndex(_):
 							return IOArrayIndexConflict;
+						case PSField(_):
 					}
-				case IPSIndex:
+				case PSIndex(_):
 					return IOArrayIndexConflict;
 			}
 			i = i + 1;
@@ -1055,17 +1092,13 @@ class TyperInout {
 		}
 	}
 
-	static function cloneShadowMap(src:Null<HashMap<String, Bool>>, extraNames:Array<String>):HashMap<String, Bool> {
-		var out = new HashMap<String, Bool>();
-		if (src != null) {
-			var keys = src.keys();
-			for (k in keys) {
-				out.set(k, true);
-			}
-		}
+	static function cloneShadowMap(src:Null<Array<String>>, extraNames:Array<String>):Array<String> {
+		var out = src != null ? src.copy() : [];
 		var i = 0;
 		while (i < extraNames.length) {
-			out.set(extraNames[i], true);
+			if (out.indexOf(extraNames[i]) < 0) {
+				out.push(extraNames[i]);
+			}
 			i = i + 1;
 		}
 		return out;
@@ -1115,10 +1148,10 @@ class TyperInout {
 		}
 	}
 
-	static function exprMentionsInout(ctx:InoutCtx, expr:Expr, shadowed:Null<HashMap<String, Bool>> = null):Null<{name:String, span:Span}> {
+	static function exprMentionsInout(ctx:InoutCtx, expr:Expr, shadowed:Null<Array<String>> = null):Null<{name:String, span:Span}> {
 		switch (expr) {
 			case EIdent(name, span):
-				if (shadowed != null && shadowed.exists(name)) {
+				if (shadowed != null && shadowed.indexOf(name) >= 0) {
 					return null;
 				}
 				var b = lookupBinding(ctx, name);
@@ -1291,7 +1324,7 @@ class TyperInout {
 		}
 	}
 
-	static function stmtMentionsInout(ctx:InoutCtx, stmt:Stmt, shadowed:Null<HashMap<String, Bool>> = null):Null<{name:String, span:Span}> {
+	static function stmtMentionsInout(ctx:InoutCtx, stmt:Stmt, shadowed:Null<Array<String>> = null):Null<{name:String, span:Span}> {
 		return switch (stmt) {
 			case SLet(_, _, init, elseBlock, _):
 				var ri = exprMentionsInout(ctx, init, shadowed);

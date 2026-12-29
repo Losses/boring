@@ -257,7 +257,9 @@ class BirToBbcAssertTest {
 		var ai = 0;
 		while (ai < args.length) {
 			var a = args[ai];
-			if (a.tag == VmMemory.TAG_I32) {
+			if (a.tag == VmMemory.TAG_BOOL) {
+				locals.pushBool(a.lo != 0);
+			} else if (a.tag == VmMemory.TAG_I32) {
 				locals.pushI32(a.lo);
 			} else if (a.tag == VmMemory.TAG_F64) {
 				locals.pushF64(a.f64);
@@ -1254,7 +1256,7 @@ pub fn mutate(start: Int) -> Int {
 				isInline: false,
 				isOverride: false,
 				isExtern: false,
-				ty: bir.IrTypes.IrType.TFn(argTys, retTy),
+				ty: bir.IrTypes.IrType.TFn([for (ai in 0...argTys.length) { name: "a" + Std.string(ai), ty: argTys[ai], isOptional: false }], retTy),
 				kind: IFKMethod(fn),
 				init: null,
 				declOrder: order,
@@ -1324,7 +1326,7 @@ pub fn mutate(start: Int) -> Int {
 			retTy: i32,
 			body: {
 				kind: ECall(
-					{kind: EField({kind: ELocal(objVar), ty: clsTy, span: sp, floatRole: FRNone, useMode: UMRead}, "add", false), ty: bir.IrTypes.IrType.TFn([i32], i32), span: sp, floatRole: FRNone, useMode: UMRead},
+					{kind: EField({kind: ELocal(objVar), ty: clsTy, span: sp, floatRole: FRNone, useMode: UMRead}, "add", false), ty: bir.IrTypes.IrType.TFn([{ name: "a0", ty: i32, isOptional: false }], i32), span: sp, floatRole: FRNone, useMode: UMRead},
 					[mkInt(10)]
 				),
 				ty: i32,
@@ -1871,7 +1873,9 @@ pub fn mutate(start: Int) -> Int {
 		var ai = 0;
 		while (ai < args.length) {
 			var a = args[ai];
-			if (a.tag == VmMemory.TAG_I32) {
+			if (a.tag == VmMemory.TAG_BOOL) {
+				locals.pushBool(a.lo != 0);
+			} else if (a.tag == VmMemory.TAG_I32) {
 				locals.pushI32(a.lo);
 			} else if (a.tag == VmMemory.TAG_F64) {
 				locals.pushF64(a.f64);
@@ -1894,10 +1898,10 @@ pub fn mutate(start: Int) -> Int {
 		var sp = zeroSpan();
 		var i32 = bir.IrTypes.IrType.TInt(32);
 		var i64 = bir.IrTypes.IrType.TInt(64);
-		var u64 = bir.IrTypes.IrType.TAbstract("UInt64", [], false);
-		var f64 = bir.IrTypes.IrType.TFloat(FloatRole.FRWide);
+		var u64 = bir.IrTypes.IrType.TAbstract("UInt64", [], i64);
+		var f64 = bir.IrTypes.IrType.TFloat(FloatRole.FRValue);
 		var mk = function(k:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
-			return {kind: k, ty: ty, span: sp};
+			return {kind: k, ty: ty, span: sp, floatRole: FRNone, useMode: UMRead};
 		};
 		var i32ToI64Neg = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(-42)), i32), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
 		var i64ToU64Pos = mk(bir.IrAst.IrExprKind.ECast(
@@ -1951,7 +1955,7 @@ pub fn mutate(start: Int) -> Int {
 		var i32 = bir.IrTypes.IrType.TInt(32);
 		var strTy = bir.IrTypes.IrType.TString;
 		var mk = function(k:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
-			return {kind: k, ty: ty, span: sp};
+			return {kind: k, ty: ty, span: sp, floatRole: FRNone, useMode: UMRead};
 		};
 		// 1. Normal path: try { 77 } catch (e) { 99 } => 77
 		var e1:IrVar = {id: 901, name: "e", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
@@ -2028,6 +2032,298 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
+	static function countOpcodeInBbc(bbcBytes:Bytes, targetOp:Int):Int {
+		switch (BbcReader.decode(bbcBytes)) {
+			case Err(_): return -1;
+			case Ok(dm):
+				var total = 0;
+				var fi = 0;
+				while (fi < dm.functions.length) {
+					var fn = dm.functions[fi];
+					var pos = 0;
+					var len = fn.code.length;
+					while (pos < len) {
+						var op = fn.code.get(pos) & 0xFF;
+						if (op == targetOp) total = total + 1;
+						pos = pos + 1;
+						if (op == BbcWriter.OP_CONST_BOOL
+							|| op == BbcWriter.OP_BINOP
+							|| op == BbcWriter.OP_CAST_NUMERIC
+							|| op == BbcWriter.OP_FAULT_BOUNDARY) {
+							pos = pos + 1;
+						} else if (op == BbcWriter.OP_DROP_LOCAL
+							|| op == BbcWriter.OP_MOVE_LOCAL
+							|| op == BbcWriter.OP_LOCAL_GET
+							|| op == BbcWriter.OP_LOCAL_LET
+							|| op == BbcWriter.OP_LOCAL_SET
+							|| op == BbcWriter.OP_CONST_I32
+							|| op == BbcWriter.OP_CONST_F32
+							|| op == BbcWriter.OP_CONST_STRING
+							|| op == BbcWriter.OP_CONST_BYTES
+							|| op == BbcWriter.OP_BLOCK
+							|| op == BbcWriter.OP_WHILE_LOOP
+							|| op == BbcWriter.OP_SWITCH_SCALAR
+							|| op == BbcWriter.OP_OPTION_NONE
+							|| op == BbcWriter.OP_OPTION_SOME
+							|| op == BbcWriter.OP_RESULT_OK
+							|| op == BbcWriter.OP_RESULT_ERR
+							|| op == BbcWriter.OP_MATCH_VARIANT
+							|| op == BbcWriter.OP_BREAK
+							|| op == BbcWriter.OP_CONTINUE
+							|| op == BbcWriter.OP_ENUM_NEW
+							|| op == BbcWriter.OP_TUPLE_GET
+							|| op == BbcWriter.OP_MAP_NEW
+							|| op == BbcWriter.OP_DYN_BOX
+							|| op == BbcWriter.OP_SLICE_VIEW) {
+							pos = pos + 4;
+						} else if (op == BbcWriter.OP_CONST_I64
+							|| op == BbcWriter.OP_CONST_F64
+							|| op == BbcWriter.OP_FIELD_GET
+							|| op == BbcWriter.OP_FIELD_SET
+							|| op == BbcWriter.OP_INTERFACE_CALL) {
+							pos = pos + 8;
+						} else if (op == BbcWriter.OP_ARRAY_NEW
+							|| op == BbcWriter.OP_LAMBDA
+							|| op == BbcWriter.OP_IF_EXPR
+							|| op == BbcWriter.OP_CONST_DECIMAL128) {
+							pos = pos + 5;
+						} else if (op == BbcWriter.OP_CALL) {
+							pos = pos + 9;
+						} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
+							var fCount = (fn.code.get(pos) & 0xFF)
+								| ((fn.code.get(pos + 1) & 0xFF) << 8)
+								| ((fn.code.get(pos + 2) & 0xFF) << 16)
+								| ((fn.code.get(pos + 3) & 0xFF) << 24);
+							pos = pos + 4 + fCount * 4;
+						}
+					}
+					fi = fi + 1;
+				}
+				return total;
+		}
+	}
+
+	static function testRm20PerceusDropAndMove():Void {
+		var sp = zeroSpan();
+		var src = [
+			"module perceus_test",
+			"fn branchDrop(flag: Bool) -> Int {",
+			"  let msg = \"hello-perceus\"",
+			"  let arr = [10, 20, 30]",
+			"  if flag {",
+			"    let n = arr.length",
+			"    n + msg.length",
+			"  } else {",
+			"    let m = arr.length",
+			"    m",
+			"  }",
+			"}",
+			"fn loopKeepAlive() -> Int {",
+			"  let arr = [1, 2, 3, 4]",
+			"  let s = \"loop\"",
+			"  var sum = 0",
+			"  var i = 0",
+			"  while i < 4 {",
+			"    sum = sum + arr[i]",
+			"    i = i + 1",
+			"  }",
+			"  sum + s.length",
+			"}",
+			"fn moveTail() -> String {",
+			"  let s = \"moved-val\"",
+			"  return s",
+			"}"
+		].join("\n");
+		var prog = compileSourceToBir(src, "perceus_test");
+		assertTrue("rm20 compile perceus_test", prog != null, "compileSourceToBir returned null");
+		if (prog == null) return;
+
+		var verifyRes = bir.BirVerify.verifyProgram(prog);
+		switch (verifyRes) {
+			case Err(e):
+				assertTrue("rm20 BirVerify.verify", false, e);
+				return;
+			case Ok(_):
+				assertTrue("rm20 BirVerify.verify", true, "ok");
+		}
+
+		switch (BirToBbc.emit(prog, {skipVerify: false})) {
+			case Err(e):
+				assertTrue("rm20 BirToBbc.emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				var dropCount = countOpcodeInBbc(r.bytes, BbcWriter.OP_DROP_LOCAL);
+				var moveCount = countOpcodeInBbc(r.bytes, BbcWriter.OP_MOVE_LOCAL);
+				assertTrue("rm20 emits non-zero OP_DROP_LOCAL", dropCount > 0, "drops=" + dropCount);
+				assertTrue("rm20 emits non-zero OP_MOVE_LOCAL", moveCount > 0, "moves=" + moveCount);
+
+				var rT = execVmWithHeap("rm20 branchDrop(true)", r.bytes, "perceus_test.Perceus_test.branchDrop", [{tag: VmMemory.TAG_BOOL, lo: 1, hi: 0, f64: 0.0}]);
+				assertTrue("rm20 branchDrop(true) == 16 & live==0", rT.errCode == null && rT.slot != null && rT.slot.tag == VmMemory.TAG_I32 && rT.slot.lo == 16 && rT.liveObjects == 0, "live=" + rT.liveObjects + " err=" + rT.errMsg);
+
+				var rF = execVmWithHeap("rm20 branchDrop(false)", r.bytes, "perceus_test.Perceus_test.branchDrop", [{tag: VmMemory.TAG_BOOL, lo: 0, hi: 0, f64: 0.0}]);
+				assertTrue("rm20 branchDrop(false) == 3 & live==0", rF.errCode == null && rF.slot != null && rF.slot.tag == VmMemory.TAG_I32 && rF.slot.lo == 3 && rF.liveObjects == 0, "live=" + rF.liveObjects + " err=" + rF.errMsg);
+
+				var rL = execVmWithHeap("rm20 loopKeepAlive()", r.bytes, "perceus_test.Perceus_test.loopKeepAlive", []);
+				assertTrue("rm20 loopKeepAlive() == 14 & live==0", rL.errCode == null && rL.slot != null && rL.slot.tag == VmMemory.TAG_I32 && rL.slot.lo == 14 && rL.liveObjects == 0, "live=" + rL.liveObjects + " err=" + rL.errMsg);
+		}
+		var _spUnused = sp;
+	}
+
+	static function testRm25dStaticQualifiedAndInheritance():Void {
+		var sp = zeroSpan();
+		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
+		function mk(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: kind, ty: ty, span: sp, floatRole: FRNone, useMode: UMRead};
+		}
+
+		// 1. Cross-module static call: caller calls Helper.add(10, 20) where Helper is declared as other.Helper
+		var pA:IrVar = {id: 1, name: "a", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var pB:IrVar = {id: 2, name: "b", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var helperCls:IrClassDecl = {
+			typeId: 60, fullName: "other.Helper", pack: ["other"], name: "Helper",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [{
+				name: "add", meta: [], isPublic: true, isStatic: true, isFinal: false, isInline: false, isOverride: false, isExtern: false,
+				ty: bir.IrTypes.IrType.TFn([{name: "a", ty: i32, isOptional: false}, {name: "b", ty: i32, isOptional: false}], i32),
+				kind: IrFieldKind.IFKMethod({
+					args: [pA, pB], retTy: i32,
+					body: mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAdd, mk(bir.IrAst.IrExprKind.ELocal(pA), i32), mk(bir.IrAst.IrExprKind.ELocal(pB), i32)), i32),
+					span: sp, resultEscape: bir.IrTypes.ResultEscapeKind.REValueResult
+				}),
+				init: null, declOrder: 0, span: sp
+			}],
+			declOrder: 0, span: sp
+		};
+
+		// 2. Inheritance chain: Child extends Base; Base.baseVal(this) => 41; caller calls Child.baseVal(c)
+		var thisVar:IrVar = {id: 3, name: "this", ty: bir.IrTypes.IrType.TClass("app.Base", []), isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var baseCls:IrClassDecl = {
+			typeId: 61, fullName: "app.Base", pack: ["app"], name: "Base",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRPlainClass,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKNormal,
+			typeParams: [], superClass: null, interfaces: [],
+			ctor: {
+				name: "new", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false,
+				ty: bir.IrTypes.IrType.TFn([], bir.IrTypes.IrType.TVoid),
+				kind: IrFieldKind.IFKMethod({
+					args: [thisVar], retTy: bir.IrTypes.IrType.TVoid,
+					body: mk(bir.IrAst.IrExprKind.EBlock([]), bir.IrTypes.IrType.TVoid),
+					span: sp, resultEscape: bir.IrTypes.ResultEscapeKind.REValueResult
+				}),
+				init: null, declOrder: 0, span: sp
+			},
+			fields: [{
+				name: "baseVal", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false,
+				ty: bir.IrTypes.IrType.TFn([], i32),
+				kind: IrFieldKind.IFKMethod({
+					args: [thisVar], retTy: i32,
+					body: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(41)), i32),
+					span: sp, resultEscape: bir.IrTypes.ResultEscapeKind.REValueResult
+				}),
+				init: null, declOrder: 1, span: sp
+			}],
+			statics: [],
+			declOrder: 1, span: sp
+		};
+		var childThisVar:IrVar = {id: 5, name: "this", ty: bir.IrTypes.IrType.TClass("app.Child", []), isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var childCls:IrClassDecl = {
+			typeId: 62, fullName: "app.Child", pack: ["app"], name: "Child",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRPlainClass,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKNormal,
+			typeParams: [], superClass: bir.IrTypes.IrType.TClass("app.Base", []), interfaces: [],
+			ctor: {
+				name: "new", meta: [], isPublic: true, isStatic: false, isFinal: false, isInline: false, isOverride: false, isExtern: false,
+				ty: bir.IrTypes.IrType.TFn([], bir.IrTypes.IrType.TVoid),
+				kind: IrFieldKind.IFKMethod({
+					args: [childThisVar], retTy: bir.IrTypes.IrType.TVoid,
+					body: mk(bir.IrAst.IrExprKind.EBlock([]), bir.IrTypes.IrType.TVoid),
+					span: sp, resultEscape: bir.IrTypes.ResultEscapeKind.REValueResult
+				}),
+				init: null, declOrder: 0, span: sp
+			},
+			fields: [], statics: [],
+			declOrder: 2, span: sp
+		};
+		var cVar:IrVar = {id: 4, name: "c", ty: bir.IrTypes.IrType.TClass("app.Child", []), isMutable: false, isInout: false, isCaptured: false, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead, span: sp};
+		var callStatic = mk(bir.IrAst.IrExprKind.ECall(
+			mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("Helper"), bir.IrTypes.IrType.TTypeRef(bir.IrTypes.IrType.TClass("Helper", []))), "add", true), bir.IrTypes.IrType.TFn([{name: "a", ty: i32, isOptional: false}, {name: "b", ty: i32, isOptional: false}], i32)),
+			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(20)), i32)]
+		), i32);
+		var callInherited = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(cVar, mk(bir.IrAst.IrExprKind.ENew("app.Child", [], []), bir.IrTypes.IrType.TClass("app.Child", []))), bir.IrTypes.IrType.TVoid),
+			mk(bir.IrAst.IrExprKind.ECall(
+				mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ELocal(cVar), bir.IrTypes.IrType.TClass("app.Child", [])), "baseVal", false), bir.IrTypes.IrType.TFn([], i32)),
+				[]
+			), i32)
+		]), i32);
+		var callerCls:IrClassDecl = {
+			typeId: 63, fullName: "app.Caller", pack: ["app"], name: "Caller",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkRmTestField("callStatic", callStatic, i32, 0),
+				mkRmTestField("callInherited", callInherited, i32, 1)
+			],
+			declOrder: 3, span: sp
+		};
+
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [
+				{name: "other", fileIdx: 0, filePath: "other.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(helperCls)], dataTables: [], span: sp},
+				{name: "app", fileIdx: 1, filePath: "app.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(baseCls), bir.IrAst.IrTypeDecl.IDClass(childCls), bir.IrAst.IrTypeDecl.IDClass(callerCls)], dataTables: [], span: sp}
+			],
+			mainModule: "app", mainType: "app.Caller"
+		};
+		switch (BirToBbc.emit(prog, {skipVerify: true})) {
+			case Err(e):
+				assertTrue("rm25d cross-module/inherit emit", false, e.code + ": " + e.message);
+			case Ok(r):
+				var rs = execVmWithHeap("rm25d callStatic", r.bytes, "app.Caller.callStatic", []);
+				assertTrue("rm25d cross-module Helper.add(10,20) == 30", rs.errCode == null && rs.slot != null && rs.slot.tag == VmMemory.TAG_I32 && rs.slot.lo == 30, "err=" + rs.errMsg);
+				var ri = execVmWithHeap("rm25d callInherited", r.bytes, "app.Caller.callInherited", []);
+				assertTrue("rm25d inherited Child.baseVal() == 41", ri.errCode == null && ri.slot != null && ri.slot.tag == VmMemory.TAG_I32 && ri.slot.lo == 41, "err=" + ri.errMsg);
+		}
+
+		// 3. Unknown ETypeExpr must fail with UNRESOLVED_CALLEE (not OP_CONST_STRING)
+		var badTypeExprCls:IrClassDecl = {
+			typeId: 64, fullName: "app.BadTy", pack: ["app"], name: "BadTy",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.ETypeExpr("NoSuch.Type"), bir.IrTypes.IrType.TString), bir.IrTypes.IrType.TString, 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "app", fileIdx: 0, filePath: "bad.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badTypeExprCls)], dataTables: [], span: sp}], mainModule: "app", mainType: "app.BadTy"}, {skipVerify: true})) {
+			case Ok(_):
+				assertTrue("rm25d unknown ETypeExpr rejected", false, "expected UNRESOLVED_CALLEE");
+			case Err(e):
+				assertTrue("rm25d unknown ETypeExpr rejected", e.code == "UNRESOLVED_CALLEE", e.code + ": " + e.message);
+		}
+
+		// 4. Unknown static field Foo.BAR must fail with UNRESOLVED_CALLEE (not OP_CONST_STRING)
+		var badStaticCls:IrClassDecl = {
+			typeId: 65, fullName: "app.BadStatic", pack: ["app"], name: "BadStatic",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("Foo"), bir.IrTypes.IrType.TTypeRef(bir.IrTypes.IrType.TClass("Foo", []))), "BAR", true), bir.IrTypes.IrType.TString), bir.IrTypes.IrType.TString, 0)],
+			declOrder: 0, span: sp
+		};
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "app", fileIdx: 0, filePath: "bad_static.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badStaticCls)], dataTables: [], span: sp}], mainModule: "app", mainType: "app.BadStatic"}, {skipVerify: true})) {
+			case Ok(_):
+				assertTrue("rm25d unknown Foo.BAR rejected", false, "expected UNRESOLVED_CALLEE");
+			case Err(e):
+				assertTrue("rm25d unknown Foo.BAR rejected", e.code == "UNRESOLVED_CALLEE", e.code + ": " + e.message);
+		}
+	}
+
 	public static function main():Void {
 		testPositiveCases();
 		testVmExecution();
@@ -2037,7 +2333,9 @@ pub fn mutate(start: Int) -> Int {
 		testRm25aFloatAndDecimal128();
 		testRm25bNumericCasts();
 		testRm25cArrayNewAndTypedArray();
+		testRm25dStaticQualifiedAndInheritance();
 		testRm25eTryThrow();
+		testRm20PerceusDropAndMove();
 		testNegativeCases();
 		testWu22IsolationAndDigests();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");

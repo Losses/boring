@@ -72,7 +72,7 @@ class VmExecCtrl {
 		if (mod == null || fnIdx < 0) {
 			return null;
 		}
-		var byIdx = mod.fnByIdx;
+		var byIdx:Null<Array<Null<FlatFunction>>> = mod.fnByIdx != null ? mod.fnByIdx : null;
 		if (byIdx != null) {
 			if (fnIdx < byIdx.length) {
 				var cached = byIdx[fnIdx];

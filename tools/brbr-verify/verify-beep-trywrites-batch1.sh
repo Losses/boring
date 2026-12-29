@@ -63,22 +63,24 @@ if [ ! -x "$TSC" ]; then
   TSC="tsc"
 fi
 
-echo "=== [1/4] Building beep TS bundle via typer + brbr ==="
-if [ ! -f "$TMPDIR/beep-ts/beep/SyncTrywriteBatch1Test.ts" ]; then
-  bun out/typer/run_cli.ts \
-    --cp packages/bir/src \
-    --cp packages/beep/src \
-    --include-dir samples \
-    --packages bir,beep \
-    --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
-    --stats
-  node out/brbr/brbr.js \
-    --bir "$TMPDIR/beep.bir.jsonl" \
-    --target ts \
-    --out-dir "$TMPDIR/beep-ts" \
-    -D runtime-import=./runtime \
-    -D runtime-emit=.
-fi
+echo "=== [1/4] Building fresh Stage-0 typer + brbr and beep TS bundle ==="
+mkdir -p "$TMPDIR/typer" "$TMPDIR/brbr"
+haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js "$TMPDIR/typer/typer-cli.js"
+cp packages/typer/run_cli.ts "$TMPDIR/typer/run_cli.ts"
+haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/brbr/brbr.js"
+bun "$TMPDIR/typer/run_cli.ts" \
+  --cp packages/bir/src \
+  --cp packages/beep/src \
+  --include-dir samples \
+  --packages bir,beep \
+  --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
+  --stats
+node "$TMPDIR/brbr/brbr.js" \
+  --bir "$TMPDIR/beep.bir.jsonl" \
+  --target ts \
+  --out-dir "$TMPDIR/beep-ts" \
+  -D runtime-import=./runtime \
+  -D runtime-emit=.
 
 echo "=== [2/4] Running SyncTrywriteBatch1Test (BeepVM 8/8 + emit BIR) ==="
 cat > "$TMPDIR/run_sync.ts" << EOF
@@ -114,7 +116,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   # TS
   ts_out="$TMPDIR/gen/ts/$stem"
   mkdir -p "$ts_out"
-  if node out/brbr/brbr.js --bir "$bir" --target ts --out-dir "$ts_out" -D runtime-import=./runtime -D runtime-emit=. >/dev/null 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target ts --out-dir "$ts_out" -D runtime-import=./runtime -D runtime-emit=. >/dev/null 2>&1; then
     if [ "$stem" = "36-third-party-adapter" ]; then
       cat > "$ts_out/_host_36.ts" << 'EOF'
 import type { Bytes } from "./runtime.ts";
@@ -151,7 +153,7 @@ EOF
   # Kotlin
   kt_out="$TMPDIR/gen/kotlin/$stem"
   mkdir -p "$kt_out"
-  if node out/brbr/brbr.js --bir "$bir" --target kotlin --out-dir "$kt_out" -D runtime-import=boring.runtime -D runtime-emit=. >/dev/null 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target kotlin --out-dir "$kt_out" -D runtime-import=boring.runtime -D runtime-emit=. >/dev/null 2>&1; then
     if [ "$stem" = "36-third-party-adapter" ]; then
       cat > "$kt_out/Host36.kt" << 'EOF'
 import beep.builtins.*
@@ -176,7 +178,7 @@ EOF
   # Rust
   rs_out="$TMPDIR/gen/rust/$stem"
   mkdir -p "$rs_out"
-  if node out/brbr/brbr.js --bir "$bir" --target rust --out-dir "$rs_out" -D "package-name=$pkg" >"$TMPDIR/rs_gen_${stem}.log" 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target rust --out-dir "$rs_out" -D "package-name=$pkg" >"$TMPDIR/rs_gen_${stem}.log" 2>&1; then
     if [ "$stem" = "36-third-party-adapter" ]; then
       cat >> "$rs_out/src/tw_36_third_party_adapter.rs" << 'EOF'
 
@@ -201,7 +203,7 @@ EOF
   # Swift
   sw_out="$TMPDIR/gen/swift/$stem"
   mkdir -p "$sw_out"
-  if node out/brbr/brbr.js --bir "$bir" --target swift --out-dir "$sw_out" >/dev/null 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target swift --out-dir "$sw_out" >/dev/null 2>&1; then
     if [ "$stem" = "36-third-party-adapter" ]; then
       cat > "$sw_out/Host36.swift" << 'EOF'
 public enum Tw_36_third_party_adapter {
@@ -225,7 +227,7 @@ EOF
   # Dart
   dt_out="$TMPDIR/gen/dart/$stem"
   mkdir -p "$dt_out"
-  if node out/brbr/brbr.js --bir "$bir" --target dart --out-dir "$dt_out" -D runtime-import=./runtime -D runtime-emit=. >/dev/null 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target dart --out-dir "$dt_out" -D runtime-import=./runtime -D runtime-emit=. >/dev/null 2>&1; then
     if [ "$stem" = "36-third-party-adapter" ]; then
       cat >> "$dt_out/lib/tw_36_third_party_adapter.dart" << 'EOF'
 

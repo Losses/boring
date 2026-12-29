@@ -474,15 +474,15 @@ class TyperSymbols {
 			decls.push(mkBuiltinRecord("Float64Array", [], sp));
 		} else if (modName == "std.text") {
 			decls.push(mkBuiltinFn("split", [
-				{ attrs: [], isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
-				{ attrs: [], isInout: false, name: "sep", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+				{ isSelf: false, isMut: false, isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
+				{ isSelf: false, isMut: false, isInout: false, name: "sep", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
 			], TyNamed(["Array"], [TyNamed(["String"], [], sp)], sp), sp));
 			decls.push(mkBuiltinFn("isEmpty", [
-				{ attrs: [], isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+				{ isSelf: false, isMut: false, isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
 			], TyNamed(["Bool"], [], sp), sp));
 			decls.push(mkBuiltinFn("stripPrefix", [
-				{ attrs: [], isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
-				{ attrs: [], isInout: false, name: "prefix", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
+				{ isSelf: false, isMut: false, isInout: false, name: "s", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp },
+				{ isSelf: false, isMut: false, isInout: false, name: "prefix", ty: TyNamed(["String"], [], sp), defaultExpr: null, span: sp }
 			], TyNamed(["Option"], [TyNamed(["String"], [], sp)], sp), sp));
 		} else if (modName == "std.sys") {
 			decls.push(mkBuiltinRecord("Fs", [], sp));
@@ -501,16 +501,16 @@ class TyperSymbols {
 		} else if (modName == "std.crypto") {
 			maybeSynthesizeBuiltinModule("std.bytes", table, packageNames, packageDeps, errors);
 			decls.push(mkBuiltinFn("sha256First16", [
-				{ attrs: [], isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
+				{ isSelf: false, isMut: false, isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
 			], TyNamed(["Bytes"], [], sp), sp));
 			decls.push(mkBuiltinFn("sha256First16Pair", [
-				{ attrs: [], isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
-				{ attrs: [], isInout: false, name: "b", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
+				{ isSelf: false, isMut: false, isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
+				{ isSelf: false, isMut: false, isInout: false, name: "b", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
 			], TyNamed(["Bytes"], [], sp), sp));
 			decls.push(mkBuiltinFn("sha256First16Triple", [
-				{ attrs: [], isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
-				{ attrs: [], isInout: false, name: "b", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
-				{ attrs: [], isInout: false, name: "c", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
+				{ isSelf: false, isMut: false, isInout: false, name: "a", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
+				{ isSelf: false, isMut: false, isInout: false, name: "b", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp },
+				{ isSelf: false, isMut: false, isInout: false, name: "c", ty: TyNamed(["BytesView"], [], sp), defaultExpr: null, span: sp }
 			], TyNamed(["Bytes"], [], sp), sp));
 		} else if (modName == "beep.vm") {
 			decls.push(mkBuiltinRecord("BeepVm", [], sp));

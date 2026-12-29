@@ -3505,10 +3505,41 @@ class Typer implements TypeHierarchy {
 		}
 	}
 
+	function isEnumCtorOf(e:Expr, enumFull:String):Bool {
+		var en = this.enumsByName.get(enumFull);
+		if (en == null) {
+			return false;
+		}
+		return switch (e.kind) {
+			case EIdent(name):
+				PatternChecker.findEnumCtor(en, name) != null;
+			case ECall(callee, _):
+				switch (callee.kind) {
+					case EIdent(name): PatternChecker.findEnumCtor(en, name) != null;
+					case _: false;
+				}
+			case EBlock(stmts):
+				stmts.length > 0 && isEnumCtorOf(stmts[stmts.length - 1], enumFull);
+			case EIf(_, _, elseB):
+				elseB != null && isEnumCtorOf(elseB, enumFull);
+			case _: false;
+		};
+	}
+
 	function inferIf(cond:Expr, thenBranch:Expr, elseBranch:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
 		var tc = normalizeBoolCond(inferExpr(cond, Ty.TyBool));
 		var tt = inferExpr(thenBranch, expected);
-		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, expected) : null;
+		var elseExpected:Null<Ty> = expected;
+		if (elseExpected == null && elseBranch != null) {
+			switch (TyUtil.follow(tt.ty)) {
+				case TyEnum(enumFull, _):
+					if (isEnumCtorOf(elseBranch, enumFull)) {
+						elseExpected = tt.ty;
+					}
+				case _:
+			}
+		}
+		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, elseExpected) : null;
 		var resTy = te != null ? coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty)) : Ty.TyVoid;
 		return mkExpr(TypedExprKind.TIf(tc, tt, te), resTy, sp);
 	}
@@ -4894,6 +4925,12 @@ class Typer implements TypeHierarchy {
 				return mkExpr(TypedExprKind.TField(typeExpr, name, true), stat.ty, sp);
 			}
 		}
+		if (expected != null) {
+			var expectedCtorFirst = resolveExpectedEnumCtor(name, expected, sp);
+			if (expectedCtorFirst != null) {
+				return expectedCtorFirst;
+			}
+		}
 		var imps = this.scope.currentImports;
 		if (imps != null) {
 			var enumFull = imps.localEnumCtors.get(name);
@@ -6004,7 +6041,11 @@ class Typer implements TypeHierarchy {
 				EThrow(_), ELocalVar(_, _, _, _), EFunction(_, _, _, _, _),
 				ECast(_, _), ETypeCheck(_, _), EUntyped(_), EMeta(_, _):
 		}
-		var tCallee = preTypedCallee != null ? preTypedCallee : inferExpr(callee, null);
+		var calleeExpected:Null<Ty> = switch (callee.kind) {
+			case EIdent(_): expected;
+			case _: null;
+		};
+		var tCallee = preTypedCallee != null ? preTypedCallee : inferExpr(callee, calleeExpected);
 		var resolvedEnumCallee:Null<TypedExpr> = null;
 		switch (tCallee.kind) {
 			case TTypeExpr(name):
@@ -6675,6 +6716,11 @@ class Typer implements TypeHierarchy {
 				Unifier.isNullType(tl.ty) ? tl.ty : Ty.TyNull(tl.ty);
 			case BOEq, BONe if (isEnumOrNullEnumTy(tl.ty)):
 				tl.ty;
+			case BOAssign if (!isUnresolvedMono(tl.ty)):
+				switch (rhs.kind) {
+					case EObject(_): tl.ty;
+					case _: null;
+				}
 			case _: null;
 		};
 		var tr = inferExpr(rhs, rhsExpected);
@@ -7463,7 +7509,7 @@ class Typer implements TypeHierarchy {
 		return res;
 	}
 
-	static function defaultArgSpecOfExpr(e:TypedExpr):Null<String> {
+	function defaultArgSpecOfExpr(e:TypedExpr):Null<String> {
 		return switch (e.kind) {
 			case TConst(c):
 				switch (c) {
@@ -7484,12 +7530,22 @@ class Typer implements TypeHierarchy {
 						};
 					case _: null;
 				};
-			case TField(_, fieldName, true):
+			case TField(target, fieldName, true):
 				switch (TyUtil.follow(e.ty)) {
 					case TyEnum(enumFullName, _):
 						"enum:" + enumFullName + "." + fieldName;
 					case _:
-						null;
+						switch (target.kind) {
+							case TTypeExpr(clsFullName):
+								var statField = lookupClassField(clsFullName, fieldName, true);
+								if (statField != null && (statField.isInline || statField.isFinal) && statField.init != null) {
+									defaultArgSpecOfExpr(statField.init);
+								} else {
+									null;
+								}
+							case _:
+								null;
+						}
 				};
 			case _: null;
 		};

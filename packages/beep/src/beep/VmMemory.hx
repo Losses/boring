@@ -483,13 +483,6 @@ class VmPagedMemory {
 			var existing = this.pages[recycled];
 			if (existing == null) {
 				this.pages[recycled] = Bytes.alloc(pageSize);
-			} else {
-				var z = 0;
-				while (z < pageSize) {
-					existing.set(z, 0);
-					z = z + 1;
-				}
-				this.pages[recycled] = existing;
 			}
 			this.pageLive[recycled] = true;
 			this.livePageCount = this.livePageCount + 1;

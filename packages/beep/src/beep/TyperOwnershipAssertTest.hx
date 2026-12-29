@@ -8,6 +8,7 @@ import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperOwnership;
+import beep.TyperTraits.VTableLayout;
 
 /**
  * Pure Boring assertion suite for TyperOwnership (WU-16):

@@ -115,7 +115,7 @@ class BirVerifyMetaTest {
 			passed = passed + 1;
 		} else {
 			failed = failed + 1;
-			Sys.println("FAIL " + label + ": " + detail);
+			std.Console.log("FAIL " + label + ": " + detail);
 		}
 	}
 
@@ -227,7 +227,7 @@ class BirVerifyMetaTest {
 			case Err(msg): check("match_variant_schema_rejects_short_params", msg.indexOf("RB02") >= 0, msg);
 		}
 
-		Sys.println("BirVerifyMetaTest: passed=" + Std.string(passed) + " failed=" + Std.string(failed));
-		if (failed > 0) Sys.exit(1);
+		std.Console.log("BirVerifyMetaTest: passed=" + Std.string(passed) + " failed=" + Std.string(failed));
+		if (failed > 0) std.Process.exit(1);
 	}
 }

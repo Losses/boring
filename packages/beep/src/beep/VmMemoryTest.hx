@@ -530,12 +530,47 @@ class VmMemoryTest {
 		assertTrue(mem.pages[p2] != null, "RM-34a backing Bytes reallocated on reuse");
 	}
 
+	static function testRm36AllocPageSkipsFullZeroLoop():Void {
+		var cfg = VmMemory.defaultConfig();
+		cfg.maxPages = 4;
+		cfg.maxIslandPages = 4;
+		var vcfg = switch (VmMemory.validateConfig(cfg)) {
+			case Ok(v): v;
+			case Err(e):
+				assertTrue(false, "RM-36 validate cfg: " + e.message);
+				return;
+		};
+		var mem = new VmPagedMemory(vcfg);
+		var p = switch (mem.allocPage()) {
+			case Ok(id): id;
+			case Err(e):
+				assertTrue(false, "RM-36 allocPage: " + e.message);
+				return;
+		};
+		assertTrue(switch (mem.freePage(p)) { case Ok(v): v; case Err(_): false; }, "RM-36 freePage succeeds");
+		// Simulate a retained non-null backing buffer with sentinel bytes
+		var sentinel = Bytes.alloc(vcfg.config.pageSize);
+		sentinel.set(0, 0x5A);
+		sentinel.set(vcfg.config.pageSize - 1, 0x3C);
+		mem.pages[p] = sentinel;
+		var pRec = switch (mem.allocPage()) {
+			case Ok(id): id;
+			case Err(_): -1;
+		};
+		assertTrue(pRec == p, "RM-36 allocPage reuses freed page id");
+		var b0 = mem.readU8(pRec, 0);
+		var bEnd = mem.readU8(pRec, vcfg.config.pageSize - 1);
+		assertTrue(switch (b0) { case Ok(v): v == 0x5A; case Err(_): false; }, "RM-36 allocPage does not full-zero retained buffer start");
+		assertTrue(switch (bEnd) { case Ok(v): v == 0x3C; case Err(_): false; }, "RM-36 allocPage does not full-zero retained buffer end");
+	}
+
 	public static function main():Void {
 		testConfigValidation();
 		testHeapRefEncoding();
 		testPagedLinearMemory();
 		testL1UnboxedSlots();
 		testRm34aFreePageReleasesBytes();
+		testRm36AllocPageSkipsFullZeroLoop();
 
 		Console.log("VmMemoryTest SUMMARY: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

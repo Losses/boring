@@ -211,6 +211,7 @@ class BirToBbc {
 	var currentFilePath:String;
 	var dataTables:Array<IrDataTable>;
 	var fnIndexByName:HashMap<String, Int>;
+	var fnIndexKeys:Array<String>;
 	var instanceFnSet:HashMap<String, Bool>;
 	var currentClass:Null<IrClassDecl>;
 	var currentFnHasImplicitThis:Bool;
@@ -218,6 +219,8 @@ class BirToBbc {
 	var classByName:HashMap<String, IrClassDecl>;
 	var ifaceByName:HashMap<String, IrClassDecl>;
 	var enumCtorTagByName:HashMap<String, Int>;
+	var staticFieldInitByName:HashMap<String, IrExpr>;
+	var staticInitInProgress:HashMap<String, Bool>;
 	var nextFnPreIdx:Int;
 	var nextTempVarId:Int;
 	var ifaceTypeIdxByName:HashMap<String, Int>;
@@ -262,6 +265,7 @@ class BirToBbc {
 		this.currentFilePath = "";
 		this.dataTables = [];
 		this.fnIndexByName = new HashMap<String, Int>();
+		this.fnIndexKeys = [];
 		this.instanceFnSet = new HashMap<String, Bool>();
 		this.currentClass = null;
 		this.currentFnHasImplicitThis = false;
@@ -269,6 +273,8 @@ class BirToBbc {
 		this.classByName = new HashMap<String, IrClassDecl>();
 		this.ifaceByName = new HashMap<String, IrClassDecl>();
 		this.enumCtorTagByName = new HashMap<String, Int>();
+		this.staticFieldInitByName = new HashMap<String, IrExpr>();
+		this.staticInitInProgress = new HashMap<String, Bool>();
 		this.nextFnPreIdx = 0;
 		this.nextTempVarId = -100000;
 		this.ifaceTypeIdxByName = new HashMap<String, Int>();
@@ -409,6 +415,7 @@ class BirToBbc {
 								instanceFnSet.set(ctorFull, true);
 								if (!fnIndexByName.exists(ctorFull)) {
 									fnIndexByName.set(ctorFull, nextFnPreIdx);
+									fnIndexKeys.push(ctorFull);
 									nextFnPreIdx = nextFnPreIdx + 1;
 								}
 							case IFKVar(_, _):
@@ -423,6 +430,7 @@ class BirToBbc {
 								instanceFnSet.set(full, true);
 								if (!fnIndexByName.exists(full)) {
 									fnIndexByName.set(full, nextFnPreIdx);
+									fnIndexKeys.push(full);
 									nextFnPreIdx = nextFnPreIdx + 1;
 								}
 							case IFKVar(_, _):
@@ -437,9 +445,14 @@ class BirToBbc {
 								var full = cls.fullName + "." + sf.name;
 								if (!fnIndexByName.exists(full)) {
 									fnIndexByName.set(full, nextFnPreIdx);
+									fnIndexKeys.push(full);
 									nextFnPreIdx = nextFnPreIdx + 1;
 								}
 							case IFKVar(_, _):
+								if (sf.init != null) {
+									var sfInit:IrExpr = sf.init;
+									staticFieldInitByName.set(cls.fullName + "." + sf.name, sfInit);
+								}
 						}
 						si = si + 1;
 					}
@@ -458,6 +471,7 @@ class BirToBbc {
 								var full = iface.fullName + "." + f.name;
 								if (!fnIndexByName.exists(full)) {
 									fnIndexByName.set(full, nextFnPreIdx);
+									fnIndexKeys.push(full);
 									nextFnPreIdx = nextFnPreIdx + 1;
 								}
 							case IFKVar(_, _):
@@ -848,9 +862,29 @@ class BirToBbc {
 								cbU32LE(code, eTagNN & 0xFFFF);
 								handledUnitVariant = true;
 							} else {
-								cbByte(code, BbcWriter.OP_CONST_STRING);
-								cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, qualName));
-								handledUnitVariant = true;
+								var resolvedStatic = resolveQualifiedFn(fullName, fieldName);
+								if (resolvedStatic != null) {
+									var sIdx:Int = resolvedStatic.idx;
+									cbByte(code, BbcWriter.OP_LAMBDA);
+									cbByte(code, BbcWriter.LAMBDA_FN_REF);
+									cbU32LE(code, sIdx);
+									handledUnitVariant = true;
+								} else {
+									var staticInit = staticFieldInitByName.get(qualName);
+									if (staticInit != null) {
+										if (staticInitInProgress.exists(qualName)) {
+											setError("CYCLIC_STATIC_INIT", "cyclic static field initialization: " + qualName, expr.span);
+											return;
+										}
+										staticInitInProgress.set(qualName, true);
+										lowerExpr(staticInit, code, allocSlot, loopDepth);
+										staticInitInProgress.remove(qualName);
+										handledUnitVariant = true;
+									} else {
+										setError("UNRESOLVED_CALLEE", "unresolved static field or variant: " + qualName, expr.span);
+										return;
+									}
+								}
 							}
 						}
 					case _:
@@ -862,8 +896,15 @@ class BirToBbc {
 					cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fieldName));
 				}
 			case ETypeExpr(fullName):
-				cbByte(code, BbcWriter.OP_CONST_STRING);
-				cbU32LE(code, internBodyString(BbcWriter.CONST_STRING, fullName));
+				var resolvedTyFn = resolveTypeExprFn(fullName);
+				if (resolvedTyFn != null) {
+					var fnIdx:Int = resolvedTyFn;
+					cbByte(code, BbcWriter.OP_LAMBDA);
+					cbByte(code, BbcWriter.LAMBDA_FN_REF);
+					cbU32LE(code, fnIdx);
+				} else {
+					setError("UNRESOLVED_CALLEE", "unresolved type expression: " + fullName, expr.span);
+				}
 			case EArray(target, index):
 				lowerExpr(target, code, allocSlot, loopDepth);
 				lowerExpr(index, code, allocSlot, loopDepth);
@@ -2058,7 +2099,12 @@ class BirToBbc {
 							cbU32LE(code, elems.length);
 						case _:
 							var hostId = internPool(qualName);
-							lowerExpr(recv, code, allocSlot, loopDepth);
+							switch (recv.kind) {
+								case ETypeExpr(_):
+									cbByte(code, BbcWriter.OP_CONST_UNIT);
+								case _:
+									lowerExpr(recv, code, allocSlot, loopDepth);
+							}
 							lowerExpr(args[0], code, allocSlot, loopDepth);
 							cbByte(code, BbcWriter.OP_CONST_I32);
 							cbU32LE(code, hostId);
@@ -2081,7 +2127,12 @@ class BirToBbc {
 				if (fieldName == "of" && typedArrayName != null && !fnIndexByName.exists(qualName)) {
 					var typedHostName = typedArrayName + ".of";
 					var hostId = internPool(typedHostName);
-					lowerExpr(recv, code, allocSlot, loopDepth);
+					switch (recv.kind) {
+						case ETypeExpr(_):
+							cbByte(code, BbcWriter.OP_CONST_UNIT);
+						case _:
+							lowerExpr(recv, code, allocSlot, loopDepth);
+					}
 					var oai = 0;
 					while (oai < args.length) {
 						lowerExpr(args[oai], code, allocSlot, loopDepth);
@@ -2119,7 +2170,12 @@ class BirToBbc {
 				}
 				if (isSymbolTableHostCall(recv, recvName, fieldName, qualName) && !fnIndexByName.exists(qualName)) {
 					var hostId = internPool(qualName);
-					lowerExpr(recv, code, allocSlot, loopDepth);
+					switch (recv.kind) {
+						case ETypeExpr(_) | EField({ kind: ETypeExpr(_) }, _, _):
+							cbByte(code, BbcWriter.OP_CONST_UNIT);
+						case _:
+							lowerExpr(recv, code, allocSlot, loopDepth);
+					}
 					var bai = 0;
 					while (bai < args.length) {
 						lowerExpr(args[bai], code, allocSlot, loopDepth);
@@ -2163,34 +2219,42 @@ class BirToBbc {
 		switch (callee.kind) {
 			case EField(recv, fieldName, _):
 				var isSuperRecv = switch (recv.kind) { case EConst(ICSuper): true; case _: false; };
-				var recvName:Null<String> = if (isSuperRecv) {
+				var recvName:Null<String> = null;
+				if (isSuperRecv) {
 					if (currentClass != null && currentClass.superClass != null) {
-						switch (currentClass.superClass) {
+						recvName = switch (currentClass.superClass) {
 							case TClass(sn, _): sn;
 							case _: null;
-						}
+						};
 					} else {
 						setError("INVALID_SUPER", "super method call without base class: " + fieldName, span);
 						return;
 					}
 				} else {
-					resolveReceiverTypeName(recv);
-				};
+					recvName = resolveReceiverTypeName(recv);
+				}
 				preResolvedRecvName = recvName;
 				if (recvName != null) {
 					var rn:String = recvName;
-					var qualKey = rn + "." + fieldName;
-					preResolvedFnIdx = fnIndexByName.get(qualKey);
-					if (preResolvedFnIdx != null && instanceFnSet.exists(qualKey)) {
-						pushRecvFirst = true;
-						preResolvedRecv = recv;
-						callArgCount = args.length + 1;
+					var resolved = resolveQualifiedFn(rn, fieldName);
+					if (resolved != null) {
+						preResolvedFnIdx = resolved.idx;
+						if (instanceFnSet.exists(resolved.key)) {
+							pushRecvFirst = true;
+							preResolvedRecv = recv;
+							callArgCount = args.length + 1;
+						}
 					}
 				}
 			case _:
 		}
 		if (pushRecvFirst && preResolvedRecv != null) {
-			lowerExpr(preResolvedRecv, code, allocSlot, loopDepth);
+			switch (preResolvedRecv.kind) {
+				case ETypeExpr(_):
+					cbByte(code, BbcWriter.OP_CONST_UNIT);
+				case _:
+					lowerExpr(preResolvedRecv, code, allocSlot, loopDepth);
+			}
 		}
 		var ai = 0;
 		while (ai < args.length) {
@@ -2220,7 +2284,7 @@ class BirToBbc {
 				cbByte(code, BbcWriter.OP_LOCAL_GET);
 				cbU32LE(code, allocSlot(v.id));
 			case ETypeExpr(fullName):
-				var looked = fnIndexByName.get(fullName);
+				var looked = resolveTypeExprFn(fullName);
 				if (looked == null) {
 					setError("UNRESOLVED_CALLEE", "unresolved callee: " + fullName, span);
 					return;
@@ -2237,6 +2301,51 @@ class BirToBbc {
 		cbByte(code, callKind);
 		cbU32LE(code, callArgCount);
 		cbU32LE(code, 0);
+	}
+
+	function resolveQualifiedFn(recvName:String, fieldName:String):Null<{ idx:Int, key:String }> {
+		var visited = new HashMap<String, Bool>();
+		var cur:Null<String> = recvName;
+		while (cur != null && !visited.exists(cur)) {
+			var curName:String = cur;
+			visited.set(curName, true);
+			var qualKey = curName + "." + fieldName;
+			var found = fnIndexByName.get(qualKey);
+			if (found != null) {
+				return { idx: found, key: qualKey };
+			}
+			var cls = classByName.get(curName);
+			if (cls != null && cls.superClass != null) {
+				cur = switch (cls.superClass) {
+					case TClass(sn, _): sn;
+					case _: null;
+				};
+			} else {
+				cur = null;
+			}
+		}
+		var dotSuffix = "." + recvName + "." + fieldName;
+		for (k in fnIndexKeys) {
+			if (k.length > dotSuffix.length && k.substr(k.length - dotSuffix.length) == dotSuffix) {
+				var fIdx = fnIndexByName.get(k);
+				if (fIdx != null) {
+					return { idx: fIdx, key: k };
+				}
+			}
+		}
+		return null;
+	}
+
+	function resolveTypeExprFn(fullName:String):Null<Int> {
+		var looked = fnIndexByName.get(fullName);
+		if (looked != null) return looked;
+		var dotSuffix = "." + fullName;
+		for (k in fnIndexKeys) {
+			if (k.length > dotSuffix.length && k.substr(k.length - dotSuffix.length) == dotSuffix) {
+				return fnIndexByName.get(k);
+			}
+		}
+		return null;
 	}
 
 	function lowerIf(cond:IrExpr, thenBranch:IrExpr, elseBranch:Null<IrExpr>, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
@@ -2856,7 +2965,7 @@ class BirToBbc {
 		return name == "Int64" || name == "std.Int64" || name == "beep.Int64" || name == "i64";
 	}
 
-	function lowerTry(body:IrExpr, catches:Array<IrCatch>, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
+	function lowerTry(body:IrExpr, catches:Array<bir.IrAst.IrCatch>, code:BbCodeBuf, allocSlot:Int->Int, loopDepth:Int):Void {
 		if (catches.length == 0) {
 			lowerExpr(body, code, allocSlot, loopDepth);
 			return;

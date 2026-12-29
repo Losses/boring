@@ -7,6 +7,7 @@ import std.Result;
 import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
+import beep.TyperTraits.VTableLayout;
 import beep.TyperNumerics;
 import beep.TypeVm;
 import beep.TypeVmBridge.ComptimeEvalCache;
@@ -1085,16 +1086,16 @@ class TyperAssertTest {
 		var f = "rm12_alias.beep";
 		var s = sp(f);
 		var mA = mkMod(["modA"], [], [
-			DTypeAlias({ attrs: [], isPublic: true, name: "AliasInt", typeParams: [], target: TyNamed(["Int"], [], s), span: s }),
-			DTypeAlias({ attrs: [], isPublic: true, name: "AliasChain", typeParams: [], target: TyNamed(["AliasInt"], [], s), span: s }),
-			DTypeAlias({ attrs: [], isPublic: true, name: "AliasFn", typeParams: [], target: TyFn([TyNamed(["Int"], [], s)], TyNamed(["String"], [], s), false, s), span: s }),
-			DTypeAlias({ attrs: [], isPublic: true, name: "Wrap", typeParams: [{ name: "T", bounds: [], defaultType: null, span: s }], target: TyNamed(["Array"], [TyNamed(["T"], [], s)], s), span: s }),
-			DTypeAlias({ attrs: [], isPublic: true, name: "SharedName", typeParams: [], target: TyNamed(["modB", "SharedName"], [], s), span: s }),
-			DTypeAlias({ attrs: [], isPublic: true, name: "CycA", typeParams: [], target: TyNamed(["CycB"], [], s), span: s }),
-			DTypeAlias({ attrs: [], isPublic: true, name: "CycB", typeParams: [], target: TyNamed(["CycA"], [], s), span: s })
+			DTypeAlias({ attrs: [], vis: VPublic, name: "AliasInt", typeParams: [], target: TyNamed(["Int"], [], s), span: s }),
+			DTypeAlias({ attrs: [], vis: VPublic, name: "AliasChain", typeParams: [], target: TyNamed(["AliasInt"], [], s), span: s }),
+			DTypeAlias({ attrs: [], vis: VPublic, name: "AliasFn", typeParams: [], target: TyFn([TyNamed(["Int"], [], s)], TyNamed(["String"], [], s), false, s), span: s }),
+			DTypeAlias({ attrs: [], vis: VPublic, name: "Wrap", typeParams: [{ name: "T", bounds: [], defaultType: null, span: s }], target: TyNamed(["Array"], [TyNamed(["T"], [], s)], s), span: s }),
+			DTypeAlias({ attrs: [], vis: VPublic, name: "SharedName", typeParams: [], target: TyNamed(["modB", "SharedName"], [], s), span: s }),
+			DTypeAlias({ attrs: [], vis: VPublic, name: "CycA", typeParams: [], target: TyNamed(["CycB"], [], s), span: s }),
+			DTypeAlias({ attrs: [], vis: VPublic, name: "CycB", typeParams: [], target: TyNamed(["CycA"], [], s), span: s })
 		]);
 		var mB = mkMod(["modB"], [], [
-			DTypeAlias({ attrs: [], isPublic: true, name: "SharedName", typeParams: [], target: TyNamed(["Bool"], [], s), span: s })
+			DTypeAlias({ attrs: [], vis: VPublic, name: "SharedName", typeParams: [], target: TyNamed(["Bool"], [], s), span: s })
 		]);
 		switch (TyperSymbols.build([mA, mB])) {
 			case Ok(syms):
@@ -1103,38 +1104,38 @@ class TyperAssertTest {
 				if (dmA != null && dmB != null) {
 					var tmA:TypedModule = {
 						moduleName: "modA",
-						file: "rm12a.beep",
+						fns: new HashMap<String, TypedFn>(),
+						fnOrder: [],
+						fnSchemes: new HashMap<String, FnScheme>(),
 						typeSchemes: new HashMap<String, TypeDeclScheme>(),
 						typeOrder: [],
-						fnSchemes: new HashMap<String, FnScheme>(),
-						fnOrder: [],
-						typedFns: [],
 						constTypes: new HashMap<String, BeepType>()
 					};
 					var tmB:TypedModule = {
 						moduleName: "modB",
-						file: "rm12b.beep",
+						fns: new HashMap<String, TypedFn>(),
+						fnOrder: [],
+						fnSchemes: new HashMap<String, FnScheme>(),
 						typeSchemes: new HashMap<String, TypeDeclScheme>(),
 						typeOrder: [],
-						fnSchemes: new HashMap<String, FnScheme>(),
-						fnOrder: [],
-						typedFns: [],
 						constTypes: new HashMap<String, BeepType>()
 					};
 					var mkAlias = function(modName:String, name:String, tps:Array<GenericParamInfo>, target:BeepType):TypeDeclScheme {
 						return {
 							moduleName: modName,
 							name: name,
-							isPublic: true,
+							typeParams: tps,
 							isRecord: false,
 							isEnum: false,
-							isClass: false,
 							isInterface: false,
 							isAlias: true,
+							isHostClass: false,
+							hasCustomImpl: false,
 							aliasTarget: target,
-							typeParams: tps,
 							fields: [],
+							fieldVis: [],
 							variants: [],
+							ifaceMethods: [],
 							span: s
 						};
 					};
@@ -1210,7 +1211,7 @@ class TyperAssertTest {
 	}
 
 	static function testRm15bUnionAndLiteralTypes():Void {
-		var s:Span = { file: "rm15b.beep", line: 1, col: 1, endLine: 1, endCol: 1 };
+		var s:Span = { file: "rm15b.beep", start: 0, end: 0, line: 1, col: 1 };
 		var subst = new HashMap<Int, BeepType>();
 		var litA = BTLitStr("ok");
 		var litB = BTLitStr("err");

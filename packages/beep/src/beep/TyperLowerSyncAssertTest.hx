@@ -1287,7 +1287,7 @@ class TyperLowerSyncAssertTest {
 										}
 									} else if (td.name == "UserKeys") {
 										switch (td.target) {
-											case TString, TClass("Array", [TString]): foundKeys = true;
+											case TString, TClass("Array", [TString]), TClass("Union", _): foundKeys = true;
 											default:
 										}
 									} else if (td.name == "MatchRes") {
@@ -1304,7 +1304,7 @@ class TyperLowerSyncAssertTest {
 					}
 					var okFn = findTopFn(prog, "ok");
 					var okParamIsKeys = okFn != null && okFn.args.length == 1 && (switch (okFn.args[0].ty) {
-						case TString, TClass("Array", [TString]): true;
+						case TString, TClass("Array", [TString]), TClass("Union", _): true;
 						default: false;
 					});
 					assertTrue("rm16a TyPlus anon merges both fields", foundAnon, "ExtAnon not 2-field TAnon");

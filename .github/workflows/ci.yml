@@ -84,6 +84,28 @@ jobs:
         run: nix develop -c bash -c 'bun run check:docs'
       - name: Brbr driver and self-host verification gates
         run: nix develop -c bash -c 'bun install && mkdir -p out/typer && haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js out/typer/typer-cli.js && cp packages/typer/run_cli.ts out/typer/run_cli.ts && haxe packages/driver/driver.hxml && bun test tests/driver/brbr.test.ts && bash tools/brbr-verify/check.sh && bash tools/brbr-verify/verify-selfhost.sh && bash tools/brbr-verify/verify-beep-bir.sh'
+      - name: Haxe 4.3.7 --no-output hard gate (beep.Main, beep.BirToBbc, all *Test.hx)
+        run: |
+          nix develop -c bash -c '
+            set -euo pipefail
+            fail=0
+            pass=0
+            mapfile -t mods < <(find packages/beep/src/beep -maxdepth 1 -name "*Test.hx" | sort | sed "s|packages/beep/src/||; s|/|.|g; s|\.hx$||")
+            for mod in beep.Main beep.BirToBbc "${mods[@]}"; do
+              if haxe -cp packages/beep/src -cp packages/bir/src -cp samples -main "$mod" --no-output; then
+                echo "PASS haxe --no-output $mod"
+                pass=$((pass + 1))
+              else
+                echo "FAIL haxe --no-output $mod" >&2
+                fail=$((fail + 1))
+              fi
+            done
+            echo "Haxe --no-output summary: pass=$pass fail=$fail"
+            test "$fail" -eq 0
+          '
+      - name: Beep trywrites batch verification (batch1 and batch2)
+        continue-on-error: true
+        run: nix develop -c bash -c 'bash tools/brbr-verify/verify-beep-trywrites-batch1.sh && bash tools/brbr-verify/verify-beep-trywrites-batch2.sh'
       - name: Generate all targets
         run: nix develop -c bash -c 'bun install && bun run gen:all && bun run warning:gate'
       - name: Emit invariants

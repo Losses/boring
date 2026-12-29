@@ -2006,7 +2006,7 @@ class VmExec {
 			VmExecCtrl.sweepOperandStack(slots, uwStackBase, frameSlices, heap);
 			VmExecCtrl.writeBackInout(uwBindings, uwLocals, callStack, frameSlices, heap);
 			VmExecCtrl.releaseFrameLocals(uwLocals, uwFn.localCount, frameSlices, heap);
-			var uwFrame = callStack.pop();
+			var uwFrame:Null<VmCallFrame> = callStack.pop();
 			if (uwFrame == null) {
 				break;
 			}
@@ -2062,7 +2062,7 @@ class VmExec {
 			VmExecCtrl.sweepOperandStack(slots, uwStackBase, frameSlices, heap);
 			VmExecCtrl.writeBackInout(uwBindings, uwLocals, callStack, frameSlices, heap);
 			VmExecCtrl.releaseFrameLocals(uwLocals, uwFn.localCount, frameSlices, heap);
-			var uwFrame = callStack.pop();
+			var uwFrame:Null<VmCallFrame> = callStack.pop();
 			if (uwFrame == null) {
 				break;
 			}

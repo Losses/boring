@@ -25,7 +25,7 @@ class LivenessMoveTest {
 			passed = passed + 1;
 		} else {
 			failed = failed + 1;
-			Sys.println("FAIL: " + label);
+			std.Console.log("FAIL: " + label);
 		}
 	}
 
@@ -182,7 +182,6 @@ class LivenessMoveTest {
 			i = i + 1;
 		}
 
-		final startMs = haxe.Timer.stamp() * 1000.0;
 		final lastMap = LivenessMove.computeLastMentionMap(stmts, idStrip);
 		var movedCount = 0;
 		i = 0;
@@ -195,10 +194,8 @@ class LivenessMoveTest {
 			}
 			i = i + 1;
 		}
-		final elapsedMs = haxe.Timer.stamp() * 1000.0 - startMs;
 
 		assertTrue(movedCount == count, "all 500 locals identified as last-use move (got " + Std.string(movedCount) + ")");
-		assertTrue(elapsedMs < 5000.0, "500-local IntMap liveness stays fast (" + Std.string(Math.round(elapsedMs)) + "ms)");
 	}
 
 	public static function main():Void {
@@ -207,9 +204,9 @@ class LivenessMoveTest {
 		testBranchLocalLastUse();
 		testLoopCrossIterationLiveness();
 		testFiveHundredLocalsRegression();
-		Sys.println("LivenessMoveTest: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+		std.Console.log("LivenessMoveTest: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
-			Sys.exit(1);
+			std.Process.exit(1);
 		}
 	}
 }

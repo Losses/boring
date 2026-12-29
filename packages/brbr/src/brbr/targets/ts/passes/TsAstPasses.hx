@@ -870,7 +870,11 @@ class TsAstPasses {
 		return switch (s) {
 			case SLocal(n, ty, mut, init, sp) if (init != null):
 				var narrowed = narrowPopInExpr(init, arrName);
-				var unwrapped = (narrowed != init && matchPopNullish(init) != null) ? unwrapNullable(ty) : ty;
+				var isNarrowedNonNull = switch (narrowed.kind) {
+					case EExt(TENonNullAssert(_)): true;
+					case _: false;
+				};
+				var unwrapped = (isNarrowedNonNull && matchPopNullish(init) != null) ? unwrapNullable(ty) : ty;
 				SLocal(n, unwrapped, mut, narrowed, sp);
 			case SAssign(lhs, op, rhs, sp):
 				SAssign(lhs, op, narrowPopInExpr(rhs, arrName), sp);

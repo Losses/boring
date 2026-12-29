@@ -591,6 +591,103 @@ class VmSlabHeapTest {
 		assertTrue(h2.liveObjects == 0, "RM-35 10k+100k liveObjects == 0 after cleanup");
 	}
 
+	static function scanEmptySlabPagesRef(heap:VmSlabHeap):Int {
+		var count = 0;
+		var i = 0;
+		while (i < heap.pageMeta.length) {
+			var m = heap.pageMeta[i];
+			switch (m.kind) {
+				case PK_SLAB:
+					if (m.usedCount == 0) {
+						count = count + 1;
+					}
+				case PK_FREE:
+				case PK_LARGE_HEAD:
+				case PK_LARGE_CONT:
+			};
+			i = i + 1;
+		}
+		return count;
+	}
+
+	static function testRm36LiveSlotZeroingAndEmptyPageInvariants():Void {
+		// 1. Live-page slot reuse MUST zero old payload bytes (prevent data leak)
+		var cfg = VmMemory.defaultConfig();
+		cfg.shrinkHighWatermark = 0.50;
+		cfg.shrinkLowWatermark = 0.10;
+		cfg.shrinkIdleTicks = 2;
+		cfg.minRetainedPages = 1;
+		var heap = makeHeap(cfg);
+		if (heap == null) return;
+
+		var payloadLen = 24; // fits 32-byte slot (HEADER_SIZE=8 + 24)
+		var r1 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, payloadLen, "rm36 slot1");
+		var dirty = Bytes.alloc(payloadLen);
+		var d = 0;
+		while (d < payloadLen) {
+			dirty.set(d, 0xA5);
+			d = d + 1;
+		}
+		assertTrue(switch (heap.writePayloadBytes(r1, 0, dirty, 0, payloadLen)) { case Ok(b): b; case Err(_): false; }, "rm36 write dirty payload");
+		assertTrue(switch (heap.free(r1)) { case Ok(b): b; case Err(_): false; }, "rm36 free slot1");
+		assertTrue(heap.emptySlabPages == 1, "rm36 emptySlabPages == 1 after freeing only slot");
+		assertTrue(heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 invariant after free");
+
+		var r2 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, payloadLen, "rm36 slot1 reuse");
+		assertTrue(r2 == r1, "rm36 reuses exact same slot on same live page");
+		assertTrue(heap.emptySlabPages == 0, "rm36 emptySlabPages == 0 after reusing empty page");
+		assertTrue(heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 invariant after reuse");
+
+		var readBack = switch (heap.readPayloadBytes(r2, 0, payloadLen)) {
+			case Ok(bs): bs;
+			case Err(e):
+				assertTrue(false, "rm36 read reused slot failed: " + e.message);
+				return;
+		};
+		var allZero = true;
+		var bIdx = 0;
+		while (bIdx < payloadLen) {
+			if (readBack.get(bIdx) != 0) {
+				allZero = false;
+			}
+			bIdx = bIdx + 1;
+		}
+		assertTrue(allZero, "rm36 reused live-page slot payload is completely zeroed");
+
+		// 2. Incremental emptySlabPages invariants across alloc/free/tickShrink
+		var a0 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 8, "rm36 cls0");
+		var a1 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 200, "rm36 cls4");
+		var a2 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 1000, "rm36 cls8");
+		assertTrue(heap.liveSlabPages == 4, "rm36 4 slab pages active");
+		assertTrue(heap.emptySlabPages == 0 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 0 empty across 4 active pages");
+
+		// Allocate a second object in cls4 so freeing only a1 keeps that page non-empty
+		var a1b = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 200, "rm36 cls4b");
+		heap.decRef(a1);
+		assertTrue(heap.emptySlabPages == 0 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 partial free keeps emptySlabPages == 0");
+
+		// Now free a1b, a2, r2 -> 3 empty / 4 managed = 0.75 >= 0.50 high watermark
+		heap.decRef(a1b);
+		heap.decRef(a2);
+		heap.decRef(r2);
+		assertTrue(heap.emptySlabPages == 3 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 3 empty slab pages tracked incrementally");
+		assertTrue(heap.getStats().emptySlabPages == 3, "rm36 getStats matches incremental emptySlabPages");
+
+		// Tick 1: accumulates idleTicks without releasing
+		assertTrue(heap.tickShrink() == 0, "rm36 tick 1 releases 0");
+		assertTrue(heap.emptySlabPages == 3 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 tick 1 preserves emptySlabPages == 3");
+
+		// Tick 2: single-pass releases all 3 empty pages down to minRetainedPages=1
+		var released = heap.tickShrink();
+		assertTrue(released == 3, "rm36 tick 2 releases 3 empty slab pages (got " + released + ")");
+		assertTrue(heap.liveSlabPages == 1, "rm36 1 live slab page remains");
+		assertTrue(heap.emptySlabPages == 0 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 post-shrink emptySlabPages == 0");
+		assertTrue(heap.getStats().emptySlabPages == 0, "rm36 getStats post-shrink emptySlabPages == 0");
+
+		heap.decRef(a0);
+		assertTrue(heap.emptySlabPages == 1 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 final free brings emptySlabPages to 1");
+	}
+
 	public static function main():Void {
 		testSizeClassesAndAlignment();
 		testDualListAndBitmapSignBit();
@@ -601,6 +698,7 @@ class VmSlabHeapTest {
 		testNegativeSafety();
 		testRm34bAndRm34d();
 		testRm35PartialListSwapRemoveAndThroughput();
+		testRm36LiveSlotZeroingAndEmptyPageInvariants();
 
 		Console.log("VmSlabHeapTest: passed=" + passed + " failures=" + failures);
 		if (failures > 0) {

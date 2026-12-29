@@ -16,12 +16,39 @@ if [ ! -x "$TSC" ]; then
   TSC="tsc"
 fi
 
-echo "=== [1/4] Building Stage-0 BrbrCli ==="
-haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/brbr.js"
-echo "Stage-0 BrbrCli built: $TMPDIR/brbr.js"
+echo "=== [1/5] Building Stage-0 typer + BrbrCli ==="
+mkdir -p "$TMPDIR/typer" "$TMPDIR/brbr"
+haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js "$TMPDIR/typer/typer-cli.js"
+cp packages/typer/run_cli.ts "$TMPDIR/typer/run_cli.ts"
+haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/brbr/brbr.js"
+echo "Stage-0 typer built: $TMPDIR/typer/typer-cli.js"
+echo "Stage-0 BrbrCli built: $TMPDIR/brbr/brbr.js"
 
-echo "=== [2/4] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
-bun out/typer/run_cli.ts \
+echo "=== [2/5] Haxe 4.3.7 mandatory --no-output typecheck (beep.Main, beep.BirToBbc, all *Test.hx) ==="
+HAXE_NOOUT_FAIL=0
+HAXE_NOOUT_PASS=0
+mapfile -t BEEP_TEST_MODS < <(find packages/beep/src/beep -maxdepth 1 -name '*Test.hx' | sort | sed 's|packages/beep/src/||; s|/|.|g; s|\.hx$||')
+for mod in beep.Main beep.BirToBbc "${BEEP_TEST_MODS[@]}"; do
+  if [ "$mod" = "beep.BirToBbc" ]; then
+    haxe_cmd=(haxe -cp packages/beep/src -cp packages/bir/src -cp samples "$mod" --no-output)
+  else
+    haxe_cmd=(haxe -cp packages/beep/src -cp packages/bir/src -cp samples -main "$mod" --no-output)
+  fi
+  if "${haxe_cmd[@]}"; then
+    echo "PASS haxe --no-output $mod"
+    HAXE_NOOUT_PASS=$((HAXE_NOOUT_PASS + 1))
+  else
+    echo "FAIL haxe --no-output $mod" >&2
+    HAXE_NOOUT_FAIL=$((HAXE_NOOUT_FAIL + 1))
+  fi
+done
+echo "Haxe --no-output summary: pass=$HAXE_NOOUT_PASS fail=$HAXE_NOOUT_FAIL"
+if [ "$HAXE_NOOUT_FAIL" -ne 0 ]; then
+  exit 1
+fi
+
+echo "=== [3/5] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
+bun "$TMPDIR/typer/run_cli.ts" \
   --cp packages/bir/src \
   --cp packages/typer/src \
   --packages bir,typer \
@@ -29,7 +56,7 @@ bun out/typer/run_cli.ts \
   --emit-bir-jsonl "$TMPDIR/typer.bir.jsonl" \
   --stats
 
-node "$TMPDIR/brbr.js" \
+node "$TMPDIR/brbr/brbr.js" \
   --bir "$TMPDIR/typer.bir.jsonl" \
   --target ts \
   --out-dir "$TMPDIR/typer-ts" \
@@ -55,8 +82,8 @@ TYPER_OUT="$(bun "$TMPDIR/run_typer_tests.ts")"
 echo "$TYPER_OUT"
 echo "$TYPER_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
-echo "=== [3/4] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
-bun out/typer/run_cli.ts \
+echo "=== [4/5] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
+bun "$TMPDIR/typer/run_cli.ts" \
   --cp packages/bir/src \
   --cp packages/beep/src \
   --include-dir samples \
@@ -64,7 +91,7 @@ bun out/typer/run_cli.ts \
   --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
   --stats
 
-node "$TMPDIR/brbr.js" \
+node "$TMPDIR/brbr/brbr.js" \
   --bir "$TMPDIR/beep.bir.jsonl" \
   --target ts \
   --out-dir "$TMPDIR/beep-ts" \

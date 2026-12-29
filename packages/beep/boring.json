@@ -49,6 +49,8 @@
         "beep.TyperEffectsAssertTest",
         "beep.TyperInoutAssertTest",
         "beep.TyperLowerSyncAssertTest",
+        "beep.TyperMono",
+        "beep.TyperMonoAssertTest",
         "beep.TyperNumericsAssertTest",
         "beep.TyperOwnershipAssertTest",
         "beep.TyperRecordsAssertTest",

@@ -1,6 +1,12 @@
 package beep;
 
 import std.HashMap;
+import bir.analysis.OwnershipSummary;
+import bir.analysis.OwnershipSummary.OwnershipSummaryHooks;
+import bir.IrAst.IrClassDecl;
+import bir.IrAst.IrField;
+import bir.IrModule.IrSymtab;
+import bir.IrTypes.IrType;
 import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
@@ -76,9 +82,9 @@ typedef EscapeState = {
  * Pure Beep ownership, L3-in-L2, closure-cycle, CoW container, and `@host class`
  * `Send + Sync` checker (WU-16).
  *
- * Mirrors the `containsCowContainer` / `nonEscapingMut` / escape-analysis semantics
- * of `bir.analysis.OwnershipSummary` without importing `beep.Vm`, `beep.BbcWriter`,
- * `beep.VmExec`, or `beep.TypeVm`.
+ * Delegates CoW container classification directly to `bir.analysis.OwnershipSummary`
+ * via a thin adapter without importing `beep.Vm`, `beep.BbcWriter`, `beep.VmExec`,
+ * or `beep.TypeVm`.
  */
 class TyperOwnership {
 	static inline var MAX_DEPTH:Int = 24;
@@ -102,14 +108,28 @@ class TyperOwnership {
 		return false;
 	}
 
+	static function createOwnershipSummaryAdapter():OwnershipSummary {
+		var hooks:OwnershipSummaryHooks = {
+			isMutableRefParamType: function(_:IrType):Bool { return false; },
+			isStructRefCandidateType: function(_:IrType):Bool { return false; },
+			isNullArrayParamType: function(_:IrType):Bool { return false; },
+			usesHandleIdentity: function(_:IrClassDecl):Bool { return false; },
+			isVirtualOrInterfaceMethod: function(_:IrClassDecl, _:IrField, _:Bool):Bool { return false; },
+			isMutatingTraitMethod: function(_:String):Bool { return false; },
+			isExternField: function(_:IrField):Bool { return false; },
+			interfaceMethodKey: function(ifaceMod:String, clsName:String, fieldName:String):String {
+				return ifaceMod + "." + clsName + "::" + fieldName;
+			}
+		};
+		return new OwnershipSummary(new IrSymtab([], []), hooks);
+	}
+
 	static function isCowContainerName(name:String):Bool {
-		return name == "Array"
-			|| name == "Map"
-			|| name == "Set"
-			|| name == "String"
-			|| name == "Bytes"
-			|| name == "MutArray"
-			|| name == "MutMap";
+		if (name == "String") {
+			return true;
+		}
+		var summary = createOwnershipSummaryAdapter();
+		return summary.containsCowContainer(TClass(name, []));
 	}
 
 	static function isMutContainerName(name:String):Bool {
@@ -994,12 +1014,12 @@ class TyperOwnership {
 
 	static function collectFreeIdentsInExpr(
 		expr:Expr,
-		bound:HashMap<String, Bool>,
+		bound:Array<String>,
 		out:Array<String>
 	):Void {
 		switch (expr) {
 			case EIdent(name, _):
-				if (!bound.exists(name)) {
+				if (bound.indexOf(name) < 0) {
 					if (out.indexOf(name) < 0) out.push(name);
 				}
 			case EField(obj, _, _):
@@ -1048,7 +1068,7 @@ class TyperOwnership {
 					bindPatternNames(arms[i].pattern, pnames);
 					var pi = 0;
 					while (pi < pnames.length) {
-						inner.set(pnames[pi], true);
+						if (inner.indexOf(pnames[pi]) < 0) inner.push(pnames[pi]);
 						pi = pi + 1;
 					}
 					if (arms[i].guard != null) collectFreeIdentsInExpr(arms[i].guard, inner, out);
@@ -1063,7 +1083,7 @@ class TyperOwnership {
 					bindPatternNames(arms[i].pattern, pnames);
 					var pi = 0;
 					while (pi < pnames.length) {
-						inner.set(pnames[pi], true);
+						if (inner.indexOf(pnames[pi]) < 0) inner.push(pnames[pi]);
 						pi = pi + 1;
 					}
 					if (arms[i].guard != null) collectFreeIdentsInExpr(arms[i].guard, inner, out);
@@ -1074,7 +1094,7 @@ class TyperOwnership {
 				var inner = cloneBoolMap(bound);
 				var i = 0;
 				while (i < params.length) {
-					inner.set(params[i].name, true);
+					if (inner.indexOf(params[i].name) < 0) inner.push(params[i].name);
 					i = i + 1;
 				}
 				switch (body) {
@@ -1111,7 +1131,7 @@ class TyperOwnership {
 
 	static function collectFreeIdentsInStmts(
 		stmts:Array<Stmt>,
-		bound:HashMap<String, Bool>,
+		bound:Array<String>,
 		out:Array<String>
 	):Void {
 		var i = 0;
@@ -1123,7 +1143,7 @@ class TyperOwnership {
 					bindPatternNames(pat, pnames);
 					var pi = 0;
 					while (pi < pnames.length) {
-						bound.set(pnames[pi], true);
+						if (bound.indexOf(pnames[pi]) < 0) bound.push(pnames[pi]);
 						pi = pi + 1;
 					}
 					if (elseB != null) {
@@ -1132,7 +1152,7 @@ class TyperOwnership {
 					}
 				case SVar(name, _, init, _):
 					collectFreeIdentsInExpr(init, bound, out);
-					bound.set(name, true);
+					if (bound.indexOf(name) < 0) bound.push(name);
 				case SAssign(target, _, value, _):
 					collectFreeIdentsInExpr(target, bound, out);
 					collectFreeIdentsInExpr(value, bound, out);
@@ -1149,7 +1169,7 @@ class TyperOwnership {
 					bindPatternNames(pat, pnames);
 					var pi = 0;
 					while (pi < pnames.length) {
-						inner.set(pnames[pi], true);
+						if (inner.indexOf(pnames[pi]) < 0) inner.push(pnames[pi]);
 						pi = pi + 1;
 					}
 					collectFreeIdentsInStmts(body, inner, out);
@@ -1169,12 +1189,8 @@ class TyperOwnership {
 		}
 	}
 
-	static function cloneBoolMap(src:HashMap<String, Bool>):HashMap<String, Bool> {
-		var dst = new HashMap<String, Bool>();
-		for (k in src.keys()) {
-			dst.set(k, true);
-		}
-		return dst;
+	static function cloneBoolMap(src:Array<String>):Array<String> {
+		return src.copy();
 	}
 
 	static function isMutContainerInitExpr(expr:Expr):Bool {
@@ -1351,10 +1367,10 @@ class TyperOwnership {
 					markEscaped(esc, name);
 				}
 			case EClosure(params, retTy, _, body, span):
-				var bound = new HashMap<String, Bool>();
+				var bound:Array<String> = [];
 				var pi = 0;
 				while (pi < params.length) {
-					bound.set(params[pi].name, true);
+					if (bound.indexOf(params[pi].name) < 0) bound.push(params[pi].name);
 					if (params[pi].ty != null) {
 						checkL3InL2TypeExpr(params[pi].ty, modName, symbols, report, errors, "closure param " + params[pi].name, params[pi].span);
 					}
@@ -1764,10 +1780,10 @@ class TyperOwnership {
 				}
 			case EClosure(params, _, _, body, cSpan):
 				isClosure = true;
-				var bound = new HashMap<String, Bool>();
+				var bound:Array<String> = [];
 				var pi = 0;
 				while (pi < params.length) {
-					bound.set(params[pi].name, true);
+					if (bound.indexOf(params[pi].name) < 0) bound.push(params[pi].name);
 					pi = pi + 1;
 				}
 				var free:Array<String> = [];
@@ -1905,10 +1921,10 @@ class TyperOwnership {
 									}
 								case EClosure(params, _, _, body, cSpan):
 									if (tb != null && (tb.isClosure || tb.closureTarget != null)) {
-										var bound = new HashMap<String, Bool>();
+										var bound:Array<String> = [];
 										var pi = 0;
 										while (pi < params.length) {
-											bound.set(params[pi].name, true);
+											if (bound.indexOf(params[pi].name) < 0) bound.push(params[pi].name);
 											pi = pi + 1;
 										}
 										var free:Array<String> = [];

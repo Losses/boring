@@ -1367,6 +1367,11 @@ class Parser {
 	}
 
 	function parsePostfix(expr:Expr):Expr {
+		switch (expr.kind) {
+			case EWhile(_, _, false) | EFor(_, _, _) | EBlock(_):
+				return expr;
+			case _:
+		}
 		var cur = expr;
 		while (true) {
 			switch (tokenTag(peekKind())) {

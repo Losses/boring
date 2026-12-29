@@ -33,14 +33,26 @@ if [ "${#RS_FILES[@]}" -eq 0 ]; then
   echo "error: no .rs files emitted" >&2
   exit 1
 fi
-FORBIDDEN_PATTERN='drop_local|move_local|mul_add|unsafe|\.unwrap\(|\.expect\(|OnceLock'
+FORBIDDEN_PATTERN='drop_local|move_local|mul_add|unsafe|\.unwrap\(|\.expect\('
 HITS="$(grep -nE "$FORBIDDEN_PATTERN" "${RS_FILES[@]}" || true)"
 if [ -n "$HITS" ]; then
   echo "error: forbidden pattern found in generated Rust:" >&2
   echo "$HITS" >&2
   exit 1
 fi
-echo "static scan: OK (0 drop_local/move_local/mul_add/unsafe/.unwrap()/.expect(/OnceLock across ${#RS_FILES[@]} files)"
+# beep_builtins.rs is the static runtime library; it intentionally uses OnceLock
+# for Clock::monotonic baseline and EnumRecord::decoder_registry (no unsafe).
+# Generated business modules and lib.rs (Utf16Cursor, etc.) must have zero OnceLock.
+mapfile -t NON_BUILTINS_RS < <(printf '%s\n' "${RS_FILES[@]}" | grep -v '/beep_builtins\.rs$' || true)
+if [ "${#NON_BUILTINS_RS[@]}" -gt 0 ]; then
+  ONCELOCK_HITS="$(grep -nE 'OnceLock' "${NON_BUILTINS_RS[@]}" || true)"
+  if [ -n "$ONCELOCK_HITS" ]; then
+    echo "error: OnceLock found in generated Rust module:" >&2
+    echo "$ONCELOCK_HITS" >&2
+    exit 1
+  fi
+fi
+echo "static scan: OK (0 drop_local/move_local/mul_add/unsafe/.unwrap()/.expect() across ${#RS_FILES[@]} files; 0 OnceLock outside beep_builtins.rs across ${#NON_BUILTINS_RS[@]} files)"
 
 echo "=== [3/4] cargo check --offline + generated Rust binary execution ==="
 cat >> "$TMPDIR/emit/Cargo.toml" << 'EOF'

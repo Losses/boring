@@ -52,22 +52,24 @@ if [ ! -x "$TSC" ]; then
   TSC="tsc"
 fi
 
-echo "=== [1/4] Building beep TS bundle via typer + brbr ==="
-if [ ! -f "$TMPDIR/beep-ts/beep/SyncTrywriteBatch2Test.ts" ]; then
-  bun out/typer/run_cli.ts \
-    --cp packages/bir/src \
-    --cp packages/beep/src \
-    --include-dir samples \
-    --packages bir,beep \
-    --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
-    --stats
-  node out/brbr/brbr.js \
-    --bir "$TMPDIR/beep.bir.jsonl" \
-    --target ts \
-    --out-dir "$TMPDIR/beep-ts" \
-    -D runtime-import=./runtime \
-    -D runtime-emit=.
-fi
+echo "=== [1/4] Building fresh Stage-0 typer + brbr and beep TS bundle ==="
+mkdir -p "$TMPDIR/typer" "$TMPDIR/brbr"
+haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js "$TMPDIR/typer/typer-cli.js"
+cp packages/typer/run_cli.ts "$TMPDIR/typer/run_cli.ts"
+haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/brbr/brbr.js"
+bun "$TMPDIR/typer/run_cli.ts" \
+  --cp packages/bir/src \
+  --cp packages/beep/src \
+  --include-dir samples \
+  --packages bir,beep \
+  --emit-bir-jsonl "$TMPDIR/beep.bir.jsonl" \
+  --stats
+node "$TMPDIR/brbr/brbr.js" \
+  --bir "$TMPDIR/beep.bir.jsonl" \
+  --target ts \
+  --out-dir "$TMPDIR/beep-ts" \
+  -D runtime-import=./runtime \
+  -D runtime-emit=.
 
 echo "=== [2/4] Running SyncTrywriteBatch2Test (BeepVM 7/7 + emit BIR) ==="
 cat > "$TMPDIR/run_sync.ts" << EOF
@@ -91,7 +93,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   # TS
   ts_out="$TMPDIR/gen/ts/$stem"
   mkdir -p "$ts_out"
-  if node out/brbr/brbr.js --bir "$bir" --target ts --out-dir "$ts_out" -D runtime-import=./runtime -D runtime-emit=. >"$TMPDIR/ts_gen_${stem}.log" 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target ts --out-dir "$ts_out" -D runtime-import=./runtime -D runtime-emit=. >"$TMPDIR/ts_gen_${stem}.log" 2>&1; then
     ts_files="$(find "$ts_out" -name '*.ts' | sort)"
     if "$TSC" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --allowImportingTsExtensions $ts_files >"$TMPDIR/tsc_${stem}.log" 2>&1; then
       echo "PASS ts     $stem"
@@ -108,7 +110,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   # Kotlin
   kt_out="$TMPDIR/gen/kotlin/$stem"
   mkdir -p "$kt_out"
-  if node out/brbr/brbr.js --bir "$bir" --target kotlin --out-dir "$kt_out" -D runtime-import=boring.runtime -D runtime-emit=. >"$TMPDIR/kt_gen_${stem}.log" 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target kotlin --out-dir "$kt_out" -D runtime-import=boring.runtime -D runtime-emit=. >"$TMPDIR/kt_gen_${stem}.log" 2>&1; then
     kt_files="$(find "$kt_out" -name '*.kt' | sort)"
     if kotlinc -Xallow-kotlin-package $kt_files -d "$TMPDIR/kt_${stem}.jar" >"$TMPDIR/kt_${stem}.log" 2>&1; then
       echo "PASS kotlin $stem"
@@ -125,7 +127,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   # Rust
   rs_out="$TMPDIR/gen/rust/$stem"
   mkdir -p "$rs_out"
-  if node out/brbr/brbr.js --bir "$bir" --target rust --out-dir "$rs_out" -D "package-name=$pkg" >"$TMPDIR/rs_gen_${stem}.log" 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target rust --out-dir "$rs_out" -D "package-name=$pkg" >"$TMPDIR/rs_gen_${stem}.log" 2>&1; then
     if cargo check --offline --manifest-path "$rs_out/Cargo.toml" >"$TMPDIR/rs_${stem}.log" 2>&1; then
       echo "PASS rust   $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
@@ -141,7 +143,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   # Swift
   sw_out="$TMPDIR/gen/swift/$stem"
   mkdir -p "$sw_out"
-  if node out/brbr/brbr.js --bir "$bir" --target swift --out-dir "$sw_out" >"$TMPDIR/sw_gen_${stem}.log" 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target swift --out-dir "$sw_out" >"$TMPDIR/sw_gen_${stem}.log" 2>&1; then
     sw_files="$(find "$sw_out" -name '*.swift' | sort)"
     if swiftc -typecheck -swift-version 5 $sw_files >"$TMPDIR/sw_${stem}.log" 2>&1; then
       echo "PASS swift  $stem"
@@ -158,9 +160,9 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   # Dart
   dt_out="$TMPDIR/gen/dart/$stem"
   mkdir -p "$dt_out"
-  if node out/brbr/brbr.js --bir "$bir" --target dart --out-dir "$dt_out" -D runtime-import=./runtime -D runtime-emit=. >"$TMPDIR/dt_gen_${stem}.log" 2>&1; then
+  if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target dart --out-dir "$dt_out" -D runtime-import=./runtime -D runtime-emit=. >"$TMPDIR/dt_gen_${stem}.log" 2>&1; then
     write_dart_package_config "$dt_out" "$pkg"
-    if dart analyze --no-fatal-warnings "$dt_out" >"$TMPDIR/dt_${stem}.log" 2>&1; then
+    if dart analyze "$dt_out" >"$TMPDIR/dt_${stem}.log" 2>&1; then
       echo "PASS dart   $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
     else

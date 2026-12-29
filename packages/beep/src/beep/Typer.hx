@@ -1144,21 +1144,6 @@ class Typer {
 					pushErr(ctx, TEInfiniteType, "infinite type while unifying " + typeToString(a, ctx.subst) + " with " + typeToString(b, ctx.subst), span);
 					return false;
 				}
-				switch (a) {
-					case BTVar(idATarget):
-						var fromB2 = ctx.inferredVarBounds.get(idB);
-						if (fromB2 != null && fromB2.length > 0) {
-							var existingTo2 = ctx.inferredVarBounds.get(idATarget);
-							var dst2:Array<TraitBound> = existingTo2 != null ? existingTo2 : [];
-							var fi2 = 0;
-							while (fi2 < fromB2.length) {
-								dst2.push(fromB2[fi2]);
-								fi2 = fi2 + 1;
-							}
-							ctx.inferredVarBounds.set(idATarget, dst2);
-						}
-					default:
-				}
 				ctx.subst.set(idB, a);
 				return true;
 			default:
@@ -1980,8 +1965,10 @@ class Typer {
 					i = i + 1;
 				}
 				false;
-			case TyPlus(l, r, _) | TyMinus(l, r, _):
+			case TyPlus(l, r, _):
 				tyExprMentionsActiveTypeParam(ctx, l) || tyExprMentionsActiveTypeParam(ctx, r);
+			case TyMinus(l, _, _):
+				tyExprMentionsActiveTypeParam(ctx, l);
 			case TyUnion(l, r, _):
 				tyExprMentionsActiveTypeParam(ctx, l) || tyExprMentionsActiveTypeParam(ctx, r);
 			case TyInout(inner, _) | TyDyn(inner, _):
@@ -2011,7 +1998,7 @@ class Typer {
 				if (tyExprMentionsActiveTypeParam(ctx, scrut)) return true;
 				var i = 0;
 				while (i < arms.length) {
-					if (tyExprMentionsActiveTypeParam(ctx, arms[i].result)) return true;
+					if (tyExprMentionsActiveTypeParam(ctx, arms[i].body)) return true;
 					i = i + 1;
 				}
 				false;

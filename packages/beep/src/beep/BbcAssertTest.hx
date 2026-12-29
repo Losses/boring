@@ -7,6 +7,7 @@ import std.Console;
 import std.Fs;
 import std.Process;
 import std.Result;
+import beep.Ast.FnBody;
 import beep.Ast.ModuleDecl;
 import beep.BbcReader;
 import beep.BbcWriter;

@@ -2426,8 +2426,8 @@ class TsLowerExpr {
 					} else {
 						null;
 					}
-				case "pop":
-					var popCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "pop"), args), outTy, span);
+				case "pop" | "shift":
+					var popCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, fieldName), args), outTy, span);
 					CoreAst.mkExpr(EExt(TENullishCoalesce(popCall, CoreAst.mkExpr(ELit(TLNull), outTy, span))), outTy, span);
 				case _:
 					null;
