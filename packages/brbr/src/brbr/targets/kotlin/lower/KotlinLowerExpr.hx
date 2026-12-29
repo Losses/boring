@@ -1070,7 +1070,7 @@ class KotlinLowerExpr {
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		if (targetIrTy == null || targetTy == null) return expr;
 		var targetName:Null<String> = switch (targetTy) {
-			case TTyNamed(_, localName, _) if (!StringTools.startsWith(localName, "AnonStruct_")): localName;
+			case TTyNamed(_, localName, _): localName;
 			case _: null;
 		};
 		if (targetName == null) return expr;

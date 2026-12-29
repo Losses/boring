@@ -1169,7 +1169,29 @@ class RustLowerDecl {
 		if (func.body != null) {
 			partitionCtorBody(func.body, hoistedFields, extraStmts);
 		}
+		var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var postStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var postMutatedIdents = new Map<String, Bool>();
+		if (extraStmts.length > 0) {
+			var seenPost = false;
+			for (es in extraStmts) {
+				var lowered = ctx.lowerStmts(es);
+				for (st in lowered) {
+					if (!isSuperCtorCallStmt(st)) {
+						var renamed = renameSelfIdentInStmt(st, "self_val");
+						if (!seenPost && !stmtMentionsIdentLocal(renamed, "self_val")) {
+							preStmts.push(renamed);
+						} else {
+							seenPost = true;
+							postStmts.push(renamed);
+							collectMutatedIdentsInStmt(renamed, postMutatedIdents);
+						}
+					}
+				}
+			}
+		}
 		var deferredSelfFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ty:TType<RustTyExt>, span:IrSpan}> = [];
+		var postDeferredFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ty:TType<RustTyExt>, span:IrSpan}> = [];
 		if (cls.superClass != null && ctx.getSuperFields != null) {
 			var superArgs:Array<IrExpr> = [];
 			var hasSuperCall = false;
@@ -1279,6 +1301,10 @@ class RustLowerDecl {
 									CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span);
 							};
 							initFields.push({name: snakeName, value: placeholder});
+						} else if (postStmts.length > 0 && exprMentionsAnyIdentInMap(valExpr, postMutatedIdents)) {
+							var fieldTy = ctx.lowerType(cf.ty);
+							postDeferredFields.push({name: snakeName, value: valExpr, ty: fieldTy, span: cf.span});
+							initFields.push({name: snakeName, value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), fieldTy, cf.span)});
 						} else {
 							initFields.push({name: snakeName, value: valExpr});
 						}
@@ -1287,38 +1313,12 @@ class RustLowerDecl {
 			}
 			fi = fi + 1;
 		}
-		if (extraStmts.length == 0 && deferredSelfFields.length == 0) {
+		if (preStmts.length == 0 && postStmts.length == 0 && deferredSelfFields.length == 0 && postDeferredFields.length == 0) {
 			bodyStmts.push(SReturn(
 				CoreAst.mkExpr(EExt(REStructLit("Self", initFields, null)), selfTy, func.span),
 				func.span
 			));
 		} else {
-			var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
-			var postStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
-			for (df in deferredSelfFields) {
-				var assignStmt = SAssign(
-					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), selfTy, df.span), df.name), df.ty, df.span),
-					null,
-					df.value,
-					df.span
-				);
-				postStmts.push(renameSelfIdentInStmt(assignStmt, "self_val"));
-			}
-			var seenPost = false;
-			for (es in extraStmts) {
-				var lowered = ctx.lowerStmts(es);
-				for (st in lowered) {
-					if (!isSuperCtorCallStmt(st)) {
-						var renamed = renameSelfIdentInStmt(st, "self_val");
-						if (!seenPost && !stmtMentionsIdentLocal(renamed, "self_val")) {
-							preStmts.push(renamed);
-						} else {
-							seenPost = true;
-							postStmts.push(renamed);
-						}
-					}
-				}
-			}
 			for (st in preStmts) {
 				bodyStmts.push(st);
 			}
@@ -1329,8 +1329,26 @@ class RustLowerDecl {
 				CoreAst.mkExpr(EExt(REStructLit("Self", initFields, null)), selfTy, func.span),
 				func.span
 			));
+			for (df in deferredSelfFields) {
+				var assignStmt = SAssign(
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), selfTy, df.span), df.name), df.ty, df.span),
+					null,
+					df.value,
+					df.span
+				);
+				bodyStmts.push(renameSelfIdentInStmt(assignStmt, "self_val"));
+			}
 			for (st in postStmts) {
 				bodyStmts.push(st);
+			}
+			for (df in postDeferredFields) {
+				var assignStmt = SAssign(
+					CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self_val"), selfTy, df.span), df.name), df.ty, df.span),
+					null,
+					df.value,
+					df.span
+				);
+				bodyStmts.push(assignStmt);
 			}
 			bodyStmts.push(SReturn(
 				CoreAst.mkExpr(EIdent("self_val"), selfTy, func.span),
@@ -1411,6 +1429,147 @@ class RustLowerDecl {
 			case SExpr(e, _): exprMentionsSuperIdent(e);
 			case _: false;
 		};
+	}
+
+	static function exprMentionsAnyIdentInMap(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, names:Map<String, Bool>):Bool {
+		for (k in names.keys()) {
+			if (exprMentionsIdent(expr, k)) return true;
+		}
+		return false;
+	}
+
+	static function isMutatingMethodName(name:String):Bool {
+		return switch (name) {
+			case "push" | "pop" | "insert" | "remove" | "swap_remove" | "clear" | "retain"
+				| "truncate" | "sort" | "sort_by" | "sort_unstable" | "sort_unstable_by"
+				| "reverse" | "append" | "extend" | "extend_from_slice" | "swap"
+				| "push_str" | "get_mut" | "set" | "put" | "add" | "delete" | "resize"
+				| "dedup" | "drain" | "splice" | "split_off" | "reserve" | "shrink_to_fit"
+				| "replace" | "take" | "update" | "entry": true;
+			case _: false;
+		};
+	}
+
+	static function collectRootIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		switch (expr.kind) {
+			case EIdent(id) if (id != "self_val" && id != "self"): out.set(id, true);
+			case EField(recv, _) | EIndex(recv, _): collectRootIdent(recv, out);
+			case EExt(REDeref(inner)) | EExt(RERef(_, inner)): collectRootIdent(inner, out);
+			case _:
+		}
+	}
+
+	static function collectMutatedIdentsInExpr(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		switch (expr.kind) {
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, mName):
+						if (isMutatingMethodName(mName)) collectRootIdent(recv, out);
+						collectMutatedIdentsInExpr(recv, out);
+					case TCTClosure(c):
+						collectMutatedIdentsInExpr(c, out);
+					case _:
+				}
+				for (a in args) collectMutatedIdentsInExpr(a, out);
+			case EExt(REBorrowCall(recv, _)):
+				collectMutatedIdentsInExpr(recv, out);
+			case EExt(RERef(true, inner)):
+				collectRootIdent(inner, out);
+				collectMutatedIdentsInExpr(inner, out);
+			case EExt(RERef(false, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBoxNew(inner)) | EExt(RERcRefCellNew(inner)):
+				collectMutatedIdentsInExpr(inner, out);
+			case EField(recv, _): collectMutatedIdentsInExpr(recv, out);
+			case EIndex(recv, idx):
+				collectMutatedIdentsInExpr(recv, out);
+				collectMutatedIdentsInExpr(idx, out);
+			case EBinary(_, l, r):
+				collectMutatedIdentsInExpr(l, out);
+				collectMutatedIdentsInExpr(r, out);
+			case EUnary(_, x) | ECast(x, _, _): collectMutatedIdentsInExpr(x, out);
+			case ECond(c, t, f):
+				collectMutatedIdentsInExpr(c, out);
+				collectMutatedIdentsInExpr(t, out);
+				collectMutatedIdentsInExpr(f, out);
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) collectMutatedIdentsInStmt(s, out);
+				if (tail != null) collectMutatedIdentsInExpr(tail, out);
+			case EExt(REBlockUnit(stmts)) | EExt(REUnsafe(stmts)) | EExt(REMoveClosure(_, _, stmts)) | EExt(REBorrowClosure(_, _, stmts)):
+				for (s in stmts) collectMutatedIdentsInStmt(s, out);
+			case EExt(REIfExpr(c, t, e)):
+				collectMutatedIdentsInExpr(c, out);
+				collectMutatedIdentsInExpr(t, out);
+				collectMutatedIdentsInExpr(e, out);
+			case EExt(REMatchArm(subj, arms)):
+				collectMutatedIdentsInExpr(subj, out);
+				for (a in arms) {
+					if (a.guard != null) collectMutatedIdentsInExpr(a.guard, out);
+					collectMutatedIdentsInExpr(a.value, out);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				collectMutatedIdentsInExpr(subj, out);
+				for (a in arms) collectMutatedIdentsInExpr(a.value, out);
+			case EArrayLit(elems) | EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)) | EExt(REFormatMacro(_, elems)) | EExt(REPathCall(_, elems)):
+				for (el in elems) collectMutatedIdentsInExpr(el, out);
+			case ERecordLit(_, fields):
+				for (f in fields) collectMutatedIdentsInExpr(f.value, out);
+			case EExt(REStructLit(_, fields, spread)):
+				if (spread != null) collectMutatedIdentsInExpr(spread, out);
+				for (f in fields) collectMutatedIdentsInExpr(f.value, out);
+			case _:
+		}
+	}
+
+	static function collectMutatedIdentsInStmt(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		if (stmt == null) return;
+		switch (stmt) {
+			case SLocal(_, _, _, init, _):
+				if (init != null) collectMutatedIdentsInExpr(init, out);
+			case SExpr(e, _): collectMutatedIdentsInExpr(e, out);
+			case SAssign(t, _, v, _):
+				collectRootIdent(t, out);
+				collectMutatedIdentsInExpr(v, out);
+			case SReturn(e, _): if (e != null) collectMutatedIdentsInExpr(e, out);
+			case SThrow(e, _): collectMutatedIdentsInExpr(e, out);
+			case SIf(cond, thenBody, elseBody, _):
+				collectMutatedIdentsInExpr(cond, out);
+				for (s in thenBody) collectMutatedIdentsInStmt(s, out);
+				if (elseBody != null) for (s in elseBody) collectMutatedIdentsInStmt(s, out);
+			case SWhile(cond, body, _):
+				collectMutatedIdentsInExpr(cond, out);
+				for (s in body) collectMutatedIdentsInStmt(s, out);
+			case SForRange(_, start, end, _, body, _):
+				collectMutatedIdentsInExpr(start, out);
+				collectMutatedIdentsInExpr(end, out);
+				for (s in body) collectMutatedIdentsInStmt(s, out);
+			case SBlock(body, _):
+				for (s in body) collectMutatedIdentsInStmt(s, out);
+			case STryCatch(tryBody, _, _, catchBody, _):
+				for (s in tryBody) collectMutatedIdentsInStmt(s, out);
+				for (s in catchBody) collectMutatedIdentsInStmt(s, out);
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, elseBody):
+						collectMutatedIdentsInExpr(init, out);
+						for (s in elseBody) collectMutatedIdentsInStmt(s, out);
+					case RSMatchArmBlock(_, guard, body):
+						if (guard != null) collectMutatedIdentsInExpr(guard, out);
+						for (s in body) collectMutatedIdentsInStmt(s, out);
+					case RSMutAssign(target, value):
+						collectRootIdent(target, out);
+						collectMutatedIdentsInExpr(value, out);
+					case RSLoop(body):
+						for (s in body) collectMutatedIdentsInStmt(s, out);
+					case RSExprTail(expr) | RSThrowPanic(expr):
+						collectMutatedIdentsInExpr(expr, out);
+					case RSTryCatchPanic(tryBody, _, _, catchBody):
+						for (s in tryBody) collectMutatedIdentsInStmt(s, out);
+						for (s in catchBody) collectMutatedIdentsInStmt(s, out);
+					case RSTryCatchMultiPanic(tryBody, catches):
+						for (s in tryBody) collectMutatedIdentsInStmt(s, out);
+						for (c in catches) for (s in c.body) collectMutatedIdentsInStmt(s, out);
+				};
+			case _:
+		}
 	}
 
 	static function stmtMentionsIdentLocal(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {

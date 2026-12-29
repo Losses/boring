@@ -2569,8 +2569,8 @@ impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTab
 impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
     pub fn builder() -> SortedMapTableBuilder<K, V> {
         SortedMapTableBuilder {
-            keys: RefCell::new(Vec::new()),
-            values: RefCell::new(Vec::new()),
+            keys: Rc::new(RefCell::new(Vec::new())),
+            values: Rc::new(RefCell::new(Vec::new())),
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -2755,8 +2755,8 @@ impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
 }
 
 pub struct SortedMapTableBuilder<K, V> {
-    pub keys: RefCell<Vec<K>>,
-    pub values: RefCell<Vec<V>>,
+    pub keys: Rc<RefCell<Vec<K>>>,
+    pub values: Rc<RefCell<Vec<V>>>,
     pub compare: SortedCompare<K>,
 }
 
@@ -2772,8 +2772,8 @@ impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for SortedMapTableB
 impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
     fn clone(&self) -> Self {
         Self {
-            keys: RefCell::new(self.keys.borrow().clone()),
-            values: RefCell::new(self.values.borrow().clone()),
+            keys: Rc::clone(&self.keys),
+            values: Rc::clone(&self.values),
             compare: self.compare.clone(),
         }
     }
@@ -2782,8 +2782,8 @@ impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
 impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
-            keys: RefCell::new(keys),
-            values: RefCell::new(values),
+            keys: Rc::new(RefCell::new(keys)),
+            values: Rc::new(RefCell::new(values)),
             compare: SortedCompare::Dyn(compare),
         }
     }
@@ -2992,7 +2992,7 @@ impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
 impl<K: Clone + Ord + \'static> SortedSetTable<K> {
     pub fn builder() -> SortedSetTableBuilder<K> {
         SortedSetTableBuilder {
-            keys: RefCell::new(Vec::new()),
+            keys: Rc::new(RefCell::new(Vec::new())),
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -3100,7 +3100,7 @@ impl<K: Clone + PartialEq> SortedSetTable<K> {
 }
 
 pub struct SortedSetTableBuilder<K> {
-    pub keys: RefCell<Vec<K>>,
+    pub keys: Rc<RefCell<Vec<K>>>,
     pub compare: SortedCompare<K>,
 }
 
@@ -3115,7 +3115,7 @@ impl<K: std::fmt::Debug> std::fmt::Debug for SortedSetTableBuilder<K> {
 impl<K: Clone> Clone for SortedSetTableBuilder<K> {
     fn clone(&self) -> Self {
         Self {
-            keys: RefCell::new(self.keys.borrow().clone()),
+            keys: Rc::clone(&self.keys),
             compare: self.compare.clone(),
         }
     }
@@ -3124,7 +3124,7 @@ impl<K: Clone> Clone for SortedSetTableBuilder<K> {
 impl<K: Clone> SortedSetTableBuilder<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
         Self {
-            keys: RefCell::new(keys),
+            keys: Rc::new(RefCell::new(keys)),
             compare: SortedCompare::Dyn(compare),
         }
     }
@@ -3284,13 +3284,17 @@ mod sorted_table_sharing_tests {
         assert_eq!(b.get(&UString::from("b")), Some(3));
         assert_eq!(b.get(&UString::from("missing")), None);
 
-        // Cloned builder mutates independently without altering original builder or built table.
+        // Built tables are immutable snapshots unaffected by subsequent builder mutations.
+        let t1 = b.build();
+        let t2 = t1.clone();
+
+        // Cloned builder shares mutable storage with the original builder (reference semantics).
         let mut b_branch = b.clone();
         b_branch.put(&UString::from("c"), &9);
         b_branch.put(&UString::from("a"), &99);
+        assert_eq!(b.get(&UString::from("c")), Some(9));
+        assert_eq!(b.get(&UString::from("a")), Some(99));
 
-        let t1 = b.build();
-        let t2 = t1.clone();
         let t_branch = b_branch.build();
 
         assert!(match (&t1.keys, &t2.keys) {
@@ -3361,12 +3365,13 @@ mod sorted_table_sharing_tests {
         b.put(&3);
         b.put(&2);
 
-        let mut b_branch = b.clone();
-        b_branch.put(&10);
-
         let s1 = b.build();
         let s2 = s1.clone();
+
+        let mut b_branch = b.clone();
+        b_branch.put(&10);
         let s_branch = b_branch.build();
+        assert!(b.build().has(&10));
 
         assert!(match (&s1.keys, &s2.keys) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),

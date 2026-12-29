@@ -282,14 +282,22 @@ class KotlinPrinterStmt {
 					if (ty != null) {
 						var fullTy = tyPart.substr(2);
 						if (fullTy == "Double" || fullTy == "Double?") {
+							var initTyStr = KotlinPrinterType.printType(init.ty);
 							switch (init.kind) {
 								case ELit(TLInt(raw, _, _)): initStr = raw + ".0";
 								case _:
+									if (initTyStr == "Int" || initTyStr == "Long") {
+										initStr = "(" + initStr + ").toDouble()";
+									}
 							}
 						} else if (fullTy == "Float" || fullTy == "Float?") {
+							var initTyStr = KotlinPrinterType.printType(init.ty);
 							switch (init.kind) {
 								case ELit(TLInt(raw, _, _)): initStr = raw + ".0f";
 								case _:
+									if (initTyStr == "Int" || initTyStr == "Long") {
+										initStr = "(" + initStr + ").toFloat()";
+									}
 							}
 						} else if (fullTy == "Int") {
 							var initTyStr = KotlinPrinterType.printType(init.ty);
@@ -370,7 +378,18 @@ class KotlinPrinterStmt {
 					var opStr = KotlinPrinterExpr.printBinOp(op);
 					KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 					if (isCompoundAssignOp(op)) {
-						w.writeln(lhs + " " + opStr + "= " + rhs);
+						var lhsTyStr = KotlinPrinterType.printType(target.ty);
+						if (endsWithQuestion(lhsTyStr)) {
+							var zeroLit = switch (lhsTyStr) {
+								case "Long?": "0L";
+								case "Double?": "0.0";
+								case "Float?": "0.0f";
+								case _: "0";
+							};
+							w.writeln(lhs + " = (" + lhs + " ?: " + zeroLit + ") " + opStr + " (" + rhs + ")");
+						} else {
+							w.writeln(lhs + " " + opStr + "= " + rhs);
+						}
 					} else if (isBitwiseInfixOp(op)) {
 						w.writeln(lhs + " = " + lhs + " " + opStr + " (" + rhs + ")");
 					} else {

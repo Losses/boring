@@ -478,17 +478,17 @@ object Fs {
     }
     fun deleteFile(path: String): BoringResult<Boolean, FsError> {
         return try {
-            val file = File(path)
-            if (!file.exists()) {
+            val nPath = java.nio.file.Paths.get(path)
+            if (!java.nio.file.Files.exists(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 return BoringResult.Err(FsError.NotFound(\"deleteFile\", path, \"File does not exist\"))
             }
-            if (file.isDirectory) {
+            if (!java.nio.file.Files.isSymbolicLink(nPath) && java.nio.file.Files.isDirectory(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 return BoringResult.Err(FsError.IsDirectory(\"deleteFile\", path, \"Is a directory\"))
             }
-            if (!file.delete()) {
-                return BoringResult.Err(FsError.Other(\"deleteFile\", path, \"Failed to delete file: \" + path))
-            }
+            java.nio.file.Files.delete(nPath)
             BoringResult.Ok(true)
+        } catch (e: java.nio.file.AccessDeniedException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteFile\", path, e.message ?: \"Permission denied\"))
         } catch (e: SecurityException) {
             BoringResult.Err(FsError.PermissionDenied(\"deleteFile\", path, e.message ?: \"Permission denied\"))
         } catch (e: Exception) {
@@ -497,17 +497,27 @@ object Fs {
     }
     fun deleteTree(path: String): BoringResult<Boolean, FsError> {
         return try {
-            val file = File(path)
-            if (!file.exists()) {
+            val nPath = java.nio.file.Paths.get(path)
+            if (!java.nio.file.Files.exists(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 return BoringResult.Err(FsError.NotFound(\"deleteTree\", path, \"Path not found: \" + path))
             }
-            if (!file.isDirectory) {
-                return BoringResult.Err(FsError.NotDirectory(\"deleteTree\", path, \"Not a directory: \" + path))
+            if (java.nio.file.Files.isSymbolicLink(nPath) || !java.nio.file.Files.isDirectory(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return BoringResult.Err(FsError.NotDirectory(\"deleteTree\", path, \"ENOTDIR\"))
             }
-            if (!file.deleteRecursively()) {
-                return BoringResult.Err(FsError.Other(\"deleteTree\", path, \"Failed to delete tree: \" + path))
-            }
+            java.nio.file.Files.walkFileTree(nPath, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                    java.nio.file.Files.delete(file)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(dir: java.nio.file.Path, exc: java.io.IOException?): java.nio.file.FileVisitResult {
+                    if (exc != null) throw exc
+                    java.nio.file.Files.delete(dir)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+            })
             BoringResult.Ok(true)
+        } catch (e: java.nio.file.AccessDeniedException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteTree\", path, e.message ?: \"Permission denied\"))
         } catch (e: SecurityException) {
             BoringResult.Err(FsError.PermissionDenied(\"deleteTree\", path, e.message ?: \"Permission denied\"))
         } catch (e: Exception) {
@@ -602,17 +612,17 @@ object Fs {
     }
     fun deleteFile(path: String): BoringResult<Boolean, FsError> {
         return try {
-            val file = File(path)
-            if (!file.exists()) {
+            val nPath = java.nio.file.Paths.get(path)
+            if (!java.nio.file.Files.exists(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 return BoringResult.Err(FsError.NotFound(\"deleteFile\", path, \"File does not exist\"))
             }
-            if (file.isDirectory) {
+            if (!java.nio.file.Files.isSymbolicLink(nPath) && java.nio.file.Files.isDirectory(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 return BoringResult.Err(FsError.IsDirectory(\"deleteFile\", path, \"Is a directory\"))
             }
-            if (!file.delete()) {
-                return BoringResult.Err(FsError.Other(\"deleteFile\", path, \"Failed to delete file: \" + path))
-            }
+            java.nio.file.Files.delete(nPath)
             BoringResult.Ok(true)
+        } catch (e: java.nio.file.AccessDeniedException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteFile\", path, e.message ?: \"Permission denied\"))
         } catch (e: SecurityException) {
             BoringResult.Err(FsError.PermissionDenied(\"deleteFile\", path, e.message ?: \"Permission denied\"))
         } catch (e: Exception) {
@@ -621,17 +631,27 @@ object Fs {
     }
     fun deleteTree(path: String): BoringResult<Boolean, FsError> {
         return try {
-            val file = File(path)
-            if (!file.exists()) {
+            val nPath = java.nio.file.Paths.get(path)
+            if (!java.nio.file.Files.exists(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 return BoringResult.Err(FsError.NotFound(\"deleteTree\", path, \"Path not found: \" + path))
             }
-            if (!file.isDirectory) {
-                return BoringResult.Err(FsError.NotDirectory(\"deleteTree\", path, \"Not a directory: \" + path))
+            if (java.nio.file.Files.isSymbolicLink(nPath) || !java.nio.file.Files.isDirectory(nPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return BoringResult.Err(FsError.NotDirectory(\"deleteTree\", path, \"ENOTDIR\"))
             }
-            if (!file.deleteRecursively()) {
-                return BoringResult.Err(FsError.Other(\"deleteTree\", path, \"Failed to delete tree: \" + path))
-            }
+            java.nio.file.Files.walkFileTree(nPath, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                    java.nio.file.Files.delete(file)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+                override fun postVisitDirectory(dir: java.nio.file.Path, exc: java.io.IOException?): java.nio.file.FileVisitResult {
+                    if (exc != null) throw exc
+                    java.nio.file.Files.delete(dir)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+            })
             BoringResult.Ok(true)
+        } catch (e: java.nio.file.AccessDeniedException) {
+            BoringResult.Err(FsError.PermissionDenied(\"deleteTree\", path, e.message ?: \"Permission denied\"))
         } catch (e: SecurityException) {
             BoringResult.Err(FsError.PermissionDenied(\"deleteTree\", path, e.message ?: \"Permission denied\"))
         } catch (e: Exception) {

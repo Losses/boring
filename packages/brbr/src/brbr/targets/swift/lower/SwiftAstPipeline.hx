@@ -1612,7 +1612,7 @@ class SwiftAstPipeline {
 			"    #if os(Windows)",
 			"    return \"windows\"",
 			"    #elseif os(macOS)",
-			"    return \"macos\"",
+			"    return \"darwin\"",
 			"    #else",
 			"    return \"linux\"",
 			"    #endif",
