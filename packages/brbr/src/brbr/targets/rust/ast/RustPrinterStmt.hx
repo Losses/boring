@@ -1271,13 +1271,7 @@ class RustPrinterStmt {
 						case _:
 					}
 				}
-				var smHasStrLit = false;
-				for (arm in arms) {
-					if (RustPrinterExpr.patternIsStringLit(arm.pattern)) smHasStrLit = true;
-				}
-				if (smHasStrLit && RustPrinterExpr.isStringType(subject.ty) && !StringTools.endsWith(smSubjStr, ".as_str()")) {
-					smSubjStr = smSubjStr + ".as_str()";
-				}
+				smSubjStr = RustPrinterExpr.coerceStringMatchSubject(subject, smSubjStr, [for (arm in arms) arm.pattern]);
 				w.writeln("match " + smSubjStr + " {");
 				w.indent();
 				for (arm in arms) {
@@ -3185,7 +3179,8 @@ class RustPrinterStmt {
 					}
 					w.writeln("}");
 				case SSwitch(subj, arms, def, _):
-					w.writeln("match " + RustPrinterExpr.printCondExpr(ctx, subj) + " {");
+					var switchSubjStr = RustPrinterExpr.coerceStringMatchSubject(subj, RustPrinterExpr.printCondExpr(ctx, subj), [for (a in arms) a.pattern]);
+					w.writeln("match " + switchSubjStr + " {");
 					w.indent();
 					for (a in arms) {
 						var binds:Array<String> = [];

@@ -2424,10 +2424,8 @@ class RustPrinterExpr {
 				if (!hasWildArm && hasIntLitArm) {
 					parts.push("_ => unreachable!()");
 				}
-				var finalSubjStr = (hasStrLitArm && isStringType(subject.ty) && !StringTools.endsWith(subjStr, ".as_str()"))
-					? (subjStr + ".as_str()")
-					: subjStr;
-				"match " + finalSubjStr + " { " + parts.join(", ") + " }";
+				subjStr = coerceStringMatchSubject(subject, subjStr, [for (arm in arms) arm.pat]);
+				"match " + subjStr + " { " + parts.join(", ") + " }";
 			case REIfExpr(cond, thenExpr, elseExpr):
 				printIfExpr(ctx, cond, thenExpr, elseExpr);
 			case REStructLit(typeName, fields, spread):
@@ -3213,6 +3211,53 @@ class RustPrinterExpr {
 		return switch (ty) {
 			case TTyScalar(TSString): true;
 			case _: false;
+		};
+	}
+
+	public static function patternHasStringLit(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (pat) {
+			case PLit({kind: ELit(TLString(_))}):
+				true;
+			case POr(patterns):
+				for (p in patterns) {
+					if (patternHasStringLit(p)) {
+						return true;
+					}
+				}
+				false;
+			case _:
+				false;
+		};
+	}
+
+	public static function coerceStringMatchSubject(
+		subject:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		subjStr:String,
+		patterns:Array<TPattern<RustStmtExt, RustExprExt, RustTyExt>>
+	):String {
+		var hasStrPat = false;
+		for (pat in patterns) {
+			if (patternHasStringLit(pat)) {
+				hasStrPat = true;
+				break;
+			}
+		}
+		if (!hasStrPat || subject.ty == null) {
+			return subjStr;
+		}
+		if (StringTools.endsWith(subjStr, ".as_str()")) {
+			return subjStr;
+		}
+		switch (subject.kind) {
+			case ELit(TLString(_)):
+				return subjStr;
+			case _:
+		}
+		return switch (subject.ty) {
+			case TTyScalar(TSString) | TTyExt(RTRef(_, _, TTyScalar(TSString))):
+				"(" + subjStr + ").as_str()";
+			case _:
+				subjStr;
 		};
 	}
 

@@ -483,13 +483,10 @@ class SwiftCompiler {
 				}
 				pkgLines.push("            ],");
 			}
-			pkgLines.push('            path: ".",');
-			pkgLines.push("            sources: [");
-			pkgLines.push('                "Main",');
-			pkgLines.push('                "Runtime.swift",');
-			pkgLines.push('                "std",');
-			pkgLines.push("            ],");
-			pkgLines.push('            resources: [.process("Resources")]');
+			pkgLines.push('            path: "."' + (anyEmittedAssets ? "," : ""));
+			if (anyEmittedAssets) {
+				pkgLines.push('            resources: [.process("Resources")]');
+			}
 			pkgLines.push("        )");
 			pkgLines.push("    ]");
 			pkgLines.push(")");

@@ -133,20 +133,14 @@ const SWIFT_EMIT_MANIFEST = [
   "    targets: [",
   "        .target(",
   '            name: "generated",',
-  '            path: ".",',
-  "            sources: [",
-  '                "Main",',
-  '                "Runtime.swift",',
-  '                "std",',
-  "            ],",
-  '            resources: [.process("Resources")]',
+  '            path: "."',
   "        )",
   "    ]",
   ")",
   "",
 ].join("\n");
 
-const SWIFT_EMIT_MANIFEST_SHA256 = "9bfbd7a4298df647fb914e792409be3aff3a960a51c9146f05ed6582c4fb63e9";
+const SWIFT_EMIT_MANIFEST_SHA256 = "35d775f13df71f91f81e8af9472be35ec4b8e0b3f6575b8d6992a25252cc64d2";
 
 const IDENTITY_PACKAGE_JSON = [
   "{",

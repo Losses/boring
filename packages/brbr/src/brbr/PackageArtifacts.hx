@@ -45,6 +45,19 @@ class PackageArtifacts {
 		return false;
 	}
 
+	/** Returns true when pack compile checks are enabled (default on; disabled by `package-compile-check=none`). */
+	public static function compileCheckEnabled(ctx:CompileContext):Bool {
+		final value = ctx.definedValue("package-compile-check");
+		if (value == null || value == "" || value == "emit" || value == "true") {
+			return true;
+		}
+		if (value == "none" || value == "false") {
+			return false;
+		}
+		ctx.fatalError("package-compile-check accepts emit or none", CompileContext.emptySpan());
+		return false;
+	}
+
 	/** Stops compilation when the package shell is disabled. */
 	public static function requireShell(ctx:CompileContext, shellEnabled:Bool):Bool {
 		if (!shellEnabled) {
@@ -129,17 +142,30 @@ class PackageArtifacts {
 		manifest:String,
 		excluded:Array<String>
 	):Void {
-		final tsc = requiredTool(
+		final checkEnabled = compileCheckEnabled(ctx);
+		final tsc = checkEnabled ? requiredTool(
 			ctx,
 			"package-tsc",
 			"TypeScript target",
 			"the TypeScript compiler: the npm artifact ships compiled JavaScript and declarations"
-		);
-		if (tsc == null) {
+		) : null;
+		if (checkEnabled && tsc == null) {
 			return;
 		}
 		final parent = artifactDirectory(ctx.target.outDir);
 		ensureDir(parent);
+		if (!checkEnabled) {
+			final packed:Array<PackageByteFile> = [
+				{name: "package.json", data: haxe.io.Bytes.ofString(manifest)}
+			];
+			for (entry in npmCompileSet(files, excluded)) {
+				packed.push({name: entry.path, data: haxe.io.Bytes.ofString(rewriteTsSpecifiers(entry.content))});
+			}
+			sortByteFiles(packed);
+			final stem = StringTools.replace(artifactStem(ctx), "/", "-") + "-" + version(ctx);
+			saveBytes(haxe.io.Path.join([parent, stem + ".tgz"]), gzipBytes(tarFromEntries("package/", packed)));
+			return;
+		}
 		final stage = haxe.io.Path.join([parent, ".package-npm-stage"]);
 		deleteTree(stage);
 		ensureDir(stage);
@@ -189,6 +215,9 @@ class PackageArtifacts {
 	 * tree: `maven/<groupId path>/<name>/<version>/` containing jar, pom, and sha1.
 	 */
 	public static function emitMaven(ctx:CompileContext, files:Array<EmittedFile>):Void {
+		if (!compileCheckEnabled(ctx)) {
+			return;
+		}
 		final kotlinc = requiredTool(
 			ctx,
 			"package-kotlinc",

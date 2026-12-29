@@ -916,12 +916,11 @@ jobs:
   #   * the bundle list is read from tiqian's boring.json, not from a matrix
   #     kept here, so a bundle the consumer adds enters the gate by existing;
   #   * boring gen runs every bundle (a generation failure is red first);
-  #   * boring pack runs the bundles whose compile point lives in pack
+  #   * boring pack runs the compile check for every target by default
   #     (TypeScript through package-tsc, Kotlin through package-kotlinc or the
-  #     KMP publication), and tools/compile-bundles.py compiles Swift, Dart and
-  #     Rust and records the pack-compiled bundles. Both tables live in the
-  #     consumer's tool, so no target can be added without a compile point and
-  #     no bundle is skipped by an allowlist here.
+  #     KMP publication, Swift through SwiftPM swift build, Dart through
+  #     dart analyze, and Rust through cargo build --release), so no target
+  #     can be added without a compile check and no bundle is skipped here.
   #
   # The consumer ref is a commit, not a branch: a moving ref would let a red PR
   # turn green (or a green one turn red) with no change in this repository.
@@ -936,7 +935,7 @@ jobs:
     timeout-minutes: 240
     env:
       TIQIAN_REPOSITORY: Losses/tiqian
-      # tiqian main (includes flake.nix fix dropping removed boring.inputs.reflaxe); carries tools/compile-bundles.py.
+      # tiqian main (includes flake.nix fix dropping removed boring.inputs.reflaxe).
       TIQIAN_REF: 9c1786965ed9cf8a4102cac6017925f9adf33c34
     steps:
       - uses: actions/checkout@v4
@@ -1008,54 +1007,11 @@ jobs:
           #    defect is red here, before any target compiler runs.
           boring gen "${bundles[@]}" --project boring.json
 
-          # 2. The compile matrix is the consumer's own (tools/compile-bundles.py
-          #    PACK_COMPILES / TOOL_COMPILES). Assert every declared bundle has a
-          #    compile point before compiling, so a new target cannot ride along
-          #    with no compiler and no bundle can be dropped silently.
-          matrix="$(python3 tools/compile-bundles.py --list)"
-          printf '%s\n' "$matrix"
-          rows=$(printf '%s\n' "$matrix" | tail -n +2 | wc -l)
-          if [ "$rows" -ne "${#bundles[@]}" ]; then
-            echo "::error::compile matrix lists $rows row(s) for ${#bundles[@]} declared bundle(s)"
-            exit 1
-          fi
-          if printf '%s\n' "$matrix" | tail -n +2 | awk '$NF == "none" { found = 1 } END { exit !found }'; then
-            echo "::error::a declared bundle has no compile point (the matrix lists 'none')"
-            exit 1
-          fi
-
-          # 3. Pack the bundles whose compile point is inside pack (TypeScript
-          #    and Kotlin), then run the consumer's compile point for the rest.
-          mapfile -t packed < <(bundle_ids ts kotlin)
-          if [ "${#packed[@]}" -gt 0 ]; then
-            boring pack "${packed[@]}" --project boring.json
-          fi
-
-          compile_rc=0
-          python3 - <<'PY' || compile_rc=$?
-          import os, runpy, sys
-
-          def _restore_blocking():
-              for fd in (1, 2):
-                  try:
-                      os.set_blocking(fd, True)
-                  except (AttributeError, OSError):
-                      pass
-
-          _restore_blocking()
-          sys.argv = ["tools/compile-bundles.py", "--project", "boring.json"]
-          try:
-              runpy.run_path("tools/compile-bundles.py", run_name="__main__")
-          finally:
-              _restore_blocking()
-              for stream in (sys.stdout, sys.stderr):
-                  try:
-                      stream.flush()
-                  except OSError:
-                      pass
-          PY
-          echo "consumer-compile: ${#bundles[@]} bundle(s); pack-compiled ${#packed[@]}; compile-bundles rc=$compile_rc"
-          exit "$compile_rc"
+          # 2. Pack every bundle with boring pack (compile checks run by default
+          #    for every target: tsc, kotlinc/KMP, swift build, dart analyze,
+          #    cargo build --release).
+          boring pack "${bundles[@]}" --project boring.json
+          echo "consumer-compile: ${#bundles[@]} bundle(s) packed and compile-checked via boring pack"
           CONSUMER_COMPILE
           chmod +x "$RUNNER_TEMP/consumer-compile.sh"
       # Gradle refuses to configure a build when ANDROID_HOME and ANDROID_SDK_ROOT

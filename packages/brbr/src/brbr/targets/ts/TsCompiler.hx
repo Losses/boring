@@ -961,7 +961,7 @@ class TsCompiler {
 				return;
 			}
 		}
-		if (emitPackageArtifacts) {
+		if (emitPackageArtifacts && brbr.PackageArtifacts.compileCheckEnabled(ctx)) {
 			var pkgTsc = ctx.definedValue("package-tsc");
 			if (pkgTsc == null || pkgTsc == "") {
 				ctx.fatalError(
