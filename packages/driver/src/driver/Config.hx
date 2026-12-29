@@ -1,20 +1,57 @@
 package driver;
 
+import driver.BundleSpec.DefineValue;
+import driver.BundleSpec.RuntimeSpec;
+import driver.Project.RootsDormant;
+import driver.Project.RootsOnlyIn;
+import driver.Project.RootsPolicy;
 import registry.Json;
 import registry.Json.JsonField;
 import registry.Json.JsonValue;
 import registry.JsonException;
 
+private typedef RawSourceSet = {
+    name:String,
+    extendsSets:Array<String>,
+    packages:Array<String>,
+    types:Array<String>,
+    excludeTypes:Array<String>,
+    discover:Array<Discovery>
+};
+
 /** Parses the project file without host I/O or reflection. */
 class Config {
-    static final PROJECT_FIELDS = ["outRoot", "resultsDir", "baseline", "sourceRoots", "sourceSets", "rootsFile", "haxeArgs", "bundles"];
-    static final BUNDLE_FIELDS = ["id", "target", "precision", "haxeArgs", "rootsFile", "sourceSet", "build", "run", "package", "test", "compare", "afterGen", "mavenPublication", "kmpPublication", "dependsOn", "dependencyMode", "dependencyPaths"];
-    static final SOURCE_SET_FIELDS = ["packages", "types", "discover"];
+    static final PROJECT_FIELDS = [
+        "outRoot", "resultsDir", "baseline", "sourceRoots", "sourceSets",
+        "rootsFile", "haxeArgs", "bundles", "defaults", "targetDefaults", "rootsPolicy"
+    ];
+    static final DEFAULT_BUNDLE_FIELDS = [
+        "precision", "haxeArgs", "rootsFile", "sourceSet", "build", "run", "package",
+        "test", "compare", "afterGen", "mavenPublication", "kmpPublication",
+        "dependsOn", "dependencyMode", "dependencyPaths",
+        "defines", "sourceRoots", "runtime", "swiftTestImport", "emitOrigins"
+    ];
+    static final BUNDLE_FIELDS = [
+        "id", "target",
+        "precision", "haxeArgs", "rootsFile", "sourceSet", "build", "run", "package",
+        "test", "compare", "afterGen", "mavenPublication", "kmpPublication",
+        "dependsOn", "dependencyMode", "dependencyPaths",
+        "defines", "sourceRoots", "runtime", "swiftTestImport", "emitOrigins"
+    ];
+    static final SOURCE_SET_FIELDS = ["extends", "packages", "types", "excludeTypes", "discover"];
     static final DISCOVER_FIELDS = ["root", "packages", "suffix"];
     static final STEP_FIELDS = ["args", "env", "cargoArgs"];
     static final COMMAND_FIELDS = ["command", "args", "env"];
-    static final PACKAGE_FIELDS = ["name", "version", "license", "npmName", "cargoName", "pubName", "mavenName", "swiftUrl", "swiftPath", "mavenGroup"];
+    static final PACKAGE_FIELDS = [
+        "name", "version", "license", "npmName", "cargoName", "pubName",
+        "mavenName", "swiftUrl", "swiftPath", "mavenGroup", "artifactStem", "shell"
+    ];
+    static final RUNTIME_FIELDS = ["import", "emit"];
+    static final ROOTS_POLICY_FIELDS = ["onlyIn", "dormant"];
+    static final ONLY_IN_FIELDS = ["scope", "module"];
+    static final DORMANT_FIELDS = ["target", "module"];
     static final TARGETS = ["haxe", "ts", "kotlin", "rust", "swift", "dart"];
+    static final SHELL_VALUES = ["none", "emit"];
 
     static function failIf(condition:Bool, message:String):String {
         return condition ? failAndReturn(message) : "";
@@ -61,6 +98,13 @@ class Config {
             return false;
         }
         return result;
+    }
+
+    static function isNull(value:JsonValue):Bool {
+        return switch (value) {
+            case JNull: true;
+            case _: false;
+        };
     }
 
     static function stripComments(text:String):String {
@@ -129,11 +173,6 @@ class Config {
         return text;
     }
 
-    /**
-        One optional ecosystem package-name override. An absent field reads
-        as the empty string, which selects the shared `name`; a present
-        field must name the package of that ecosystem.
-    **/
     static function packageOverride(fields:Array<JsonField>, name:String, where:String):String {
         final value = optionalString(fields, name, where);
         if (value == null) return "";
@@ -141,16 +180,6 @@ class Config {
         return value;
     }
 
-    /**
-        The package name one bundle's target publishes under. The shared
-        `name` is the default every ecosystem accepts; a target whose
-        ecosystem accepts a name the shared field cannot carry states it in
-        its own field. npm accepts an `@scope/name`, cargo rejects `@` and
-        upper-case letters, pub accepts only lower-case letters, digits and
-        underscores, and a Maven coordinate holds neither `@` nor `/`. Each
-        target reads the field of its own ecosystem; the others stay inert,
-        so one package block serves every target of a package.
-    **/
     public static function ecosystemName(target:String, name:String, npmName:String, cargoName:String,
             pubName:String, mavenName:String):String {
         if (target == "ts" && npmName != "") return npmName;
@@ -169,6 +198,22 @@ class Config {
             result.push(text);
         }
         return result;
+    }
+
+    static function appendUnique(target:Array<String>, items:Array<String>):Void {
+        for (item in items) {
+            if (target.indexOf(item) < 0) target.push(item);
+        }
+    }
+
+    /** Filters out any type path listed in excludeTypes, preserving order. */
+    public static function applyExcludeTypes(types:Array<String>, excludeTypes:Null<Array<String>>):Array<String> {
+        if (excludeTypes == null || excludeTypes.length == 0) return types.copy();
+        final out:Array<String> = [];
+        for (typePath in types) {
+            if (excludeTypes.indexOf(typePath) < 0) out.push(typePath);
+        }
+        return out;
     }
 
     static function validModulePath(path:String):Bool {
@@ -198,6 +243,30 @@ class Config {
             seen.push(path);
         }
         return paths;
+    }
+
+    static function parseExtends(fields:Array<JsonField>, name:String):Array<String> {
+        if (!has(fields, "extends")) return [];
+        final where = 'boring.json: source set "$name"';
+        final raw = field(fields, "extends");
+        final single = Json.stringValue(raw);
+        if (single != null) {
+            if (single == "") fail('$where: field "extends" must not be empty');
+            return [single];
+        }
+        final values = Json.arrayValues(raw);
+        if (values == null) {
+            fail('$where: field "extends" must be a string or an array of strings');
+            return [];
+        }
+        final out:Array<String> = [];
+        for (value in values) {
+            final parent = requiredValue(value, '$where: field "extends" must be a string or an array of strings');
+            if (parent == "") fail('$where: field "extends" must not contain an empty name');
+            if (out.indexOf(parent) >= 0) fail('$where: field "extends" lists "$parent" twice');
+            out.push(parent);
+        }
+        return out;
     }
 
     static function validRelativeRoot(root:String):Bool {
@@ -239,23 +308,144 @@ class Config {
         return rules;
     }
 
+    static function rawSourceSetByName(raws:Array<RawSourceSet>, name:String):Null<RawSourceSet> {
+        for (item in raws) if (item.name == name) return item;
+        return null;
+    }
+
+    static function resolvedSourceSetByName(resolved:Array<SourceSet>, name:String):Null<SourceSet> {
+        for (item in resolved) if (item.name == name) return item;
+        return null;
+    }
+
+    static function mergeDiscoverRules(target:Array<Discovery>, incoming:Array<Discovery>):Void {
+        for (rule in incoming) {
+            var matched:Null<Discovery> = null;
+            for (existing in target) {
+                if (existing.root == rule.root && existing.suffix == rule.suffix) {
+                    matched = existing;
+                    break;
+                }
+            }
+            if (matched == null) {
+                target.push({root: rule.root, packages: rule.packages.copy(), suffix: rule.suffix});
+            } else {
+                appendUnique(matched.packages, rule.packages);
+            }
+        }
+    }
+
+    static function resolveSourceSet(raw:RawSourceSet, raws:Array<RawSourceSet>,
+            resolved:Array<SourceSet>, visiting:Array<String>):SourceSet {
+        final cached = resolvedSourceSetByName(resolved, raw.name);
+        if (cached != null) return cached;
+        final cycleStart = visiting.indexOf(raw.name);
+        if (cycleStart >= 0) {
+            final cycle = visiting.slice(cycleStart).concat([raw.name]);
+            fail('boring.json: sourceSet cycle: ${cycle.join(" -> ")}');
+        }
+        visiting.push(raw.name);
+        final packages:Array<String> = [];
+        final types:Array<String> = [];
+        final excludeTypes:Array<String> = [];
+        final discover:Array<Discovery> = [];
+        for (parentName in raw.extendsSets) {
+            final parentRaw = rawSourceSetByName(raws, parentName);
+            if (parentRaw == null) {
+                fail('boring.json: source set "${raw.name}": unknown parent source set "$parentName"');
+                continue;
+            }
+            final parent = resolveSourceSet(parentRaw, raws, resolved, visiting);
+            appendUnique(packages, parent.packages);
+            appendUnique(types, parent.types);
+            if (parent.excludeTypes != null) appendUnique(excludeTypes, parent.excludeTypes);
+            mergeDiscoverRules(discover, parent.discover);
+        }
+        appendUnique(packages, raw.packages);
+        appendUnique(types, raw.types);
+        appendUnique(excludeTypes, raw.excludeTypes);
+        mergeDiscoverRules(discover, raw.discover);
+        visiting.pop();
+        final filteredTypes = applyExcludeTypes(types, excludeTypes);
+        final result:SourceSet = {
+            name: raw.name,
+            packages: packages,
+            types: filteredTypes,
+            discover: discover,
+            extendsSets: raw.extendsSets.copy(),
+            excludeTypes: excludeTypes
+        };
+        resolved.push(result);
+        return result;
+    }
+
     static function parseSourceSets(fields:Array<JsonField>):Array<SourceSet> {
-        final sets:Array<SourceSet> = [];
-        if (!has(fields, "sourceSets")) return sets;
+        final raws:Array<RawSourceSet> = [];
+        if (!has(fields, "sourceSets")) return [];
         final entries = fieldsOf(field(fields, "sourceSets"), 'boring.json: field "sourceSets"');
         for (entry in entries) {
             final name = entry.name;
             if (name == "") fail('boring.json: source set name must not be empty');
-            for (set in sets) if (set.name == name) fail('boring.json: duplicate source set "$name"');
+            for (set in raws) if (set.name == name) fail('boring.json: duplicate source set "$name"');
             final values = fieldsOf(entry.value, 'boring.json: source set "$name"');
             checkFields(values, SOURCE_SET_FIELDS, 'boring.json: source set "$name"');
+            final extendsSets = parseExtends(values, name);
             final packages = sourcePaths(values, "packages", name);
             final types = sourcePaths(values, "types", name);
+            final excludeTypes = sourcePaths(values, "excludeTypes", name);
             final discover = discoverRules(values, name);
-            if (packages.length == 0 && types.length == 0 && discover.length == 0) fail('boring.json: source set "$name" needs at least one package, type, or discover rule');
-            sets.push({name: name, packages: packages, types: types, discover: discover});
+            if (extendsSets.length == 0 && packages.length == 0 && types.length == 0 && discover.length == 0) {
+                fail('boring.json: source set "$name" needs at least one package, type, discover rule, or extends');
+            }
+            raws.push({
+                name: name,
+                extendsSets: extendsSets,
+                packages: packages,
+                types: types,
+                excludeTypes: excludeTypes,
+                discover: discover
+            });
         }
-        return sets;
+        final resolved:Array<SourceSet> = [];
+        for (raw in raws) resolveSourceSet(raw, raws, resolved, []);
+        return resolved;
+    }
+
+    static function parseRootsPolicy(fields:Array<JsonField>):RootsPolicy {
+        if (!has(fields, "rootsPolicy")) return {onlyIn: [], dormant: []};
+        final where = 'boring.json: rootsPolicy';
+        final policyFields = fieldsOf(field(fields, "rootsPolicy"), where);
+        checkFields(policyFields, ROOTS_POLICY_FIELDS, where);
+        final onlyIn:Array<RootsOnlyIn> = [];
+        if (has(policyFields, "onlyIn")) {
+            final items = array(field(policyFields, "onlyIn"), '$where: field "onlyIn"');
+            for (item in items) {
+                final itemWhere = '$where: onlyIn entry';
+                final itemFields = fieldsOf(item, itemWhere);
+                checkFields(itemFields, ONLY_IN_FIELDS, itemWhere);
+                final scope = requiredString(itemFields, "scope", itemWhere);
+                if (scope == "") fail('$itemWhere: field "scope" must not be empty');
+                final module = requiredString(itemFields, "module", itemWhere);
+                if (module == "") fail('$itemWhere: field "module" must not be empty');
+                onlyIn.push({scope: scope, module: module});
+            }
+        }
+        final dormant:Array<RootsDormant> = [];
+        if (has(policyFields, "dormant")) {
+            final items = array(field(policyFields, "dormant"), '$where: field "dormant"');
+            for (item in items) {
+                final itemWhere = '$where: dormant entry';
+                final itemFields = fieldsOf(item, itemWhere);
+                checkFields(itemFields, DORMANT_FIELDS, itemWhere);
+                final target = requiredString(itemFields, "target", itemWhere);
+                if (target == "") fail('$itemWhere: field "target" must not be empty');
+                if (TARGETS.indexOf(target) < 0) fail('$itemWhere: field "target" must be one of ${TARGETS.join(", ")}');
+                final module = requiredString(itemFields, "module", itemWhere);
+                if (module == "") fail('$itemWhere: field "module" must not be empty');
+                dormant.push({target: target, module: module});
+            }
+        }
+        return {onlyIn: onlyIn, dormant: dormant};
     }
 
     static function env(fields:Array<JsonField>, where:String):Array<EnvVar> {
@@ -264,35 +454,273 @@ class Config {
         final result:Array<EnvVar> = [];
         for (item in values) {
             final value = requiredValue(item.value, '$where: env "${item.name}" must be a string');
-            final variable:EnvVar = new EnvVar(item.name, value);
-            result.push(variable);
+            result.push(new EnvVar(item.name, value));
         }
         return result;
     }
 
-    static function step(fields:Array<JsonField>, name:String, where:String):StepOverride {
-        if (!has(fields, name)) {
-            final empty:StepOverride = new StepOverride([], [], null);
-            return empty;
+    static function setEnvVar(list:Array<EnvVar>, key:String, value:String):Void {
+        for (i in 0...list.length) {
+            if (list[i].key == key) {
+                list[i] = new EnvVar(key, value);
+                return;
+            }
         }
-        final values = fieldsOf(field(fields, name), '$where: field "$name"');
-        checkFields(values, STEP_FIELDS, '$where: $name');
-        // cargoArgs carries options for cargo (for example --features f32)
-        // that must come before the test-harness -- separator; the rust
-        // plan inserts them there and every other target ignores them.
-        final cargoArgs:Null<Array<String>> = has(values, "cargoArgs") ? strings(values, "cargoArgs", '$where: $name') : null;
-        final stepValue:StepOverride = new StepOverride(strings(values, "args", '$where: $name'), env(values, '$where: $name'), cargoArgs);
-        return stepValue;
+        list.push(new EnvVar(key, value));
+    }
+
+    static function removeEnvVar(list:Array<EnvVar>, key:String):Void {
+        var i = 0;
+        while (i < list.length) {
+            if (list[i].key == key) list.splice(i, 1);
+            else i++;
+        }
+    }
+
+    static function mergeStep(layers:Array<Array<JsonField>>, name:String, where:String):StepOverride {
+        var args:Array<String> = [];
+        var envList:Array<EnvVar> = [];
+        var cargoArgs:Null<Array<String>> = null;
+        for (layer in layers) {
+            if (!has(layer, name)) continue;
+            final raw = field(layer, name);
+            if (isNull(raw)) {
+                args = [];
+                envList = [];
+                cargoArgs = null;
+                continue;
+            }
+            final stepWhere = '$where: $name';
+            final values = fieldsOf(raw, '$where: field "$name"');
+            checkFields(values, STEP_FIELDS, stepWhere);
+            if (has(values, "args")) {
+                final argsRaw = field(values, "args");
+                args = isNull(argsRaw) ? [] : strings(values, "args", stepWhere);
+            }
+            if (has(values, "cargoArgs")) {
+                final cargoRaw = field(values, "cargoArgs");
+                cargoArgs = isNull(cargoRaw) ? null : strings(values, "cargoArgs", stepWhere);
+            }
+            if (has(values, "env")) {
+                final envRaw = field(values, "env");
+                if (isNull(envRaw)) {
+                    envList = [];
+                } else {
+                    final envFields = fieldsOf(envRaw, '$stepWhere: field "env"');
+                    for (item in envFields) {
+                        if (isNull(item.value)) {
+                            removeEnvVar(envList, item.name);
+                        } else {
+                            final value = requiredValue(item.value, '$stepWhere: env "${item.name}" must be a string');
+                            setEnvVar(envList, item.name, value);
+                        }
+                    }
+                }
+            }
+        }
+        return new StepOverride(args, envList, cargoArgs);
     }
 
     static function command(fields:Array<JsonField>, name:String, where:String):Null<CommandStep> {
         if (!has(fields, name)) return null;
-        final values = fieldsOf(field(fields, name), '$where: field "$name"');
+        final raw = field(fields, name);
+        if (isNull(raw)) return null;
+        final values = fieldsOf(raw, '$where: field "$name"');
         checkFields(values, COMMAND_FIELDS, '$where: $name');
         final command = requiredString(values, "command", '$where: $name');
         if (command == "") fail('$where: $name command must not be empty');
-        final result:CommandStep = new CommandStep(command, strings(values, "args", '$where: $name'), env(values, '$where: $name'));
+        return new CommandStep(command, strings(values, "args", '$where: $name'), env(values, '$where: $name'));
+    }
+
+    static function mergeCommand(layers:Array<Array<JsonField>>, name:String, where:String):Null<CommandStep> {
+        var result:Null<CommandStep> = null;
+        for (layer in layers) {
+            if (!has(layer, name)) continue;
+            result = command(layer, name, where);
+        }
         return result;
+    }
+
+    static function mergeNullableString(layers:Array<Array<JsonField>>, name:String, where:String):Null<String> {
+        var result:Null<String> = null;
+        for (layer in layers) {
+            if (!has(layer, name)) continue;
+            final value = field(layer, name);
+            if (isNull(value)) {
+                result = null;
+            } else {
+                final text = Json.stringValue(value);
+                if (text == null) {
+                    invalidString(where, name, false);
+                    return null;
+                }
+                result = text;
+            }
+        }
+        return result;
+    }
+
+    static function hasNonNullField(layers:Array<Array<JsonField>>, name:String):Bool {
+        var active = false;
+        for (layer in layers) {
+            if (!has(layer, name)) continue;
+            active = !isNull(field(layer, name));
+        }
+        return active;
+    }
+
+    static function mergeNullableBool(layers:Array<Array<JsonField>>, name:String, where:String):Null<Bool> {
+        var result:Null<Bool> = null;
+        for (layer in layers) {
+            if (!has(layer, name)) continue;
+            final value = field(layer, name);
+            if (isNull(value)) {
+                result = null;
+            } else {
+                result = requiredBool(value, '$where: field "$name" must be a boolean');
+            }
+        }
+        return result;
+    }
+
+    static function mergeDefines(layers:Array<Array<JsonField>>, where:String):Map<String, DefineValue> {
+        var defines = new Map<String, DefineValue>();
+        for (layer in layers) {
+            if (!has(layer, "defines")) continue;
+            final raw = field(layer, "defines");
+            if (isNull(raw)) {
+                defines = new Map<String, DefineValue>();
+                continue;
+            }
+            final entries = fieldsOf(raw, '$where: field "defines"');
+            for (entry in entries) {
+                if (entry.name == "") fail('$where: defines key must not be empty');
+                switch (entry.value) {
+                    case JBool(true):
+                        defines.set(entry.name, Flag);
+                    case JBool(false):
+                        defines.remove(entry.name);
+                    case JString(v):
+                        defines.set(entry.name, Value(v));
+                    case _:
+                        fail('$where: defines."${entry.name}" must be a string or boolean');
+                }
+            }
+        }
+        return defines;
+    }
+
+    static function mergeRuntime(layers:Array<Array<JsonField>>, where:String):Null<RuntimeSpec> {
+        var importPath:Null<String> = null;
+        var emit:Null<String> = null;
+        var seenAny = false;
+        for (layer in layers) {
+            if (!has(layer, "runtime")) continue;
+            final raw = field(layer, "runtime");
+            if (isNull(raw)) {
+                importPath = null;
+                emit = null;
+                seenAny = false;
+                continue;
+            }
+            seenAny = true;
+            final rtWhere = '$where: runtime';
+            final rtFields = fieldsOf(raw, rtWhere);
+            checkFields(rtFields, RUNTIME_FIELDS, rtWhere);
+            if (has(rtFields, "import")) {
+                final v = field(rtFields, "import");
+                if (isNull(v)) {
+                    importPath = null;
+                } else {
+                    final s = Json.stringValue(v);
+                    if (s == null) invalidString(rtWhere, "import", false);
+                    importPath = s;
+                }
+            }
+            if (has(rtFields, "emit")) {
+                final v = field(rtFields, "emit");
+                if (isNull(v)) {
+                    emit = null;
+                } else {
+                    final s = Json.stringValue(v);
+                    if (s == null) invalidString(rtWhere, "emit", false);
+                    emit = s;
+                }
+            }
+        }
+        if (!seenAny || (importPath == null && emit == null)) return null;
+        return {importPath: importPath, emit: emit};
+    }
+
+    static function setJsonField(fields:Array<JsonField>, name:String, value:JsonValue):Void {
+        for (i in 0...fields.length) {
+            if (fields[i].name == name) {
+                fields[i] = {name: name, value: value};
+                return;
+            }
+        }
+        fields.push({name: name, value: value});
+    }
+
+    static function removeJsonField(fields:Array<JsonField>, name:String):Void {
+        var i = 0;
+        while (i < fields.length) {
+            if (fields[i].name == name) fields.splice(i, 1);
+            else i++;
+        }
+    }
+
+    static function mergePackageFields(layers:Array<Array<JsonField>>, where:String):Null<Array<JsonField>> {
+        var merged:Null<Array<JsonField>> = null;
+        for (layer in layers) {
+            if (!has(layer, "package")) continue;
+            final raw = field(layer, "package");
+            if (isNull(raw)) {
+                merged = null;
+                continue;
+            }
+            final pkgWhere = '$where: package';
+            final pkgFields = fieldsOf(raw, pkgWhere);
+            checkFields(pkgFields, PACKAGE_FIELDS, pkgWhere);
+            if (merged == null) merged = [];
+            for (item in pkgFields) {
+                if (isNull(item.value)) {
+                    removeJsonField(merged, item.name);
+                } else {
+                    setJsonField(merged, item.name, item.value);
+                }
+            }
+        }
+        if (merged != null && merged.length == 0) return null;
+        return merged;
+    }
+
+    static function mergeLayerSourceRoots(layers:Array<Array<JsonField>>, where:String):Array<String> {
+        var layerRoots:Array<String> = [];
+        for (layer in layers) {
+            if (!has(layer, "sourceRoots")) continue;
+            final raw = field(layer, "sourceRoots");
+            if (isNull(raw)) {
+                layerRoots = [];
+                continue;
+            }
+            appendUnique(layerRoots, strings(layer, "sourceRoots", where));
+        }
+        return layerRoots;
+    }
+
+    static function mergeBundleHaxeArgs(layers:Array<Array<JsonField>>, where:String):Array<String> {
+        var out:Array<String> = [];
+        for (layer in layers) {
+            if (!has(layer, "haxeArgs")) continue;
+            final raw = field(layer, "haxeArgs");
+            if (isNull(raw)) {
+                out = [];
+                continue;
+            }
+            for (arg in strings(layer, "haxeArgs", where)) out.push(arg);
+        }
+        return out;
     }
 
     static function emptyJson():JsonValue {
@@ -321,6 +749,26 @@ class Config {
         if (!has(fields, "sourceRoots")) fail('boring.json: missing required field "sourceRoots" (an array of classpaths)');
         final sourceRoots = strings(fields, "sourceRoots", "boring.json");
         final sourceSets = parseSourceSets(fields);
+        final rootsPolicy = parseRootsPolicy(fields);
+
+        final defaultFields:Array<JsonField> = has(fields, "defaults")
+            ? fieldsOf(field(fields, "defaults"), 'boring.json: field "defaults"')
+            : [];
+        if (has(fields, "defaults")) checkFields(defaultFields, DEFAULT_BUNDLE_FIELDS, 'boring.json: defaults');
+
+        final targetDefaultsMap = new Map<String, Array<JsonField>>();
+        if (has(fields, "targetDefaults")) {
+            final tdEntries = fieldsOf(field(fields, "targetDefaults"), 'boring.json: field "targetDefaults"');
+            for (entry in tdEntries) {
+                if (TARGETS.indexOf(entry.name) < 0) {
+                    fail('boring.json: targetDefaults: unknown target "${entry.name}"; the accepted targets are ${TARGETS.join(", ")}');
+                }
+                final tdFields = fieldsOf(entry.value, 'boring.json: targetDefaults.${entry.name}');
+                checkFields(tdFields, DEFAULT_BUNDLE_FIELDS, 'boring.json: targetDefaults.${entry.name}');
+                targetDefaultsMap.set(entry.name, tdFields);
+            }
+        }
+
         if (!has(fields, "bundles")) fail('boring.json: missing required field "bundles" (a non-empty array)');
         final entries = array(field(fields, "bundles"), 'boring.json: field "bundles"');
         if (entries.length == 0) fail('boring.json: field "bundles" must hold at least one bundle');
@@ -331,28 +779,35 @@ class Config {
             checkFields(values, BUNDLE_FIELDS, "boring.json: bundle");
             final id = requiredString(values, "id", "boring.json: bundle");
             final target = requiredString(values, "target", "boring.json: bundle");
+            final bundleWhere = 'boring.json: bundle "$id"';
             if (seen.indexOf(id) >= 0) fail('boring.json: duplicate bundle id "$id"');
             seen.push(id);
-            if (TARGETS.indexOf(target) < 0) fail('boring.json: bundle "$id": field "target" must be one of ${TARGETS.join(", ")}');
-            final precision = optionalString(values, "precision", 'boring.json: bundle "$id"');
-            if (precision != null) {
-                if (precision + "" != "f32") fail('boring.json: bundle "$id": field "precision" accepts f32 or absence (binary64)');
+            if (TARGETS.indexOf(target) < 0) fail('$bundleWhere: field "target" must be one of ${TARGETS.join(", ")}');
+
+            final targetDefaultFields:Array<JsonField> = targetDefaultsMap.exists(target)
+                ? targetDefaultsMap.get(target)
+                : [];
+            final layers:Array<Array<JsonField>> = [defaultFields, targetDefaultFields, values];
+
+            final precision = mergeNullableString(layers, "precision", bundleWhere);
+            if (precision != null && precision + "" != "f32") {
+                fail('$bundleWhere: field "precision" accepts f32 or absence (binary64)');
             }
-            var hasTests = true;
-            if (has(values, "test")) {
-                hasTests = requiredBool(field(values, "test"), 'boring.json: bundle "$id": field "test" must be a boolean');
-            }
-            var hasComparison = hasTests;
-            if (has(values, "compare")) {
-                hasComparison = requiredBool(field(values, "compare"), 'boring.json: bundle "$id": field "compare" must be a boolean');
-                if (hasComparison && !hasTests) fail('boring.json: bundle "$id": compare=true requires test=true');
-            }
-            var kmpPublication = false;
-            if (has(values, "kmpPublication")) {
-                kmpPublication = requiredBool(field(values, "kmpPublication"), 'boring.json: bundle "$id": field "kmpPublication" must be a boolean');
-            }
-            failIf(has(values, "kmpPublication") && target != "kotlin", 'boring.json: bundle "$id": field "kmpPublication" is only valid on the kotlin target');
-            failIf(kmpPublication && has(values, "mavenPublication"), 'boring.json: bundle "$id": kmpPublication and mavenPublication are mutually exclusive');
+
+            final testFlag = mergeNullableBool(layers, "test", bundleWhere);
+            final hasTests = testFlag == null ? true : testFlag;
+
+            final compareFlag = mergeNullableBool(layers, "compare", bundleWhere);
+            final hasComparison = compareFlag == null ? hasTests : compareFlag;
+            if (hasComparison && !hasTests) fail('$bundleWhere: compare=true requires test=true');
+
+            final kmpFlag = mergeNullableBool(layers, "kmpPublication", bundleWhere);
+            final kmpPublication = kmpFlag == null ? false : kmpFlag;
+            failIf(hasNonNullField(layers, "kmpPublication") && target != "kotlin",
+                '$bundleWhere: field "kmpPublication" is only valid on the kotlin target');
+            failIf(kmpPublication && hasNonNullField(layers, "mavenPublication"),
+                '$bundleWhere: kmpPublication and mavenPublication are mutually exclusive');
+
             var packageName = "";
             var packageVersion = "";
             var packageLicense = "";
@@ -363,15 +818,16 @@ class Config {
             var packageSwiftUrl = "";
             var packageSwiftPath = "";
             var packageMavenGroup = "";
-            if (has(values, "package")) {
-                final packageFields = fieldsOf(field(values, "package"), 'boring.json: bundle "$id": package');
-                final packageWhere = 'boring.json: bundle "$id": package';
-                checkFields(packageFields, PACKAGE_FIELDS, packageWhere);
+            var packageArtifactStem:Null<String> = null;
+            var packageShell:Null<String> = null;
+            final packageFields = mergePackageFields(layers, bundleWhere);
+            if (packageFields != null) {
+                final packageWhere = '$bundleWhere: package';
                 final baseName = requiredString(packageFields, "name", packageWhere);
                 packageVersion = requiredString(packageFields, "version", packageWhere);
                 if (has(packageFields, "license")) {
                     packageLicense = requiredString(packageFields, "license", packageWhere);
-                    if (packageLicense == "") fail('boring.json: bundle "$id": package license must not be empty');
+                    if (packageLicense == "") fail('$bundleWhere: package license must not be empty');
                 }
                 packageNpmName = packageOverride(packageFields, "npmName", packageWhere);
                 packageCargoName = packageOverride(packageFields, "cargoName", packageWhere);
@@ -380,80 +836,135 @@ class Config {
                 packageSwiftUrl = packageOverride(packageFields, "swiftUrl", packageWhere);
                 packageSwiftPath = packageOverride(packageFields, "swiftPath", packageWhere);
                 packageMavenGroup = packageOverride(packageFields, "mavenGroup", packageWhere);
+                if (has(packageFields, "artifactStem")) {
+                    final stem = requiredString(packageFields, "artifactStem", packageWhere);
+                    if (stem == "") fail('$packageWhere: field "artifactStem" must not be empty');
+                    packageArtifactStem = stem;
+                }
+                if (has(packageFields, "shell")) {
+                    final shell = requiredString(packageFields, "shell", packageWhere);
+                    if (SHELL_VALUES.indexOf(shell) < 0) {
+                        fail('$packageWhere: field "shell" must be one of ${SHELL_VALUES.join(", ")}');
+                    }
+                    packageShell = shell;
+                }
                 packageName = ecosystemName(target, baseName, packageNpmName, packageCargoName, packagePubName,
                     packageMavenName);
-                failIf(packageName == "" || packageVersion == "", 'boring.json: bundle "$id": package name and version must not be empty');
+                failIf(packageName == "" || packageVersion == "", '$bundleWhere: package name and version must not be empty');
             }
-            final dependsOn = parseDependsOn(values, id);
-            final dependencyMode = parseDependencyMode(values, id);
+
+            final dependsOn = parseDependsOnFromLayers(layers, id);
+            final dependencyMode = parseDependencyModeFromLayers(layers, id);
             final dependencyPaths:Array<DependencyPath> = [];
-            if (has(values, "dependencyPaths")) {
-                final pathsWhere = 'boring.json: bundle "$id": dependencyPaths';
-                for (entry in fieldsOf(field(values, "dependencyPaths"), pathsWhere)) {
-                    dependencyPaths.push(new DependencyPath(entry.name, requiredValue(entry.value, pathsWhere + ': "' + entry.name + '" must be a string')));
+            if (hasNonNullField(layers, "dependencyPaths")) {
+                final pathsWhere = '$bundleWhere: dependencyPaths';
+                var mergedPaths:Array<JsonField> = [];
+                for (layer in layers) {
+                    if (!has(layer, "dependencyPaths")) continue;
+                    final rawPaths = field(layer, "dependencyPaths");
+                    if (isNull(rawPaths)) {
+                        mergedPaths = [];
+                        continue;
+                    }
+                    for (p in fieldsOf(rawPaths, pathsWhere)) {
+                        if (isNull(p.value)) removeJsonField(mergedPaths, p.name);
+                        else setJsonField(mergedPaths, p.name, p.value);
+                    }
+                }
+                for (p in mergedPaths) {
+                    dependencyPaths.push(new DependencyPath(p.name, requiredValue(p.value, pathsWhere + ': "' + p.name + '" must be a string')));
                 }
                 for (dep in dependsOn) {
                     var found = false;
-                    for (entry in dependencyPaths) if (entry.id == dep) found = true;
-                    failIf(!found, 'boring.json: bundle "$id": dependencyPaths has no entry for dependsOn "' + dep + '"');
+                    for (p in dependencyPaths) if (p.id == dep) found = true;
+                    failIf(!found, '$bundleWhere: dependencyPaths has no entry for dependsOn "$dep"');
                 }
-            } else failIf(dependencyMode == "path", 'boring.json: bundle "$id": dependencyMode path needs dependencyPaths');
-            final runOverride = step(values, "run", 'boring.json: bundle "$id"');
+            } else {
+                failIf(dependencyMode == "path", '$bundleWhere: dependencyMode path needs dependencyPaths');
+            }
+
+            final buildOverride = mergeStep(layers, "build", bundleWhere);
+            final runOverride = mergeStep(layers, "run", bundleWhere);
             for (variable in runOverride.env) {
                 if (variable.key == "BORING_TEST_RESULTS") {
-                    fail('boring.json: bundle "$id": run.env may not set BORING_TEST_RESULTS; the driver derives the results path');
+                    fail('$bundleWhere: run.env may not set BORING_TEST_RESULTS; the driver derives the results path');
                 }
             }
-            final bundleRootsValue = optionalString(values, "rootsFile", 'boring.json: bundle "$id"');
+
+            final bundleRootsValue = mergeNullableString(layers, "rootsFile", bundleWhere);
             final bundleRoots = bundleRootsValue == null ? "" : bundleRootsValue + "";
-            final sourceSetValue = optionalString(values, "sourceSet", 'boring.json: bundle "$id"');
+
+            final sourceSetValue = mergeNullableString(layers, "sourceSet", bundleWhere);
             final sourceSet = sourceSetValue == null ? "" : sourceSetValue + "";
-            if (has(values, "sourceSet")) {
-                if (sourceSet == "") fail('boring.json: bundle "$id": sourceSet must not be empty');
+            if (sourceSetValue != null) {
+                if (sourceSet == "") fail('$bundleWhere: sourceSet must not be empty');
                 var foundSet = false;
                 for (set in sourceSets) if (set.name == sourceSet) foundSet = true;
-                if (!foundSet) fail('boring.json: bundle "$id": unknown source set "$sourceSet"');
+                if (!foundSet) fail('$bundleWhere: unknown source set "$sourceSet"');
             }
-            failIf(has(values, "mavenPublication") && target != "kotlin", 'boring.json: bundle "$id": field "mavenPublication" is only valid on the kotlin target');
-            final bundle:BundleSpec = new BundleSpec(id, target, precision == null ? "" : precision + "",
-                strings(values, "haxeArgs", 'boring.json: bundle "$id"'), bundleRoots, sourceSet,
-                step(values, "build", 'boring.json: bundle "$id"'), runOverride,
+
+            failIf(hasNonNullField(layers, "mavenPublication") && target != "kotlin",
+                '$bundleWhere: field "mavenPublication" is only valid on the kotlin target');
+
+            final defines = mergeDefines(layers, bundleWhere);
+            final runtime = mergeRuntime(layers, bundleWhere);
+            final swiftTestImport = mergeNullableString(layers, "swiftTestImport", bundleWhere);
+            final emitOrigins = mergeNullableBool(layers, "emitOrigins", bundleWhere);
+
+            final bundleSourceRoots:Array<String> = [];
+            appendUnique(bundleSourceRoots, sourceRoots);
+            appendUnique(bundleSourceRoots, mergeLayerSourceRoots(layers, bundleWhere));
+
+            final bundle:BundleSpec = new BundleSpec(
+                id, target, precision == null ? "" : precision + "",
+                mergeBundleHaxeArgs(layers, bundleWhere), bundleRoots, sourceSet,
+                buildOverride, runOverride,
                 packageName, packageVersion, packageLicense, packageNpmName, packageCargoName, packagePubName,
                 packageMavenName, packageSwiftUrl, packageSwiftPath, packageMavenGroup, dependencyMode,
                 dependencyPaths, hasTests, hasComparison,
-                command(values, "afterGen", 'boring.json: bundle "$id"'),
-                command(values, "mavenPublication", 'boring.json: bundle "$id"'),
-                kmpPublication, dependsOn);
+                mergeCommand(layers, "afterGen", bundleWhere),
+                mergeCommand(layers, "mavenPublication", bundleWhere),
+                kmpPublication, dependsOn,
+                defines, bundleSourceRoots, runtime, packageArtifactStem, packageShell,
+                swiftTestImport, emitOrigins);
             bundles.push(bundle);
         }
         validateDependsOn(bundles);
         if (seen.indexOf(baseline) < 0) fail('boring.json: field "baseline" names "$baseline", which is not a bundle id in this file');
         for (bundle in bundles) if (bundle.id == baseline && !bundle.hasTests) fail('boring.json: baseline "$baseline" must have tests');
         for (bundle in bundles) if (bundle.id == baseline && !bundle.hasComparison) fail('boring.json: baseline "$baseline" must participate in compare');
-        final project:Project = new Project(projectPath, root, outRoot,
+        return new Project(projectPath, root, outRoot,
             resultsDir == null ? "out/test-results" : resultsDir, baseline, sourceRoots, sourceSets,
-            rootsFile, strings(fields, "haxeArgs", "boring.json"), bundles);
-        return project;
+            rootsFile, strings(fields, "haxeArgs", "boring.json"), bundles, rootsPolicy);
     }
 
-    static function parseDependencyMode(values:Array<JsonField>, id:String):String {
-        final raw = optionalString(values, "dependencyMode", 'boring.json: bundle "$id"');
+    static function parseDependencyModeFromLayers(layers:Array<Array<JsonField>>, id:String):String {
+        final raw = mergeNullableString(layers, "dependencyMode", 'boring.json: bundle "$id"');
         if (raw == null) return "registry";
-        if (raw != "registry" && raw != "path" && raw != "workspace")
+        if (raw != "registry" && raw != "path" && raw != "workspace") {
             return failAndReturn('boring.json: bundle "$id": dependencyMode must be registry, path or workspace');
+        }
         return raw;
     }
 
-    static function parseDependsOn(values:Array<JsonField>, bundleId:String):Array<String> {
-        final where = 'boring.json: bundle "${bundleId}"';
-        if (!has(values, "dependsOn")) return [];
-        final out = strings(values, "dependsOn", where);
+    static function parseDependsOnFromLayers(layers:Array<Array<JsonField>>, bundleId:String):Array<String> {
+        final where = 'boring.json: bundle "$bundleId"';
+        var out:Array<String> = [];
+        for (layer in layers) {
+            if (!has(layer, "dependsOn")) continue;
+            final raw = field(layer, "dependsOn");
+            if (isNull(raw)) {
+                out = [];
+                continue;
+            }
+            out = strings(layer, "dependsOn", where);
+        }
         for (bundle in out) {
-            if (bundle == "") fail('${where}: dependsOn must not name an empty bundle');
-            if (bundle == bundleId) fail('${where}: dependsOn may not name the bundle itself');
+            if (bundle == "") fail('$where: dependsOn must not name an empty bundle');
+            if (bundle == bundleId) fail('$where: dependsOn may not name the bundle itself');
             var occurrences = 0;
             for (other in out) if (other == bundle) occurrences += 1;
-            if (occurrences > 1) fail('${where}: dependsOn lists "${bundle}" twice');
+            if (occurrences > 1) fail('$where: dependsOn lists "$bundle" twice');
         }
         return out;
     }
@@ -467,10 +978,10 @@ class Config {
         for (bundle in bundles) {
             for (dep in bundle.dependsOn) {
                 final target = bundleById(bundles, dep);
-                if (target == null) fail('boring.json: bundle "${bundle.id}": dependsOn names unknown bundle "${dep}"');
-                failIf(target.target != bundle.target, 'boring.json: bundle "${bundle.id}": dependsOn "${dep}" has target "${target.target}", expected "${bundle.target}"');
+                if (target == null) fail('boring.json: bundle "${bundle.id}": dependsOn names unknown bundle "$dep"');
+                failIf(target.target != bundle.target, 'boring.json: bundle "${bundle.id}": dependsOn "$dep" has target "${target.target}", expected "${bundle.target}"');
                 if (target.packageName == "") {
-                    fail('boring.json: bundle "${bundle.id}": dependsOn "${dep}" declares no package; a dependency must declare package.name so the reference uses its published name');
+                    fail('boring.json: bundle "${bundle.id}": dependsOn "$dep" declares no package; a dependency must declare package.name so the reference uses its published name');
                 }
             }
         }
@@ -483,7 +994,7 @@ class Config {
         if (chain.indexOf(id) >= 0) {
             final at = chain.indexOf(id);
             final cycle = chain.slice(at).concat([id]);
-            fail('boring.json: bundle "${id}": dependsOn forms a cycle ${cycle.join(" -> ")}');
+            fail('boring.json: bundle "$id": dependsOn forms a cycle ${cycle.join(" -> ")}');
         }
         chain.push(id);
         final bundle = bundleById(bundles, id);
