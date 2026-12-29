@@ -301,6 +301,24 @@ class RustCompiler {
 			var prevCompressStaticTables = RustPrinterDecl.compressStaticTables;
 			RustPrinterDecl.emitBeepEnumImpl = (srcMod != null && RustAstPipeline.isBeepModule(srcMod, view.program));
 			RustPrinterDecl.compressStaticTables = ctx.definedValue("rust_static_table_compress") != "none";
+			var prevSuiteRecords = RustPrinterDecl.testSuiteRecords;
+			if (collectedTests.length > 0) {
+				var modSuiteRecords = new Map<String, {id:String, name:String, excluded:Bool}>();
+				for (ct in collectedTests) {
+					if (ct.moduleName == f.moduleName) {
+						var sanName = "";
+						var ci = 0;
+						while (ci < ct.fieldName.length) {
+							var ch = ct.fieldName.charCodeAt(ci);
+							var ok = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+							sanName = sanName + (ok ? ct.fieldName.charAt(ci) : "_");
+							ci = ci + 1;
+						}
+						modSuiteRecords.set(ct.className + "::" + sanName, {id: ct.id, name: ct.name, excluded: ct.excluded});
+					}
+				}
+				RustPrinterDecl.testSuiteRecords = modSuiteRecords;
+			}
 			var printed = RustPrinterDecl.printFile(f);
 			var extraDeps = collectAstQualDeps(printed, f.moduleName, typeNames, typeMods, modNames, f.imports);
 			if (extraDeps.length > 0) {
@@ -317,27 +335,9 @@ class RustCompiler {
 					}
 				}
 				detectRequestedShims(extraDeps, allShimsUsed);
-				var prevSuiteRecords = RustPrinterDecl.testSuiteRecords;
-				if (collectedTests.length > 0) {
-					var modSuiteRecords = new Map<String, {id:String, name:String, excluded:Bool}>();
-					for (ct in collectedTests) {
-						if (ct.moduleName == f.moduleName) {
-							var sanName = "";
-							var ci = 0;
-							while (ci < ct.fieldName.length) {
-								var ch = ct.fieldName.charCodeAt(ci);
-								var ok = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
-								sanName = sanName + (ok ? ct.fieldName.charAt(ci) : "_");
-								ci = ci + 1;
-							}
-							modSuiteRecords.set(ct.className + "::" + sanName, {id: ct.id, name: ct.name, excluded: ct.excluded});
-						}
-					}
-					RustPrinterDecl.testSuiteRecords = modSuiteRecords;
-				}
 				printed = RustPrinterDecl.printFile(f);
-				RustPrinterDecl.testSuiteRecords = prevSuiteRecords;
 			}
+			RustPrinterDecl.testSuiteRecords = prevSuiteRecords;
 			RustPrinterDecl.emitBeepEnumImpl = prevEmitBeepEnum;
 			RustPrinterDecl.compressStaticTables = prevCompressStaticTables;
 			detectRuntimeShimsInSource(printed, allShimsUsed);
