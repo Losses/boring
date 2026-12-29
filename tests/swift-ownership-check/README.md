@@ -87,12 +87,13 @@ The script prints three assertion lines:
     b2 runGlyphs=9 changed=2457
     b3 cached=true after=null
 
-The negative cases are generation-only:
+The negative cases are generation-only and run via `emit.test.ts` (the legacy
+Reflaxe `check-release-negative.hxml` and `check-retained-negative.hxml`
+probes have been retired):
 
-    haxe tests/swift-ownership-check/check-release-negative.hxml
-    haxe tests/swift-ownership-check/check-retained-negative.hxml
+    bun test --timeout 60000 tests/swift-ownership-check/emit.test.ts
 
-Both exit non-zero with their rule text.
+Both negative assertions expect their rule text on failure.
 
 ## When it fails
 

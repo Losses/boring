@@ -36,11 +36,10 @@ measured metrics:
     units ascent=36.9609375 descent=11.0390625
     system-ui ascent=46.40625 descent=10.125
 
-Generation alone works on any platform that can run Haxe:
+Generation alone works on any platform via `emit.test.ts` (the legacy
+Reflaxe `check.hxml` probe has been retired):
 
-    haxe tests/swift-coretext-check/check.hxml \
-      -D swift-output=out/check/gen \
-      -D swift-test-output=out/check/gen-tests
+    bun test --timeout 60000 tests/swift-coretext-check/emit.test.ts
 
 `tests/swift-coretext-check/emit.test.ts` is the collected suite's half. It
 pins the generated text (import scope, bridge expressions, enum spellings,
