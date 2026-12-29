@@ -483,7 +483,7 @@ class KotlinAstPipeline {
 				usedTestRuntime = true;
 				return;
 			}
-			if (shortSym == "IntRange") {
+			if (fullName == "std.IntRange" || fullName == "IntRange") {
 				return;
 			}
 			if (shortSym == "Graphemes") {

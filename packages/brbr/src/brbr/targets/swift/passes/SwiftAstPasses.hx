@@ -1146,8 +1146,16 @@ class SwiftAstPasses {
 
 	static function extractNamedType(ty:TType<SwiftTyExt>):Null<String> {
 		return switch (ty) {
-			case TTyNamed(_, localName, _): localName;
-			case TTyExt(STExistential(protoName)): protoName;
+			case TTyNamed(_, localName, _):
+				if (localName == null) null else {
+					var dot = localName.lastIndexOf(".");
+					dot >= 0 ? localName.substr(dot + 1) : localName;
+				}
+			case TTyExt(STExistential(protoName)):
+				if (protoName == null) null else {
+					var dot = protoName.lastIndexOf(".");
+					dot >= 0 ? protoName.substr(dot + 1) : protoName;
+				}
 			case TTyNullable(inner): extractNamedType(inner);
 			case _: null;
 		};
@@ -1488,7 +1496,7 @@ class SwiftAstPasses {
 		targetName:String
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		return switch (expr.kind) {
-			case ERecordLit(recName, fields) if (recName != null && StringTools.startsWith(recName, "AnonStruct_") && recName != targetName):
+			case ERecordLit(recName, fields) if (recName != null && StringTools.startsWith((recName.lastIndexOf(".") >= 0 ? recName.substr(recName.lastIndexOf(".") + 1) : recName), "AnonStruct_") && recName != targetName):
 				var order = lookupStructFieldOrder(targetName);
 				if (order != null && fieldsMatchSet(order, fields)) {
 					var reordered = reorderRecordFields(targetName, fields);
