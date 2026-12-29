@@ -41,44 +41,126 @@ not_reached() {
 	for name in "$@"; do record "$name" "producer-$producer-status-$observed" "not-reached"; done
 }
 
-targets="${*:-ts kotlin dart}"
-for target in $targets; do
+TYPER_CMD=()
+if [ -n "${BORING_TYPER_BIN:-}" ]; then
+	if ! [ -x "$BORING_TYPER_BIN" ] && ! command -v "$BORING_TYPER_BIN" >/dev/null 2>&1; then
+		printf 'run-stages.sh: BORING_TYPER_BIN is not executable: %s\n' "$BORING_TYPER_BIN" >&2
+		exit 127
+	fi
+	TYPER_CMD=("$BORING_TYPER_BIN")
+elif command -v boring-typer >/dev/null 2>&1; then
+	TYPER_CMD=("boring-typer")
+elif [ -f out/typer/run_cli.ts ] && [ -f out/typer/typer-cli.js ]; then
+	TYPER_CMD=(bun out/typer/run_cli.ts)
+else
+	printf 'run-stages.sh: boring-typer not found; enter nix develop or build out/typer\n' >&2
+	exit 127
+fi
+
+BRBR_CMD=()
+if [ -n "${BORING_BRBR_BIN:-}" ]; then
+	if ! [ -x "$BORING_BRBR_BIN" ] && ! command -v "$BORING_BRBR_BIN" >/dev/null 2>&1; then
+		printf 'run-stages.sh: BORING_BRBR_BIN is not executable: %s\n' "$BORING_BRBR_BIN" >&2
+		exit 127
+	fi
+	BRBR_CMD=("$BORING_BRBR_BIN")
+elif command -v brbr >/dev/null 2>&1; then
+	BRBR_CMD=("brbr")
+elif [ -f out/brbr/brbr.js ]; then
+	BRBR_CMD=(bun out/brbr/brbr.js)
+else
+	printf 'run-stages.sh: brbr not found; enter nix develop or build out/brbr\n' >&2
+	exit 127
+fi
+
+gen_brbr() {
+	local target=$1 gen=$2
+	shift 2
+	local bir="out/fs-failure-kinds/$target.bir.jsonl"
+	mkdir -p "$(dirname "$bir")" "$gen"
+	rm -f "$bir"
+	"${TYPER_CMD[@]}" \
+		--cp tests/haxe/fs-failure-kinds \
+		--cp samples \
+		--types fsfail.FsFailOracle \
+		--emit-bir-jsonl "$bir" || return $?
+	"${BRBR_CMD[@]}" \
+		--bir "$bir" \
+		--target "$target" \
+		--out-dir "$gen" \
+		--source-root tests/haxe/fs-failure-kinds \
+		--source-root samples \
+		"$@"
+}
+
+if [ $# -gt 0 ]; then
+	targets=("$@")
+else
+	targets=(ts kotlin dart)
+fi
+failed=0
+for target in "${targets[@]}"; do
 	GEN="out/fs-failure-kinds/gen/$target"
 	case "$target" in
 	ts)
-		stage gen-ts data haxe tests/haxe/fs-failure-kinds/gen/ts.hxml \
-			-D ts-output="$GEN" -D ts-test-output="$GEN-tests"
-		[ $? != 0 ] && { not_reached gen-ts $? build-ts run-ts compare-ts; continue; }
-		stage build-ts data bash -c "cd $GEN && cp \"$HERE/native/main.js\" fsfail-run.js && sha256sum fsfail-run.js >harness.sha256 && timeout 300 bun build fsfail-run.js --target node --outfile=run-bundle.js"
-		[ $? != 0 ] && { not_reached build-ts $? run-ts compare-ts; continue; }
-		stage run-ts zero bash -c "cd $GEN && timeout 120 bun run-bundle.js"
-		[ $? != 0 ] && { not_reached run-ts $? compare-ts; continue; }
+		stage gen-ts data gen_brbr ts "$GEN" \
+			-D ts-output="$GEN" -D ts-test-output="$GEN-tests" \
+			-D ts-test-runner=bun -D runtime-import=./runtime \
+			-D runtime-emit=. -D package-shell=none
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached gen-ts "$rc" build-ts run-ts compare-ts; continue; fi
+		stage build-ts data bash -c 'cd "$1" && cp "$2/native/main.js" fsfail-run.js && sha256sum fsfail-run.js >harness.sha256 && timeout 300 bun build fsfail-run.js --target node --outfile=run-bundle.js' _ "$GEN" "$HERE"
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached build-ts "$rc" run-ts compare-ts; continue; fi
+		stage run-ts zero bash -c 'cd "$1" && timeout 120 bun run-bundle.js' _ "$GEN"
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached run-ts "$rc" compare-ts; continue; fi
 		;;
 	kotlin)
-		stage gen-kotlin data haxe tests/haxe/fs-failure-kinds/gen/kotlin.hxml \
-			-D kotlin-output="$GEN" -D kotlin-test-output="$GEN-tests"
-		[ $? != 0 ] && { not_reached gen-kotlin $? compile-kotlin run-kotlin compare-kotlin; continue; }
-		stage compile-kotlin data bash -c "cd $GEN && cp \"$HERE/native/Main.kt\" FsFailRun.kt && sha256sum FsFailRun.kt >harness.sha256 && timeout 1800 kotlinc FsFailRun.kt \$(find fsfail runtime std -name '*.kt' -not -path '*runtime/test*') -include-runtime -d run.jar"
-		[ $? != 0 ] && { not_reached compile-kotlin $? run-kotlin compare-kotlin; continue; }
-		stage run-kotlin zero bash -c "timeout 300 java -cp $GEN/run.jar FsFailRunKt"
-		[ $? != 0 ] && { not_reached run-kotlin $? compare-kotlin; continue; }
+		stage gen-kotlin data gen_brbr kotlin "$GEN" \
+			-D kotlin-output="$GEN" -D kotlin-test-output="$GEN-tests" \
+			-D runtime-import=boring.runtime -D runtime-emit=runtime
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached gen-kotlin "$rc" compile-kotlin run-kotlin compare-kotlin; continue; fi
+		stage compile-kotlin data bash -c 'cd "$1" && cp "$2/native/Main.kt" FsFailRun.kt && sha256sum FsFailRun.kt >harness.sha256 && timeout 1800 kotlinc FsFailRun.kt $(find fsfail runtime std -name "*.kt" -not -path "*runtime/test*") -include-runtime -d run.jar' _ "$GEN" "$HERE"
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached compile-kotlin "$rc" run-kotlin compare-kotlin; continue; fi
+		stage run-kotlin zero bash -c 'timeout 300 java -cp "$1/run.jar" FsFailRunKt' _ "$GEN"
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached run-kotlin "$rc" compare-kotlin; continue; fi
 		;;
 	dart)
-		stage gen-dart data haxe tests/haxe/fs-failure-kinds/gen/dart.hxml \
-			-D dart-output="$GEN" -D dart-test-output="$GEN-tests"
-		[ $? != 0 ] && { not_reached gen-dart $? dart-pub-get run-dart compare-dart; continue; }
-		stage dart-pub-get zero bash -c "cd $GEN && timeout 300 dart pub get"
-		[ $? != 0 ] && { not_reached dart-pub-get $? run-dart compare-dart; continue; }
-		stage run-dart zero bash -c "cd $GEN && cp \"$HERE/native/main.dart\" lib/fsfail/zz_run.dart && sha256sum lib/fsfail/zz_run.dart >harness.sha256 && timeout 600 dart run lib/fsfail/zz_run.dart"
-		[ $? != 0 ] && { not_reached run-dart $? compare-dart; continue; }
+		stage gen-dart data gen_brbr dart "$GEN" \
+			-D dart-output="$GEN" -D dart-test-output="$GEN-tests" \
+			-D dart-test-runner=native -D runtime-import=@boring/runtime \
+			-D runtime-emit=lib
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached gen-dart "$rc" dart-pub-get run-dart compare-dart; continue; fi
+		stage dart-pub-get zero bash -c 'cd "$1" && timeout 300 dart pub get' _ "$GEN"
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached dart-pub-get "$rc" run-dart compare-dart; continue; fi
+		stage run-dart zero bash -c 'cd "$1" && cp "$2/native/main.dart" lib/fsfail/zz_run.dart && sha256sum lib/fsfail/zz_run.dart >harness.sha256 && timeout 600 dart run lib/fsfail/zz_run.dart' _ "$GEN" "$HERE"
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; not_reached run-dart "$rc" compare-dart; continue; fi
 		;;
 	swift)
-		stage gen-swift data haxe tests/haxe/fs-failure-kinds/gen/swift.hxml \
-			-D swift-output="$GEN" -D swift-test-output="$GEN-tests"
-		[ $? != 0 ] && { not_reached gen-swift $? compare-swift; continue; }
+		stage gen-swift data gen_brbr swift "$GEN" \
+			-D swift-output="$GEN" -D swift-test-output="$GEN-tests" \
+			-D swift-test-runner=native -D runtime-import=@boring/runtime \
+			-D runtime-emit=.
+		rc=$?
+		if [ "$rc" -ne 0 ]; then failed=1; fi
+		continue
+		;;
+	*)
+		printf 'run-stages.sh: unknown target: %s\n' "$target" >&2
+		exit 2
 		;;
 	esac
 	mkdir -p "$STAGES/compare-$target"
 	diff -u tests/haxe/fs-failure-kinds/expected.txt "$STAGES/run-$target/stdout" >"$STAGES/compare-$target/stdout" 2>"$STAGES/compare-$target/stderr"
-	record "compare-$target" $? "0-identical-nonzero-differs"
+	rc=$?
+	record "compare-$target" "$rc" "0-identical-nonzero-differs"
+	if [ "$rc" -ne 0 ]; then failed=1; fi
 done
+exit "$failed"
