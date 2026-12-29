@@ -140,6 +140,29 @@ class SwiftPrinterStmt {
 					w.writeln(")");
 					handledArraySet = true;
 				}
+				if (!handledArraySet && op != null) {
+					var nullInner = switch (target.ty) {
+						case TTyNullable(inner): inner;
+						case _: null;
+					};
+					if (nullInner != null) {
+						var opStrNull = printAssignOp(op);
+						if (opStrNull.length > 1 && opStrNull.charAt(opStrNull.length - 1) == "=") {
+							var binOp = opStrNull.substr(0, opStrNull.length - 1);
+							var isWrapNullInt = switch (nullInner) {
+								case TTyScalar(TSInt64), TTyScalar(TSUInt64), TTyScalar(TSUInt32), TTyScalar(TSInt32): true;
+								case _: false;
+							};
+							if (isWrapNullInt && (binOp == "+" || binOp == "-" || binOp == "*")) {
+								binOp = "&" + binOp;
+							}
+							var tgtNullText = SwiftPrinterExpr.printRootExpr(target);
+							var rhsNullText = SwiftPrinterExpr.printRootExpr(value);
+							w.writeln(tgtNullText + " = (" + tgtNullText + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+							handledArraySet = true;
+						}
+					}
+				}
 				if (!handledArraySet) {
 					w.write(SwiftPrinterExpr.printRootExpr(target));
 					w.write(" ");

@@ -51,8 +51,20 @@ class SwiftPrinterType {
 			var p = params[i];
 			out.add(p.name);
 			if (p.bounds.length > 0) {
+				var boundParts:Array<String> = [];
+				var bi = 0;
+				while (bi < p.bounds.length) {
+					var bStr = printType(p.bounds[bi]);
+					if (bStr == "Double" || bStr == "Float" || bStr == "Int" || bStr == "Int8" || bStr == "Int16" || bStr == "Int32" || bStr == "Int64" || bStr == "UInt" || bStr == "UInt8" || bStr == "UInt16" || bStr == "UInt32" || bStr == "UInt64") {
+						bStr = "Comparable";
+					}
+					if (boundParts.indexOf(bStr) < 0) {
+						boundParts.push(bStr);
+					}
+					bi = bi + 1;
+				}
 				out.add(": ");
-				out.add(joinTypes(p.bounds, " & "));
+				out.add(boundParts.join(" & "));
 			}
 			i = i + 1;
 		}

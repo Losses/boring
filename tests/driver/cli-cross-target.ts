@@ -16,6 +16,7 @@ function genDriver(target: BrbrTarget, outDir: string, defines: string[]): void 
     sourceRoots: ["samples", "packages/registry/src", "packages/driver/src"],
     excludes: [
       "StaticStateInvalidProbe",
+      "StaticArrayWriteOps",
       "StdNullStringProbes",
       "StdStringProbes",
       "StringConvProbes",
@@ -181,7 +182,8 @@ try {
   process.stdout.write("rust: CLI comparison passed\n");
 
   genDriver("swift", "out/driver/swift/gen", ["runtime-import=@boring/runtime", "runtime-emit=.", "package-shell=none"]);
-  command("swiftc", [...sources("out/driver/swift/gen", "swift"),
+  const swiftSources = sources("out/driver/swift/gen", "swift").filter((file) => !file.endsWith("/registry_Main.swift"));
+  command("swiftc", [...swiftSources,
     "packages/driver/launchers/SwiftMain.swift", "-o", "out/driver/swift/driver"]);
   outputs.push(compare("out/driver/swift/driver", []));
   verifications.push(verify("out/driver/swift/driver", []));

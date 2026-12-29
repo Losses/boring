@@ -2693,6 +2693,24 @@ class SwiftAstPipeline {
 					i = i + 1;
 				}
 				false;
+			case EArray(t, idx): exprHasDirectThrow(t) || exprHasDirectThrow(idx);
+			case EField(t, _, _): exprHasDirectThrow(t);
+			case ECast(inner, _, _): exprHasDirectThrow(inner);
+			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _): exprHasDirectThrow(inner);
+			case ENew(_, _, args) | EArrayDecl(args):
+				var i = 0;
+				while (i < args.length) {
+					if (exprHasDirectThrow(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprHasDirectThrow(fields[i].expr)) return true;
+					i = i + 1;
+				}
+				false;
 			case EMeta(_, inner): exprHasDirectThrow(inner);
 			case _: false;
 		};
@@ -2740,6 +2758,25 @@ class SwiftAstPipeline {
 			case EReturn(v): v != null && exprCallsAny(v, targets);
 			case EBinOp(_, l, r): exprCallsAny(l, targets) || exprCallsAny(r, targets);
 			case EUnOp(_, _, o): exprCallsAny(o, targets);
+			case EThrow(v): exprCallsAny(v, targets);
+			case EArray(t, idx): exprCallsAny(t, targets) || exprCallsAny(idx, targets);
+			case EField(t, _, _): exprCallsAny(t, targets);
+			case ECast(inner, _, _): exprCallsAny(inner, targets);
+			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _): exprCallsAny(inner, targets);
+			case ENew(_, _, args) | EArrayDecl(args):
+				var i = 0;
+				while (i < args.length) {
+					if (exprCallsAny(args[i], targets)) return true;
+					i = i + 1;
+				}
+				false;
+			case EObjectDecl(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprCallsAny(fields[i].expr, targets)) return true;
+					i = i + 1;
+				}
+				false;
 			case EMeta(_, inner): exprCallsAny(inner, targets);
 			case _: false;
 		};

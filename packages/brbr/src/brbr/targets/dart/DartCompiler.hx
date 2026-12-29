@@ -364,6 +364,9 @@ class DartCompiler {
 				body = body + "\n" + bbExtra.join("\n") + "\n";
 			}
 			if (body.length > 0) {
+				if (body.indexOf("platform_host.processArgs(") >= 0) {
+					anyProcessArgs = true;
+				}
 				preparedEntries.push({mod: pEntry.mod, route: pEntry.route, body: body});
 				emittedModNames.push(pEntry.mod.name);
 			}
@@ -404,7 +407,7 @@ class DartCompiler {
 					if (impRoute != null) {
 						var impNames:Array<String> = [];
 						collectModuleTopLevelNames(impMod, view, impNames);
-						var impModDecl = impMod == "std.FsError" ? null : view.getModule(impMod);
+						var impModDecl = view.getModule(impMod);
 						if (impModDecl != null) {
 							for (md in impModDecl.decls) {
 								switch (md) {
@@ -577,6 +580,11 @@ class DartCompiler {
 			if (usesConvert) {
 				importLines.push("import 'dart:convert';");
 			}
+			if (anyProcessArgs && !route.isTest && body.indexOf("\nvoid main() {\n") >= 0) {
+				body = StringTools.replace(body, "\nvoid main() {\n", "\nvoid main(List<String> args) {\n  platform_host.storeArgs(args);\n");
+				usesPh = true;
+				anyPlatformHost = true;
+			}
 			if (usesPh) {
 				importLines.push("import '" + importSpecifier(filePath, dartOutput + "/" + phPath) + "' as platform_host;");
 			}
@@ -671,7 +679,17 @@ class DartCompiler {
 
 		// Emit runtime.dart (and test_host.dart if needed).
 		if (emitDir != null && (anyRuntime || anyPlatformHost || testEntries.length > 0)) {
-			var rtBody = HEADER + "\nimport 'dart:convert';\nimport 'dart:io';\nimport 'dart:io' as io;\nimport 'dart:typed_data';\n" + StringTools.trim(DartRuntime.SOURCE) + "\n";
+			var hasFsError = emittedModNames.indexOf("std.FsError") >= 0;
+			var fsImport = "";
+			var fsSrc = DartRuntime.FS_SOURCE;
+			if (hasFsError) {
+				var fsRoute = EmitPlanBuilder.routeFor(plan, "std.FsError");
+				if (fsRoute != null) {
+					fsImport = "import '" + importSpecifier(dartOutput + "/" + rtPath, dartOutput + "/" + fsRoute.outputRelPath) + "';\n";
+					fsSrc = DartRuntime.FS_TYPED_SOURCE;
+				}
+			}
+			var rtBody = HEADER + "\nimport 'dart:convert';\nimport 'dart:io';\nimport 'dart:io' as io;\nimport 'dart:typed_data';\n" + fsImport + StringTools.trim(DartRuntime.SOURCE) + "\n\n" + StringTools.trim(fsSrc) + "\n";
 			sink.write(rtPath, rtBody);
 
 			if (testEntries.length > 0 || anyRuntimeTest) {

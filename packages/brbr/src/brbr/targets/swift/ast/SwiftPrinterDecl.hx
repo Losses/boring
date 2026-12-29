@@ -284,7 +284,24 @@ class SwiftPrinterDecl {
 					w.write(SwiftNameEscape.escape(setterName));
 					w.writeln("(newValue) } }");
 				} else {
-					printField(w, f, null);
+					var fTyStr = SwiftPrinterType.printType(f.ty);
+					var isPrimOrNull = fTyStr == "Int32" || fTyStr == "Int64" || fTyStr == "Int16" || fTyStr == "Int8"
+						|| fTyStr == "UInt32" || fTyStr == "UInt64" || fTyStr == "UInt16" || fTyStr == "UInt8"
+						|| fTyStr == "Int" || fTyStr == "UInt" || fTyStr == "Double" || fTyStr == "Float"
+						|| fTyStr == "Bool" || fTyStr == "Void"
+						|| (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63);
+					var isLateInit = f.init == null && !f.isStatic && f.mutability == TMVar && !isPrimOrNull && !hasGetter
+						&& decl.ctor != null && decl.ctor.body != null && !isFieldAssignedInStmts(decl.ctor.body, f.name);
+					if (isLateInit) {
+						w.write(resolveAccess(f.visibility, null));
+						w.write(" var ");
+						w.write(SwiftNameEscape.escape(f.name));
+						w.write(": ");
+						w.write(fTyStr);
+						w.writeln("!");
+					} else {
+						printField(w, f, null);
+					}
 				}
 				fi = fi + 1;
 			}
@@ -296,7 +313,19 @@ class SwiftPrinterDecl {
 				while (ufi < decl.fields.length) {
 					var uf = decl.fields[ufi];
 					if (!uf.isStatic && uf.init == null) {
-						uninitFields.push(uf);
+						var uGetterName = "get_" + uf.name;
+						var uHasGetter = false;
+						var ugmi = 0;
+						while (ugmi < decl.methods.length) {
+							if (decl.methods[ugmi].name == uGetterName) {
+								uHasGetter = true;
+								break;
+							}
+							ugmi = ugmi + 1;
+						}
+						if (!uHasGetter) {
+							uninitFields.push(uf);
+						}
 					}
 					ufi = ufi + 1;
 				}
@@ -626,6 +655,29 @@ class SwiftPrinterDecl {
 				w.write("// host-edge: ");
 				w.writeln(edgeKey);
 		}
+	}
+
+	static function isFieldAssignedInStmts(
+		stmts:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>>,
+		fieldName:String
+	):Bool {
+		if (stmts == null) return false;
+		for (st in stmts) {
+			switch (st) {
+				case SAssign(lhs, _, _, _):
+					switch (lhs.kind) {
+						case EField(_, n) if (n == fieldName): return true;
+						case EIdent(n) if (n == fieldName): return true;
+						case _:
+					}
+				case SBlock(inner, _):
+					if (isFieldAssignedInStmts(inner, fieldName)) return true;
+				case SIf(_, t, e, _):
+					if (isFieldAssignedInStmts(t, fieldName) && isFieldAssignedInStmts(e, fieldName)) return true;
+				case _:
+			}
+		}
+		return false;
 	}
 
 	static function printField(

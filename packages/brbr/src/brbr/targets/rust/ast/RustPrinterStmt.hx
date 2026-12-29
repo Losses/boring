@@ -5,6 +5,7 @@ import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt;
 
 class RustPrinterStmt {
+	public static var currentReturnType:Null<brbr.tast.CoreAst.TType<RustTyExt>> = null;
 	static function formatCatchArg(arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
 		var rendered = RustPrinterExpr.printRootExpr(arg);
 		if (StringTools.startsWith(rendered, "&")) {
@@ -962,7 +963,15 @@ class RustPrinterStmt {
 						for (hd in hoists.decls) w.writeln(hd);
 						RustPrinterExpr.hoistedStaticReads = hoists.map;
 					}
-					var retStr = RustPrinterExpr.printReturnExpr(value);
+					var effectiveVal = value;
+					if (currentReturnType != null) {
+						switch ([currentReturnType, value.kind]) {
+							case [TTyNamed(_, targetName, _), EExt(REStructLit(litName, fields, spread))] if (StringTools.startsWith(litName, "AnonStruct_") && targetName != "" && targetName != litName):
+								effectiveVal = CoreAst.mkExpr(EExt(REStructLit(targetName, fields, spread)), currentReturnType, value.span);
+							case _:
+						}
+					}
+					var retStr = RustPrinterExpr.printReturnExpr(effectiveVal);
 					RustPrinterExpr.hoistedStaticReads = prevHoists;
 					w.writeln("return " + retStr + ";");
 				}

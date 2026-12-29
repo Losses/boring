@@ -1241,11 +1241,19 @@ class RustLowerDecl {
 								assigned = sa.expr;
 							}
 						}
+						var defaultFieldTy = ctx.lowerType(cf.ty);
+						var isSelfRecursiveBox = switch (defaultFieldTy) {
+							case TTyNamed(_, rn, _) if (rn == cls.name): true;
+							case TTyExt(RTBox(TTyNamed(_, rn, _))) if (rn == cls.name): true;
+							case _: false;
+						};
 						var valExpr = assigned != null
 							? ctx.lowerExpr(assigned)
 							: (cf.init != null
 								? ctx.lowerExpr(cf.init)
-								: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), ctx.lowerType(cf.ty), cf.span));
+								: (isSelfRecursiveBox
+									? CoreAst.mkExpr(EExt(REPathCall(["panic!"], [CoreAst.mkExpr(ELit(TLString("uninitialized recursive field")), CoreAst.stringType(), cf.span)])), defaultFieldTy, cf.span)
+									: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), defaultFieldTy, cf.span)));
 						if (exprMentionsIdent(valExpr, "self")) {
 							var fieldTy = ctx.lowerType(cf.ty);
 							var isVoidFnField = switch (cf.ty) {

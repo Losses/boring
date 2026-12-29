@@ -699,6 +699,8 @@ class RustPrinterDecl {
 			var prevBorrowedMut = RustPrinterExpr.borrowedMutParams;
 			var prevRefLocals = RustPrinterExpr.refLocals;
 			var prevCharCodes = RustPrinterExpr.i32CharCodeLocals;
+			var prevRetType = RustPrinterStmt.currentReturnType;
+			RustPrinterStmt.currentReturnType = fn.retType;
 			var nextBorrowed = new Map<String, Bool>();
 			var nextBorrowedStr = new Map<String, Bool>();
 			var nextBorrowedOptStr = new Map<String, Bool>();
@@ -743,6 +745,7 @@ class RustPrinterDecl {
 			RustPrinterExpr.borrowedMutParams = prevBorrowedMut;
 			RustPrinterExpr.refLocals = prevRefLocals;
 			RustPrinterExpr.i32CharCodeLocals = prevCharCodes;
+			RustPrinterStmt.currentReturnType = prevRetType;
 			w.newline();
 		}
 	}

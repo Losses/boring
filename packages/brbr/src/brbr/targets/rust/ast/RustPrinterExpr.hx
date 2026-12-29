@@ -776,6 +776,22 @@ class RustPrinterExpr {
 							}
 							if (isSortedTable && name == "put" && newArgs.length == 2) {
 								var a1 = args[1];
+								var innerA1 = switch (a1.kind) {
+									case EExt(RERef(false, inner)): inner;
+									case _: a1;
+								};
+								var a1IsStrLit = switch (innerA1.kind) {
+									case ELit(TLString(_)): true;
+									case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): true;
+									case _: false;
+								};
+								var a1IsBorrowedStr = switch (innerA1.kind) {
+									case EIdent(id) if (borrowedStrParams.exists(id)): true;
+									case _: innerA1.ty != null && switch (innerA1.ty) {
+										case TTyExt(RTRef(false, _, TTyScalar(TSString))): true;
+										case _: false;
+									};
+								};
 								var a1IsRef = switch (a1.kind) {
 									case EExt(RERef(_, _)): true;
 									case _: a1.ty != null && switch (a1.ty) {
@@ -783,7 +799,9 @@ class RustPrinterExpr {
 										case _: false;
 									};
 								};
-								if (!a1IsRef && !StringTools.startsWith(StringTools.trim(newArgs[1]), "&")) {
+								if (a1IsStrLit || a1IsBorrowedStr) {
+									newArgs[1] = "&(" + argStrs[1] + ".to_string())";
+								} else if (!a1IsRef && !StringTools.startsWith(StringTools.trim(newArgs[1]), "&")) {
 									newArgs[1] = "&(" + newArgs[1] + ")";
 								}
 							}
@@ -824,6 +842,10 @@ class RustPrinterExpr {
 							"JsonException::describe(&(" + recvStr + ".fault))";
 						} else if (name == "get_message" && args.length == 0 && recv.ty != null && switch (recv.ty) { case TTyNamed(_, rn, _) if (rn == "CoreException"): true; case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "CoreException"): true; case _: false; }) {
 							"CoreException::describe_error(&(" + recvStr + ".error))";
+						} else if (name == "get_message" && args.length == 0 && recv.ty != null && switch (recv.ty) { case TTyNamed(_, rn, _) if (rn == "FsException"): true; case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "FsException"): true; case _: false; }) {
+							"FsException::describe(&(" + recvStr + ".error))";
+						} else if (name == "get_message" && args.length == 0 && recv.ty != null && switch (recv.ty) { case TTyNamed(_, rn, _) if (rn == "NoSuchElementFaultException"): true; case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "NoSuchElementFaultException"): true; case _: false; }) {
+							"NoSuchElementFaultException::describe(&(" + recvStr + ".fault))";
 						} else if (name == "is_none" && args.length == 0 && ((recv.ty != null && switch (recv.ty) { case TTyScalar(TSInt32): true; case _: false; }) || switch (recv.kind) { case EIdent(id) if (i32CharCodeLocals.exists(id)): true; case _: false; })) {
 							"(" + recvStr + " < 0)";
 						} else if (name == "shift" && args.length == 0 && recv.ty != null && switch (recv.ty) { case TTyArray(_, false): true; case TTyExt(RTRef(_, _, TTyArray(_, false))): true; case _: false; }) {
@@ -1823,6 +1845,13 @@ class RustPrinterExpr {
 											case SIf(ifCond, [SExpr(pushVal, pSpan)], null, ifSpan) | SIf(ifCond, [SBlock([SExpr(pushVal, pSpan)], _)], null, ifSpan):
 												var pushCall = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("__vec_comp"), null, pSpan), "push"), [pushVal]), CoreAst.unitType(), pSpan);
 												var newWBody = wBody.slice(0, wBody.length - 1).concat([SIf(ifCond, [SExpr(pushCall, pSpan)], null, ifSpan)]);
+												var newStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
+													SLocal("__vec_comp", null, TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), null, wSpan), wSpan)
+												].concat(bStmts.slice(0, bStmts.length - 1)).concat([SWhile(wCond, newWBody, wSpan)]);
+												return printBlockExpr(newStmts, CoreAst.mkExpr(EIdent("__vec_comp"), null, wSpan));
+											case SExpr(pushVal, pSpan) if (pushVal.ty != null && switch (pushVal.ty) { case TTyScalar(TSUnit): false; case _: true; }):
+												var pushCall = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("__vec_comp"), null, pSpan), "push"), [pushVal]), CoreAst.unitType(), pSpan);
+												var newWBody = wBody.slice(0, wBody.length - 1).concat([SExpr(pushCall, pSpan)]);
 												var newStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [
 													SLocal("__vec_comp", null, TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), null, wSpan), wSpan)
 												].concat(bStmts.slice(0, bStmts.length - 1)).concat([SWhile(wCond, newWBody, wSpan)]);
