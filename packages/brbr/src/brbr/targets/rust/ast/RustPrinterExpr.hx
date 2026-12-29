@@ -93,6 +93,7 @@ class RustPrinterExpr {
 	public static var structPhantomFields:Map<String, Array<String>> = new Map();
 	public static var unwrappedOptLocals:Map<String, Bool> = new Map();
 	public static var currentFnRetTy:Null<TType<RustTyExt>> = null;
+	static var inUnitMatchArm:Bool = false;
 	public static var structFieldTypes:Map<String, Map<String, TType<RustTyExt>>> = new Map();
 	public static var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
 
@@ -574,7 +575,14 @@ class RustPrinterExpr {
 							case _: recv;
 						};
 						var prevLV = inLValue;
-						inLValue = prevLV || (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(effRecv));
+						var isMutatingPlaceMethod = (name == "push" || name == "pop" || name == "insert" || name == "remove"
+							|| name == "clear" || name == "splice" || name == "put" || name == "set" || name == "add"
+							|| name == "delete" || name == "push_str" || name == "extend" || name == "extend_from_slice"
+							|| name == "resize_with" || name == "sort" || name == "sort_by" || name == "reverse"
+							|| name == "truncate" || name == "retain" || name == "append" || name == "swap" || name == "shift" || name == "unshift");
+						inLValue = prevLV
+							|| (isMutatingPlaceMethod && (switch (effRecv.kind) { case EIndex(_, _): true; case _: false; }))
+							|| (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(effRecv));
 						var recvStr = switch (effRecv.kind) {
 							case EExt(REStaticMutexGet(smName)) if (!brbr.targets.rust.passes.RustCallNormalizePass.threadLocalStatics.exists(smName)):
 								"crate::boring_rt::lock_guard(&" + smName + ")";
@@ -2440,7 +2448,10 @@ class RustPrinterExpr {
 						}
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
 					};
+					var prevUnitMatchArm = inUnitMatchArm;
+					inUnitMatchArm = isUnitMatch;
 					var armValStr = printRootExpr(arm.value);
+					inUnitMatchArm = prevUnitMatchArm;
 					if (arm.enumName != "" && armValStr.indexOf(arm.enumName + "::First { value: __p, .. } => __p, _ => unreachable!()") >= 0 && arm.variantName == "Second") {
 						patStr = arm.enumName + "::First { value: payload, .. } | " + patStr;
 						armValStr = ~/match [^;]+First \{ value: __p, \.\. \} => __p, _ => unreachable!\(\) \};\s*/.replace(armValStr, "");
@@ -2926,7 +2937,7 @@ class RustPrinterExpr {
 					}
 				case SBlock(innerStmts, innerSpan):
 					CoreAst.mkExpr(EBlockExpr(innerStmts, null), null, innerSpan);
-				case SReturn(retVal, _) if (retVal != null && stmts.length > 1 && switch (retVal.kind) {
+				case SReturn(retVal, _) if (!inUnitMatchArm && retVal != null && stmts.length > 1 && switch (retVal.kind) {
 					case ECall(TCTStaticMethod("Result", "Err") | TCTStaticMethod("", "Err"), _): false;
 					case EExt(REPathCall(["Err"] | ["Result", "Err"], _)): false;
 					case _: true;

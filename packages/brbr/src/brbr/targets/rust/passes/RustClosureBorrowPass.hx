@@ -2309,6 +2309,8 @@ class RustClosureBorrowPass {
 						var nr = switch (recv.kind) {
 							case EIdent(id) if (names.exists(id)):
 								wrapSharedVecBorrow(recv, isMutatingVecMethod(m));
+							case EIndex(arr, idx) if (isMutatingVecMethod(m) && (switch (arr.kind) { case EIdent(id) if (names.exists(id)): true; case _: false; })):
+								CoreAst.mkExpr(EIndex(wrapSharedVecBorrow(arr, true), wrapSharedVecExpr(idx, names)), recv.ty, recv.span);
 							case _: wrapSharedVecExpr(recv, names);
 						};
 						TCTMethod(nr, m);
