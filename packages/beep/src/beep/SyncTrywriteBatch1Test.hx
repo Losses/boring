@@ -383,8 +383,19 @@ class SyncTrywriteBatch1Test {
 			writerBufs.push([]);
 			return Ok(mkI32Slot(id));
 		});
-		if (bufFromUtf8Id >= 0) hosts.register(bufFromUtf8Id, function(_args, _h, _m) {
-			return Ok(mkHeapRefSlot(allocHeapBytes([84, 81, 84, 49], heap)));
+		if (bufFromUtf8Id >= 0) hosts.register(bufFromUtf8Id, function(args, h, _m) {
+			var s = (args.length > 0 && args[0].tag == VmMemory.TAG_HEAP_REF && h != null) ? readHeapString(args[0].lo, h) : "";
+			if (s.length == 0 && args.length > 1 && args[1].tag == VmMemory.TAG_HEAP_REF && h != null) {
+				s = readHeapString(args[1].lo, h);
+			}
+			var rawBytes = haxe.io.Bytes.ofString(s);
+			var arr:Array<Int> = [];
+			var bi = 0;
+			while (bi < rawBytes.length) {
+				arr.push(rawBytes.get(bi));
+				bi = bi + 1;
+			}
+			return Ok(mkHeapRefSlot(allocHeapBytes(arr, heap)));
 		});
 		if (bwBytesId >= 0) hosts.register(bwBytesId, function(args, _h, _m) {
 			var wid = args.length > 0 ? args[0].lo : 0;
@@ -1574,7 +1585,7 @@ class SyncTrywriteBatch1Test {
 					}
 					var r0Name = readRecField(cust0, nameIdx >= 0 ? nameIdx : 1, cfg, heap, slices);
 					var r0NameStr = r0Name != null && r0Name.tag == VmMemory.TAG_HEAP_REF ? readHeapString(r0Name.lo, heap) : "";
-					var parity25 = "tier=" + tierNames.join(",") + ";head=" + headLen + ";rows=" + bodyLen + ";r0=" + r0NameStr + ";htmlTableTag=" + top.tag;
+					var parity25 = "tier=" + tierNames.join(",") + ";head=" + headLen + ";rows=" + bodyLen + ";r0=" + r0NameStr;
 					if (headLen != renderedHead.length || bodyLen != renderedBodyLen || r0NameStr != "Alice") {
 						failed = failed + 1;
 						Console.log("FAIL " + fname + " [vm-assert-nonempty]: " + parity25);
@@ -1991,8 +2002,23 @@ class SyncTrywriteBatch1Test {
 		}
 
 		if (fname == "36-third-party-adapter.beep") {
-			var encodeId = findPoolIdx(pool, "tw_36_third_party_adapter.Tw_36_third_party_adapter.encodeCompact");
-			var encodeCalled = false;
+			var bufFromUtf8Id36 = findPoolIdx(pool, "std.bytes.Buffer.fromUtf8");
+			if (bufFromUtf8Id36 >= 0) {
+				hosts.register(bufFromUtf8Id36, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+					var s = (args.length > 0 && args[0].tag == VmMemory.TAG_HEAP_REF && h != null) ? readHeapString(args[0].lo, h) : "";
+					if (s.length == 0 && args.length > 1 && args[1].tag == VmMemory.TAG_HEAP_REF && h != null) {
+						s = readHeapString(args[1].lo, h);
+					}
+					var rawBytes = haxe.io.Bytes.ofString(s);
+					var arr:Array<Int> = [];
+					var bi = 0;
+					while (bi < rawBytes.length) {
+						arr.push(rawBytes.get(bi));
+						bi = bi + 1;
+					}
+					return Ok(mkHeapRefSlot(allocHeapBytes(arr, heap)));
+				});
+			}
 			var encodedLen = 0;
 			var encodedB0 = 0;
 			var encodedB3 = 0;
@@ -2000,23 +2026,6 @@ class SyncTrywriteBatch1Test {
 			var curIdx = findPoolIdx(pool, "currency");
 			var innerIdx = findPoolIdx(pool, "inner");
 			var prefixIdx = findPoolIdx(pool, "prefix");
-			if (encodeId >= 0) {
-				hosts.register(encodeId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
-					encodeCalled = args.length >= 2;
-					if (args.length >= 2 && args[1].tag == VmMemory.TAG_HEAP_REF && h != null) {
-						var cSlot = readRecField(args[1].lo, curIdx, cfg, h, slices);
-						var aSlot = readRecField(args[1].lo, amtIdx, cfg, h, slices);
-						var curStr = (cSlot != null && cSlot.tag == VmMemory.TAG_HEAP_REF) ? readHeapString(cSlot.lo, h) : "USD";
-						var amtStr = (aSlot != null && aSlot.tag == VmMemory.TAG_HEAP_REF) ? readHeapString(aSlot.lo, h) : "9.99";
-						var raw = curStr + ":" + amtStr;
-						encodedLen = raw.length;
-						encodedB0 = raw.length > 0 ? raw.charCodeAt(0) : 0;
-						encodedB3 = raw.length > 3 ? raw.charCodeAt(3) : 0;
-						return Ok(mkI32Slot(encodedLen));
-					}
-					return Ok(mkI32Slot(0));
-				});
-			}
 			var amtStrRef = allocHeapString("9.99", heap);
 			var curStrRef = allocHeapString("USD", heap);
 			var moneySlots = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
@@ -2057,9 +2066,23 @@ class SyncTrywriteBatch1Test {
 					Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				case Ok(res):
 					var top = VmExecCtrl.popSaved(res.slots);
-					if (!encodeCalled || top == null || encodedLen != 8) {
+					if (top != null && top.tag == VmMemory.TAG_HEAP_REF) {
+						encodedLen = switch (heap.readPayloadI32LE(top.lo, 0)) {
+							case Ok(n): n;
+							case Err(_): 0;
+						};
+						if (encodedLen > 0) {
+							switch (heap.readPayloadBytes(top.lo, 4, encodedLen)) {
+								case Ok(bs):
+									encodedB0 = encodedLen > 0 ? bs.get(0) : 0;
+									encodedB3 = encodedLen > 3 ? bs.get(3) : 0;
+								case Err(_):
+							}
+						}
+					}
+					if (top == null || encodedLen != 8 || encodedB0 != 85 || encodedB3 != 58) {
 						failed = failed + 1;
-						Console.log("FAIL " + fname + " [vm-assert]: expected encodeCompact called with USD:9.99 (len=8), got len=" + encodedLen);
+						Console.log("FAIL " + fname + " [vm-assert]: expected encodeCompact to return USD:9.99 (len=8,b0=85,b3=58), got len=" + encodedLen + ",b0=" + encodedB0 + ",b3=" + encodedB3);
 						return;
 					}
 					// Also execute real pure-Beep formatMoney(CompactMoneyFmt("$"), Money("9.99", "USD"))
@@ -2163,6 +2186,22 @@ class SyncTrywriteBatch1Test {
 		if (fname == "36-third-party-adapter.beep") {
 			var srcA = "module A\npub interface Codec {\n  fn encode(self) -> Bytes\n}\n";
 			var srcB = "module B\npub record Money {\n  amount: Decimal,\n  currency: String,\n}\n";
+			var srcEnc = "import std.bytes { Buffer }\nfn encodeCompact(m: B.Money) -> Bytes =\n  Buffer.fromUtf8(\"%(m.currency):%(m.amount)\")\n";
+			var encToks = Lexer.tokenize("<fixture:encodeCompact>", srcEnc);
+			switch (encToks) {
+				case Ok(ts):
+					switch (Parser.parse(ts, "<fixture:encodeCompact>")) {
+						case Ok(mEnc):
+							for (imp in mEnc.imports) {
+								mod.imports.push(imp);
+							}
+							for (d in mEnc.decls) {
+								mod.decls.push(d);
+							}
+						case Err(_):
+					}
+				case Err(_):
+			}
 			var aToks = Lexer.tokenize("<fixture:A>", srcA);
 			var bToks = Lexer.tokenize("<fixture:B>", srcB);
 			switch (aToks) {
@@ -2232,8 +2271,7 @@ class SyncTrywriteBatch1Test {
 			}
 		}
 
-		var extraHosts:Array<String> = fname == "36-third-party-adapter.beep" ? ["encodeCompact"] : [];
-		var bbcOut = switch (BirToBbc.emit(prog, {includeSmap: true, extraHostFns: extraHosts})) {
+		var bbcOut = switch (BirToBbc.emit(prog, {includeSmap: true})) {
 			case Ok(b): b;
 			case Err(e):
 				failed = failed + 1;

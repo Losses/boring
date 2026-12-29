@@ -644,7 +644,7 @@ class SwiftPrinterDecl {
 		} else {
 			w.writeln(" {");
 			w.withIndent(function() {
-				SwiftPrinterStmt.printStmts(w, fn.body);
+				SwiftPrinterStmt.printStmts(w, fn.body, !isVoidRet(fn.retType));
 			});
 			w.writeln("}");
 		}

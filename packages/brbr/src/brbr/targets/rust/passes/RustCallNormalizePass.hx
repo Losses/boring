@@ -650,7 +650,7 @@ class RustCallNormalizePass {
 				recordCoalescedParamDefault(rInit);
 				if (rInit != null && effTy != null) {
 					switch (effTy) {
-						case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString) | TTyExt(RTRcRefCell(_)):
+						case TTyFloat(_, _) | TTyArray(_, _) | TTyScalar(TSString) | TTyExt(RTRcRefCell(_)) | TTyNamed(_, _, _):
 							rInit = coerceValueToTarget(rInit, effTy);
 						case TTyNullable(optInner):
 							var isCharCodeAt = switch (rInit.kind) {
@@ -727,6 +727,8 @@ class RustCallNormalizePass {
 							switch (rv.kind) {
 								case EExt(REStructLit(sn, _, _)) if (sn != targetSn && (StringTools.startsWith(sn, "AnonStruct_") || !StringTools.startsWith(targetSn, "AnonStruct_"))):
 									rv = coerceElemToTarget(rv, targetTy);
+								case EBlockExpr(_, _):
+									rv = coerceValueToTarget(rv, targetTy);
 								case _:
 									var rvRaw = switch (rv.kind) { case EExt(REClone(i)) | EExt(RERef(_, i)): i; case _: rv; };
 									var rvTy = rvRaw.ty != null ? rvRaw.ty : effectiveTypeOfExpr(rv);
@@ -975,7 +977,7 @@ class RustCallNormalizePass {
 						rv = cloneSelfInReturnExpr(rv, currentRetTy);
 					}
 					switch (currentRetTy) {
-						case TTyFloat(_, _) | TTyArray(_, _):
+						case TTyFloat(_, _) | TTyArray(_, _) | TTyNamed(_, _, _):
 							rv = coerceValueToTarget(rv, currentRetTy);
 						case TTyExt(RTRcRefCell(_)):
 							var rvEffRc = effectiveTypeOfExpr(rv);
@@ -2126,14 +2128,11 @@ class RustCallNormalizePass {
 				}
 			case TTyNamed(_, targetSn, _):
 				switch (a.kind) {
-					case EExt(REStructLit(sn, _, _)) if (StringTools.startsWith(sn, "AnonStruct_") && sn != targetSn):
+					case EExt(REStructLit(sn, _, _)) if (sn != targetSn && structFields.exists(targetSn)):
 						coerceElemToTarget(a, targetTy);
 					case EBlockExpr(stmts, tail) if (tail != null):
-						switch (tail.kind) {
-							case EExt(REStructLit(sn, _, _)) if (StringTools.startsWith(sn, "AnonStruct_") && sn != targetSn):
-								CoreAst.mkExpr(EBlockExpr(stmts, coerceElemToTarget(tail, targetTy)), targetTy, a.span);
-							case _: a;
-						}
+						var newTail = coerceValueToTarget(tail, targetTy);
+						newTail == tail ? a : CoreAst.mkExpr(EBlockExpr(stmts, newTail), targetTy, a.span);
 					case _:
 						a;
 				}
@@ -2807,8 +2806,6 @@ class RustCallNormalizePass {
 								null;
 							}
 						}
-					case TCTFreeFunc(fn, _):
-						staticSigs.get("::" + fn);
 					case _: null;
 				};
 				var normArgs = normalizeArgs(rArgs, sig, sp);

@@ -72,6 +72,9 @@ class ExternBindings {
 	 * carry their own emitted parts.
 	 */
 	public function render(module:String, view:IrView, ctx:CompileContext):String {
+		if (module == "__beep_builtins__") {
+			return "";
+		}
 		var entry = findEntry(module);
 		if (entry == null) {
 			return "";

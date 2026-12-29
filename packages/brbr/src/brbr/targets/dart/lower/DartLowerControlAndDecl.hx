@@ -1834,7 +1834,7 @@ class DartLowerControlAndDecl {
 				body = rewriteStaticThisInStmts(body);
 			}
 			if (DartLowerType.activeBeepFloatRoleMode && retTy != null && !isVoidRetType(retTy)) {
-				body = promoteTailReturn(body);
+				body = promoteTailReturn(body, retTy);
 			}
 			if (retTy != null) {
 				body = coerceReturnsInStmts(body, retTy);
@@ -2124,7 +2124,7 @@ class DartLowerControlAndDecl {
 					};
 					var lastSt = bstmts[bstmts.length - 1];
 					var needsThrow = switch (lastSt) {
-						case SIf(_, _, _, _): true;
+						case SIf(_, _, _, _): !dartStmtAlwaysExits(lastSt);
 						case _: false;
 					};
 					if (needsThrow) {
@@ -2136,9 +2136,6 @@ class DartLowerControlAndDecl {
 						);
 						newB.push(SThrow(errExpr, val.span));
 						val = CoreAst.mkExpr(EBlockExpr(newB, null), retTy, val.span);
-					}
-					if (isResultRet) {
-						return CoreAst.mkExpr(ECast(val, retTy, TCDowncast), retTy, val.span);
 					}
 					if (needsThrow) {
 						return val;
@@ -2158,17 +2155,32 @@ class DartLowerControlAndDecl {
 							case _:
 						}
 					}
-					var errExpr = CoreAst.mkExpr(
-						ECall(TCTNew("StateError", []), [CoreAst.mkExpr(ELit(TLString("unreachable")), CoreAst.stringType(), val.span)]),
-						CoreAst.voidType(),
-						val.span
-					);
-					newB.push(SThrow(errExpr, val.span));
+					if (!dartStmtsAlwaysExit(newB)) {
+						var errExpr = CoreAst.mkExpr(
+							ECall(TCTNew("StateError", []), [CoreAst.mkExpr(ELit(TLString("unreachable")), CoreAst.stringType(), val.span)]),
+							CoreAst.voidType(),
+							val.span
+						);
+						newB.push(SThrow(errExpr, val.span));
+					}
 					return CoreAst.mkExpr(EBlockExpr(newB, null), retTy, val.span);
 				case _:
 			}
 		}
 		return val;
+	}
+
+	static function dartStmtAlwaysExits(s:TStmt<DartStmtExt, DartExprExt, DartTyExt>):Bool {
+		return switch (s) {
+			case SReturn(_, _) | SThrow(_, _): true;
+			case SIf(_, thenBody, elseBody, _) if (elseBody != null && elseBody.length > 0):
+				dartStmtsAlwaysExit(thenBody) && dartStmtsAlwaysExit(elseBody);
+			case _: false;
+		};
+	}
+
+	static function dartStmtsAlwaysExit(ss:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Bool {
+		return ss.length > 0 && dartStmtAlwaysExits(ss[ss.length - 1]);
 	}
 
 	static function coerceReturnsInStmts(
@@ -2779,7 +2791,8 @@ class DartLowerControlAndDecl {
 	}
 
 	static function promoteTailReturn(
-		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		?retTy:TType<DartTyExt>
 	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
 		if (stmts == null || stmts.length == 0) {
 			return stmts;
@@ -2790,9 +2803,20 @@ class DartLowerControlAndDecl {
 			case SExpr(e, sp):
 				out[lastIdx] = SReturn(e, sp);
 			case SIf(c, tb, eb, sp) if (eb != null && eb.length > 0):
-				out[lastIdx] = SIf(c, promoteTailReturn(tb), promoteTailReturn(eb), sp);
+				out[lastIdx] = SIf(c, promoteTailReturn(tb, retTy), promoteTailReturn(eb, retTy), sp);
 			case SBlock(inner, sp) if (inner.length > 0):
-				out[lastIdx] = SBlock(promoteTailReturn(inner), sp);
+				out[lastIdx] = SBlock(promoteTailReturn(inner, retTy), sp);
+			case SLocal(n, ty, mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+				var fixedTy = switch (ty) {
+					case TTyNamed(_, "Option", []) if (retTy != null):
+						switch (retTy) {
+							case TTyNamed(_, "Option", args) if (args.length > 0): retTy;
+							case _: ty;
+						}
+					case _: ty;
+				};
+				out[lastIdx] = SLocal(n, fixedTy, mut, init, sp);
+				out.push(SReturn(CoreAst.mkExpr(EIdent(n), fixedTy, sp), sp));
 			case _:
 		}
 		return out;

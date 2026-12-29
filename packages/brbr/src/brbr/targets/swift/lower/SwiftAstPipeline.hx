@@ -350,7 +350,20 @@ class SwiftAstPipeline {
 					);
 				case ECall(callee, args):
 					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
-						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
+						var isMove = switch (callee.kind) {
+							case ELocal(v): SwiftLowerExpr.isVmMoveOpName(v.name);
+							case EField(_, fieldName, _): SwiftLowerExpr.isVmMoveOpName(fieldName);
+							case ETypeExpr(fullName):
+								var dot = fullName.lastIndexOf(".");
+								var shortName = dot < 0 ? fullName : fullName.substr(dot + 1);
+								SwiftLowerExpr.isVmMoveOpName(shortName);
+							case _: false;
+						};
+						if (isMove && args.length > 0) {
+							lowerExprFn(args[0]);
+						} else {
+							CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
+						}
 					} else {
 						var interopExpr = lowerInteropCall(callee, args, e.ty, e.span, view, ownership, lowerExprFn, lowerTypeNullable);
 						if (interopExpr != null) {
@@ -372,8 +385,10 @@ class SwiftAstPipeline {
 					} else {
 						SwiftLowerExpr.lower(e, lowerExprFn, lowerTypeNullable, ownership, resolveCalleeInoutMask);
 					}
-				case EMeta(_, inner):
-					if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
+				case EMeta(meta, inner):
+					if (SwiftLowerExpr.isVmMoveMetaName(meta.name)) {
+						lowerExprFn(inner);
+					} else if (SwiftLowerExpr.isVmOnlyOpExpr(e)) {
 						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), e.span);
 					} else {
 						lowerExprFn(inner);
@@ -2408,7 +2423,10 @@ class SwiftAstPipeline {
 				shortName = aliasTargets.get(shortName);
 				hops = hops + 1;
 			}
-			var skipFaultAlias = shortName == "BoringUStringFault" || (shortName == "UStringFault" && !hasModule(prog, "std.UStringFault"));
+			var skipFaultAlias = shortName == "BoringUStringFault"
+				|| (shortName == "UStringFault" && !hasModule(prog, "std.UStringFault"))
+				|| (shortName == "VmError" && programHasBeepModules(prog))
+				|| (shortName == "ArithErr" && programHasBeepModules(prog) && !programHasEnum(prog, "ArithErr"));
 			if (!skipFaultAlias && containsStr(declared, shortName) && !containsStr(out, shortName)) {
 				out.push(shortName);
 			}
@@ -3289,10 +3307,24 @@ class SwiftAstPipeline {
 				lines.push("internal typealias extern__Fs = Fs");
 				lines.push("internal typealias std__sys__Fs = Fs");
 			}
+			lines.push("public typealias Bytes = [UInt8]");
 			lines.push("public typealias std__Bytes = [UInt8]");
 			lines.push("public typealias std__BytesView = [UInt8]");
 			lines.push("public typealias std__bytes__Bytes = [UInt8]");
 			lines.push("public typealias std__bytes__BytesView = [UInt8]");
+			lines.push("@inline(__always) public func boringArraySet<T>(_ arr: inout [T], _ idx: Int, _ val: T) { if idx == arr.count { arr.append(val) } else { arr[idx] = val } }");
+			lines.push("@inline(__always) public func boringArraySet<T>(_ arr: inout [T?], _ idx: Int, _ val: T?) { if idx >= arr.count { arr.append(contentsOf: repeatElement(nil, count: idx - arr.count)); arr.append(val) } else { arr[idx] = val } }");
+			lines.push("@inline(__always) public func boringArrayJoin(_ arr: [String], _ sep: String) -> String { return arr.joined(separator: sep) }");
+			lines.push("@inline(__always) public func boringArrayJoin<T>(_ arr: [T], _ sep: String) -> String { return arr.map { String(describing: $0) }.joined(separator: sep) }");
+			lines.push("@inline(__always) public func boringStrLen(_ s: String) -> Int32 { if let n = s.utf8.withContiguousStorageIfAvailable({ buf -> Int32 in let len = buf.count; var n: Int32 = 0; var i = 0; while i < len { let b = buf[i]; if b < 0x80 { n += 1; i += 1 } else if b < 0xE0 { n += 1; i += 2 } else if b < 0xF0 { n += 1; i += 3 } else { n += 2; i += 4 } }; return n }) { return n }; return Int32(s.utf16.count) }");
+			lines.push("@inline(__always) public func boringSplit(_ s: String, _ sep: String) -> [String] { if sep.isEmpty { return s.utf16.map { String(decoding: [$0], as: UTF16.self) } }; var out: [String] = []; var start = s.startIndex; while let r = s.range(of: sep, range: start..<s.endIndex) { out.append(String(s[start..<r.lowerBound])); start = r.upperBound }; out.append(String(s[start..<s.endIndex])); return out }");
+			lines.push("@inline(__always) public func boringSubstring(_ s: String, _ startIndex: Int32, _ endIndex: Int32? = nil) -> String { let units = Array(s.utf16); let len = units.count; var a = max(0, min(len, Int(startIndex))); var b = endIndex.map { max(0, min(len, Int($0))) } ?? len; if a > b { let tmp = a; a = b; b = tmp }; if b <= a { return \"\" }; return String(decoding: units[a..<b], as: UTF16.self) }");
+			lines.push("public extension Dictionary { mutating func set(_ key: Key, _ value: Value) { self[key] = value }; func get(_ key: Key) -> Value? { return self[key] } }");
+			if (includeStringError) {
+				lines.push("public typealias Map<K: Hashable, V> = Dictionary<K, V>");
+				lines.push("public extension Dictionary { @inline(__always) static func new() -> [Key: Value] { return [:] }; @inline(__always) func insert(_ key: Key, _ value: Value) -> [Key: Value] { var next = self; next[key] = value; return next }; @inline(__always) var length: Int32 { return Int32(self.count) } }");
+				lines.push("public extension Set { @inline(__always) static func new() -> Set<Element> { return Set<Element>() }; @inline(__always) func insert(_ member: Element) -> Set<Element> { return self.union([member]) }; @inline(__always) var length: Int32 { return Int32(self.count) } }");
+			}
 			if (program == null || !hasModule(program, "haxe.crypto.Sha256")) {
 				for (shl in buildSha256EnumSwift(false)) {
 					lines.push(shl);
@@ -3311,6 +3343,19 @@ class SwiftAstPipeline {
 			lines.push("  public static func sha256First16Triple(_ a: ArraySlice<UInt8>, _ b: ArraySlice<UInt8>, _ c: ArraySlice<UInt8>) -> [UInt8] { return sha256First16Parts([Array(a), Array(b), Array(c)]) }");
 			lines.push("}");
 			lines.push("public struct VmError: Error, Equatable { public let message: String; public init(_ message: String = \"\") { self.message = message } }");
+			lines.push("@inline(__always) public func boringRange(_ start: Int32, _ end: Int32) -> Range<Int32> { return start < end ? start..<end : 0..<0 }");
+			lines.push("@inline(__always) public func boringRange(_ start: Int64, _ end: Int64) -> Range<Int64> { return start < end ? start..<end : 0..<0 }");
+			lines.push("public func boringFormatFloat(_ value: Double) -> String { if value.isNaN { return \"NaN\" }; if value.isInfinite { return value < 0 ? \"-Infinity\" : \"Infinity\" }; if value == 0.0 { return \"0\" }; let raw = String(value); return raw.hasSuffix(\".0\") ? String(raw.dropLast(2)) : raw }");
+			lines.push("public func boringToString(_ value: Double) -> String { return boringFormatFloat(value) }");
+			lines.push("public func boringToString(_ value: Float) -> String { return boringFormatFloat(Double(value)) }");
+			lines.push("public func boringToString(_ value: Double?) -> String { guard let v = value else { return \"null\" }; return boringFormatFloat(v) }");
+			lines.push("public func boringToString(_ value: Float?) -> String { guard let v = value else { return \"null\" }; return boringFormatFloat(Double(v)) }");
+			lines.push("public func boringToString(_ value: String) -> String { return value }");
+			lines.push("public func boringToString(_ value: String?) -> String { return value ?? \"null\" }");
+			lines.push("public func boringToString(_ value: Bool) -> String { return value ? \"true\" : \"false\" }");
+			lines.push("public func boringToString<T>(_ value: [T]) -> String { return \"[\" + value.map { boringToString($0) }.joined(separator: \", \") + \"]\" }");
+			lines.push("public func boringToString<T>(_ value: T?) -> String { guard let v = value else { return \"null\" }; return boringToString(v) }");
+			lines.push("public func boringToString<T>(_ value: T) -> String { if let d = value as? Double { return boringFormatFloat(d) }; if let f = value as? Float { return boringFormatFloat(Double(f)) }; if let b = value as? Bool { return b ? \"true\" : \"false\" }; if let s = value as? String { return s }; return String(describing: value) }");
 			lines.push("public extension String { func toLowerCase() -> String { return self.lowercased() }; func toLowerAscii() -> String { return self.lowercased() } }");
 			if (includeOption) {
 				lines.push("public extension String { func utf8ByteLength() -> Int32 { return Int32(self.utf8.count) }; func utf16ToCodePointOffset(_ at: Utf16Offset) -> Int32 { let target = max(0, min(self.utf16.count, Int(at.value))); let idx = self.utf16.index(self.utf16.startIndex, offsetBy: target); return Int32(self.unicodeScalars.distance(from: self.unicodeScalars.startIndex, to: idx.samePosition(in: self.unicodeScalars) ?? self.unicodeScalars.endIndex)) }; func codePointAt(_ cpOffset: Int32) -> Option<CodePoint> { let i = Int(cpOffset); if i < 0 || i >= self.unicodeScalars.count { return .None }; let idx = self.unicodeScalars.index(self.unicodeScalars.startIndex, offsetBy: i); return .Some(CodePoint(self.unicodeScalars[idx].value)) } }");
@@ -3412,6 +3457,7 @@ class SwiftAstPipeline {
 								lines.push("public var _beepDecoderRegistry: [String: (String) -> Any] = [:]");
 				if (!emittedEnumRecord) {
 					lines.push(buildEnumRecordStructSwift());
+					lines.push("public func _beepErKey(_ k: Any) -> String { let s = String(describing: k); return s.isEmpty ? s : s.prefix(1).lowercased() + s.dropFirst() }");
 				}
 				lines.push(buildParseJsonStrictExtSwift(".InvalidJson"));
 				lines.push("public enum BeepCrypto {");
@@ -3455,7 +3501,9 @@ class SwiftAstPipeline {
 				lines.push("public struct BeepFs { public init() {}; public func read(_ path: Path) -> BeepResult<[UInt8], FsError> { do { let data = try Data(contentsOf: URL(fileURLWithPath: path.raw)); return .ok([UInt8](data)) } catch { return .err(.notFound(operation: [], path: Array(path.raw.utf16), nativeDetail: Array(String(describing: error).utf16))) } } }");
 				lines.push("public typealias extern__Fs = BeepFs");
 				lines.push("public typealias std__sys__Fs = BeepFs");
-				lines.push("extension FsError: Error {}");
+				if (collectResultErrorTypes(program).indexOf("FsError") < 0) {
+					lines.push("extension FsError: Error {}");
+				}
 				lines.push("public extension String { func toLowerCase() -> String { return self.lowercased() }; func toLowerAscii() -> String { return self.lowercased() } }");
 				lines.push("public func boringEnumIndex<T, E>(_ r: BeepResult<T, E>) -> Int32 { switch r { case .ok: return 0; case .err: return 1 } }");
 				lines.push("@inline(__always) public func boringEnumParam_Result_Ok_0<T, E>(_ r: BeepResult<T, E>) -> T { switch r { case .ok(let v): return v; case .err: fatalError(\"enum param mismatch\") } }");

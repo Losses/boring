@@ -146,7 +146,13 @@ class KotlinPrinterDecl {
 				var vStr = printVisibility(vis);
 				var tpStr = printTypeParamsUse(typeParams);
 				var prefix = vStr.length > 0 ? vStr + " " : "";
-				w.writeln(prefix + "typealias " + name + tpStr + " = " + KotlinPrinterType.printType(target));
+				var targetStr = switch (target) {
+					case TTyParam(_):
+						"Any?";
+					case _:
+						KotlinPrinterType.printType(target);
+				};
+				w.writeln(prefix + "typealias " + name + tpStr + " = " + targetStr);
 			case DTestSuite(name, helpers, staticHelpers, cases, _):
 				printTestSuite(w, name, helpers, staticHelpers, cases);
 			case DExt(ext):

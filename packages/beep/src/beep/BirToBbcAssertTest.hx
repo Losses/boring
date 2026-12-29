@@ -941,7 +941,34 @@ pub fn mix(x: Float32, y: Float) -> Float {
 							case Err(e): assertTrue("wu22 dec A decode", false, e.code);
 							case Ok(dmDA):
 								assertTrue("wu22 POOL excludes decimal literal", !hasString(dmDA.poolStrings, "123.45"), "found in POOL");
-								assertTrue("wu22 BODY.ConstPool has CONST_DECIMAL128", dmDA.bodyConsts.length == 1 && dmDA.bodyConsts[0].kind == BbcWriter.CONST_DECIMAL128, "wrong kind");
+								var bidOk = false;
+								switch (BbcWriter.encodeBid128("123.45")) {
+									case Ok(expectedBid):
+										if (dmDA.functions.length > 0 && expectedBid.length == 16) {
+											var bc = dmDA.functions[0].code;
+											var bi = 0;
+											while (bi + 18 <= bc.length) {
+												if (bc.get(bi) == BbcWriter.OP_CONST_DECIMAL128 && bc.get(bi + 1) == BbcWriter.DEC128_TAG_BID128) {
+													var allMatch = true;
+													var bj = 0;
+													while (bj < 16) {
+														if (bc.get(bi + 2 + bj) != expectedBid.get(bj)) {
+															allMatch = false;
+															break;
+														}
+														bj = bj + 1;
+													}
+													if (allMatch) {
+														bidOk = true;
+														break;
+													}
+												}
+												bi = bi + 1;
+											}
+										}
+									case Err(_):
+								}
+								assertTrue("wu22 BODY uses inline DEC128_TAG_BID128", dmDA.bodyConsts.length == 0 && bidOk, "expected inline BID128");
 						}
 				}
 		}
@@ -1727,16 +1754,39 @@ pub fn mutate(start: Int) -> Int {
 					case Err(e):
 						assertTrue("rm25a Decimal128 decode", false, e.message);
 					case Ok(dm):
-						var foundDecConst = false;
-						var ci = 0;
-						while (ci < dm.bodyConsts.length) {
-							var bc = dm.bodyConsts[ci];
-							if (bc.kind == BbcWriter.CONST_DECIMAL128 && bc.data.getString(0, bc.data.length) == rawDec) {
-								foundDecConst = true;
+						var expBid = switch (BbcWriter.encodeBid128(rawDec)) {
+							case Ok(b): b;
+							case Err(msg):
+								assertTrue("rm25a Decimal128 encodeBid128", false, msg);
+								null;
+						};
+						var foundBid128 = false;
+						if (expBid != null) {
+							var fi = 0;
+							while (fi < dm.functions.length) {
+								var fcode = dm.functions[fi].code;
+								var bi = 0;
+								while (bi + 18 <= fcode.length) {
+									if (fcode.get(bi) == BbcWriter.OP_CONST_DECIMAL128 && fcode.get(bi + 1) == BbcWriter.DEC128_TAG_BID128) {
+										var match = true;
+										var ki = 0;
+										while (ki < 16) {
+											if (fcode.get(bi + 2 + ki) != expBid.get(ki)) {
+												match = false;
+												break;
+											}
+											ki = ki + 1;
+										}
+										if (match) {
+											foundBid128 = true;
+										}
+									}
+									bi = bi + 1;
+								}
+								fi = fi + 1;
 							}
-							ci = ci + 1;
 						}
-						assertTrue("rm25a Decimal128 const pool roundtrip", foundDecConst, "missing " + rawDec);
+						assertTrue("rm25a Decimal128 BID128 roundtrip", foundBid128, "missing BID128 bytes for " + rawDec);
 				}
 		}
 
@@ -2796,6 +2846,331 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
+	static function hasOp(ops:Array<Int>, targetOp:Int):Bool {
+		var i = 0;
+		while (i < ops.length) {
+			if (ops[i] == targetOp) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function testRm27CanonicalOpcodes():Void {
+		var sp = zeroSpan();
+		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
+		var i64:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(64);
+		var bl:bir.IrTypes.IrType = bir.IrTypes.IrType.TBool;
+		var strTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("String", []);
+		var bytesTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("haxe.io.Bytes", []);
+		var mapTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("std.Map", []);
+		var decTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("std.Decimal128", []);
+		var vd:bir.IrTypes.IrType = bir.IrTypes.IrType.TVoid;
+		var mk = function(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: kind, ty: ty, span: sp, floatRole: FloatRole.FRNone, useMode: UseMode.UMRead};
+		};
+		var mkVar = function(id:Int, name:String, ty:bir.IrTypes.IrType, isMutable:Bool):IrVar {
+			return {
+				id: id, name: name, ty: ty, span: sp,
+				floatRole: FloatRole.FRNone, useMode: UseMode.UMRead,
+				isCaptured: false, isMutable: isMutable, isInout: false
+			};
+		};
+		var mkMethod = function(name:String, args:Array<IrVar>, retTy:bir.IrTypes.IrType, body:IrExpr, order:Int):IrField {
+			var fn:IrFunc = {args: args, retTy: retTy, body: body, span: sp};
+			var argTys:Array<bir.IrTypes.IrFnArg> = [];
+			var ai = 0;
+			while (ai < args.length) {
+				argTys.push({name: args[ai].name, ty: args[ai].ty, isOptional: false});
+				ai = ai + 1;
+			}
+			return {
+				name: name, meta: [], isPublic: true, isStatic: true, isFinal: false,
+				isInline: false, isOverride: false, isExtern: false,
+				ty: bir.IrTypes.IrType.TFn(argTys, retTy),
+				kind: IFKMethod(fn), init: null, declOrder: order, span: sp
+			};
+		};
+
+		// 1) while + continue + break: sum odd numbers in 0..9 skipping 3 and breaking at 7 -> 1 + 5 = 6
+		var vI = mkVar(701, "i", i32, true);
+		var vSum = mkVar(702, "sum", i32, true);
+		var whileBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAssign, mk(bir.IrAst.IrExprKind.ELocal(vI), i32),
+				mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAdd, mk(bir.IrAst.IrExprKind.ELocal(vI), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)), i32)), i32),
+			mk(bir.IrAst.IrExprKind.EIf(
+				mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOEq, mk(bir.IrAst.IrExprKind.ELocal(vI), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(3)), i32)), bl),
+				mk(bir.IrAst.IrExprKind.EContinue, vd),
+				null
+			), vd),
+			mk(bir.IrAst.IrExprKind.EIf(
+				mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOGt, mk(bir.IrAst.IrExprKind.ELocal(vI), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(6)), i32)), bl),
+				mk(bir.IrAst.IrExprKind.EBreak, vd),
+				null
+			), vd),
+			mk(bir.IrAst.IrExprKind.EIf(
+				mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOEq,
+					mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOMod, mk(bir.IrAst.IrExprKind.ELocal(vI), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32)), i32),
+					mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)), bl),
+				mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAssign, mk(bir.IrAst.IrExprKind.ELocal(vSum), i32),
+					mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAdd, mk(bir.IrAst.IrExprKind.ELocal(vSum), i32), mk(bir.IrAst.IrExprKind.ELocal(vI), i32)), i32)), i32),
+				null
+			), vd)
+		]), vd);
+		var whileFnBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(vI, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(0)), i32)), vd),
+			mk(bir.IrAst.IrExprKind.EVar(vSum, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(0)), i32)), vd),
+			mk(bir.IrAst.IrExprKind.EWhile(
+				mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOLt, mk(bir.IrAst.IrExprKind.ELocal(vI), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32)), bl),
+				whileBody,
+				false
+			), vd),
+			mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.ELocal(vSum), i32)), vd)
+		]), vd);
+
+		// 2) switch scalar: switch (x) { case 1: 10; case 2: 20; default: 99; }
+		var pSw = mkVar(703, "x", i32, false);
+		var switchFnBody = mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.ESwitch(
+			mk(bir.IrAst.IrExprKind.ELocal(pSw), i32),
+			[
+				{values: [mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)], body: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(10)), i32), span: sp},
+				{values: [mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32)], body: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(20)), i32), span: sp}
+			],
+			mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(99)), i32),
+			false
+		), i32)), vd);
+
+		// 3) tuple new: { _0: 11, _1: 31 }._0 + _1 -> 42
+		var tupTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TAnon(81, []);
+		var vTup = mkVar(704, "t", tupTy, false);
+		var tupleFnBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(vTup, mk(bir.IrAst.IrExprKind.EObjectDecl(81, [
+				{name: "_0", expr: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(11)), i32), span: sp},
+				{name: "_1", expr: mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(31)), i32), span: sp}
+			]), tupTy)), vd),
+			mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.EBinOp(
+				bir.IrAst.IrBinOp.BOAdd,
+				mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ELocal(vTup), tupTy), "_0", false), i32),
+				mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ELocal(vTup), tupTy), "_1", false), i32)
+			), i32)), vd)
+		]), vd);
+
+		// 4) bytes const + slice view: Bytes.ofString("hello world").sub(6, 5)
+		var bytesOfStr = mk(bir.IrAst.IrExprKind.ECall(
+			mk(bir.IrAst.IrExprKind.EField(mk(bir.IrAst.IrExprKind.ETypeExpr("haxe.io.Bytes"), bytesTy), "ofString", false), bytesTy),
+			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICString("hello world")), strTy)]
+		), bytesTy);
+		var bytesSliceFnBody = mk(bir.IrAst.IrExprKind.EReturn(
+			mk(bir.IrAst.IrExprKind.ECall(
+				mk(bir.IrAst.IrExprKind.EField(bytesOfStr, "sub", false), bytesTy),
+				[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(6)), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(5)), i32)]
+			), bytesTy)
+		), vd);
+
+		// 5) map new + i64 const + dec128 bid128
+		var mapCls:IrClassDecl = {
+			typeId: 79, fullName: "std.Map", pack: ["std"], name: "Map",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKNormal,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [], statics: [], declOrder: 0, span: sp
+		};
+		var mapFnBody = mk(bir.IrAst.IrExprKind.EReturn(
+			mk(bir.IrAst.IrExprKind.ENew("std.Map", [], []), mapTy)
+		), vd);
+		var vI64 = mkVar(705, "n", i64, true);
+		var i64FnBody = mk(bir.IrAst.IrExprKind.EBlock([
+			mk(bir.IrAst.IrExprKind.EVar(vI64, mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(41)), i32), i64, bir.IrTypes.CastKind.CKNumericConvert), i64)), vd),
+			mk(bir.IrAst.IrExprKind.EReturn(mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOIncrement, false, mk(bir.IrAst.IrExprKind.ELocal(vI64), i64)), i64)), vd)
+		]), vd);
+		var decFnBody = mk(bir.IrAst.IrExprKind.EReturn(
+			mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("42.50")), decTy)
+		), vd);
+
+		var cls:IrClassDecl = {
+			typeId: 80, fullName: "test.Rm27Ops", pack: ["test"], name: "Rm27Ops",
+			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
+			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
+			typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				mkMethod("loopSum", [], i32, whileFnBody, 0),
+				mkMethod("swScalar", [pSw], i32, switchFnBody, 1),
+				mkMethod("tupSum", [], i32, tupleFnBody, 2),
+				mkMethod("sliceBytes", [], bytesTy, bytesSliceFnBody, 3),
+				mkMethod("mkMap", [], mapTy, mapFnBody, 4),
+				mkMethod("incI64", [], i64, i64FnBody, 5),
+				mkMethod("decLit", [], decTy, decFnBody, 6)
+			],
+			declOrder: 1, span: sp
+		};
+		var emitted = switch (BirToBbc.emit({
+			formatVersion: 1,
+			modules: [{name: "test", fileIdx: 0, filePath: "rm27.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(mapCls), bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}],
+			mainModule: "test",
+			mainType: "test.Rm27Ops"
+		}, {skipVerify: true})) {
+			case Ok(r): r;
+			case Err(e):
+				assertTrue("rm27 emit", false, e.code + ": " + e.message);
+				return;
+		};
+		var decoded = switch (BbcReader.decode(emitted.bytes)) {
+			case Ok(m): m;
+			case Err(e):
+				assertTrue("rm27 decode", false, e.code + ": " + e.message);
+				return;
+		};
+		var lowered = switch (VmLower.lowerModule(decoded, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
+			case Ok(m): m;
+			case Err(e):
+				assertTrue("rm27 lower", false, e.code + ": " + e.message);
+				return;
+		};
+		var cfg = switch (VmMemory.validateConfig(VmMemory.defaultConfig())) {
+			case Ok(c): c;
+			case Err(e):
+				assertTrue("rm27 validateConfig", false, e.message);
+				return;
+		};
+
+		var findFn = function(suffix:String):Null<VmLower.FlatFunction> {
+			var i = 0;
+			while (i < lowered.functions.length) {
+				var f = lowered.functions[i];
+				if (StringTools.endsWith(f.name, "." + suffix)) return f;
+				i = i + 1;
+			}
+			return null;
+		};
+
+		var fWhile = findFn("loopSum");
+		assertTrue("rm27 loopSum emits OP_WHILE_LOOP", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_WHILE_LOOP), "missing OP_WHILE_LOOP");
+		assertTrue("rm27 loopSum emits OP_BREAK", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_BREAK), "missing OP_BREAK");
+		assertTrue("rm27 loopSum emits OP_CONTINUE", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_CONTINUE), "missing OP_CONTINUE");
+		var fSw = findFn("swScalar");
+		assertTrue("rm27 swScalar emits OP_SWITCH_SCALAR", fSw != null && hasOp(fSw.ops, BbcWriter.OP_SWITCH_SCALAR), "missing OP_SWITCH_SCALAR");
+		var fTup = findFn("tupSum");
+		assertTrue("rm27 tupSum emits OP_TUPLE_NEW", fTup != null && hasOp(fTup.ops, BbcWriter.OP_TUPLE_NEW), "missing OP_TUPLE_NEW");
+		var fBytes = findFn("sliceBytes");
+		assertTrue("rm27 sliceBytes emits OP_CONST_BYTES", fBytes != null && hasOp(fBytes.ops, BbcWriter.OP_CONST_BYTES), "missing OP_CONST_BYTES");
+		assertTrue("rm27 sliceBytes emits OP_SLICE_VIEW", fBytes != null && hasOp(fBytes.ops, BbcWriter.OP_SLICE_VIEW), "missing OP_SLICE_VIEW");
+		var fMap = findFn("mkMap");
+		assertTrue("rm27 mkMap emits OP_MAP_NEW", fMap != null && hasOp(fMap.ops, BbcWriter.OP_MAP_NEW), "missing OP_MAP_NEW");
+		var fI64 = findFn("incI64");
+		assertTrue("rm27 incI64 emits OP_CONST_I64", fI64 != null && hasOp(fI64.ops, BbcWriter.OP_CONST_I64), "missing OP_CONST_I64");
+		var fDec = findFn("decLit");
+		assertTrue("rm27 decLit emits OP_CONST_DECIMAL128", fDec != null && hasOp(fDec.ops, BbcWriter.OP_CONST_DECIMAL128), "missing OP_CONST_DECIMAL128");
+		assertTrue("rm27 decLit uses BID128 decPool", fDec != null && fDec.decPool.length > 0, "empty decPool");
+
+		var runI32 = function(label:String, f:Null<VmLower.FlatFunction>, args:Array<Int>, expected:Int):Void {
+			if (f == null) {
+				assertTrue(label, false, "function not found");
+				return;
+			}
+			var meter = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
+				case Ok(m): m;
+				case Err(e):
+					assertTrue(label + " meter", false, e.message);
+					return;
+			};
+			var mem = new VmPagedMemory(cfg);
+			var heap = new VmSlabHeap(mem);
+			var locals = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+			var ai = 0;
+			while (ai < args.length) {
+				locals.pushI32(args[ai]);
+				ai = ai + 1;
+			}
+			switch (VmExec.execModuleEx(lowered, f.fnIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES, null, 0, null)) {
+				case Ok(res):
+					var v = VmExecCtrl.popSaved(res.slots);
+					assertTrue(label, v != null && v.tag == VmMemory.TAG_I32 && v.lo == expected, v == null ? "null" : "tag=" + v.tag + " lo=" + v.lo);
+				case Err(e):
+					assertTrue(label, false, e.code + ": " + e.message);
+			}
+		};
+
+		runI32("rm27 loopSum == 6", fWhile, [], 6);
+		runI32("rm27 swScalar(2) == 20", fSw, [2], 20);
+		runI32("rm27 swScalar(5) == 99", fSw, [5], 99);
+		runI32("rm27 tupSum == 42", fTup, [], 42);
+
+		if (fBytes != null) {
+			var meterB = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
+				case Ok(m): m;
+				case Err(e):
+					assertTrue("rm27 sliceBytes meter", false, e.message);
+					return;
+			};
+			var memB = new VmPagedMemory(cfg);
+			var heapB = new VmSlabHeap(memB);
+			var slicesB = new VmExec.VmSliceTable();
+			switch (VmExec.execModuleEx(lowered, fBytes.fnIdx, cfg, meterB, heapB, null, null, null, slicesB, VmMemory.MAX_FRAME_BYTES, null, 0, null)) {
+				case Ok(res):
+					var sv = VmExecCtrl.popSaved(res.slots);
+					assertTrue("rm27 sliceBytes returns slice ref", sv != null && sv.tag == VmMemory.TAG_SLICE_VIEW, sv == null ? "null" : "tag=" + sv.tag);
+					if (sv != null) {
+						switch (VmExec.readSliceBytes(sv.lo, slicesB, heapB, null, null)) {
+							case Ok(sb):
+								assertTrue("rm27 sliceBytes == 'world'", sb.getString(0, sb.length) == "world", "got " + sb.getString(0, sb.length));
+							case Err(e):
+								assertTrue("rm27 readSliceBytes", false, e.code + ": " + e.message);
+						}
+					}
+				case Err(e):
+					assertTrue("rm27 sliceBytes exec", false, e.code + ": " + e.message);
+			}
+		}
+		if (fMap != null) {
+			var meterM = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
+				case Ok(m): m;
+				case Err(e):
+					assertTrue("rm27 mkMap meter", false, e.message);
+					return;
+			};
+			var memM = new VmPagedMemory(cfg);
+			var heapM = new VmSlabHeap(memM);
+			switch (VmExec.execModule(lowered, fMap.fnIdx, cfg, meterM, heapM)) {
+				case Ok(_): assertTrue("rm27 mkMap exec ok", true, "");
+				case Err(e): assertTrue("rm27 mkMap exec", false, e.code + ": " + e.message);
+			}
+		}
+		if (fI64 != null) {
+			var meter64 = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
+				case Ok(m): m;
+				case Err(e):
+					assertTrue("rm27 incI64 meter", false, e.message);
+					return;
+			};
+			var mem64 = new VmPagedMemory(cfg);
+			var heap64 = new VmSlabHeap(mem64);
+			switch (VmExec.execModule(lowered, fI64.fnIdx, cfg, meter64, heap64)) {
+				case Ok(res):
+					var v = VmExecCtrl.popSaved(res.slots);
+					assertTrue("rm27 incI64 == 42", v != null && v.tag == VmMemory.TAG_I64 && v.lo == 42 && v.hi == 0, v == null ? "null" : "tag=" + v.tag + " lo=" + v.lo);
+				case Err(e):
+					assertTrue("rm27 incI64 exec", false, e.code + ": " + e.message);
+			}
+		}
+		if (fDec != null) {
+			var meterD = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
+				case Ok(m): m;
+				case Err(e):
+					assertTrue("rm27 decLit meter", false, e.message);
+					return;
+			};
+			var memD = new VmPagedMemory(cfg);
+			var heapD = new VmSlabHeap(memD);
+			switch (VmExec.execModule(lowered, fDec.fnIdx, cfg, meterD, heapD)) {
+				case Ok(res):
+					var v = VmExecCtrl.popSaved(res.slots);
+					assertTrue("rm27 decLit exec heap ref", v != null && v.tag == VmMemory.TAG_HEAP_REF, v == null ? "null" : "tag=" + v.tag);
+				case Err(e):
+					assertTrue("rm27 decLit exec", false, e.code + ": " + e.message);
+			}
+		}
+	}
+
 	public static function main():Void {
 		testPositiveCases();
 		testVmExecution();
@@ -2808,6 +3183,7 @@ pub fn mutate(start: Int) -> Int {
 		testRm25dStaticQualifiedAndInheritance();
 		testRm25eTryThrow();
 		testRm25fFlowFrame();
+		testRm27CanonicalOpcodes();
 		testRm20PerceusDropAndMove();
 		testRm26CryptoVectors();
 		testNegativeCases();

@@ -22,6 +22,7 @@ import bir.IrTypes.IrTypeUtil;
 import brbr.passes.TestLoweringPass;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
+import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt.RustAttr;
 import brbr.targets.rust.ast.RustExt.RustDeclExt;
@@ -532,10 +533,30 @@ class RustLowerDecl {
 			ti = ti + 1;
 		}
 
+		var assocConsts:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var svi = 0;
 		while (svi < staticVars.length) {
-			out.push(lowerStaticVarDecl(cls.name, staticVars[svi], ctx));
+			var sv = staticVars[svi];
+			var loweredDecl = lowerStaticVarDecl(cls.name, sv, ctx);
+			out.push(loweredDecl);
+			switch (loweredDecl) {
+				case DExt(RDStaticLazyLock(_, cTy, cInit, RSMImmutableLazy, _))
+					if (sv.init != null && RustConstPromotePass.isConstType(cTy) && RustConstPromotePass.isConstExpr(cInit)):
+					assocConsts.push({
+						name: sv.name,
+						ty: cTy,
+						init: cInit,
+						mutability: TMConst,
+						visibility: fieldVisibility(sv),
+						isStatic: true,
+						span: sv.span
+					});
+				case _:
+			}
 			svi = svi + 1;
+		}
+		if (assocConsts.length > 0 && typeParams.length == 0) {
+			out.push(DExt(RDImplBlock(cls.name, [], [], assocConsts)));
 		}
 		return out;
 	}
@@ -2035,7 +2056,7 @@ class RustLowerDecl {
 				initExpr = CoreAst.mkExpr(EExt(RERcRefCellNew(initExpr)), ty, field.span);
 			}
 		}
-		var isConstOrFinal = field.isFinal || switch (field.kind) {
+		var isConstOrFinal = field.isFinal || field.isInline || switch (field.kind) {
 			case IFKVar(isFinal, isConst): isFinal || isConst;
 			case IFKMethod(_): true;
 		};

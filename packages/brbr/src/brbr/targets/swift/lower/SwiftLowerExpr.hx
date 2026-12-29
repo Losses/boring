@@ -37,8 +37,16 @@ class SwiftLowerExpr {
 		return name == "drop_local" || name == ":drop_local" || name == "move_local" || name == ":move_local";
 	}
 
+	public static function isVmMoveMetaName(name:String):Bool {
+		return name == "move_local" || name == ":move_local";
+	}
+
 	public static function isVmOnlyOpName(name:String):Bool {
 		return name == "drop_local" || name == "move_local" || name == "__drop_local" || name == "__move_local";
+	}
+
+	public static function isVmMoveOpName(name:String):Bool {
+		return name == "move_local" || name == "__move_local";
 	}
 
 	public static function isVmOnlyOpExpr(expr:IrExpr):Bool {
@@ -89,7 +97,20 @@ class SwiftLowerExpr {
 				lowerCast(inner, targetTy, castKind, expr.span, lowerExpr, lowerType);
 			case ECall(callee, args):
 				if (isVmOnlyOpExpr(expr)) {
-					CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), expr.span);
+					var isMove = switch (callee.kind) {
+						case ELocal(v): isVmMoveOpName(v.name);
+						case EField(_, fieldName, _): isVmMoveOpName(fieldName);
+						case ETypeExpr(fullName):
+							var dot = fullName.lastIndexOf(".");
+							var shortName = dot < 0 ? fullName : fullName.substr(dot + 1);
+							isVmMoveOpName(shortName);
+						case _: false;
+					};
+					if (isMove && args.length > 0) {
+						lowerExpr(args[0]);
+					} else {
+						CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), expr.span);
+					}
 				} else {
 					lowerCall(callee, args, expr.ty, expr.span, lowerExpr, lowerType, ownership, calleeInoutMask);
 				}
@@ -724,6 +745,14 @@ class SwiftLowerExpr {
 				if (isNullableType(target.ty)) {
 					var optRecv = lowerOptionalChain(recvExpr, escapedMethod, outTy, span);
 					return CoreAst.mkExpr(ECall(TCTClosure(optRecv), loweredArgs), outTy, span);
+				}
+				var isNullableFnField = switch (callee.ty) {
+					case TNull(TFn(_, _)): true;
+					case _: false;
+				};
+				if (isNullableFnField) {
+					var fieldExpr = CoreAst.mkExpr(EField(recvExpr, escapedMethod), lowerType(callee.ty), callee.span);
+					return CoreAst.mkExpr(ECall(TCTClosure(fieldExpr), loweredArgs), outTy, span);
 				}
 				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, escapedMethod), loweredArgs), outTy, span);
 			case EConst(ICSuper):

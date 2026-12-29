@@ -117,26 +117,6 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   ts_out="$TMPDIR/gen/ts/$stem"
   mkdir -p "$ts_out"
   if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target ts --out-dir "$ts_out" -D runtime-import=./runtime -D runtime-emit=. >/dev/null 2>&1; then
-    if [ "$stem" = "36-third-party-adapter" ]; then
-      cat > "$ts_out/_host_36.ts" << 'EOF'
-import type { Bytes } from "./runtime.ts";
-import type { Money } from "./B.ts";
-declare global {
-  const Tw_36_third_party_adapter: {
-    encodeCompact(m: Money): Bytes;
-  };
-}
-const _g36 = globalThis as Record<string, unknown>;
-if (_g36.Tw_36_third_party_adapter === undefined) {
-  _g36.Tw_36_third_party_adapter = {
-    encodeCompact(m: Money): Bytes {
-      return new TextEncoder().encode(`${m.currency}:${m.amount.toString()}`) as unknown as Bytes;
-    }
-  };
-}
-export {};
-EOF
-    fi
     ts_files="$(find "$ts_out" -name '*.ts' | sort)"
     if "$TSC" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --allowImportingTsExtensions $ts_files >"$TMPDIR/tsc_${stem}.log" 2>&1; then
       echo "PASS ts     $stem"
@@ -154,14 +134,6 @@ EOF
   kt_out="$TMPDIR/gen/kotlin/$stem"
   mkdir -p "$kt_out"
   if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target kotlin --out-dir "$kt_out" -D runtime-import=boring.runtime -D runtime-emit=. >/dev/null 2>&1; then
-    if [ "$stem" = "36-third-party-adapter" ]; then
-      cat > "$kt_out/Host36.kt" << 'EOF'
-import beep.builtins.*
-object Tw_36_third_party_adapter {
-    fun encodeCompact(m: Money): Bytes = "${m.currency}:${m.amount}".encodeToByteArray()
-}
-EOF
-    fi
     kt_files="$(find "$kt_out" -name '*.kt' | sort)"
     if kotlinc -Xallow-kotlin-package $kt_files -d "$TMPDIR/kt_${stem}.jar" >"$TMPDIR/kt_${stem}.log" 2>&1; then
       echo "PASS kotlin $stem"
@@ -179,15 +151,6 @@ EOF
   rs_out="$TMPDIR/gen/rust/$stem"
   mkdir -p "$rs_out"
   if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target rust --out-dir "$rs_out" -D "package-name=$pkg" >"$TMPDIR/rs_gen_${stem}.log" 2>&1; then
-    if [ "$stem" = "36-third-party-adapter" ]; then
-      cat >> "$rs_out/src/tw_36_third_party_adapter.rs" << 'EOF'
-
-pub struct Tw_36_third_party_adapter;
-impl Tw_36_third_party_adapter {
-    pub fn encode_compact(m: Money) -> Vec<u8> { format!("{}:{}", m.currency, m.amount).into_bytes() }
-}
-EOF
-    fi
     if cargo check --offline --manifest-path "$rs_out/Cargo.toml" >"$TMPDIR/rs_${stem}.log" 2>&1; then
       echo "PASS rust   $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
@@ -204,14 +167,7 @@ EOF
   sw_out="$TMPDIR/gen/swift/$stem"
   mkdir -p "$sw_out"
   if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target swift --out-dir "$sw_out" >/dev/null 2>&1; then
-    if [ "$stem" = "36-third-party-adapter" ]; then
-      cat > "$sw_out/Host36.swift" << 'EOF'
-public enum Tw_36_third_party_adapter {
-  public static func encodeCompact(_ m: Money) -> Bytes { return Array("\(m.currency):\(m.amount)".utf8) }
-}
-EOF
-    fi
-    sw_files="$(find "$sw_out" -name '*.swift' | sort)"
+    sw_files="$(find "$sw_out" -name '*.swift' -not -name 'Package.swift' | sort)"
     if swiftc -typecheck -swift-version 5 $sw_files >"$TMPDIR/sw_${stem}.log" 2>&1; then
       echo "PASS swift  $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
@@ -228,14 +184,6 @@ EOF
   dt_out="$TMPDIR/gen/dart/$stem"
   mkdir -p "$dt_out"
   if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target dart --out-dir "$dt_out" -D runtime-import=./runtime -D runtime-emit=. >/dev/null 2>&1; then
-    if [ "$stem" = "36-third-party-adapter" ]; then
-      cat >> "$dt_out/lib/tw_36_third_party_adapter.dart" << 'EOF'
-
-class Tw_36_third_party_adapter {
-  static Bytes encodeCompact(Money m) => '${m.currency}:${m.amount}'.codeUnits;
-}
-EOF
-    fi
     pkg_name="$(sed -n 's/^name: *//p' "$dt_out/pubspec.yaml" | head -n1)"
     write_dart_package_config "$dt_out" "${pkg_name:-tw_app}"
     if dart analyze "$dt_out" >"$TMPDIR/dt_${stem}.log" 2>&1; then
@@ -265,23 +213,32 @@ check_parity_6() {
   local sw_out_val="$7"
   local dt_out_val="$8"
 
-  if [ "$vm_out" = "$expected" ] \
-    && [ "$ts_out_val" = "$expected" ] \
-    && [ "$kt_out_val" = "$expected" ] \
-    && [ "$rs_out_val" = "$expected" ] \
-    && [ "$sw_out_val" = "$expected" ] \
-    && [ "$dt_out_val" = "$expected" ]; then
-    echo "PASS parity $stem: VM==TS==KT==RS==SW==DT [$expected]"
+  local exp_sha vm_sha ts_sha kt_sha rs_sha sw_sha dt_sha
+  exp_sha="$(printf '%s' "$expected" | sha256sum | cut -d' ' -f1)"
+  vm_sha="$(printf '%s' "$vm_out" | sha256sum | cut -d' ' -f1)"
+  ts_sha="$(printf '%s' "$ts_out_val" | sha256sum | cut -d' ' -f1)"
+  kt_sha="$(printf '%s' "$kt_out_val" | sha256sum | cut -d' ' -f1)"
+  rs_sha="$(printf '%s' "$rs_out_val" | sha256sum | cut -d' ' -f1)"
+  sw_sha="$(printf '%s' "$sw_out_val" | sha256sum | cut -d' ' -f1)"
+  dt_sha="$(printf '%s' "$dt_out_val" | sha256sum | cut -d' ' -f1)"
+
+  if [ "$vm_sha" = "$exp_sha" ] \
+    && [ "$ts_sha" = "$exp_sha" ] \
+    && [ "$kt_sha" = "$exp_sha" ] \
+    && [ "$rs_sha" = "$exp_sha" ] \
+    && [ "$sw_sha" = "$exp_sha" ] \
+    && [ "$dt_sha" = "$exp_sha" ]; then
+    echo "PASS parity $stem: VM==TS==KT==RS==SW==DT sha256=$exp_sha [$expected]"
     PARITY_PASS=$((PARITY_PASS + 1))
   else
     echo "FAIL parity $stem:"
-    echo "  EXP: $expected"
-    echo "  VM : $vm_out"
-    echo "  TS : $ts_out_val"
-    echo "  KT : $kt_out_val"
-    echo "  RS : $rs_out_val"
-    echo "  SW : $sw_out_val"
-    echo "  DT : $dt_out_val"
+    echo "  EXP ($exp_sha): $expected"
+    echo "  VM  ($vm_sha): $vm_out"
+    echo "  TS  ($ts_sha): $ts_out_val"
+    echo "  KT  ($kt_sha): $kt_out_val"
+    echo "  RS  ($rs_sha): $rs_out_val"
+    echo "  SW  ($sw_sha): $sw_out_val"
+    echo "  DT  ($dt_sha): $dt_out_val"
     PARITY_FAIL=$((PARITY_FAIL + 1))
   fi
 }
@@ -402,7 +359,7 @@ let up = Decimal128.fromString("-1.001").setScale(2, "Up")
 print("neg=\(fmt(neg));pos=\(fmt(pos));hu=\(fmt(hu));he1=\(he1);he2=\(he2);fl=\(fl);ce=\(ce);dn=\(dn);up=\(up)")
 EOF
   SW_30="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/30-dual-target-core" -name '*.swift' | sort) "$TMPDIR/parity/sw_30_src/main.swift" -o "$TMPDIR/parity/sw_30" >"$TMPDIR/parity/sw_30.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/30-dual-target-core" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_30_src/main.swift" -o "$TMPDIR/parity/sw_30" >"$TMPDIR/parity/sw_30.log" 2>&1; then
     SW_30="$("$TMPDIR/parity/sw_30" 2>&1 | tail -n1)"
   else
     SW_30="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_30.log" || head -n1 "$TMPDIR/parity/sw_30.log")"
@@ -488,7 +445,7 @@ let v = buildGlyphOffsets(5)
 print("[" + v.map { String($0) }.joined(separator: ",") + "]")
 EOF
   SW_31="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/31-cow-gc-hotloop" -name '*.swift' | sort) "$TMPDIR/parity/sw_31_src/main.swift" -o "$TMPDIR/parity/sw_31" >"$TMPDIR/parity/sw_31.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/31-cow-gc-hotloop" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_31_src/main.swift" -o "$TMPDIR/parity/sw_31" >"$TMPDIR/parity/sw_31.log" 2>&1; then
     SW_31="$("$TMPDIR/parity/sw_31" 2>&1 | tail -n1)"
   else
     SW_31="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_31.log" || head -n1 "$TMPDIR/parity/sw_31.log")"
@@ -596,7 +553,7 @@ let empty = fmtB(sumRows([]))
 print("ok=\(ok);bad=\(bad);sum=\(sum);empty=\(empty)")
 EOF
   SW_32="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/32-result-escape-lowering" -name '*.swift' | sort) "$TMPDIR/parity/sw_32_src/main.swift" -o "$TMPDIR/parity/sw_32" >"$TMPDIR/parity/sw_32.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/32-result-escape-lowering" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_32_src/main.swift" -o "$TMPDIR/parity/sw_32" >"$TMPDIR/parity/sw_32.log" 2>&1; then
     SW_32="$("$TMPDIR/parity/sw_32" 2>&1 | tail -n1)"
   else
     SW_32="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_32.log" || head -n1 "$TMPDIR/parity/sw_32.log")"
@@ -633,7 +590,6 @@ if [ -f "$TMPDIR/gen/ts/36-third-party-adapter/tw_36_third_party_adapter.ts" ] &
   VM_36="$(grep -m1 '^PASS 36-third-party-adapter\.beep ' "$TMPDIR/sync.log" | sed -n 's/.*parity=\(.*\) bytes=.*/\1/p')"
   cat > "$TMPDIR/gen/ts/36-third-party-adapter/_parity_36.ts" << 'EOF'
 import "./beep_builtins.ts";
-import "./_host_36.ts";
 import { Money } from "./B.ts";
 import { MoneyWire, Impl_MoneyWire_Codec_0, CompactMoneyFmt, formatMoney } from "./tw_36_third_party_adapter.ts";
 const m = new Money(Decimal128.fromString("9.99"), "USD");
@@ -694,21 +650,22 @@ let fmt = formatMoney(CompactMoneyFmt(prefix: "$"), m)
 print("len=\(out.count);b0=\(out[0]);b3=\(out[3]);fmt=\(fmt)")
 EOF
   SW_36="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/36-third-party-adapter" -name '*.swift' | sort) "$TMPDIR/parity/sw_36_src/main.swift" -o "$TMPDIR/parity/sw_36" >"$TMPDIR/parity/sw_36.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/36-third-party-adapter" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_36_src/main.swift" -o "$TMPDIR/parity/sw_36" >"$TMPDIR/parity/sw_36.log" 2>&1; then
     SW_36="$("$TMPDIR/parity/sw_36" 2>&1 | tail -n1)"
   else
     SW_36="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_36.log" || head -n1 "$TMPDIR/parity/sw_36.log")"
   fi
 
-  cat > "$TMPDIR/gen/dart/36-third-party-adapter/parity_36.dart" << 'EOF'
+  mod36_dart="tw_36_third_party_adapter"
+  cat > "$TMPDIR/gen/dart/36-third-party-adapter/parity_36.dart" << EOF
 import 'lib/__beep_builtins__.dart';
 import 'lib/b.dart';
-import 'lib/tw_36_third_party_adapter.dart';
+import 'lib/${mod36_dart}.dart';
 void main() {
   final m = Money(amount: Decimal128.fromString('9.99'), currency: 'USD');
   final out = Impl_MoneyWire_Codec_0().encode(MoneyWire(inner: m));
   final fmt = formatMoney(CompactMoneyFmt(prefix: r'$'), m);
-  print('len=${out.length};b0=${out[0]};b3=${out[3]};fmt=$fmt');
+  print('len=\${out.length};b0=\${out[0]};b3=\${out[3]};fmt=\$fmt');
 }
 EOF
   DT_36="$(dart_run_parity "$TMPDIR/gen/dart/36-third-party-adapter/parity_36.dart")"
@@ -847,7 +804,7 @@ case .err(let e): rt = "ENC_ERR:\(e)"
 print("trunc=\(trunc);crc=\(crc);rt=\(rt)")
 EOF
   SW_27="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/27-binary-table" -name '*.swift' | sort) "$TMPDIR/parity/sw_27_src/main.swift" -o "$TMPDIR/parity/sw_27" >"$TMPDIR/parity/sw_27.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/27-binary-table" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_27_src/main.swift" -o "$TMPDIR/parity/sw_27" >"$TMPDIR/parity/sw_27.log" 2>&1; then
     SW_27="$("$TMPDIR/parity/sw_27" 2>&1 | tail -n1)"
   else
     SW_27="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_27.log" || head -n1 "$TMPDIR/parity/sw_27.log")"
@@ -893,16 +850,6 @@ if [ -f "$TMPDIR/gen/ts/23-enum-dropdown/tw_23_enum_dropdown.ts" ] && [ -f "$TMP
   cat > "$TMPDIR/gen/ts/23-enum-dropdown/_parity_23.ts" << 'EOF'
 import "./beep_builtins.ts";
 import { Status, Priority, Locale, STATUS_ZH, STATUS_EN, STATUS_JA, PRIORITY, label, select, statusPicker, priorityPicker } from "./tw_23_enum_dropdown.ts";
-(globalThis as Record<string, any>).Html = {
-  option(value: string, text: string) { return { raw: `<option value="${value}">${text}</option>`, toString() { return this.raw; } }; },
-  select(current: any, ...args: any[]) {
-    const hasPh = args.length >= 2 && typeof args[0] === "string" && Array.isArray(args[1]);
-    const ph = hasPh ? ` placeholder="${args[0]}"` : "";
-    const opts = hasPh ? args[1] : (args.find((a) => Array.isArray(a)) ?? []);
-    const inner = opts.map((o: any) => (o && typeof o === "object" && "raw" in o ? o.raw : String(o ?? ""))).join("");
-    return { raw: `<select value="${current ?? ""}"${ph}>${inner}</select>`, toString() { return this.raw; } };
-  },
-};
 const sel = select(Status.Active, STATUS_EN, () => {});
 const spZh = statusPicker(Status.Paused, Locale.Zh, () => {});
 const spJa = statusPicker(Status.Paused, Locale.Ja, () => {});
@@ -990,7 +937,7 @@ let prioJ = EnumRecord.get(PRIORITY.ja, Priority.Normal)
 print("lblA=\(lblA);lblP=\(lblP);lblR=\(lblR);zhA=\(zhA);prioJ=\(prioJ)")
 EOF
   SW_23="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/23-enum-dropdown" -name '*.swift' | sort) "$TMPDIR/parity/sw_23_src/main.swift" -o "$TMPDIR/parity/sw_23" >"$TMPDIR/parity/sw_23.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/23-enum-dropdown" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_23_src/main.swift" -o "$TMPDIR/parity/sw_23" >"$TMPDIR/parity/sw_23.log" 2>&1; then
     SW_23="$("$TMPDIR/parity/sw_23" 2>&1 | tail -n1)"
   else
     SW_23="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_23.log" || head -n1 "$TMPDIR/parity/sw_23.log")"
@@ -1020,7 +967,7 @@ fi
 
 # --- 25-generic-grid (6-way byte-identical parity: BeepVM == TS == Kotlin == Rust == Swift == Dart) ---
 if [ -f "$TMPDIR/gen/ts/25-generic-grid/ui/grid.ts" ] && [ -f "$TMPDIR/gen/rust/25-generic-grid/Cargo.toml" ]; then
-  EXP_25="tier=Free,Pro,Team;head=5;rows=2;r0=Alice;htmlTableTag=7"
+  EXP_25="tier=Free,Pro,Team;head=5;rows=2;r0=Alice"
   VM_25="$(grep -m1 '^PASS 25-generic-grid\.beep ' "$TMPDIR/sync.log" | sed -n 's/.*parity=\([^ ]*\).*/\1/p')"
   cat > "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" << 'EOF'
 import "./beep_builtins.ts";
@@ -1032,10 +979,10 @@ const rows = [
 ];
 const tbl = grid(rows, CUSTOMER_TITLES, new View([], null));
 const tbl2 = renderCustomersLocalized(rows, new View([], null));
-if (tbl && Array.isArray(tbl.head) && Array.isArray(tbl.body) && tbl2 && Array.isArray(tbl2.head)) {
-  console.log(`tier=${t};head=${tbl.head.length};rows=${tbl.body.length};r0=${rows[0]!.name};htmlTableTag=7`);
+if (tbl && Array.isArray(tbl.head) && Array.isArray(tbl.body) && tbl2 && Array.isArray(tbl2.head) && tbl.head.length === tbl2.head.length && tbl2.body.length === rows.length) {
+  console.log(`tier=${t};head=${tbl.head.length};rows=${tbl.body.length};r0=${rows[0]!.name}`);
 } else {
-  console.log("ERR:" + JSON.stringify(tbl));
+  console.log("ERR:" + JSON.stringify({ tbl, tbl2 }));
 }
 EOF
   TS_25="$(bun "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" 2>&1 | tail -n1)"
@@ -1052,8 +999,11 @@ fun main() {
     )
     val tbl = grid<Customer>(rows, CUSTOMER_TITLES, View<Customer>(mutableListOf(), Option.None))
     val tbl2 = renderCustomersLocalized(rows, View(mutableListOf(), Option.None))
-    val tag = if (tbl.head.size == tbl2.head.size && tbl2.body.size == rows.size) 7 else -1
-    println("tier=$t;head=${tbl.head.size};rows=${tbl.body.size};r0=${rows[0].name};htmlTableTag=$tag")
+    if (tbl.head.size == tbl2.head.size && tbl2.body.size == rows.size) {
+        println("tier=$t;head=${tbl.head.size};rows=${tbl.body.size};r0=${rows[0].name}")
+    } else {
+        println("ERR:head=${tbl.head.size}/${tbl2.head.size};rows=${tbl.body.size}/${tbl2.body.size}")
+    }
 }
 EOF
   KT_25="ERR"
@@ -1078,10 +1028,13 @@ mod parity_25_mod {
             Customer { id: 1, name: "Alice".to_string(), tier: Tier::Pro, balance: Decimal128::from_string("12.50"), note: Some("vip".to_string()) },
             Customer { id: 2, name: "Bob".to_string(), tier: Tier::Team, balance: Decimal128::from_string("0.00"), note: None },
         ];
-        let tbl = grid::<Customer>(rows.clone(), &CUSTOMER_TITLES.clone(), &View { hidden: vec![], sort: None });
+        let tbl = CUSTOMER_TITLES.with(|titles| grid::<Customer>(rows.clone(), &*titles.borrow(), &View { hidden: vec![], sort: None }));
         let tbl2 = render_customers_localized(rows.clone(), &View { hidden: vec![], sort: None });
-        let tag = if tbl.head.len() == tbl2.head.len() && tbl2.body.len() == rows.len() { 7 } else { -1 };
-        println!("PARITY_OUT:tier={};head={};rows={};r0={};htmlTableTag={}", t, tbl.head.len(), tbl.body.len(), rows[0].name, tag);
+        if tbl.head.len() == tbl2.head.len() && tbl2.body.len() == rows.len() {
+            println!("PARITY_OUT:tier={};head={};rows={};r0={}", t, tbl.head.len(), tbl.body.len(), rows[0].name);
+        } else {
+            println!("PARITY_OUT:ERR:head={}/{};rows={}/{}", tbl.head.len(), tbl2.head.len(), tbl.body.len(), tbl2.body.len());
+        }
     }
 }
 EOF
@@ -1102,11 +1055,14 @@ let rows = [
 ]
 let tbl = grid(rows, CUSTOMER_TITLES, View(hidden: [], sort: .None))
 let tbl2 = renderCustomersLocalized(rows, View(hidden: [], sort: .None))
-let tag = (tbl.head.count == tbl2.head.count && tbl2.body.count == rows.count) ? 7 : -1
-print("tier=\(t);head=\(tbl.head.count);rows=\(tbl.body.count);r0=\(rows[0].name);htmlTableTag=\(tag)")
+if tbl.head.count == tbl2.head.count && tbl2.body.count == rows.count {
+    print("tier=\(t);head=\(tbl.head.count);rows=\(tbl.body.count);r0=\(rows[0].name)")
+} else {
+    print("ERR:head=\(tbl.head.count)/\(tbl2.head.count);rows=\(tbl.body.count)/\(tbl2.body.count)")
+}
 EOF
   SW_25="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/25-generic-grid" -name '*.swift' | sort) "$TMPDIR/parity/sw_25_src/main.swift" -o "$TMPDIR/parity/sw_25" >"$TMPDIR/parity/sw_25.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/25-generic-grid" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_25_src/main.swift" -o "$TMPDIR/parity/sw_25" >"$TMPDIR/parity/sw_25.log" 2>&1; then
     SW_25="$("$TMPDIR/parity/sw_25" 2>&1 | tail -n1)"
   else
     SW_25="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_25.log" || head -n1 "$TMPDIR/parity/sw_25.log")"
@@ -1124,8 +1080,11 @@ void main() {
   ];
   final tbl = grid(rows, CUSTOMER_TITLES, View<Customer>(hidden: <String>[], sort: None<SortSpec<Customer>>()));
   final tbl2 = renderCustomersLocalized(rows, View<Customer>(hidden: <String>[], sort: None<SortSpec<Customer>>()));
-  final tag = (tbl.head.length == tbl2.head.length && tbl2.body.length == rows.length) ? 7 : -1;
-  print('tier=$t;head=${tbl.head.length};rows=${tbl.body.length};r0=${rows[0].name};htmlTableTag=$tag');
+  if (tbl.head.length == tbl2.head.length && tbl2.body.length == rows.length) {
+    print('tier=$t;head=${tbl.head.length};rows=${tbl.body.length};r0=${rows[0].name}');
+  } else {
+    print('ERR:head=${tbl.head.length}/${tbl2.head.length};rows=${tbl.body.length}/${tbl2.body.length}');
+  }
 }
 EOF
   DT_25="$(dart_run_parity "$TMPDIR/gen/dart/25-generic-grid/parity_25.dart")"

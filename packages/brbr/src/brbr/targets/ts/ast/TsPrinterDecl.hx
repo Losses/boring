@@ -352,12 +352,33 @@ class TsPrinterDecl {
 		}
 		writer.writeln(sig + " {");
 		writer.indent();
-		TsPrinterStmt.printStmts(fn.body, writer);
-		if (!isVoidType(fn.retType) && endsWithSwitchWithoutDefault(fn.body)) {
+		var bodyToPrint = fixBareOptionPerceusRet(fn.body, fn.retType);
+		TsPrinterStmt.printStmts(bodyToPrint, writer);
+		if (!isVoidType(fn.retType) && endsWithSwitchWithoutDefault(bodyToPrint)) {
 			writer.writeln('throw new Error("unreachable");');
 		}
 		writer.dedent();
 		writer.writeln("}");
+	}
+
+	static function fixBareOptionPerceusRet(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		retTy:TType<TsTyExt>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var isFullOption = switch (retTy) {
+			case TTyNamed(_, "Option", args) if (args.length > 0): true;
+			case _: false;
+		};
+		if (!isFullOption) return stmts;
+		return [for (st in stmts) switch (st) {
+			case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+				SLocal(n, retTy, mut, init, sp);
+			case SBlock(inner, sp):
+				SBlock(fixBareOptionPerceusRet(inner, retTy), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(c, fixBareOptionPerceusRet(tb, retTy), eb != null ? fixBareOptionPerceusRet(eb, retTy) : null, sp);
+			case _: st;
+		}];
 	}
 
 	static function isVoidType(ty:TType<TsTyExt>):Bool {

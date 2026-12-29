@@ -152,6 +152,21 @@ class TyperLowerSync {
 	var unsignedVarIds:HashMap<Int, Bool>;
 	var typeVmCtx:Null<TypeVmContext>;
 	var monoProgram:Null<MonoProgram>;
+	var tyPlusAliasNames:HashMap<String, Bool>;
+	var tyPlusAliasShortList:Array<String>;
+	var tyPlusAliasDecls:HashMap<String, TypeAliasDecl>;
+	var tyPlusGenericFns:HashMap<String, Bool>;
+	var tyPlusGenericFnKeyList:Array<String>;
+	var tyPlusGenericFnDecls:HashMap<String, FnDecl>;
+	var tyPlusConcreteAliases:HashMap<String, String>;
+	var tyPlusConcreteFns:HashMap<String, String>;
+	var activeTyPlusAliasNames:HashMap<String, String>;
+	var activeTyPlusFnNames:HashMap<String, String>;
+	var activeTypeParamOverrides:HashMap<String, IrType>;
+	var activeModDecls:Null<Array<IrTypeDecl>>;
+	var activeModTopStatics:Null<Array<IrField>>;
+	var activeModPack:Array<String>;
+	var activeModHasStructDeriveCodec:Bool;
 
 	function new(symbols:SymbolTable, typed:TypedProgram) {
 		this.symbols = symbols;
@@ -159,6 +174,21 @@ class TyperLowerSync {
 		this.errors = [];
 		this.typeVmCtx = null;
 		this.monoProgram = null;
+		this.tyPlusAliasNames = new HashMap<String, Bool>();
+		this.tyPlusAliasShortList = [];
+		this.tyPlusAliasDecls = new HashMap<String, TypeAliasDecl>();
+		this.tyPlusGenericFns = new HashMap<String, Bool>();
+		this.tyPlusGenericFnKeyList = [];
+		this.tyPlusGenericFnDecls = new HashMap<String, FnDecl>();
+		this.tyPlusConcreteAliases = new HashMap<String, String>();
+		this.tyPlusConcreteFns = new HashMap<String, String>();
+		this.activeTyPlusAliasNames = new HashMap<String, String>();
+		this.activeTyPlusFnNames = new HashMap<String, String>();
+		this.activeTypeParamOverrides = new HashMap<String, IrType>();
+		this.activeModDecls = null;
+		this.activeModTopStatics = null;
+		this.activeModPack = [];
+		this.activeModHasStructDeriveCodec = false;
 		this.nextTypeId = 1;
 		this.nextVarId = 1;
 		this.nextDeferId = 1;
@@ -1057,6 +1087,84 @@ class TyperLowerSync {
 			ii = ii + 1;
 		}
 
+		activeModDecls = decls;
+		activeModTopStatics = topStatics;
+		activeModPack = modPack;
+		activeModHasStructDeriveCodec = false;
+		var codecFqMod = fullTypeName(symMod.moduleName, "Codec");
+		var hasCodecDeclMod = false;
+		var hasStructDeriveMod = false;
+		var psi = 0;
+		while (psi < symMod.ast.decls.length) {
+			switch (symMod.ast.decls[psi]) {
+				case DInterface(ifc) if (ifc.name == "Codec"):
+					hasCodecDeclMod = true;
+				case DImpl(imp):
+					var ai = 0;
+					while (ai < imp.attrs.length) {
+						if (imp.attrs[ai].name == "structuralDerive") {
+							hasStructDeriveMod = true;
+						}
+						ai = ai + 1;
+					}
+				case DTypeAlias(ta) if (ta.typeParams.length > 0 && typeExprContainsTyPlus(ta.target)):
+					var taFq = fullTypeName(symMod.moduleName, ta.name);
+					if (!tyPlusAliasNames.exists(ta.name)) {
+						tyPlusAliasShortList.push(ta.name);
+					}
+					tyPlusAliasNames.set(taFq, true);
+					tyPlusAliasNames.set(ta.name, true);
+					tyPlusAliasDecls.set(taFq, ta);
+					tyPlusAliasDecls.set(ta.name, ta);
+				case _:
+			}
+			psi = psi + 1;
+		}
+		activeModHasStructDeriveCodec = hasCodecDeclMod && hasStructDeriveMod && knownInterfaceNames.exists(codecFqMod);
+
+		psi = 0;
+		while (psi < symMod.ast.decls.length) {
+			switch (symMod.ast.decls[psi]) {
+				case DFn(fn) if (fn.typeParams.length > 0):
+					var fnKey = symMod.moduleName + "." + fn.name;
+					var refsTyPlus = fn.retType != null && typeExprRefsAnyName(fn.retType, tyPlusAliasNames);
+					var ppi = 0;
+					while (!refsTyPlus && ppi < fn.params.length) {
+						if (fn.params[ppi].ty != null && typeExprRefsAnyName(fn.params[ppi].ty, tyPlusAliasNames)) {
+							refsTyPlus = true;
+						}
+						ppi = ppi + 1;
+					}
+					if (refsTyPlus) {
+						if (!tyPlusGenericFns.exists(fnKey)) {
+							tyPlusGenericFnKeyList.push(fnKey);
+						}
+						tyPlusGenericFns.set(fnKey, true);
+					}
+					tyPlusGenericFnDecls.set(fnKey, fn);
+				case _:
+			}
+			psi = psi + 1;
+		}
+		var fpChanged = true;
+		while (fpChanged) {
+			fpChanged = false;
+			psi = 0;
+			while (psi < symMod.ast.decls.length) {
+				switch (symMod.ast.decls[psi]) {
+					case DFn(fn) if (fn.typeParams.length > 0):
+						var fnKey = symMod.moduleName + "." + fn.name;
+						if (!tyPlusGenericFns.exists(fnKey) && fnBodyCallsAnyFn(fn.body, symMod.moduleName, tyPlusGenericFns)) {
+							tyPlusGenericFnKeyList.push(fnKey);
+							tyPlusGenericFns.set(fnKey, true);
+							fpChanged = true;
+						}
+					case _:
+				}
+				psi = psi + 1;
+			}
+		}
+
 		var di = 0;
 		while (di < symMod.ast.decls.length) {
 			var decl = symMod.ast.decls[di];
@@ -1352,11 +1460,17 @@ class TyperLowerSync {
 						addError(LSAsyncFlow, "flow fn '" + fn.name + "' is not supported in sync lowering", fn.span);
 					} else if (TyperEffects.isAsyncOnHandler(fn.attrs)) {
 						addError(LSAsyncOnHandler, "@on handler '" + fn.name + "' is not supported in sync lowering", fn.span);
+					} else if (tyPlusGenericFns.exists(symMod.moduleName + "." + fn.name)) {
+						// Uninstantiated generic TyPlus template functions are specialized at concrete call sites.
 					} else {
+						if (topStaticOrder < topStatics.length) {
+							topStaticOrder = topStatics.length;
+						}
 						var typedFn = typedMod.fns.get(fn.name);
 						var fnField = lowerFnField(symMod.moduleName, fn, typedFn, true, topStaticOrder);
+						fnField.declOrder = topStatics.length;
 						topStatics.push(fnField);
-						topStaticOrder = topStaticOrder + 1;
+						topStaticOrder = topStatics.length;
 					}
 				case DImpl(imp):
 					var isStructuralDerive = false;
@@ -1450,6 +1564,9 @@ class TyperLowerSync {
 			if (hasCollision) {
 				topName = topName + "Module";
 				topFull = fullTypeName(symMod.moduleName, topName);
+			}
+			if (declOrder < decls.length) {
+				declOrder = decls.length;
 			}
 			var topDecl:IrClassDecl = {
 				typeId: nextTypeId,
@@ -2329,9 +2446,182 @@ class TyperLowerSync {
 		};
 	}
 
+	function typeExprContainsTyPlus(te:TypeExpr):Bool {
+		return switch (te) {
+			case TyPlus(_, _, _): true;
+			case TyMinus(left, _, _): typeExprContainsTyPlus(left);
+			case TyUnion(left, right, _): typeExprContainsTyPlus(left) || typeExprContainsTyPlus(right);
+			case TyInout(inner, _): typeExprContainsTyPlus(inner);
+			case TyNamed(_, args, _):
+				var i = 0;
+				var found = false;
+				while (i < args.length) {
+					if (typeExprContainsTyPlus(args[i])) {
+						found = true;
+						break;
+					}
+					i = i + 1;
+				}
+				found;
+			case TyArrayLit(items, _):
+				var i = 0;
+				var found = false;
+				while (i < items.length) {
+					if (typeExprContainsTyPlus(items[i])) {
+						found = true;
+						break;
+					}
+					i = i + 1;
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	function typeExprRefsAnyName(te:TypeExpr, names:HashMap<String, Bool>):Bool {
+		return switch (te) {
+			case TyNamed(path, args, _):
+				var fq = path.join(".");
+				var last = path.length > 0 ? path[path.length - 1] : "";
+				if (names.exists(fq) || names.exists(last)) {
+					return true;
+				}
+				var i = 0;
+				var found = false;
+				while (i < args.length) {
+					if (typeExprRefsAnyName(args[i], names)) {
+						found = true;
+						break;
+					}
+					i = i + 1;
+				}
+				found;
+			case TyFn(params, ret, _, _):
+				var found = typeExprRefsAnyName(ret, names);
+				var i = 0;
+				while (!found && i < params.length) {
+					if (typeExprRefsAnyName(params[i], names)) {
+						found = true;
+					}
+					i = i + 1;
+				}
+				found;
+			case TyTuple(items, _) | TyArrayLit(items, _):
+				var found = false;
+				var i = 0;
+				while (!found && i < items.length) {
+					if (typeExprRefsAnyName(items[i], names)) {
+						found = true;
+					}
+					i = i + 1;
+				}
+				found;
+			case TyUnion(left, right, _) | TyPlus(left, right, _):
+				typeExprRefsAnyName(left, names) || typeExprRefsAnyName(right, names);
+			case TyMinus(left, _, _): typeExprRefsAnyName(left, names);
+			case TyInout(inner, _) | TyDyn(inner, _): typeExprRefsAnyName(inner, names);
+			case TyCall(_, args, _):
+				var found = false;
+				var i = 0;
+				while (!found && i < args.length) {
+					if (typeExprRefsAnyName(args[i], names)) {
+						found = true;
+					}
+					i = i + 1;
+				}
+				found;
+			case TyRecord(fields, _):
+				var found = false;
+				var i = 0;
+				while (!found && i < fields.length) {
+					if (typeExprRefsAnyName(fields[i].ty, names)) {
+						found = true;
+					}
+					i = i + 1;
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	function stmtsCallAnyFn(stmts:Null<Array<Stmt>>, modName:String, fnNames:HashMap<String, Bool>):Bool {
+		if (stmts == null) return false;
+		var i = 0;
+		while (i < stmts.length) {
+			var sHit = switch (stmts[i]) {
+				case SLet(_, _, init, elseBlock, _): exprCallsAnyFn(init, modName, fnNames) || stmtsCallAnyFn(elseBlock, modName, fnNames);
+				case SVar(_, _, init, _): exprCallsAnyFn(init, modName, fnNames);
+				case SAssign(target, _, val, _): exprCallsAnyFn(target, modName, fnNames) || exprCallsAnyFn(val, modName, fnNames);
+				case SExpr(se, _): exprCallsAnyFn(se, modName, fnNames);
+				case SReturn(re, _): exprCallsAnyFn(re, modName, fnNames);
+				case SBreak(be, _): exprCallsAnyFn(be, modName, fnNames);
+				case SWhile(c, b, _): exprCallsAnyFn(c, modName, fnNames) || stmtsCallAnyFn(b, modName, fnNames);
+				case SFor(_, iter, b, _): exprCallsAnyFn(iter, modName, fnNames) || stmtsCallAnyFn(b, modName, fnNames);
+				case SLoop(b, _): stmtsCallAnyFn(b, modName, fnNames);
+				case _: false;
+			};
+			if (sHit) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	function fnBodyCallsAnyFn(body:Null<FnBody>, modName:String, fnNames:HashMap<String, Bool>):Bool {
+		if (body == null) return false;
+		return switch (body) {
+			case FBlock(stmts): stmtsCallAnyFn(stmts, modName, fnNames);
+			case FExpr(expr): exprCallsAnyFn(expr, modName, fnNames);
+		};
+	}
+
+	function exprCallsAnyFn(e:Null<Expr>, modName:String, fnNames:HashMap<String, Bool>):Bool {
+		if (e == null) return false;
+		return switch (e) {
+			case ECall(callee, _, args, _):
+				var hit = switch (callee) {
+					case EIdent(n, _): fnNames.exists(modName + "." + n);
+					case _: exprCallsAnyFn(callee, modName, fnNames);
+				};
+				if (hit) return true;
+				var i = 0;
+				while (i < args.length) {
+					if (exprCallsAnyFn(args[i].value, modName, fnNames)) return true;
+					i = i + 1;
+				}
+				false;
+			case EBlock(stmts, _): stmtsCallAnyFn(stmts, modName, fnNames);
+			case EReturn(re, _): exprCallsAnyFn(re, modName, fnNames);
+			case EIf(c, thenBranch, elseBranch, _):
+				exprCallsAnyFn(c, modName, fnNames) || stmtsCallAnyFn(thenBranch, modName, fnNames) || exprCallsAnyFn(elseBranch, modName, fnNames);
+			case EClosure(_, _, _, b, _): fnBodyCallsAnyFn(b, modName, fnNames);
+			case EField(t, _, _): exprCallsAnyFn(t, modName, fnNames);
+			case EBinary(_, l, r, _): exprCallsAnyFn(l, modName, fnNames) || exprCallsAnyFn(r, modName, fnNames);
+			case EUnary(_, inner, _): exprCallsAnyFn(inner, modName, fnNames);
+			case EMatch(s, arms, _):
+				if (exprCallsAnyFn(s, modName, fnNames)) return true;
+				var i = 0;
+				while (i < arms.length) {
+					if (exprCallsAnyFn(arms[i].body, modName, fnNames)) return true;
+					i = i + 1;
+				}
+				false;
+			case ERecordInit(_, fields, _):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprCallsAnyFn(fields[i].value, modName, fnNames)) return true;
+					i = i + 1;
+				}
+				false;
+			case _: false;
+		};
+	}
+
 	function isCompileTimeTypeAlias(ta:TypeAliasDecl, ts:Null<TypeDeclScheme>):Bool {
 		if (ta.typeParams.length == 0) {
 			return false;
+		}
+		if (typeExprContainsTyPlus(ta.target)) {
+			return true;
 		}
 		return switch (ta.target) {
 			case TyMatch(_, _, _): true;
@@ -2352,6 +2642,337 @@ class TyperLowerSync {
 					false;
 				}
 		};
+	}
+
+	function shortTypeName(full:String):String {
+		var dot = full.lastIndexOf(".");
+		return dot >= 0 ? full.substring(dot + 1) : full;
+	}
+
+	function ensureTyPlusAliasConcrete(aliasName:String, baseRecFull:String):Null<String> {
+		var key = currentModName + "." + aliasName + "__" + shortTypeName(baseRecFull);
+		var existing = tyPlusConcreteAliases.get(key);
+		if (existing != null) {
+			return existing;
+		}
+		var ta = tyPlusAliasDecls.get(aliasName);
+		if (ta == null) {
+			ta = tyPlusAliasDecls.get(fullTypeName(currentModName, aliasName));
+		}
+		if (ta == null) {
+			return null;
+		}
+		var baseFields = knownRecordFields.get(baseRecFull);
+		var baseKeys = knownRecordFieldKeys.get(baseRecFull);
+		if (baseFields == null || baseKeys == null) {
+			return null;
+		}
+		var extFields:Array<FieldDecl> = switch (ta.target) {
+			case TyPlus(_, TyRecord(efs, _), _): efs;
+			case _: [];
+		};
+		if (extFields.length == 0) {
+			return null;
+		}
+		var specName = ta.name + "__" + shortTypeName(baseRecFull);
+		var specFull = fullTypeName(currentModName, specName);
+		tyPlusConcreteAliases.set(key, specFull);
+		var decls = activeModDecls;
+		if (decls == null) {
+			return null;
+		}
+		var clsFields:Array<IrField> = [];
+		var clsFieldOrder:Array<String> = [];
+		var updatedMap = new HashMap<String, IrType>();
+		var tid = nextTypeId;
+		nextTypeId = nextTypeId + 1;
+		var irSpan = toIrSpan(ta.span);
+		var bi = 0;
+		while (bi < baseKeys.length) {
+			var bfn = baseKeys[bi];
+			var bft = baseFields.get(bfn);
+			if (bft != null) {
+				var isMethod = switch (bft) {
+					case TFn(_, _): true;
+					case _: false;
+				};
+				if (!isMethod && !updatedMap.exists(bfn)) {
+					updatedMap.set(bfn, bft);
+					clsFieldOrder.push(bfn);
+					clsFields.push({
+						name: bfn,
+						meta: [],
+						isPublic: ta.vis != VPrivate,
+						isStatic: false,
+						isFinal: true,
+						isInline: false,
+						isOverride: false,
+						isExtern: false,
+						ty: bft,
+						kind: IFKVar(true, false),
+						init: null,
+						declOrder: clsFields.length,
+						span: irSpan
+					});
+				}
+			}
+			bi = bi + 1;
+		}
+		var ei = 0;
+		while (ei < extFields.length) {
+			var ef = extFields[ei];
+			if (!updatedMap.exists(ef.name)) {
+				var eft = lowerTypeExpr(ef.ty);
+				updatedMap.set(ef.name, eft);
+				clsFieldOrder.push(ef.name);
+				clsFields.push({
+					name: ef.name,
+					meta: [],
+					isPublic: ta.vis != VPrivate,
+					isStatic: false,
+					isFinal: true,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: eft,
+					kind: IFKVar(true, false),
+					init: null,
+					declOrder: clsFields.length,
+					span: irSpan
+				});
+			}
+			ei = ei + 1;
+		}
+		knownTypeNames.set(specFull, specFull);
+		knownTypeNames.set(specName, specFull);
+		knownRecordFields.set(specFull, updatedMap);
+		knownRecordFieldKeys.set(specFull, clsFieldOrder.copy());
+		knownClassFieldOrder.set(specFull, clsFieldOrder);
+		var ifaces:Array<IrType> = [];
+		var codecFq = fullTypeName(currentModName, "Codec");
+		var codecErrFq = fullTypeName(currentModName, "CodecErr");
+		if (activeModHasStructDeriveCodec && knownInterfaceNames.exists(codecFq)) {
+			ifaces.push(TInterface(codecFq, []));
+			recordBuiltinIfNeeded("Result");
+			var resTy = TEnum("Result", [IrType.TString, TEnum(codecErrFq, [])]);
+			var okBody = makeExpr(
+				EReturn(
+					makeExpr(
+						ECall(
+							makeExpr(EField(makeExpr(ETypeExpr("Result"), TEnum("Result", []), ta.span), "Ok", true), TFn([{ name: "_0", ty: TString, isOptional: false }], resTy), ta.span),
+							[makeExpr(EConst(ICString("{}")), TString, ta.span)]
+						),
+						resTy,
+						ta.span
+					)
+				),
+				TVoid,
+				ta.span
+			);
+			clsFields.push({
+				name: "encodeJson",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], resTy),
+				kind: IFKMethod({
+					args: [],
+					retTy: resTy,
+					body: okBody,
+					span: irSpan,
+					resultEscape: REValueResult
+				}),
+				init: null,
+				declOrder: clsFields.length,
+				span: irSpan
+			});
+			knownFnTypes.set(specFull + ".encodeJson", TFn([], resTy));
+			knownFnTypes.set(specName + ".encodeJson", TFn([], resTy));
+		}
+		var synthCtorArgs:Array<IrVar> = [];
+		var synthCtorBody:Array<IrExpr> = [];
+		var synthCtorSig:Array<IrFnArg> = [];
+		var synthSelfTy = TClass(specFull, []);
+		var scfi = 0;
+		while (scfi < clsFields.length) {
+			var scf = clsFields[scfi];
+			if (!scf.isStatic && switch (scf.kind) { case IFKVar(_, _): true; case _: false; }) {
+				var argV:IrVar = {
+					id: nextVarId,
+					name: scf.name,
+					ty: scf.ty,
+					isMutable: false,
+					isInout: false,
+					isCaptured: false,
+					floatRole: FRNone,
+					useMode: UMRead,
+					span: scf.span
+				};
+				nextVarId = nextVarId + 1;
+				synthCtorArgs.push(argV);
+				synthCtorSig.push({ name: scf.name, ty: scf.ty, isOptional: false });
+				synthCtorBody.push({
+					kind: EBinOp(
+						BOAssign,
+						{ kind: EField({ kind: EConst(ICThis), ty: synthSelfTy, span: scf.span, floatRole: FRNone, useMode: UMRead }, scf.name, false), ty: scf.ty, span: scf.span, floatRole: FRNone, useMode: UMRead },
+						{ kind: ELocal(argV), ty: scf.ty, span: scf.span, floatRole: FRNone, useMode: UMRead }
+					),
+					ty: TVoid,
+					span: scf.span,
+					floatRole: FRNone,
+					useMode: UMRead
+				});
+			}
+			scfi = scfi + 1;
+		}
+		var synthCtor:IrField = {
+			name: "new",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn(synthCtorSig, TVoid),
+			kind: IFKMethod({
+				args: synthCtorArgs,
+				retTy: TVoid,
+				body: { kind: EBlock(synthCtorBody), ty: TVoid, span: irSpan, floatRole: FRNone, useMode: UMRead },
+				span: irSpan,
+				resultEscape: REValueResult
+			}),
+			init: null,
+			declOrder: clsFields.length + 1,
+			span: irSpan
+		};
+		decls.push(IDClass({
+			typeId: tid,
+			fullName: specFull,
+			pack: activeModPack,
+			name: specName,
+			meta: [],
+			metaFlags: ta.vis == VPrivate ? DeclMetaFlags.PRIVATE : DeclMetaFlags.NONE,
+			reprRole: RRDataClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: ifaces,
+			ctor: synthCtor,
+			fields: clsFields,
+			statics: [],
+			declOrder: decls.length,
+			span: irSpan,
+			originTag: RONamed
+		}));
+		return specFull;
+	}
+
+	function ensureTyPlusFnConcrete(fnName:String, baseRecFull:String):Null<String> {
+		var fnKey = currentModName + "." + fnName;
+		var baseShort = shortTypeName(baseRecFull);
+		var cacheKey = fnKey + "__" + baseShort;
+		var existing = tyPlusConcreteFns.get(cacheKey);
+		if (existing != null) {
+			return existing;
+		}
+		var fn = tyPlusGenericFnDecls.get(fnKey);
+		var topStatics = activeModTopStatics;
+		if (fn == null || fn.typeParams.length == 0 || topStatics == null) {
+			return null;
+		}
+		var specFnName = fn.name + "__" + baseShort;
+		tyPlusConcreteFns.set(cacheKey, specFnName);
+
+		var nextAliasOv = new HashMap<String, String>();
+		var ali = 0;
+		while (ali < tyPlusAliasShortList.length) {
+			var ak = tyPlusAliasShortList[ali];
+			var specAlias = ensureTyPlusAliasConcrete(ak, baseRecFull);
+			if (specAlias != null) {
+				nextAliasOv.set(ak, specAlias);
+			}
+			ali = ali + 1;
+		}
+		var nextFnOv = new HashMap<String, String>();
+		var fki = 0;
+		while (fki < tyPlusGenericFnKeyList.length) {
+			var fk = tyPlusGenericFnKeyList[fki];
+			var fPrefix = currentModName + ".";
+			if (fk.indexOf(fPrefix) == 0) {
+				var otherName = fk.substring(fPrefix.length);
+				if (otherName != fn.name) {
+					var single = new HashMap<String, Bool>();
+					single.set(fk, true);
+					if (fnBodyCallsAnyFn(fn.body, currentModName, single)) {
+						var depSpec = ensureTyPlusFnConcrete(otherName, baseRecFull);
+						if (depSpec != null) {
+							nextFnOv.set(otherName, depSpec);
+						}
+					}
+				}
+			}
+			fki = fki + 1;
+		}
+
+		var savedAliasOv = activeTyPlusAliasNames;
+		var savedFnOv = activeTyPlusFnNames;
+		var savedTpOv = activeTypeParamOverrides;
+		var savedFnStateKey = currentFnKey;
+		var savedFnRetTy = currentFnRetTy;
+		var savedScopes = scopes;
+		var savedLoopDepths = loopScopeDepths;
+		var savedDefers = activeDefers;
+		var savedAllDefers = allDeferEntries;
+		var savedScopeDepth = scopeDepth;
+		var savedNextVarId = nextVarId;
+		var savedNextDeferId = nextDeferId;
+
+		var nextTpOv = new HashMap<String, IrType>();
+		nextTpOv.set(fn.typeParams[0].name, TClass(baseRecFull, []));
+
+		activeTyPlusAliasNames = nextAliasOv;
+		activeTyPlusFnNames = nextFnOv;
+		activeTypeParamOverrides = nextTpOv;
+
+		var specFn:FnDecl = {
+			vis: fn.vis,
+			attrs: fn.attrs,
+			name: specFnName,
+			typeParams: [],
+			params: fn.params,
+			retType: fn.retType,
+			whereBounds: [],
+			fromParam: fn.fromParam,
+			effect: fn.effect,
+			isFlow: fn.isFlow,
+			isExtern: fn.isExtern,
+			body: fn.body,
+			span: fn.span
+		};
+		var loweredSpec = lowerFnField(currentModName, specFn, null, true, topStatics.length);
+		loweredSpec.declOrder = topStatics.length;
+		knownFnTypes.set(currentModName + "." + specFnName, loweredSpec.ty);
+		topStatics.push(loweredSpec);
+
+		activeTyPlusAliasNames = savedAliasOv;
+		activeTyPlusFnNames = savedFnOv;
+		activeTypeParamOverrides = savedTpOv;
+		currentFnKey = savedFnStateKey;
+		currentFnRetTy = savedFnRetTy;
+		scopes = savedScopes;
+		loopScopeDepths = savedLoopDepths;
+		activeDefers = savedDefers;
+		allDeferEntries = savedAllDefers;
+		scopeDepth = savedScopeDepth;
+		nextVarId = savedNextVarId;
+		nextDeferId = savedNextDeferId;
+		return specFnName;
 	}
 
 	function lowerTypeAliasDecl(
@@ -5287,6 +5908,55 @@ class TyperLowerSync {
 						makeExpr(ECall(casesFn, []), TClass("Array", [TString]), span);
 					}
 				} else {
+					var tyPlusCalleeName:Null<String> = switch (callee) {
+						case EIdent(cn, _) if (activeTyPlusFnNames.exists(cn) || tyPlusGenericFns.exists(currentModName + "." + cn)): cn;
+						case _: null;
+					};
+					if (tyPlusCalleeName != null) {
+						var tla:Array<IrExpr> = [];
+						var tli = 0;
+						while (tli < args.length) {
+							tla.push(lowerExpr(args[tli].value));
+							tli = tli + 1;
+						}
+						var resolvedSpecName:Null<String> = activeTyPlusFnNames.get(tyPlusCalleeName);
+						if (resolvedSpecName == null) {
+							var baseRecFull:Null<String> = null;
+							var tpi = 0;
+							while (tpi < tla.length && baseRecFull == null) {
+								switch (tla[tpi].ty) {
+									case TClass("Array", [TClass(elemFull, [])]) | TClass("MutArray", [TClass(elemFull, [])]):
+										if (knownRecordFields.exists(elemFull)) {
+											baseRecFull = elemFull;
+										}
+									case TClass(recFull, []):
+										if (knownRecordFields.exists(recFull)) {
+											baseRecFull = recFull;
+										}
+									case _:
+								}
+								tpi = tpi + 1;
+							}
+							if (baseRecFull != null) {
+								resolvedSpecName = ensureTyPlusFnConcrete(tyPlusCalleeName, baseRecFull);
+							}
+						}
+						if (resolvedSpecName != null) {
+							var specFnTy = knownFnTypes.get(currentModName + "." + resolvedSpecName);
+							var specRetTy:IrType = specFnTy != null ? switch (specFnTy) {
+								case TFn(_, r): r;
+								case _: TVoid;
+							} : TVoid;
+							var specTopName = capClassName(currentModName);
+							var specTopFull = fullTypeName(currentModName, specTopName);
+							var specCallee = makeExpr(
+								EField(makeExpr(ETypeExpr(specTopFull), TClass(specTopFull, []), span), resolvedSpecName, true),
+								specFnTy != null ? specFnTy : TVoid,
+								span
+							);
+							return makeExpr(ECall(specCallee, tla), specRetTy, span);
+						}
+					}
 					var lc = lowerExpr(callee);
 					var expectedClosureArg0:Null<Array<IrType>> = switch (lc.kind) {
 						case EField(recv, "mapErr", false):
@@ -5297,6 +5967,11 @@ class TyperLowerSync {
 						case EField(recv, "find" | "map" | "filter" | "forEach" | "any" | "all", false):
 							switch (recv.ty) {
 								case TClass("Array", [elemTy]) | TClass("MutArray", [elemTy]): [elemTy];
+								case _: null;
+							}
+						case EField(recv, "mapWithIndex", false):
+							switch (recv.ty) {
+								case TClass("Array", [elemTy]) | TClass("MutArray", [elemTy]): [elemTy, TInt(32)];
 								case _: null;
 							}
 						case EField(recv, "sortBy", false):
@@ -6067,7 +6742,8 @@ class TyperLowerSync {
 						var targetFields:Array<String> = [];
 						if (path != null && path.length > 0) {
 							var fqTarget = path.join(".");
-							var resolvedTarget = knownTypeNames.get(fqTarget);
+							var aliasTargetOverride = activeTyPlusAliasNames.get(fqTarget);
+							var resolvedTarget = aliasTargetOverride != null ? aliasTargetOverride : knownTypeNames.get(fqTarget);
 							var tKey = resolvedTarget != null ? resolvedTarget : fqTarget;
 							var tSeen = new HashMap<String, Bool>();
 							collectRecordFieldNames(TClass(tKey, []), targetFields, tSeen);
@@ -6135,7 +6811,8 @@ class TyperLowerSync {
 				nextAnonId = nextAnonId + 1;
 				var ty:IrType = if (path != null && path.length > 0) {
 					var fq = path.join(".");
-					var resolved = knownTypeNames.get(fq);
+					var aliasOverride = activeTyPlusAliasNames.get(fq);
+					var resolved = aliasOverride != null ? aliasOverride : knownTypeNames.get(fq);
 					var rFull = resolved != null ? resolved : fq;
 					var tps = knownRecordTypeParams.get(rFull);
 					var targs:Array<IrType> = [];
@@ -7016,9 +7693,19 @@ class TyperLowerSync {
 							return TClass("Array", [TString]);
 						}
 						if (path.length == 1 && args.length == 0) {
+							var tpOverride = activeTypeParamOverrides.get(path[0]);
+							if (tpOverride != null) {
+								return tpOverride;
+							}
 							var tp = activeTypeParams.get(path[0]);
 							if (tp != null) {
 								return TParam(tp);
+							}
+						}
+						if (path.length == 1) {
+							var aliasOverride = activeTyPlusAliasNames.get(path[0]);
+							if (aliasOverride != null) {
+								return TClass(aliasOverride, []);
 							}
 						}
 						var full = path.join(".");

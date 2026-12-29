@@ -1346,6 +1346,34 @@ class VmExec {
 						}
 					}
 				}
+				if (ltAdd == VmSlabHeap.OBJ_STRING && rtAdd == VmSlabHeap.OBJ_DECIMAL128) {
+					var lRawS = switch (readLengthPrefixed(heap, lLo)) { case Ok(b): b; case Err(_): null; };
+					var rRawD = switch (readLengthPrefixed(heap, rLo)) { case Ok(b): b; case Err(_): null; };
+					if (lRawS != null && rRawD != null) {
+						switch (VmDecimal.parseBytes(rRawD)) {
+							case Ok(decV):
+								var decBytes = Bytes.ofString(VmDecimal.toString(decV));
+								var outSD = Bytes.alloc(lRawS.length + decBytes.length);
+								if (lRawS.length > 0) outSD.blit(0, lRawS, 0, lRawS.length);
+								if (decBytes.length > 0) outSD.blit(lRawS.length, decBytes, 0, decBytes.length);
+								var newRefSD = switch (allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_STRING, outSD, fnIdx, pc, op)) {
+									case Err(e):
+										heap.decRef(lLo);
+										heap.decRef(rLo);
+										return Err(e);
+									case Ok(r): r;
+								};
+								heap.decRef(lLo);
+								heap.decRef(rLo);
+								slots.tags[lIdx] = VmMemory.TAG_HEAP_REF;
+								slots.lo[lIdx] = newRefSD;
+								slots.hi[lIdx] = 0;
+								slots.f64[lIdx] = 0.0;
+								return Ok(true);
+							case Err(_):
+						}
+					}
+				}
 			}
 			if (bKind == BbcWriter.BINOP_EQ || bKind == BbcWriter.BINOP_NE) {
 				var eq = lLo == rLo;
@@ -1394,6 +1422,31 @@ class VmExec {
 			slots.hi[lIdx] = 0;
 			slots.f64[lIdx] = 0.0;
 			return Ok(true);
+		}
+		if (bKind == BbcWriter.BINOP_ADD && heap != null
+			&& lTag == VmMemory.TAG_HEAP_REF && rTag == VmMemory.TAG_I32) {
+			var ltSI = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
+			if (ltSI == VmSlabHeap.OBJ_STRING) {
+				var lRawSI = switch (readLengthPrefixed(heap, lLo)) { case Ok(b): b; case Err(_): null; };
+				if (lRawSI != null) {
+					var iBytes = Bytes.ofString(Std.string(rLo));
+					var outSI = Bytes.alloc(lRawSI.length + iBytes.length);
+					if (lRawSI.length > 0) outSI.blit(0, lRawSI, 0, lRawSI.length);
+					if (iBytes.length > 0) outSI.blit(lRawSI.length, iBytes, 0, iBytes.length);
+					var newRefSI = switch (allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_STRING, outSI, fnIdx, pc, op)) {
+						case Err(e):
+							heap.decRef(lLo);
+							return Err(e);
+						case Ok(r): r;
+					};
+					heap.decRef(lLo);
+					slots.tags[lIdx] = VmMemory.TAG_HEAP_REF;
+					slots.lo[lIdx] = newRefSI;
+					slots.hi[lIdx] = 0;
+					slots.f64[lIdx] = 0.0;
+					return Ok(true);
+				}
+			}
 		}
 		return Err(makeErr(
 			VM_EXEC_TYPE_ERROR,
@@ -2578,7 +2631,7 @@ class VmExec {
 						case Ok(_):
 					}
 				case BbcWriter.OP_ARRAY_NEW:
-					if (a0 < 0 || slots.top - curStackBase < a0) {
+					if (a1 < 0 || slots.top - curStackBase < a1) {
 						return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "array_new stack underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
 					switch (VmExecAgg.execArrayNew(a0, a1, slots, meter, heap, frameSlices)) {

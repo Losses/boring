@@ -11,6 +11,9 @@ class DartPrinterType {
 			case TTyFloat(_, _):
 				"double";
 			case TTyNamed(_, localName, typeArgs):
+				if (localName == "Union") {
+					return "Union";
+				}
 				var resolvedName = (localName == "Enum" && typeArgs.length == 0) ? "BeepEnum" : localName;
 				if (typeArgs.length == 0) {
 					resolvedName;

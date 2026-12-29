@@ -40,8 +40,16 @@ class DartLowerExpr {
 		return name == "drop_local" || name == ":drop_local" || name == "move_local" || name == ":move_local";
 	}
 
+	public static function isVmMoveMeta(name:String):Bool {
+		return name == "move_local" || name == ":move_local";
+	}
+
 	public static function isVmOnlyCallName(name:String):Bool {
 		return name == "drop_local" || name == "move_local" || name == "__drop_local" || name == "__move_local";
+	}
+
+	public static function isVmMoveCallName(name:String):Bool {
+		return name == "move_local" || name == "__move_local";
 	}
 
 	public static function isBeepF32Type(ty:Null<IrType>):Bool {
@@ -1191,6 +1199,12 @@ class DartLowerExpr {
 		?isSealedEnum:String->Bool,
 		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var isVmMove = switch (callee.kind) {
+			case ELocal(v): isVmMoveCallName(v.name);
+			case ETypeExpr(fullName): isVmMoveCallName(DartLowerType.shortNameOf(fullName));
+			case EField(_, fieldName, _): isVmMoveCallName(fieldName);
+			case _: false;
+		};
 		var isVmDropMove = switch (callee.kind) {
 			case ELocal(v): isVmOnlyCallName(v.name);
 			case ETypeExpr(fullName): isVmOnlyCallName(DartLowerType.shortNameOf(fullName));
@@ -1198,6 +1212,9 @@ class DartLowerExpr {
 			case _: false;
 		};
 		if (isVmDropMove) {
+			if (isVmMove && args.length > 0) {
+				return lowerExpr(args[0]);
+			}
 			return CoreAst.mkExpr(EBlockExpr([], null), CoreAst.voidType(), span);
 		}
 		var dTy = lowerType(ty);
@@ -1295,7 +1312,16 @@ class DartLowerExpr {
 					lowerStaticCall(typeName, fieldName, dArgs, args, dTy, span, lowerType, ownership, isSealedEnum, view);
 				} else {
 					var recv = lowerExpr(target);
-					lowerInstanceCall(target.ty, recv, fieldName, dArgs, dTy, span);
+					var isNullableFnField = switch (callee.ty) {
+						case TNull(TFn(_, _)): true;
+						case _: false;
+					};
+					if (isNullableFnField) {
+						var fieldExpr = CoreAst.mkExpr(EField(recv, fieldName), lowerType(callee.ty), callee.span);
+						CoreAst.mkExpr(ECall(TCTClosure(fieldExpr), dArgs), dTy, span);
+					} else {
+						lowerInstanceCall(target.ty, recv, fieldName, dArgs, dTy, span);
+					}
 				}
 			case ETypeExpr(fullName):
 				if (fullName == "std.Process.args" || fullName == "Process.args") {
@@ -1379,7 +1405,9 @@ class DartLowerExpr {
 					], CoreAst.mkExpr(ELit(TLNull), lType(expr.ty), expr.span)), lType(expr.ty), expr.span);
 				}
 			case EMeta(meta, inner):
-				if (isVmOnlyMeta(meta.name)) {
+				if (isVmMoveMeta(meta.name)) {
+					lExpr(inner);
+				} else if (isVmOnlyMeta(meta.name)) {
 					CoreAst.mkExpr(EBlockExpr([], null), CoreAst.voidType(), expr.span);
 				} else {
 					lExpr(inner);

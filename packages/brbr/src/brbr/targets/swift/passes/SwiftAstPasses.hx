@@ -4191,7 +4191,7 @@ class SwiftAstPasses {
 						var clsTarget = lookupClassAlias(aliasName);
 						if (clsTarget != null) {
 							EQualifiedIdent(clsTarget, name);
-						} else if (isNarrowedField(aliasName, name)) {
+						} else if (isNarrowedField(aliasName, name) && isNullableTy(expr.ty)) {
 							var outRecv = transformExpr(recv, scope);
 							EExt(SEForceUnwrap(CoreAst.mkExpr(EField(outRecv, name), expr.ty, expr.span)));
 						} else if (name == "length" && isNarrowed(aliasName) && {

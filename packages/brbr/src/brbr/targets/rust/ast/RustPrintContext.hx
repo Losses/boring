@@ -28,8 +28,10 @@ class RustPrintContext {
 	public var structPhantomFields:Map<String, Array<String>> = new Map();
 	public var structFieldOrder:Map<String, Array<String>> = new Map();
 	public var structFieldTypes:Map<String, Map<String, TType<RustTyExt>>> = new Map();
+	public var enumVariantCounts:Map<String, Int> = new Map();
 	public var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
 	public var inLValue:Bool = false;
+	public var inReturnValue:Bool = false;
 	public var emitBeepEnumImpl:Bool = false;
 	public var compressStaticTables:Bool = true;
 	public var hoistedStaticReads:Map<String, String> = new Map();
@@ -39,6 +41,7 @@ class RustPrintContext {
 	public var partialEqTypes:Map<String, Bool> = new Map();
 	public var partialEqTypesInitialized:Bool = false;
 	public var displayTypes:Map<String, Bool> = new Map();
+	public var unionTypeAliases:Map<String, Bool> = new Map();
 	public var threadLocalStatics:Map<String, Bool> = new Map();
 	public var threadLocalDirectRcStatics:Map<String, Bool> = new Map();
 	public var lazyLockStatics:Map<String, Bool> = new Map();
@@ -63,6 +66,7 @@ class RustPrintContext {
 		partialEqTypesInitialized = false;
 		displayTypes = new Map();
 		structFieldTypes = new Map();
+		enumVariantCounts = new Map();
 		enumBoxedFields = new Map();
 		enumBoxedFieldNullable = new Map();
 		boxedSelfFields = [];

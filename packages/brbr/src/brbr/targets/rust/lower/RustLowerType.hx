@@ -103,7 +103,11 @@ class RustLowerType {
 							aTy = TTyExt(RTRef(true, null, aTy));
 						}
 					}
-					argTyStrs.push(brbr.targets.rust.ast.RustPrinterType.printType(aTy));
+					var aStr = switch (aTy) {
+						case TTyScalar(TSVoid | TSUnit): "String";
+						case _: brbr.targets.rust.ast.RustPrinterType.printType(aTy);
+					};
+					argTyStrs.push(aStr);
 				}
 				var retStr = brbr.targets.rust.ast.RustPrinterType.printType(lowerReturnType(ret));
 				var dynFn = "dyn FnMut(" + argTyStrs.join(", ") + ") -> " + retStr;

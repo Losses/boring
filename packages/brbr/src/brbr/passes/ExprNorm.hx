@@ -896,8 +896,32 @@ class ExprNorm {
 			}
 			return init;
 		}
+		if (field.isFinal && declaringClass != null && declaringClass.classKind == CKTopLevel && isTopLevelFinalInit(init)) {
+			return init;
+		}
 		ctx.error(field.isFinal ? STATIC_INVALID_FINAL_INITIALIZER : STATIC_INVALID_INITIALIZER, field.span);
 		return null;
+	}
+
+	static function isTopLevelFinalInit(init:IrExpr):Bool {
+		return switch (stripWrap(init).kind) {
+			case ECall(callee, args):
+				switch (stripWrap(callee).kind) {
+					case EField(_, _, true): allArgsAdmitted(args);
+					case _: false;
+				}
+			case EObjectDecl(_, fields):
+				var fi = 0;
+				while (fi < fields.length) {
+					if (!argumentAdmitted(fields[fi].expr)) {
+						return false;
+					}
+					fi = fi + 1;
+				}
+				true;
+			case _:
+				false;
+		};
 	}
 
 	public static function isSelfConstruction(
@@ -1011,6 +1035,15 @@ class ExprNorm {
 				true;
 			case EArrayDecl(elements):
 				allArgsAdmitted(elements);
+			case EObjectDecl(_, fields):
+				var fi = 0;
+				while (fi < fields.length) {
+					if (!argumentAdmitted(fields[fi].expr)) {
+						return false;
+					}
+					fi = fi + 1;
+				}
+				true;
 			case ENew(_, _, _):
 				constructionArgumentsAdmitted(e);
 			case EField(_, _, true):

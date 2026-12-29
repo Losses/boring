@@ -24,6 +24,9 @@ class RustPrinterType {
 					case "UStringFault": "crate::std::u_string_fault::UStringFault";
 					case _: localName;
 				};
+				if (qName == "Union") {
+					return "Union";
+				}
 				if (typeArgs.length == 0) {
 					qName;
 				} else {

@@ -15,6 +15,9 @@ class KotlinPrinterType {
 				if ((localName == "Iso" || localName == "std.Iso" || localName == "beep.Iso") && typeArgs.length == 1) {
 					return printType(typeArgs[0]);
 				}
+				if (localName == "Union") {
+					return "Union";
+				}
 				var resolvedName = (localName == "Enum" && typeArgs.length == 0) ? "BeepEnum" : localName;
 				if (typeArgs.length == 0) {
 					resolvedName;
@@ -55,7 +58,7 @@ class KotlinPrinterType {
 			case TTyFn(params, ret):
 				var paramParts:Array<String> = [];
 				for (p in params) {
-					var pTy = printType(p.ty);
+					var pTy = printFnParamType(p.ty);
 					if (p.isOptional) {
 						pTy = switch (p.ty) {
 							case TTyNullable(_): pTy;
@@ -74,6 +77,13 @@ class KotlinPrinterType {
 				"BoringResult<" + printType(ok) + ", " + printType(err) + ">";
 			case TTyExt(ext):
 				printExtType(ext);
+		};
+	}
+
+	public static function printFnParamType(ty:TType<KotlinTyExt>):String {
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSUnit): "Any?";
+			case _: printType(ty);
 		};
 	}
 

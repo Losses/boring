@@ -127,20 +127,38 @@ class RustLowerControl {
 		};
 	}
 
-	public static function isVmDropOrMoveExpr(e:IrExpr):Bool {
+	public static function isVmDropExpr(e:IrExpr):Bool {
 		return switch (e.kind) {
 			case EMeta(meta, _):
-				meta != null && (meta.name == "drop_local" || meta.name == ":drop_local" || meta.name == "move_local" || meta.name == ":move_local");
+				meta != null && (meta.name == "drop_local" || meta.name == ":drop_local");
 			case ECall(callee, _):
 				switch (callee.kind) {
 					case ELocal(v):
-						v.name == "drop_local" || v.name == "move_local" || v.name == "__drop_local" || v.name == "__move_local";
+						v.name == "drop_local" || v.name == "__drop_local";
 					case EField(_, fieldName, _):
-						fieldName == "drop_local" || fieldName == "move_local" || fieldName == "__drop_local" || fieldName == "__move_local";
+						fieldName == "drop_local" || fieldName == "__drop_local";
 					case _: false;
 				};
 			case _: false;
 		};
+	}
+
+	public static function tryUnwrapVmMoveExpr(e:IrExpr):Null<IrExpr> {
+		return switch (e.kind) {
+			case EMeta(meta, inner) if (meta != null && (meta.name == "move_local" || meta.name == ":move_local")):
+				inner;
+			case ECall(callee, args) if (args.length == 1):
+				switch (callee.kind) {
+					case ELocal(v) if (v.name == "move_local" || v.name == "__move_local"): args[0];
+					case EField(_, fieldName, _) if (fieldName == "move_local" || fieldName == "__move_local"): args[0];
+					case _: null;
+				};
+			case _: null;
+		};
+	}
+
+	public static function isVmDropOrMoveExpr(e:IrExpr):Bool {
+		return isVmDropExpr(e) || tryUnwrapVmMoveExpr(e) != null;
 	}
 
 	public static function lowerBlock(
@@ -149,7 +167,19 @@ class RustLowerControl {
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
 		for (stmt in stmts) {
-			if (isVmDropOrMoveExpr(stmt)) {
+			if (isVmDropExpr(stmt)) {
+				continue;
+			}
+			var movedInner = tryUnwrapVmMoveExpr(stmt);
+			if (movedInner != null) {
+				var isVoid = switch (stmt.ty) {
+					case TVoid: true;
+					case _: false;
+				};
+				if (isVoid) {
+					continue;
+				}
+				out.push(lowerStmt(movedInner, cb));
 				continue;
 			}
 			out.push(lowerStmt(stmt, cb));
@@ -749,6 +779,14 @@ class RustLowerControl {
 		return POr(pats);
 	}
 
+	static function isControlFlowTail(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EReturn(_) | EBreak | EContinue | EThrow(_): true;
+			case EMeta(_, inner): isControlFlowTail(inner);
+			case _: false;
+		};
+	}
+
 	static function branchToExpr(
 		branch:IrExpr,
 		cb:RustControlCallbacks
@@ -758,19 +796,33 @@ class RustLowerControl {
 				if (stmts.length == 0) {
 					CoreAst.mkExpr(ETupleLit([]), CoreAst.unitType(), branch.span);
 				} else if (stmts.length == 1) {
-					cb.lowerExpr(stmts[0]);
+					if (isControlFlowTail(stmts[0])) {
+						CoreAst.mkExpr(EBlockExpr([lowerStmt(stmts[0], cb)], null), TTyScalar(TSNever), branch.span);
+					} else {
+						cb.lowerExpr(stmts[0]);
+					}
 				} else {
 					var prefix = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
 					for (i in 0...(stmts.length - 1)) {
 						prefix.push(lowerStmt(stmts[i], cb));
 					}
-					var tail = cb.lowerExpr(stmts[stmts.length - 1]);
-					CoreAst.mkExpr(EBlockExpr(prefix, tail), cb.lowerType(branch.ty), branch.span);
+					var last = stmts[stmts.length - 1];
+					if (isControlFlowTail(last)) {
+						prefix.push(lowerStmt(last, cb));
+						CoreAst.mkExpr(EBlockExpr(prefix, null), TTyScalar(TSNever), branch.span);
+					} else {
+						var tail = cb.lowerExpr(last);
+						CoreAst.mkExpr(EBlockExpr(prefix, tail), cb.lowerType(branch.ty), branch.span);
+					}
 				}
 			case EMeta(_, inner):
 				branchToExpr(inner, cb);
 			case _:
-				cb.lowerExpr(branch);
+				if (isControlFlowTail(branch)) {
+					CoreAst.mkExpr(EBlockExpr([lowerStmt(branch, cb)], null), TTyScalar(TSNever), branch.span);
+				} else {
+					cb.lowerExpr(branch);
+				}
 		};
 	}
 

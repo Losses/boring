@@ -382,7 +382,10 @@ class RustAstPipeline {
 				case ETypeExpr(fullName):
 					CoreAst.mkExpr(EIdent(RustLowerType.shortNameOf(fullName)), lowerTypeFn(e.ty), e.span);
 				case ECall(callee, args):
-					if (RustLowerControl.isVmDropOrMoveExpr(e)) {
+					var movedInner = RustLowerControl.tryUnwrapVmMoveExpr(e);
+					if (movedInner != null) {
+						lowerExprFn(movedInner);
+					} else if (RustLowerControl.isVmDropExpr(e)) {
 						CoreAst.mkExpr(EBlockExpr([], null), CoreAst.unitType(), e.span);
 					} else {
 						var enumCtor = tryLowerEnumCtorCall(callee, args, e.ty, e.span, view, typeLowerer, lowerExprFn, lowerTypeFn);
@@ -487,7 +490,7 @@ class RustAstPipeline {
 				case EObjectDecl(typeId, fields):
 					RustLowerCallAndHost.lowerObjectDecl(typeId, fields, e.ty, e.span, lowerExprFn, lowerTypeFn);
 				case EMeta(meta, inner):
-					if (meta != null && (meta.name == "drop_local" || meta.name == ":drop_local" || meta.name == "move_local" || meta.name == ":move_local")) {
+					if (meta != null && (meta.name == "drop_local" || meta.name == ":drop_local")) {
 						CoreAst.mkExpr(EBlockExpr([], null), CoreAst.unitType(), e.span);
 					} else {
 						lowerExprFn(inner);
@@ -1322,7 +1325,7 @@ class RustAstPipeline {
 						for (sf in cls.statics) {
 							switch (sf.kind) {
 								case IFKVar(isFinal, isConst):
-									if (!sf.isFinal && !isFinal && !isConst) {
+									if (!sf.isFinal && !sf.isInline && !isFinal && !isConst) {
 										var key = RustImports.toScreamingSnakeCase(cls.name) + "_" + RustImports.toScreamingSnakeCase(sf.name);
 										if (out.indexOf(key) < 0) {
 											out.push(key);
@@ -1424,6 +1427,29 @@ class RustAstPipeline {
 		while (i < args.length) {
 			var fName = i < matchedCtor.args.length ? RustImports.toSnakeCase(matchedCtor.args[i].name) : ("p" + Std.string(i));
 			var valExpr = lowerExprFn(args[i]);
+			if (i < matchedCtor.args.length) {
+				var ctorTy = lowerTypeFn(matchedCtor.args[i].ty);
+				var ctorIsOpt = switch (ctorTy) { case TTyNullable(_): true; case _: false; };
+				var valIsOpt = valExpr.ty != null && switch (valExpr.ty) { case TTyNullable(_): true; case _: false; };
+				var isNoneLit = switch (valExpr.kind) {
+					case ELit(TLNull): true;
+					case ECall(TCTFreeFunc("None", _), []): true;
+					case EIdent("None"): true;
+					case _: false;
+				};
+				var isAlreadySome = switch (valExpr.kind) {
+					case ECall(TCTFreeFunc("Some", _), _): true;
+					case EExt(REPathCall(["Option", "Some"], _)): true;
+					case _: false;
+				};
+				if (ctorIsOpt && !valIsOpt && !isNoneLit && !isAlreadySome) {
+					valExpr = CoreAst.mkExpr(
+						ECall(TCTFreeFunc("Some", null), [valExpr]),
+						ctorTy,
+						args[i].span
+					);
+				}
+			}
 			var isRecursive = i < matchedCtor.args.length && typeLowerer.needsRcBox(matchedCtor.args[i].ty, en);
 			if (isRecursive) {
 				valExpr = CoreAst.mkExpr(EExt(REBoxNew(valExpr)), TTyExt(RTBox(valExpr.ty)), args[i].span);

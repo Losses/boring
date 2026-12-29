@@ -197,13 +197,23 @@ class DartPrinterExpr {
 					|| name == "checkedDiv" || name == "checkedMod" || name == "checkedRem" || name == "checkedNeg";
 				if (isInt64Lit && isCheckedOp) {
 					"fixnum.Int64(" + recvStr + ")." + name;
+				} else if (name == "message" && recv.ty != null && switch (recv.ty) {
+					case TTyNamed(_, "JsonError", _): true;
+					case _: false;
+				}) {
+					"BeepJsonErrorExt(" + printExpr(recv) + ").message";
 				} else {
 					recvStr + "." + name;
 				}
 			case TCTStaticMethod(typeName, name):
 				typeName + "." + name;
 			case TCTClosure(callee):
-				printExpr(callee, postfixPrec, POPostfix, PSCallee);
+				var calleeStr = printExpr(callee, postfixPrec, POPostfix, PSCallee);
+				var isNullableFn = switch (callee.ty) {
+					case TTyNullable(TTyFn(_, _)): true;
+					case _: false;
+				};
+				isNullableFn ? calleeStr + "!" : calleeStr;
 			case TCTNew(typeName, typeArgs):
 				if (typeArgs.length == 0) {
 					typeName;
@@ -283,6 +293,29 @@ class DartPrinterExpr {
 								calleeStr += "<" + DartPrinterType.printType(okTy) + ", " + DartPrinterType.printType(errTy) + ">";
 							case _:
 						}
+					case TCTStaticMethod("EnumRecord", "decodeAs") if (e.ty != null):
+						switch (e.ty) {
+							case TTyResult(okTy, _):
+								calleeStr += "<" + DartPrinterType.printType(okTy) + ">";
+							case _:
+						}
+					case TCTMethod(recv, "mapErr") if (e.ty != null):
+						switch (e.ty) {
+							case TTyResult(okTy, errTy):
+								var recvStr = switch (recv.kind) {
+									case ECall(TCTStaticMethod("EnumRecord", "decodeAs"), dArgs):
+										var dArgStrs = new Array<String>();
+										for (da in dArgs) {
+											dArgStrs.push(printExpr(da));
+										}
+										"EnumRecord.decodeAs<" + DartPrinterType.printType(okTy) + ">(" + joinStrings(dArgStrs, ", ") + ")";
+									case _:
+										var postfixPrec = PrecedenceTable.lookup(TTDart, POPostfix);
+										printExpr(recv, postfixPrec, POPostfix, PSReceiver);
+								};
+								calleeStr = recvStr + ".mapErr<" + DartPrinterType.printType(errTy) + ">";
+							case _:
+						}
 					case _:
 				}
 				calleeStr + "(" + joinStrings(renderedArgs, ", ") + ")";
@@ -346,15 +379,25 @@ class DartPrinterExpr {
 			case ELambda(params, _retType, body):
 				printLambda(params, body);
 			case EBlockExpr(stmts, tail):
+				var optRetTy:Null<String> = if (e.ty != null) {
+					switch (e.ty) {
+						case TTyNamed(_, "Option", args) if (args.length > 0): DartPrinterType.printType(e.ty);
+						case _: null;
+					}
+				} else null;
 				var w = new SourceWriter();
-				w.writeln("(() {");
+				if (optRetTy != null) {
+					w.writeln("((" + optRetTy + " Function() _f) => _f())(() {");
+				} else {
+					w.writeln("(() {");
+				}
 				w.indent();
 				DartPrinterStmt.printStmts(w, stmts);
 				if (tail != null) {
 					w.writeln("return " + printExpr(tail) + ";");
 				}
 				w.dedent();
-				w.write("})()");
+				w.write(optRetTy != null ? "})" : "})()");
 				w.finish();
 			case EExt(ext):
 				renderExt(ext);

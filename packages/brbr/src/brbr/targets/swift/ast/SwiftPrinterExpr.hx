@@ -196,7 +196,16 @@ class SwiftPrinterExpr {
 					}
 				}
 			case ECall(target, args):
-				printCallTarget(target) + "(" + joinArgs(args) + ")";
+				var calleeStr = printCallTarget(target);
+				var isNullableFn = switch (target) {
+					case TCTClosure(callee):
+						switch (callee.ty) {
+							case TTyNullable(TTyFn(_, _)): true;
+							case _: false;
+						};
+					case _: false;
+				};
+				(isNullableFn && !StringTools.endsWith(calleeStr, "!") ? calleeStr + "!" : calleeStr) + "(" + joinArgs(args) + ")";
 			case EUnary(op, operand):
 				var opStr = printUnOp(op);
 				var innerStr = printExpr(operand, selfPrec, selfOp, PSOperand, op);
@@ -648,7 +657,7 @@ class SwiftPrinterExpr {
 			if (p.isInout) {
 				buf.add("inout ");
 			}
-			buf.add(SwiftPrinterType.printType(p.ty));
+			buf.add(SwiftPrinterType.printFnParamType(p.ty));
 			i = i + 1;
 		}
 		return buf.toString();

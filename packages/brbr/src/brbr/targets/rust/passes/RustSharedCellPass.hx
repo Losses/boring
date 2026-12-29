@@ -2838,6 +2838,14 @@ class RustSharedCellPass {
 				}
 			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)):
 				stmtsRequireMutSelf(b, className, siblings, relaxed);
+			case EExt(REBlockUnit(ss) | REUnsafe(ss)):
+				stmtsRequireMutSelf(ss, className, siblings, relaxed);
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (exprRequiresMutSelf(subj, className, siblings, relaxed)) return true;
+				for (a in arms) {
+					if (exprRequiresMutSelf(a.value, className, siblings, relaxed)) return true;
+				}
+				false;
 			case _: false;
 		};
 	}

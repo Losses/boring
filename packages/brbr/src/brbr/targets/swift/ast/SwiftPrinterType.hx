@@ -11,6 +11,9 @@ class SwiftPrinterType {
 			case TTyFloat(bits, _):
 				bits == 32 ? "Float" : "Double";
 			case TTyNamed(_, localName, typeArgs):
+				if (localName == "Union") {
+					return "Union";
+				}
 				if (typeArgs.length == 0) {
 					localName;
 				} else {
@@ -167,6 +170,13 @@ class SwiftPrinterType {
 		return out.toString();
 	}
 
+	public static function printFnParamType(ty:TType<SwiftTyExt>):String {
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSUnit): "Any";
+			case _: printType(ty);
+		};
+	}
+
 	static function joinFnParams(params:Array<TFnParamType<SwiftTyExt>>):String {
 		var out = new StringBuf();
 		var i = 0;
@@ -175,7 +185,7 @@ class SwiftPrinterType {
 				out.add(", ");
 			}
 			var p = params[i];
-			out.add(printType(p.ty));
+			out.add(printFnParamType(p.ty));
 			i = i + 1;
 		}
 		return out.toString();

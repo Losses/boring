@@ -229,8 +229,14 @@ class TsPrinterExpr {
 				cText + " ? " + tText + " : " + eText;
 			case ECast(inner, targetType, _):
 				var parent = PrecedenceTable.lookup(TTTypeScript, POCast);
+				var fromVoid = switch (inner.ty) {
+					case TTyScalar(TSVoid | TSUnit): true;
+					case TTyNamed(_, "Void" | "void", _): true;
+					case _: false;
+				};
+				var op = fromVoid ? " as unknown as " : " as ";
 				printExprWithParent(inner, parent, POCast, PSLeft, null, writer)
-					+ " as " + TsPrinterType.printType(targetType);
+					+ op + TsPrinterType.printType(targetType);
 			case ELambda(params, retType, body):
 				printLambda(params, retType, body, writer);
 			case EBlockExpr(stmts, tail):

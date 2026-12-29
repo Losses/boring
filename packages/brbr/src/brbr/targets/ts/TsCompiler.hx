@@ -147,6 +147,69 @@ class TsCompiler {
 				}
 			}
 			var rendered = TsPrinterDecl.printFile(file);
+			if (hasBeepMod && file.moduleName == "__beep_builtins__") {
+				rendered = rendered
+					+ "type _Decimal128 = Decimal128;\n"
+					+ "const _Decimal128 = Decimal128;\n"
+					+ "export { _Decimal128 as Decimal128 };\n"
+					+ "type _CodePoint = CodePoint;\n"
+					+ "const _CodePoint = CodePoint;\n"
+					+ "export { _CodePoint as CodePoint };\n"
+					+ "type _Utf16Offset = Utf16Offset;\n"
+					+ "export type { _Utf16Offset as Utf16Offset };\n"
+					+ "type _Union<A = any, B = any, C = any, D = any, E = any, F = any, G = any, H = any> = A | B | C | D | E | F | G | H;\n"
+					+ "export type { _Union as Union };\n"
+					+ "type _Iso<T = any> = T;\n"
+					+ "export type { _Iso as Iso };\n"
+					+ "type _ByteWriter = ByteWriter;\n"
+					+ "const _ByteWriter = ByteWriter;\n"
+					+ "export { _ByteWriter as ByteWriter };\n"
+					+ "type _ByteReader = ByteReader;\n"
+					+ "const _ByteReader = ByteReader;\n"
+					+ "export { _ByteReader as ByteReader };\n"
+					+ "type _Enum = Enum;\n"
+					+ "export type { _Enum as Enum };\n"
+					+ "type _BytesView = BytesView;\n"
+					+ "export type { _BytesView as BytesView };\n"
+					+ "type _Option<T> = Option<T>;\n"
+					+ "export type { _Option as Option };\n"
+					+ "type _Result<T, E> = Result<T, E>;\n"
+					+ "export type { _Result as Result };\n"
+					+ "type _ReadError = ReadError;\n"
+					+ "export type { _ReadError as ReadError };\n"
+					+ "type _JsonError = JsonError;\n"
+					+ "export type { _JsonError as JsonError };\n"
+					+ "type _ArithErr = ArithErr;\n"
+					+ "export type { _ArithErr as ArithErr };\n"
+					+ "type _EnumRecord<K = any, V = any> = EnumRecord<K, V>;\n"
+					+ "const _EnumRecord = EnumRecord;\n"
+					+ "export { _EnumRecord as EnumRecord };\n"
+					+ "type _Html = Html;\n"
+					+ "const _Html = Html;\n"
+					+ "export { _Html as Html };\n"
+					+ "const _IntOps = IntOps;\n"
+					+ "export { _IntOps as IntOps };\n"
+					+ "const _Int64Ops = Int64Ops;\n"
+					+ "export { _Int64Ops as Int64Ops };\n"
+					+ "const _RoundingMode = RoundingMode;\n"
+					+ "export { _RoundingMode as RoundingMode };\n"
+					+ "type _Buffer = Uint8Array;\n"
+					+ "const _Buffer = Buffer;\n"
+					+ "export { _Buffer as Buffer };\n"
+					+ "const _BeepCrypto = BeepCrypto;\n"
+					+ "export { _BeepCrypto as BeepCrypto };\n"
+					+ "type _Instant = Instant;\n"
+					+ "export type { _Instant as Instant };\n"
+					+ "type _Duration = Duration;\n"
+					+ "export type { _Duration as Duration };\n"
+					+ "type _VmError = VmError;\n"
+					+ "export type { _VmError as VmError };\n"
+					+ "type _Clock = Clock;\n"
+					+ "export type { _Clock as Clock };\n"
+					+ "type _Path = Path;\n"
+					+ "export type { _Path as Path };\n"
+					+ (hasVmPluginMod ? "export type { BeepVm, CompiledModule, VmFuel } from \"./beep_builtins.ts\";\n" : "");
+			}
 			if (hasBeepMod && file.outputPath != beepBuiltinsOutPath && file.outputPath.indexOf("std/") != 0) {
 				var relBb = file.outputPath.indexOf("/") >= 0
 					? "../" + beepBuiltinsOutPath
@@ -163,9 +226,9 @@ class TsCompiler {
 				}
 				var bbSyms:Array<String> = [];
 				if (hasVmPluginMod) {
-					if (rendered.indexOf("BeepVm") >= 0) bbSyms.push("BeepVm");
-					if (rendered.indexOf("CompiledModule") >= 0) bbSyms.push("CompiledModule");
-					if (rendered.indexOf("VmFuel") >= 0) bbSyms.push("VmFuel");
+					if (rendered.indexOf("BeepVm") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bBeepVm\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("BeepVm");
+					if (rendered.indexOf("CompiledModule") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bCompiledModule\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("CompiledModule");
+					if (rendered.indexOf("VmFuel") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bVmFuel\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("VmFuel");
 				}
 				if (bbSyms.length > 0) {
 					rendered = 'import { ' + bbSyms.join(", ") + ' } from "' + relBb + '";\n' + rendered;
@@ -303,7 +366,7 @@ class TsCompiler {
 				"declare global {",
 				"  type Enum = { readonly tag?: string; readonly name?: string };",
 				"  type EnumRecord<K = any, V = any> = Record<string, V>;",
-				"  type Union = any;",
+				"  type Union<A = any, B = any, C = any, D = any, E = any, F = any, G = any, H = any> = A | B | C | D | E | F | G | H;",
 				"  type Instant = { readonly ns: bigint } | number;",
 				"  type Duration = { readonly ns: bigint } | number;",
 				"  type VmError = { readonly message: string } | string;",
@@ -333,6 +396,7 @@ class TsCompiler {
 				"    checkedSub(other: Decimal128): Result<Decimal128, ArithErr>;",
 				"    checkedMul(other: Decimal128): Result<Decimal128, ArithErr>;",
 				"    valueOf(): number;",
+				"    [Symbol.toPrimitive](hint: string): string | number;",
 				"    toString(): string;",
 				"  }",
 				"  type BytesView = Uint8Array;",
@@ -528,6 +592,7 @@ class TsCompiler {
 				"    checkedSub(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { const r = this.sub(other); return _Decimal128._fitsDec34(r.m) ? { ok: true, value: r } : { ok: false, error: ArithErr.Overflow }; }",
 				"    checkedMul(other: _Decimal128): { readonly ok: true; readonly value: _Decimal128 } | { readonly ok: false; readonly error: ArithErr } { const r = this.mul(other); return _Decimal128._fitsDec34(r.m) ? { ok: true, value: r } : { ok: false, error: ArithErr.Overflow }; }",
 				"    valueOf(): number { return Number(this.toString()); }",
+				"    [Symbol.toPrimitive](hint: string): string | number { return hint === \"number\" ? Number(this.toString()) : this.toString(); }",
 				"    toString(): string {",
 				"      if (this.scale <= 0) return this.m.toString();",
 				"      const neg = this.m < 0n;",
@@ -617,6 +682,8 @@ class TsCompiler {
 				"  if (!(Number.prototype as any).checkedMul) { (Number.prototype as any).checkedMul = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; const r = BigInt(a) * BigInt(b); return r < -2147483648n || r > 2147483647n ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: Number(r) | 0 }; }; }",
 				"  if (!(Number.prototype as any).checkedDiv) { (Number.prototype as any).checkedDiv = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; if (b === 0) return { ok: false, error: _ArithErr.DivByZero }; if (a === -2147483648 && b === -1) return { ok: false, error: _ArithErr.Overflow }; return { ok: true, value: Math.trunc(a / b) | 0 }; }; }",
 				"  if (!(Number.prototype as any).checkedRem) { (Number.prototype as any).checkedRem = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; if (b === 0) return { ok: false, error: _ArithErr.DivByZero }; if (a === -2147483648 && b === -1) return { ok: false, error: _ArithErr.Overflow }; return { ok: true, value: (a % b) | 0 }; }; }",
+				"  if (!(Number.prototype as any).checkedMod) { (Number.prototype as any).checkedMod = function(o: number) { const a = Number(this) | 0; const b = Number(o) | 0; if (b === 0) return { ok: false, error: _ArithErr.DivByZero }; if (a === -2147483648 && b === -1) return { ok: false, error: _ArithErr.Overflow }; return { ok: true, value: (((a % b) + b) % b) | 0 }; }; }",
+				"  if (!(Number.prototype as any).checkedNeg) { (Number.prototype as any).checkedNeg = function() { const a = Number(this) | 0; if (a === -2147483648) return { ok: false, error: _ArithErr.Overflow }; return { ok: true, value: (-a) | 0 }; }; }",
 				"  if (!(BigInt.prototype as any).toI32Checked) { (BigInt.prototype as any).toI32Checked = function() { const n = Number(this); return n >= 0 && n <= 0x7FFFFFFF ? { ok: true, value: n | 0 } : { ok: false, error: \"overflow\" }; }; }",
 				"  if (!(BigInt.prototype as any).checkedAdd) { (BigInt.prototype as any).checkedAdd = function(o: bigint | number) { const r = BigInt(this) + BigInt(o); return r < -9223372036854775808n || r > 9223372036854775807n ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: r }; }; }",
 				"  if (!(BigInt.prototype as any).checkedMul) { (BigInt.prototype as any).checkedMul = function(o: bigint | number) { const r = BigInt(this) * BigInt(o); return r < -9223372036854775808n || r > 9223372036854775807n ? { ok: false, error: _ArithErr.Overflow } : { ok: true, value: r }; }; }",
@@ -694,7 +761,7 @@ class TsCompiler {
 				"      let i = 0;",
 				"      const n = s.length;",
 				"      const ws = () => { while (i < n && (s.charCodeAt(i) === 32 || s.charCodeAt(i) === 9 || s.charCodeAt(i) === 10 || s.charCodeAt(i) === 13)) i++; };",
-				"      const fail = (tag: string, msg: string) => ({ ok: false, error: { tag, message: msg } });",
+				"      const fail = (tag: string, msg: string) => ({ ok: false, error: { tag, message: () => msg } });",
 				"      const isHex = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);",
 				"      const parseStr = (): string | null => {",
 				"        if (i >= n || s.charCodeAt(i) !== 34) return \"expected quote\";",
@@ -737,7 +804,7 @@ class TsCompiler {
 				"        }",
 				"        return null;",
 				"      };",
-				"      const parseVal = (depth: number): { ok: true } | { ok: false; error: { tag: string; message: string } } => {",
+				"      const parseVal = (depth: number): { ok: true } | { ok: false; error: { tag: string; message(): string } } => {",
 				"        ws();",
 				"        if (i >= n) return fail(\"InvalidJson\", \"unexpected end of input\") as any;",
 				"        const ch = s.charCodeAt(i);",
@@ -785,7 +852,7 @@ class TsCompiler {
 				"      if (!p.ok) return p;",
 				"      const dec = typeName !== undefined ? _erDecoders.get(typeName) : undefined;",
 				"      if (dec !== undefined) return dec(p.value);",
-				"      return { ok: false, error: { tag: \"TypeMismatch\", message: \"schema decoder not registered\" } };",
+				"      return { ok: false, error: { tag: \"TypeMismatch\", message: () => \"schema decoder not registered\" } };",
 				"    }",
 				"  };",
 				"}",

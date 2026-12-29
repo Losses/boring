@@ -338,7 +338,8 @@ class KotlinLowerControlAndDecl {
 		var escapedClsName = KotlinNameEscape.escape(KotlinLowerType.resolvePrivateTypeName(cls.fullName, cls.name));
 		if (isDataClass && storedIrFields.length > 0 && isDataClassOrderable(cls, storedIrFields, ctx.view, [])) {
 			var cmpName = "compare" + escapedClsName;
-			var selfTy = CoreAst.namedType(cls.fullName, escapedClsName, []);
+			var selfTypeArgs:Array<TType<KotlinTyExt>> = [for (tp in typeParams) CoreAst.paramType(tp.name)];
+			var selfTy = CoreAst.namedType(cls.fullName, escapedClsName, selfTypeArgs);
 			interfaces.push(CoreAst.namedType("kotlin.Comparable", "Comparable", [selfTy]));
 			var otherRef = CoreAst.mkExpr(EIdent("other"), selfTy, cls.span);
 			var thisRef = CoreAst.mkExpr(EIdent("this"), selfTy, cls.span);
@@ -391,7 +392,7 @@ class KotlinLowerControlAndDecl {
 			extraDecls.push(DFunc({
 				name: cmpName,
 				visibility: vis,
-				typeParams: [],
+				typeParams: typeParams,
 				params: [
 					{name: "a", label: null, ty: selfTy, isMutable: false, isOptional: false, isInout: false, span: cls.span},
 					{name: "b", label: null, ty: selfTy, isMutable: false, isOptional: false, isInout: false, span: cls.span}
@@ -707,7 +708,16 @@ class KotlinLowerControlAndDecl {
 						var loweredArr = ctx.lowerExpr(arrExpr);
 						var loweredIdx = ctx.lowerExpr(idxExpr);
 						var loweredRhs = KotlinLowerExpr.coerceRecordLitToTargetType(ctx.lowerExpr(rhs), lhs.ty, ctx.lowerType(lhs.ty), ctx.lowerType, ctx.view);
-						var arrIdent = CoreAst.mkExpr(EIdent("_arr"), ctx.lowerType(arrExpr.ty), lhs.span);
+						var rawArrTy = ctx.lowerType(arrExpr.ty);
+						var arrNonNullTy = switch (rawArrTy) {
+							case TTyNullable(inner): inner;
+							case _: rawArrTy;
+						};
+						var arrBind = switch (rawArrTy) {
+							case TTyNullable(_): CoreAst.mkExpr(EExt(KENotNull(loweredArr)), arrNonNullTy, arrExpr.span);
+							case _: loweredArr;
+						};
+						var arrIdent = CoreAst.mkExpr(EIdent("_arr"), arrNonNullTy, lhs.span);
 						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
 						var valIdent = CoreAst.mkExpr(EIdent("_val"), ctx.lowerType(lhs.ty), rhs.span);
 						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
@@ -715,7 +725,7 @@ class KotlinLowerControlAndDecl {
 						var addCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "add"), [valIdent]), CoreAst.boolType(), lhs.span);
 						var elemSet = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), ctx.lowerType(lhs.ty), lhs.span);
 						SBlock([
-							SLocal("_arr", ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
+							SLocal("_arr", arrNonNullTy, TMFinal, arrBind, arrExpr.span),
 							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
 							SLocal("_val", ctx.lowerType(lhs.ty), TMFinal, loweredRhs, rhs.span),
 							SIf(isAppend, [SExpr(addCall, lhs.span)], [SAssign(elemSet, null, valIdent, expr.span)], expr.span)
@@ -2842,6 +2852,23 @@ class KotlinLowerControlAndDecl {
 				}
 				var out = stmts.copy();
 				out[lastIdx] = SReturn(retExpr, sp);
+				return out;
+			case SBlock(inner, sp) if (inner.length > 0):
+				var out = stmts.copy();
+				out[lastIdx] = SBlock(ensureTailReturn(inner, irRetTy, tRetTy), sp);
+				return out;
+			case SLocal(n, ty, mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+				var fixedTy = switch (ty) {
+					case TTyNamed(_, "Option", []):
+						switch (tRetTy) {
+							case TTyNamed(_, "Option", args) if (args.length > 0): tRetTy;
+							case _: ty;
+						}
+					case _: ty;
+				};
+				var out = stmts.copy();
+				out[lastIdx] = SLocal(n, fixedTy, mut, init, sp);
+				out.push(SReturn(CoreAst.mkExpr(EIdent(n), fixedTy, sp), sp));
 				return out;
 			case _:
 				return stmts;

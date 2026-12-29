@@ -118,7 +118,7 @@ class RustMutInferPass {
 		}
 		var files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (f in prog.files) {
-			files.push(runFile(f));
+			files.push(runFileImpl(f));
 		}
 		var definedTraits = new Map<String, Bool>();
 		var traitMethodMut = new Map<String, Bool>();
@@ -171,7 +171,7 @@ class RustMutInferPass {
 				localsOnly = true;
 				var reinferred:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (f in files) {
-					reinferred.push(runFile(f));
+					reinferred.push(runFileImpl(f));
 				}
 				files = reinferred;
 				localsOnly = prevLocalsOnly;
@@ -450,10 +450,12 @@ class RustMutInferPass {
 		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):RustOwnershipDecision {
 		var cur = expr;
+		var isRootSlot = true;
 		while (true) {
-			if (isSharedInteriorMutType(cur.ty)) {
+			if (!isRootSlot && isSharedInteriorMutType(cur.ty)) {
 				return RODSharedInteriorMut;
 			}
+			isRootSlot = false;
 			switch (cur.kind) {
 				case EField(recv, _) | EIndex(recv, _):
 					cur = recv;
@@ -662,6 +664,7 @@ class RustMutInferPass {
 				for (m in methods) {
 					rMethods.push(rewriteFunc(m));
 				}
+				if (!localsOnly) propagateMutSelfMethods(rMethods);
 				RDImplBlock(typeName, typeParams, rMethods, rewriteFields(consts));
 			case RDTraitImpl(traitName, typeName, typeParams, methods):
 				var rMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -813,6 +816,28 @@ class RustMutInferPass {
 			case ECond(c, t, f): exprCallsSelfMethod(c, mutNames) || exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(f, mutNames);
 			case EField(r, _): exprCallsSelfMethod(r, mutNames);
 			case EIndex(r, i): exprCallsSelfMethod(r, mutNames) || exprCallsSelfMethod(i, mutNames);
+			case EBlockExpr(stmts, tail):
+				stmtsCallSelfMethod(stmts, mutNames) || (tail != null && exprCallsSelfMethod(tail, mutNames));
+			case EExt(ext):
+				switch (ext) {
+					case REMatchArm(subj, arms):
+						if (exprCallsSelfMethod(subj, mutNames)) return true;
+						for (a in arms) {
+							if ((a.guard != null && exprCallsSelfMethod(a.guard, mutNames)) || exprCallsSelfMethod(a.value, mutNames)) return true;
+						}
+						false;
+					case REStructEnumMatch(subj, arms):
+						if (exprCallsSelfMethod(subj, mutNames)) return true;
+						for (a in arms) if (exprCallsSelfMethod(a.value, mutNames)) return true;
+						false;
+					case REIfExpr(c, t, el):
+						exprCallsSelfMethod(c, mutNames) || exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(el, mutNames);
+					case REBlockUnit(ss) | REUnsafe(ss):
+						stmtsCallSelfMethod(ss, mutNames);
+					case REClone(x) | RERef(_, x) | REDeref(x) | REBoxNew(x) | RETryOp(x) | REBorrowCall(x, _):
+						exprCallsSelfMethod(x, mutNames);
+					case _: false;
+				}
 			case _: false;
 		};
 	}

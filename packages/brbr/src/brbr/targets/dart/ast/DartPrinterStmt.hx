@@ -41,6 +41,12 @@ class DartPrinterStmt {
 				};
 				if (init != null) {
 					var initText = DartPrinterExpr.printExpr(init);
+					if (ty != null && switch (ty) { case TTyNamed(_, "Option", args) if (args.length > 0): true; case _: false; }) {
+						if (StringTools.startsWith(initText, "(() {") && StringTools.endsWith(initText, "})()")) {
+							var optTyStr = DartPrinterType.printType(ty);
+							initText = "((" + optTyStr + " Function() _f) => _f())" + initText.substr(0, initText.length - 2);
+						}
+					}
 					var isIntLit = switch (init.kind) {
 						case ELit(TLInt(_, _)): true;
 						case EUnary(TUNeg | TUPlus, operand):
@@ -138,27 +144,31 @@ class DartPrinterStmt {
 				w.dedent();
 				w.writeln("}");
 			case SSwitch(subject, arms, defaultArm, _):
-				w.writeln("switch (" + DartPrinterExpr.printExpr(subject) + ") {");
-				w.indent();
-				for (arm in arms) {
-					var guardStr = arm.guard != null ? " when " + DartPrinterExpr.printExpr(arm.guard) : "";
-					w.writeln("case " + DartPrinterExpr.printCorePattern(arm.pattern) + guardStr + ":");
+				if (hasNonConstSwitchArm(subject, arms)) {
+					printSwitchAsIfChain(w, subject, arms, defaultArm);
+				} else {
+					w.writeln("switch (" + DartPrinterExpr.printExpr(subject) + ") {");
 					w.indent();
-					if (arm.body.length == 0) {
-						w.writeln("break;");
-					} else {
-						printStmts(w, arm.body);
+					for (arm in arms) {
+						var guardStr = arm.guard != null ? " when " + DartPrinterExpr.printExpr(arm.guard) : "";
+						w.writeln("case " + DartPrinterExpr.printCorePattern(arm.pattern) + guardStr + ":");
+						w.indent();
+						if (arm.body.length == 0) {
+							w.writeln("break;");
+						} else {
+							printStmts(w, arm.body);
+						}
+						w.dedent();
+					}
+					if (defaultArm != null) {
+						w.writeln("default:");
+						w.indent();
+						printStmts(w, defaultArm);
+						w.dedent();
 					}
 					w.dedent();
+					w.writeln("}");
 				}
-				if (defaultArm != null) {
-					w.writeln("default:");
-					w.indent();
-					printStmts(w, defaultArm);
-					w.dedent();
-				}
-				w.dedent();
-				w.writeln("}");
 			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
 				w.writeln("try {");
 				w.indent();
@@ -273,5 +283,127 @@ class DartPrinterStmt {
 			|| (code >= 97 && code <= 122)
 			|| code == 95
 			|| code == 36;
+	}
+
+	static function isConstPatternExpr(expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>):Bool {
+		return switch (expr.kind) {
+			case ELit(_): true;
+			case EUnary(TUNeg, inner): isConstPatternExpr(inner);
+			case _: false;
+		};
+	}
+
+	static function isScalarSwitchSubject(ty:TType<DartTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(_) | TTyFloat(_, _): true;
+			case _: false;
+		};
+	}
+
+	static function patternHasNonConstExpr(
+		pat:TPattern<DartStmtExt, DartExprExt, DartTyExt>,
+		scalarSubj:Bool
+	):Bool {
+		return switch (pat) {
+			case PLit(expr): !isConstPatternExpr(expr);
+			case PEnum(enumName, _, args): scalarSubj && enumName != "" && args.length == 0;
+			case POr(subs):
+				for (s in subs) {
+					if (patternHasNonConstExpr(s, scalarSubj)) {
+						return true;
+					}
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	static function hasNonConstSwitchArm(
+		subject:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		arms:Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>>
+	):Bool {
+		var scalarSubj = isScalarSwitchSubject(subject.ty);
+		var hasNonConst = false;
+		for (arm in arms) {
+			switch (arm.pattern) {
+				case PEnum(_, _, args) if (!scalarSubj || args.length > 0):
+					return false;
+				case PBind(_, _):
+					return false;
+				case _:
+			}
+			if (patternHasNonConstExpr(arm.pattern, scalarSubj)) {
+				hasNonConst = true;
+			}
+		}
+		return hasNonConst;
+	}
+
+	static function buildSwitchPatternCond(
+		subj:String,
+		pat:TPattern<DartStmtExt, DartExprExt, DartTyExt>
+	):String {
+		return switch (pat) {
+			case PWildcard: "true";
+			case PLit(expr): subj + " == " + DartPrinterExpr.printExpr(expr);
+			case PEnum(enumName, variantName, []) if (enumName != ""):
+				subj + " == " + enumName + "." + variantName;
+			case POr(subs):
+				var parts = new Array<String>();
+				for (s in subs) {
+					parts.push(buildSwitchPatternCond(subj, s));
+				}
+				parts.join(" || ");
+			case _: "false";
+		};
+	}
+
+	static function printSwitchAsIfChain(
+		w:SourceWriter,
+		subject:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		arms:Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>>,
+		defaultArm:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>>
+	):Void {
+		var subjStr = DartPrinterExpr.printExpr(subject);
+		var needsTemp = switch (subject.kind) {
+			case EIdent(_) | ELit(_): false;
+			case _: true;
+		};
+		if (needsTemp) {
+			w.writeln("{");
+			w.indent();
+			w.writeln("final __boring_sw = " + subjStr + ";");
+			subjStr = "__boring_sw";
+		}
+		var first = true;
+		for (arm in arms) {
+			var cond = buildSwitchPatternCond(subjStr, arm.pattern);
+			if (arm.guard != null) {
+				cond = "(" + cond + ") && (" + DartPrinterExpr.printExpr(arm.guard) + ")";
+			}
+			var prefix = first ? "if (" : "} else if (";
+			first = false;
+			w.writeln(prefix + cond + ") {");
+			w.indent();
+			printStmts(w, arm.body);
+			w.dedent();
+		}
+		if (defaultArm != null) {
+			if (first) {
+				printStmts(w, defaultArm);
+			} else {
+				w.writeln("} else {");
+				w.indent();
+				printStmts(w, defaultArm);
+				w.dedent();
+				w.writeln("}");
+			}
+		} else if (!first) {
+			w.writeln("}");
+		}
+		if (needsTemp) {
+			w.dedent();
+			w.writeln("}");
+		}
 	}
 }

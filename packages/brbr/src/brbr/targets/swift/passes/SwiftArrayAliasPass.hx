@@ -60,7 +60,7 @@ class SwiftArrayAliasPass {
 
 	static function unwrapClass(decl:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Null<TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
 		return switch (decl) {
-			case DClass(cls): cls;
+			case DClass(cls) if (!cls.isValueType): cls;
 			case DExt(SDAccessControl(_, inner)): unwrapClass(inner);
 			case _: null;
 		};
@@ -603,6 +603,76 @@ class SwiftArrayAliasPass {
 		fn.body = rewriteStmts(fn.body, promoted, directSources, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls);
 	}
 
+	static function rewriteSelfFieldToBackingExpr(
+		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		fieldName:String,
+		backingName:String,
+		baTy:TType<SwiftTyExt>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		if (e == null) return null;
+		var rw = (x) -> rewriteSelfFieldToBackingExpr(x, fieldName, backingName, baTy);
+		return switch (e.kind) {
+			case EField(recv, fname) if (fname == fieldName && switch (recv.kind) { case EIdent("self"): true; case _: false; }):
+				CoreAst.mkExpr(EField(recv, backingName), baTy, e.span);
+			case ECall(target, args):
+				var nTarget = switch (target) {
+					case TCTMethod(recv, mn): TCTMethod(rw(recv), mn);
+					case TCTClosure(cl): TCTClosure(rw(cl));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nTarget, [for (a in args) rw(a)]), e.ty, e.span);
+			case EExt(SELabeledCall(callee, args)):
+				var nCallee = switch (callee) {
+					case TCTMethod(recv, mn): TCTMethod(rw(recv), mn);
+					case TCTClosure(cl): TCTClosure(rw(cl));
+					case _: callee;
+				};
+				CoreAst.mkExpr(EExt(SELabeledCall(nCallee, [for (a in args) {label: a.label, value: rw(a.value)}])), e.ty, e.span);
+			case EField(recv, fn): CoreAst.mkExpr(EField(rw(recv), fn), e.ty, e.span);
+			case EIndex(recv, idx): CoreAst.mkExpr(EIndex(rw(recv), rw(idx)), e.ty, e.span);
+			case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, rw(l), rw(r)), e.ty, e.span);
+			case EUnary(op, inner): CoreAst.mkExpr(EUnary(op, rw(inner)), e.ty, e.span);
+			case ECond(c, t, f): CoreAst.mkExpr(ECond(rw(c), rw(t), rw(f)), e.ty, e.span);
+			case ECast(inner, ty, ck): CoreAst.mkExpr(ECast(rw(inner), ty, ck), e.ty, e.span);
+			case EExt(SEInOut(inner)): CoreAst.mkExpr(EExt(SEInOut(rw(inner))), e.ty, e.span);
+			case EExt(SEForceUnwrap(inner)): CoreAst.mkExpr(EExt(SEForceUnwrap(rw(inner))), e.ty, e.span);
+			case EExt(SENilCoalesce(l, r)): CoreAst.mkExpr(EExt(SENilCoalesce(rw(l), rw(r))), e.ty, e.span);
+			case EExt(SETryExpr(k, inner)): CoreAst.mkExpr(EExt(SETryExpr(k, rw(inner))), e.ty, e.span);
+			case EExt(SEIsCheck(inner, ty)): CoreAst.mkExpr(EExt(SEIsCheck(rw(inner), ty)), e.ty, e.span);
+			case EExt(SEOptionalChain(recv, op)): CoreAst.mkExpr(EExt(SEOptionalChain(rw(recv), op)), e.ty, e.span);
+			case EArrayLit(es): CoreAst.mkExpr(EArrayLit([for (x in es) rw(x)]), e.ty, e.span);
+			case ETupleLit(es): CoreAst.mkExpr(ETupleLit([for (x in es) rw(x)]), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	static function rewriteSelfFieldToBackingStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		fieldName:String,
+		backingName:String,
+		baTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var rw = (x) -> rewriteSelfFieldToBackingExpr(x, fieldName, backingName, baTy);
+		var rws = (ss) -> rewriteSelfFieldToBackingStmts(ss, fieldName, backingName, baTy);
+		var out:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init == null ? null : rw(init), sp);
+				case SAssign(t, op, v, sp): SAssign(rw(t), op, rw(v), sp);
+				case SExpr(e, sp): SExpr(rw(e), sp);
+				case SReturn(e, sp): SReturn(e == null ? null : rw(e), sp);
+				case SIf(c, tb, eb, sp): SIf(rw(c), rws(tb), eb == null ? null : rws(eb), sp);
+				case SWhile(c, b, sp): SWhile(rw(c), rws(b), sp);
+				case SDoWhile(b, c, sp): SDoWhile(rws(b), rw(c), sp);
+				case SForIter(n, it, b, sp): SForIter(n, rw(it), rws(b), sp);
+				case SForRange(n, s, e, inc, b, sp): SForRange(n, rw(s), rw(e), inc, rws(b), sp);
+				case SBlock(b, sp): SBlock(rws(b), sp);
+				case _: st;
+			});
+		}
+		return out;
+	}
+
 	static function applyPromotedField(
 		cls:TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		fieldName:String,
@@ -721,7 +791,7 @@ class SwiftArrayAliasPass {
 				newBody.push(st);
 				altBody.push(st);
 			}
-			cls.ctor.body = newBody;
+			cls.ctor.body = rewriteSelfFieldToBackingStmts(newBody, fieldName, backingName, baTy);
 			if (addedAlt) {
 				cls.methods.push({
 					name: "init",
@@ -729,7 +799,7 @@ class SwiftArrayAliasPass {
 					typeParams: [],
 					params: altParams,
 					retType: CoreAst.voidType(),
-					body: altBody,
+					body: rewriteSelfFieldToBackingStmts(altBody, fieldName, backingName, baTy),
 					isStatic: false,
 					isAsync: false,
 					isOverride: false,

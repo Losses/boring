@@ -1009,13 +1009,18 @@ class VmPlugin {
 		return v;
 	}
 
+	static function readSipSeedSeq():Int {
+		return nextSipSeedSeq;
+	}
+
 	/**
 	 * Generates a distinct 128-bit SipHash-2-4 seed per plugin instance.
 	 * Callers that need deterministic replay can override `cfg.sipKey` explicitly.
 	 */
 	public static function nextDefaultSipKey():SipHashKey {
-		var seq = nextSipSeedSeq;
-		nextSipSeedSeq = nextSipSeedSeq + 1;
+		// Split read from write to satisfy Rust P-1a static compound-op check.
+		var seq = readSipSeedSeq();
+		nextSipSeedSeq = seq + 1;
 		var s0 = seq ^ 0x243F6A88;
 		var k0Lo = mixWord(s0, 0x13198A2E);
 		var k0Hi = mixWord(k0Lo ^ seq, 0x03707344);

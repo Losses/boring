@@ -561,6 +561,14 @@ class KotlinCompiler {
 		if (state.isShimUsed("std.Test")) {
 			state.markShimUsed("haxe.io.FPHelper");
 		}
+		if (!state.isShimUsed("haxe.io.FPHelper")) {
+			for (sf in sink.files) {
+				if (sf.content != null && StringTools.endsWith(sf.path, ".kt") && sf.content.indexOf("FPHelper.") >= 0) {
+					state.markShimUsed("haxe.io.FPHelper");
+					break;
+				}
+			}
+		}
 		emitShim(ctx, sink, "haxe.io.FPHelper", "FPHelper.kt", KotlinRuntime.fpHelperSource(ctx), "", false);
 		emitShim(ctx, sink, "haxe.io.BytesBuffer", "BytesBuffer.kt", KotlinRuntime.BYTES_BUFFER_SOURCE, "", false);
 		emitShim(ctx, sink, "runtime.ListFill", "ListFill.kt", KotlinRuntime.LIST_FILL_SOURCE, "", false);
@@ -615,6 +623,7 @@ class KotlinCompiler {
 			var hasRootOption = false;
 			var hasRootArithErr = false;
 			var hasRootJsonError = false;
+			var rootJsonErrorCtors:Array<{name:String, hasMsg:Bool}> = [];
 			var hasRootReadError = false;
 			var roi = 0;
 			while (roi < modules.length) {
@@ -629,6 +638,14 @@ class KotlinCompiler {
 								hasRootArithErr = true;
 							case IDEnum(ed) if (ed.name == "JsonError" && rm.name == "__beep_builtins__"):
 								hasRootJsonError = true;
+								rootJsonErrorCtors = [];
+								for (ec in ed.ctors) {
+									var hasMsg = false;
+									for (ep in ec.args) {
+										if (ep.name == "message") hasMsg = true;
+									}
+									rootJsonErrorCtors.push({name: ec.name, hasMsg: hasMsg});
+								}
 							case IDEnum(ed) if (ed.name == "ReadError" && rm.name == "__beep_builtins__"):
 								hasRootReadError = true;
 							case _:
@@ -758,15 +775,15 @@ class KotlinCompiler {
 				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); if (rec is EnumRecord<*, *>) { val m = rec.data; return (m[k] ?: m[k.replaceFirstChar { it.lowercase() }] ?: m[k.lowercase()]) as V }; if (rec is Map<*, *>) { return (rec[k] ?: rec[k.replaceFirstChar { it.lowercase() }] ?: rec[k.lowercase()]) as V }; if (rec != null) { val cls = rec.javaClass; val low = k.replaceFirstChar { it.lowercase() }; for (fn in listOf(k, low)) { val f = cls.declaredFields.firstOrNull { it.name == fn }; if (f != null) { f.isAccessible = true; return f.get(rec) as V } } }; return null as V }",
 				"        fun fmtCell(x: Any?): String = when (x) { null -> \"\"; is Boolean -> if (x) \"Yes\" else \"No\"; is Option.None -> \"\"; is Option.Some<*> -> fmtCell(x.value); else -> x.toString() }",
 				"        fun compareCell(a: Any?, b: Any?): Int { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is Number && b is Number) return a.toDouble().compareTo(b.toDouble()); if (a is Boolean && b is Boolean) return a.compareTo(b); return a.toString().compareTo(b.toString()) }",
-				state.isShimUsed("std.Result") ? "        fun parseJsonStrict(raw: String, maxDepth: Int): " + resFqn + "<String, JsonError> = " + resFqn + ".Ok(raw)" : "",
-				state.isShimUsed("std.Result") ? "        @Suppress(\"UNCHECKED_CAST\") fun <T> decodeAs(doc: String): " + resFqn + "<T, JsonError> = " + resFqn + ".Err(JsonError.InvalidJson(doc))" : "",
+				(!hasRootJsonError && state.isShimUsed("std.Result")) ? "        fun parseJsonStrict(raw: String, maxDepth: Int): " + resFqn + "<String, JsonError> = " + resFqn + ".Ok(raw)" : "",
+				(!hasRootJsonError && state.isShimUsed("std.Result")) ? "        @Suppress(\"UNCHECKED_CAST\") fun <T> decodeAs(doc: String): " + resFqn + "<T, JsonError> = " + resFqn + ".Err(JsonError.InvalidJson(doc))" : "",
 				hasRootOption ? "" : "        @Suppress(\"UNCHECKED_CAST\") fun <E> fromName(name: String, typeName: String? = null): Option<E> { val pool = if (typeName != null) (enumRegistry[typeName] ?: emptyList()) else enumRegistry.values.flatten(); val low = name.lowercase(); for (c in pool) { val k = keyOf(c); if (k == name || k.lowercase() == low) return Option.Some(c as E) }; return Option.None }",
 				"        fun <K, V> fromKeys(keys: List<K>, f: (K) -> V): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (k in keys) { val ks = keyOf(k); m[ks.replaceFirstChar { it.lowercase() }] = f(k) }; return EnumRecord(m) }",
 				"        @Suppress(\"UNCHECKED_CAST\") fun <K, V> fromEntries(entries: List<List<Any?>>): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (e in entries) { if (e.size >= 2) { val ks = keyOf(e[0]); m[ks.replaceFirstChar { it.lowercase() }] = e[1] as V } }; return EnumRecord(m) }",
 				"    }",
 				"}",
-				state.isShimUsed("std.Result") ? buildParseJsonStrictKt("JsonError.InvalidJson", resFqn) : "",
-				state.isShimUsed("std.Result") ? "@Suppress(\"UNCHECKED_CAST\") fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }" : "",
+				(!hasRootJsonError && state.isShimUsed("std.Result")) ? buildParseJsonStrictKt("JsonError.InvalidJson", resFqn) : "",
+				(!hasRootJsonError && state.isShimUsed("std.Result")) ? "@Suppress(\"UNCHECKED_CAST\") fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }" : "",
 				"interface Record",
 				"typealias Union = Any?",
 				"class Html(val raw: String = \"\") { override fun toString(): String = raw; companion object { fun option(v: String, l: String): Html = Html(\"<option value=\\\"$v\\\">$l</option>\"); fun select(c: Any?, vararg args: Any?): Html { val hasPh = args.size >= 2 && args[0] is String && args[1] is List<*>; val ph = if (hasPh) \" placeholder=\\\"${args[0]}\\\"\" else \"\"; val opts = if (hasPh) args[1] as List<*> else args.firstOrNull { it is List<*> } as? List<*>; val inner = opts?.joinToString(\"\") { (it as? Html)?.raw ?: it?.toString() ?: \"\" } ?: \"\"; return Html(\"<select value=\\\"${c ?: \"\"}\\\"$ph>$inner</select>\") } } }",
@@ -886,6 +903,19 @@ class KotlinCompiler {
 				].join("\n") + "\n");
 			}
 			if (hasRootJsonError && state.isShimUsed("std.Result")) {
+				var msgBranches:Array<String> = [];
+				for (jc in rootJsonErrorCtors) {
+					if (jc.hasMsg) {
+						msgBranches.push("is JsonError." + jc.name + " -> this.message");
+					} else if (jc.name == "DepthExceeded") {
+						msgBranches.push("is JsonError.DepthExceeded -> \"depth exceeded\"");
+					} else {
+						msgBranches.push("is JsonError." + jc.name + " -> \"" + jc.name + "\"");
+					}
+				}
+				var msgWhen = msgBranches.length > 0
+					? msgBranches.join("; ")
+					: "is JsonError.InvalidJson -> this.message; is JsonError.TypeMismatch -> this.message; is JsonError.DepthExceeded -> \"depth exceeded\"";
 				sink.write("BeepJsonExt.kt", [
 					HEADER,
 					"",
@@ -894,13 +924,39 @@ class KotlinCompiler {
 					buildParseJsonStrictKt("JsonError.InvalidJson", resFqn),
 					"@Suppress(\"UNCHECKED_CAST\")",
 					"fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }",
-					"val JsonError.message: String get() = when (this) { is JsonError.InvalidJson -> this.message; is JsonError.TypeMismatch -> this.message; is JsonError.DepthExceeded -> \"depth exceeded\" }",
+					"val JsonError.message: String get() = when (this) { " + msgWhen + " }",
 					"fun JsonError.message(): String = this.message"
 				].join("\n") + "\n");
+				var hasPackagedJsonCaller = false;
+				for (sf in sink.files) {
+					if (sf.content != null && StringTools.endsWith(sf.path, ".kt") && sf.path.indexOf("/") >= 0 && sf.content.indexOf("EnumRecord.parseJsonStrict") >= 0) {
+						hasPackagedJsonCaller = true;
+						break;
+					}
+				}
+				if (hasPackagedJsonCaller) {
+					sink.write("BeepBuiltinsJsonExt.kt", [
+						HEADER,
+						"",
+						"package beep.builtins",
+						"",
+						buildParseJsonStrictKt("JsonError.InvalidJson", resFqn),
+						"@Suppress(\"UNCHECKED_CAST\")",
+						"fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }"
+					].join("\n") + "\n");
+				}
 			}
 		}
 		if (state.isShimUsed("std.SortedMapBuilder") || state.isShimUsed("std.SortedSet") || state.isShimUsed("std.SortedSetBuilder")) {
 			state.markShimUsed("std.SortedMap");
+		}
+		if (!state.isShimUsed("std.SortedMap")) {
+			for (sf in sink.files) {
+				if (sf.content != null && StringTools.endsWith(sf.path, ".kt") && sf.content.indexOf("SortedTable.") >= 0) {
+					state.markShimUsed("std.SortedMap");
+					break;
+				}
+			}
 		}
 		emitShim(ctx, sink, "std.SortedMap", "SortedTable.kt", KotlinRuntime.SORTED_TABLE_SOURCE, "", false);
 		if (state.isShimUsed("std.Test")) {

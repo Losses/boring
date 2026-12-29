@@ -296,7 +296,16 @@ class KotlinPrinterExpr {
 						KotlinEmitOrigin.recordPending("!!", "Receiver", "MaybeAbsent", false);
 						recvStr = recvStr + "!!";
 					}
-					recvStr + "[" + printExprRoot(index) + "]";
+					var idxExpr = recvStr + "[" + printExprRoot(index) + "]";
+					var isMapIdxOption = (switch (e.ty) {
+						case TTyNamed("Option" | "std.Option", _): true;
+						case _: false;
+					}) && (switch (recv.ty) {
+						case TTyNamed("Map" | "MutMap" | "HashMap" | "MutableMap" | "LinkedHashMap" | "std.Map", _): true;
+						case TTyNullable(TTyNamed("Map" | "MutMap" | "HashMap" | "MutableMap" | "LinkedHashMap" | "std.Map", _)): true;
+						case _: false;
+					});
+					isMapIdxOption ? ("(" + idxExpr + "?.let { Option.Some(it) } ?: Option.None)") : idxExpr;
 				}
 			case ECall(target, args):
 				var argStrs = printArgList(args);
@@ -357,7 +366,12 @@ class KotlinPrinterExpr {
 							typeName + "." + name + "(" + argStrs + ")";
 						}
 					case TCTClosure(callee):
-						printExpr(callee, postfixPrec, POPostfix, PSCallee, null) + "(" + argStrs + ")";
+						var calleeStr = printExpr(callee, postfixPrec, POPostfix, PSCallee, null);
+						var isNullableFn = switch (callee.ty) {
+							case TTyNullable(TTyFn(_, _)): true;
+							case _: false;
+						};
+						if (isNullableFn) calleeStr + "!!.invoke(" + argStrs + ")" else calleeStr + "(" + argStrs + ")";
 					case TCTNew(typeName, typeArgs):
 						var tArgsStr = printTypeArgs(typeArgs);
 						typeName + tArgsStr + "(" + argStrs + ")";
@@ -472,7 +486,7 @@ class KotlinPrinterExpr {
 			case EBlockExpr(stmts, tail):
 				printBlockExpr(stmts, tail, e.ty);
 			case EExt(ext):
-				printExtExpr(ext, postfixPrec, elvisPrec, checkPrec);
+				printExtExpr(ext, postfixPrec, elvisPrec, checkPrec, e.ty);
 		};
 	}
 
@@ -523,7 +537,7 @@ class KotlinPrinterExpr {
 		if (params.length > 0) {
 			var pParts:Array<String> = [];
 			for (p in params) {
-				pParts.push(p.name + ": " + KotlinPrinterType.printType(p.ty));
+				pParts.push(p.name + ": " + KotlinPrinterType.printFnParamType(p.ty));
 			}
 			header = pParts.join(", ") + " -> ";
 		}
@@ -749,7 +763,8 @@ class KotlinPrinterExpr {
 		ext:KotlinExprExt,
 		postfixPrec:PrecEntry,
 		elvisPrec:PrecEntry,
-		checkPrec:PrecEntry
+		checkPrec:PrecEntry,
+		?outerTy:TType<KotlinTyExt>
 	):String {
 		return switch (ext) {
 			case KESafeCall(recv, member):
@@ -861,7 +876,16 @@ class KotlinPrinterExpr {
 						KotlinEmitOrigin.recordPending("!!", "Receiver", "MaybeAbsent", false);
 						recvStr = recvStr + "!!";
 					}
-					recvStr + "[" + printExprRoot(index) + "]";
+					var idxExpr = recvStr + "[" + printExprRoot(index) + "]";
+					var isMapGetOption = (outerTy != null && switch (outerTy) {
+						case TTyNamed("Option" | "std.Option", _): true;
+						case _: false;
+					}) && (switch (recv.ty) {
+						case TTyNamed("Map" | "MutMap" | "HashMap" | "MutableMap" | "LinkedHashMap" | "std.Map", _): true;
+						case TTyNullable(TTyNamed("Map" | "MutMap" | "HashMap" | "MutableMap" | "LinkedHashMap" | "std.Map", _)): true;
+						case _: false;
+					});
+					isMapGetOption ? ("(" + idxExpr + "?.let { Option.Some(it) } ?: Option.None)") : idxExpr;
 				}
 		};
 	}

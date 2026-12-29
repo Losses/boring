@@ -494,6 +494,17 @@ class SwiftLowerControlAndDecl {
 		expr:IrExpr,
 		ctx:SwiftLowerCtx
 	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		switch (expr.kind) {
+			case EMeta(meta, inner) if (meta != null && SwiftLowerExpr.isVmMoveMetaName(meta.name)):
+				var isVoidMove = switch (expr.ty) {
+					case TVoid: true;
+					case _: false;
+				};
+				if (!isVoidMove) {
+					return lowerStmt(inner, ctx);
+				}
+			case _:
+		}
 		if (SwiftLowerExpr.isVmOnlyOpExpr(expr)) {
 			return SBlock([], expr.span);
 		}
@@ -570,8 +581,17 @@ class SwiftLowerControlAndDecl {
 		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var i = 0;
 		while (i < stmts.length) {
-			if (!SwiftLowerExpr.isVmOnlyOpExpr(stmts[i])) {
-				out.push(lowerStmt(stmts[i], ctx));
+			var s = stmts[i];
+			var isTailMove = i == stmts.length - 1 && switch (s.kind) {
+				case EMeta(meta, _):
+					meta != null && SwiftLowerExpr.isVmMoveMetaName(meta.name) && switch (s.ty) {
+						case TVoid: false;
+						case _: true;
+					};
+				case _: false;
+			};
+			if (isTailMove || !SwiftLowerExpr.isVmOnlyOpExpr(s)) {
+				out.push(lowerStmt(s, ctx));
 			}
 			i = i + 1;
 		}
@@ -639,7 +659,22 @@ class SwiftLowerControlAndDecl {
 			}
 		}
 		var mutability:TMutability = v.isMutable ? TMVar : TMLet;
-		var loweredInit:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = init != null ? ctx.lowerExpr(init) : null;
+		var loweredInit:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = if (init != null) {
+			var isVoidInit = switch (ty) {
+				case TTyScalar(TSVoid | TSUnit): true;
+				case _: switch (init.ty) {
+					case TVoid: true;
+					case _: false;
+				};
+			};
+			if (isVoidInit && SwiftLowerExpr.isVmOnlyOpExpr(init)) {
+				CoreAst.mkExpr(ETupleLit([]), CoreAst.voidType(), init.span);
+			} else {
+				ctx.lowerExpr(init);
+			}
+		} else {
+			null;
+		};
 		if (init != null && loweredInit != null) {
 			switch (v.ty) {
 				case TError:

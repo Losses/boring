@@ -14,6 +14,7 @@ class RustPrinterDecl {
 		ctx.partialEqTypesInitialized = false;
 		ctx.displayTypes = new Map();
 		ctx.structFieldTypes = new Map();
+		ctx.enumVariantCounts = new Map();
 		ctx.enumBoxedFields = new Map();
 		ctx.enumBoxedFieldNullable = new Map();
 		ctx.boxedSelfFields = [];
@@ -69,7 +70,7 @@ class RustPrinterDecl {
 				}
 			case DExt(RDAttr(RADerive(derives), DClass(sdecl))) | DExt(RDImmutableRcStruct(sdecl, derives, _)):
 				recordStructFieldTypes(ctx, sdecl);
-				if (sdecl.typeParams.length == 0 && ((derives.indexOf("Debug") >= 0 && sdecl.interfaces.length == 0) || structHasToString(sdecl))) {
+				if (sdecl.typeParams.length == 0 && ((derives.indexOf("Debug") >= 0 && (sdecl.interfaces.length == 0 || (ctx.emitBeepEnumImpl && !structHasDisplayInterface(sdecl)))) || structHasToString(sdecl))) {
 					displaySet.set(sdecl.name, true);
 				}
 				if (derives.indexOf("PartialEq") >= 0) {
@@ -99,6 +100,7 @@ class RustPrinterDecl {
 	}
 
 	static function recordEnumBoxedFields(ctx:RustPrintContext, edecl:TEnumDecl<RustTyExt>):Void {
+		ctx.enumVariantCounts.set(edecl.name, edecl.variants.length);
 		for (v in edecl.variants) {
 			var bm:Null<Map<String, Bool>> = null;
 			for (fld in v.fields) {
@@ -307,6 +309,7 @@ class RustPrinterDecl {
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Void {
 		ctx.structFieldTypes = new Map();
+		ctx.enumVariantCounts = new Map();
 		ctx.enumBoxedFields = new Map();
 		ctx.enumBoxedFieldNullable = new Map();
 		ctx.boxedSelfFields = [];
@@ -442,6 +445,9 @@ class RustPrinterDecl {
 				printConstOrStaticField(ctx, w, field);
 			case DTypeAlias(name, visibility, typeParams, target, _span):
 				var targetStr = RustPrinterType.printType(target);
+				if (targetStr == "Union" && typeParams.length == 0) {
+					ctx.unionTypeAliases.set(name, true);
+				}
 				var effTypeParams = typeParams;
 				if (typeParams.length > 0 && targetStr.indexOf("EnumRecord<") == 0) {
 					var kept:Array<TTypeParam<RustTyExt>> = [];
@@ -485,6 +491,8 @@ class RustPrinterDecl {
 			var tpNeedsDisplay = new Map<String, Bool>();
 			var tpNeedsDebug = new Map<String, Bool>();
 			var tpNeedsClone = new Map<String, Bool>();
+			var tpNeedsPartialOrd = new Map<String, Bool>();
+			var tpNeedsRowRecord = new Map<String, Bool>();
 			var paramElemTp = new Map<String, String>();
 			var paramDirectTp = new Map<String, String>();
 			var tpNames = new Map<String, Bool>();
@@ -552,10 +560,35 @@ class RustPrinterDecl {
 								var recTp = tpNameOfType(args[0].ty);
 								if (recTp != null) {
 									tpNeedsDebug.set(recTp, true);
+									tpNeedsRowRecord.set(recTp, true);
 								}
 								var keyTp = tpNameOfType(args[1].ty);
 								if (keyTp != null) {
 									tpNeedsDebug.set(keyTp, true);
+									tpNeedsDisplay.set(keyTp, true);
+								}
+							case TCTStaticMethod("EnumRecord", "get_row") if (args.length >= 2):
+								var recTp = tpNameOfType(args[0].ty);
+								if (recTp != null) {
+									tpNeedsRowRecord.set(recTp, true);
+								}
+								var keyTp = tpNameOfType(args[1].ty);
+								if (keyTp != null) {
+									tpNeedsDisplay.set(keyTp, true);
+								}
+							case TCTStaticMethod("EnumRecord", "fmt_cell") if (args.length >= 1):
+								var cellTp = tpNameOfType(args[0].ty);
+								if (cellTp != null) {
+									tpNeedsDisplay.set(cellTp, true);
+								}
+							case TCTStaticMethod("EnumRecord", "compare_cell") if (args.length >= 2):
+								var aTp = tpNameOfType(args[0].ty);
+								if (aTp != null) {
+									tpNeedsPartialOrd.set(aTp, true);
+								}
+								var bTp = tpNameOfType(args[1].ty);
+								if (bTp != null) {
+									tpNeedsPartialOrd.set(bTp, true);
 								}
 							case _:
 						}
@@ -633,6 +666,8 @@ class RustPrinterDecl {
 			for (k in tpNeedsDisplay.keys()) anyAdded = true;
 			for (k in tpNeedsDebug.keys()) anyAdded = true;
 			for (k in tpNeedsClone.keys()) anyAdded = true;
+			for (k in tpNeedsPartialOrd.keys()) anyAdded = true;
+			for (k in tpNeedsRowRecord.keys()) anyAdded = true;
 			if (anyAdded) {
 				effectiveTypeParams = [];
 				for (tp in fn.typeParams) {
@@ -674,6 +709,32 @@ class RustPrinterDecl {
 						}
 						if (!hasClone) {
 							nb.push(TTyNamed("", "Clone", []));
+							changed = true;
+						}
+					}
+					if (tpNeedsPartialOrd.exists(tp.name)) {
+						var hasOrd = false;
+						for (b in nb) {
+							switch (b) {
+								case TTyNamed(_, bn, _) if (bn == "PartialOrd" || bn == "std::cmp::PartialOrd"): hasOrd = true;
+								case _:
+							}
+						}
+						if (!hasOrd) {
+							nb.push(TTyNamed("", "std::cmp::PartialOrd", []));
+							changed = true;
+						}
+					}
+					if (tpNeedsRowRecord.exists(tp.name)) {
+						var hasRow = false;
+						for (b in nb) {
+							switch (b) {
+								case TTyNamed(_, bn, _) if (bn == "RowRecord" || bn == "crate::beep_builtins::RowRecord"): hasRow = true;
+								case _:
+							}
+						}
+						if (!hasRow) {
+							nb.push(TTyNamed("", "crate::beep_builtins::RowRecord", []));
 							changed = true;
 						}
 					}
@@ -1111,6 +1172,17 @@ class RustPrinterDecl {
 		w.writeln("}");
 	}
 
+	static function structHasDisplayInterface(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		for (iface in sdecl.interfaces) {
+			switch (iface) {
+				case TTyNamed(_, bn, _) if (bn == "Display" || bn == "std::fmt::Display" || bn == "fmt::Display"):
+					return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
 	static function structHasToString(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		for (m in sdecl.methods) {
 			if ((m.name == "to_string" || m.name == "toString") && (m.params.length == 0 || (m.params.length == 1 && m.params[0].name == "self"))) {
@@ -1282,7 +1354,14 @@ class RustPrinterDecl {
 							var escName = RustImports.escapeFieldName(f.name);
 							bindParts.push(escName);
 							fmtParts.push(f.name + "={}");
-							var fTyUn = f.ty;
+							var isBoxed = switch (f.ty) {
+								case TTyExt(RTBox(_)): true;
+								case _: false;
+							};
+							var fTyUn = switch (f.ty) {
+								case TTyExt(RTBox(inner)): inner;
+								case _: f.ty;
+							};
 							var isArr2 = switch (fTyUn) {
 								case TTyArray(TTyArray(_, _), _): true;
 								case _: false;
@@ -1320,7 +1399,7 @@ class RustPrinterDecl {
 							} else if (isOptArr) {
 								argParts.push("crate::boring_rt::fmt_opt_slice(" + escName + ")");
 							} else if (isOpt) {
-								argParts.push("crate::boring_rt::fmt_opt(" + escName + ")");
+								argParts.push("crate::boring_rt::fmt_opt(" + (isBoxed ? "&**" : "") + escName + ")");
 							} else if (isFloat64) {
 								argParts.push("crate::boring_rt::fmt_float(*" + escName + ")");
 							} else if (isFloat32) {
@@ -1497,7 +1576,7 @@ class RustPrinterDecl {
 				switch (attr) {
 					case RADerive(derives):
 						switch (inner) {
-							case DClass(sdecl) if (derives.indexOf("Debug") >= 0 && sdecl.typeParams.length == 0 && sdecl.interfaces.length == 0 && !structHasToString(sdecl)):
+							case DClass(sdecl) if (derives.indexOf("Debug") >= 0 && sdecl.typeParams.length == 0 && (sdecl.interfaces.length == 0 || (ctx.emitBeepEnumImpl && !structHasDisplayInterface(sdecl))) && !structHasToString(sdecl)):
 								w.newline();
 								w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
 								w.indent();
@@ -1519,6 +1598,18 @@ class RustPrinterDecl {
 								w.writeln("}");
 								w.dedent();
 								w.writeln("}");
+								if (!structHasToString(sdecl) && (sdecl.interfaces.length == 0 || (ctx.emitBeepEnumImpl && !structHasDisplayInterface(sdecl)))) {
+									w.newline();
+									w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
+									w.indent();
+									w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+									w.indent();
+									w.writeln("write!(f, \"{:?}\", self)");
+									w.dedent();
+									w.writeln("}");
+									w.dedent();
+									w.writeln("}");
+								}
 								if (derives.indexOf("PartialEq") < 0 && ctx.partialEqTypes.exists(sdecl.name)) {
 									var eqParts:Array<String> = [];
 									for (f in sdecl.fields) {
@@ -1764,7 +1855,7 @@ class RustPrinterDecl {
 			w.writeln("}");
 			w.dedent();
 			w.writeln("}");
-		} else if (derives.indexOf("Debug") >= 0 && sdecl.typeParams.length == 0 && sdecl.interfaces.length == 0) {
+		} else if (derives.indexOf("Debug") >= 0 && sdecl.typeParams.length == 0 && (sdecl.interfaces.length == 0 || (ctx.emitBeepEnumImpl && !structHasDisplayInterface(sdecl)))) {
 			w.newline();
 			w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
 			w.indent();
@@ -1787,6 +1878,18 @@ class RustPrinterDecl {
 			w.writeln("}");
 			w.dedent();
 			w.writeln("}");
+			if (!structHasToString(sdecl) && (sdecl.interfaces.length == 0 || (ctx.emitBeepEnumImpl && !structHasDisplayInterface(sdecl)))) {
+				w.newline();
+				w.writeln("impl std::fmt::Display for " + sdecl.name + " {");
+				w.indent();
+				w.writeln("fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {");
+				w.indent();
+				w.writeln("write!(f, \"{:?}\", self)");
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+			}
 		}
 		if (!emitManualRcPartialEq && derives.indexOf("PartialEq") < 0 && ctx.partialEqTypes.exists(sdecl.name) && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
 			var eqParts:Array<String> = [];

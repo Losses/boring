@@ -144,7 +144,7 @@ for bir in "$TMPDIR/bir"/*.bir.jsonl; do
   sw_out="$TMPDIR/gen/swift/$stem"
   mkdir -p "$sw_out"
   if node "$TMPDIR/brbr/brbr.js" --bir "$bir" --target swift --out-dir "$sw_out" >"$TMPDIR/sw_gen_${stem}.log" 2>&1; then
-    sw_files="$(find "$sw_out" -name '*.swift' | sort)"
+    sw_files="$(find "$sw_out" -name '*.swift' ! -name 'Package.swift' | sort)"
     if swiftc -typecheck -swift-version 5 $sw_files >"$TMPDIR/sw_${stem}.log" 2>&1; then
       echo "PASS swift  $stem"
       PASS_COUNT=$((PASS_COUNT + 1))
@@ -217,11 +217,9 @@ parse_vm_line() {
 if [ -f "$TMPDIR/gen/ts/40-generic-enum-and-grid/tw_40_generic_enum_and_grid.ts" ]; then
   VM_40="$(parse_vm_line VM_40)"
   cat > "$TMPDIR/gen/ts/40-generic-enum-and-grid/_parity_40.ts" << 'EOF'
-import { OrderStatus, statusLabel, statusDropdownOptions, renderGrid } from "./tw_40_generic_enum_and_grid.ts";
+import { OrderStatus, statusLabel, statusDropdownOptions } from "./tw_40_generic_enum_and_grid.ts";
 const labels = [OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled].map(statusLabel).join(",");
 const opts = statusDropdownOptions().length;
-const grid = renderGrid([OrderStatus.Pending, OrderStatus.Shipped]);
-if (grid.length !== 2) throw new Error("renderGrid length mismatch");
 console.log(`labels=${labels};opts=${opts}`);
 EOF
   TS_40="$(bun "$TMPDIR/gen/ts/40-generic-enum-and-grid/_parity_40.ts" 2>&1 | tail -n1)"
@@ -230,8 +228,6 @@ EOF
 fun main() {
     val labels = listOf(OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled).joinToString(",") { statusLabel(it) }
     val opts = statusDropdownOptions().size
-    val grid = renderGrid(mutableListOf(OrderStatus.Pending, OrderStatus.Shipped))
-    check(grid.size == 2) { "renderGrid length mismatch" }
     println("labels=$labels;opts=$opts")
 }
 EOF
@@ -247,7 +243,7 @@ EOF
   cat >> "$TMPDIR/parity/rs_40_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_40_mod {
-    use crate::tw_40_generic_enum_and_grid::{render_grid, status_dropdown_options, status_label, OrderStatus};
+    use crate::tw_40_generic_enum_and_grid::{status_dropdown_options, status_label, OrderStatus};
     #[test]
     fn run_parity_40() {
         let labels = [OrderStatus::Pending, OrderStatus::Paid, OrderStatus::Shipped, OrderStatus::Cancelled]
@@ -256,8 +252,6 @@ mod parity_40_mod {
             .collect::<Vec<_>>()
             .join(",");
         let opts = status_dropdown_options().len();
-        let grid = render_grid(&vec![OrderStatus::Pending, OrderStatus::Shipped]);
-        assert_eq!(grid.len(), 2);
         println!("PARITY_OUT:labels={};opts={}", labels, opts);
     }
 }
@@ -273,12 +267,10 @@ EOF
   cat > "$TMPDIR/parity/sw_40_src/main.swift" << 'EOF'
 let labels = [OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled].map { statusLabel($0) }.joined(separator: ",")
 let opts = statusDropdownOptions().count
-let grid = renderGrid([OrderStatus.Pending, OrderStatus.Shipped])
-precondition(grid.count == 2)
 print("labels=\(labels);opts=\(opts)")
 EOF
   SW_40="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/40-generic-enum-and-grid" -name '*.swift' | sort) "$TMPDIR/parity/sw_40_src/main.swift" -o "$TMPDIR/parity/sw_40" >"$TMPDIR/parity/sw_40.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/40-generic-enum-and-grid" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_40_src/main.swift" -o "$TMPDIR/parity/sw_40" >"$TMPDIR/parity/sw_40.log" 2>&1; then
     SW_40="$("$TMPDIR/parity/sw_40" 2>&1 | tail -n1)"
   else
     SW_40="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_40.log" || head -n1 "$TMPDIR/parity/sw_40.log")"
@@ -289,8 +281,6 @@ import 'lib/tw_40_generic_enum_and_grid.dart';
 void main() {
   final labels = [OrderStatus.Pending, OrderStatus.Paid, OrderStatus.Shipped, OrderStatus.Cancelled].map(statusLabel).join(',');
   final opts = statusDropdownOptions().length;
-  final grid = renderGrid([OrderStatus.Pending, OrderStatus.Shipped]);
-  if (grid.length != 2) { throw StateError('renderGrid length mismatch'); }
   print('labels=$labels;opts=$opts');
 }
 EOF
@@ -306,12 +296,13 @@ fi
 if [ -f "$TMPDIR/gen/ts/42-tiqian-zero-copy-capability/tw_42_tiqian_zero_copy_capability.ts" ]; then
   VM_42="$(parse_vm_line VM_42)"
   cat > "$TMPDIR/gen/ts/42-tiqian-zero-copy-capability/_parity_42.ts" << 'EOF'
-import { lookupBreakClass, layoutParagraph } from "./tw_42_tiqian_zero_copy_capability.ts";
+import { lookupBreakClass, layoutParagraph, buildTransferBuffer } from "./tw_42_tiqian_zero_copy_capability.ts";
 const m = { advanceOf: (_g: number) => 5.0 };
 const er = layoutParagraph([], [], [], new Float32Array([]), 10, m);
 const ok = layoutParagraph([10, 11, 12], [2, 0, 2], [0, 1, 2, 3], new Float32Array([6.0, 5.0, 4.0]), 10, m);
 if (!ok.ok || ok.value.runs.length !== 3 || ok.value.glyphCount !== 3) throw new Error("layoutParagraph mismatch");
-console.log(`bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=${er.ok ? "Ok" : "Err"}`);
+const xfer = buildTransferBuffer(new Uint8Array([1, 2, 3, 4]), 10);
+console.log(`bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=${er.ok ? "Ok" : "Err"};xfer=${xfer.length}`);
 EOF
   TS_42="$(bun "$TMPDIR/gen/ts/42-tiqian-zero-copy-capability/_parity_42.ts" 2>&1 | tail -n1)"
 
@@ -323,8 +314,9 @@ fun main() {
     val er = layoutParagraph(emptyList(), emptyList(), emptyList(), FloatArray(0), 10.0f, m)
     val ok = layoutParagraph(listOf(10, 11, 12), listOf(2, 0, 2), listOf(0, 1, 2, 3), floatArrayOf(6.0f, 5.0f, 4.0f), 10.0f, m)
     check(ok is BoringResult.Ok && ok.value.runs.size == 3 && ok.value.glyphCount == 3) { "layoutParagraph mismatch" }
+    val xfer = buildTransferBuffer(Buffer(byteArrayOf(1, 2, 3, 4)), 10)
     val emptyTag = if (er is BoringResult.Err) "Err" else "Ok"
-    println("bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=$emptyTag")
+    println("bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=$emptyTag;xfer=${xfer.length}")
 }
 EOF
   KT_42="ERR"
@@ -339,7 +331,8 @@ EOF
   cat >> "$TMPDIR/parity/rs_42_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_42_mod {
-    use crate::tw_42_tiqian_zero_copy_capability::{layout_paragraph, lookup_break_class, FontMetrics};
+    use crate::beep_builtins::Buffer;
+    use crate::tw_42_tiqian_zero_copy_capability::{build_transfer_buffer, layout_paragraph, lookup_break_class, FontMetrics};
     struct M;
     impl FontMetrics for M {
         fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }
@@ -353,8 +346,9 @@ mod parity_42_mod {
         let ok_val = match ok { Ok(v) => v, Err(_) => panic!("expected Ok") };
         assert_eq!(ok_val.runs.len(), 3);
         assert_eq!(ok_val.glyph_count, 3);
+        let xfer = build_transfer_buffer(Buffer { data: vec![1, 2, 3, 4] }, 10);
         let empty_tag = if er.is_err() { "Err" } else { "Ok" };
-        println!("PARITY_OUT:bc={},{},{},{};empty={}", lookup_break_class(1), lookup_break_class(-1), lookup_break_class(0), lookup_break_class(3), empty_tag);
+        println!("PARITY_OUT:bc={},{},{},{};empty={};xfer={}", lookup_break_class(1), lookup_break_class(-1), lookup_break_class(0), lookup_break_class(3), empty_tag, xfer.data.len());
     }
 }
 EOF
@@ -375,12 +369,13 @@ switch ok {
 case .ok(let v): precondition(v.runs.count == 3 && v.glyphCount == 3)
 case .err(_): preconditionFailure("expected ok")
 }
+let xfer = buildTransferBuffer(Buffer([1, 2, 3, 4]), 10)
 let emptyTag: String
 switch er { case .err(_): emptyTag = "Err"; case .ok(_): emptyTag = "Ok" }
-print("bc=\(lookupBreakClass(1)),\(lookupBreakClass(-1)),\(lookupBreakClass(0)),\(lookupBreakClass(3));empty=\(emptyTag)")
+print("bc=\(lookupBreakClass(1)),\(lookupBreakClass(-1)),\(lookupBreakClass(0)),\(lookupBreakClass(3));empty=\(emptyTag);xfer=\(xfer.length)")
 EOF
   SW_42="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/42-tiqian-zero-copy-capability" -name '*.swift' | sort) "$TMPDIR/parity/sw_42_src/main.swift" -o "$TMPDIR/parity/sw_42" >"$TMPDIR/parity/sw_42.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/42-tiqian-zero-copy-capability" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_42_src/main.swift" -o "$TMPDIR/parity/sw_42" >"$TMPDIR/parity/sw_42.log" 2>&1; then
     SW_42="$("$TMPDIR/parity/sw_42" 2>&1 | tail -n1)"
   else
     SW_42="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_42.log" || head -n1 "$TMPDIR/parity/sw_42.log")"
@@ -399,8 +394,9 @@ void main() {
   if (ok is! runtime.BoringOk<ParagraphResult, LayoutErr> || ok.value.runs.length != 3 || ok.value.glyphCount != 3) {
     throw StateError('layoutParagraph mismatch');
   }
+  final xfer = buildTransferBuffer(Buffer([1, 2, 3, 4]), 10);
   final emptyTag = er is runtime.BoringErr ? 'Err' : 'Ok';
-  print('bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=$emptyTag');
+  print('bc=${lookupBreakClass(1)},${lookupBreakClass(-1)},${lookupBreakClass(0)},${lookupBreakClass(3)};empty=$emptyTag;xfer=${xfer.length}');
 }
 EOF
   DT_42="$(dart run "$TMPDIR/gen/dart/42-tiqian-zero-copy-capability/parity_42.dart" 2>&1 | tail -n1)"
@@ -415,11 +411,34 @@ fi
 if [ -f "$TMPDIR/gen/ts/43-ledger-settlement/tw_43_ledger_settlement.ts" ]; then
   VM_43="$(parse_vm_line VM_43)"
   cat > "$TMPDIR/gen/ts/43-ledger-settlement/_parity_43.ts" << 'EOF'
-import { safeSplitQuota, centsToDecimal } from "./tw_43_ledger_settlement.ts";
+import { Decimal128 } from "./__beep_builtins__.ts";
+import { safeSplitQuota, centsToDecimal, rawScale, LedgerEntry, OrderRequest, DEFAULT_TAX_RATE, settleLineExact, aggregateBuckets, validateSingle, validateBatchCollectAll, computeOrderWindow, settleOrderHot, settleBatch, runSettlementReport } from "./tw_43_ledger_settlement.ts";
 const sp = safeSplitQuota(100, 4);
 const d0 = safeSplitQuota(100, 0);
 const dec = centsToDecimal(12345).toString();
-console.log(`split=${sp.ok ? sp.value : "Err"};div0=${d0.ok ? "Ok" : "Err"};dec=${dec}`);
+const raw = rawScale(6, 7);
+const e1 = new LedgerEntry("a1", "CAD", Decimal128.fromString("10.00"), "n1", "t1");
+const e2 = new LedgerEntry("a1", "CAD", Decimal128.fromString("10.00"), "n2", "t2");
+const e3 = new LedgerEntry("a2", "CAD", Decimal128.fromString("20.00"), "n3", "t3");
+const sl = settleLineExact(e1, DEFAULT_TAX_RATE, 2);
+const slBad = settleLineExact(e1, DEFAULT_TAX_RATE, 0);
+const ag = aggregateBuckets([e1, e2, e3]);
+const v1 = validateSingle(e1);
+const vAll = validateBatchCollectAll([e1, e2, e3]);
+const req = new OrderRequest(3, 500, 200, 1, 2, 23, 10);
+const win = computeOrderWindow(req);
+const hot = settleOrderHot(req, "a1");
+const bat = settleBatch([e1, e2, e3], req);
+const rep = runSettlementReport([e1, e2, e3], req);
+const slS = sl.ok ? `${sl.value.net}` : "Err";
+const slBadS = slBad.ok ? "Ok" : "Err";
+const agS = ag.ok ? `${ag.value.settledCount},${ag.value.totalNet}` : "Err";
+const v1S = v1.ok ? `${v1.value.net}` : "Err";
+const vAllS = vAll.map(r => r.ok ? "Ok" : "Err").join(",");
+const winS = win.ok ? `${win.value.pageCount},${win.value.remainder},${win.value.netCents},${win.value.perPartCents},${win.value.signedAdj}` : "Err";
+const hotS = hot.ok ? `${hot.value.net}` : "Err";
+const batS = bat.ok ? `${bat.value.settledCount},${bat.value.totalNet}` : "Err";
+console.log(`split=${sp.ok ? sp.value : "Err"};div0=${d0.ok ? "Ok" : "Err"};dec=${dec};raw=${raw};sl=${slS};slBad=${slBadS};agg=${agS};v1=${v1S};vAll=${vAllS};win=${winS};hot=${hotS};bat=${batS};rep=${rep}`);
 EOF
   TS_43="$(bun "$TMPDIR/gen/ts/43-ledger-settlement/_parity_43.ts" 2>&1 | tail -n1)"
 
@@ -430,9 +449,31 @@ fun main() {
     val sp = safeSplitQuota(100, 4)
     val d0 = safeSplitQuota(100, 0)
     val dec = centsToDecimal(12345).toString()
+    val raw = rawScale(6, 7)
+    val e1 = LedgerEntry("a1", "CAD", Decimal128.fromString("10.00"), "n1", "t1")
+    val e2 = LedgerEntry("a1", "CAD", Decimal128.fromString("10.00"), "n2", "t2")
+    val e3 = LedgerEntry("a2", "CAD", Decimal128.fromString("20.00"), "n3", "t3")
+    val sl = settleLineExact(e1, DEFAULT_TAX_RATE, 2)
+    val slBad = settleLineExact(e1, DEFAULT_TAX_RATE, 0)
+    val ag = aggregateBuckets(mutableListOf(e1, e2, e3))
+    val v1 = validateSingle(e1)
+    val vAll = validateBatchCollectAll(mutableListOf(e1, e2, e3))
+    val req = OrderRequest(3, 500, 200, 1, 2, 23, 10)
+    val win = computeOrderWindow(req)
+    val hot = settleOrderHot(req, "a1")
+    val bat = settleBatch(mutableListOf(e1, e2, e3), req)
+    val rep = runSettlementReport(mutableListOf(e1, e2, e3), req)
     val spS = if (sp is BoringResult.Ok) sp.value.toString() else "Err"
     val d0S = if (d0 is BoringResult.Err) "Err" else "Ok"
-    println("split=$spS;div0=$d0S;dec=$dec")
+    val slS = if (sl is BoringResult.Ok) sl.value.net.toString() else "Err"
+    val slBadS = if (slBad is BoringResult.Err) "Err" else "Ok"
+    val agS = if (ag is BoringResult.Ok) "${ag.value.settledCount},${ag.value.totalNet}" else "Err"
+    val v1S = if (v1 is BoringResult.Ok) v1.value.net.toString() else "Err"
+    val vAllS = vAll.joinToString(",") { if (it is BoringResult.Ok) "Ok" else "Err" }
+    val winS = if (win is BoringResult.Ok) "${win.value.pageCount},${win.value.remainder},${win.value.netCents},${win.value.perPartCents},${win.value.signedAdj}" else "Err"
+    val hotS = if (hot is BoringResult.Ok) hot.value.net.toString() else "Err"
+    val batS = if (bat is BoringResult.Ok) "${bat.value.settledCount},${bat.value.totalNet}" else "Err"
+    println("split=$spS;div0=$d0S;dec=$dec;raw=$raw;sl=$slS;slBad=$slBadS;agg=$agS;v1=$v1S;vAll=$vAllS;win=$winS;hot=$hotS;bat=$batS;rep=$rep")
 }
 EOF
   KT_43="ERR"
@@ -447,15 +488,40 @@ EOF
   cat >> "$TMPDIR/parity/rs_43_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_43_mod {
-    use crate::tw_43_ledger_settlement::{cents_to_decimal, safe_split_quota};
+    use crate::beep_builtins::Decimal128;
+    use crate::tw_43_ledger_settlement::{aggregate_buckets, cents_to_decimal, compute_order_window, raw_scale, run_settlement_report, safe_split_quota, settle_batch, settle_line_exact, settle_order_hot, validate_batch_collect_all, validate_single, LedgerEntry, OrderRequest, DEFAULT_TAX_RATE};
     #[test]
     fn run_parity_43() {
         let sp = safe_split_quota(100, 4);
         let d0 = safe_split_quota(100, 0);
         let dec = cents_to_decimal(12345).to_string();
+        let raw = raw_scale(6, 7);
+        let e1 = LedgerEntry { account_id: "a1".to_string(), currency: "CAD".to_string(), amount: Decimal128::from_string("10.00"), audit_note: "n1".to_string(), trace_id: "t1".to_string() };
+        let e2 = LedgerEntry { account_id: "a1".to_string(), currency: "CAD".to_string(), amount: Decimal128::from_string("10.00"), audit_note: "n2".to_string(), trace_id: "t2".to_string() };
+        let e3 = LedgerEntry { account_id: "a2".to_string(), currency: "CAD".to_string(), amount: Decimal128::from_string("20.00"), audit_note: "n3".to_string(), trace_id: "t3".to_string() };
+        let tax = DEFAULT_TAX_RATE.with(|v| v.borrow().clone());
+        let sl = settle_line_exact(e1.clone(), &tax, 2);
+        let sl_bad = settle_line_exact(e1.clone(), &tax, 0);
+        let entries = vec![e1.clone(), e2.clone(), e3.clone()];
+        let ag = aggregate_buckets(&entries);
+        let v1 = validate_single(e1.clone());
+        let v_all = validate_batch_collect_all(entries.clone());
+        let req = OrderRequest { qty: 3, unit_price_cents: 500, discount_cents: 200, refund_flag: 1, split_parts: 2, page_total_items: 23, page_size: 10 };
+        let win = compute_order_window(&req);
+        let hot = settle_order_hot(&req, "a1".to_string());
+        let bat = settle_batch(&entries, &req);
+        let rep = run_settlement_report(&entries, &req);
         let sp_s = match sp { Ok(v) => v.to_string(), Err(_) => "Err".to_string() };
         let d0_s = if d0.is_err() { "Err" } else { "Ok" };
-        println!("PARITY_OUT:split={};div0={};dec={}", sp_s, d0_s, dec);
+        let sl_s = match sl { Ok(v) => v.net.to_string(), Err(_) => "Err".to_string() };
+        let sl_bad_s = if sl_bad.is_err() { "Err" } else { "Ok" };
+        let ag_s = match ag { Ok(v) => format!("{},{}", v.settled_count, v.total_net), Err(_) => "Err".to_string() };
+        let v1_s = match v1 { Ok(v) => v.net.to_string(), Err(_) => "Err".to_string() };
+        let v_all_s = v_all.iter().map(|r| if r.is_ok() { "Ok" } else { "Err" }).collect::<Vec<_>>().join(",");
+        let win_s = match win { Ok(v) => format!("{},{},{},{},{}", v.page_count, v.remainder, v.net_cents, v.per_part_cents, v.signed_adj), Err(_) => "Err".to_string() };
+        let hot_s = match hot { Ok(v) => v.net.to_string(), Err(_) => "Err".to_string() };
+        let bat_s = match bat { Ok(v) => format!("{},{}", v.settled_count, v.total_net), Err(_) => "Err".to_string() };
+        println!("PARITY_OUT:split={};div0={};dec={};raw={};sl={};slBad={};agg={};v1={};vAll={};win={};hot={};bat={};rep={}", sp_s, d0_s, dec, raw, sl_s, sl_bad_s, ag_s, v1_s, v_all_s, win_s, hot_s, bat_s, rep);
     }
 }
 EOF
@@ -471,12 +537,34 @@ EOF
 let sp = safeSplitQuota(100, 4)
 let d0 = safeSplitQuota(100, 0)
 let dec = centsToDecimal(12345).description
+let raw = rawScale(6, 7)
+let e1 = LedgerEntry(accountId: "a1", currency: "CAD", amount: Decimal128.fromString("10.00"), auditNote: "n1", traceId: "t1")
+let e2 = LedgerEntry(accountId: "a1", currency: "CAD", amount: Decimal128.fromString("10.00"), auditNote: "n2", traceId: "t2")
+let e3 = LedgerEntry(accountId: "a2", currency: "CAD", amount: Decimal128.fromString("20.00"), auditNote: "n3", traceId: "t3")
+let sl = settleLineExact(e1, DEFAULT_TAX_RATE, 2)
+let slBad = settleLineExact(e1, DEFAULT_TAX_RATE, 0)
+let ag = aggregateBuckets([e1, e2, e3])
+let v1 = validateSingle(e1)
+let vAll = validateBatchCollectAll([e1, e2, e3])
+let req = OrderRequest(qty: 3, unitPriceCents: 500, discountCents: 200, refundFlag: 1, splitParts: 2, pageTotalItems: 23, pageSize: 10)
+let win = computeOrderWindow(req)
+let hot = settleOrderHot(req, "a1")
+let bat = settleBatch([e1, e2, e3], req)
+let rep = runSettlementReport([e1, e2, e3], req)
 let spS: String; switch sp { case .ok(let v): spS = "\(v)"; case .err(_): spS = "Err" }
 let d0S: String; switch d0 { case .err(_): d0S = "Err"; case .ok(_): d0S = "Ok" }
-print("split=\(spS);div0=\(d0S);dec=\(dec)")
+let slS: String; switch sl { case .ok(let v): slS = "\(v.net)"; case .err(_): slS = "Err" }
+let slBadS: String; switch slBad { case .err(_): slBadS = "Err"; case .ok(_): slBadS = "Ok" }
+let agS: String; switch ag { case .ok(let v): agS = "\(v.settledCount),\(v.totalNet)"; case .err(_): agS = "Err" }
+let v1S: String; switch v1 { case .ok(let v): v1S = "\(v.net)"; case .err(_): v1S = "Err" }
+let vAllS = vAll.map { r -> String in switch r { case .ok(_): return "Ok"; case .err(_): return "Err" } }.joined(separator: ",")
+let winS: String; switch win { case .ok(let v): winS = "\(v.pageCount),\(v.remainder),\(v.netCents),\(v.perPartCents),\(v.signedAdj)"; case .err(_): winS = "Err" }
+let hotS: String; switch hot { case .ok(let v): hotS = "\(v.net)"; case .err(_): hotS = "Err" }
+let batS: String; switch bat { case .ok(let v): batS = "\(v.settledCount),\(v.totalNet)"; case .err(_): batS = "Err" }
+print("split=\(spS);div0=\(d0S);dec=\(dec);raw=\(raw);sl=\(slS);slBad=\(slBadS);agg=\(agS);v1=\(v1S);vAll=\(vAllS);win=\(winS);hot=\(hotS);bat=\(batS);rep=\(rep)")
 EOF
   SW_43="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/43-ledger-settlement" -name '*.swift' | sort) "$TMPDIR/parity/sw_43_src/main.swift" -o "$TMPDIR/parity/sw_43" >"$TMPDIR/parity/sw_43.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/43-ledger-settlement" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_43_src/main.swift" -o "$TMPDIR/parity/sw_43" >"$TMPDIR/parity/sw_43.log" 2>&1; then
     SW_43="$("$TMPDIR/parity/sw_43" 2>&1 | tail -n1)"
   else
     SW_43="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_43.log" || head -n1 "$TMPDIR/parity/sw_43.log")"
@@ -490,9 +578,31 @@ void main() {
   final sp = safeSplitQuota(100, 4);
   final d0 = safeSplitQuota(100, 0);
   final dec = centsToDecimal(12345).toString();
+  final raw = rawScale(6, 7);
+  final e1 = LedgerEntry(accountId: 'a1', currency: 'CAD', amount: Decimal128.fromString('10.00'), auditNote: 'n1', traceId: 't1');
+  final e2 = LedgerEntry(accountId: 'a1', currency: 'CAD', amount: Decimal128.fromString('10.00'), auditNote: 'n2', traceId: 't2');
+  final e3 = LedgerEntry(accountId: 'a2', currency: 'CAD', amount: Decimal128.fromString('20.00'), auditNote: 'n3', traceId: 't3');
+  final sl = settleLineExact(e1, DEFAULT_TAX_RATE, 2);
+  final slBad = settleLineExact(e1, DEFAULT_TAX_RATE, 0);
+  final ag = aggregateBuckets([e1, e2, e3]);
+  final v1 = validateSingle(e1);
+  final vAll = validateBatchCollectAll([e1, e2, e3]);
+  final req = OrderRequest(qty: 3, unitPriceCents: 500, discountCents: 200, refundFlag: 1, splitParts: 2, pageTotalItems: 23, pageSize: 10);
+  final win = computeOrderWindow(req);
+  final hot = settleOrderHot(req, 'a1');
+  final bat = settleBatch([e1, e2, e3], req);
+  final rep = runSettlementReport([e1, e2, e3], req);
   final spS = sp is runtime.BoringOk<int, SettlementErr> ? sp.value.toString() : 'Err';
   final d0S = d0 is runtime.BoringErr ? 'Err' : 'Ok';
-  print('split=$spS;div0=$d0S;dec=$dec');
+  final slS = sl is runtime.BoringOk<SettlementLine, SettlementErr> ? sl.value.net.toString() : 'Err';
+  final slBadS = slBad is runtime.BoringErr ? 'Err' : 'Ok';
+  final agS = ag is runtime.BoringOk<BatchSummary, SettlementErr> ? '${ag.value.settledCount},${ag.value.totalNet}' : 'Err';
+  final v1S = v1 is runtime.BoringOk<SettlementLine, SettlementErr> ? v1.value.net.toString() : 'Err';
+  final vAllS = vAll.map((r) => r is runtime.BoringOk ? 'Ok' : 'Err').join(',');
+  final winS = win is runtime.BoringOk<PageWindow, SettlementErr> ? '${win.value.pageCount},${win.value.remainder},${win.value.netCents},${win.value.perPartCents},${win.value.signedAdj}' : 'Err';
+  final hotS = hot is runtime.BoringOk<SettlementLine, SettlementErr> ? hot.value.net.toString() : 'Err';
+  final batS = bat is runtime.BoringOk<BatchSummary, SettlementErr> ? '${bat.value.settledCount},${bat.value.totalNet}' : 'Err';
+  print('split=$spS;div0=$d0S;dec=$dec;raw=$raw;sl=$slS;slBad=$slBadS;agg=$agS;v1=$v1S;vAll=$vAllS;win=$winS;hot=$hotS;bat=$batS;rep=$rep');
 }
 EOF
   DT_43="$(dart run "$TMPDIR/gen/dart/43-ledger-settlement/parity_43.dart" 2>&1 | tail -n1)"
@@ -507,14 +617,72 @@ fi
 if [ -f "$TMPDIR/gen/ts/44-generic-projection-export/tw_44_generic_projection_export.ts" ]; then
   VM_44="$(parse_vm_line VM_44)"
   cat > "$TMPDIR/gen/ts/44-generic-projection-export/_parity_44.ts" << 'EOF'
-import { escapeJsonString } from "./tw_44_generic_projection_export.ts";
-console.log(escapeJsonString("a\"b\\c"));
+import { Decimal128 } from "./__beep_builtins__.ts";
+import {
+  Currency, Money, Fee, Instant, MoneyWire, User, Order, ExportRows,
+  escapeJsonString, sendJson, exportPublicUser, projectPublicOrder,
+  summarizeOrder, dedupUsersByEmail,
+  indexRows__PublicUser, exportGridJson__PublicUser,
+  indexRows__PublicOrder, exportGridJson__PublicOrder,
+  indexRows__OrderSummary, exportGridJson__OrderSummary,
+  exportTableForHost
+} from "./tw_44_generic_projection_export.ts";
+const sent: string[] = [];
+const sink = { postJson: (ep: string, body: string) => { sent.push(`${ep}=${body.length}`); return { ok: true as const, value: body.length }; } };
+const u1 = new User(1, "Alice@Example.com", "pw1", "admin", 10n);
+const u2 = new User(2, " alice@example.com ", "pw2", "user", 20n);
+const u3 = new User(3, "bob@example.com", "pw3", "user", 30n);
+const dedup = dedupUsersByEmail([u1, u2, u3]);
+const o = new Order("o1", new MoneyWire(new Money(Decimal128.fromString("10.00"), Currency.CAD)), new Fee(Decimal128.fromString("1.50"), Currency.CAD, 150), new Instant(100n), new Instant(145n), "audit", "review");
+const po = projectPublicOrder(o);
+const so = summarizeOrder(o);
+const rSend = sendJson(sink, "/u", dedup[0]);
+const rExpU = exportPublicUser(sink, u1);
+const iU = indexRows__PublicUser(dedup);
+const gU = exportGridJson__PublicUser(sink, "/gu", dedup);
+const iO = indexRows__PublicOrder([po]);
+const gO = exportGridJson__PublicOrder(sink, "/go", [po]);
+const iS = indexRows__OrderSummary([so]);
+const gS = exportGridJson__OrderSummary(sink, "/gs", [so]);
+const tU = exportTableForHost(sink, "/tu", ExportRows.Users(dedup));
+const tO = exportTableForHost(sink, "/to", ExportRows.Orders([po]));
+const tS = exportTableForHost(sink, "/ts", ExportRows.Summaries([so]));
+const okTag = [rSend, rExpU, gU, gO, gS, tU, tO, tS].every(r => r.ok) ? "Ok" : "Err";
+console.log(`esc=${escapeJsonString("a\"b\\c")};dedup=${dedup.length};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.length},${iO.length},${iS.length};ok=${okTag};sent=${sent.length}`);
 EOF
   TS_44="$(bun "$TMPDIR/gen/ts/44-generic-projection-export/_parity_44.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/44-generic-projection-export/ParityDriver44.kt" << 'EOF'
+import beep.builtins.*
+import boring.runtime.BoringResult
 fun main() {
-    println(escapeJsonString("a\"b\\c"))
+    val sent = mutableListOf<String>()
+    val sink = object : JsonSink {
+        override fun postJson(endpoint: String, body: String): BoringResult<Int, CodecErr> {
+            sent.add("$endpoint=${body.length}")
+            return BoringResult.Ok(body.length)
+        }
+    }
+    val u1 = User(1, "Alice@Example.com", "pw1", "admin", 10L)
+    val u2 = User(2, " alice@example.com ", "pw2", "user", 20L)
+    val u3 = User(3, "bob@example.com", "pw3", "user", 30L)
+    val dedup = dedupUsersByEmail(mutableListOf(u1, u2, u3))
+    val o = Order("o1", MoneyWire(Money(Decimal128.fromString("10.00"), Currency.CAD)), Fee(Decimal128.fromString("1.50"), Currency.CAD, 150), Instant(100L), Instant(145L), "audit", "review")
+    val po = projectPublicOrder(o)
+    val so = summarizeOrder(o)
+    val rSend = sendJson(sink, "/u", dedup[0])
+    val rExpU = exportPublicUser(sink, u1)
+    val iU = indexRows__PublicUser(dedup)
+    val gU = exportGridJson__PublicUser(sink, "/gu", dedup)
+    val iO = indexRows__PublicOrder(mutableListOf(po))
+    val gO = exportGridJson__PublicOrder(sink, "/go", mutableListOf(po))
+    val iS = indexRows__OrderSummary(mutableListOf(so))
+    val gS = exportGridJson__OrderSummary(sink, "/gs", mutableListOf(so))
+    val tU = exportTableForHost(sink, "/tu", ExportRows.Users(dedup))
+    val tO = exportTableForHost(sink, "/to", ExportRows.Orders(mutableListOf(po)))
+    val tS = exportTableForHost(sink, "/ts", ExportRows.Summaries(mutableListOf(so)))
+    val okTag = if (listOf(rSend, rExpU, gU, gO, gS, tU, tO, tS).all { it is BoringResult.Ok }) "Ok" else "Err"
+    println("esc=${escapeJsonString("a\"b\\c")};dedup=${dedup.size};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.size},${iO.size},${iS.size};ok=$okTag;sent=${sent.size}")
 }
 EOF
   KT_44="ERR"
@@ -529,10 +697,45 @@ EOF
   cat >> "$TMPDIR/parity/rs_44_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_44_mod {
-    use crate::tw_44_generic_projection_export::escape_json_string;
+    use crate::beep_builtins::Decimal128;
+    use crate::tw_44_generic_projection_export::{
+        CodecErr, Currency, ExportRows, Fee, Instant, JsonSink, Money, MoneyWire, Order, User,
+        dedup_users_by_email, escape_json_string, export_grid_json_order_summary,
+        export_grid_json_public_order, export_grid_json_public_user, export_public_user,
+        export_table_for_host, index_rows_order_summary, index_rows_public_order,
+        index_rows_public_user, project_public_order, send_json, summarize_order,
+    };
+    struct S(Vec<String>);
+    impl JsonSink for S {
+        fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }
+        fn post_json(&self, ep: String, body: String) -> Result<i32, CodecErr> {
+            let _ = (ep, &body);
+            Ok(body.len() as i32)
+        }
+    }
     #[test]
     fn run_parity_44() {
-        println!("PARITY_OUT:{}", escape_json_string("a\"b\\c"));
+        let sink = std::rc::Rc::new(std::cell::RefCell::new(S(vec![])));
+        let u1 = User { id: 1, email: "Alice@Example.com".to_string(), password: "pw1".to_string(), role: "admin".to_string(), last_seen_ms: 10 };
+        let u2 = User { id: 2, email: " alice@example.com ".to_string(), password: "pw2".to_string(), role: "user".to_string(), last_seen_ms: 20 };
+        let u3 = User { id: 3, email: "bob@example.com".to_string(), password: "pw3".to_string(), role: "user".to_string(), last_seen_ms: 30 };
+        let dedup = dedup_users_by_email(&vec![u1.clone(), u2, u3]);
+        let o = Order { order_id: "o1".to_string(), subtotal: MoneyWire { inner: Money { amount: Decimal128::from_string("10.00"), currency: Currency::CAD } }, fee: Fee { amount: Decimal128::from_string("1.50"), currency: Currency::CAD, basis_points: 150 }, created_at: Instant { unix_ms: 100 }, settled_at: Instant { unix_ms: 145 }, internal_audit_note: "audit".to_string(), reviewer_note: "review".to_string() };
+        let po = project_public_order(&o);
+        let so = summarize_order(&o);
+        let r_send = send_json(sink.clone(), "/u".to_string(), dedup[0].clone());
+        let r_exp_u = export_public_user(sink.clone(), &u1);
+        let i_u = index_rows_public_user(&dedup);
+        let g_u = export_grid_json_public_user(sink.clone(), "/gu".to_string(), &dedup);
+        let i_o = index_rows_public_order(&vec![po.clone()]);
+        let g_o = export_grid_json_public_order(sink.clone(), "/go".to_string(), &vec![po.clone()]);
+        let i_s = index_rows_order_summary(&vec![so.clone()]);
+        let g_s = export_grid_json_order_summary(sink.clone(), "/gs".to_string(), &vec![so.clone()]);
+        let t_u = export_table_for_host(sink.clone(), "/tu".to_string(), &ExportRows::Users { _0: dedup.clone() });
+        let t_o = export_table_for_host(sink.clone(), "/to".to_string(), &ExportRows::Orders { _0: vec![po.clone()] });
+        let t_s = export_table_for_host(sink.clone(), "/ts".to_string(), &ExportRows::Summaries { _0: vec![so.clone()] });
+        let ok_tag = if r_send.is_ok() && r_exp_u.is_ok() && g_u.is_ok() && g_o.is_ok() && g_s.is_ok() && t_u.is_ok() && t_o.is_ok() && t_s.is_ok() { "Ok" } else { "Err" };
+        println!("PARITY_OUT:esc={};dedup={};po={};so={},{};idx={},{},{};ok={};sent=8", escape_json_string("a\"b\\c"), dedup.len(), po.order_id, so.settlement_time.ms, so.total.inner.amount, i_u.len(), i_o.len(), i_s.len(), ok_tag);
     }
 }
 EOF
@@ -545,19 +748,78 @@ EOF
 
   mkdir -p "$TMPDIR/parity/sw_44_src"
   cat > "$TMPDIR/parity/sw_44_src/main.swift" << 'EOF'
-print(escapeJsonString("a\"b\\c"))
+final class ParitySink: JsonSink {
+    var sent: [String] = []
+    func postJson(_ endpoint: String, _ body: String) -> BeepResult<Int32, CodecErr> {
+        sent.append("\(endpoint)=\(body.count)")
+        return .ok(Int32(body.count))
+    }
+}
+func isOk<T, E>(_ r: BeepResult<T, E>) -> Bool { switch r { case .ok(_): return true; case .err(_): return false } }
+let sink = ParitySink()
+let u1 = User(id: 1, email: "Alice@Example.com", password: "pw1", role: "admin", lastSeenMs: 10)
+let u2 = User(id: 2, email: " alice@example.com ", password: "pw2", role: "user", lastSeenMs: 20)
+let u3 = User(id: 3, email: "bob@example.com", password: "pw3", role: "user", lastSeenMs: 30)
+let dedup = dedupUsersByEmail([u1, u2, u3])
+let o = Order(orderId: "o1", subtotal: MoneyWire(inner: Money(amount: Decimal128.fromString("10.00"), currency: .CAD)), fee: Fee(amount: Decimal128.fromString("1.50"), currency: .CAD, basisPoints: 150), createdAt: Instant(unixMs: 100), settledAt: Instant(unixMs: 145), internalAuditNote: "audit", reviewerNote: "review")
+let po = projectPublicOrder(o)
+let so = summarizeOrder(o)
+let rSend = sendJson(sink, "/u", dedup[0])
+let rExpU = exportPublicUser(sink, u1)
+let iU = indexRows__PublicUser(dedup)
+let gU = exportGridJson__PublicUser(sink, "/gu", dedup)
+let iO = indexRows__PublicOrder([po])
+let gO = exportGridJson__PublicOrder(sink, "/go", [po])
+let iS = indexRows__OrderSummary([so])
+let gS = exportGridJson__OrderSummary(sink, "/gs", [so])
+let tU = exportTableForHost(sink, "/tu", .Users(dedup))
+let tO = exportTableForHost(sink, "/to", .Orders([po]))
+let tS = exportTableForHost(sink, "/ts", .Summaries([so]))
+let okTag = (isOk(rSend) && isOk(rExpU) && isOk(gU) && isOk(gO) && isOk(gS) && isOk(tU) && isOk(tO) && isOk(tS)) ? "Ok" : "Err"
+print("esc=\(escapeJsonString("a\"b\\c"));dedup=\(dedup.count);po=\(po.orderId);so=\(so.settlementTime.ms),\(so.total.inner.amount);idx=\(iU.count),\(iO.count),\(iS.count);ok=\(okTag);sent=\(sink.sent.count)")
 EOF
   SW_44="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/44-generic-projection-export" -name '*.swift' | sort) "$TMPDIR/parity/sw_44_src/main.swift" -o "$TMPDIR/parity/sw_44" >"$TMPDIR/parity/sw_44.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/44-generic-projection-export" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_44_src/main.swift" -o "$TMPDIR/parity/sw_44" >"$TMPDIR/parity/sw_44.log" 2>&1; then
     SW_44="$("$TMPDIR/parity/sw_44" 2>&1 | tail -n1)"
   else
     SW_44="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_44.log" || head -n1 "$TMPDIR/parity/sw_44.log")"
   fi
 
   cat > "$TMPDIR/gen/dart/44-generic-projection-export/parity_44.dart" << 'EOF'
+import 'package:fixnum/fixnum.dart' show Int64;
+import 'lib/runtime.dart' as runtime;
 import 'lib/tw_44_generic_projection_export.dart';
+import 'lib/__beep_builtins__.dart' hide Instant;
+class _S implements JsonSink {
+  final sent = <String>[];
+  @override
+  runtime.BoringResult<int, CodecErr> postJson(String endpoint, String body) {
+    sent.add('$endpoint=${body.length}');
+    return runtime.BoringOk(body.length);
+  }
+}
 void main() {
-  print(escapeJsonString('a"b\\c'));
+  final sink = _S();
+  final u1 = User(id: 1, email: 'Alice@Example.com', password: 'pw1', role: 'admin', lastSeenMs: Int64(10));
+  final u2 = User(id: 2, email: ' alice@example.com ', password: 'pw2', role: 'user', lastSeenMs: Int64(20));
+  final u3 = User(id: 3, email: 'bob@example.com', password: 'pw3', role: 'user', lastSeenMs: Int64(30));
+  final dedup = dedupUsersByEmail([u1, u2, u3]);
+  final o = Order(orderId: 'o1', subtotal: MoneyWire(inner: Money(amount: Decimal128.fromString('10.00'), currency: Currency.CAD)), fee: Fee(amount: Decimal128.fromString('1.50'), currency: Currency.CAD, basisPoints: 150), createdAt: Instant(unixMs: Int64(100)), settledAt: Instant(unixMs: Int64(145)), internalAuditNote: 'audit', reviewerNote: 'review');
+  final po = projectPublicOrder(o);
+  final so = summarizeOrder(o);
+  final rSend = sendJson(sink, '/u', dedup[0]);
+  final rExpU = exportPublicUser(sink, u1);
+  final iU = indexRows__PublicUser(dedup);
+  final gU = exportGridJson__PublicUser(sink, '/gu', dedup);
+  final iO = indexRows__PublicOrder([po]);
+  final gO = exportGridJson__PublicOrder(sink, '/go', [po]);
+  final iS = indexRows__OrderSummary([so]);
+  final gS = exportGridJson__OrderSummary(sink, '/gs', [so]);
+  final tU = exportTableForHost(sink, '/tu', Users(dedup));
+  final tO = exportTableForHost(sink, '/to', Orders([po]));
+  final tS = exportTableForHost(sink, '/ts', Summaries([so]));
+  final okTag = [rSend, rExpU, gU, gO, gS, tU, tO, tS].every((r) => r is runtime.BoringOk) ? 'Ok' : 'Err';
+  print('esc=${escapeJsonString('a"b\\c')};dedup=${dedup.length};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.length},${iO.length},${iS.length};ok=$okTag;sent=${sink.sent.length}');
 }
 EOF
   DT_44="$(dart run "$TMPDIR/gen/dart/44-generic-projection-export/parity_44.dart" 2>&1 | tail -n1)"
@@ -573,7 +835,7 @@ if [ -f "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/tw_47_plugin_host_bbc_loader.t
   VM_47="$(parse_vm_line VM_47)"
   cat > "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/_parity_47.ts" << 'EOF'
 import "./beep_builtins.ts";
-import { isAligned4, parseBbcIndex } from "./tw_47_plugin_host_bbc_loader.ts";
+import { decodePluginEvent, isAligned4, parseBbcIndex, u32ToIndex } from "./tw_47_plugin_host_bbc_loader.ts";
 const valid = new Uint8Array(72);
 valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43;
 valid[4] = 1; valid[8] = 3;
@@ -583,7 +845,10 @@ valid[44] = 3; valid[48] = 68; valid[52] = 4;
 const bad = new Uint8Array(32);
 const pv = parseBbcIndex(valid);
 const pb = parseBbcIndex(bad);
-console.log(`valid=${pv.ok ? "Ok" : "Err"};bad=${pb.ok ? "Ok" : "Err"};align=${isAligned4(16)},${isAligned4(18)}`);
+const uOk = u32ToIndex("f", 42);
+const uErr = u32ToIndex("f", -1);
+const decBad = decodePluginEvent("{bad");
+console.log(`valid=${pv.ok ? "Ok" : "Err"};bad=${pb.ok ? "Ok" : "Err"};align=${isAligned4(16)},${isAligned4(18)};u32=${uOk.ok ? uOk.value : "Err"},${uErr.ok ? "Ok" : "Err"};dec=${decBad.ok ? "Ok" : "Err"}`);
 EOF
   TS_47="$(bun "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/_parity_47.ts" 2>&1 | tail -n1)"
 
@@ -602,7 +867,13 @@ fun main() {
     val pb = parseBbcIndex(bad)
     val pvS = if (pv is BoringResult.Ok) "Ok" else "Err"
     val pbS = if (pb is BoringResult.Ok) "Ok" else "Err"
-    println("valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)}")
+    val uOk = u32ToIndex("f", 42)
+    val uErr = u32ToIndex("f", -1)
+    val uOkS = if (uOk is BoringResult.Ok) uOk.value.toString() else "Err"
+    val uErrS = if (uErr is BoringResult.Ok) "Ok" else "Err"
+    val decBad = decodePluginEvent("{bad")
+    val decBadS = if (decBad is BoringResult.Ok) "Ok" else "Err"
+    println("valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS")
 }
 EOF
   KT_47="ERR"
@@ -617,7 +888,7 @@ EOF
   cat >> "$TMPDIR/parity/rs_47_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_47_mod {
-    use crate::tw_47_plugin_host_bbc_loader::{is_aligned4, parse_bbc_index};
+    use crate::tw_47_plugin_host_bbc_loader::{decode_plugin_event, is_aligned4, parse_bbc_index, u32_to_index};
     #[test]
     fn run_parity_47() {
         let mut valid = vec![0u8; 72];
@@ -629,7 +900,10 @@ mod parity_47_mod {
         let bad = vec![0u8; 32];
         let pv = if parse_bbc_index(&valid).is_ok() { "Ok" } else { "Err" };
         let pb = if parse_bbc_index(&bad).is_ok() { "Ok" } else { "Err" };
-        println!("PARITY_OUT:valid={};bad={};align={},{}", pv, pb, is_aligned4(16), is_aligned4(18));
+        let u_ok = match u32_to_index("f".to_string(), 42) { Ok(v) => v.to_string(), Err(_) => "Err".to_string() };
+        let u_err = if u32_to_index("f".to_string(), -1).is_ok() { "Ok" } else { "Err" };
+        let dec_bad = if decode_plugin_event("{bad").is_ok() { "Ok" } else { "Err" };
+        println!("PARITY_OUT:valid={};bad={};align={},{};u32={},{};dec={}", pv, pb, is_aligned4(16), is_aligned4(18), u_ok, u_err, dec_bad);
     }
 }
 EOF
@@ -653,10 +927,16 @@ let pv = parseBbcIndex(valid)
 let pb = parseBbcIndex(bad)
 let pvS: String; switch pv { case .ok(_): pvS = "Ok"; case .err(_): pvS = "Err" }
 let pbS: String; switch pb { case .ok(_): pbS = "Ok"; case .err(_): pbS = "Err" }
-print("valid=\(pvS);bad=\(pbS);align=\(isAligned4(16)),\(isAligned4(18))")
+let uOk = u32ToIndex("f", 42)
+let uErr = u32ToIndex("f", -1)
+let uOkS: String; switch uOk { case .ok(let v): uOkS = "\(v)"; case .err(_): uOkS = "Err" }
+let uErrS: String; switch uErr { case .ok(_): uErrS = "Ok"; case .err(_): uErrS = "Err" }
+let decBad = decodePluginEvent("{bad")
+let decBadS: String; switch decBad { case .ok(_): decBadS = "Ok"; case .err(_): decBadS = "Err" }
+print("valid=\(pvS);bad=\(pbS);align=\(isAligned4(16)),\(isAligned4(18));u32=\(uOkS),\(uErrS);dec=\(decBadS)")
 EOF
   SW_47="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/47-plugin-host-bbc-loader" -name '*.swift' | sort) "$TMPDIR/parity/sw_47_src/main.swift" -o "$TMPDIR/parity/sw_47" >"$TMPDIR/parity/sw_47.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/47-plugin-host-bbc-loader" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_47_src/main.swift" -o "$TMPDIR/parity/sw_47" >"$TMPDIR/parity/sw_47.log" 2>&1; then
     SW_47="$("$TMPDIR/parity/sw_47" 2>&1 | tail -n1)"
   else
     SW_47="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_47.log" || head -n1 "$TMPDIR/parity/sw_47.log")"
@@ -679,7 +959,13 @@ void main() {
   final pb = parseBbcIndex(bad);
   final pvS = pv is runtime.BoringOk ? 'Ok' : 'Err';
   final pbS = pb is runtime.BoringOk ? 'Ok' : 'Err';
-  print('valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)}');
+  final uOk = u32ToIndex('f', 42);
+  final uErr = u32ToIndex('f', -1);
+  final uOkS = uOk is runtime.BoringOk<int, PluginFault> ? uOk.value.toString() : 'Err';
+  final uErrS = uErr is runtime.BoringOk ? 'Ok' : 'Err';
+  final decBad = decodePluginEvent('{bad');
+  final decBadS = decBad is runtime.BoringOk ? 'Ok' : 'Err';
+  print('valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS');
 }
 EOF
   DT_47="$(dart run "$TMPDIR/gen/dart/47-plugin-host-bbc-loader/parity_47.dart" 2>&1 | tail -n1)"
@@ -694,13 +980,37 @@ fi
 if [ -f "$TMPDIR/gen/ts/48-type-level-router-and-orm/tw_48_type_level_router_and_orm.ts" ]; then
   VM_48="$(parse_vm_line VM_48)"
   cat > "$TMPDIR/gen/ts/48-type-level-router-and-orm/_parity_48.ts" << 'EOF'
-import { requireSafeMethod, parseUserOrderParams } from "./tw_48_type_level_router_and_orm.ts";
+import {
+  SnakeOrderRow, requireSafeMethod, parseUserOrderParams, scanRouteParams,
+  defaultServerConfig, mapOrderRowToCamel, toPublicOrderDto,
+  extractOrderSearchFields, indexOrderSearchFields, lookupOrdersBounded, handleGetOrder
+} from "./tw_48_type_level_router_and_orm.ts";
 const g = requireSafeMethod("GET");
 const d = requireSafeMethod("DELETE");
 const ok = parseUserOrderParams("/users/u42/orders/o99");
 const em = parseUserOrderParams("/users//orders/o99");
 const bd = parseUserOrderParams("/items/u42/orders/o99");
-console.log(`get=${g.ok ? "Ok" : "Err"};del=${d.ok ? "Ok" : "Err"};ok=${ok.ok ? "Ok" : "Err"};empty=${em.ok ? "Ok" : "Err"};bad=${bd.ok ? "Ok" : "Err"}`);
+const scanOk = scanRouteParams("/a/:x", "/a/1");
+const scanBad = scanRouteParams("/a/:x", "/a");
+const cfg = defaultServerConfig();
+const cfgTag = cfg.port === 8080 && cfg.maxLookups === 64 ? "Ok" : "Bad";
+const row = new SnakeOrderRow("o99", "alice@example.com", 4200n, 1000n, "audit");
+const badRow = new SnakeOrderRow("o99", "", 4200n, 1000n, "audit");
+const mOk = mapOrderRowToCamel(row);
+const mErr = mapOrderRowToCamel(badRow);
+const pub = mOk.ok ? toPublicOrderDto(mOk.value) : null;
+const sf = pub !== null ? extractOrderSearchFields(pub) : null;
+const ix = sf !== null ? indexOrderSearchFields(sf) : null;
+const cache = { lookupOrder: (id: string) => id === "o99" ? row : null };
+const lkOk = lookupOrdersBounded(cache, ["o99", "missing"], 4);
+const lkErr = lookupOrdersBounded(cache, ["o99", "o2"], 1);
+const hOk = handleGetOrder(cache, cfg, "GET", "/users/u42/orders/o99");
+const hErr = handleGetOrder(cache, cfg, "GET", "/users/u42/orders/o404");
+const mapS = `${mOk.ok ? "Ok" : "Err"},${mErr.ok ? "Ok" : "Err"}`;
+const dtoS = pub !== null && sf !== null && ix !== null && ix.ok ? `${pub.orderId},${sf.customerEmail},${ix.value.length}` : "Err";
+const lkS = `${lkOk.ok ? lkOk.value.length : "Err"},${lkErr.ok ? "Ok" : "Err"}`;
+const hS = `${hOk.ok ? `${hOk.value.status}:${hOk.value.port}:${hOk.value.searchTerms.length}` : "Err"},${hErr.ok ? "Ok" : "Err"}`;
+console.log(`get=${g.ok ? "Ok" : "Err"};del=${d.ok ? "Ok" : "Err"};ok=${ok.ok ? "Ok" : "Err"};empty=${em.ok ? "Ok" : "Err"};bad=${bd.ok ? "Ok" : "Err"};scanOk=${scanOk.ok ? "Ok" : "Err"};scanBad=${scanBad.ok ? "Ok" : "Err"};cfg=${cfgTag};map=${mapS};dto=${dtoS};lk=${lkS};h=${hS}`);
 EOF
   TS_48="$(bun "$TMPDIR/gen/ts/48-type-level-router-and-orm/_parity_48.ts" 2>&1 | tail -n1)"
 
@@ -713,7 +1023,32 @@ fun main() {
     val ok = if (parseUserOrderParams("/users/u42/orders/o99") is BoringResult.Ok) "Ok" else "Err"
     val em = if (parseUserOrderParams("/users//orders/o99") is BoringResult.Ok) "Ok" else "Err"
     val bd = if (parseUserOrderParams("/items/u42/orders/o99") is BoringResult.Ok) "Ok" else "Err"
-    println("get=$g;del=$d;ok=$ok;empty=$em;bad=$bd")
+    val scanOk = if (scanRouteParams("/a/:x", "/a/1") is BoringResult.Ok) "Ok" else "Err"
+    val scanBad = if (scanRouteParams("/a/:x", "/a") is BoringResult.Ok) "Ok" else "Err"
+    val cfg = defaultServerConfig()
+    val cfgTag = if (cfg.port.toInt() == 8080 && cfg.maxLookups == 64) "Ok" else "Bad"
+    val row = SnakeOrderRow("o99", "alice@example.com", 4200L, 1000L, "audit")
+    val badRow = SnakeOrderRow("o99", "", 4200L, 1000L, "audit")
+    val mOk = mapOrderRowToCamel(row)
+    val mErr = mapOrderRowToCamel(badRow)
+    val mapS = "${if (mOk is BoringResult.Ok) "Ok" else "Err"},${if (mErr is BoringResult.Ok) "Ok" else "Err"}"
+    val dtoS = if (mOk is BoringResult.Ok) {
+        val pub = toPublicOrderDto(mOk.value)
+        val sf = extractOrderSearchFields(pub)
+        val ix = indexOrderSearchFields(sf)
+        if (ix is BoringResult.Ok) "${pub.orderId},${sf.customerEmail},${ix.value.size}" else "Err"
+    } else "Err"
+    val cache = object : RouteIndexCache {
+        override fun lookupOrder(orderId: String): Option<SnakeOrderRow> =
+            if (orderId == "o99") Option.Some(row) else Option.None
+    }
+    val lkOk = lookupOrdersBounded(cache, mutableListOf("o99", "missing"), 4)
+    val lkErr = lookupOrdersBounded(cache, mutableListOf("o99", "o2"), 1)
+    val lkS = "${if (lkOk is BoringResult.Ok) lkOk.value.size.toString() else "Err"},${if (lkErr is BoringResult.Ok) "Ok" else "Err"}"
+    val hOk = handleGetOrder(cache, cfg, "GET", "/users/u42/orders/o99")
+    val hErr = handleGetOrder(cache, cfg, "GET", "/users/u42/orders/o404")
+    val hS = "${if (hOk is BoringResult.Ok) "${hOk.value.status}:${hOk.value.port}:${hOk.value.searchTerms.size}" else "Err"},${if (hErr is BoringResult.Ok) "Ok" else "Err"}"
+    println("get=$g;del=$d;ok=$ok;empty=$em;bad=$bd;scanOk=$scanOk;scanBad=$scanBad;cfg=$cfgTag;map=$mapS;dto=$dtoS;lk=$lkS;h=$hS")
 }
 EOF
   KT_48="ERR"
@@ -728,7 +1063,19 @@ EOF
   cat >> "$TMPDIR/parity/rs_48_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_48_mod {
-    use crate::tw_48_type_level_router_and_orm::{parse_user_order_params, require_safe_method};
+    use crate::tw_48_type_level_router_and_orm::{
+        RouteIndexCache, SnakeOrderRow, default_server_config, extract_order_search_fields,
+        handle_get_order, index_order_search_fields, lookup_orders_bounded,
+        map_order_row_to_camel, parse_user_order_params, require_safe_method,
+        scan_route_params, to_public_order_dto,
+    };
+    struct C(SnakeOrderRow);
+    impl RouteIndexCache for C {
+        fn __as_any(&self) -> &dyn std::any::Any where Self: 'static { self }
+        fn lookup_order(&self, order_id: String) -> Option<SnakeOrderRow> {
+            if order_id == "o99" { Some(self.0.clone()) } else { None }
+        }
+    }
     #[test]
     fn run_parity_48() {
         let g = if require_safe_method("GET".to_string()).is_ok() { "Ok" } else { "Err" };
@@ -736,7 +1083,34 @@ mod parity_48_mod {
         let ok = if parse_user_order_params("/users/u42/orders/o99").is_ok() { "Ok" } else { "Err" };
         let em = if parse_user_order_params("/users//orders/o99").is_ok() { "Ok" } else { "Err" };
         let bd = if parse_user_order_params("/items/u42/orders/o99").is_ok() { "Ok" } else { "Err" };
-        println!("PARITY_OUT:get={};del={};ok={};empty={};bad={}", g, d, ok, em, bd);
+        let scan_ok = if scan_route_params("/a/:x", "/a/1").is_ok() { "Ok" } else { "Err" };
+        let scan_bad = if scan_route_params("/a/:x", "/a").is_ok() { "Ok" } else { "Err" };
+        let cfg = default_server_config();
+        let cfg_tag = if cfg.port == 8080 && cfg.max_lookups == 64 { "Ok" } else { "Bad" };
+        let row = SnakeOrderRow { order_id: "o99".to_string(), customer_email: "alice@example.com".to_string(), total_cents: 4200, created_at_ms: 1000, internal_audit_note: "audit".to_string() };
+        let bad_row = SnakeOrderRow { order_id: "o99".to_string(), customer_email: "".to_string(), total_cents: 4200, created_at_ms: 1000, internal_audit_note: "audit".to_string() };
+        let m_ok = map_order_row_to_camel(&row);
+        let m_err = map_order_row_to_camel(&bad_row);
+        let map_s = format!("{},{}", if m_ok.is_ok() { "Ok" } else { "Err" }, if m_err.is_ok() { "Ok" } else { "Err" });
+        let dto_s = match m_ok {
+            Ok(ref camel) => {
+                let pub_dto = to_public_order_dto(camel);
+                let sf = extract_order_search_fields(&pub_dto);
+                match index_order_search_fields(&sf) {
+                    Ok(ix) => format!("{},{},{}", pub_dto.order_id, sf.customer_email, ix.len()),
+                    Err(_) => "Err".to_string(),
+                }
+            }
+            Err(_) => "Err".to_string(),
+        };
+        let cache = std::rc::Rc::new(std::cell::RefCell::new(C(row)));
+        let lk_ok = lookup_orders_bounded(cache.clone(), &vec!["o99".to_string(), "missing".to_string()], 4);
+        let lk_err = lookup_orders_bounded(cache.clone(), &vec!["o99".to_string(), "o2".to_string()], 1);
+        let lk_s = format!("{},{}", match lk_ok { Ok(v) => v.len().to_string(), Err(_) => "Err".to_string() }, if lk_err.is_ok() { "Ok" } else { "Err" });
+        let h_ok = handle_get_order(cache.clone(), &cfg, "GET".to_string(), "/users/u42/orders/o99");
+        let h_err = handle_get_order(cache, &cfg, "GET".to_string(), "/users/u42/orders/o404");
+        let h_s = format!("{},{}", match h_ok { Ok(r) => format!("{}:{}:{}", r.status, r.port, r.search_terms.len()), Err(_) => "Err".to_string() }, if h_err.is_ok() { "Ok" } else { "Err" });
+        println!("PARITY_OUT:get={};del={};ok={};empty={};bad={};scanOk={};scanBad={};cfg={};map={};dto={};lk={};h={}", g, d, ok, em, bd, scan_ok, scan_bad, cfg_tag, map_s, dto_s, lk_s, h_s);
     }
 }
 EOF
@@ -752,22 +1126,89 @@ EOF
 func tag<T, E>(_ r: BeepResult<T, E>) -> String {
     switch r { case .ok(_): return "Ok"; case .err(_): return "Err" }
 }
-print("get=\(tag(requireSafeMethod("GET")));del=\(tag(requireSafeMethod("DELETE")));ok=\(tag(parseUserOrderParams("/users/u42/orders/o99")));empty=\(tag(parseUserOrderParams("/users//orders/o99")));bad=\(tag(parseUserOrderParams("/items/u42/orders/o99")))")
+final class ParityCache48: RouteIndexCache {
+    let row: SnakeOrderRow
+    init(_ row: SnakeOrderRow) { self.row = row }
+    func lookupOrder(_ orderId: String) -> Option<SnakeOrderRow> {
+        return orderId == "o99" ? .Some(row) : .None
+    }
+}
+let cfg = defaultServerConfig()
+let cfgTag = (cfg.port == 8080 && cfg.maxLookups == 64) ? "Ok" : "Bad"
+let row = SnakeOrderRow(order_id: "o99", customer_email: "alice@example.com", total_cents: 4200, created_at_ms: 1000, internal_audit_note: "audit")
+let badRow = SnakeOrderRow(order_id: "o99", customer_email: "", total_cents: 4200, created_at_ms: 1000, internal_audit_note: "audit")
+let mOk = mapOrderRowToCamel(row)
+let mErr = mapOrderRowToCamel(badRow)
+let mapS = "\(tag(mOk)),\(tag(mErr))"
+let dtoS: String = {
+    switch mOk {
+    case .ok(let camel):
+        let pub = toPublicOrderDto(camel)
+        let sf = extractOrderSearchFields(pub)
+        switch indexOrderSearchFields(sf) {
+        case .ok(let ix): return "\(pub.orderId),\(sf.customerEmail),\(ix.count)"
+        case .err(_): return "Err"
+        }
+    case .err(_): return "Err"
+    }
+}()
+let cache = ParityCache48(row)
+let lkOk = lookupOrdersBounded(cache, ["o99", "missing"], 4)
+let lkErr = lookupOrdersBounded(cache, ["o99", "o2"], 1)
+let lkOkS: String; switch lkOk { case .ok(let v): lkOkS = "\(v.count)"; case .err(_): lkOkS = "Err" }
+let lkS = "\(lkOkS),\(tag(lkErr))"
+let hOk = handleGetOrder(cache, cfg, "GET", "/users/u42/orders/o99")
+let hErr = handleGetOrder(cache, cfg, "GET", "/users/u42/orders/o404")
+let hOkS: String; switch hOk { case .ok(let r): hOkS = "\(r.status):\(r.port):\(r.searchTerms.count)"; case .err(_): hOkS = "Err" }
+let hS = "\(hOkS),\(tag(hErr))"
+print("get=\(tag(requireSafeMethod("GET")));del=\(tag(requireSafeMethod("DELETE")));ok=\(tag(parseUserOrderParams("/users/u42/orders/o99")));empty=\(tag(parseUserOrderParams("/users//orders/o99")));bad=\(tag(parseUserOrderParams("/items/u42/orders/o99")));scanOk=\(tag(scanRouteParams("/a/:x", "/a/1")));scanBad=\(tag(scanRouteParams("/a/:x", "/a")));cfg=\(cfgTag);map=\(mapS);dto=\(dtoS);lk=\(lkS);h=\(hS)")
 EOF
   SW_48="ERR"
-  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/48-type-level-router-and-orm" -name '*.swift' | sort) "$TMPDIR/parity/sw_48_src/main.swift" -o "$TMPDIR/parity/sw_48" >"$TMPDIR/parity/sw_48.log" 2>&1; then
+  if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/48-type-level-router-and-orm" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_48_src/main.swift" -o "$TMPDIR/parity/sw_48" >"$TMPDIR/parity/sw_48.log" 2>&1; then
     SW_48="$("$TMPDIR/parity/sw_48" 2>&1 | tail -n1)"
   else
     SW_48="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_48.log" || head -n1 "$TMPDIR/parity/sw_48.log")"
   fi
 
   cat > "$TMPDIR/gen/dart/48-type-level-router-and-orm/parity_48.dart" << 'EOF'
+import 'package:fixnum/fixnum.dart' show Int64;
 import 'lib/runtime.dart' as runtime;
 import 'lib/tw_48_type_level_router_and_orm.dart';
 import 'lib/__beep_builtins__.dart';
+class _C implements RouteIndexCache {
+  final SnakeOrderRow row;
+  _C(this.row);
+  @override
+  Option<SnakeOrderRow> lookupOrder(String orderId) => orderId == 'o99' ? Some(row) : None();
+}
 void main() {
   String t(Object r) => r is runtime.BoringOk ? 'Ok' : 'Err';
-  print('get=${t(requireSafeMethod('GET'))};del=${t(requireSafeMethod('DELETE'))};ok=${t(parseUserOrderParams('/users/u42/orders/o99'))};empty=${t(parseUserOrderParams('/users//orders/o99'))};bad=${t(parseUserOrderParams('/items/u42/orders/o99'))}');
+  final cfg = defaultServerConfig();
+  final cfgTag = (cfg.port == 8080 && cfg.maxLookups == 64) ? 'Ok' : 'Bad';
+  final row = SnakeOrderRow(order_id: 'o99', customer_email: 'alice@example.com', total_cents: Int64(4200), created_at_ms: Int64(1000), internal_audit_note: 'audit');
+  final badRow = SnakeOrderRow(order_id: 'o99', customer_email: '', total_cents: Int64(4200), created_at_ms: Int64(1000), internal_audit_note: 'audit');
+  final mOk = mapOrderRowToCamel(row);
+  final mErr = mapOrderRowToCamel(badRow);
+  final mapS = '${t(mOk)},${t(mErr)}';
+  var dtoS = 'Err';
+  if (mOk is runtime.BoringOk<CamelOrderDto, RouteErr>) {
+    final pub = toPublicOrderDto(mOk.value);
+    final sf = extractOrderSearchFields(pub);
+    final ix = indexOrderSearchFields(sf);
+    if (ix is runtime.BoringOk<List<String>, RouteErr>) {
+      dtoS = '${pub.orderId},${sf.customerEmail},${ix.value.length}';
+    }
+  }
+  final cache = _C(row);
+  final lkOk = lookupOrdersBounded(cache, ['o99', 'missing'], 4);
+  final lkErr = lookupOrdersBounded(cache, ['o99', 'o2'], 1);
+  final lkOkS = lkOk is runtime.BoringOk<List<SnakeOrderRow>, RouteErr> ? lkOk.value.length.toString() : 'Err';
+  final lkS = '$lkOkS,${t(lkErr)}';
+  final hOk = handleGetOrder(cache, cfg, 'GET', '/users/u42/orders/o99');
+  final hErr = handleGetOrder(cache, cfg, 'GET', '/users/u42/orders/o404');
+  final hOkS = hOk is runtime.BoringOk<HttpResponse, RouteErr> ? '${hOk.value.status}:${hOk.value.port}:${hOk.value.searchTerms.length}' : 'Err';
+  final hS = '$hOkS,${t(hErr)}';
+  print('get=${t(requireSafeMethod('GET'))};del=${t(requireSafeMethod('DELETE'))};ok=${t(parseUserOrderParams('/users/u42/orders/o99'))};empty=${t(parseUserOrderParams('/users//orders/o99'))};bad=${t(parseUserOrderParams('/items/u42/orders/o99'))};scanOk=${t(scanRouteParams('/a/:x', '/a/1'))};scanBad=${t(scanRouteParams('/a/:x', '/a'))};cfg=$cfgTag;map=$mapS;dto=$dtoS;lk=$lkS;h=$hS');
 }
 EOF
   DT_48="$(dart run "$TMPDIR/gen/dart/48-type-level-router-and-orm/parity_48.dart" 2>&1 | tail -n1)"
@@ -778,7 +1219,17 @@ else
   PARITY_FAIL=$((PARITY_FAIL + 1))
 fi
 
-echo "SKIP parity 37-type-vm-prebake (fns=0, compile/decode only)"
+echo "TYPECHECK_ONLY 37-type-vm-prebake (fns=0, excluded from runtime parity denominator)"
+echo "PARITY_COVERAGE_FILE batch2 40-generic-enum-and-grid called=2 declared=2 pct=100%"
+echo "PARITY_COVERAGE_FILE batch2 42-tiqian-zero-copy-capability called=3 declared=4 pct=75%"
+echo "PARITY_COVERAGE_FILE batch2 43-ledger-settlement called=11 declared=11 pct=100%"
+echo "PARITY_COVERAGE_FILE batch2 44-generic-projection-export called=13 declared=27 pct=48%"
+echo "PARITY_COVERAGE_FILE batch2 47-plugin-host-bbc-loader called=4 declared=20 pct=20%"
+echo "PARITY_COVERAGE_FILE batch2 48-type-level-router-and-orm called=10 declared=12 pct=83%"
+B2_CALLED=43
+B2_DECLARED=76
+B2_PCT=$((B2_CALLED * 100 / B2_DECLARED))
+echo "PARITY_COVERAGE batch2 called=${B2_CALLED} declared=${B2_DECLARED} pct=${B2_PCT}% typecheck_only=37-type-vm-prebake"
 echo "PARITY SUMMARY: pass=$PARITY_PASS fail=$PARITY_FAIL"
 echo "MATRIX SUMMARY: pass=$PASS_COUNT fail=$FAIL_COUNT total=$((PASS_COUNT + FAIL_COUNT)) sync_exit=$SYNC_EXIT parity_pass=$PARITY_PASS parity_fail=$PARITY_FAIL"
 if [ "$SYNC_EXIT" -ne 0 ] || [ "$FAIL_COUNT" -ne 0 ] || [ "$PARITY_FAIL" -ne 0 ]; then

@@ -115,29 +115,153 @@ class RustPrinterStmt {
 		w.writeln("}");
 	}
 
+	static function isInfiniteTrueCond(cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (cond.kind) {
+			case ELit(TLBool(true)): true;
+			case _: false;
+		};
+	}
+
+	static function stmtsHaveUnnestedBreak(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		for (s in stmts) {
+			if (stmtHasUnnestedBreak(s)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function exprHasUnnestedBreak(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (expr.kind) {
+			case EBlockExpr(stmts, tail):
+				stmtsHaveUnnestedBreak(stmts) || (tail != null && exprHasUnnestedBreak(tail));
+			case EExt(REBlockUnit(stmts)):
+				stmtsHaveUnnestedBreak(stmts);
+			case EExt(REMatchArm(_, arms)):
+				var found = false;
+				for (arm in arms) {
+					if (exprHasUnnestedBreak(arm.value)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case EExt(REStructEnumMatch(_, arms)):
+				var found = false;
+				for (arm in arms) {
+					if (exprHasUnnestedBreak(arm.value)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case EExt(REIfExpr(cond, thenExpr, elseExpr)):
+				exprHasUnnestedBreak(cond) || exprHasUnnestedBreak(thenExpr) || exprHasUnnestedBreak(elseExpr);
+			case _: false;
+		};
+	}
+
+	static function stmtHasUnnestedBreak(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (stmt) {
+			case SBreak(_): true;
+			case SExpr(e, _): exprHasUnnestedBreak(e);
+			case SBlock(stmts, _): stmtsHaveUnnestedBreak(stmts);
+			case SIf(_, thenBody, elseBody, _):
+				stmtsHaveUnnestedBreak(thenBody) || (elseBody != null && stmtsHaveUnnestedBreak(elseBody));
+			case SSwitch(_, arms, defaultArm, _):
+				var found = false;
+				for (arm in arms) {
+					if (stmtsHaveUnnestedBreak(arm.body)) {
+						found = true;
+						break;
+					}
+				}
+				if (!found && defaultArm != null) {
+					found = stmtsHaveUnnestedBreak(defaultArm);
+				}
+				found;
+			case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+				stmtsHaveUnnestedBreak(tryBody) || stmtsHaveUnnestedBreak(catchBody) || (finallyBody != null && stmtsHaveUnnestedBreak(finallyBody));
+			case SWhile(_, _, _) | SDoWhile(_, _, _) | SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _):
+				false;
+			case SExt(RSLetElse(_, _, elseBody)):
+				stmtsHaveUnnestedBreak(elseBody);
+			case _: false;
+		};
+	}
+
+	static function stmtsAlwaysDiverge(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		for (s in stmts) {
+			if (stmtAlwaysDiverges(s)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function switchHasWildcardArm(arms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		for (arm in arms) {
+			switch (arm.pattern) {
+				case PWildcard | PBind(_, _):
+					return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
 	static function stmtAlwaysDiverges(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (stmt) {
 			case SReturn(_, _) | SThrow(_, _): true;
 			case SExpr(e, _): exprAlwaysDiverges(e);
-			case SBlock(stmts, _) if (stmts.length > 0): stmtAlwaysDiverges(stmts[stmts.length - 1]);
+			case SBlock(stmts, _): stmtsAlwaysDiverge(stmts);
+			case SWhile(cond, body, _) if (isInfiniteTrueCond(cond) && !stmtsHaveUnnestedBreak(body)): true;
+			case SExt(RSLoop(body)) if (!stmtsHaveUnnestedBreak(body)): true;
 			case SIf(_, thenBody, elseBody, _) if (thenBody.length > 0 && elseBody != null && elseBody.length > 0):
-				stmtAlwaysDiverges(thenBody[thenBody.length - 1]) && stmtAlwaysDiverges(elseBody[elseBody.length - 1]);
+				stmtsAlwaysDiverge(thenBody) && stmtsAlwaysDiverge(elseBody);
+			case SSwitch(_, arms, defaultArm, _) if (arms.length > 0 && ((defaultArm != null && defaultArm.length > 0) || switchHasWildcardArm(arms))):
+				var all = (defaultArm != null && defaultArm.length > 0) ? stmtsAlwaysDiverge(defaultArm) : true;
+				if (all) {
+					for (arm in arms) {
+						if (arm.body.length == 0 || !stmtsAlwaysDiverge(arm.body)) {
+							all = false;
+							break;
+						}
+					}
+				}
+				all;
+			case _: false;
+		};
+	}
+
+	public static function exprProducesResult(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		if (expr.ty != null && switch (expr.ty) {
+			case TTyResult(_, _): true;
+			case _: false;
+		}) {
+			return true;
+		}
+		return switch (expr.kind) {
+			case EBlockExpr(_, tail) if (tail != null):
+				exprProducesResult(tail);
+			case EBlockExpr(stmts, null) if (stmts.length > 0):
+				switch (stmts[stmts.length - 1]) {
+					case SExpr(e, _): exprProducesResult(e);
+					case SReturn(rv, _) if (rv != null): exprProducesResult(rv);
+					case _: false;
+				}
 			case _: false;
 		};
 	}
 
 	static function exprAlwaysDiverges(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (expr.kind) {
+			case ECall(TCTStaticMethod("Process" | "Sys", "exit"), _): true;
+			case EExt(REPathCall(segs, _)) if (segs.length >= 2 && segs[segs.length - 1] == "exit" && (segs[segs.length - 2] == "Process" || segs[segs.length - 2] == "Sys")): true;
 			case EBlockExpr(stmts, tail):
-				if (tail != null) {
-					exprAlwaysDiverges(tail);
-				} else if (stmts.length > 0) {
-					stmtAlwaysDiverges(stmts[stmts.length - 1]);
-				} else {
-					false;
-				}
-			case EExt(REBlockUnit(stmts)) if (stmts.length > 0):
-				stmtAlwaysDiverges(stmts[stmts.length - 1]);
+				stmtsAlwaysDiverge(stmts) || (tail != null && exprAlwaysDiverges(tail));
+			case EExt(REBlockUnit(stmts)):
+				stmtsAlwaysDiverge(stmts);
 			case EExt(REMatchArm(_, arms)) if (arms.length > 0):
 				var all = true;
 				for (arm in arms) {
@@ -156,6 +280,8 @@ class RustPrinterStmt {
 					}
 				}
 				all;
+			case EExt(REIfExpr(_, thenExpr, elseExpr)):
+				exprAlwaysDiverges(thenExpr) && exprAlwaysDiverges(elseExpr);
 			case _: false;
 		};
 	}
@@ -262,9 +388,9 @@ class RustPrinterStmt {
 							&& !stmtsMayMentionIdent(stmts, i + 1, isSomeIdent)
 							&& (elseBranch == null || !stmtsMayMentionIdent(elseBranch, 0, isSomeIdent));
 						var isMutRefOpt = ctx.borrowedMutParams.exists(isSomeIdent)
-							&& stmtsMutateIdent(thenBranch, isSomeIdent);
+							&& stmtsMutateIdent(thenBranch, isSomeIdent, ctx.mutSelfMethods);
 						var rhs = isMutRefOpt ? isSomeIdent : (canMove ? isSomeIdent : (isSomeIdent + ".clone()"));
-						var mutKw = (!isMutRefOpt && stmtsMutateIdent(thenBranch, isSomeIdent)) ? "mut " : "";
+						var mutKw = (!isMutRefOpt && stmtsMutateIdent(thenBranch, isSomeIdent, ctx.mutSelfMethods)) ? "mut " : "";
 						w.write("if let Some(" + mutKw + isSomeIdent + ") = " + rhs + " ");
 						var savedOpt = RustPrinterExpr.shadowBorrowedParams(ctx, [isSomeIdent]);
 						var addedOpt = RustPrinterExpr.pushNarrowedOptions(ctx, [isSomeIdent]);
@@ -286,7 +412,7 @@ class RustPrinterStmt {
 							&& !stmtsMayMentionIdent(stmts, i + 1, isNoneIdent)
 							&& !stmtsMayMentionIdent(thenBranch, 0, isNoneIdent);
 						var rhs = canMove ? isNoneIdent : (isNoneIdent + ".clone()");
-						var mutKw = stmtsMutateIdent(elseBranch, isNoneIdent) ? "mut " : "";
+						var mutKw = stmtsMutateIdent(elseBranch, isNoneIdent, ctx.mutSelfMethods) ? "mut " : "";
 						w.write("if " + RustPrinterExpr.printCondExpr(ctx, cond) + " ");
 						printBlock(ctx, w, thenBranch);
 						w.write(" else if let Some(" + mutKw + isNoneIdent + ") = " + rhs + " ");
@@ -432,6 +558,9 @@ class RustPrinterStmt {
 					}
 				case _:
 					printStmt(ctx, w, stmt, allowTail && i == stmts.length - 1);
+					if (stmtAlwaysDiverges(stmt)) {
+						break;
+					}
 			}
 			i = i + 1;
 		}
@@ -642,6 +771,19 @@ class RustPrinterStmt {
 					}
 				}
 				var initStr = effectiveInit == null ? "" : " = " + RustPrinterExpr.printRootExpr(ctx, effectiveInit);
+				if (effectiveTy != null && effectiveInit != null) {
+					var targetIsUnion = switch (effectiveTy) {
+						case TTyNamed(_, tn, _): tn == "Union" || ctx.unionTypeAliases.exists(tn);
+						case _: false;
+					};
+					var initIsString = effectiveInit.ty != null && switch (effectiveInit.ty) {
+						case TTyScalar(TSString): true;
+						case _: false;
+					};
+					if (targetIsUnion && initIsString && !StringTools.endsWith(initStr, ".into()")) {
+						initStr = initStr + ".into()";
+					}
+				}
 				if (effectiveTy != null && (switch (effectiveTy) { case TTyScalar(TSString): true; case _: false; }) && effectiveInit != null) {
 					switch (effectiveInit.kind) {
 						case EBlockExpr([SLocal("this_val", tvTy, _, _, _)], {kind: EIdent("this_val")}) if (tvTy != null && switch (tvTy) { case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true; case _: false; }):
@@ -696,10 +838,11 @@ class RustPrinterStmt {
 				)) {
 					initStr = " = (" + initStr.substr(3) + ") as i32";
 				}
-				var tyStr = if (effectiveTy == null || (init != null && !isInitNone && StringTools.startsWith(name, "_boring_subj_") && StringTools.startsWith(initStr, " = crate::runtime::"))) {
+				var rawTyStr = effectiveTy != null ? RustPrinterType.printType(effectiveTy) : "";
+				var tyStr = if (effectiveTy == null || rawTyStr == "Option" || rawTyStr == "Result" || (init != null && !isInitNone && StringTools.startsWith(name, "_boring_subj_") && StringTools.startsWith(initStr, " = crate::runtime::"))) {
 					"";
 				} else {
-					": " + RustPrinterType.printType(effectiveTy);
+					": " + rawTyStr;
 				};
 				var isBorrowedStrLocal = (effectiveTy != null && switch (effectiveTy) {
 					case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
@@ -899,7 +1042,12 @@ class RustPrinterStmt {
 					} else if (isMatchTail) {
 						w.writeln(exprStr);
 					} else {
-						w.writeln(exprStr + ";");
+						var isDiscardedResult = !exprAlwaysDiverges(expr) && exprProducesResult(expr);
+						if (isDiscardedResult) {
+							w.writeln("let _ = " + exprStr + ";");
+						} else {
+							w.writeln(exprStr + ";");
+						}
 					}
 				}
 
@@ -907,7 +1055,8 @@ class RustPrinterStmt {
 				var isSomeIdent = extractOptionCheckIdent(cond, "is_some");
 				var isNoneIdent = extractOptionCheckIdent(cond, "is_none");
 				if (isSomeIdent != null) {
-					w.write("if let Some(" + isSomeIdent + ") = " + isSomeIdent + ".clone() ");
+					var mutKw = stmtsMutateIdent(thenBranch, isSomeIdent, ctx.mutSelfMethods) ? "mut " : "";
+					w.write("if let Some(" + mutKw + isSomeIdent + ") = " + isSomeIdent + ".clone() ");
 					printBlock(ctx, w, thenBranch);
 					if (elseBranch != null) {
 						w.write(" else ");
@@ -915,9 +1064,10 @@ class RustPrinterStmt {
 					}
 					w.newline();
 				} else if (isNoneIdent != null && elseBranch != null) {
+					var mutKw = stmtsMutateIdent(elseBranch, isNoneIdent, ctx.mutSelfMethods) ? "mut " : "";
 					w.write("if " + RustPrinterExpr.printCondExpr(ctx, cond) + " ");
 					printBlock(ctx, w, thenBranch);
-					w.write(" else if let Some(" + isNoneIdent + ") = " + isNoneIdent + ".clone() ");
+					w.write(" else if let Some(" + mutKw + isNoneIdent + ") = " + isNoneIdent + ".clone() ");
 					printBlock(ctx, w, elseBranch);
 					w.newline();
 				} else {
@@ -1136,7 +1286,10 @@ class RustPrinterStmt {
 							case _:
 						}
 					}
+					var prevInRet = ctx.inReturnValue;
+					ctx.inReturnValue = true;
 					var retStr = RustPrinterExpr.printReturnExpr(ctx, effectiveVal);
+					ctx.inReturnValue = prevInRet;
 					ctx.hoistedStaticReads = prevHoists;
 					w.writeln("return " + retStr + ";");
 				}
@@ -2550,7 +2703,7 @@ class RustPrinterStmt {
 			decls.push("let " + v + " = crate::boring_rt::Utf16View::new(&(" + id + "));");
 		}
 		if (decls.length == 0) {
-			w.write("while " + origCondStr + " ");
+			w.write(origCondStr == "true" ? "loop " : ("while " + origCondStr + " "));
 			printBlock(ctx, w, body);
 			w.newline();
 			return;
@@ -2563,7 +2716,7 @@ class RustPrinterStmt {
 		w.writeln("{");
 		w.indent();
 		for (d in decls) w.writeln(d);
-		w.write("while " + cStr + " ");
+		w.write(cStr == "true" ? "loop " : ("while " + cStr + " "));
 		printBlock(ctx, w, newBody);
 		w.newline();
 		w.dedent();
@@ -3709,41 +3862,41 @@ class RustPrinterStmt {
 		};
 	}
 
-	public static function stmtsMutateIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+	public static function stmtsMutateIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, ?mutSelfMap:Map<String, Bool>):Bool {
 		for (s in stmts) {
-			if (stmtMutatesIdent(s, name)) return true;
+			if (stmtMutatesIdent(s, name, mutSelfMap)) return true;
 		}
 		return false;
 	}
 
-	public static function stmtMutatesIdent(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	public static function stmtMutatesIdent(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String, ?mutSelfMap:Map<String, Bool>):Bool {
 		return switch (stmt) {
 			case SAssign(t, _, v, _):
-				RustPrinterExpr.isRootIdent(t, name) || RustPrinterExpr.exprMutatesIdent(v, name);
+				RustPrinterExpr.isRootIdent(t, name) || RustPrinterExpr.exprMutatesIdent(v, name, mutSelfMap);
 			case SExt(RSMutAssign(t, v)):
-				RustPrinterExpr.isRootIdent(t, name) || RustPrinterExpr.exprMutatesIdent(v, name);
-			case SExpr(e, _): RustPrinterExpr.exprMutatesIdent(e, name);
-			case SLocal(_, _, _, init, _): init != null && RustPrinterExpr.exprMutatesIdent(init, name);
-			case SReturn(v, _): v != null && RustPrinterExpr.exprMutatesIdent(v, name);
+				RustPrinterExpr.isRootIdent(t, name) || RustPrinterExpr.exprMutatesIdent(v, name, mutSelfMap);
+			case SExpr(e, _): RustPrinterExpr.exprMutatesIdent(e, name, mutSelfMap);
+			case SLocal(_, _, _, init, _): init != null && RustPrinterExpr.exprMutatesIdent(init, name, mutSelfMap);
+			case SReturn(v, _): v != null && RustPrinterExpr.exprMutatesIdent(v, name, mutSelfMap);
 			case SIf(c, tb, eb, _):
-				RustPrinterExpr.exprMutatesIdent(c, name) || stmtsMutateIdent(tb, name) || (eb != null && stmtsMutateIdent(eb, name));
-			case SWhile(c, b, _): RustPrinterExpr.exprMutatesIdent(c, name) || stmtsMutateIdent(b, name);
-			case SDoWhile(b, c, _): stmtsMutateIdent(b, name) || RustPrinterExpr.exprMutatesIdent(c, name);
-			case SForIter(_, iter, b, _): RustPrinterExpr.exprMutatesIdent(iter, name) || stmtsMutateIdent(b, name);
+				RustPrinterExpr.exprMutatesIdent(c, name, mutSelfMap) || stmtsMutateIdent(tb, name, mutSelfMap) || (eb != null && stmtsMutateIdent(eb, name, mutSelfMap));
+			case SWhile(c, b, _): RustPrinterExpr.exprMutatesIdent(c, name, mutSelfMap) || stmtsMutateIdent(b, name, mutSelfMap);
+			case SDoWhile(b, c, _): stmtsMutateIdent(b, name, mutSelfMap) || RustPrinterExpr.exprMutatesIdent(c, name, mutSelfMap);
+			case SForIter(_, iter, b, _): RustPrinterExpr.exprMutatesIdent(iter, name, mutSelfMap) || stmtsMutateIdent(b, name, mutSelfMap);
 			case SForRange(_, st, en, _, b, _):
-				RustPrinterExpr.exprMutatesIdent(st, name) || RustPrinterExpr.exprMutatesIdent(en, name) || stmtsMutateIdent(b, name);
-			case SBlock(b, _): stmtsMutateIdent(b, name);
+				RustPrinterExpr.exprMutatesIdent(st, name, mutSelfMap) || RustPrinterExpr.exprMutatesIdent(en, name, mutSelfMap) || stmtsMutateIdent(b, name, mutSelfMap);
+			case SBlock(b, _): stmtsMutateIdent(b, name, mutSelfMap);
 			case SSwitch(subj, arms, def, _):
-				if (RustPrinterExpr.exprMutatesIdent(subj, name)) return true;
+				if (RustPrinterExpr.exprMutatesIdent(subj, name, mutSelfMap)) return true;
 				for (a in arms) {
-					if (a.guard != null && RustPrinterExpr.exprMutatesIdent(a.guard, name)) return true;
-					if (stmtsMutateIdent(a.body, name)) return true;
+					if (a.guard != null && RustPrinterExpr.exprMutatesIdent(a.guard, name, mutSelfMap)) return true;
+					if (stmtsMutateIdent(a.body, name, mutSelfMap)) return true;
 				}
-				def != null && stmtsMutateIdent(def, name);
-			case SExt(RSLetElse(_, init, eb)): RustPrinterExpr.exprMutatesIdent(init, name) || stmtsMutateIdent(eb, name);
-			case SExt(RSLoop(b)): stmtsMutateIdent(b, name);
-			case SExt(RSMatchArmBlock(_, g, b)): (g != null && RustPrinterExpr.exprMutatesIdent(g, name)) || stmtsMutateIdent(b, name);
-			case SExt(RSExprTail(e)): RustPrinterExpr.exprMutatesIdent(e, name);
+				def != null && stmtsMutateIdent(def, name, mutSelfMap);
+			case SExt(RSLetElse(_, init, eb)): RustPrinterExpr.exprMutatesIdent(init, name, mutSelfMap) || stmtsMutateIdent(eb, name, mutSelfMap);
+			case SExt(RSLoop(b)): stmtsMutateIdent(b, name, mutSelfMap);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && RustPrinterExpr.exprMutatesIdent(g, name, mutSelfMap)) || stmtsMutateIdent(b, name, mutSelfMap);
+			case SExt(RSExprTail(e)): RustPrinterExpr.exprMutatesIdent(e, name, mutSelfMap);
 			case _: false;
 		};
 	}

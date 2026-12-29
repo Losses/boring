@@ -671,6 +671,9 @@ class RustPrinterExpr {
 				var __callOut = switch (target) {
 					case TCTFreeFunc(name, moduleName):
 						if (name == "Some" && (moduleName == null || moduleName == "") && args.length == 1) {
+							if (isUnreachableCall(args[0]) || argStrs[0] == "unreachable!()" || StringTools.startsWith(argStrs[0], "panic!(")) {
+								return argStrs[0];
+							}
 							var doubleOptBlock = switch (args[0].kind) {
 								case EBlockExpr(bStmts, null) if (bStmts.length > 1):
 									switch (bStmts[bStmts.length - 1]) {
@@ -1457,9 +1460,29 @@ class RustPrinterExpr {
 						];
 						var closureJoined = closureArgStrs.join(", ");
 						var cStr = printExpr(ctx, callee, PSCallee, POPostfix, null);
-						switch (callee.kind) {
-							case EField(_, _) | EExt(REBorrowCall(_, _)): "(" + cStr + ")(" + closureJoined + ")";
-							case _: cStr + "(" + closureJoined + ")";
+						var isOptRcFn = callee.ty != null && switch (callee.ty) {
+							case TTyNullable(TTyExt(RTRcRefCell(_))): true;
+							case TTyExt(RTRef(_, _, TTyNullable(TTyExt(RTRcRefCell(_))))): true;
+							case _: false;
+						};
+						var isRcFn = callee.ty != null && switch (callee.ty) {
+							case TTyExt(RTRcRefCell(_)): true;
+							case TTyExt(RTRef(_, _, TTyExt(RTRcRefCell(_)))): true;
+							case _: false;
+						};
+						var isAlreadyGuard = switch (callee.kind) {
+							case EIdent(id) if (StringTools.startsWith(id, "__fn_guard")): true;
+							case _: false;
+						};
+						if (isOptRcFn) {
+							"if let Some(__cb) = (" + cStr + ").as_ref() { (__cb.borrow_mut())(" + closureJoined + "); }";
+						} else if (isRcFn && !isAlreadyGuard) {
+							"(" + cStr + ").borrow_mut()(" + closureJoined + ")";
+						} else {
+							switch (callee.kind) {
+								case EField(_, _) | EExt(REBorrowCall(_, _)): "(" + cStr + ")(" + closureJoined + ")";
+								case _: cStr + "(" + closureJoined + ")";
+							}
 						}
 					case TCTNew(typeName, typeArgs):
 						var qualNew = switch (typeName) {
@@ -1496,7 +1519,11 @@ class RustPrinterExpr {
 					for (wb in optWbVars) {
 						pre.push("let mut " + wb.tmp + " = Some(" + wb.exprStr + ".clone());");
 						if (wb.outerLhs != null) {
-							post.push("if let Some(__wb_v) = " + wb.tmp + " { *" + wb.outerLhs + " = Some(__wb_v.clone()); " + wb.lhsStr + " = __wb_v; }");
+							if (ctx.inReturnValue) {
+								post.push("if let Some(__wb_v) = " + wb.tmp + " { *" + wb.outerLhs + " = Some(__wb_v); }");
+							} else {
+								post.push("if let Some(__wb_v) = " + wb.tmp + " { *" + wb.outerLhs + " = Some(__wb_v.clone()); " + wb.lhsStr + " = __wb_v; }");
+							}
 						} else {
 							post.push("if let Some(__wb_v) = " + wb.tmp + " { " + wb.lhsStr + " = __wb_v; }");
 						}
@@ -1767,6 +1794,18 @@ class RustPrinterExpr {
 			case ECond(cond, thenExpr, elseExpr):
 				printIfExpr(ctx, cond, thenExpr, elseExpr);
 			case ECast(inner, targetType, _castKind):
+				var isVoidInner = inner.ty != null && switch (inner.ty) {
+					case TTyScalar(TSVoid | TSUnit): true;
+					case _: false;
+				};
+				if (isVoidInner) {
+					switch (targetType) {
+						case TTyNamed(_, tName, []) if (tName != "String" && tName != "bool" && tName != "usize"):
+							var vStr = printRootExpr(ctx, inner);
+							return "match " + tName + "::__create_enum(" + vStr + ".clone()) { Some(__v) => __v, None => panic!(\"invalid enum value: {}\", " + vStr + ") }";
+						case _:
+					}
+				}
 				switch (targetType) {
 					case TTyArray(_, true):
 						var arcInnerStr = printRootExpr(ctx, inner);
@@ -1838,7 +1877,7 @@ class RustPrinterExpr {
 						sig + " -> " + RustPrinterType.printType(retType) + " " + printInlineBlock(ctx, stmts);
 				}
 			case EBlockExpr(stmts, tail):
-				printBlockExpr(ctx, stmts, tail);
+				printBlockExpr(ctx, stmts, tail, expr.ty);
 			case EExt(ext):
 				printExprExt(ctx, ext, expr.ty);
 		};
@@ -2046,7 +2085,11 @@ class RustPrinterExpr {
 				var pParts:Array<String> = [];
 				for (p in params) {
 					var prefix = p.isMutable ? "mut " : "";
-					pParts.push(prefix + p.name + ": " + RustPrinterType.printType(p.ty));
+					var pTyStr = switch (p.ty) {
+						case TTyScalar(TSVoid | TSUnit): "String";
+						case _: RustPrinterType.printType(p.ty);
+					};
+					pParts.push(prefix + p.name + ": " + pTyStr);
 				}
 				var sig = "move |" + pParts.join(", ") + "|";
 				if (retType != null) {
@@ -2057,7 +2100,11 @@ class RustPrinterExpr {
 				var pParts:Array<String> = [];
 				for (p in params) {
 					var prefix = p.isMutable ? "mut " : "";
-					pParts.push(prefix + p.name + ": " + RustPrinterType.printType(p.ty));
+					var pTyStr = switch (p.ty) {
+						case TTyScalar(TSVoid | TSUnit): "String";
+						case _: RustPrinterType.printType(p.ty);
+					};
+					pParts.push(prefix + p.name + ": " + pTyStr);
 				}
 				var sig = "|" + pParts.join(", ") + "|";
 				if (retType != null) {
@@ -2420,6 +2467,21 @@ class RustPrinterExpr {
 							var isOpt = !ctx.boxedFieldNullable.exists(bKey) || ctx.boxedFieldNullable.get(bKey);
 							vStr = isOpt ? ("match " + vStr + " { Some(__v) => Some(Box::new(__v)), None => None }") : ("Box::new(" + vStr + ")");
 						}
+					} else if (ctx.enumBoxedFields.exists(typeName) && alreadyBoxed) {
+						var eNullMap = ctx.enumBoxedFieldNullable.exists(typeName) ? ctx.enumBoxedFieldNullable.get(typeName) : null;
+						var escF = RustImports.escapeFieldName(f.name);
+						var isOpt = eNullMap != null && ((eNullMap.exists(f.name) && eNullMap.get(f.name)) || (eNullMap.exists(escF) && eNullMap.get(escF)));
+						if (isOpt) {
+							switch (f.value.kind) {
+								case EExt(REBoxNew(inner)):
+									var innerIsOpt = inner.ty != null && switch (inner.ty) { case TTyNullable(_): true; case _: false; };
+									var innerStr = printRootExpr(ctx, inner);
+									if (!innerIsOpt && innerStr != "None" && innerStr != "None.clone()" && !StringTools.startsWith(innerStr, "Some(")) {
+										vStr = "std::boxed::Box::new(Some(" + innerStr + "))";
+									}
+								case _:
+							}
+						}
 					} else if (ctx.enumBoxedFields.exists(typeName) && !alreadyBoxed) {
 						var ebm = ctx.enumBoxedFields.get(typeName);
 						var escF = RustImports.escapeFieldName(f.name);
@@ -2456,6 +2518,32 @@ class RustPrinterExpr {
 				if (pFields != null) {
 					for (pf in pFields) {
 						parts.push(pf + ": std::marker::PhantomData");
+					}
+				}
+				var effStructName = typeName == "Self" ? ctx.currentStructName : typeName;
+				if (spread == null && ctx.structFieldTypes.exists(effStructName)) {
+					var sfMap = ctx.structFieldTypes.get(effStructName);
+					var presentFields = new Map<String, Bool>();
+					for (f in fields) {
+						presentFields.set(f.name, true);
+						presentFields.set(RustImports.escapeFieldName(f.name), true);
+					}
+					for (declField in sfMap.keys()) {
+						var escDecl = RustImports.escapeFieldName(declField);
+						if (!presentFields.exists(declField) && !presentFields.exists(escDecl)) {
+							var declFTy = sfMap.get(declField);
+							var defaultExpr:Null<String> = switch (declFTy) {
+								case TTyNullable(_): "None";
+								case TTyScalar(TSBool): "false";
+								case TTyArray(_): "vec![]";
+								case _: null;
+							};
+							if (defaultExpr != null) {
+								parts.push(escDecl + ": " + defaultExpr);
+								presentFields.set(declField, true);
+								presentFields.set(escDecl, true);
+							}
+						}
 					}
 				}
 				if (spread != null) {
@@ -2675,7 +2763,47 @@ class RustPrinterExpr {
 					case EExt(RERef(_, _)): true;
 					case _: false;
 				};
+				var nonWildExhaustive = false;
+				if (arms.length > 1) {
+					var nwEnum = "";
+					var nwSeen = new Map<String, Bool>();
+					var nwCount = 0;
+					var nwCanCheck = true;
+					var nwHasWild = false;
+					for (arm in arms) {
+						if (arm.isWildcard) {
+							nwHasWild = true;
+							continue;
+						}
+						if (arm.enumName == "" || arm.variantName == "") {
+							nwCanCheck = false;
+							break;
+						}
+						if (nwEnum == "") nwEnum = arm.enumName;
+						else if (nwEnum != arm.enumName) {
+							nwCanCheck = false;
+							break;
+						}
+						if (!nwSeen.exists(arm.variantName)) {
+							nwSeen.set(arm.variantName, true);
+							nwCount = nwCount + 1;
+						}
+					}
+					if (nwCanCheck && nwHasWild && nwEnum != "") {
+						var nwTotal = ctx.enumVariantCounts.get(nwEnum);
+						if (nwTotal != null && nwCount >= nwTotal) {
+							nonWildExhaustive = true;
+						}
+					}
+				}
 				for (arm in arms) {
+					if (arm.isWildcard && nonWildExhaustive) {
+						var isDefaultArm = switch (arm.value.kind) {
+							case EExt(REPathCall(["Default", "default"], [])): true;
+							case _: false;
+						};
+						if (isDefaultArm) continue;
+					}
 					var unboxStmts:Array<String> = [];
 					var patStr = if (arm.isWildcard) {
 						"_";
@@ -2737,24 +2865,34 @@ class RustPrinterExpr {
 						}
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
 					};
-					var armValStr = printRootExpr(ctx, arm.value);
+					var armValStr = if (isUnitMatch) {
+						switch (arm.value.kind) {
+							case EBlockExpr(bStmts, bTail):
+								printBlockExpr(ctx, bStmts, bTail, CoreAst.unitType());
+							case _:
+								printRootExpr(ctx, arm.value);
+						}
+					} else {
+						printRootExpr(ctx, arm.value);
+					};
 					if (arm.enumName != "" && armValStr.indexOf(arm.enumName + "::First { value: __p, .. } => __p, _ => unreachable!()") >= 0 && arm.variantName == "Second") {
 						patStr = arm.enumName + "::First { value: payload, .. } | " + patStr;
 						armValStr = ~/match [^;]+First \{ value: __p, \.\. \} => __p, _ => unreachable!\(\) \};\s*/.replace(armValStr, "");
 					}
 					if (isUnitMatch) {
+						var armIsResult = arm.value.ty != null && switch (arm.value.ty) { case TTyResult(_, _): true; case _: false; };
 						var stripped = StringTools.trim(armValStr);
 						if (StringTools.startsWith(stripped, "{") && StringTools.endsWith(stripped, "}")) {
 							var inner = StringTools.trim(stripped.substr(1, stripped.length - 2));
 							if (inner == "None" || inner == "Option::None") {
 								armValStr = "{}";
 							} else if (inner.length > 0 && !StringTools.endsWith(inner, ";")) {
-								armValStr = "{ " + inner + "; }";
+								armValStr = armIsResult ? ("{ let _ = " + inner + "; }") : ("{ " + inner + "; }");
 							}
 						} else if (stripped == "None" || stripped == "Option::None") {
 							armValStr = "{}";
 						} else if (stripped.length > 0 && !StringTools.endsWith(stripped, ";") && !StringTools.endsWith(stripped, "}")) {
-							armValStr = "{ " + stripped + "; }";
+							armValStr = armIsResult ? ("{ let _ = " + stripped + "; }") : ("{ " + stripped + "; }");
 						}
 					}
 					if (unboxStmts.length > 0) {
@@ -2787,9 +2925,38 @@ class RustPrinterExpr {
 					};
 					if (!armReturns) { allArmsReturn = false; break; }
 				}
-				if (!hasWildcard && ((hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
+				var isExhaustiveEnumMatch = false;
+				if (!hasWildcard && arms.length > 0) {
+					var mEnumName = "";
+					var seenVars = new Map<String, Bool>();
+					var seenCount = 0;
+					var canCheck = true;
+					for (arm in arms) {
+						if (arm.enumName == "" || arm.variantName == "") {
+							canCheck = false;
+							break;
+						}
+						if (mEnumName == "") {
+							mEnumName = arm.enumName;
+						} else if (mEnumName != arm.enumName) {
+							canCheck = false;
+							break;
+						}
+						if (!seenVars.exists(arm.variantName)) {
+							seenVars.set(arm.variantName, true);
+							seenCount = seenCount + 1;
+						}
+					}
+					if (canCheck && mEnumName != "") {
+						var totalVars = ctx.enumVariantCounts.get(mEnumName);
+						if (totalVars != null && seenCount >= totalVars) {
+							isExhaustiveEnumMatch = true;
+						}
+					}
+				}
+				if (!hasWildcard && !isExhaustiveEnumMatch && ((hasOkOrSome && !hasErrOrNone) || (hasErrOrNone && !hasOkOrSome))) {
 					parts.push(allArmsReturn ? "_ => unreachable!()" : "_ => {}");
-				} else if (isUnitMatch && !hasWildcard && !hasOkOrSome && !hasErrOrNone) {
+				} else if (isUnitMatch && !hasWildcard && !isExhaustiveEnumMatch && !hasOkOrSome && !hasErrOrNone) {
 					parts.push(allArmsReturn ? "_ => unreachable!()" : "_ => {}");
 				}
 				var subjStr = printCondExpr(ctx, subject);
@@ -2851,6 +3018,15 @@ class RustPrinterExpr {
 					case ELit(TLString(_)): true;
 					case _: false;
 				}
+			case POr(patterns):
+				var anyStr = false;
+				for (p in patterns) {
+					if (patternIsStringLit(p)) {
+						anyStr = true;
+						break;
+					}
+				}
+				anyStr;
 			case _: false;
 		};
 	}
@@ -3214,7 +3390,8 @@ class RustPrinterExpr {
 
 	static function printBlockExpr(ctx:RustPrintContext, 
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
-		tail:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>
+		tail:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		?blockTy:TType<RustTyExt>
 	):String {
 		if (stmts.length == 0 && tail == null) {
 			return "{}";
@@ -3258,9 +3435,13 @@ class RustPrinterExpr {
 				case SBlock(innerStmts, innerSpan):
 					CoreAst.mkExpr(EBlockExpr(innerStmts, null), null, innerSpan);
 				case SReturn(retVal, _) if (retVal != null && stmts.length > 1 && switch (retVal.kind) {
-					case ECall(TCTStaticMethod("Result", "Err") | TCTStaticMethod("", "Err"), _): false;
-					case EExt(REPathCall(["Err"] | ["Result", "Err"], _)): false;
-					case _: true;
+					case ECall(TCTFreeFunc("Err" | "Ok", _), _): false;
+					case ECall(TCTStaticMethod("Result", "Err" | "Ok") | TCTStaticMethod("", "Err" | "Ok"), _): false;
+					case EExt(REPathCall(["Err"] | ["Result", "Err"] | ["Ok"] | ["Result", "Ok"], _)): false;
+					case _:
+						var blockIsResult = blockTy != null && switch (blockTy) { case TTyResult(_, _): true; case _: false; };
+						var retIsResult = retVal.ty != null && switch (retVal.ty) { case TTyResult(_, _): true; case _: false; };
+						!(blockTy != null && !blockIsResult && retIsResult);
 				}):
 					retVal;
 				case _: null;
@@ -3270,8 +3451,18 @@ class RustPrinterExpr {
 				var w = new SourceWriter("    ");
 				w.writeln("{");
 				w.indent();
+				var prevInRetP = ctx.inReturnValue;
+				ctx.inReturnValue = false;
 				RustPrinterStmt.printStmts(ctx, w, prefix, false);
-				w.writeln(printRootExpr(ctx, promotedTail));
+				ctx.inReturnValue = prevInRetP;
+				var ptBlockIsUnit = blockTy != null && switch (blockTy) { case TTyScalar(TSVoid | TSUnit): true; case _: false; };
+				var ptIsResult = RustPrinterStmt.exprProducesResult(promotedTail);
+				var ptStr = printRootExpr(ctx, promotedTail);
+				if (ptBlockIsUnit && ptIsResult) {
+					w.writeln("let _ = " + ptStr + ";");
+				} else {
+					w.writeln(ptStr);
+				}
 				w.dedent();
 				w.write("}");
 				return w.finish();
@@ -3295,7 +3486,10 @@ class RustPrinterExpr {
 		var w = new SourceWriter("    ");
 		w.writeln("{");
 		w.indent();
+		var prevInRetB = ctx.inReturnValue;
+		ctx.inReturnValue = false;
 		RustPrinterStmt.printStmts(ctx, w, stmts, tail == null);
+		ctx.inReturnValue = prevInRetB;
 		if (tail != null) {
 			var effTail = tail;
 			while (effTail != null) {
@@ -3306,7 +3500,17 @@ class RustPrinterExpr {
 						break;
 				}
 			}
-			w.writeln(printRootExpr(ctx, effTail));
+			var blockIsUnit = blockTy != null && switch (blockTy) {
+				case TTyScalar(TSVoid | TSUnit): true;
+				case _: false;
+			};
+			var tailIsResult = RustPrinterStmt.exprProducesResult(effTail);
+			var effTailStr = printRootExpr(ctx, effTail);
+			if (blockIsUnit && tailIsResult) {
+				w.writeln("let _ = " + effTailStr + ";");
+			} else {
+				w.writeln(effTailStr);
+			}
 		}
 		for (lName in addedOptLocals) {
 			ctx.optionEnumRecordLocals.remove(lName);
@@ -3601,19 +3805,19 @@ class RustPrinterExpr {
 			case EExt(REBorrowCall(recv, true)): isRootIdent(recv, name) || exprMutatesIdent(recv, name);
 			case EExt(RERef(false, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(REBoxNew(inner)) | EExt(RETryOp(inner)) | EExt(REBorrowCall(inner, false)):
 				exprMutatesIdent(inner, name);
-			case EExt(REBlockUnit(stmts)): RustPrinterStmt.stmtsMutateIdent(stmts, name);
+			case EExt(REBlockUnit(stmts)): RustPrinterStmt.stmtsMutateIdent(stmts, name, mutSelfMap);
 			case EBlockExpr(stmts, tail):
-				RustPrinterStmt.stmtsMutateIdent(stmts, name) || (tail != null && exprMutatesIdent(tail, name));
+				RustPrinterStmt.stmtsMutateIdent(stmts, name, mutSelfMap) || (tail != null && exprMutatesIdent(tail, name, mutSelfMap));
 			case ECall(target, args):
 				var tMut = switch (target) {
 					case TCTMethod(r, mn):
 						(isRootIdent(r, name) && brbr.targets.rust.passes.RustMutInferPass.isAnyMutSelfMethodName(mn, mutSelfMap))
-							|| exprMutatesIdent(r, name);
-					case TCTClosure(c): exprMutatesIdent(c, name);
+							|| exprMutatesIdent(r, name, mutSelfMap);
+					case TCTClosure(c): exprMutatesIdent(c, name, mutSelfMap);
 					case _: false;
 				};
 				if (tMut) return true;
-				for (a in args) if (exprMutatesIdent(a, name)) return true;
+				for (a in args) if (exprMutatesIdent(a, name, mutSelfMap)) return true;
 				false;
 			case EField(r, _): exprMutatesIdent(r, name);
 			case EIndex(r, i): exprMutatesIdent(r, name) || exprMutatesIdent(i, name);

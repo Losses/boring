@@ -2901,6 +2901,12 @@ class Typer {
 							if (expected != null) unify(ctx, r, expected, span);
 							return r;
 						}
+						if (typeName == "Buffer" && field == "fromUtf8" && args.length == 1) {
+							checkExpr(ctx, args[0].value, BTString);
+							var r:BeepType = BTBytes;
+							if (expected != null) unify(ctx, r, expected, span);
+							return r;
+						}
 						if (typeName == "ByteReader" && (field == "fromView" || field == "fromBytes") && args.length == 1) {
 							synthExpr(ctx, args[0].value);
 							var r:BeepType = BTNamed("std.bytes", "ByteReader", []);
