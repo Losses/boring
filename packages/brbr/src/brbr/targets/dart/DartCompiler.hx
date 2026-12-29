@@ -441,11 +441,9 @@ class DartCompiler {
 						}
 						var isImpUsed = impNames.length == 0;
 						for (iname in impNames) {
-							if (containsWord(body, iname)) {
-								if (!usedPrefixed || body.indexOf(impPrefix + "." + iname) < 0) {
-									isImpUsed = true;
-									break;
-								}
+							if (containsUnprefixedWord(body, iname, impPrefix)) {
+								isImpUsed = true;
+								break;
 							}
 						}
 						if (usedPrefixed || isImpUsed) {
@@ -1240,6 +1238,26 @@ class DartCompiler {
 			var afterIdx = idx + needle.length;
 			var afterOk = afterIdx >= haystack.length || !isIdentChar(haystack.charCodeAt(afterIdx));
 			if (beforeOk && afterOk) return true;
+			pos = idx + 1;
+		}
+	}
+
+	static function containsUnprefixedWord(haystack:String, needle:String, prefix:String):Bool {
+		if (needle.length == 0) return false;
+		var qual = prefix + ".";
+		var pos = 0;
+		while (true) {
+			var idx = haystack.indexOf(needle, pos);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentChar(haystack.charCodeAt(idx - 1));
+			var afterIdx = idx + needle.length;
+			var afterOk = afterIdx >= haystack.length || !isIdentChar(haystack.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) {
+				var isQualified = idx >= qual.length
+					&& haystack.substr(idx - qual.length, qual.length) == qual
+					&& (idx == qual.length || !isIdentChar(haystack.charCodeAt(idx - qual.length - 1)));
+				if (!isQualified) return true;
+			}
 			pos = idx + 1;
 		}
 	}
