@@ -59,7 +59,7 @@ class Plan {
             args.push("--macro");
             args.push("haxe.macro.Compiler.include('" + pack + "', false, null, null, true)");
         }
-        for (typePath in sortedUnique(set.types.concat(discovered))) args.push(typePath);
+        for (typePath in sortedUnique(Config.applyExcludeTypes(set.types.concat(discovered), set.excludeTypes))) args.push(typePath);
         return args;
     }
 
@@ -115,7 +115,11 @@ class Plan {
             addStep(steps, "build tests jar", "kotlinc", ["-J-Xmx4g", "-cp", libraryJar].concat(testFiles).concat(bundle.build.args).concat(["-d", testsJar]), project.root, bundle.build.env);
             addStep(steps, "run", "java", ["-cp", libraryJar + ":" + testsJar + ":" + generatedDir + "/resources"].concat(bundle.run.args).concat(["TestMainKt"]), project.root, runEnv);
         } else if (bundle.target == "rust") {
-            addStep(steps, "build", "cargo", ["test", "--release", "--no-run"].concat(bundle.build.args), generatedDir, bundle.build.env);
+            var buildCargoArgs = bundle.build.args.copy();
+            if (bundle.precision == "f32") {
+                buildCargoArgs = ensureRustF32Features(buildCargoArgs);
+            }
+            addStep(steps, "build", "cargo", ["test", "--release", "--no-run"].concat(buildCargoArgs), generatedDir, bundle.build.env);
             // Haxe semantics are single-threaded, and a ThreadAffine static
             // holds the Rc handle in an owner-thread slot (policy P-1a), so
             // the test harness runs the generated tests on one thread and the
@@ -125,7 +129,10 @@ class Plan {
             // run.args stay after the separator as harness arguments.
             var runCargoArgs:Array<String> = [];
             final configuredCargoArgs:Null<Array<String>> = bundle.run.cargoArgs;
-            if (configuredCargoArgs != null) runCargoArgs = configuredCargoArgs;
+            if (configuredCargoArgs != null) runCargoArgs = configuredCargoArgs.copy();
+            if (bundle.precision == "f32") {
+                runCargoArgs = ensureRustF32Features(runCargoArgs);
+            }
             addStep(steps, "run", "cargo", ["test", "--release"].concat(runCargoArgs).concat(["--", "--test-threads=1"]).concat(bundle.run.args), generatedDir, runEnv);
         } else if (bundle.target == "swift") {
             if (swiftModule == null) throw new DriverException(InvalidConfig('bundle "${bundle.id}": missing swift-test-import'));
@@ -261,8 +268,19 @@ class Plan {
                 args.push("-D");
                 args.push("package-license=" + bundle.packageLicense);
             }
-            args.push("-D");
-            args.push("package-shell=emit");
+            if (bundle.packageShell != null && bundle.packageShell != "") {
+                args.push("-D");
+                args.push("package-shell=" + bundle.packageShell);
+            } else {
+                final existingDefines:Array<String> = [];
+                forwardHaxeDefines(project.haxeArgs, existingDefines);
+                forwardHaxeDefines(bundle.haxeArgs, existingDefines);
+                forwardBundleDefines(bundle.defines, existingDefines);
+                if (!hasDefineKey(existingDefines, "package-shell")) {
+                    args.push("-D");
+                    args.push("package-shell=emit");
+                }
+            }
             if (bundle.mavenPublication != null || bundle.kmpPublication) {
                 // The bundle's publication command writes the Maven repository
                 // directory during the pack action, so the compiler writes no
@@ -395,6 +413,63 @@ class Plan {
         }
     }
 
+    public static function ensureRustF32Features(args:Array<String>):Array<String> {
+        var idx = 0;
+        var sepIdx = -1;
+        while (idx < args.length) {
+            final arg = args[idx];
+            if (arg == "--") {
+                sepIdx = idx;
+                break;
+            }
+            var featList:Null<String> = null;
+            if (arg == "--features" && idx + 1 < args.length) {
+                featList = args[idx + 1];
+                idx += 2;
+            } else if (StringTools.startsWith(arg, "--features=")) {
+                featList = arg.substr("--features=".length);
+                idx += 1;
+            } else {
+                idx += 1;
+            }
+            if (featList != null) {
+                for (feat in featList.split(",")) {
+                    if (StringTools.trim(feat) == "f32") return args.copy();
+                }
+            }
+        }
+        if (sepIdx >= 0) {
+            return args.slice(0, sepIdx).concat(["--features", "f32"]).concat(args.slice(sepIdx));
+        }
+        return args.concat(["--features", "f32"]);
+    }
+
+    static function pushUniqueSourceRoot(args:Array<String>, seen:Array<String>, rootPath:String):Void {
+        if (rootPath == "") return;
+        for (existing in seen) {
+            if (existing == rootPath) return;
+        }
+        seen.push(rootPath);
+        args.push("--source-root");
+        args.push(rootPath);
+    }
+
+    static function forwardBundleDefines(bundleDefines:Map<String, driver.BundleSpec.DefineValue>, defines:Array<String>):Void {
+        if (bundleDefines == null) return;
+        final keys:Array<String> = [];
+        for (key in bundleDefines.keys()) keys.push(key);
+        for (key in sortedUnique(keys)) {
+            final value = bundleDefines.get(key);
+            if (value == null) continue;
+            switch (value) {
+                case Flag:
+                    setDefine(defines, key);
+                case Value(v):
+                    setDefine(defines, key + "=" + v);
+            }
+        }
+    }
+
     static function testOutputDefineKey(target:String):Null<String> {
         if (target == "kotlin") return "kotlin-test-output";
         if (target == "swift") return "swift-test-output";
@@ -410,6 +485,9 @@ class Plan {
         for (root in project.sourceRoots) {
             pushUniqueCp(args, seenCps, root);
         }
+        for (root in bundle.sourceRoots) {
+            pushUniqueCp(args, seenCps, root);
+        }
         forwardHaxeClassPaths(project.haxeArgs, args, seenCps);
         forwardHaxeClassPaths(bundle.haxeArgs, args, seenCps);
         final selected = sourceSet(project, bundle.sourceSet);
@@ -417,13 +495,14 @@ class Plan {
             args.push("--packages");
             args.push(selected.packages.join(","));
         }
-        final explicitTypes:Array<String> = [];
+        var explicitTypes:Array<String> = [];
         final hasDiscovered = discoveredTypes != null && discoveredTypes.length > 0;
         if (selected != null && (selected.types.length > 0 || hasDiscovered)) {
             for (t in selected.types) explicitTypes.push(t);
             if (discoveredTypes != null) {
                 for (t in discoveredTypes) explicitTypes.push(t);
             }
+            explicitTypes = Config.applyExcludeTypes(explicitTypes, selected.excludeTypes);
         } else {
             for (t in extractExplicitRootTypes(bundle.haxeArgs)) explicitTypes.push(t);
         }
@@ -437,6 +516,7 @@ class Plan {
         }
         forwardHaxeDefines(project.haxeArgs, defines);
         forwardHaxeDefines(bundle.haxeArgs, defines);
+        forwardBundleDefines(bundle.defines, defines);
         final outputKey = bundle.target + "-output";
         if (bundle.target != "haxe" && genDir != null && genDir != "" && !hasDefineKey(defines, outputKey)) {
             setDefine(defines, outputKey + "=" + genDir);
@@ -462,9 +542,12 @@ class Plan {
             "--target", bundle.target,
             "--out-dir", genDir
         ];
+        final seenSourceRoots:Array<String> = [];
         for (root in project.sourceRoots) {
-            args.push("--source-root");
-            args.push(root);
+            pushUniqueSourceRoot(args, seenSourceRoots, root);
+        }
+        for (root in bundle.sourceRoots) {
+            pushUniqueSourceRoot(args, seenSourceRoots, root);
         }
         final defines:Array<String> = [];
         for (define in targetDefaultDefines(bundle.target)) {
@@ -472,6 +555,34 @@ class Plan {
         }
         forwardHaxeDefines(project.haxeArgs, defines);
         forwardHaxeDefines(bundle.haxeArgs, defines);
+        forwardBundleDefines(bundle.defines, defines);
+        if (bundle.runtime != null) {
+            if (bundle.runtime.importPath != null && bundle.runtime.importPath != "" && !hasDefineKey(defines, "runtime-import")) {
+                setDefine(defines, "runtime-import=" + bundle.runtime.importPath);
+            }
+            if (bundle.runtime.emit != null && bundle.runtime.emit != "" && !hasDefineKey(defines, "runtime-emit")) {
+                setDefine(defines, "runtime-emit=" + bundle.runtime.emit);
+            }
+        }
+        if (bundle.packageMavenGroup != "" && !hasDefineKey(defines, "package-group")) {
+            setDefine(defines, "package-group=" + bundle.packageMavenGroup);
+        }
+        if (bundle.packageArtifactStem != null && bundle.packageArtifactStem != "" && !hasDefineKey(defines, "artifact-stem")) {
+            setDefine(defines, "artifact-stem=" + bundle.packageArtifactStem);
+        }
+        if (bundle.packageShell != null && bundle.packageShell != "" && !hasDefineKey(defines, "package-shell")) {
+            setDefine(defines, "package-shell=" + bundle.packageShell);
+        }
+        if (bundle.swiftTestImport != null && bundle.swiftTestImport != "" && !hasDefineKey(defines, "swift-test-import")) {
+            setDefine(defines, "swift-test-import=" + bundle.swiftTestImport);
+        }
+        if (bundle.emitOrigins == true) {
+            if (bundle.target == "kotlin" && !hasDefineKey(defines, "kotlin_emit_origins")) {
+                setDefine(defines, "kotlin_emit_origins");
+            } else if (bundle.target == "swift" && !hasDefineKey(defines, "swift_emit_origins")) {
+                setDefine(defines, "swift_emit_origins");
+            }
+        }
         final outputKey = bundle.target + "-output";
         if (bundle.target != "haxe" && genDir != "" && !hasDefineKey(defines, outputKey)) {
             setDefine(defines, outputKey + "=" + genDir);
@@ -502,7 +613,9 @@ class Plan {
             if (bundle.packageLicense != "") {
                 setDefine(defines, "package-license=" + bundle.packageLicense);
             }
-            setDefine(defines, "package-shell=emit");
+            if ((bundle.packageShell == null || bundle.packageShell == "") && !hasDefineKey(defines, "package-shell")) {
+                setDefine(defines, "package-shell=emit");
+            }
             if (bundle.mavenPublication != null || bundle.kmpPublication) {
                 // The bundle's publication command writes the Maven repository
                 // directory during the pack action, so the compiler writes no

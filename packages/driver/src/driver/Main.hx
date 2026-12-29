@@ -430,7 +430,7 @@ class Main {
                 for (typePath in matches) found.push(typePath);
             }
         }
-        return Plan.sortedUnique(found);
+        return Plan.sortedUnique(Config.applyExcludeTypes(found, selected.excludeTypes));
     }
 
     static function actionRoots(project:Project, setName:String, outputPath:String):Void {
@@ -929,7 +929,8 @@ class Main {
                     }
                 }
                 for (arg in buildArgs) cargoArgs.push(arg);
-                final cargoFailure = step(project, bundle, "pack", "package-cargo-build", cargoBin, cargoArgs, buildEnv, generated);
+                final effectiveCargoArgs = bundle.precision == "f32" ? Plan.ensureRustF32Features(cargoArgs) : cargoArgs;
+                final cargoFailure = step(project, bundle, "pack", "package-cargo-build", cargoBin, effectiveCargoArgs, buildEnv, generated);
                 deleteTree(targetDir);
                 if (cargoFailure != null) exit(1);
             default:
@@ -1052,8 +1053,9 @@ class Main {
             final swiftLoader = bundle.target == "swift" ? Host.env("BORING_SWIFT_DYNAMIC_LINKER") : null;
             final swiftHostLibraries = bundle.target == "swift" ? Host.env("BORING_SWIFT_LIBDISPATCH") : null;
             try {
+                final haxeMain = bundle.target == "haxe" ? haxeTestMain(project, bundle) : "TestMain";
                 final steps = Plan.testSteps(project, bundle, generated, genTests, build, results,
-                    genFiles, testFiles, haxeTestMain(project, bundle), swiftModule, systemPackage, host, existingPath,
+                    genFiles, testFiles, haxeMain, swiftModule, systemPackage, host, existingPath,
                     swiftLoader, swiftHostLibraries);
                 for (planned in steps) {
                     final stepFailure = step(project, bundle, "test", planned.name, planned.command, planned.args, planned.env, planned.cwd);
@@ -1209,16 +1211,23 @@ class Main {
         command compiles through.
     **/
     static function swiftTestImport(project:Project, bundle:BundleSpec):String {
-        final module = defineValue(genArgs(project, bundle, false), "swift-test-import");
-        if (module == null) {
-            final fromRoots = rootsFileDefine(project, bundle, "swift-test-import");
-            if (fromRoots != null) {
-                return fromRoots;
-            }
-            fail('bundle "${bundle.id}": the swift recipe needs the library module name; put -D swift-test-import=<module> in the bundle haxeArgs, or in the roots file chain that the bundle compiles through');
-            return "";
+        if (bundle.swiftTestImport != null && bundle.swiftTestImport != "") {
+            return bundle.swiftTestImport;
         }
-        return module;
+        final fromBundle = defineValue(bundle.haxeArgs, "swift-test-import");
+        if (fromBundle != null) {
+            return fromBundle;
+        }
+        final fromProject = defineValue(project.haxeArgs, "swift-test-import");
+        if (fromProject != null) {
+            return fromProject;
+        }
+        final fromRoots = rootsFileDefine(project, bundle, "swift-test-import");
+        if (fromRoots != null) {
+            return fromRoots;
+        }
+        fail('bundle "${bundle.id}": the swift recipe needs the library module name; set swiftTestImport or put -D swift-test-import=<module> in the bundle haxeArgs, or in the roots file chain that the bundle compiles through');
+        return "";
     }
 
     /**
@@ -1273,6 +1282,119 @@ class Main {
         printErr("");
     }
 
+    static function envToObject(env:Array<EnvVar>):Dynamic {
+        final obj:haxe.DynamicAccess<String> = {};
+        for (entry in env) {
+            obj.set(entry.key, entry.value);
+        }
+        return obj;
+    }
+
+    static function definesToObject(bundleDefines:Map<String, driver.BundleSpec.DefineValue>):Dynamic {
+        final obj:haxe.DynamicAccess<Dynamic> = {};
+        final keys:Array<String> = [];
+        for (key in bundleDefines.keys()) keys.push(key);
+        for (key in Plan.sortedUnique(keys)) {
+            final value = bundleDefines.get(key);
+            if (value == null) continue;
+            switch (value) {
+                case Flag:
+                    obj.set(key, true);
+                case Value(v):
+                    obj.set(key, v);
+            }
+        }
+        return obj;
+    }
+
+    static function actionInspect(project:Project, asJson:Bool):Void {
+        final sourceSetsObj:haxe.DynamicAccess<Dynamic> = {};
+        for (set in project.sourceSets) {
+            final discovered = discoverSourceTypes(project, set.name);
+            final resolvedTypes = Plan.sortedUnique(Config.applyExcludeTypes(set.types.concat(discovered), set.excludeTypes));
+            sourceSetsObj.set(set.name, {
+                packages: set.packages,
+                types: set.types,
+                excludeTypes: set.excludeTypes == null ? [] : set.excludeTypes,
+                resolvedTypes: resolvedTypes
+            });
+        }
+        final bundlesOut:Array<Dynamic> = [];
+        for (bundle in project.bundles) {
+            final selected = Plan.sourceSet(project, bundle.sourceSet);
+            final resolvedRoots:Array<String> = selected != null
+                ? Plan.sourceArgs(selected, discoverSourceTypes(project, bundle.sourceSet))
+                : [];
+            final pkg:Dynamic = bundle.packageName == "" ? null : {
+                name: bundle.packageName,
+                version: bundle.packageVersion,
+                license: bundle.packageLicense,
+                npmName: bundle.packageNpmName,
+                cargoName: bundle.packageCargoName,
+                pubName: bundle.packagePubName,
+                mavenName: bundle.packageMavenName,
+                swiftUrl: bundle.packageSwiftUrl,
+                swiftPath: bundle.packageSwiftPath,
+                mavenGroup: bundle.packageMavenGroup,
+                artifactStem: bundle.packageArtifactStem,
+                shell: bundle.packageShell
+            };
+            final rt:Dynamic = bundle.runtime == null ? null : {
+                importPath: bundle.runtime.importPath,
+                emit: bundle.runtime.emit
+            };
+            bundlesOut.push({
+                id: bundle.id,
+                target: bundle.target,
+                precision: bundle.precision,
+                sourceSet: bundle.sourceSet,
+                sourceRoots: bundle.sourceRoots,
+                defines: definesToObject(bundle.defines),
+                runtime: rt,
+                "package": pkg,
+                swiftTestImport: bundle.swiftTestImport,
+                emitOrigins: bundle.emitOrigins,
+                haxeArgs: bundle.haxeArgs,
+                rootsFile: bundle.rootsFile,
+                dependsOn: bundle.dependsOn,
+                dependencyMode: bundle.dependencyMode,
+                test: bundle.hasTests,
+                compare: bundle.hasComparison,
+                build: {
+                    args: bundle.build.args,
+                    cargoArgs: bundle.build.cargoArgs,
+                    env: envToObject(bundle.build.env)
+                },
+                run: {
+                    args: bundle.run.args,
+                    cargoArgs: bundle.run.cargoArgs,
+                    env: envToObject(bundle.run.env)
+                },
+                resolvedRoots: resolvedRoots
+            });
+        }
+        final payload:Dynamic = {
+            name: haxe.io.Path.withoutDirectory(project.root),
+            sourceRoots: project.sourceRoots,
+            rootsPolicy: {
+                onlyIn: project.rootsPolicy.onlyIn,
+                dormant: project.rootsPolicy.dormant
+            },
+            sourceSets: sourceSetsObj,
+            bundles: bundlesOut
+        };
+        if (asJson) {
+            print(haxe.Json.stringify(payload, null, "  "));
+        } else {
+            print('project: ${payload.name}');
+            print('sourceSets: ${project.sourceSets.length}');
+            print('bundles: ${project.bundles.length}');
+            for (bundle in project.bundles) {
+                print('  - ${bundle.id} (${bundle.target}${bundle.precision != "" ? ", " + bundle.precision : ""})');
+            }
+        }
+    }
+
     static function actionVerify(project:Project, withPack:Bool):Void {
         actionGen(project, project.bundles, false);
         final failures = actionTest(project, Plan.testable(project.bundles));
@@ -1295,8 +1417,10 @@ class Main {
         var projectPath = "boring.json";
         var withPack = false;
         var noCompileCheck = false;
+        var asJson = false;
         var outputPath = "";
         var baseRev = "HEAD";
+        var baseRevSet = false;
         var registryOut = "";
         var registryOwner = "";
         var registryRepo = "";
@@ -1328,6 +1452,11 @@ class Main {
                 i++;
                 continue;
             }
+            if (arg == "--json") {
+                asJson = true;
+                i++;
+                continue;
+            }
             if (arg == "--output") {
                 if (i + 1 >= rawArgs.length) fail("--output needs a file path");
                 outputPath = rawArgs[i + 1];
@@ -1342,11 +1471,13 @@ class Main {
             if (arg == "--base") {
                 if (i + 1 >= rawArgs.length) fail("--base needs a revision");
                 baseRev = rawArgs[i + 1];
+                baseRevSet = true;
                 i += 2;
                 continue;
             }
             if (StringTools.startsWith(arg, "--base=")) {
                 baseRev = arg.substr("--base=".length);
+                baseRevSet = true;
                 i++;
                 continue;
             }
@@ -1398,7 +1529,7 @@ class Main {
             i++;
         }
         if (rest.length == 0) {
-            printErr("Usage: boring <gen|test|pack|compare|verify|roots|gp-diff|gp-ablate> [<id>...] [--project <file>] [--with-pack] [--no-compile-check] [--output <file>] [--base <rev>] [--registry-out <dir> --owner <name> --repo <name> --asset-base <url>]");
+            printErr("Usage: boring <gen|test|pack|compare|verify|roots|inspect|gp-diff|gp-ablate> [<id>...] [--project <file>] [--with-pack] [--no-compile-check] [--json] [--output <file>] [--base <rev>] [--registry-out <dir> --owner <name> --repo <name> --asset-base <url>]");
             exit(2);
             return;
         }
@@ -1424,7 +1555,7 @@ class Main {
         // Evidence capture reads the project identity once and allocates one
         // fresh run directory for the whole invocation; without the setting
         // it holds nothing and the driver behaves as before.
-        if (action != "roots") {
+        if (action != "roots" && action != "inspect") {
             try {
                 ChildEvidence.begin(project.path);
             } catch (problem:ChildEvidenceError) {
@@ -1432,6 +1563,16 @@ class Main {
             }
         }
         #end
+        if (action == "inspect") {
+            if (ids.length > 0) fail("inspect does not accept positional arguments or unknown flags: " + ids.join(" "));
+            if (outputPath != "") fail("--output is not accepted by inspect");
+            if (withPack) fail("--with-pack is not accepted by inspect");
+            if (noCompileCheck) fail("--no-compile-check is not accepted by inspect");
+            if (baseRevSet) fail("--base is not accepted by inspect");
+            if (packRegistry != null) fail("registry metadata flags are not accepted by inspect");
+            actionInspect(project, asJson);
+            return;
+        }
         if (action == "roots") {
             if (ids.length != 1) fail("roots needs exactly one source set name");
             if (outputPath == "") fail("roots needs --output <file>");
@@ -1466,7 +1607,7 @@ class Main {
             final gpAblateCode = GpAblate.run(project, ids);
             if (gpAblateCode != 0) exit(gpAblateCode);
         } else {
-            fail('unknown action "$action"; the actions are gen, test, pack, compare, verify, roots, gp-diff, gp-ablate');
+            fail('unknown action "$action"; the actions are gen, test, pack, compare, verify, roots, inspect, gp-diff, gp-ablate');
         }
         print("bundle driver: ok");
     }

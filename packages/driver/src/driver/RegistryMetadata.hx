@@ -145,14 +145,24 @@ class RegistryMetadata {
         define when the bundle sets it, and the package name otherwise.
     **/
     static function artifactStem(bundle:BundleSpec):String {
+        if (bundle.packageArtifactStem != null && bundle.packageArtifactStem != "") {
+            return bundle.packageArtifactStem;
+        }
         final args = bundle.haxeArgs;
         var index = 0;
         while (index < args.length) {
             final arg = args[index];
-            if (arg == "-D" && index + 1 < args.length && StringTools.startsWith(args[index + 1], "package-artifact-stem=")) {
-                return args[index + 1].substr("package-artifact-stem=".length);
-            }
-            if (StringTools.startsWith(arg, "-Dpackage-artifact-stem=")) {
+            if (arg == "-D" && index + 1 < args.length) {
+                final val = args[index + 1];
+                if (StringTools.startsWith(val, "artifact-stem=")) {
+                    return val.substr("artifact-stem=".length);
+                }
+                if (StringTools.startsWith(val, "package-artifact-stem=")) {
+                    return val.substr("package-artifact-stem=".length);
+                }
+            } else if (StringTools.startsWith(arg, "-Dartifact-stem=")) {
+                return arg.substr("-Dartifact-stem=".length);
+            } else if (StringTools.startsWith(arg, "-Dpackage-artifact-stem=")) {
                 return arg.substr("-Dpackage-artifact-stem=".length);
             }
             index++;
