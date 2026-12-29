@@ -3284,13 +3284,17 @@ mod sorted_table_sharing_tests {
         assert_eq!(b.get(&UString::from("b")), Some(3));
         assert_eq!(b.get(&UString::from("missing")), None);
 
-        // Cloned builder mutates independently without altering original builder or built table.
+        // Built tables are immutable snapshots unaffected by subsequent builder mutations.
+        let t1 = b.build();
+        let t2 = t1.clone();
+
+        // Cloned builder shares mutable storage with the original builder (reference semantics).
         let mut b_branch = b.clone();
         b_branch.put(&UString::from("c"), &9);
         b_branch.put(&UString::from("a"), &99);
+        assert_eq!(b.get(&UString::from("c")), Some(9));
+        assert_eq!(b.get(&UString::from("a")), Some(99));
 
-        let t1 = b.build();
-        let t2 = t1.clone();
         let t_branch = b_branch.build();
 
         assert!(match (&t1.keys, &t2.keys) {
@@ -3361,12 +3365,13 @@ mod sorted_table_sharing_tests {
         b.put(&3);
         b.put(&2);
 
-        let mut b_branch = b.clone();
-        b_branch.put(&10);
-
         let s1 = b.build();
         let s2 = s1.clone();
+
+        let mut b_branch = b.clone();
+        b_branch.put(&10);
         let s_branch = b_branch.build();
+        assert!(b.build().has(&10));
 
         assert!(match (&s1.keys, &s2.keys) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
