@@ -746,7 +746,7 @@ class KotlinCompiler {
 				"fun <T> MutableSet<T>.insert(v: T): MutableSet<T> { this.add(v); return this }",
 				"@JvmName(\"insertImmutable\") fun <T> Set<T>.insert(v: T): Set<T> { val s = this.toMutableSet(); s.add(v); return s }",
 				"fun <K, V> MutableMap<K, V>.insert(k: K, v: V): MutableMap<K, V> { this[k] = v; return this }",
-				"fun ByteArray.sliceView(start: Int, end: Int): BytesView = this.copyOfRange(start, end)",
+				"fun ByteArray.sliceView(start: Int, len: Int): BytesView = this.copyOfRange(start, (start + len).coerceAtMost(this.size))",
 				"fun ByteArray.sliceCopy(start: Int, len: Int): ByteArray = this.copyOfRange(start, (start + len).coerceAtMost(this.size))",
 				"fun String.toLowerAscii(): String = this.lowercase()",
 				"fun String.utf8ByteLength(): Int = this.toByteArray(Charsets.UTF_8).size",

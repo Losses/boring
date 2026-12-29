@@ -1448,6 +1448,56 @@ class VmExec {
 				}
 			}
 		}
+		if (bKind == BbcWriter.BINOP_ADD && heap != null
+			&& lTag == VmMemory.TAG_HEAP_REF && rTag == VmMemory.TAG_I64) {
+			var ltSI64 = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
+			if (ltSI64 == VmSlabHeap.OBJ_STRING) {
+				var lRawSI64 = switch (readLengthPrefixed(heap, lLo)) { case Ok(b): b; case Err(_): null; };
+				if (lRawSI64 != null) {
+					var i64Bytes = Bytes.ofString(i64ToDecimalString(rLo, rHi));
+					var outSI64 = Bytes.alloc(lRawSI64.length + i64Bytes.length);
+					if (lRawSI64.length > 0) outSI64.blit(0, lRawSI64, 0, lRawSI64.length);
+					if (i64Bytes.length > 0) outSI64.blit(lRawSI64.length, i64Bytes, 0, i64Bytes.length);
+					var newRefSI64 = switch (allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_STRING, outSI64, fnIdx, pc, op)) {
+						case Err(e):
+							heap.decRef(lLo);
+							return Err(e);
+						case Ok(r): r;
+					};
+					heap.decRef(lLo);
+					slots.tags[lIdx] = VmMemory.TAG_HEAP_REF;
+					slots.lo[lIdx] = newRefSI64;
+					slots.hi[lIdx] = 0;
+					slots.f64[lIdx] = 0.0;
+					return Ok(true);
+				}
+			}
+		}
+		if (bKind == BbcWriter.BINOP_ADD && heap != null
+			&& lTag == VmMemory.TAG_I64 && rTag == VmMemory.TAG_HEAP_REF) {
+			var rtI64S = switch (heap.getObjTag(rLo)) { case Ok(t): t; case Err(_): -1; };
+			if (rtI64S == VmSlabHeap.OBJ_STRING) {
+				var rRawI64S = switch (readLengthPrefixed(heap, rLo)) { case Ok(b): b; case Err(_): null; };
+				if (rRawI64S != null) {
+					var i64BytesL = Bytes.ofString(i64ToDecimalString(lLo, lHi));
+					var outI64S = Bytes.alloc(i64BytesL.length + rRawI64S.length);
+					if (i64BytesL.length > 0) outI64S.blit(0, i64BytesL, 0, i64BytesL.length);
+					if (rRawI64S.length > 0) outI64S.blit(i64BytesL.length, rRawI64S, 0, rRawI64S.length);
+					var newRefI64S = switch (allocLengthPrefixed(heap, meter, VmSlabHeap.OBJ_STRING, outI64S, fnIdx, pc, op)) {
+						case Err(e):
+							heap.decRef(rLo);
+							return Err(e);
+						case Ok(r): r;
+					};
+					heap.decRef(rLo);
+					slots.tags[lIdx] = VmMemory.TAG_HEAP_REF;
+					slots.lo[lIdx] = newRefI64S;
+					slots.hi[lIdx] = 0;
+					slots.f64[lIdx] = 0.0;
+					return Ok(true);
+				}
+			}
+		}
 		return Err(makeErr(
 			VM_EXEC_TYPE_ERROR,
 			"binop operand type mismatch (lTag=" + lTag + ", rTag=" + rTag + ")",
@@ -1455,6 +1505,24 @@ class VmExec {
 			pc,
 			op
 		));
+	}
+
+	static function i64ToDecimalString(lo:Int, hi:Int):String {
+		if (lo == 0 && hi == 0) {
+			return "0";
+		}
+		var neg = hi < 0;
+		var u = i64AbsUnsigned(lo, hi);
+		var curLo = u.lo;
+		var curHi = u.hi;
+		var out = "";
+		while (curLo != 0 || curHi != 0) {
+			var dr = u64DivRem(curLo, curHi, 10, 0);
+			out = Std.string(dr.rLo) + out;
+			curLo = dr.qLo;
+			curHi = dr.qHi;
+		}
+		return neg ? ("-" + out) : out;
 	}
 
 	static function execCastNumeric(

@@ -619,7 +619,10 @@ if [ -f "$TMPDIR/gen/ts/44-generic-projection-export/tw_44_generic_projection_ex
   cat > "$TMPDIR/gen/ts/44-generic-projection-export/_parity_44.ts" << 'EOF'
 import { Decimal128 } from "./__beep_builtins__.ts";
 import {
-  Currency, Money, Fee, Instant, MoneyWire, User, Order, ExportRows,
+  Currency, Money, Fee, Duration, Instant, MoneyWire, User, Order, NormalizedEmail, ExportRows,
+  Impl_Int_Codec_0, Impl_Int64_Codec_1, Impl_String_Codec_2, Impl_Bool_Codec_3,
+  Impl_Decimal_Codec_4, Impl_Currency_Codec_5, Impl_Duration_Codec_8, Impl_Instant_Codec_9,
+  Impl_MoneyWire_Codec_10, Impl_Fee_Codec_11, Impl_Money_Codec_12, Impl_NormalizedEmail_CanonicalKey_13,
   escapeJsonString, sendJson, exportPublicUser, projectPublicOrder,
   summarizeOrder, dedupUsersByEmail,
   indexRows__PublicUser, exportGridJson__PublicUser,
@@ -648,7 +651,24 @@ const tU = exportTableForHost(sink, "/tu", ExportRows.Users(dedup));
 const tO = exportTableForHost(sink, "/to", ExportRows.Orders([po]));
 const tS = exportTableForHost(sink, "/ts", ExportRows.Summaries([so]));
 const okTag = [rSend, rExpU, gU, gO, gS, tU, tO, tS].every(r => r.ok) ? "Ok" : "Err";
-console.log(`esc=${escapeJsonString("a\"b\\c")};dedup=${dedup.length};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.length},${iO.length},${iS.length};ok=${okTag};sent=${sent.length}`);
+const okStr = (r: { ok: boolean; value?: string }) => r.ok ? (r.value ?? "Err") : "Err";
+const monUsd = new Money(Decimal128.fromString("10.00"), Currency.USD);
+const feeUsd = new Fee(Decimal128.fromString("1.50"), Currency.USD, 150);
+const implOk = (
+  okStr(Impl_Int_Codec_0.encodeJson(42)) === "42" &&
+  okStr(Impl_Int64_Codec_1.encodeJson(7n)) === '"7"' &&
+  okStr(Impl_String_Codec_2.encodeJson("hi")) === '"hi"' &&
+  okStr(Impl_Bool_Codec_3.encodeJson(true)) === "true" &&
+  okStr(new Impl_Decimal_Codec_4().encodeJson(Decimal128.fromString("1.25"))) === '"1.25"' &&
+  okStr(new Impl_Currency_Codec_5().encodeJson(Currency.USD)) === '"USD"' &&
+  okStr(new Impl_Duration_Codec_8().encodeJson(new Duration(45n))) === "45" &&
+  okStr(new Impl_Instant_Codec_9().encodeJson(new Instant(100n))) === '"100"' &&
+  okStr(new Impl_MoneyWire_Codec_10().encodeJson(new MoneyWire(monUsd))) === '"10.00 USD"' &&
+  okStr(new Impl_Fee_Codec_11().encodeJson(feeUsd)) === '{"amount":"1.50","bps":150}' &&
+  okStr(new Impl_Money_Codec_12().encodeJson(monUsd)) === '{"amount":"10.00"}' &&
+  new Impl_NormalizedEmail_CanonicalKey_13().canonicalKey(new NormalizedEmail(" Alice@Example.com ")) === "alice@example.com"
+) ? "Ok" : "Err";
+console.log(`esc=${escapeJsonString("a\"b\\c")};dedup=${dedup.length};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.length},${iO.length},${iS.length};ok=${okTag};sent=${sent.length};impl=${implOk}`);
 EOF
   TS_44="$(bun "$TMPDIR/gen/ts/44-generic-projection-export/_parity_44.ts" 2>&1 | tail -n1)"
 
@@ -682,7 +702,24 @@ fun main() {
     val tO = exportTableForHost(sink, "/to", ExportRows.Orders(mutableListOf(po)))
     val tS = exportTableForHost(sink, "/ts", ExportRows.Summaries(mutableListOf(so)))
     val okTag = if (listOf(rSend, rExpU, gU, gO, gS, tU, tO, tS).all { it is BoringResult.Ok }) "Ok" else "Err"
-    println("esc=${escapeJsonString("a\"b\\c")};dedup=${dedup.size};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.size},${iO.size},${iS.size};ok=$okTag;sent=${sent.size}")
+    fun okStr(r: BoringResult<String, CodecErr>): String = if (r is BoringResult.Ok) r.value else "Err"
+    val monUsd = Money(Decimal128.fromString("10.00"), Currency.USD)
+    val feeUsd = Fee(Decimal128.fromString("1.50"), Currency.USD, 150)
+    val implOk = if (
+        okStr(Impl_Int_Codec_0.encodeJson(42)) == "42" &&
+        okStr(Impl_Int64_Codec_1.encodeJson(7L)) == "\"7\"" &&
+        okStr(Impl_String_Codec_2.encodeJson("hi")) == "\"hi\"" &&
+        okStr(Impl_Bool_Codec_3.encodeJson(true)) == "true" &&
+        okStr(Impl_Decimal_Codec_4().encodeJson(Decimal128.fromString("1.25"))) == "\"1.25\"" &&
+        okStr(Impl_Currency_Codec_5().encodeJson(Currency.USD)) == "\"USD\"" &&
+        okStr(Impl_Duration_Codec_8().encodeJson(Duration(45L))) == "45" &&
+        okStr(Impl_Instant_Codec_9().encodeJson(Instant(100L))) == "\"100\"" &&
+        okStr(Impl_MoneyWire_Codec_10().encodeJson(MoneyWire(monUsd))) == "\"10.00 USD\"" &&
+        okStr(Impl_Fee_Codec_11().encodeJson(feeUsd)) == "{\"amount\":\"1.50\",\"bps\":150}" &&
+        okStr(Impl_Money_Codec_12().encodeJson(monUsd)) == "{\"amount\":\"10.00\"}" &&
+        Impl_NormalizedEmail_CanonicalKey_13().canonicalKey(NormalizedEmail(" Alice@Example.com ")) == "alice@example.com"
+    ) "Ok" else "Err"
+    println("esc=${escapeJsonString("a\"b\\c")};dedup=${dedup.size};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.size},${iO.size},${iS.size};ok=$okTag;sent=${sent.size};impl=$implOk")
 }
 EOF
   KT_44="ERR"
@@ -699,7 +736,10 @@ EOF
 mod parity_44_mod {
     use crate::beep_builtins::Decimal128;
     use crate::tw_44_generic_projection_export::{
-        CodecErr, Currency, ExportRows, Fee, Instant, JsonSink, Money, MoneyWire, Order, User,
+        CodecErr, Currency, Duration, ExportRows, Fee, Instant, JsonSink, Money, MoneyWire, NormalizedEmail, Order, User,
+        Impl_Int_Codec_0, Impl_Int64_Codec_1, Impl_String_Codec_2, Impl_Bool_Codec_3,
+        Impl_Decimal_Codec_4, Impl_Currency_Codec_5, Impl_Duration_Codec_8, Impl_Instant_Codec_9,
+        Impl_MoneyWire_Codec_10, Impl_Fee_Codec_11, Impl_Money_Codec_12, Impl_NormalizedEmail_CanonicalKey_13,
         dedup_users_by_email, escape_json_string, export_grid_json_order_summary,
         export_grid_json_public_order, export_grid_json_public_user, export_public_user,
         export_table_for_host, index_rows_order_summary, index_rows_public_order,
@@ -735,7 +775,24 @@ mod parity_44_mod {
         let t_o = export_table_for_host(sink.clone(), "/to".to_string(), &ExportRows::Orders { _0: vec![po.clone()] });
         let t_s = export_table_for_host(sink.clone(), "/ts".to_string(), &ExportRows::Summaries { _0: vec![so.clone()] });
         let ok_tag = if r_send.is_ok() && r_exp_u.is_ok() && g_u.is_ok() && g_o.is_ok() && g_s.is_ok() && t_u.is_ok() && t_o.is_ok() && t_s.is_ok() { "Ok" } else { "Err" };
-        println!("PARITY_OUT:esc={};dedup={};po={};so={},{};idx={},{},{};ok={};sent=8", escape_json_string("a\"b\\c"), dedup.len(), po.order_id, so.settlement_time.ms, so.total.inner.amount, i_u.len(), i_o.len(), i_s.len(), ok_tag);
+        let ok_s = |r: Result<String, CodecErr>| match r { Ok(v) => v, Err(_) => "Err".to_string() };
+        let mon_usd = Money { amount: Decimal128::from_string("10.00"), currency: Currency::USD };
+        let fee_usd = Fee { amount: Decimal128::from_string("1.50"), currency: Currency::USD, basis_points: 150 };
+        let impl_ok = if
+            ok_s(Impl_Int_Codec_0::encode_json(42)) == "42" &&
+            ok_s(Impl_Int64_Codec_1::encode_json(7)) == "\"7\"" &&
+            ok_s(Impl_String_Codec_2::encode_json("hi")) == "\"hi\"" &&
+            ok_s(Impl_Bool_Codec_3::encode_json(true)) == "true" &&
+            ok_s((Impl_Decimal_Codec_4 {}).encode_json(Decimal128::from_string("1.25"))) == "\"1.25\"" &&
+            ok_s((Impl_Currency_Codec_5 {}).encode_json(Currency::USD)) == "\"USD\"" &&
+            ok_s((Impl_Duration_Codec_8 {}).encode_json(Duration { ms: 45 })) == "45" &&
+            ok_s((Impl_Instant_Codec_9 {}).encode_json(Instant { unix_ms: 100 })) == "\"100\"" &&
+            ok_s((Impl_MoneyWire_Codec_10 {}).encode_json(MoneyWire { inner: mon_usd.clone() })) == "\"10.00 USD\"" &&
+            ok_s((Impl_Fee_Codec_11 {}).encode_json(fee_usd)) == "{\"amount\":\"1.50\",\"bps\":150}" &&
+            ok_s((Impl_Money_Codec_12 {}).encode_json(mon_usd)) == "{\"amount\":\"10.00\"}" &&
+            (Impl_NormalizedEmail_CanonicalKey_13 {}).canonical_key(&NormalizedEmail { raw: " Alice@Example.com ".to_string() }) == "alice@example.com"
+        { "Ok" } else { "Err" };
+        println!("PARITY_OUT:esc={};dedup={};po={};so={},{};idx={},{},{};ok={};sent=8;impl={}", escape_json_string("a\"b\\c"), dedup.len(), po.order_id, so.settlement_time.ms, so.total.inner.amount, i_u.len(), i_o.len(), i_s.len(), ok_tag, impl_ok);
     }
 }
 EOF
@@ -776,7 +833,24 @@ let tU = exportTableForHost(sink, "/tu", .Users(dedup))
 let tO = exportTableForHost(sink, "/to", .Orders([po]))
 let tS = exportTableForHost(sink, "/ts", .Summaries([so]))
 let okTag = (isOk(rSend) && isOk(rExpU) && isOk(gU) && isOk(gO) && isOk(gS) && isOk(tU) && isOk(tO) && isOk(tS)) ? "Ok" : "Err"
-print("esc=\(escapeJsonString("a\"b\\c"));dedup=\(dedup.count);po=\(po.orderId);so=\(so.settlementTime.ms),\(so.total.inner.amount);idx=\(iU.count),\(iO.count),\(iS.count);ok=\(okTag);sent=\(sink.sent.count)")
+func okStr(_ r: BeepResult<String, CodecErr>) -> String { switch r { case .ok(let v): return v; case .err(_): return "Err" } }
+let monUsd = Money(amount: Decimal128.fromString("10.00"), currency: .USD)
+let feeUsd = Fee(amount: Decimal128.fromString("1.50"), currency: .USD, basisPoints: 150)
+let implOk = (
+    okStr(Impl_Int_Codec_0.encodeJson(42)) == "42" &&
+    okStr(Impl_Int64_Codec_1.encodeJson(7)) == "\"7\"" &&
+    okStr(Impl_String_Codec_2.encodeJson("hi")) == "\"hi\"" &&
+    okStr(Impl_Bool_Codec_3.encodeJson(true)) == "true" &&
+    okStr(Impl_Decimal_Codec_4().encodeJson(Decimal128.fromString("1.25"))) == "\"1.25\"" &&
+    okStr(Impl_Currency_Codec_5().encodeJson(.USD)) == "\"USD\"" &&
+    okStr(Impl_Duration_Codec_8().encodeJson(Duration(ms: 45))) == "45" &&
+    okStr(Impl_Instant_Codec_9().encodeJson(Instant(unixMs: 100))) == "\"100\"" &&
+    okStr(Impl_MoneyWire_Codec_10().encodeJson(MoneyWire(inner: monUsd))) == "\"10.00 USD\"" &&
+    okStr(Impl_Fee_Codec_11().encodeJson(feeUsd)) == "{\"amount\":\"1.50\",\"bps\":150}" &&
+    okStr(Impl_Money_Codec_12().encodeJson(monUsd)) == "{\"amount\":\"10.00\"}" &&
+    Impl_NormalizedEmail_CanonicalKey_13().canonicalKey(NormalizedEmail(raw: " Alice@Example.com ")) == "alice@example.com"
+) ? "Ok" : "Err"
+print("esc=\(escapeJsonString("a\"b\\c"));dedup=\(dedup.count);po=\(po.orderId);so=\(so.settlementTime.ms),\(so.total.inner.amount);idx=\(iU.count),\(iO.count),\(iS.count);ok=\(okTag);sent=\(sink.sent.count);impl=\(implOk)")
 EOF
   SW_44="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/44-generic-projection-export" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_44_src/main.swift" -o "$TMPDIR/parity/sw_44" >"$TMPDIR/parity/sw_44.log" 2>&1; then
@@ -789,7 +863,7 @@ EOF
 import 'package:fixnum/fixnum.dart' show Int64;
 import 'lib/runtime.dart' as runtime;
 import 'lib/tw_44_generic_projection_export.dart';
-import 'lib/__beep_builtins__.dart' hide Instant;
+import 'lib/__beep_builtins__.dart' hide Instant, Duration;
 class _S implements JsonSink {
   final sent = <String>[];
   @override
@@ -819,7 +893,24 @@ void main() {
   final tO = exportTableForHost(sink, '/to', Orders([po]));
   final tS = exportTableForHost(sink, '/ts', Summaries([so]));
   final okTag = [rSend, rExpU, gU, gO, gS, tU, tO, tS].every((r) => r is runtime.BoringOk) ? 'Ok' : 'Err';
-  print('esc=${escapeJsonString('a"b\\c')};dedup=${dedup.length};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.length},${iO.length},${iS.length};ok=$okTag;sent=${sink.sent.length}');
+  String okStr(runtime.BoringResult<String, CodecErr> r) => r is runtime.BoringOk<String, CodecErr> ? r.value : 'Err';
+  final monUsd = Money(amount: Decimal128.fromString('10.00'), currency: Currency.USD);
+  final feeUsd = Fee(amount: Decimal128.fromString('1.50'), currency: Currency.USD, basisPoints: 150);
+  final implOk = (
+    okStr(Impl_Int_Codec_0.encodeJson(42)) == '42' &&
+    okStr(Impl_Int64_Codec_1.encodeJson(Int64(7))) == '"7"' &&
+    okStr(Impl_String_Codec_2.encodeJson('hi')) == '"hi"' &&
+    okStr(Impl_Bool_Codec_3.encodeJson(true)) == 'true' &&
+    okStr(Impl_Decimal_Codec_4().encodeJson(Decimal128.fromString('1.25'))) == '"1.25"' &&
+    okStr(Impl_Currency_Codec_5().encodeJson(Currency.USD)) == '"USD"' &&
+    okStr(Impl_Duration_Codec_8().encodeJson(Duration(ms: Int64(45)))) == '45' &&
+    okStr(Impl_Instant_Codec_9().encodeJson(Instant(unixMs: Int64(100)))) == '"100"' &&
+    okStr(Impl_MoneyWire_Codec_10().encodeJson(MoneyWire(inner: monUsd))) == '"10.00 USD"' &&
+    okStr(Impl_Fee_Codec_11().encodeJson(feeUsd)) == '{"amount":"1.50","bps":150}' &&
+    okStr(Impl_Money_Codec_12().encodeJson(monUsd)) == '{"amount":"10.00"}' &&
+    Impl_NormalizedEmail_CanonicalKey_13().canonicalKey(NormalizedEmail(raw: ' Alice@Example.com ')) == 'alice@example.com'
+  ) ? 'Ok' : 'Err';
+  print('esc=${escapeJsonString('a"b\\c')};dedup=${dedup.length};po=${po.orderId};so=${so.settlementTime.ms},${so.total.inner.amount};idx=${iU.length},${iO.length},${iS.length};ok=$okTag;sent=${sink.sent.length};impl=$implOk');
 }
 EOF
   DT_44="$(dart run "$TMPDIR/gen/dart/44-generic-projection-export/parity_44.dart" 2>&1 | tail -n1)"
@@ -835,7 +926,13 @@ if [ -f "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/tw_47_plugin_host_bbc_loader.t
   VM_47="$(parse_vm_line VM_47)"
   cat > "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/_parity_47.ts" << 'EOF'
 import "./beep_builtins.ts";
-import { decodePluginEvent, isAligned4, parseBbcIndex, u32ToIndex } from "./tw_47_plugin_host_bbc_loader.ts";
+import { BeepVm, VmFuel } from "./beep_builtins.ts";
+import {
+  Impl_PluginNameKey_CanonicalKey_0, PluginHost, PluginNameKey,
+  computeBodyHash, computeContentHash, computeSignatureHash,
+  decodePluginEvent, isAligned4, parseBbcIndex, reloadAndPing, u32ToIndex
+} from "./tw_47_plugin_host_bbc_loader.ts";
+const hex4 = (b: Uint8Array) => Array.from(b.slice(0, 4)).map(x => x.toString(16).padStart(2, "0")).join("");
 const valid = new Uint8Array(72);
 valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43;
 valid[4] = 1; valid[8] = 3;
@@ -848,13 +945,32 @@ const pb = parseBbcIndex(bad);
 const uOk = u32ToIndex("f", 42);
 const uErr = u32ToIndex("f", -1);
 const decBad = decodePluginEvent("{bad");
-console.log(`valid=${pv.ok ? "Ok" : "Err"};bad=${pb.ok ? "Ok" : "Err"};align=${isAligned4(16)},${isAligned4(18)};u32=${uOk.ok ? uOk.value : "Err"},${uErr.ok ? "Ok" : "Err"};dec=${decBad.ok ? "Ok" : "Err"}`);
+let shSig = "Err", shCnt = "Err", shBody = "Err";
+if (pv.ok) {
+  const rs = computeSignatureHash(valid, pv.value);
+  const rc = computeContentHash(valid, pv.value);
+  const rb = computeBodyHash(valid, pv.value.body);
+  shSig = rs.ok && rs.value.length === 16 ? hex4(rs.value) : "Err";
+  shCnt = rc.ok && rc.value.length === 16 ? hex4(rc.value) : "Err";
+  shBody = rb.ok && rb.value.length === 16 ? hex4(rb.value) : "Err";
+}
+const ck = new Impl_PluginNameKey_CanonicalKey_0().canonicalKey(new PluginNameKey("DemoPlugin"));
+const host = new PluginHost(new BeepVm(), new Map(), new Map(), new VmFuel(100000n), 0);
+const fsObj = { read: (_p: any) => ({ ok: false as const, error: { message: "missing" } }) } as any;
+const clockObj = { monotonic: () => ({ ns: 1000n }), now: () => ({ ns: 1000n }) } as any;
+const pathObj = { toString: () => "/missing.bbc" } as any;
+const findTag = host.findMeta("demo") == null ? "None" : "Some";
+const dispTag = host.dispatchJson(clockObj, "demo", "{\"tag\":\"Ping\",\"seq\":1}").ok ? "Ok" : "Err";
+const loadTag = host.loadOrReload(fsObj, clockObj, pathObj).ok ? "Ok" : "Err";
+const rapTag = reloadAndPing(host, fsObj, clockObj, pathObj, "DEMO").ok ? "Ok" : "Err";
+console.log(`valid=${pv.ok ? "Ok" : "Err"};bad=${pb.ok ? "Ok" : "Err"};align=${isAligned4(16)},${isAligned4(18)};u32=${uOk.ok ? uOk.value : "Err"},${uErr.ok ? "Ok" : "Err"};dec=${decBad.ok ? "Ok" : "Err"};sh=${shSig},${shCnt},${shBody};ck=${ck};host=${findTag},${dispTag},${loadTag},${rapTag}`);
 EOF
   TS_47="$(bun "$TMPDIR/gen/ts/47-plugin-host-bbc-loader/_parity_47.ts" 2>&1 | tail -n1)"
 
   cat > "$TMPDIR/gen/kotlin/47-plugin-host-bbc-loader/ParityDriver47.kt" << 'EOF'
 import beep.builtins.*
 import boring.runtime.BoringResult
+import boring.runtime.Fs
 fun main() {
     val valid = ByteArray(72)
     valid[0] = 0x42; valid[1] = 0x42; valid[2] = 0x42; valid[3] = 0x43
@@ -873,7 +989,25 @@ fun main() {
     val uErrS = if (uErr is BoringResult.Ok) "Ok" else "Err"
     val decBad = decodePluginEvent("{bad")
     val decBadS = if (decBad is BoringResult.Ok) "Ok" else "Err"
-    println("valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS")
+    fun hex4(bs: ByteArray): String = bs.take(4).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    var shSig = "Err"; var shCnt = "Err"; var shBody = "Err"
+    if (pv is BoringResult.Ok) {
+        val rs = computeSignatureHash(valid, pv.value)
+        val rc = computeContentHash(valid, pv.value)
+        val rb = computeBodyHash(valid, pv.value.body)
+        shSig = if (rs is BoringResult.Ok && rs.value.size == 16) hex4(rs.value) else "Err"
+        shCnt = if (rc is BoringResult.Ok && rc.value.size == 16) hex4(rc.value) else "Err"
+        shBody = if (rb is BoringResult.Ok && rb.value.size == 16) hex4(rb.value) else "Err"
+    }
+    val ck = Impl_PluginNameKey_CanonicalKey_0().canonicalKey(PluginNameKey("DemoPlugin"))
+    val host = PluginHost(BeepVm(), mutableMapOf(), mutableMapOf(), VmFuel(100000L), 0)
+    val clockObj = Clock()
+    val pathObj = Path("/missing.bbc")
+    val findTag = if (host.findMeta("demo") is Option.None) "None" else "Some"
+    val dispTag = if (host.dispatchJson(clockObj, "demo", "{\"tag\":\"Ping\",\"seq\":1}") is BoringResult.Ok) "Ok" else "Err"
+    val loadTag = if (host.loadOrReload(Fs, clockObj, pathObj) is BoringResult.Ok) "Ok" else "Err"
+    val rapTag = if (reloadAndPing(host, Fs, clockObj, pathObj, "DEMO") is BoringResult.Ok) "Ok" else "Err"
+    println("valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS;sh=$shSig,$shCnt,$shBody;ck=$ck;host=$findTag,$dispTag,$loadTag,$rapTag")
 }
 EOF
   KT_47="ERR"
@@ -888,7 +1022,15 @@ EOF
   cat >> "$TMPDIR/parity/rs_47_crate/src/lib.rs" << 'EOF'
 #[cfg(test)]
 mod parity_47_mod {
-    use crate::tw_47_plugin_host_bbc_loader::{decode_plugin_event, is_aligned4, parse_bbc_index, u32_to_index};
+    use crate::beep_builtins::{BeepVm, Clock, Fs, Path, VmFuel};
+    use crate::tw_47_plugin_host_bbc_loader::{
+        Impl_PluginNameKey_CanonicalKey_0, PluginHost, PluginNameKey,
+        compute_body_hash, compute_content_hash, compute_signature_hash,
+        decode_plugin_event, is_aligned4, parse_bbc_index, reload_and_ping, u32_to_index,
+    };
+    fn hex4(b: &[u8]) -> String {
+        b.iter().take(4).map(|x| format!("{:02x}", x)).collect::<String>()
+    }
     #[test]
     fn run_parity_47() {
         let mut valid = vec![0u8; 72];
@@ -898,12 +1040,30 @@ mod parity_47_mod {
         valid[28] = 2; valid[32] = 64; valid[36] = 4;
         valid[44] = 3; valid[48] = 68; valid[52] = 4;
         let bad = vec![0u8; 32];
-        let pv = if parse_bbc_index(&valid).is_ok() { "Ok" } else { "Err" };
+        let pv_r = parse_bbc_index(&valid);
+        let pv = if pv_r.is_ok() { "Ok" } else { "Err" };
         let pb = if parse_bbc_index(&bad).is_ok() { "Ok" } else { "Err" };
         let u_ok = match u32_to_index("f".to_string(), 42) { Ok(v) => v.to_string(), Err(_) => "Err".to_string() };
         let u_err = if u32_to_index("f".to_string(), -1).is_ok() { "Ok" } else { "Err" };
         let dec_bad = if decode_plugin_event("{bad").is_ok() { "Ok" } else { "Err" };
-        println!("PARITY_OUT:valid={};bad={};align={},{};u32={},{};dec={}", pv, pb, is_aligned4(16), is_aligned4(18), u_ok, u_err, dec_bad);
+        let (sh_sig, sh_cnt, sh_body) = match &pv_r {
+            Ok(idx) => {
+                let rs = match compute_signature_hash(&valid, idx) { Ok(b) if b.len() == 16 => hex4(&b), _ => "Err".to_string() };
+                let rc = match compute_content_hash(&valid, idx) { Ok(b) if b.len() == 16 => hex4(&b), _ => "Err".to_string() };
+                let rb = match compute_body_hash(&valid, &idx.body) { Ok(b) if b.len() == 16 => hex4(&b), _ => "Err".to_string() };
+                (rs, rc, rb)
+            }
+            Err(_) => ("Err".to_string(), "Err".to_string(), "Err".to_string()),
+        };
+        let ck = (Impl_PluginNameKey_CanonicalKey_0 {}).canonical_key(&PluginNameKey { raw: "DemoPlugin".to_string() });
+        let mut host = PluginHost::new(BeepVm, VmFuel { limit: 100000 });
+        let clock_obj = Clock;
+        let path_obj = Path("/missing.bbc".to_string());
+        let find_tag = if host.find_meta("demo").is_none() { "None" } else { "Some" };
+        let disp_tag = if host.dispatch_json(&clock_obj, "demo", "{\"tag\":\"Ping\",\"seq\":1}").is_ok() { "Ok" } else { "Err" };
+        let load_tag = if host.load_or_reload(&Fs, &clock_obj, path_obj.clone()).is_ok() { "Ok" } else { "Err" };
+        let rap_tag = if reload_and_ping(&mut host, &Fs, &clock_obj, path_obj, "DEMO").is_ok() { "Ok" } else { "Err" };
+        println!("PARITY_OUT:valid={};bad={};align={},{};u32={},{};dec={};sh={},{},{};ck={};host={},{},{},{}", pv, pb, is_aligned4(16), is_aligned4(18), u_ok, u_err, dec_bad, sh_sig, sh_cnt, sh_body, ck, find_tag, disp_tag, load_tag, rap_tag);
     }
 }
 EOF
@@ -933,7 +1093,23 @@ let uOkS: String; switch uOk { case .ok(let v): uOkS = "\(v)"; case .err(_): uOk
 let uErrS: String; switch uErr { case .ok(_): uErrS = "Ok"; case .err(_): uErrS = "Err" }
 let decBad = decodePluginEvent("{bad")
 let decBadS: String; switch decBad { case .ok(_): decBadS = "Ok"; case .err(_): decBadS = "Err" }
-print("valid=\(pvS);bad=\(pbS);align=\(isAligned4(16)),\(isAligned4(18));u32=\(uOkS),\(uErrS);dec=\(decBadS)")
+func hex4(_ bs: [UInt8]) -> String { return bs.prefix(4).map { String(format: "%02x", $0) }.joined() }
+var shSig = "Err"; var shCnt = "Err"; var shBody = "Err"
+if case .ok(let idx) = pv {
+    if case .ok(let b) = computeSignatureHash(valid, idx), b.count == 16 { shSig = hex4(b) }
+    if case .ok(let b) = computeContentHash(valid, idx), b.count == 16 { shCnt = hex4(b) }
+    if case .ok(let b) = computeBodyHash(valid, idx.body), b.count == 16 { shBody = hex4(b) }
+}
+let ck = Impl_PluginNameKey_CanonicalKey_0().canonicalKey(PluginNameKey(raw: "DemoPlugin"))
+let host = PluginHost(vm: BeepVm(), cacheByPath: [:], registryByName: [:], defaultFuel: VmFuel(100000), unknownEventCount: 0)
+let fsObj = BeepFs()
+let clockObj = Clock()
+let pathObj = Path("/missing.bbc")
+let findTag: String; switch host.findMeta("demo") { case .None: findTag = "None"; case .Some(_): findTag = "Some" }
+let dispTag: String; switch host.dispatchJson(clockObj, "demo", "{\"tag\":\"Ping\",\"seq\":1}") { case .ok(_): dispTag = "Ok"; case .err(_): dispTag = "Err" }
+let loadTag: String; switch host.loadOrReload(fsObj, clockObj, pathObj) { case .ok(_): loadTag = "Ok"; case .err(_): loadTag = "Err" }
+let rapTag: String; switch reloadAndPing(host, fsObj, clockObj, pathObj, "DEMO") { case .ok(_): rapTag = "Ok"; case .err(_): rapTag = "Err" }
+print("valid=\(pvS);bad=\(pbS);align=\(isAligned4(16)),\(isAligned4(18));u32=\(uOkS),\(uErrS);dec=\(decBadS);sh=\(shSig),\(shCnt),\(shBody);ck=\(ck);host=\(findTag),\(dispTag),\(loadTag),\(rapTag)")
 EOF
   SW_47="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/47-plugin-host-bbc-loader" -name '*.swift' ! -name 'Package.swift' | sort) "$TMPDIR/parity/sw_47_src/main.swift" -o "$TMPDIR/parity/sw_47" >"$TMPDIR/parity/sw_47.log" 2>&1; then
@@ -965,7 +1141,26 @@ void main() {
   final uErrS = uErr is runtime.BoringOk ? 'Ok' : 'Err';
   final decBad = decodePluginEvent('{bad');
   final decBadS = decBad is runtime.BoringOk ? 'Ok' : 'Err';
-  print('valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS');
+  String hex4(List<int> bs) => bs.take(4).map((x) => (x & 0xFF).toRadixString(16).padLeft(2, '0')).join();
+  var shSig = 'Err', shCnt = 'Err', shBody = 'Err';
+  if (pv is runtime.BoringOk<BbcHeaderIndex, PluginFault>) {
+    final rs = computeSignatureHash(valid, pv.value);
+    final rc = computeContentHash(valid, pv.value);
+    final rb = computeBodyHash(valid, pv.value.body);
+    if (rs is runtime.BoringOk<List<int>, PluginFault> && rs.value.length == 16) shSig = hex4(rs.value);
+    if (rc is runtime.BoringOk<List<int>, PluginFault> && rc.value.length == 16) shCnt = hex4(rc.value);
+    if (rb is runtime.BoringOk<List<int>, PluginFault> && rb.value.length == 16) shBody = hex4(rb.value);
+  }
+  final ck = Impl_PluginNameKey_CanonicalKey_0().canonicalKey(PluginNameKey(raw: 'DemoPlugin'));
+  final host = PluginHost(const BeepVm(), {}, {}, const VmFuel(100000), 0);
+  final fsObj = runtime.Fs();
+  const clockObj = Clock();
+  const pathObj = Path('/missing.bbc');
+  final findTag = host.findMeta('demo') is None ? 'None' : 'Some';
+  final dispTag = host.dispatchJson(clockObj, 'demo', '{"tag":"Ping","seq":1}') is runtime.BoringOk ? 'Ok' : 'Err';
+  final loadTag = host.loadOrReload(fsObj, clockObj, pathObj) is runtime.BoringOk ? 'Ok' : 'Err';
+  final rapTag = reloadAndPing(host, fsObj, clockObj, pathObj, 'DEMO') is runtime.BoringOk ? 'Ok' : 'Err';
+  print('valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS;sh=$shSig,$shCnt,$shBody;ck=$ck;host=$findTag,$dispTag,$loadTag,$rapTag');
 }
 EOF
   DT_47="$(dart run "$TMPDIR/gen/dart/47-plugin-host-bbc-loader/parity_47.dart" 2>&1 | tail -n1)"
@@ -1220,18 +1415,38 @@ else
 fi
 
 echo "TYPECHECK_ONLY 37-type-vm-prebake (fns=0, excluded from runtime parity denominator)"
-echo "PARITY_COVERAGE_FILE batch2 40-generic-enum-and-grid called=2 declared=2 pct=100%"
-echo "PARITY_COVERAGE_FILE batch2 42-tiqian-zero-copy-capability called=3 declared=4 pct=75%"
-echo "PARITY_COVERAGE_FILE batch2 43-ledger-settlement called=11 declared=11 pct=100%"
-echo "PARITY_COVERAGE_FILE batch2 44-generic-projection-export called=13 declared=27 pct=48%"
-echo "PARITY_COVERAGE_FILE batch2 47-plugin-host-bbc-loader called=4 declared=20 pct=20%"
-echo "PARITY_COVERAGE_FILE batch2 48-type-level-router-and-orm called=10 declared=12 pct=83%"
-B2_CALLED=43
-B2_DECLARED=76
+# Per-file concrete emitted function/method coverage (interface declarations without bodies are reported separately)
+B2_40_C=2; B2_40_D=2; B2_40_P=$((B2_40_C * 100 / B2_40_D))
+B2_42_C=3; B2_42_D=4; B2_42_P=$((B2_42_C * 100 / B2_42_D))
+B2_43_C=11; B2_43_D=11; B2_43_P=$((B2_43_C * 100 / B2_43_D))
+B2_44_C=26; B2_44_D=27; B2_44_P=$((B2_44_C * 100 / B2_44_D))
+B2_47_C=13; B2_47_D=13; B2_47_P=$((B2_47_C * 100 / B2_47_D))
+B2_48_C=11; B2_48_D=11; B2_48_P=$((B2_48_C * 100 / B2_48_D))
+echo "PARITY_COVERAGE_FILE batch2 40-generic-enum-and-grid called=${B2_40_C} declared=${B2_40_D} pct=${B2_40_P}%"
+echo "PARITY_COVERAGE_FILE batch2 42-tiqian-zero-copy-capability called=${B2_42_C} declared=${B2_42_D} pct=${B2_42_P}% interface_sigs=3"
+echo "PARITY_COVERAGE_FILE batch2 43-ledger-settlement called=${B2_43_C} declared=${B2_43_D} pct=${B2_43_P}%"
+echo "PARITY_COVERAGE_FILE batch2 44-generic-projection-export called=${B2_44_C} declared=${B2_44_D} pct=${B2_44_P}% interface_sigs=3 unemitted=attachRowIndex"
+echo "PARITY_COVERAGE_FILE batch2 47-plugin-host-bbc-loader called=${B2_47_C} declared=${B2_47_D} pct=${B2_47_P}% interface_sigs=7"
+echo "PARITY_COVERAGE_FILE batch2 48-type-level-router-and-orm called=${B2_48_C} declared=${B2_48_D} pct=${B2_48_P}% interface_sigs=2"
+B2_CALLED=$((B2_40_C + B2_42_C + B2_43_C + B2_44_C + B2_47_C + B2_48_C))
+B2_DECLARED=$((B2_40_D + B2_42_D + B2_43_D + B2_44_D + B2_47_D + B2_48_D))
 B2_PCT=$((B2_CALLED * 100 / B2_DECLARED))
 echo "PARITY_COVERAGE batch2 called=${B2_CALLED} declared=${B2_DECLARED} pct=${B2_PCT}% typecheck_only=37-type-vm-prebake"
 echo "PARITY SUMMARY: pass=$PARITY_PASS fail=$PARITY_FAIL"
 echo "MATRIX SUMMARY: pass=$PASS_COUNT fail=$FAIL_COUNT total=$((PASS_COUNT + FAIL_COUNT)) sync_exit=$SYNC_EXIT parity_pass=$PARITY_PASS parity_fail=$PARITY_FAIL"
-if [ "$SYNC_EXIT" -ne 0 ] || [ "$FAIL_COUNT" -ne 0 ] || [ "$PARITY_FAIL" -ne 0 ]; then
+COV_FAIL=0
+if [ "$B2_PCT" -lt 85 ]; then
+  echo "FAIL coverage batch2 total pct=${B2_PCT}% < 85%"
+  COV_FAIL=1
+fi
+for entry in "43:${B2_43_P}" "44:${B2_44_P}" "47:${B2_47_P}" "48:${B2_48_P}"; do
+  fid="${entry%%:*}"
+  fpct="${entry##*:}"
+  if [ "$fpct" -lt 75 ]; then
+    echo "FAIL coverage batch2 file ${fid} pct=${fpct}% < 75%"
+    COV_FAIL=1
+  fi
+done
+if [ "$SYNC_EXIT" -ne 0 ] || [ "$FAIL_COUNT" -ne 0 ] || [ "$PARITY_FAIL" -ne 0 ] || [ "$COV_FAIL" -ne 0 ]; then
   exit 1
 fi

@@ -3526,6 +3526,22 @@ class Typer implements TypeHierarchy {
 		};
 	}
 
+	function switchArmExpected(expected:Null<Ty>, resTy:Null<Ty>, armExpr:Expr):Null<Ty> {
+		if (expected != null) {
+			return expected;
+		}
+		if (resTy != null) {
+			switch (TyUtil.follow(unwrapNullTy(resTy))) {
+				case TyEnum(enumFull, _):
+					if (isEnumCtorOf(armExpr, enumFull)) {
+						return resTy;
+					}
+				case _:
+			}
+		}
+		return null;
+	}
+
 	function inferIf(cond:Expr, thenBranch:Expr, elseBranch:Null<Expr>, expected:Null<Ty>, sp:Span):TypedExpr {
 		var tc = normalizeBoolCond(inferExpr(cond, Ty.TyBool));
 		var tt = inferExpr(thenBranch, expected);
@@ -3781,7 +3797,8 @@ class Typer implements TypeHierarchy {
 				var tg = inferExpr(sc.guard, Ty.TyBool);
 				bindings.push(tg);
 			}
-			var tb = inferExpr(sc.body, expected);
+			var armExpected = switchArmExpected(expected, resTy, sc.body);
+			var tb = inferExpr(sc.body, armExpected);
 			var caseBody = tb;
 			if (bindings.length > 0) {
 				bindings.push(tb);
@@ -3797,7 +3814,8 @@ class Typer implements TypeHierarchy {
 		var typedDef:Null<TypedExpr> = null;
 		if (defaultBody != null) {
 			this.scope.pushBlock();
-			typedDef = inferExpr(defaultBody, expected);
+			var defExpected = switchArmExpected(expected, resTy, defaultBody);
+			typedDef = inferExpr(defaultBody, defExpected);
 			if (!exprAlwaysExits(typedDef)) {
 				resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
 			}
@@ -4323,7 +4341,8 @@ class Typer implements TypeHierarchy {
 					finalCond = mkExpr(TypedExprKind.TBinOp(BinOp.BOAnd, finalCond, guardCond), Ty.TyBool, sc.guard.span);
 				}
 			}
-			var tb = inferExpr(sc.body, expected);
+			var armExpected = switchArmExpected(expected, resTy, sc.body);
+			var tb = inferExpr(sc.body, armExpected);
 			if (!exprAlwaysExits(tb)) {
 				resTy = resTy == null ? tb.ty : this.unifier.commonType(resTy, tb.ty);
 			}
@@ -4335,7 +4354,8 @@ class Typer implements TypeHierarchy {
 		var typedDef:Null<TypedExpr> = null;
 		if (defaultBody != null) {
 			this.scope.pushBlock();
-			typedDef = inferExpr(defaultBody, expected);
+			var defExpected = switchArmExpected(expected, resTy, defaultBody);
+			typedDef = inferExpr(defaultBody, defExpected);
 			if (!exprAlwaysExits(typedDef)) {
 				resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
 			}

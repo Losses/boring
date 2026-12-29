@@ -3,6 +3,7 @@ package beep;
 import bir.BirCodec;
 import bir.BirVerify;
 import bir.IrModule.IrProgram;
+import haxe.crypto.Sha256;
 import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
 import std.Console;
@@ -1631,11 +1632,56 @@ class SyncTrywriteBatch2Test {
 				};
 			};
 			var okTag = (isOk44(rSend) && isOk44(rExpU) && isOk44(gU) && isOk44(gO) && isOk44(gS) && isOk44(tU) && isOk44(tO) && isOk44(tS)) ? "Ok" : "Err";
-			var out44 = "esc=" + escStr + ";dedup=" + dedupLen + ";po=" + poId + ";so=" + soStr + ";idx=" + arrLenOf(iU) + "," + arrLenOf(iO) + "," + arrLenOf(iS) + ";ok=" + okTag + ";sent=" + sent44.length;
-			var exp44 = "esc=\"a\"b\\c\";dedup=3;po=o1;so=45,11.50;idx=3,1,1;ok=Ok;sent=8";
+			var mkOkStr44 = function(r:Result<VmSavedSlot, String>):String {
+				return switch (r) {
+					case Ok(s) if (readEnumTagSafe(s, heap) == 0):
+						switch (readEnumPayload0(s, heap)) {
+							case Ok(ps) if (ps.tag == VmMemory.TAG_HEAP_REF): readHeapString(ps.lo, heap);
+							case Ok(ps): "<P_TAG:" + ps.tag + ">";
+							case Err(pe): "<P_ERR:" + pe + ">";
+						};
+					case Ok(s): "<ENUM_TAG:" + readEnumTagSafe(s, heap) + ">";
+					case Err(e): "<VM_ERR:" + e + ">";
+				};
+			};
+			var curUsdSlot = {
+				var cs = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+				var cm = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
+				switch (beep.VmExecAgg2.execEnumNew(0, 0, cs, cm, heap, slices)) {
+					case Ok(_): var sv = beep.VmExecCtrl.popSaved(cs); sv != null ? sv : mkI32(0);
+					case Err(_): mkI32(0);
+				};
+			};
+			var durRef = allocVmRecord(["ms"], [mkI64(45)], pool, cfg, heap, slices);
+			var instRef = allocVmRecord(["unixMs"], [mkI64(100)], pool, cfg, heap, slices);
+			var monRef = allocVmRecord(["amount", "currency"], [mkRef(allocVmDecimal("10.00", heap)), curUsdSlot], pool, cfg, heap, slices);
+			var mwRef = allocVmRecord(["inner"], [mkRef(monRef)], pool, cfg, heap, slices);
+			var feeRef = allocVmRecord(["amount", "currency", "basisPoints"], [mkRef(allocVmDecimal("1.50", heap)), curUsdSlot, mkI32(150)], pool, cfg, heap, slices);
+			var normRef = allocVmRecord(["raw"], [mkRef(allocHeapString(" Alice@Example.com ", heap))], pool, cfg, heap, slices);
+			var iInt = mkOkStr44(callVmFn(flatMod, "Impl_Int_Codec_0.encodeJson", [mkI32(42)], cfg, heap, hosts44));
+			var iI64 = mkOkStr44(callVmFn(flatMod, "Impl_Int64_Codec_1.encodeJson", [mkI64(7)], cfg, heap, hosts44));
+			var iStr = mkOkStr44(callVmFn(flatMod, "Impl_String_Codec_2.encodeJson", [mkRef(allocHeapString("hi", heap))], cfg, heap, hosts44));
+			var boolSlot44:VmSavedSlot = { tag: VmMemory.TAG_BOOL, lo: 1, hi: 0, f64: 0.0 };
+			var iBool = mkOkStr44(callVmFn(flatMod, "Impl_Bool_Codec_3.encodeJson", [boolSlot44], cfg, heap, hosts44));
+			var iDec = mkOkStr44(callVmFn(flatMod, "Impl_Decimal_Codec_4.encodeJson", [mkRef(allocVmDecimal("1.25", heap))], cfg, heap, hosts44));
+			var iCur = mkOkStr44(callVmFn(flatMod, "Impl_Currency_Codec_5.encodeJson", [curUsdSlot], cfg, heap, hosts44));
+			var iDur = mkOkStr44(callVmFn(flatMod, "Impl_Duration_Codec_8.encodeJson", [mkRef(durRef)], cfg, heap, hosts44));
+			var iInst = mkOkStr44(callVmFn(flatMod, "Impl_Instant_Codec_9.encodeJson", [mkRef(instRef)], cfg, heap, hosts44));
+			var iMw = mkOkStr44(callVmFn(flatMod, "Impl_MoneyWire_Codec_10.encodeJson", [mkRef(mwRef)], cfg, heap, hosts44));
+			var iFee = mkOkStr44(callVmFn(flatMod, "Impl_Fee_Codec_11.encodeJson", [mkRef(feeRef)], cfg, heap, hosts44));
+			var iMon = mkOkStr44(callVmFn(flatMod, "Impl_Money_Codec_12.encodeJson", [mkRef(monRef)], cfg, heap, hosts44));
+			var iCk = switch (callVmFn(flatMod, "Impl_NormalizedEmail_CanonicalKey_13.canonicalKey", [mkRef(normRef)], cfg, heap, hosts44)) {
+				case Ok(s) if (s.tag == VmMemory.TAG_HEAP_REF): readHeapString(s.lo, heap);
+				case Ok(s): "<TAG:" + s.tag + ">";
+				case Err(e): "<VM_ERR:" + e + ">";
+			};
+			var implOk44 = (iInt == "42" && iI64 == "\"7\"" && iStr == "\"hi\"" && iBool == "true" && iDec == "\"1.25\"" && iCur == "\"USD\"" && iDur == "45" && iInst == "\"100\"" && iMw == "\"10.00 USD\"" && iFee == "{\"amount\":\"1.50\",\"bps\":150}" && iMon == "{\"amount\":\"10.00\"}" && iCk == "alice@example.com") ? "Ok" : "Err";
+			var out44 = "esc=" + escStr + ";dedup=" + dedupLen + ";po=" + poId + ";so=" + soStr + ";idx=" + arrLenOf(iU) + "," + arrLenOf(iO) + "," + arrLenOf(iS) + ";ok=" + okTag + ";sent=" + sent44.length + ";impl=" + implOk44;
+			var exp44 = "esc=\"a\"b\\c\";dedup=3;po=o1;so=45,11.50;idx=3,1,1;ok=Ok;sent=8;impl=Ok";
 			Console.log("VM_44=" + out44);
 			if (out44 != exp44) {
 				Console.log("FAIL " + fname + " [vm]: expected " + exp44 + ", got " + out44);
+				Console.log("  impl detail: int=" + iInt + " i64=" + iI64 + " str=" + iStr + " bool=" + iBool + " dec=" + iDec + " cur=" + iCur + " dur=" + iDur + " inst=" + iInst + " mw=" + iMw + " fee=" + iFee + " mon=" + iMon + " ck=" + iCk);
 				return false;
 			}
 			return true;
@@ -1806,11 +1852,21 @@ class SyncTrywriteBatch2Test {
 			regAll47(["Option.okOr", "okOr"], function(args, h, _m) {
 				var hs = h != null ? h : heap;
 				if (args.length >= 1 && args[0].tag != VmMemory.TAG_OPTION_NONE) {
-					var s = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-					if (args[0].tag == VmMemory.TAG_HEAP_REF) {
-						switch (hs.incRef(args[0].lo)) { case Ok(_): case Err(_): }
+					var payload = args[0];
+					if (payload.tag == VmMemory.TAG_HEAP_REF) {
+						var ot = switch (hs.getObjTag(payload.lo)) { case Ok(t): t; case Err(_): -1; };
+						if (ot == VmSlabHeap.OBJ_VARIANT && readEnumTagSafe(payload, hs) == 1) {
+							switch (readEnumPayload0(payload, hs)) {
+								case Ok(inner): payload = inner;
+								case Err(_):
+							}
+						}
 					}
-					s.pushRaw(args[0].tag, args[0].lo, args[0].hi, args[0].f64);
+					var s = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+					if (payload.tag == VmMemory.TAG_HEAP_REF) {
+						switch (hs.incRef(payload.lo)) { case Ok(_): case Err(_): }
+					}
+					s.pushRaw(payload.tag, payload.lo, payload.hi, payload.f64);
 					var m = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
 					return switch (beep.VmExecAgg2.execEnumNew(0, 1, s, m, hs, slices)) {
 						case Ok(_): var sv = beep.VmExecCtrl.popSaved(s); Ok(sv != null ? sv : { tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
@@ -1837,6 +1893,109 @@ class SyncTrywriteBatch2Test {
 					return Ok(args[0]);
 				}
 				return Ok(mkErr47(0, h));
+			});
+			var readVmBytes47 = function(slot:VmSavedSlot, h:VmSlabHeap):Bytes {
+				if (slot.tag != VmMemory.TAG_HEAP_REF) return Bytes.alloc(0);
+				var blen = switch (h.readPayloadI32LE(slot.lo, 0)) { case Ok(n): n; case Err(_): 0; };
+				if (blen <= 0) return Bytes.alloc(0);
+				return switch (h.readPayloadBytes(slot.lo, 4, blen)) {
+					case Ok(b): b;
+					case Err(_): Bytes.alloc(0);
+				};
+			};
+			var allocVmBytesH47 = function(bs:Bytes, h:VmSlabHeap):Int {
+				var p = Bytes.alloc(4 + bs.length);
+				p.set(0, bs.length & 0xFF);
+				p.set(1, (bs.length >> 8) & 0xFF);
+				p.set(2, (bs.length >> 16) & 0xFF);
+				p.set(3, (bs.length >> 24) & 0xFF);
+				if (bs.length > 0) p.blit(4, bs, 0, bs.length);
+				return switch (h.alloc(VmSlabHeap.OBJ_BYTES, p.length, 0, 0)) {
+					case Ok(r):
+						h.writePayloadBytes(r, 0, p, 0, p.length);
+						r;
+					case Err(_): -1;
+				};
+			};
+			var sha16Parts47 = function(parts:Array<Bytes>):Bytes {
+				var buf = new BytesBuffer();
+				var pi = 0;
+				while (pi < parts.length) {
+					buf.add(parts[pi]);
+					pi = pi + 1;
+				}
+				var full = Sha256.make(buf.getBytes());
+				var out = Bytes.alloc(16);
+				out.blit(0, full, 0, 16);
+				return out;
+			};
+			regAll47(["sliceView", "Bytes.sliceView", "std.Bytes.sliceView"], function(args, h, _m) {
+				var hs = h != null ? h : heap;
+				if (args.length < 3) return Ok(mkRef(allocVmBytesH47(Bytes.alloc(0), hs)));
+				var src = readVmBytes47(args[0], hs);
+				var start = args[1].lo;
+				var len = args[2].lo;
+				if (start < 0 || len <= 0 || start >= src.length) return Ok(mkRef(allocVmBytesH47(Bytes.alloc(0), hs)));
+				var actual = start + len > src.length ? src.length - start : len;
+				var sliced = Bytes.alloc(actual);
+				sliced.blit(0, src, start, actual);
+				return Ok(mkRef(allocVmBytesH47(sliced, hs)));
+			});
+			regAll47(["sha256First16", "std.crypto.sha256First16", "BeepCrypto.sha256First16", "std.crypto.BeepCrypto.sha256First16"], function(args, h, _m) {
+				var hs = h != null ? h : heap;
+				var base = args.length >= 2 && args[0].tag == VmMemory.TAG_UNIT ? 1 : 0;
+				var a = args.length > base ? readVmBytes47(args[base], hs) : Bytes.alloc(0);
+				return Ok(mkRef(allocVmBytesH47(sha16Parts47([a]), hs)));
+			});
+			regAll47(["sha256First16Pair", "std.crypto.sha256First16Pair", "BeepCrypto.sha256First16Pair", "std.crypto.BeepCrypto.sha256First16Pair"], function(args, h, _m) {
+				var hs = h != null ? h : heap;
+				var base = args.length >= 3 && args[0].tag == VmMemory.TAG_UNIT ? 1 : 0;
+				var a = args.length > base ? readVmBytes47(args[base], hs) : Bytes.alloc(0);
+				var b = args.length > base + 1 ? readVmBytes47(args[base + 1], hs) : Bytes.alloc(0);
+				return Ok(mkRef(allocVmBytesH47(sha16Parts47([a, b]), hs)));
+			});
+			regAll47(["sha256First16Triple", "std.crypto.sha256First16Triple", "BeepCrypto.sha256First16Triple", "std.crypto.BeepCrypto.sha256First16Triple"], function(args, h, _m) {
+				var hs = h != null ? h : heap;
+				var base = args.length >= 4 && args[0].tag == VmMemory.TAG_UNIT ? 1 : 0;
+				var a = args.length > base ? readVmBytes47(args[base], hs) : Bytes.alloc(0);
+				var b = args.length > base + 1 ? readVmBytes47(args[base + 1], hs) : Bytes.alloc(0);
+				var c = args.length > base + 2 ? readVmBytes47(args[base + 2], hs) : Bytes.alloc(0);
+				return Ok(mkRef(allocVmBytesH47(sha16Parts47([a, b, c]), hs)));
+			});
+			regAll47(["toLowerAscii", "String.toLowerAscii"], function(args, h, _m) {
+				var hs = h != null ? h : heap;
+				var s = args.length >= 1 && args[0].tag == VmMemory.TAG_HEAP_REF ? readHeapString(args[0].lo, hs) : "";
+				return Ok(mkRef(allocHeapString(s.toLowerCase(), hs)));
+			});
+			regAll47(["monotonic", "Clock.monotonic"], function(_args, h, _m) {
+				var hs = h != null ? h : heap;
+				return Ok(mkRef(allocVmRecord(["ns"], [mkI64(1000)], pool, cfg, hs, slices)));
+			});
+			regAll47(["toString", "Path.toString"], function(_args, h, _m) {
+				var hs = h != null ? h : heap;
+				return Ok(mkRef(allocHeapString("/missing.bbc", hs)));
+			});
+			regAll47(["read", "Fs.read"], function(_args, h, _m) {
+				var hs = h != null ? h : heap;
+				return Ok(mkErr47(0, hs));
+			});
+			regAll47(["MutMap.new", "Map.new"], function(_args, h, _m) {
+				var hs = h != null ? h : heap;
+				var ms = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
+				var mm = new VmSandboxMeter(VmSandboxMeter.defaultConfig(200000));
+				switch (beep.VmExecAgg2.execMapNew(0, beep.VmExecAgg2.defaultSipKey(), ms, mm, hs, slices)) {
+					case Err(ae):
+						return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+					case Ok(_):
+				}
+				var sv = beep.VmExecCtrl.popSaved(ms);
+				if (sv == null) {
+					return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_STACK_UNDERFLOW, message: "MutMap.new missing result", fnIdx: 0, pc: 0, opcode: 0 });
+				}
+				return Ok(sv);
+			});
+			regAll47(["MutMap.get", "Map.get"], function(_args, _h, _m) {
+				return Ok({ tag: VmMemory.TAG_OPTION_NONE, lo: 0, hi: 0, f64: 0.0 });
 			});
 			regAll47(["Array.push", "MutArray.push", "push"], function(args, h, m) {
 				var hs = h != null ? h : heap;
@@ -1953,10 +2112,110 @@ class SyncTrywriteBatch2Test {
 					};
 				case Ok(s): "<tag:" + s.tag + ">";
 			};
-			var out47 = "valid=" + validStr + ";bad=" + badStr + ";align=" + s1 + "," + s2 + ";u32=" + uOkStr + "," + uErrStr + ";dec=" + decBadStr;
+			var hex4 = function(bs:Bytes):String {
+				var hexChars = "0123456789abcdef";
+				var out = "";
+				var hi = 0;
+				while (hi < 4 && hi < bs.length) {
+					var b = bs.get(hi);
+					out = out + hexChars.charAt((b >> 4) & 0xF) + hexChars.charAt(b & 0xF);
+					hi = hi + 1;
+				}
+				return out;
+			};
+			var extractHash4 = function(label:String, r:Result<VmSavedSlot, String>):String {
+				return switch (r) {
+					case Ok(s) if (s.tag == VmMemory.TAG_HEAP_REF && readEnumTagSafe(s, heap) == 0):
+						switch (readEnumPayload0(s, heap)) {
+							case Ok(bsSlot):
+								var bs = readVmBytes47(bsSlot, heap);
+								bs.length == 16 ? hex4(bs) : "len=" + bs.length;
+							case Err(e):
+								Console.log("VM_47 " + label + " payErr=" + e);
+								"Err";
+						};
+					case Ok(s):
+						Console.log("VM_47 " + label + " tag=" + s.tag + " enumTag=" + readEnumTagSafe(s, heap));
+						"Err";
+					case Err(e):
+						Console.log("VM_47 " + label + " err=" + e);
+						"Err";
+				};
+			};
+			var idxOkSlot = switch (pValid) {
+				case Ok(s) if (s.tag == VmMemory.TAG_HEAP_REF && readEnumTagSafe(s, heap) == 0):
+					readEnumPayload0(s, heap);
+				case _: Err("no idx");
+			};
+			var shSig = "Err";
+			var shCnt = "Err";
+			var shBody = "Err";
+			switch (idxOkSlot) {
+				case Ok(idxSlot):
+					shSig = extractHash4("sig", callVmFn(flatMod, "computeSignatureHash", [mkRef(validRef), idxSlot], cfg, heap, hosts47));
+					shCnt = extractHash4("cnt", callVmFn(flatMod, "computeContentHash", [mkRef(validRef), idxSlot], cfg, heap, hosts47));
+					switch (readVmRecordField(idxSlot.lo, "body", pool, cfg, heap, slices)) {
+						case Ok(bodySlot):
+							shBody = extractHash4("body", callVmFn(flatMod, "computeBodyHash", [mkRef(validRef), bodySlot], cfg, heap, hosts47));
+						case Err(be):
+							Console.log("VM_47 body field err=" + be);
+					}
+				case Err(ie):
+					Console.log("VM_47 idxOkSlot err=" + ie);
+			}
+			var pnkRef = allocVmRecord(["raw"], [mkRef(allocHeapString("DemoPlugin", heap))], pool, cfg, heap, slices);
+			var ck47 = switch (callVmFn(flatMod, "Impl_PluginNameKey_CanonicalKey_0.canonicalKey", [mkRef(pnkRef)], cfg, heap, hosts47)) {
+				case Ok(s) if (s.tag == VmMemory.TAG_HEAP_REF): readHeapString(s.lo, heap);
+				case Ok(s):
+					Console.log("VM_47 ck47 tag=" + s.tag);
+					"Err";
+				case Err(e):
+					Console.log("VM_47 ck47 err=" + e);
+					"Err";
+			};
+			var vmObj47 = allocVmRecord([], [], pool, cfg, heap, slices);
+			var fuelObj47 = allocVmRecord(["limit"], [mkI64(100000)], pool, cfg, heap, slices);
+			var fsObj47 = allocVmRecord([], [], pool, cfg, heap, slices);
+			var clockObj47 = allocVmRecord([], [], pool, cfg, heap, slices);
+			var pathObj47 = allocVmRecord(["raw"], [mkRef(allocHeapString("/missing.bbc", heap))], pool, cfg, heap, slices);
+			var hostRes47 = callVmFn(flatMod, "PluginHost.new", [mkRef(vmObj47), mkRef(fuelObj47)], cfg, heap, hosts47);
+			var findTag47 = "Err";
+			var dispTag47 = "Err";
+			var loadTag47 = "Err";
+			var rapTag47 = "Err";
+			switch (hostRes47) {
+				case Ok(hostSlot):
+					findTag47 = switch (callVmFn(flatMod, "PluginHost.findMeta", [hostSlot, mkRef(allocHeapString("demo", heap))], cfg, heap, hosts47)) {
+						case Ok(s) if (s.tag == VmMemory.TAG_OPTION_NONE): "None";
+						case Ok(s): "Some(" + s.tag + ")";
+						case Err(_): "Err";
+					};
+					dispTag47 = switch (callVmFn(flatMod, "PluginHost.dispatchJson", [hostSlot, mkRef(clockObj47), mkRef(allocHeapString("demo", heap)), mkRef(allocHeapString("{\"tag\":\"Ping\",\"seq\":1}", heap))], cfg, heap, hosts47)) {
+						case Ok(s) if (readEnumTagSafe(s, heap) == 1): "Err";
+						case Ok(_): "Ok";
+						case Err(_): "Trap";
+					};
+					loadTag47 = switch (callVmFn(flatMod, "PluginHost.loadOrReload", [hostSlot, mkRef(fsObj47), mkRef(clockObj47), mkRef(pathObj47)], cfg, heap, hosts47)) {
+						case Ok(s) if (readEnumTagSafe(s, heap) == 1): "Err";
+						case Ok(_): "Ok";
+						case Err(_): "Trap";
+					};
+					rapTag47 = switch (callVmFn(flatMod, "reloadAndPing", [hostSlot, mkRef(fsObj47), mkRef(clockObj47), mkRef(pathObj47), mkRef(allocHeapString("DEMO", heap))], cfg, heap, hosts47)) {
+						case Ok(s) if (readEnumTagSafe(s, heap) == 1): "Err";
+						case Ok(_): "Ok";
+						case Err(_): "Trap";
+					};
+				case Err(e):
+					Console.log("VM_47 PluginHost.new err=" + e);
+			}
+			var expSig = hex4(sha16Parts47([Bytes.alloc(4), Bytes.alloc(4)]));
+			var expCnt = hex4(sha16Parts47([Bytes.alloc(4), Bytes.alloc(4), Bytes.alloc(4)]));
+			var expBody = hex4(sha16Parts47([Bytes.alloc(4)]));
+			var exp47 = "valid=Ok;bad=Err;align=true,false;u32=42,Err;dec=Err;sh=" + expSig + "," + expCnt + "," + expBody + ";ck=demoplugin;host=None,Err,Err,Err";
+			var out47 = "valid=" + validStr + ";bad=" + badStr + ";align=" + s1 + "," + s2 + ";u32=" + uOkStr + "," + uErrStr + ";dec=" + decBadStr + ";sh=" + shSig + "," + shCnt + "," + shBody + ";ck=" + ck47 + ";host=" + findTag47 + "," + dispTag47 + "," + loadTag47 + "," + rapTag47;
 			Console.log("VM_47=" + out47);
-			if (out47 != "valid=Ok;bad=Err;align=true,false;u32=42,Err;dec=Err") {
-				Console.log("FAIL " + fname + " [vm]: expected valid=Ok;bad=Err;align=true,false;u32=42,Err;dec=Err, got " + out47);
+			if (out47 != exp47) {
+				Console.log("FAIL " + fname + " [vm]: expected " + exp47 + ", got " + out47);
 				return false;
 			}
 			return true;

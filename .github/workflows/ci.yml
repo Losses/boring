@@ -1075,3 +1075,25 @@ jobs:
           test -f "$RUNNER_TEMP/consumer-compile.sh"
           env -u ANDROID_SDK_ROOT nix develop --override-input boring "path:$GITHUB_WORKSPACE" -c bash "$RUNNER_TEMP/consumer-compile.sh"
 
+  real-bir-bbc-gate:
+    name: real BIR -> BBC -> BeepVM gate (RM-52)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TIQIAN_REPOSITORY: Losses/tiqian
+      TIQIAN_REF: 9c1786965ed9cf8a4102cac6017925f9adf33c34
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v17
+      - name: Check out pinned tiqian sources
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TIQIAN_REPOSITORY }}
+          ref: ${{ env.TIQIAN_REF }}
+          path: tiqian
+      - name: Run real BIR -> BBC -> BeepVM gate
+        run: |
+          set -euo pipefail
+          TIQIAN_ROOT="$GITHUB_WORKSPACE/tiqian" nix develop --command bash tools/brbr-verify/verify-real-bir-bbc.sh
+
