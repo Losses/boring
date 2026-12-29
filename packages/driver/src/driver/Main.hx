@@ -879,8 +879,13 @@ class Main {
     static function packTempDir(prefix:String, bundleId:String):String {
         final configured = Host.env("TMPDIR");
         final tempRoot = (configured == null || configured == "") ? "/tmp" : configured;
-        final stamp = Std.string(Std.random(1000000)) + "-" + StringTools.replace(Std.string(Date.now().getTime()), ".", "_");
-        return joinPath(tempRoot, prefix + "-" + bundleId + "-" + stamp);
+        var suffix = 0;
+        var candidate = joinPath(tempRoot, prefix + "-" + bundleId + "-" + suffix);
+        while (exists(candidate)) {
+            suffix++;
+            candidate = joinPath(tempRoot, prefix + "-" + bundleId + "-" + suffix);
+        }
+        return candidate;
     }
 
     static function runPackCompileCheck(project:Project, bundle:BundleSpec, generated:String):Void {
@@ -927,8 +932,8 @@ class Main {
                 final cargoFailure = step(project, bundle, "pack", "package-cargo-build", cargoBin, cargoArgs, buildEnv, generated);
                 deleteTree(targetDir);
                 if (cargoFailure != null) exit(1);
-            case other:
-                fail('bundle "${bundle.id}": no pack compile check implemented for target "$other"; pass --no-compile-check to skip');
+            default:
+                fail('bundle "${bundle.id}": no pack compile check implemented for target "${bundle.target}"; pass --no-compile-check to skip');
         }
     }
 
