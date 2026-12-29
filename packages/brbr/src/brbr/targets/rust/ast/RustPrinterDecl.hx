@@ -12,9 +12,11 @@ class RustPrinterDecl {
 		ctx.partialEqTypes = new Map();
 		ctx.partialEqTypesInitialized = false;
 		ctx.displayTypes = new Map();
+		ctx.defaultTypes = new Map();
 		ctx.structFieldTypes = new Map();
 		ctx.enumVariantCounts = new Map();
 		ctx.enumBoxedFields = new Map();
+		ctx.enumFieldTypes = new Map();
 		ctx.enumBoxedFieldNullable = new Map();
 		ctx.boxedSelfFields = [];
 		ctx.boxedFieldNullable = new Map();
@@ -37,15 +39,26 @@ class RustPrinterDecl {
 		};
 	}
 
-	static function isFieldTypePartialEq(ty:TType<RustTyExt>, eqSet:Map<String, Bool>):Bool {
+	static function isFieldTypePartialEq(ty:TType<RustTyExt>, eqSet:Map<String, Bool>, ?aliases:Map<String, TType<RustTyExt>>):Bool {
 		return switch (ty) {
 			case TTyScalar(_): true;
 			case TTyFloat(_, _): true;
 			case TTyExt(RTRcRefCell(_)): true;
-			case TTyNullable(inner): isFieldTypePartialEq(inner, eqSet);
+			case TTyExt(RTBox(inner)): isFieldTypePartialEq(inner, eqSet, aliases);
+			case TTyNullable(inner): isFieldTypePartialEq(inner, eqSet, aliases);
+			case TTyTuple(elems):
+				for (el in elems) {
+					if (!isFieldTypePartialEq(el, eqSet, aliases)) return false;
+				}
+				true;
 			case TTyNamed(_, tn, args):
-				args.length == 0 && eqSet.exists(tn);
-			case TTyArray(_, _): false;
+				if (args.length != 0) return false;
+				if (eqSet.exists(tn)) return true;
+				if (aliases != null && aliases.exists(tn)) {
+					return isFieldTypePartialEq(aliases.get(tn), eqSet, aliases);
+				}
+				false;
+			case TTyArray(elem, _): isFieldTypePartialEq(elem, eqSet, aliases);
 			case _: false;
 		};
 	}
@@ -66,11 +79,15 @@ class RustPrinterDecl {
 				recordEnumBoxedFields(ctx, edecl);
 				if (edecl.typeParams.length == 0 && edecl.variants.length > 0) {
 					displaySet.set(edecl.name, true);
+					if (isAllUnitEnum(edecl)) ctx.defaultTypes.set(edecl.name, true);
 				}
 			case DExt(RDAttr(RADerive(derives), DClass(sdecl))) | DExt(RDImmutableRcStruct(sdecl, derives, _)):
 				recordStructFieldTypes(ctx, sdecl);
 				if (sdecl.typeParams.length == 0 && ((derives.indexOf("Debug") >= 0 && (sdecl.interfaces.length == 0 || (ctx.emitBeepEnumImpl && !structHasDisplayInterface(sdecl)))) || structHasToString(sdecl))) {
 					displaySet.set(sdecl.name, true);
+				}
+				if (sdecl.typeParams.length == 0 && derives.indexOf("Default") >= 0) {
+					ctx.defaultTypes.set(sdecl.name, true);
 				}
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(sdecl.name, true);
@@ -81,12 +98,21 @@ class RustPrinterDecl {
 				recordEnumBoxedFields(ctx, edecl);
 				if (edecl.typeParams.length == 0 && edecl.variants.length > 0) {
 					displaySet.set(edecl.name, true);
+					if (isAllUnitEnum(edecl)) ctx.defaultTypes.set(edecl.name, true);
 				}
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(edecl.name, true);
 				}
 			case _:
 		}
+	}
+
+	static function isAllUnitEnum(edecl:TEnumDecl<RustTyExt>):Bool {
+		if (edecl.variants.length == 0) return false;
+		for (v in edecl.variants) {
+			if (v.fields.length > 0) return false;
+		}
+		return true;
 	}
 
 	static function recordStructFieldTypes(ctx:RustPrintContext, sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Void {
@@ -268,6 +294,15 @@ class RustPrinterDecl {
 		// Detect cycles on enum variant fields (direct, indirect, mutual, enum<->struct)
 		for (e in enums) {
 			for (v in e.variants) {
+				var fKey = e.name + "::" + v.name;
+				var ftm = ctx.enumFieldTypes.exists(fKey)
+					? ctx.enumFieldTypes.get(fKey)
+					: new Map<String, TType<RustTyExt>>();
+				for (fld in v.fields) {
+					ftm.set(fld.name, fld.ty);
+					ftm.set(RustImports.escapeFieldName(fld.name), fld.ty);
+				}
+				ctx.enumFieldTypes.set(fKey, ftm);
 				for (fld in v.fields) {
 					if (isAlreadyBoxedType(fld.ty)) continue;
 					var fRefs:Array<String> = [];
@@ -308,34 +343,79 @@ class RustPrinterDecl {
 		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
 	):Void {
 		ctx.structFieldTypes = new Map();
+		ctx.defaultTypes = new Map();
 		ctx.enumVariantCounts = new Map();
 		ctx.enumBoxedFields = new Map();
+		ctx.enumFieldTypes = new Map();
 		ctx.enumBoxedFieldNullable = new Map();
 		ctx.boxedSelfFields = [];
 		ctx.boxedFieldNullable = new Map();
 		var eqSet = new Map<String, Bool>();
 		var displaySet = new Map<String, Bool>();
 		var candidates:Array<TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var enumCandidates:Array<TEnumDecl<RustTyExt>> = [];
+		var aliases = new Map<String, TType<RustTyExt>>();
 		for (f in files) {
 			for (d in f.decls) {
 				collectFallbackStructDecl(ctx, d, eqSet, candidates, displaySet);
+				switch (d) {
+					case DTypeAlias(an, _, tps, target, _) if (tps.length == 0):
+						aliases.set(an, target);
+					case DExt(RDAttr(RADerive(derives), DEnum(edecl))) if (derives.indexOf("PartialEq") < 0 && edecl.typeParams.length == 0 && edecl.variants.length > 0):
+						enumCandidates.push(edecl);
+					case _:
+				}
 			}
 		}
 		computeRecursiveBoxedFields(ctx, files);
+		// Greatest fixed point so mutually recursive AST structs/enums (e.g. Expr <-> Stmt)
+		// all receive PartialEq when every leaf field supports it.
+		for (sdecl in candidates) {
+			eqSet.set(sdecl.name, true);
+		}
+		for (edecl in enumCandidates) {
+			var hasRc = false;
+			for (v in edecl.variants) {
+				for (fld in v.fields) {
+					switch (fld.ty) {
+						case TTyExt(RTRcRefCell(_)) | TTyNullable(TTyExt(RTRcRefCell(_))): hasRc = true;
+						case _:
+					}
+				}
+			}
+			if (!hasRc) eqSet.set(edecl.name, true);
+		}
 		var changed = true;
 		while (changed) {
 			changed = false;
 			for (sdecl in candidates) {
-				if (eqSet.exists(sdecl.name)) continue;
+				if (!eqSet.exists(sdecl.name)) continue;
 				var allOk = true;
 				for (fld in sdecl.fields) {
-					if (!isFieldTypePartialEq(fld.ty, eqSet)) {
+					if (!isFieldTypePartialEq(fld.ty, eqSet, aliases)) {
 						allOk = false;
 						break;
 					}
 				}
-				if (allOk) {
-					eqSet.set(sdecl.name, true);
+				if (!allOk) {
+					eqSet.remove(sdecl.name);
+					changed = true;
+				}
+			}
+			for (edecl in enumCandidates) {
+				if (!eqSet.exists(edecl.name)) continue;
+				var allOk = true;
+				for (v in edecl.variants) {
+					for (fld in v.fields) {
+						if (!isFieldTypePartialEq(fld.ty, eqSet, aliases)) {
+							allOk = false;
+							break;
+						}
+					}
+					if (!allOk) break;
+				}
+				if (!allOk) {
+					eqSet.remove(edecl.name);
 					changed = true;
 				}
 			}
@@ -1332,6 +1412,18 @@ class RustPrinterDecl {
 			}
 			w.dedent();
 			w.writeln("}");
+			if (allUnit) {
+				w.newline();
+				w.writeln("impl Default for " + edecl.name + " {");
+				w.indent();
+				w.writeln("fn default() -> Self {");
+				w.indent();
+				w.writeln(edecl.name + "::" + edecl.variants[0].name);
+				w.dedent();
+				w.writeln("}");
+				w.dedent();
+				w.writeln("}");
+			}
 			w.newline();
 			w.writeln("impl std::fmt::Display for " + edecl.name + " {");
 			w.indent();
@@ -1615,7 +1707,20 @@ class RustPrinterDecl {
 	static function printDeclExt(ctx:RustPrintContext, w:SourceWriter, ext:RustDeclExt):Void {
 		switch (ext) {
 			case RDAttr(attr, inner):
-				w.writeln(RustPrinterType.printAttr(attr));
+				var printedAttr = switch (attr) {
+					case RADerive(derives) if (derives.indexOf("PartialEq") < 0):
+						switch (inner) {
+							case DEnum(edecl) if (ctx.partialEqTypes.exists(edecl.name) && edecl.typeParams.length == 0):
+								var next = derives.copy();
+								next.push("PartialEq");
+								RustPrinterType.printAttr(RADerive(next));
+							case _:
+								RustPrinterType.printAttr(attr);
+						}
+					case _:
+						RustPrinterType.printAttr(attr);
+				};
+				w.writeln(printedAttr);
 				printDecl(ctx, w, inner);
 				switch (attr) {
 					case RADerive(derives):
@@ -1845,6 +1950,18 @@ class RustPrinterDecl {
 		w.writeln("}");
 		w.dedent();
 		w.writeln("}");
+		if (derives.indexOf("PartialEq") < 0 && sdecl.typeParams.length == 0) {
+			w.newline();
+			w.writeln("impl PartialEq for " + sdecl.name + " {");
+			w.indent();
+			w.writeln("fn eq(&self, other: &Self) -> bool {");
+			w.indent();
+			w.writeln(ptrType + "::ptr_eq(&self.0, &other.0)");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+		}
 		var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		if (sdecl.ctor != null) {
 			methods.push(sdecl.ctor);

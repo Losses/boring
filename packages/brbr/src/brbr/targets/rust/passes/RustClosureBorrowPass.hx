@@ -465,6 +465,8 @@ class RustClosureBorrowPass {
 							if (!isOnlyCalledInStmts(c.body, targetName, eligible)) return false;
 						}
 						true;
+					case RSRecFn(_, _, _, b):
+						isOnlyCalledInStmts(b, targetName, eligible);
 				};
 		};
 	}
@@ -788,6 +790,8 @@ class RustClosureBorrowPass {
 							nc.push({errName: c.errName, catchType: c.catchType, body: rewriteStmtsInner(c.body, eligible, directCalls)});
 						}
 						RSTryCatchMultiPanic(rewriteStmtsInner(tb, eligible, directCalls), nc);
+					case RSRecFn(rn, rp, rr, rb):
+						RSRecFn(rn, rp, rr, rewriteStmtsInner(rb, eligible, directCalls));
 				});
 		};
 	}
@@ -1036,6 +1040,8 @@ class RustClosureBorrowPass {
 						case RSTryCatchMultiPanic(tb, catches):
 							collectMutatedInStmts(tb, mutated);
 							for (c in catches) collectMutatedInStmts(c.body, mutated);
+						case RSRecFn(_, _, _, b):
+							collectMutatedInStmts(b, mutated);
 					};
 			}
 		}
@@ -1231,6 +1237,9 @@ class RustClosureBorrowPass {
 								declared.set(c.errName, true);
 								collectReadsAndDecls(c.body, reads, declared);
 							}
+						case RSRecFn(rn, _, _, b):
+							declared.set(rn, true);
+							collectReadsAndDecls(b, reads, declared);
 					};
 			}
 		}
@@ -1573,6 +1582,8 @@ class RustClosureBorrowPass {
 					case RSTryCatchMultiPanic(tb, catches):
 						validateBorrowFnCallsInStmts(tb, candidates, seenCalls, emptyEligible);
 						for (c in catches) validateBorrowFnCallsInStmts(c.body, candidates, seenCalls, emptyEligible);
+					case RSRecFn(_, _, _, b):
+						validateBorrowFnCallsInStmts(b, candidates, seenCalls, emptyEligible);
 				}
 		}
 	}
@@ -1905,6 +1916,8 @@ class RustClosureBorrowPass {
 						var nc:Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}> = [];
 						for (c in catches) nc.push({errName: c.errName, catchType: c.catchType, body: rewriteCallSitesInStmts(c.body, candidates, emptyEligible, emptyDirect)});
 						RSTryCatchMultiPanic(rewriteCallSitesInStmts(tb, candidates, emptyEligible, emptyDirect), nc);
+					case RSRecFn(rn, rp, rr, rb):
+						RSRecFn(rn, rp, rr, rewriteCallSitesInStmts(rb, candidates, emptyEligible, emptyDirect));
 				});
 		};
 	}
@@ -2027,7 +2040,7 @@ class RustClosureBorrowPass {
 	function isMutatingVecMethod(m:String):Bool {
 		return m == "push" || m == "pop" || m == "insert" || m == "remove" || m == "swap_remove"
 			|| m == "clear" || m == "retain" || m == "truncate" || m == "sort" || m == "sort_by"
-			|| m == "reverse" || m == "append" || m == "extend" || m == "swap" || m == "resize"
+			|| m == "reverse" || m == "append" || m == "extend" || m == "swap" || m == "resize" || m == "resize_with"
 			|| m == "set" || m == "splice" || m == "reserve";
 	}
 
@@ -2275,18 +2288,16 @@ class RustClosureBorrowPass {
 					SLocal(n, ty, mut, nextInit, sp);
 				}
 			case SAssign(lhs, op, rhs, sp):
-				var newLhs = switch (lhs.kind) {
-					case EIndex(r, idx):
-						var nr = switch (r.kind) {
-							case EIdent(id) if (names.exists(id)): wrapSharedVecBorrow(r, true);
-							case _: wrapSharedVecExpr(r, names);
-						};
-						CoreAst.mkExpr(EIndex(nr, wrapSharedVecExpr(idx, names)), lhs.ty, lhs.span);
-					case _: wrapSharedVecExpr(lhs, names);
-				};
-				SAssign(newLhs, op, wrapSharedVecExpr(rhs, names), sp);
+				SAssign(wrapSharedVecMutTarget(lhs, names), op, wrapSharedVecExpr(rhs, names), sp);
 			case SExpr(e, sp): SExpr(wrapSharedVecExpr(e, names), sp);
-			case SReturn(e, sp): SReturn(e != null ? wrapSharedVecExpr(e, names) : null, sp);
+			case SReturn(e, sp):
+				var re = e != null ? switch (e.kind) {
+					case EIdent(id) if (names.exists(id)):
+						CoreAst.mkExpr(EExt(REClone(wrapSharedVecBorrow(e, false))), e.ty, e.span);
+					case _:
+						wrapSharedVecExpr(e, names);
+				} : null;
+				SReturn(re, sp);
 			case SIf(c, t, f, sp): SIf(wrapSharedVecExpr(c, names), wrapSharedMutVecCaptures(t, names), f != null ? wrapSharedMutVecCaptures(f, names) : null, sp);
 			case SWhile(c, b, sp): SWhile(wrapSharedVecExpr(c, names), wrapSharedMutVecCaptures(b, names), sp);
 			case SDoWhile(b, c, sp): SDoWhile(wrapSharedMutVecCaptures(b, names), wrapSharedVecExpr(c, names), sp);
@@ -2298,9 +2309,33 @@ class RustClosureBorrowPass {
 			case SExt(ext):
 				switch (ext) {
 					case RSExprTail(e): SExt(RSExprTail(wrapSharedVecExpr(e, names)));
+					case RSMutAssign(lhs, rhs): SExt(RSMutAssign(wrapSharedVecMutTarget(lhs, names), wrapSharedVecExpr(rhs, names)));
+					case RSLoop(b): SExt(RSLoop(wrapSharedMutVecCaptures(b, names)));
+					case RSLetElse(pat, init, eb): SExt(RSLetElse(pat, wrapSharedVecExpr(init, names), wrapSharedMutVecCaptures(eb, names)));
+					case RSMatchArmBlock(pat, g, b): SExt(RSMatchArmBlock(pat, g != null ? wrapSharedVecExpr(g, names) : null, wrapSharedMutVecCaptures(b, names)));
+					case RSTryCatchPanic(tb, en, ct, cb): SExt(RSTryCatchPanic(wrapSharedMutVecCaptures(tb, names), en, ct, wrapSharedMutVecCaptures(cb, names)));
+					case RSTryCatchMultiPanic(tb, cs): SExt(RSTryCatchMultiPanic(wrapSharedMutVecCaptures(tb, names), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: wrapSharedMutVecCaptures(c.body, names)}]));
 					case _: s;
 				}
 			case _: s;
+		};
+	}
+
+	function wrapSharedVecMutTarget(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		names:Map<String, Bool>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(id) if (names.exists(id)):
+				wrapSharedVecBorrow(e, true);
+			case EExt(REBorrowCall(inner, false)):
+				CoreAst.mkExpr(EExt(REBorrowCall(inner, true)), e.ty, e.span);
+			case EIndex(r, idx):
+				CoreAst.mkExpr(EIndex(wrapSharedVecMutTarget(r, names), wrapSharedVecExpr(idx, names)), e.ty, e.span);
+			case EField(r, f):
+				CoreAst.mkExpr(EField(wrapSharedVecMutTarget(r, names), f), e.ty, e.span);
+			case _:
+				wrapSharedVecExpr(e, names);
 		};
 	}
 
@@ -2318,13 +2353,12 @@ class RustClosureBorrowPass {
 				}];
 				var nt = switch (target) {
 					case TCTMethod(recv, m):
-						var nr = switch (recv.kind) {
-							case EIdent(id) if (names.exists(id)):
-								wrapSharedVecBorrow(recv, isMutatingVecMethod(m));
-							case EIndex(arr, idx) if (isMutatingVecMethod(m) && (switch (arr.kind) { case EIdent(id) if (names.exists(id)): true; case _: false; })):
-								CoreAst.mkExpr(EIndex(wrapSharedVecBorrow(arr, true), wrapSharedVecExpr(idx, names)), recv.ty, recv.span);
-							case _: wrapSharedVecExpr(recv, names);
-						};
+						var nr = isMutatingVecMethod(m)
+							? wrapSharedVecMutTarget(recv, names)
+							: switch (recv.kind) {
+								case EIdent(id) if (names.exists(id)): wrapSharedVecBorrow(recv, false);
+								case _: wrapSharedVecExpr(recv, names);
+							};
 						TCTMethod(nr, m);
 					case TCTClosure(cal): TCTClosure(wrapSharedVecExpr(cal, names));
 					case _: target;
@@ -2371,7 +2405,15 @@ class RustClosureBorrowPass {
 					case REVecMacro(args): REVecMacro([for (a in args) wrapSharedVecExpr(a, names)]);
 					case RESliceLit(args): RESliceLit([for (a in args) wrapSharedVecExpr(a, names)]);
 					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) wrapSharedVecExpr(a, names)]);
-					case REStructLit(tn, fs, sp): REStructLit(tn, [for (f in fs) {name: f.name, value: wrapSharedVecExpr(f.value, names)}], sp != null ? wrapSharedVecExpr(sp, names) : null);
+					case REStructLit(tn, fs, sp): REStructLit(tn, [for (f in fs) {
+						var fv = switch (f.value.kind) {
+							case EIdent(id) if (names.exists(id)):
+								CoreAst.mkExpr(EExt(REClone(wrapSharedVecBorrow(f.value, false))), f.value.ty, f.value.span);
+							case _:
+								wrapSharedVecExpr(f.value, names);
+						};
+						{name: f.name, value: fv};
+					}], sp != null ? wrapSharedVecExpr(sp, names) : null);
 					case REMatchArm(subj, arms): REMatchArm(wrapSharedVecExpr(subj, names), [for (a in arms) {pat: a.pat, guard: a.guard != null ? wrapSharedVecExpr(a.guard, names) : null, value: wrapSharedVecExpr(a.value, names)}]);
 					case REStructEnumMatch(subj, arms): REStructEnumMatch(wrapSharedVecExpr(subj, names), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: wrapSharedVecExpr(a.value, names)}]);
 					case REIfExpr(c, t, f): REIfExpr(wrapSharedVecExpr(c, names), wrapSharedVecExpr(t, names), wrapSharedVecExpr(f, names));

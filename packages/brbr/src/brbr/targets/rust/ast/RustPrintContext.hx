@@ -22,6 +22,7 @@ class RustPrintContext {
 	public var narrowedOptionNames:Map<String, Bool> = new Map();
 	public var mutRefNarrowedOptions:Map<String, Bool> = new Map();
 	public var mutOptLetElseOuter:Map<String, String> = new Map();
+	public var deadOptWbLocals:Map<String, Bool> = new Map();
 	public var optionEnumRecordLocals:Map<String, Bool> = new Map();
 	public var i32CharCodeLocals:Map<String, Bool> = new Map();
 	public var lazyLockStaticMap:Map<String, String> = new Map();
@@ -30,7 +31,9 @@ class RustPrintContext {
 	public var structFieldTypes:Map<String, Map<String, TType<RustTyExt>>> = new Map();
 	public var enumVariantCounts:Map<String, Int> = new Map();
 	public var enumBoxedFields:Map<String, Map<String, Bool>> = new Map();
+	public var enumFieldTypes:Map<String, Map<String, TType<RustTyExt>>> = new Map();
 	public var inLValue:Bool = false;
+	public var inFunctionBody:Bool = false;
 	public var inReturnValue:Bool = false;
 	public var emitBeepEnumImpl:Bool = false;
 	public var compressStaticTables:Bool = true;
@@ -38,11 +41,14 @@ class RustPrintContext {
 	public var inUnitMatchArm:Bool = false;
 	public var hoistedStaticReads:Map<String, String> = new Map();
 	public var unwrappedOptLocals:Map<String, Bool> = new Map();
+	public var optLocals:Map<String, Bool> = new Map();
+	public var nonNullLocals:Map<String, Bool> = new Map();
 	public var currentFnRetTy:Null<TType<RustTyExt>> = null;
 	public var emptyStructs:Map<String, Bool> = new Map();
 	public var partialEqTypes:Map<String, Bool> = new Map();
 	public var partialEqTypesInitialized:Bool = false;
 	public var displayTypes:Map<String, Bool> = new Map();
+	public var defaultTypes:Map<String, Bool> = new Map();
 	public var unionTypeAliases:Map<String, Bool> = new Map();
 	public var threadLocalStatics:Map<String, Bool> = new Map();
 	public var threadLocalDirectRcStatics:Map<String, Bool> = new Map();
@@ -70,6 +76,7 @@ class RustPrintContext {
 		structFieldTypes = new Map();
 		enumVariantCounts = new Map();
 		enumBoxedFields = new Map();
+		enumFieldTypes = new Map();
 		enumBoxedFieldNullable = new Map();
 		boxedSelfFields = [];
 		boxedFieldNullable = new Map();

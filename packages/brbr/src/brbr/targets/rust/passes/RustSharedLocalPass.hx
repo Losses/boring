@@ -883,11 +883,17 @@ class RustSharedLocalPass {
 				};
 				EIndex(newRecv, rewriteExprForVecAlias(idx, innerByName, false));
 			case ECall(TCTMethod(recv, m), args):
+				var isMutM = switch (m) {
+					case "push" | "pop" | "insert" | "remove" | "clear" | "truncate" | "retain" | "extend" | "append" | "swap" | "swap_remove" | "sort" | "sort_by" | "reverse": true;
+					case _: false;
+				};
 				var newRecv = switch (recv.kind) {
 					case EIdent(n) if (innerByName.exists(n) && (m == "len" || m == "is_empty")):
 						CoreAst.mkExpr(EExt(REBorrowCall(recv, false)), innerByName.get(n), recv.span);
+					case EIdent(n) if (innerByName.exists(n) && isMutM):
+						CoreAst.mkExpr(EExt(REBorrowCall(recv, true)), innerByName.get(n), recv.span);
 					case _:
-						rewriteExprForVecAlias(recv, innerByName, false);
+						rewriteExprForVecAlias(recv, innerByName, isMutM);
 				};
 				ECall(TCTMethod(newRecv, m), [for (a in args) rewriteExprForVecAlias(a, innerByName, false)]);
 			case ECall(TCTClosure(callee), args):

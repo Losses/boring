@@ -22,10 +22,12 @@ import brbr.targets.rust.passes.RustCallNormalizePass;
 import brbr.targets.rust.passes.RustClosureBorrowPass;
 import brbr.targets.rust.passes.RustCloneElidePass;
 import brbr.targets.rust.passes.RustConstPromotePass;
+import brbr.targets.rust.passes.RustDeadStorePass;
 import brbr.targets.rust.passes.RustImmutableRcPass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
 import brbr.targets.rust.passes.RustPassState;
+import brbr.targets.rust.passes.RustRecClosurePass;
 import brbr.targets.rust.passes.RustSharedCapturePass;
 import brbr.targets.rust.passes.RustSharedCellPass;
 import brbr.targets.rust.passes.RustSharedLocalPass;
@@ -168,6 +170,8 @@ class RustAstPipeline {
 		p = RustImmutableRcPass.run(p, st);
 		p = RustSharedCapturePass.run(p, st);
 		p = RustSharedLocalPass.run(p, st);
+		p = RustRecClosurePass.run(p);
+		p = RustDeadStorePass.run(p);
 		return p;
 	}
 

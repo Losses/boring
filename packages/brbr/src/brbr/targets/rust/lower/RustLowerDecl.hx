@@ -1596,6 +1596,8 @@ class RustLowerDecl {
 					case RSTryCatchMultiPanic(tryBody, catches):
 						for (s in tryBody) collectMutatedIdentsInStmt(s, out);
 						for (c in catches) for (s in c.body) collectMutatedIdentsInStmt(s, out);
+					case RSRecFn(_, _, _, b):
+						for (s in b) collectMutatedIdentsInStmt(s, out);
 				};
 			case _:
 		}
@@ -1653,6 +1655,9 @@ class RustLowerDecl {
 					case RSTryCatchMultiPanic(tryBody, catches):
 						for (s in tryBody) if (stmtMentionsIdentLocal(s, name)) return true;
 						for (c in catches) for (s in c.body) if (stmtMentionsIdentLocal(s, name)) return true;
+						false;
+					case RSRecFn(_, _, _, b):
+						for (s in b) if (stmtMentionsIdentLocal(s, name)) return true;
 						false;
 				};
 			case _:
@@ -1810,6 +1815,8 @@ class RustLowerDecl {
 						SExt(RSTryCatchPanic([for (s in tb) renameSelfIdentInStmt(s, targetName)], en, ct, [for (s in cb) renameSelfIdentInStmt(s, targetName)]));
 					case RSTryCatchMultiPanic(tb, catches):
 						SExt(RSTryCatchMultiPanic([for (s in tb) renameSelfIdentInStmt(s, targetName)], [for (c in catches) {errName: c.errName, catchType: c.catchType, body: [for (s in c.body) renameSelfIdentInStmt(s, targetName)]}]));
+					case RSRecFn(rn, rp, rr, rb):
+						SExt(RSRecFn(rn, rp, rr, [for (s in rb) renameSelfIdentInStmt(s, targetName)]));
 				}
 		};
 	}

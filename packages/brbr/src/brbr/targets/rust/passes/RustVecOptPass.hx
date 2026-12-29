@@ -370,6 +370,8 @@ class RustVecOptPass {
 					nextCatches.push({errName: c.errName, catchType: c.catchType, body: runStmtsWithState(c.body, cloneMap(minLen))});
 				}
 				RSTryCatchMultiPanic(nextTry, nextCatches);
+		case RSRecFn(rn, rp, rr, rb):
+			RSRecFn(rn, rp, rr, runStmtsWithState(rb, cloneMap(minLen)));
 		};
 	}
 
@@ -1096,7 +1098,7 @@ class RustVecOptPass {
 					for (c in catches) {
 						addAllUnique(out, collectMutatedVecs(c.body));
 					}
-				case SLocal(_, _, _, _, _) | SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_) | SComment(_) | SExt(RSExprTail(_)):
+				case SLocal(_, _, _, _, _) | SReturn(_, _) | SThrow(_, _) | SBreak(_) | SContinue(_) | SComment(_) | SExt(RSExprTail(_)) | SExt(RSRecFn(_, _, _, _)):
 			}
 		}
 		return out;
@@ -1522,6 +1524,8 @@ class RustStaticStrVecOpt {
 					case RSTryCatchMultiPanic(t, cs):
 						chkS(t);
 						for (c in cs) chkS(c.body);
+					case RSRecFn(_, _, _, b):
+						chkS(b);
 				}
 		}
 		return found;

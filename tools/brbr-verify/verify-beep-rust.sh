@@ -181,7 +181,7 @@ fn main() {
     assert_eq!(acc, 15);
     let sub = SubMut {};
     assert_eq!(Core::call_inherited_inout(&sub, 10), 17);
-    assert_eq!(Core::call_local_inout(std::rc::Rc::new(std::cell::RefCell::new(|a: &mut i32, d: i32| { *a += d * 2; })), 10), 20);
+    assert_eq!(Core::call_local_inout(&mut |a: &mut i32, d: i32| { *a += d * 2; }, 10), 20);
 
     // 10. DATA tables immutable slices
     assert_eq!(EARLY_BYTES, &[1u8, 2u8, 255u8, 0u8]);

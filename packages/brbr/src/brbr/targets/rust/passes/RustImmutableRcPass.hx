@@ -679,6 +679,8 @@ class RustImmutableRcPass {
 			case SExt(RSTryCatchMultiPanic(tryBody, catches)):
 				scanStmtsDisq(tryBody, disqualified, currentStruct);
 				for (c in catches) scanStmtsDisq(c.body, disqualified, currentStruct);
+			case SExt(RSRecFn(_, _, _, b)):
+				scanStmtsDisq(b, disqualified, currentStruct);
 		}
 	}
 
@@ -1092,6 +1094,8 @@ class RustImmutableRcPass {
 						}
 					]
 				));
+			case SExt(RSRecFn(rn, rp, rr, rb)):
+				SExt(RSRecFn(rn, rp, rr, rewriteStmts(rb, wrappedSet, unitEnumNames, currentStruct)));
 		};
 	}
 

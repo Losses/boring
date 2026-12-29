@@ -241,14 +241,41 @@ class RustLowerCallAndHost {
 		lowerType:IrType->TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var loweredFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+		var present = new Map<String, Bool>();
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
+			var snake = RustImports.toSnakeCase(f.name);
+			present.set(snake, true);
 			loweredFields.push({
-				name: RustImports.toSnakeCase(f.name),
+				name: snake,
 				value: lowerExpr(f.expr)
 			});
 			i = i + 1;
+		}
+		var unwrapTy = objTy;
+		while (true) {
+			switch (unwrapTy) {
+				case TTypeRef(target): unwrapTy = target;
+				case TTypedef(_, _, _, target): unwrapTy = target;
+				case _: break;
+			}
+		}
+		switch (unwrapTy) {
+			case TAnon(_, anonFields):
+				for (af in anonFields) {
+					if (af.isOptional) {
+						var afSnake = RustImports.toSnakeCase(af.name);
+						if (!present.exists(afSnake)) {
+							present.set(afSnake, true);
+							loweredFields.push({
+								name: afSnake,
+								value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), lowerType(af.ty), span)
+							});
+						}
+					}
+				}
+			case _:
 		}
 		var loweredObjTy = lowerType(objTy);
 		var typeName = switch (loweredObjTy) {

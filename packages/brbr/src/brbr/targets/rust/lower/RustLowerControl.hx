@@ -336,6 +336,21 @@ class RustLowerControl {
 				return SExt(RSLoop(bodyStmts));
 			case ECall(callee, args) if (args.length == 0):
 				switch (callee.kind) {
+					case EField(target, "keys", false):
+						if (bodyStmts.length >= 1) {
+							switch (bodyStmts[0]) {
+								case SLocal(itemName, _, _, null, _):
+									var rest = bodyStmts.slice(1);
+									var iterExpr = cb.lowerExpr(target);
+									var keysCall = CoreAst.mkExpr(
+										ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(iterExpr, "keys"), []), iterExpr.ty, span), "cloned"), []),
+										iterExpr.ty,
+										span
+									);
+									return SForIter(itemName, keysCall, rest, span);
+								case _:
+							}
+						}
 					case EField(target, "iterator", false):
 						if (bodyStmts.length >= 1) {
 							switch (bodyStmts[0]) {
@@ -518,6 +533,10 @@ class RustLowerControl {
 					remaining.push(st);
 				}
 				i++;
+			}
+			var ctorIndicesForCase = extractEnumIndexValues(c.values);
+			if (ctorName.length > 0 && ctorIndicesForCase != null && ctorIndicesForCase.length > 1) {
+				return null;
 			}
 			// If no EEnumParameter was present, resolve variant name(s) by constructor index.
 			var mkValExpr = function():TExpr<RustStmtExt, RustExprExt, RustTyExt> {

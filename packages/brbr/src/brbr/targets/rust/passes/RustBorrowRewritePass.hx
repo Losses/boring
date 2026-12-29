@@ -495,6 +495,8 @@ class RustBorrowRewritePass {
 						for (c in catches) {
 							checkStmts(c.body, state);
 						}
+					case RSRecFn(_, _, _, b):
+						checkStmts(b, state);
 				}
 		}
 	}
@@ -631,13 +633,18 @@ class RustBorrowRewritePass {
 							if (arm.guard != null) {
 								checkExpr(arm.guard, state);
 							}
+							checkValueMoveOrStore(arm.value, state);
 							checkExpr(arm.value, state);
 							i = i + 1;
 						}
 					case REIfExpr(cond, thenExpr, elseExpr):
 						checkExpr(cond, state);
+						checkValueMoveOrStore(thenExpr, state);
 						checkExpr(thenExpr, state);
-						checkExpr(elseExpr, state);
+						if (elseExpr != null) {
+							checkValueMoveOrStore(elseExpr, state);
+							checkExpr(elseExpr, state);
+						}
 					case REStructLit(_, fields, spread):
 						var i = 0;
 						while (i < fields.length && !state.disqualified) {
@@ -853,6 +860,8 @@ class RustBorrowRewritePass {
 							}
 						}
 						hit;
+					case RSRecFn(_, _, _, b):
+						stmtsMentionIdent(b, name);
 				};
 		};
 	}
@@ -1358,6 +1367,8 @@ class RustBorrowRewritePass {
 							rewriteStmts(tryBody, moduleName, entries),
 							outCatches
 						));
+					case RSRecFn(rn, rp, rr, rb):
+						SExt(RSRecFn(rn, rp, rr, rewriteStmts(rb, moduleName, entries)));
 				};
 		};
 	}
@@ -2067,6 +2078,8 @@ class RustBorrowRewritePass {
 						case RSTryCatchMultiPanic(tb, cs):
 							for (s in tb) visitStmt(s);
 							for (c in cs) for (s in c.body) visitStmt(s);
+						case RSRecFn(_, _, _, b):
+							for (s in b) visitStmt(s);
 					}
 			}
 		}
@@ -2209,7 +2222,21 @@ class RustBorrowRewritePass {
 						case TLBBlock(ss): TLBBlock([for (s in ss) rwStmt(s)]);
 					};
 					ELambda(ps, rt, nb);
-				case EBlockExpr(ss, tail): EBlockExpr([for (s in ss) rwStmt(s)], tail != null ? rwExpr(tail) : null);
+				case EBlockExpr(ss, tail):
+					var savedMut = mutRefNames.copy();
+					var rSs:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					for (s in ss) {
+						rSs.push(rwStmt(s));
+						switch (s) {
+							case SLocal(ln, _, _, _, _):
+								var idx = mutRefNames.indexOf(ln);
+								if (idx >= 0) mutRefNames.splice(idx, 1);
+							case _:
+						}
+					}
+					var rTail = tail != null ? rwExpr(tail) : null;
+					mutRefNames = savedMut;
+					EBlockExpr(rSs, rTail);
 				case EExt(ext):
 					EExt(switch (ext) {
 						case RERef(m, x): RERef(m, rwExpr(x));
@@ -2318,6 +2345,7 @@ class RustBorrowRewritePass {
 						case RSThrowPanic(v): RSThrowPanic(rwExpr(v));
 						case RSTryCatchPanic(tb, en, ct, cb): RSTryCatchPanic(rwStmtList(tb), en, ct, rwStmtList(cb));
 						case RSTryCatchMultiPanic(tb, cs): RSTryCatchMultiPanic(rwStmtList(tb), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: rwStmtList(c.body)}]);
+						case RSRecFn(rn, rp, rr, rb): RSRecFn(rn, rp, rr, rwStmtList(rb));
 					});
 			};
 		}
@@ -2469,6 +2497,7 @@ class RustBorrowRewritePass {
 							var f = stmtsMutRefBorrowIdent(tb, name);
 							if (!f) for (c in cs) if (stmtsMutRefBorrowIdent(c.body, name)) { f = true; break; }
 							f;
+						case RSRecFn(_, _, _, b): stmtsMutRefBorrowIdent(b, name);
 					}
 				case SBreak(_) | SContinue(_) | SComment(_): false;
 			};
@@ -3810,12 +3839,28 @@ class RustBorrowRewritePass {
 		moduleName:String,
 		entries:Array<RewriteEntry>
 	):Bool {
-		for (s in stmts) {
+		for (si in 0...stmts.length) {
+			var s = stmts[si];
 			switch (s) {
 				case SExt(RSLetElse(pat, init, elseBody)):
 					if (!orExprAllowsOptionRef(init, name, moduleName, entries, true)) return false;
 					if (!orStmtsAllowOptionRef(elseBody, name, moduleName, entries)) return false;
-					if (orPatternBinds(pat, name)) return true;
+					if (orPatternBinds(pat, name)) {
+						var initBase = init;
+						while (true) {
+							switch (initBase.kind) {
+								case EExt(REClone(inner)) | EExt(RERef(_, inner)) | EExt(REDeref(inner)):
+									initBase = inner;
+								case _:
+									break;
+							}
+						}
+						var shadowsSelf = switch (initBase.kind) {
+							case EIdent(n) if (n == name): true;
+							case _: false;
+						};
+						return shadowsSelf ? orStmtsAllowBorrowedBinding(stmts.slice(si + 1), name) : true;
+					}
 				case _:
 					if (!orStmtAllowsOptionRef(s, name, moduleName, entries)) return false;
 			}

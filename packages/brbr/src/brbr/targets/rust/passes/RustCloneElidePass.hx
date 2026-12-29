@@ -554,6 +554,8 @@ class RustCloneElidePass {
 				}
 				var tryRes = transformStmts(tryBody, unionLive, ownedScope);
 				{stmt: SExt(RSTryCatchMultiPanic(tryRes.stmts, outCatches)), live: tryRes.live};
+			case RSRecFn(_, _, _, _):
+				{stmt: SExt(ext), live: liveAfter};
 		};
 	}
 
@@ -966,6 +968,8 @@ class RustCloneElidePass {
 							u = setUnion(u, collectStmtsReads(c.body));
 						}
 						u;
+					case RSRecFn(_, _, _, b):
+						collectStmtsReads(b);
 				};
 		};
 	}

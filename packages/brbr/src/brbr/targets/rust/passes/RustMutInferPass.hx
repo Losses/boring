@@ -1104,6 +1104,8 @@ class RustMutInferPass {
 					rCatches.push({errName: c.errName, catchType: c.catchType, body: rBody});
 				}
 				RSTryCatchMultiPanic(rTry, rCatches);
+		case RSRecFn(rn, rp, rr, rb):
+			RSRecFn(rn, rp, rr, rewriteStmtList(rb, scope));
 		};
 	}
 
@@ -1685,6 +1687,8 @@ class RustMutInferPass {
 							case RSTryCatchMultiPanic(tb, cs):
 								for (x in tb) visitStmt(x);
 								for (c in cs) for (x in c.body) visitStmt(x);
+							case RSRecFn(_, _, _, b):
+								for (x in b) visitStmt(x);
 						}
 				}
 			};

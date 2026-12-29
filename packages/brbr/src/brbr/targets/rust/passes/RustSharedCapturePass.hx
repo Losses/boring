@@ -620,7 +620,23 @@ class RustSharedCapturePass {
 						var cellTy:TType<RustTyExt> = TTyExt(RTRcRefCell(localActive.get(name)));
 						out.push(SLocal(name, cellTy, mut, init, span));
 					} else {
-						var rInit = init != null ? rewriteExpr(init, localActive) : null;
+						var isClosureInit = init != null && switch (init.kind) {
+							case EExt(REMoveClosure(_, _, _) | REBorrowClosure(_, _, _)): true;
+							case EBlockExpr(_, tail) if (tail != null):
+								switch (tail.kind) {
+									case EExt(REMoveClosure(_, _, _) | REBorrowClosure(_, _, _)): true;
+									case _: false;
+								}
+							case _: false;
+						};
+						var initActive = if (isClosureInit && localActive.exists(name)) {
+							var m = cloneMap(localActive);
+							m.remove(name);
+							m;
+						} else {
+							localActive;
+						};
+						var rInit = init != null ? rewriteExpr(init, initActive) : null;
 						localActive.remove(name);
 						out.push(SLocal(name, ty, mut, rInit, span));
 					}
@@ -870,6 +886,9 @@ class RustSharedCapturePass {
 			case EExt(REMoveClosure(ps, rt, b)):
 				var sub = cloneMap(active);
 				for (p in ps) sub.remove(p.name);
+				var declsInBody = new Map<String, Bool>();
+				collectDeclaredLocalNames(b, declsInBody);
+				for (dn in declsInBody.keys()) sub.remove(dn);
 				var rBody = rewriteStmts(b, sub);
 				var clStmt = CoreAst.mkExpr(EExt(REMoveClosure(ps, rt, rBody)), e.ty, e.span);
 				var preClones:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -963,5 +982,72 @@ class RustSharedCapturePass {
 			case _:
 				e;
 		};
+	}
+
+	function collectDeclaredLocalNames(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, out:Map<String, Bool>):Void {
+		for (s in stmts) {
+			collectDeclaredLocalNamesStmt(s, out);
+		}
+	}
+
+	function collectDeclaredLocalNamesStmt(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		switch (s) {
+			case SLocal(name, _, _, init, _):
+				out.set(name, true);
+				if (init != null) collectDeclaredLocalNamesExpr(init, out);
+			case SBlock(b, _):
+				collectDeclaredLocalNames(b, out);
+			case SIf(c, tb, eb, _):
+				collectDeclaredLocalNamesExpr(c, out);
+				collectDeclaredLocalNames(tb, out);
+				if (eb != null) collectDeclaredLocalNames(eb, out);
+			case SWhile(c, b, _):
+				collectDeclaredLocalNamesExpr(c, out);
+				collectDeclaredLocalNames(b, out);
+			case SDoWhile(b, c, _):
+				collectDeclaredLocalNames(b, out);
+				collectDeclaredLocalNamesExpr(c, out);
+			case SForIter(v, it, b, _):
+				out.set(v, true);
+				collectDeclaredLocalNamesExpr(it, out);
+				collectDeclaredLocalNames(b, out);
+			case SForRange(v, st, en, _, b, _):
+				out.set(v, true);
+				collectDeclaredLocalNamesExpr(st, out);
+				collectDeclaredLocalNamesExpr(en, out);
+				collectDeclaredLocalNames(b, out);
+			case SSwitch(subj, arms, def, _):
+				collectDeclaredLocalNamesExpr(subj, out);
+				for (a in arms) collectDeclaredLocalNames(a.body, out);
+				if (def != null) collectDeclaredLocalNames(def, out);
+			case SExt(RSLoop(b)):
+				collectDeclaredLocalNames(b, out);
+			case SExpr(e, _) | SReturn(e, _):
+				if (e != null) collectDeclaredLocalNamesExpr(e, out);
+			case SExt(RSExprTail(e)):
+				collectDeclaredLocalNamesExpr(e, out);
+			case _:
+		}
+	}
+
+	function collectDeclaredLocalNamesExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		switch (e.kind) {
+			case EBlockExpr(stmts, tail):
+				collectDeclaredLocalNames(stmts, out);
+				if (tail != null) collectDeclaredLocalNamesExpr(tail, out);
+			case EExt(REIfExpr(c, t, f)):
+				collectDeclaredLocalNamesExpr(c, out);
+				collectDeclaredLocalNamesExpr(t, out);
+				if (f != null) collectDeclaredLocalNamesExpr(f, out);
+			case EExt(REMatchArm(subj, arms)):
+				collectDeclaredLocalNamesExpr(subj, out);
+				for (a in arms) collectDeclaredLocalNamesExpr(a.value, out);
+			case EExt(REStructEnumMatch(subj, arms)):
+				collectDeclaredLocalNamesExpr(subj, out);
+				for (a in arms) collectDeclaredLocalNamesExpr(a.value, out);
+			case EExt(REMoveClosure(_, _, b)) | EExt(REBorrowClosure(_, _, b)) | EExt(REBlockUnit(b)):
+				collectDeclaredLocalNames(b, out);
+			case _:
+		}
 	}
 }

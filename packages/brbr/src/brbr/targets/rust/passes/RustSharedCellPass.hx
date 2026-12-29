@@ -1085,6 +1085,8 @@ class RustSharedCellPass {
 							nc.push({errName: ct.errName, catchType: ct.catchType, body: rewriteStmts(ct.body, cells)});
 						}
 						RSTryCatchMultiPanic(rewriteStmts(tb, cells), nc);
+					case RSRecFn(rn, rp, rr, rb):
+						RSRecFn(rn, rp, rr, rewriteStmts(rb, cells));
 				});
 			case other: other;
 		};
