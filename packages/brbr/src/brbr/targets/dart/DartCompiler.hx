@@ -747,7 +747,7 @@ class DartCompiler {
 		if (brbr.PackageArtifacts.enabled(ctx)) {
 			var shellOk = shellVal != "none";
 			if (brbr.PackageArtifacts.requireShell(ctx, shellOk)) {
-				var pubName = brbr.PackageArtifacts.artifactStem(ctx);
+				var pubName = brbr.PackageArtifacts.artifactStem(ctx).split("-").join("_");
 				brbr.PackageArtifacts.emitTarGz(ctx, sink.files, ".tar.gz", pubName, false);
 			}
 		}
@@ -1157,7 +1157,7 @@ class DartCompiler {
 		depVals:Array<String>
 	):String {
 		var nameVal = ctx.definedValue("package-name");
-		var pkgName = nameVal != null && nameVal != "" ? nameVal : "generated";
+		var pkgName = (nameVal != null && nameVal != "" ? nameVal : "generated").split("-").join("_");
 		var verVal = ctx.definedValue("package-version");
 		var pkgVersion = verVal != null && verVal != "" ? verVal : "0.1.0";
 		var lines:Array<String> = [
