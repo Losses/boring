@@ -1,23 +1,34 @@
-// Focused regression project for the Kotlin pack path (feature spec 59).
-// The bundle source set is what tiqian's engine-haxe targets compile, and it
-// is NOT the reference tree test:stage1:kotlin builds: the three shapes below
-// only reach kotlinc through boring pack, so this project runs the driver and
-// then kotlinc on the generated tree.
 {
   "outRoot": "out",
   "resultsDir": "out/test-results",
   "baseline": "kotlin-f32",
-  "sourceRoots": ["src"],
+  "sourceRoots": [
+    "src"
+  ],
   "sourceSets": {
     "fixture": {
       "types": [],
       "discover": [
         {
           "root": "src",
-          "packages": ["kotlinpack"],
+          "packages": [
+            "kotlinpack"
+          ],
           "suffix": "Fixture"
         }
       ]
+    }
+  },
+  "defaults": {
+    "sourceSet": "fixture",
+    "runtime": {
+      "import": "kotlinpack.runtime",
+      "emit": "runtime"
+    },
+    "package": {
+      "name": "kotlin-pack-regressions",
+      "version": "0.1.0",
+      "license": "MIT"
     }
   },
   "bundles": [
@@ -25,24 +36,22 @@
       "id": "kotlin-f32",
       "target": "kotlin",
       "precision": "f32",
-      "sourceSet": "fixture",
-      "haxeArgs": [
-        "-D", "runtime-import=kotlinpack.runtime",
-        "-D", "runtime-emit=runtime",
-        "-D", "package-artifact-stem=kotlin-pack-regressions-f32"
-      ],
-      "package": { "name": "kotlin-pack-regressions", "version": "0.1.0", "license": "MIT" }
+      "package": {
+        "artifactStem": "kotlin-pack-regressions-f32"
+      },
+      "defines": {
+        "package-artifact-stem": "kotlin-pack-regressions-f32"
+      }
     },
     {
       "id": "kotlin-f64",
       "target": "kotlin",
-      "sourceSet": "fixture",
-      "haxeArgs": [
-        "-D", "runtime-import=kotlinpack.runtime",
-        "-D", "runtime-emit=runtime",
-        "-D", "package-artifact-stem=kotlin-pack-regressions-f64"
-      ],
-      "package": { "name": "kotlin-pack-regressions", "version": "0.1.0", "license": "MIT" }
+      "package": {
+        "artifactStem": "kotlin-pack-regressions-f64"
+      },
+      "defines": {
+        "package-artifact-stem": "kotlin-pack-regressions-f64"
+      }
     }
   ]
 }

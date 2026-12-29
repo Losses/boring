@@ -18,50 +18,43 @@
       ]
     },
     "typer-rust": {
+      "extends": "typer",
       "types": [
-        "typer.Main",
         "std.FsException",
         "std.UStringException",
         "runtime.SortedTable"
       ]
     }
   },
-  "bundles": [
-    {
-      "id": "ts",
-      "target": "ts",
-      "sourceSet": "typer",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "runtime-import=./runtime",
-        "-D",
-        "runtime-emit=.",
-        "-D",
-        "package-shell=none"
+  "defaults": {
+    "sourceSet": "typer",
+    "test": false
+  },
+  "targetDefaults": {
+    "ts": {
+      "sourceRoots": [
+        "../../samples/haxe"
       ],
+      "runtime": {
+        "import": "./runtime",
+        "emit": "."
+      },
       "package": {
         "name": "boring-typer",
         "version": "0.1.0",
-        "license": "MIT"
-      },
-      "test": false
+        "license": "MIT",
+        "shell": "none"
+      }
     },
-    {
-      "id": "kotlin",
-      "target": "kotlin",
-      "sourceSet": "typer",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "kotlin_emit_origins",
-        "-D",
-        "runtime-import=boring.runtime",
-        "-D",
-        "runtime-emit=runtime"
+    "kotlin": {
+      "sourceRoots": [
+        "../../samples/haxe"
       ],
+      "emitOrigins": true,
+      "runtime": {
+        "import": "boring.runtime",
+        "emit": "runtime"
+      },
       "build": {
         "args": [
           "-Xallow-kotlin-package"
@@ -71,79 +64,87 @@
         "name": "boring-typer",
         "version": "0.1.0",
         "license": "MIT"
+      },
+      "test": true
+    },
+    "rust": {
+      "sourceSet": "typer-rust",
+      "sourceRoots": [
+        "../../samples/haxe"
+      ],
+      "runtime": {
+        "import": "crate::runtime",
+        "emit": "runtime"
+      },
+      "package": {
+        "name": "boring-typer",
+        "version": "0.1.0",
+        "license": "MIT"
       }
     },
-    {
-      "id": "rust",
-      "target": "rust",
-      "sourceSet": "typer-rust",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "runtime-import=crate::runtime",
-        "-D",
-        "runtime-emit=runtime",
-        "-D",
-        "package-name=boring-typer",
-        "-D",
-        "package-license=MIT"
+    "swift": {
+      "sourceRoots": [
+        "../../samples/haxe"
       ],
-      "test": false
-    },
-    {
-      "id": "swift",
-      "target": "swift",
-      "sourceSet": "typer",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "swift_emit_origins",
-        "-D",
-        "runtime-import=@boring/runtime",
-        "-D",
-        "runtime-emit=.",
-        "-D",
-        "package-shell=none"
-      ],
+      "emitOrigins": true,
+      "runtime": {
+        "import": "@boring/runtime",
+        "emit": "."
+      },
+      "defines": {
+        "package-shell": "none"
+      },
       "build": {
         "args": [
           "-swift-version",
           "5"
         ]
-      },
-      "test": false
+      }
+    },
+    "dart": {
+      "sourceRoots": [
+        "../../samples/haxe"
+      ],
+      "runtime": {
+        "import": "@boring/runtime",
+        "emit": "."
+      }
+    }
+  },
+  "bundles": [
+    {
+      "id": "ts",
+      "target": "ts"
+    },
+    {
+      "id": "kotlin",
+      "target": "kotlin"
+    },
+    {
+      "id": "rust",
+      "target": "rust"
+    },
+    {
+      "id": "swift",
+      "target": "swift"
     },
     {
       "id": "dart",
-      "target": "dart",
-      "sourceSet": "typer",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "runtime-import=@boring/runtime",
-        "-D",
-        "runtime-emit=."
-      ],
-      "test": false
+      "target": "dart"
     },
     {
       "id": "haxe",
       "target": "haxe",
-      "sourceSet": "typer",
       "haxeArgs": [
         "-main",
         "typer.Main",
         "-js",
-        "../../out/typer/haxe/gen/typer.js",
-        "-D",
-        "analyzer-optimize",
-        "-D",
-        "boring_oracle"
+        "../../out/typer/haxe/gen/typer.js"
       ],
-      "test": false
+      "defines": {
+        "analyzer-optimize": true,
+        "boring_oracle": true
+      }
     }
   ]
 }

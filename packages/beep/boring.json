@@ -4,6 +4,7 @@
   "baseline": "kotlin",
   "sourceRoots": [
     "../../samples",
+    "../bir/src",
     "src"
   ],
   "sourceSets": {
@@ -16,9 +17,12 @@
       ]
     },
     "beep-ts": {
+      "extends": "beep",
+      "excludeTypes": [
+        "beep.BirToBbc",
+        "beep.BirToBbcAssertTest"
+      ],
       "types": [
-        "beep.Main",
-        "beep.TypeVm",
         "beep.ParserAssertTest",
         "beep.BbcAssertTest",
         "beep.TypeVmAssertTest",
@@ -26,21 +30,21 @@
       ]
     },
     "beep-rust": {
+      "extends": "beep",
+      "excludeTypes": [
+        "beep.BirToBbc",
+        "beep.BirToBbcAssertTest"
+      ],
       "types": [
-        "beep.Main",
-        "beep.TypeVm",
         "std.FsException",
         "std.UStringException",
         "runtime.SortedTable"
       ]
     },
     "beep-tests": {
+      "extends": "beep",
       "types": [
-        "beep.Main",
-        "beep.TypeVm",
-        "beep.BirToBbc",
         "beep.BbcAssertTest",
-        "beep.BirToBbcAssertTest",
         "beep.LexerTest",
         "beep.ParserAssertTest",
         "beep.ParserTest",
@@ -74,43 +78,41 @@
         "beep.VmSandboxTest",
         "beep.VmSlabHeapTest"
       ]
+    },
+    "beep-rust-tests": {
+      "extends": "beep-tests",
+      "types": [
+        "std.FsException",
+        "std.UStringException",
+        "runtime.SortedTable"
+      ]
     }
   },
-  "bundles": [
-    {
-      "id": "ts",
-      "target": "ts",
-      "sourceSet": "beep-ts",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "runtime-import=./runtime",
-        "-D",
-        "runtime-emit=.",
-        "-D",
-        "package-shell=none"
-      ],
+  "defaults": {
+    "sourceSet": "beep-tests",
+    "sourceRoots": [
+      "../../samples/haxe"
+    ]
+  },
+  "targetDefaults": {
+    "ts": {
+      "runtime": {
+        "import": "./runtime",
+        "emit": "."
+      },
       "package": {
         "name": "boring-beep",
         "version": "0.1.0",
-        "license": "MIT"
+        "license": "MIT",
+        "shell": "none"
       }
     },
-    {
-      "id": "kotlin",
-      "target": "kotlin",
-      "sourceSet": "beep",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "kotlin_emit_origins",
-        "-D",
-        "runtime-import=boring.runtime",
-        "-D",
-        "runtime-emit=runtime"
-      ],
+    "kotlin": {
+      "emitOrigins": true,
+      "runtime": {
+        "import": "boring.runtime",
+        "emit": "runtime"
+      },
       "build": {
         "args": [
           "-Xallow-kotlin-package"
@@ -120,81 +122,78 @@
         "name": "boring-beep",
         "version": "0.1.0",
         "license": "MIT"
+      }
+    },
+    "rust": {
+      "sourceSet": "beep-rust-tests",
+      "runtime": {
+        "import": "crate::runtime",
+        "emit": "runtime"
       },
-      "test": false
+      "package": {
+        "name": "boring-beep",
+        "version": "0.1.0",
+        "license": "MIT"
+      }
     },
-    {
-      "id": "rust",
-      "target": "rust",
-      "sourceSet": "beep-rust",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "runtime-import=crate::runtime",
-        "-D",
-        "runtime-emit=runtime",
-        "-D",
-        "package-name=boring-beep",
-        "-D",
-        "package-license=MIT"
-      ],
-      "test": false
-    },
-    {
-      "id": "swift",
-      "target": "swift",
-      "sourceSet": "beep",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "swift_emit_origins",
-        "-D",
-        "runtime-import=@boring/runtime",
-        "-D",
-        "runtime-emit=.",
-        "-D",
-        "package-shell=none"
-      ],
+    "swift": {
+      "emitOrigins": true,
+      "swiftTestImport": "Beep",
+      "runtime": {
+        "import": "@boring/runtime",
+        "emit": "."
+      },
+      "defines": {
+        "package-shell": "none"
+      },
       "build": {
         "args": [
           "-swift-version",
           "5"
         ]
-      },
-      "test": false
+      }
+    },
+    "dart": {
+      "runtime": {
+        "import": "@boring/runtime",
+        "emit": "."
+      }
+    }
+  },
+  "bundles": [
+    {
+      "id": "ts",
+      "target": "ts"
+    },
+    {
+      "id": "kotlin",
+      "target": "kotlin"
+    },
+    {
+      "id": "rust",
+      "target": "rust"
+    },
+    {
+      "id": "swift",
+      "target": "swift"
     },
     {
       "id": "dart",
-      "target": "dart",
-      "sourceSet": "beep",
-      "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
-        "-D",
-        "runtime-import=@boring/runtime",
-        "-D",
-        "runtime-emit=."
-      ],
-      "test": false
+      "target": "dart"
     },
     {
       "id": "haxe",
       "target": "haxe",
-      "sourceSet": "beep-tests",
       "haxeArgs": [
-        "-cp",
-        "../../samples/haxe",
         "-main",
         "beep.Main",
         "-js",
-        "../../out/beep/haxe/gen/beep.js",
-        "-D",
-        "analyzer-optimize",
-        "-D",
-        "boring_oracle"
-      ]
+        "../../out/beep/haxe/gen/beep.js"
+      ],
+      "defines": {
+        "analyzer-optimize": true,
+        "boring_oracle": true
+      }
     }
   ]
 }

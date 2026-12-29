@@ -22,43 +22,36 @@
       ]
     }
   },
+  "defaults": {
+    "sourceSet": "bir-tests",
+    "package": {
+      "name": "boring-bir",
+      "version": "0.1.0",
+      "license": "MIT"
+    }
+  },
   "bundles": [
     {
       "id": "haxe-interp",
       "target": "haxe",
-      "sourceSet": "bir-tests",
       "haxeArgs": [
-        "-cp",
-        "src",
         "-main",
         "bir.BirTests",
         "--interp"
       ],
-      "package": {
-        "name": "boring-bir",
-        "version": "0.1.0",
-        "license": "MIT"
-      },
       "test": true
     },
     {
       "id": "haxe-js",
       "target": "haxe",
-      "sourceSet": "bir-tests",
       "haxeArgs": [
-        "-cp",
-        "src",
         "-main",
         "bir.BirTests",
         "-js",
-        "../../out/bir/haxe/gen/bir-tests.js",
-        "-D",
-        "analyzer-optimize"
+        "../../out/bir/haxe/gen/bir-tests.js"
       ],
-      "package": {
-        "name": "boring-bir",
-        "version": "0.1.0",
-        "license": "MIT"
+      "defines": {
+        "analyzer-optimize": true
       },
       "test": false
     }

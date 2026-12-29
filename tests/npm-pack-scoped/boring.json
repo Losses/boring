@@ -1,14 +1,15 @@
-// The scoped npm package-name fixture (feature spec 59): one ts bundle whose
-// ecosystem name carries the npm scope while the shared name stays the
-// unscoped form the other ecosystems accept.
 {
   "outRoot": "out",
   "resultsDir": "out/test-results",
   "baseline": "npm",
-  "sourceRoots": ["src"],
+  "sourceRoots": [
+    "src"
+  ],
   "sourceSets": {
     "scoped": {
-      "types": ["scoped.ScopedProbe"]
+      "types": [
+        "scoped.ScopedProbe"
+      ]
     }
   },
   "bundles": [
@@ -16,16 +17,16 @@
       "id": "npm",
       "target": "ts",
       "sourceSet": "scoped",
-      "haxeArgs": [
-        "-D", "runtime-import=./runtime",
-        "-D", "runtime-emit=.",
-        "-D", "package-shell=emit"
-      ],
+      "runtime": {
+        "import": "./runtime",
+        "emit": "."
+      },
       "package": {
         "name": "tiqian-protocol",
         "npmName": "@tiqian/protocol",
         "version": "0.1.0",
-        "license": "MPL-2.0"
+        "license": "MPL-2.0",
+        "shell": "emit"
       }
     }
   ]
