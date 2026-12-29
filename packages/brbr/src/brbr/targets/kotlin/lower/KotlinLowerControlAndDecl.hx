@@ -3394,6 +3394,27 @@ class KotlinLowerControlAndDecl {
 					nextFields.push({name: f.name, value: rf});
 				}
 				ERecordLit(typeName, nextFields);
+			case EExt(KELabeledCall(recv, name, args)):
+				var nextRecv = recv != null ? rewriteValueClassExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
+				var shortName:String = {
+					var dot = name.lastIndexOf(".");
+					dot >= 0 ? name.substr(dot + 1) : name;
+				};
+				var nextArgs = new Array<{label:Null<String>, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
+				for (a in args) {
+					var rv = rewriteValueClassExpr(a.value, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+					if (a.label != null && a.label.length > 0 && nextRecv == null) {
+						var expectedFt = staticFieldTypes.get("__rec__:" + shortName + "." + a.label);
+						if (expectedFt == null && name != shortName) {
+							expectedFt = staticFieldTypes.get("__rec__:" + name + "." + a.label);
+						}
+						if (expectedFt != null) {
+							rv = wrapIfValueClassMismatch(rv, expectedFt, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+						}
+					}
+					nextArgs.push({label: a.label, value: rv});
+				}
+				EExt(KELabeledCall(nextRecv, name, nextArgs));
 			case EField(recv, name):
 				EField(rewriteValueClassExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), name);
 			case EIndex(recv, idx):
