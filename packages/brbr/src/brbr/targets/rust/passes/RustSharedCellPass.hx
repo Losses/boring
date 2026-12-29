@@ -193,7 +193,7 @@ class RustSharedCellPass {
 	):Void {
 		switch (decl) {
 			case DClass(c):
-				if (c.isValueType || c.isDataClass || c.superType != null || c.interfaces.length > 0) {
+				if (c.isValueType || c.isDataClass || c.superType != null) {
 					return;
 				}
 				var idx = classNames.indexOf(c.name);
