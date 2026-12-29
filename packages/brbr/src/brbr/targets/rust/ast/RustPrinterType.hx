@@ -82,6 +82,8 @@ class RustPrinterType {
 					var bStr = printType(bound);
 					if (bStr == "Cell" || bStr == "Union") {
 						bStr = "Clone + std::fmt::Debug";
+					} else if (bStr == "f64" || bStr == "f32" || bStr == "i32" || bStr == "i64" || bStr == "u32" || bStr == "u64" || bStr == "isize" || bStr == "usize" || bStr == "i8" || bStr == "i16" || bStr == "u8" || bStr == "u16") {
+						bStr = "PartialOrd";
 					}
 					boundParts.push(bStr);
 				}

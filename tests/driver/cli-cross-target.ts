@@ -19,6 +19,9 @@ function genDriver(target: BrbrTarget, outDir: string, defines: string[]): void 
       "StdNullStringProbes",
       "StdStringProbes",
       "StringConvProbes",
+      "GraphemeOps",
+      "GraphemeTests",
+      "rusthandlefixtures",
     ],
     target,
     outDir,
@@ -164,10 +167,10 @@ try {
   genDriver("kotlin", "out/driver/kotlin/gen", ["runtime-import=boring.runtime", "runtime-emit=runtime"]);
   command("kotlinc", ["-nowarn", ...sources("out/driver/kotlin/gen", "kt"),
     "packages/driver/launchers/KotlinMain.kt", "-include-runtime", "-d", "out/driver/kotlin/driver.jar"]);
-  outputs.push(compare("java", ["-jar", "out/driver/kotlin/driver.jar"]));
-  verifications.push(verify("java", ["-jar", "out/driver/kotlin/driver.jar"]));
-  rootFiles.push(roots("java", ["-jar", "out/driver/kotlin/driver.jar"]));
-  genRuns.push(genScenarios("java", ["-jar", "out/driver/kotlin/driver.jar"]));
+  outputs.push(compare("java", ["-cp", "out/driver/kotlin/driver.jar", "driver.KotlinMainKt"]));
+  verifications.push(verify("java", ["-cp", "out/driver/kotlin/driver.jar", "driver.KotlinMainKt"]));
+  rootFiles.push(roots("java", ["-cp", "out/driver/kotlin/driver.jar", "driver.KotlinMainKt"]));
+  genRuns.push(genScenarios("java", ["-cp", "out/driver/kotlin/driver.jar", "driver.KotlinMainKt"]));
   process.stdout.write("kotlin: CLI comparison passed\n");
 
   genDriver("rust", "out/driver/rust/gen", ["runtime-import=crate::runtime", "runtime-emit=runtime", "package-name=boring-driver", "package-license=MIT"]);

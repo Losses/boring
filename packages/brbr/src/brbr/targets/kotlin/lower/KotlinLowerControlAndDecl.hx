@@ -634,6 +634,9 @@ class KotlinLowerControlAndDecl {
 			case EReturn(value):
 				if (value != null) {
 					var loweredRet = ctx.lowerExpr(value);
+					if (activeRetIrType != null) {
+						loweredRet = KotlinLowerExpr.coerceRecordLitToTargetType(loweredRet, activeRetIrType, ctx.lowerType(activeRetIrType), ctx.lowerType, ctx.view);
+					}
 					if (activeRetIrType != null && KotlinLowerExpr.isFloat32(activeRetIrType, FRNone)) {
 						loweredRet = KotlinLowerExpr.maybeWrapToFloat(loweredRet, loweredRet.ty, value.span);
 					}
@@ -2444,6 +2447,7 @@ class KotlinLowerControlAndDecl {
 				while (ki < bounds.length) {
 					switch (bounds[ki]) {
 						case TTyNamed(_, "Comparable", _): hasComparable = true;
+						case TTyFloat(_, _) | TTyScalar(_): hasComparable = true;
 						case _:
 					}
 					ki = ki + 1;
