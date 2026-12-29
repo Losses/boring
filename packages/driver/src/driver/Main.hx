@@ -826,7 +826,7 @@ class Main {
         return null;
     }
 
-    static function resolveBrbrInvocation(envVar:String, fallback:String, isTyper:Bool):{command:String, prefixArgs:Array<String>} {
+    public static function resolveBrbrInvocation(envVar:String, fallback:String, isTyper:Bool):{command:String, prefixArgs:Array<String>} {
         final configured = Host.env(envVar);
         if (configured != null && configured.length > 0) {
             if (configured.indexOf("/") >= 0 && !exists(configured)) {
@@ -1253,7 +1253,7 @@ class Main {
         final ids:Array<String> = [];
         for (bundle in Plan.comparable(project.bundles)) ids.push(bundle.id);
         print('[compare] baseline ${project.baseline} over ${ids.copy().join(",")}');
-        Compare.run(resolveAgainst(project.root, project.resultsDir), ids, project.baseline);
+        Compare.run(resolveAgainst(project.root, project.resultsDir), ids, project.baseline, project);
     }
 
     /** Return the first non-empty line, or null when there is none. */

@@ -166,106 +166,16 @@ class Compare {
         return [scope, moduleName];
     }
 
-    static function loadOnlyInDeclarations(projectPath:String):Array<ExtraEntry> {
-        final entries:Array<ExtraEntry> = [];
-        if (projectPath == "" || !exists(projectPath)) {
-            return entries;
-        }
-        final projectDir = Path.dirname(projectPath);
-        // boring.json may carry // comment lines (JSONC); drop them from the
-        // parsed document, and keep the raw lines for the // @only-in markers.
-        final rawLines = readText(projectPath).split("\n");
-        final kept:Array<String> = [];
-        for (line in rawLines) {
-            final text = StringTools.trim(line);
-            final comment = text.length > 1 && StringTools.startsWith(text, "//");
-            if (!comment) {
-                kept.push(line);
-            }
-        }
-        var data:JsonValue;
-        try {
-            data = Json.read(kept.join("\n"));
-        } catch (error:JsonException) {
-            return entries;
-        }
-        final bundles = Json.arrayValues(Json.getField(data, "bundles"));
-        if (bundles == null) {
-            return entries;
-        }
-        final ids:Array<String> = [];
-        final targets:Array<String> = [];
-        final precisions:Array<String> = [];
-        final rootsFiles:Array<String> = [];
-        for (bundle in bundles) {
-            final id = Json.stringValue(Json.getField(bundle, "id"));
-            if (id == null) {
-                continue;
-            }
-            final idText:String = id == null ? "" : id;
-            if (idText == "") {
-                continue;
-            }
-            final targetValue = Json.stringValue(Json.getField(bundle, "target"));
-            final precisionValue = Json.stringValue(Json.getField(bundle, "precision"));
-            ids.push(idText);
-            targets.push(targetValue == null ? "" : targetValue);
-            precisions.push(precisionValue == null ? "binary64" : precisionValue);
-            final roots = Json.stringValue(Json.getField(bundle, "rootsFile"));
-            final rootsText:String = roots == null ? "" : roots;
-            if (rootsText != "") {
-                rootsFiles.push(rootsText);
-            }
-        }
-        // The project's own // @only-in markers first, then every roots file's.
-        final scopes:Array<String> = [];
-        final modules:Array<String> = [];
-        final declaredIn:Array<String> = [];
-        for (line in rawLines) {
-            final marker = markerText(line, "// @only-in:");
-            if (marker == "") {
-                continue;
-            }
-            final parsed = onlyInMarker(marker);
-            if (parsed.length != 2) {
-                continue;
-            }
-            scopes.push(parsed[0]);
-            modules.push(parsed[1]);
-            declaredIn.push("boring.json");
-        }
-        for (declaredFile in rootsFiles) {
-            final rootsPath = StringTools.startsWith(declaredFile, "/")
-                ? declaredFile
-                : Path.join(projectDir, declaredFile);
-            if (!exists(rootsPath)) {
-                continue;
-            }
-            var rootsText:String = "";
-            try {
-                rootsText = readText(rootsPath);
-            } catch (error:std.FsException) {
-                continue;
-            }
-            for (line in rootsText.split("\n")) {
-                final marker = markerText(line, "# @only-in:");
-                if (marker == "") {
-                    continue;
-                }
-                final parsed = onlyInMarker(marker);
-                if (parsed.length != 2) {
-                    continue;
-                }
-                scopes.push(parsed[0]);
-                modules.push(parsed[1]);
-                declaredIn.push(declaredFile);
-            }
-        }
+    static function appendOnlyInEntries(entries:Array<ExtraEntry>, ids:Array<String>, targets:Array<String>,
+        precisions:Array<String>, scopes:Array<String>, modules:Array<String>, declaredIn:Array<String>):Void {
         for (index in 0...modules.length) {
             final scope = scopes[index];
             final moduleName = modules[index];
             final where = declaredIn[index];
             final colon = scope.indexOf(":");
+            if (colon < 1) {
+                continue;
+            }
             final dimension = scope.substr(0, colon);
             final side = scope.substr(colon + 1);
             final matching:Array<String> = [];
@@ -286,6 +196,141 @@ class Compare {
                 bundles: matching
             });
         }
+    }
+
+    static function loadOnlyInDeclarations(projectPath:String, ?project:Null<Project>):Array<ExtraEntry> {
+        final entries:Array<ExtraEntry> = [];
+        final ids:Array<String> = [];
+        final targets:Array<String> = [];
+        final precisions:Array<String> = [];
+        final rootsFiles:Array<String> = [];
+        final scopes:Array<String> = [];
+        final modules:Array<String> = [];
+        final declaredIn:Array<String> = [];
+        var rawLines:Array<String> = [];
+        var hasStructuredOnlyIn = false;
+        var projectDir = "";
+
+        if (project != null) {
+            projectDir = project.root;
+            for (bundle in project.bundles) {
+                if (bundle.id == "") {
+                    continue;
+                }
+                ids.push(bundle.id);
+                targets.push(bundle.target);
+                precisions.push(bundle.precision == "" ? "binary64" : bundle.precision);
+                if (bundle.rootsFile != "") {
+                    rootsFiles.push(bundle.rootsFile);
+                }
+            }
+            if (project.rootsPolicy != null && project.rootsPolicy.onlyIn.length > 0) {
+                hasStructuredOnlyIn = true;
+                for (rule in project.rootsPolicy.onlyIn) {
+                    if (rule.scope == "" || rule.module == "") {
+                        continue;
+                    }
+                    scopes.push(rule.scope);
+                    modules.push(rule.module);
+                    declaredIn.push("boring.json (rootsPolicy.onlyIn)");
+                }
+            }
+        }
+
+        if (!hasStructuredOnlyIn && projectPath != "" && exists(projectPath)) {
+            if (projectDir == "") {
+                projectDir = Path.dirname(projectPath);
+            }
+            // boring.json may carry // comment lines (JSONC); drop them from the
+            // parsed document, and keep the raw lines for the // @only-in markers.
+            rawLines = readText(projectPath).split("\n");
+            if (project == null) {
+                final kept:Array<String> = [];
+                for (line in rawLines) {
+                    final text = StringTools.trim(line);
+                    final comment = text.length > 1 && StringTools.startsWith(text, "//");
+                    if (!comment) {
+                        kept.push(line);
+                    }
+                }
+                var data:Null<JsonValue> = null;
+                try {
+                    data = Json.read(kept.join("\n"));
+                } catch (error:JsonException) {
+                    return entries;
+                }
+                final bundles = Json.arrayValues(Json.getField(data, "bundles"));
+                if (bundles == null) {
+                    return entries;
+                }
+                for (bundle in bundles) {
+                    final id = Json.stringValue(Json.getField(bundle, "id"));
+                    if (id == null) {
+                        continue;
+                    }
+                    final idText:String = id == null ? "" : id;
+                    if (idText == "") {
+                        continue;
+                    }
+                    final targetValue = Json.stringValue(Json.getField(bundle, "target"));
+                    final precisionValue = Json.stringValue(Json.getField(bundle, "precision"));
+                    ids.push(idText);
+                    targets.push(targetValue == null ? "" : targetValue);
+                    precisions.push(precisionValue == null ? "binary64" : precisionValue);
+                    final roots = Json.stringValue(Json.getField(bundle, "rootsFile"));
+                    final rootsText:String = roots == null ? "" : roots;
+                    if (rootsText != "") {
+                        rootsFiles.push(rootsText);
+                    }
+                }
+            }
+            // Backward-compatible fallback: legacy // @only-in markers in boring.json.
+            for (line in rawLines) {
+                final marker = markerText(line, "// @only-in:");
+                if (marker == "") {
+                    continue;
+                }
+                final parsed = onlyInMarker(marker);
+                if (parsed.length != 2) {
+                    continue;
+                }
+                scopes.push(parsed[0]);
+                modules.push(parsed[1]);
+                declaredIn.push("boring.json");
+            }
+        }
+
+        if (projectDir != "") {
+            for (declaredFile in rootsFiles) {
+                final rootsPath = StringTools.startsWith(declaredFile, "/")
+                    ? declaredFile
+                    : Path.join(projectDir, declaredFile);
+                if (!exists(rootsPath)) {
+                    continue;
+                }
+                var rootsText:String = "";
+                try {
+                    rootsText = readText(rootsPath);
+                } catch (error:std.FsException) {
+                    continue;
+                }
+                for (line in rootsText.split("\n")) {
+                    final marker = markerText(line, "# @only-in:");
+                    if (marker == "") {
+                        continue;
+                    }
+                    final parsed = onlyInMarker(marker);
+                    if (parsed.length != 2) {
+                        continue;
+                    }
+                    scopes.push(parsed[0]);
+                    modules.push(parsed[1]);
+                    declaredIn.push(declaredFile);
+                }
+            }
+        }
+
+        appendOnlyInEntries(entries, ids, targets, precisions, scopes, modules, declaredIn);
         return entries;
     }
 
@@ -416,7 +461,7 @@ class Compare {
         return true;
     }
 
-    public static function run(resultsDir:String, targets:Array<String>, baselineTarget:String):Void {
+    public static function run(resultsDir:String, targets:Array<String>, baselineTarget:String, ?project:Null<Project>):Void {
         final inputs:Array<ResultInput> = [];
         var missing = false;
         for (target in targets) {
@@ -432,8 +477,8 @@ class Compare {
             exit(1);
             return;
         }
-        final projectFile = findProjectFile(resultsDir);
-        final extraDeclarations = loadOnlyInDeclarations(projectFile);
+        final projectFile = project != null && project.path != "" ? project.path : findProjectFile(resultsDir);
+        final extraDeclarations = loadOnlyInDeclarations(projectFile, project);
         final comparison = CompareCore.run(inputs, baselineTarget, extraDeclarations);
         for (line in comparison.lines) outputLine(line);
         if (comparison.declaredExtras.length > 0) {

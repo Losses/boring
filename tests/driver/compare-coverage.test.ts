@@ -58,3 +58,90 @@ test("a malformed mechanism declaration reports its path", () => {
   expect(result.output).toContain("Invalid mechanism coverage file:");
   expect(result.output).toContain(join(marker, "mechanism-coverage.json"));
 });
+
+test("compare honors structured rootsPolicy.onlyIn without @only-in comments", () => {
+  const dir = mkdtempSync(join(tmpdir(), "boring-onlyin-structured-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "out", "results"), { recursive: true });
+  writeFileSync(join(dir, "boring.json"), JSON.stringify({
+    outRoot: "out",
+    resultsDir: "out/results",
+    baseline: "reference",
+    sourceRoots: [],
+    rootsPolicy: {
+      onlyIn: [{ scope: "target:ts", module: "demo.OnlyTs" }],
+      dormant: [],
+    },
+    bundles: [
+      { id: "reference", target: "haxe" },
+      { id: "ts-app", target: "ts" },
+    ],
+  }));
+  writeFileSync(join(dir, "out", "results", "reference.jsonl"),
+    '{"id":"demo.Common.ok","name":"ok","verdict":"pass"}\n');
+  writeFileSync(join(dir, "out", "results", "ts-app.jsonl"),
+    '{"id":"demo.Common.ok","name":"ok","verdict":"pass"}\n' +
+    '{"id":"demo.OnlyTs.extra","name":"extra","verdict":"pass"}\n');
+
+  const result = compare(dir);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain("Declared extra test ids (not in baseline, target-only modules): 1");
+  expect(result.output).toContain("[ts-app] demo.OnlyTs.extra -- @only-in: target:ts declared in boring.json (rootsPolicy.onlyIn)");
+});
+
+test("compare rejects extra test id when structured rootsPolicy.onlyIn targets a different side", () => {
+  const dir = mkdtempSync(join(tmpdir(), "boring-onlyin-mismatch-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "out", "results"), { recursive: true });
+  writeFileSync(join(dir, "boring.json"), JSON.stringify({
+    outRoot: "out",
+    resultsDir: "out/results",
+    baseline: "reference",
+    sourceRoots: [],
+    rootsPolicy: {
+      onlyIn: [{ scope: "target:rust", module: "demo.OnlyRust" }],
+      dormant: [],
+    },
+    bundles: [
+      { id: "reference", target: "haxe" },
+      { id: "ts-app", target: "ts" },
+    ],
+  }));
+  writeFileSync(join(dir, "out", "results", "reference.jsonl"),
+    '{"id":"demo.Common.ok","name":"ok","verdict":"pass"}\n');
+  writeFileSync(join(dir, "out", "results", "ts-app.jsonl"),
+    '{"id":"demo.Common.ok","name":"ok","verdict":"pass"}\n' +
+    '{"id":"demo.OnlyRust.extra","name":"extra","verdict":"pass"}\n');
+
+  const result = compare(dir);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("[ts-app] Extra test ID not in baseline: demo.OnlyRust.extra");
+});
+
+test("compare keeps backward-compatible fallback to legacy // @only-in comments", () => {
+  const dir = mkdtempSync(join(tmpdir(), "boring-onlyin-legacy-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "out", "results"), { recursive: true });
+  writeFileSync(join(dir, "boring.json"),
+    '// @only-in: target:ts demo.LegacyTs\n' +
+    JSON.stringify({
+      outRoot: "out",
+      resultsDir: "out/results",
+      baseline: "reference",
+      sourceRoots: [],
+      bundles: [
+        { id: "reference", target: "haxe" },
+        { id: "ts-app", target: "ts" },
+      ],
+    }));
+  writeFileSync(join(dir, "out", "results", "reference.jsonl"),
+    '{"id":"demo.Common.ok","name":"ok","verdict":"pass"}\n');
+  writeFileSync(join(dir, "out", "results", "ts-app.jsonl"),
+    '{"id":"demo.Common.ok","name":"ok","verdict":"pass"}\n' +
+    '{"id":"demo.LegacyTs.extra","name":"extra","verdict":"pass"}\n');
+
+  const result = compare(dir);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain("Declared extra test ids (not in baseline, target-only modules): 1");
+  expect(result.output).toContain("[ts-app] demo.LegacyTs.extra -- @only-in: target:ts declared in boring.json");
+});
