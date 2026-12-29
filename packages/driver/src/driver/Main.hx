@@ -779,7 +779,7 @@ class Main {
         final sep:String = Syntax.code("require('node:path').delimiter");
         final isWin:Bool = Syntax.code("process.platform === 'win32'");
         #else
-        final isWin = Sys.systemName() == "Windows";
+        final isWin = Host.platform() == "windows";
         final sep = isWin ? ";" : ":";
         #end
         final suffixes:Array<String> = isWin && name.indexOf(".") < 0
