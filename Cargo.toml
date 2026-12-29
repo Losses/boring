@@ -11,8 +11,8 @@
 [workspace]
 members = ["reference/rust"]
 default-members = ["reference/rust"]
-# Generated trees are build output, never members. The runner-timeout probe
-# (tests/timeout-probe/rust.hxml) emits one crate under out/, and cargo
+# Generated trees are build output, never members. Generated probes emit
+# crates under out/, and cargo
 # refuses to build a package that sits under the workspace root without being
 # a member or an exclusion. Both generated codec crates are excluded for the
 # same reason: the emitter declares each one a workspace root of its own (it

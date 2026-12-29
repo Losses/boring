@@ -118,7 +118,6 @@ describe("static function field capture validation", () => {
       const sourceRoot = path.join(mutationRoot, "samples");
       const sourceFile = path.join(sourceRoot, "boring/FnValuesOps.hx");
       const output = path.join(mutationRoot, "rust");
-      const hxml = path.join(mutationRoot, "capture-rust.hxml");
       const source = read("samples/boring/FnValuesOps.hx");
       const variant = source
         .replace(
@@ -146,9 +145,5 @@ describe("static function field capture validation", () => {
     } finally {
       fs.rmSync(mutationRoot, { recursive: true, force: true });
     }
-    // One full haxe macro-compiler run (rust target) measured at 23.7 s
-    // (baseline machine, quiet window); 60_000 keeps ≥2× margin. The explicit
-    // timeout raises only the harness patience for that subprocess, never
-    // the asserted behavior.
   }, 60_000);
 });

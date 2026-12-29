@@ -104,13 +104,13 @@ EOF
 
 echo "=== [2/16] BirTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/bir/haxe/gen"
-(cd "$REPO_ROOT/packages/bir" && haxe test.hxml)
+(cd "$REPO_ROOT/packages/bir" && haxe -cp src -main bir.BirTests -D analyzer-optimize --interp)
 (cd "$REPO_ROOT/packages/bir" && haxe -cp src -main bir.BirTests -js ../../out/bir/haxe/gen/bir-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/bir/haxe/gen/bir-tests.js"
 
 echo "=== [3/16] BrbrTests (--interp and -js + node) ==="
 mkdir -p "$REPO_ROOT/out/brbr/haxe/gen"
-(cd "$REPO_ROOT/packages/brbr" && haxe test.hxml)
+(cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTests -D analyzer-optimize --interp)
 (cd "$REPO_ROOT/packages/brbr" && haxe -cp src -cp ../bir/src -main brbr.BrbrTests -js ../../out/brbr/haxe/gen/brbr-tests.js -D analyzer-optimize)
 node "$REPO_ROOT/out/brbr/haxe/gen/brbr-tests.js"
 
