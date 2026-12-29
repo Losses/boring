@@ -221,7 +221,7 @@ test("forwards runtime, package.{mavenGroup,artifactStem,shell}, swiftTestImport
   expect(ktDefs).toContain("runtime-import=com.example.rt");
   expect(ktDefs).toContain("runtime-emit=none");
   expect(ktDefs).toContain("package-group=com.example");
-  expect(ktDefs).toContain("artifact-stem=my-lib-jvm");
+  expect(ktDefs).toContain("package-artifact-stem=my-lib-jvm");
   expect(ktDefs).toContain("package-shell=none");
   expect(ktDefs).toContain("kotlin_emit_origins");
   expect(ktDefs).not.toContain("swift_emit_origins");

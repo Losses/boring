@@ -567,8 +567,9 @@ class Plan {
         if (bundle.packageMavenGroup != "" && !hasDefineKey(defines, "package-group")) {
             setDefine(defines, "package-group=" + bundle.packageMavenGroup);
         }
-        if (bundle.packageArtifactStem != null && bundle.packageArtifactStem != "" && !hasDefineKey(defines, "artifact-stem")) {
-            setDefine(defines, "artifact-stem=" + bundle.packageArtifactStem);
+        if (bundle.packageArtifactStem != null && bundle.packageArtifactStem != ""
+            && !hasDefineKey(defines, "package-artifact-stem") && !hasDefineKey(defines, "artifact-stem")) {
+            setDefine(defines, "package-artifact-stem=" + bundle.packageArtifactStem);
         }
         if (bundle.packageShell != null && bundle.packageShell != "" && !hasDefineKey(defines, "package-shell")) {
             setDefine(defines, "package-shell=" + bundle.packageShell);

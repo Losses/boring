@@ -80,6 +80,10 @@ class PackageArtifacts {
 		if (value != null && value != "") {
 			return value;
 		}
+		final legacyValue = ctx.definedValue("artifact-stem");
+		if (legacyValue != null && legacyValue != "") {
+			return legacyValue;
+		}
 		return packageName(ctx);
 	}
 
