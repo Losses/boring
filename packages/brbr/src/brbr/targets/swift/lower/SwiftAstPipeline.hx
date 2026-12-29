@@ -3119,6 +3119,7 @@ class SwiftAstPipeline {
 			lines.push("  if let x = a as? Int64, let y = b as? Int64 { return x < y ? -1 : (x > y ? 1 : 0) }");
 			lines.push("  if let x = a as? String, let y = b as? String { return x < y ? -1 : (x > y ? 1 : 0) }");
 			lines.push("  if let x = a as? Double, let y = b as? Double { if x.isNaN && y.isNaN { return 0 }; if x.isNaN { return 1 }; if y.isNaN { return -1 }; return x < y ? -1 : (x > y ? 1 : 0) }");
+			lines.push("  if let x = a as? Float, let y = b as? Float { if x.isNaN && y.isNaN { return 0 }; if x.isNaN { return 1 }; if y.isNaN { return -1 }; return x < y ? -1 : (x > y ? 1 : 0) }");
 			lines.push("  if let x = a as? Bool, let y = b as? Bool { return x == y ? 0 : (x ? 1 : -1) }");
 			lines.push("  if let x = a as? BoringSortedComparable { return x.boringCompareTo(b) }");
 			lines.push("  return 0");

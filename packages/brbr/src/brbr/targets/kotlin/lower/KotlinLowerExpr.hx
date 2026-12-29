@@ -2768,7 +2768,7 @@ class KotlinLowerExpr {
 				var entriesExpr = CoreAst.mkExpr(EField(kArgs[0], "entries"), kTy, span);
 				var rawMatch = CoreAst.mkExpr(EBinary(TBEq, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("it"), kTy, span), "name"), CoreAst.stringType(), span), kArgs[1]), CoreAst.boolType(), span);
 				var pred = CoreAst.mkExpr(ELambda([{name: "it", label: null, ty: kTy, isOptional: false, isMutable: false, isInout: false, span: span}], CoreAst.boolType(), TLBExpr(rawMatch)), CoreAst.boolType(), span);
-				return CoreAst.mkExpr(ECall(TCTMethod(entriesExpr, "firstOrNull"), [pred]), kTy, span);
+				return CoreAst.mkExpr(ECall(TCTMethod(entriesExpr, "first"), [pred]), kTy, span);
 			}
 		}
 		if (typeName == "Lambda" || typeName == "std.Lambda") {

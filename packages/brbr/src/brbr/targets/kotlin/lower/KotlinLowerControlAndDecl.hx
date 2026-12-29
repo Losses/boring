@@ -3371,6 +3371,29 @@ class KotlinLowerControlAndDecl {
 					ai = ai + 1;
 				}
 				ECall(nextTarget, nextArgs);
+			case ERecordLit(typeName, fields):
+				var recShort:Null<String> = if (typeName != null) {
+					var dot = typeName.lastIndexOf(".");
+					dot >= 0 ? typeName.substr(dot + 1) : typeName;
+				} else switch (expr.ty) {
+					case TTyNamed(_, sn, _): sn;
+					case _: null;
+				};
+				var nextFields = new Array<{name:String, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}>();
+				for (f in fields) {
+					var rf = rewriteValueClassExpr(f.value, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+					if (recShort != null) {
+						var expectedFt = staticFieldTypes.get("__rec__:" + recShort + "." + f.name);
+						if (expectedFt == null && typeName != null && typeName != recShort) {
+							expectedFt = staticFieldTypes.get("__rec__:" + typeName + "." + f.name);
+						}
+						if (expectedFt != null) {
+							rf = wrapIfValueClassMismatch(rf, expectedFt, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+						}
+					}
+					nextFields.push({name: f.name, value: rf});
+				}
+				ERecordLit(typeName, nextFields);
 			case EField(recv, name):
 				EField(rewriteValueClassExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), name);
 			case EIndex(recv, idx):
@@ -3532,11 +3555,12 @@ class KotlinLowerControlAndDecl {
 					}
 					for (mf in cls.fields) {
 						switch (mf.kind) {
+							case IFKVar(_, _):
+								staticFieldTypes.set("__rec__:" + cls.name + "." + mf.name, ctx.lowerType(mf.ty));
 							case IFKMethod(fn):
 								var mKey = cls.name + "." + mf.name;
 								callParamTypes.set(mKey, [for (p in fn.args) ctx.lowerType(p.ty)]);
 								callRetTypes.set(mKey, ctx.lowerType(fn.retTy));
-							case _:
 						}
 					}
 					for (sf in cls.statics) {
@@ -3579,6 +3603,7 @@ class KotlinLowerControlAndDecl {
 					if (cs.ctor != null) {
 						callParamTypes.set(cs.name + ".new", [for (p in cs.ctor.params) p.ty]);
 					}
+					for (cf in cs.fields) staticFieldTypes.set("__rec__:" + cs.name + "." + cf.name, cf.ty);
 					for (m in cs.methods) {
 						var mKey = cs.name + "." + m.name;
 						callParamTypes.set(mKey, [for (p in m.params) p.ty]);
@@ -3610,6 +3635,16 @@ class KotlinLowerControlAndDecl {
 						switch (cls.ctor.kind) {
 							case IFKMethod(fn):
 								callParamTypes.set(cls.name + ".new", [for (p in fn.args) ctx.lowerType(p.ty)]);
+							case _:
+						}
+					}
+					for (cf in cls.fields) {
+						switch (cf.kind) {
+							case IFKVar(_, _):
+								var recKey = "__rec__:" + cls.name + "." + cf.name;
+								if (!staticFieldTypes.exists(recKey)) {
+									staticFieldTypes.set(recKey, ctx.lowerType(cf.ty));
+								}
 							case _:
 						}
 					}

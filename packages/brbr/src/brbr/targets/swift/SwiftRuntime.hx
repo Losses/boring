@@ -1013,6 +1013,12 @@ public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
         if y.isNaN { return -1 }
         return x < y ? -1 : (x > y ? 1 : 0)
     }
+    if let x = a as? Float, let y = b as? Float {
+        if x.isNaN && y.isNaN { return 0 }
+        if x.isNaN { return 1 }
+        if y.isNaN { return -1 }
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
     if let x = a as? Bool, let y = b as? Bool {
         return x == y ? 0 : (x ? 1 : -1)
     }
@@ -1068,6 +1074,12 @@ private func boringSortedCompareAnyVal(_ a: Any, _ b: Any) -> Int32 {
     if let x = a as? [UInt16], let y = b as? [UInt16] { return boringSortedCompareStrings(x, y) }
     if let x = a as? String, let y = b as? String { return compareStrings(x, y) }
     if let x = a as? Double, let y = b as? Double {
+        if x.isNaN && y.isNaN { return 0 }
+        if x.isNaN { return 1 }
+        if y.isNaN { return -1 }
+        return x < y ? -1 : (x > y ? 1 : 0)
+    }
+    if let x = a as? Float, let y = b as? Float {
         if x.isNaN && y.isNaN { return 0 }
         if x.isNaN { return 1 }
         if y.isNaN { return -1 }
