@@ -52,8 +52,8 @@
 
 #  (2) DECLARED TARGET-ONLY ROOTS (there is no allowlist).  A project may
 #      declare a root that legitimately exists on only one side of the
-#      precision switch, or on only some targets.  The declaration is a fixed
-#      comment line in the project file (a // marker) or in a bundle roots file:
+#      precision switch, or on only some targets.  The declaration is a
+#      structured rootsPolicy entry in boring.json or a comment marker in a bundle roots file:
 #
 #        # @only-in: precision:binary64 registry.Main
 #        # @only-in: target:rust tests.EscapingTraitIdentityTests
@@ -79,14 +79,14 @@
 #      fails; a target:rust module rooted by kotlin fails).  A marker in a
 #      roots file must sit in that bundle's own rootsFile, never in a file it
 #      includes, so the guard and the consistency check read the same lines; a
-#      project whose bundles take their roots from sourceSets declares the
-#      markers in boring.json itself, next to them.
-#      Declarations are read from the project file's own // markers and from
-#      the rootsFile of every bundle in <repo>/boring.json, so the guard and
+#      project whose bundles take their roots from sourceSets declares them
+#      in the rootsPolicy field of boring.json.
+#      Declarations are read from boring.json's rootsPolicy (via driver
+#      inspect) and from the rootsFile of every bundle, so the guard and
 #      the bundle driver read the same sources.  A missing project file is a
 #      FAIL, so no check is ever silently disabled; a bundle without a
 #      rootsFile is legal when the project selects its roots through sourceSets
-#      (check-project-roots.sh materializes one roots file per bundle first).
+#      (check-project-roots.sh passes --from-inspect to read driver inspect JSON).
 #
 #      EFFECT ON (1) AND (4).  A base-only asymmetry is authorised only by a
 #      verified `precision:binary64` declaration (f32-only by
@@ -125,9 +125,9 @@
 #      fail-closed when the file is missing.
 #
 # REPORTED BUT NOT FATAL (use --strict-duplicates to fail on them):
-#   * duplicate root lines inside one pair.  The guarded files are
-#     materialized from boring.json, whose source sets dedupe the roots, so a
-#     gate run reports none; the check stays for direct runs against HXML
+#   * duplicate root lines inside one pair.  With --from-inspect the roots
+#     come from boring.json source sets, which dedupe the roots, so a gate
+#     run reports none; the check stays for direct runs against HXML
 #     fixtures.  Duplicates cannot change the module set, and they are printed
 #     with file:line and counted so they stop being invisible.
 #
@@ -153,7 +153,7 @@
 #
 #   examples-dir        default: <script>/../../examples.  Boring's own project
 #                       has no roots files: run check-project-roots.sh, which
-#                       materializes one per bundle from boring.json first.
+#                       invokes --from-inspect against boring.json.
 #   --repo-root=PATH    repository root used for module-source resolution
 #                       (also honoured: ROOTS_GUARD_REPO_ROOT).  If discovery
 #                       fails the guard FAILS.
@@ -163,11 +163,11 @@
 #                       sets) and exit; use it to refresh
 #                       roots-baseline.txt after a deliberate root change.
 #
-# The (2) declarations are read from the // markers of <repo>/boring.json and
-# from the rootsFile of every bundle it declares; a missing project file is a
-# FAIL, never a silently disabled check.  check-project-roots.sh materializes
-# one roots file per bundle from the project's source sets before this guard
-# runs, so a project without rootsFile entries is still checked.
+# The (2) declarations are read from `bun out/driver/driver.js inspect --project
+# boring.json --json` (rootsPolicy) and from the rootsFile of every bundle it
+# declares; a missing project file or driver binary is a FAIL, never a silently
+# disabled check.  check-project-roots.sh passes --from-inspect so a project
+# without rootsFile entries is read directly from driver inspect JSON.
 #
 # Environment:
 #   ROOTS_GUARD_REPO_ROOT   repository root (same as --repo-root=PATH)
@@ -270,42 +270,37 @@ trap 'rm -rf "$tmpd"' EXIT
 # marker as a free pass.
 project="$repo/boring.json"
 if [ ! -f "$project" ]; then
-    echo "FAIL: bundle project file not found: $project; the target-only declarations are read from its rootsPolicy (or legacy // markers) and the rootsFile entries of its bundles"
+    echo "FAIL: bundle project file not found: $project; the target-only declarations are read from its rootsPolicy via driver inspect"
     echo "roots guard: FAILED"
     exit 1
 fi
 driver_js="$repo/out/driver/driver.js"
-use_inspect=0
-if [ "$from_inspect" -eq 1 ]; then
-    if [ ! -f "$driver_js" ]; then
-        echo "FAIL: driver binary not found: $driver_js (required for --from-inspect)"
-        echo "roots guard: FAILED"
-        exit 1
-    fi
-    use_inspect=1
-elif [ -f "$driver_js" ]; then
-    use_inspect=1
-fi
 : > "$tmpd/bundles.txt"
-if [ "$use_inspect" -eq 1 ]; then
-    if ! (cd "$repo" && bun "$driver_js" inspect --project "$project" --json > "$tmpd/inspect.json"); then
-        echo "FAIL: driver inspect failed for $project"
+if [ ! -f "$driver_js" ]; then
+    if [ "$from_inspect" -eq 1 ]; then
+        echo "FAIL: driver binary not found: $driver_js (required for driver inspect)"
         echo "roots guard: FAILED"
         exit 1
     fi
-    node -e '
+else
+if ! (cd "$repo" && bun "$driver_js" inspect --project "$project" --json > "$tmpd/inspect.json"); then
+    echo "FAIL: driver inspect failed for $project"
+    echo "roots guard: FAILED"
+    exit 1
+fi
+node -e '
 const fs = require("fs");
 let doc;
 try { doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
-catch (error) { console.log("FAIL: driver inspect output is not valid JSON: " + error.message); process.exit(1); }
+catch (error) { console.error("FAIL: driver inspect output is not valid JSON: " + error.message); process.exit(1); }
 const bundles = doc && Array.isArray(doc.bundles) ? doc.bundles : null;
-if (bundles === null) { console.log("FAIL: driver inspect output has no bundles array"); process.exit(1); }
+if (bundles === null) { console.error("FAIL: driver inspect output has no bundles array"); process.exit(1); }
 const topRoots = Array.isArray(doc.sourceRoots) ? doc.sourceRoots : [];
 const sourceSets = doc && doc.sourceSets && typeof doc.sourceSets === "object" ? doc.sourceSets : {};
 for (const bundle of bundles) {
-    if (bundle === null || typeof bundle !== "object") { console.log("FAIL: driver inspect output has a non-object bundle"); process.exit(1); }
+    if (bundle === null || typeof bundle !== "object") { console.error("FAIL: driver inspect output has a non-object bundle"); process.exit(1); }
     const id = typeof bundle.id === "string" ? bundle.id : "";
-    if (!id) { console.log("FAIL: driver inspect output has a bundle without an id"); process.exit(1); }
+    if (!id) { console.error("FAIL: driver inspect output has a bundle without an id"); process.exit(1); }
     const roots = typeof bundle.rootsFile === "string" ? bundle.rootsFile : "";
     const target = typeof bundle.target === "string" ? bundle.target : "";
     const precision = typeof bundle.precision === "string" && bundle.precision !== "" ? bundle.precision : "binary64";
@@ -353,80 +348,10 @@ if (policy !== null) {
     }
 }
 ' "$tmpd/inspect.json" > "$tmpd/bundles.txt"
-    if [ $? -ne 0 ]; then
-        echo "roots guard: FAILED"
-        exit 1
-    fi
-else
-    node -e '
-const fs = require("fs");
-const raw = fs.readFileSync(process.argv[1], "utf8").split("\n").filter(function (line) {
-    const text = line.trim();
-    return !(text.length > 1 && text[0] === "/" && text[1] === "/");
-}).join("\n");
-let doc;
-try { doc = JSON.parse(raw); }
-catch (error) { console.log("FAIL: boring.json is not valid JSON: " + error.message); process.exit(1); }
-const bundles = doc && Array.isArray(doc.bundles) ? doc.bundles : null;
-if (bundles === null) { console.log("FAIL: boring.json has no bundles array"); process.exit(1); }
-for (const bundle of bundles) {
-    if (bundle === null || typeof bundle !== "object") { console.log("FAIL: boring.json has a non-object bundle"); process.exit(1); }
-    const id = typeof bundle.id === "string" ? bundle.id : "";
-    if (!id) { console.log("FAIL: boring.json has a bundle without an id"); process.exit(1); }
-    const roots = typeof bundle.rootsFile === "string" ? bundle.rootsFile : "";
-    const target = typeof bundle.target === "string" ? bundle.target : "";
-    const precision = typeof bundle.precision === "string" && bundle.precision !== "" ? bundle.precision : "binary64";
-    console.log(["B", id, roots, target, precision].join("|"));
-}
-const policy = doc && doc.rootsPolicy && typeof doc.rootsPolicy === "object" ? doc.rootsPolicy : null;
-if (policy !== null) {
-    if (Array.isArray(policy.onlyIn)) {
-        for (const entry of policy.onlyIn) {
-            if (entry && typeof entry.scope === "string" && typeof entry.module === "string" && entry.scope !== "" && entry.module !== "") {
-                console.log(["D", "only-in", entry.scope, entry.module].join("|"));
-            }
-        }
-    }
-    if (Array.isArray(policy.dormant)) {
-        for (const entry of policy.dormant) {
-            if (entry && typeof entry.target === "string" && typeof entry.module === "string" && entry.target !== "" && entry.module !== "") {
-                console.log(["D", "dormant", entry.target, entry.module].join("|"));
-            }
-        }
-    }
-}
-' "$project" > "$tmpd/bundles.txt"
-    if [ $? -ne 0 ]; then
-        echo "roots guard: FAILED"
-        exit 1
-    fi
-fi
-# Legacy backward compatibility: also honour // @only-in and // @dormant
-# comment markers if present in boring.json.
-node -e '
-const fs = require("fs");
-const raw = fs.readFileSync(process.argv[1], "utf8");
-for (const line of raw.split("\n")) {
-    const text = line.trim();
-    if (!text.startsWith("//")) continue;
-    const inner = text.slice(2).trim();
-    let kind = "";
-    if (inner.startsWith("@only-in:")) kind = "only-in";
-    else if (inner.startsWith("@dormant:")) kind = "dormant";
-    else continue;
-    const rest = inner.slice(9).trim();
-    const space = rest.indexOf(" ");
-    if (space < 1) continue;
-    const scope = rest.slice(0, space);
-    const module = rest.slice(space + 1).trim();
-    if (module === "") continue;
-    console.log(["D", kind, scope, module].join("|"));
-}
-' "$project" >> "$tmpd/bundles.txt"
 if [ $? -ne 0 ]; then
-    echo "FAIL: could not read the declarations of $project"
     echo "roots guard: FAILED"
     exit 1
+fi
 fi
 
 declare -A B_ROOTS_FILE=() B_TARGET=() B_PRECISION=() BUNDLE_ROOTS_FILE=()
@@ -607,7 +532,7 @@ while IFS='|' read -r record a b c d; do
             fi
             continue
         else
-            echo "NOTE: bundle $bid declares no rootsFile and no materialized roots file exists; its roots are not read"
+            echo "NOTE: bundle $bid declares no rootsFile and driver inspect supplied no roots; its roots are not read"
             : > "$tmpd/bundle.$bid.roots"
             : > "$tmpd/bundle.$bid.scan"
             continue
@@ -988,7 +913,7 @@ for t in kotlin rust swift; do
             C_QUIET=1
             collect_roots "$f" 0 "$f" > /dev/null
             C_QUIET=0
-        elif [ "$use_inspect" -eq 1 ] && [ -n "${INSPECT_CP[$bid]:-}" ]; then
+        elif [ -n "${INSPECT_CP[$bid]:-}" ]; then
             while IFS= read -r cpdir; do
                 [ -n "$cpdir" ] || continue
                 case "$cpdir" in
@@ -1082,7 +1007,7 @@ for mod in ${MARK_MODS[@]+"${MARK_MODS[@]}"}; do
     fi
     where="${OI_AT[$mod]:-${DORM_AT[$mod]:-}}"
     if [ -z "${BUNDLE_ROOTS_FILE[$where]:-}" ] && [ "$where" != "boring.json" ]; then
-        echo "FAIL: $mod: the declaration in $where is neither a bundle rootsFile of boring.json nor a // marker in boring.json; declare it where the guard and the consistency check read it"
+        echo "FAIL: $mod: the declaration in $where is neither a bundle rootsFile of boring.json nor a rootsPolicy entry in boring.json; declare it where the guard and the consistency check read it"
         fail=1
         continue
     fi
