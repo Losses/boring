@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "taskId": "RM-53",
+  "capturedAt": "2026-12-28",
+  "host": "nixos-x86_64",
+  "tolerancePct": 15,
+  "hardLimits": {
+    "allocLoopMinThroughputRatio": 0.85,
+    "i64MulMaxTempHeapAllocs": 0,
+    "i64MulMaxPageDelta": 0
+  },
+  "params": {
+    "allocPayloadBytes": 256,
+    "allocSmallCount": 256,
+    "allocLargeCount": 4096,
+    "i64MulIterations": 20000,
+    "whileIterations": 50000,
+    "whileExpectedSum": 1250025000,
+    "fibN": 22,
+    "fibExpectedValue": 17711
+  },
+  "targets": {
+    "js-bun": {
+      "status": "active",
+      "runtime": "bun 1.4.4",
+      "allocLoop": {
+        "smallPages": 2,
+        "largePages": 25,
+        "smallMedianMs": 0.227,
+        "largeMedianMs": 2.434,
+        "throughputRatioBaseline": 1.257,
+        "minThroughputRatio": 0.85
+      },
+      "i64Mul": {
+        "executedOps": 280012,
+        "medianMs": 35.42,
+        "maxMs": 60.0,
+        "tempHeapAllocs": 0,
+        "pageDelta": 0
+      },
+      "whileLoop": {
+        "executedOps": 700010,
+        "medianMs": 39.62,
+        "maxMs": 65.0,
+        "nativeJsMs": 0.0274,
+        "ratioVsJsBaseline": 1444.7,
+        "maxRatioVsJs": 2500.0
+      },
+      "fib": {
+        "n": 22,
+        "executedOps": 630438,
+        "medianMs": 47.57,
+        "maxMs": 80.0,
+        "nativeJsMs": 0.098,
+        "ratioVsJsBaseline": 485.3,
+        "maxRatioVsJs": 900.0
+      }
+    },
+    "rust": {
+      "status": "reserved",
+      "runtime": "rustc 1.98.0",
+      "allocLoop": null,
+      "i64Mul": null,
+      "whileLoop": null,
+      "fib": null
+    },
+    "kotlin": {
+      "status": "reserved",
+      "runtime": "kotlinc 2.4.10",
+      "allocLoop": null,
+      "i64Mul": null,
+      "whileLoop": null,
+      "fib": null
+    },
+    "swift": {
+      "status": "reserved",
+      "runtime": "swift 6.2.4",
+      "allocLoop": null,
+      "i64Mul": null,
+      "whileLoop": null,
+      "fib": null
+    },
+    "dart": {
+      "status": "reserved",
+      "runtime": "dart 3.13.0",
+      "allocLoop": null,
+      "i64Mul": null,
+      "whileLoop": null,
+      "fib": null
+    }
+  }
+}

@@ -151,7 +151,12 @@ run_beep_test "TyperNumericsAssertTest" "TyperNumericsAssertTest" "./beep-ts/bee
 run_beep_test "TyperInoutAssertTest" "TyperInoutAssertTest" "./beep-ts/beep/TyperInoutAssertTest.ts"
 run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/beep/TyperOwnershipAssertTest.ts"
 run_beep_test "TyperLowerSyncAssertTest" "TyperLowerSyncAssertTest" "./beep-ts/beep/TyperLowerSyncAssertTest.ts"
-run_beep_test "BirToBbcAssertTest" "BirToBbcAssertTest" "./beep-ts/beep/BirToBbcAssertTest.ts"
+bun "$TMPDIR/typer/run_cli.ts" \
+  --cp samples \
+  --packages haxe.crypto \
+  --emit-bir-jsonl "$TMPDIR/crypto.bir.jsonl" \
+  --stats
+run_beep_test "BirToBbcAssertTest" "BirToBbcAssertTest" "./beep-ts/beep/BirToBbcAssertTest.ts" --crypto-bir "$TMPDIR/crypto.bir.jsonl"
 run_beep_test "SyncTrywriteBatch1Test" "SyncTrywriteBatch1Test" "./beep-ts/beep/SyncTrywriteBatch1Test.ts"
 run_beep_test "MainParseOnly" "Main" "./beep-ts/beep/Main.ts" "--parse-only" "packages/beep/trywrites"
 echo "--- beep Main negative (missing dir) ---"

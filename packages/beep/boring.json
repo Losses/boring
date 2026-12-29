@@ -21,7 +21,8 @@
         "beep.TypeVm",
         "beep.ParserAssertTest",
         "beep.BbcAssertTest",
-        "beep.TypeVmAssertTest"
+        "beep.TypeVmAssertTest",
+        "beep.VmPerfBench"
       ]
     },
     "beep-rust": {
@@ -68,6 +69,7 @@
         "beep.VmExecErrTest",
         "beep.VmExecTest",
         "beep.VmMemoryTest",
+        "beep.VmPerfBench",
         "beep.VmPluginSandboxTest",
         "beep.VmSandboxTest",
         "beep.VmSlabHeapTest"

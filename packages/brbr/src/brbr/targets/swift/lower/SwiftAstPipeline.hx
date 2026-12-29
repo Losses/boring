@@ -1935,74 +1935,7 @@ class SwiftAstPipeline {
 			lines.push("");
 		}
 		if (!hasModule(prog, "haxe.crypto.Sha256")) {
-			var shaLines:Array<String> = [
-				"public enum Sha256 {",
-				"  private static let k: [UInt32] = [",
-				"    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,",
-				"    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,",
-				"    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,",
-				"    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,",
-				"    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,",
-				"    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,",
-				"    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,",
-				"    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2",
-				"  ]",
-				"  @inline(__always) private static func rotr(_ x: UInt32, _ n: UInt32) -> UInt32 { return (x >> n) | (x << (32 - n)) }",
-				"  public static func make(_ input: [UInt8]) -> [UInt8] {",
-				"    var msg = input",
-				"    let bitLen = UInt64(msg.count) * 8",
-				"    msg.append(0x80)",
-				"    while (msg.count % 64) != 56 { msg.append(0) }",
-				"    for shift in stride(from: 56, through: 0, by: -8) { msg.append(UInt8(truncatingIfNeeded: bitLen >> UInt64(shift))) }",
-				"    var h0: UInt32 = 0x6a09e667",
-				"    var h1: UInt32 = 0xbb67ae85",
-				"    var h2: UInt32 = 0x3c6ef372",
-				"    var h3: UInt32 = 0xa54ff53a",
-				"    var h4: UInt32 = 0x510e527f",
-				"    var h5: UInt32 = 0x9b05688c",
-				"    var h6: UInt32 = 0x1f83d9ab",
-				"    var h7: UInt32 = 0x5be0cd19",
-				"    var w = [UInt32](repeating: 0, count: 64)",
-				"    var off = 0",
-				"    while off < msg.count {",
-				"      for i in 0..<16 {",
-				"        let b = off + i * 4",
-				"        w[i] = (UInt32(msg[b]) << 24) | (UInt32(msg[b + 1]) << 16) | (UInt32(msg[b + 2]) << 8) | UInt32(msg[b + 3])",
-				"      }",
-				"      for i in 16..<64 {",
-				"        let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)",
-				"        let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)",
-				"        w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1",
-				"      }",
-				"      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7",
-				"      for i in 0..<64 {",
-				"        let S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)",
-				"        let ch = (e & f) ^ ((~e) & g)",
-				"        let temp1 = h &+ S1 &+ ch &+ k[i] &+ w[i]",
-				"        let S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)",
-				"        let maj = (a & b) ^ (a & c) ^ (b & c)",
-				"        let temp2 = S0 &+ maj",
-				"        h = g; g = f; f = e; e = d &+ temp1; d = c; c = b; b = a; a = temp1 &+ temp2",
-				"      }",
-				"      h0 = h0 &+ a; h1 = h1 &+ b; h2 = h2 &+ c; h3 = h3 &+ d",
-				"      h4 = h4 &+ e; h5 = h5 &+ f; h6 = h6 &+ g; h7 = h7 &+ h",
-				"      off += 64",
-				"    }",
-				"    let words = [h0, h1, h2, h3, h4, h5, h6, h7]",
-				"    var out = [UInt8]()",
-				"    out.reserveCapacity(32)",
-				"    for word in words {",
-				"      out.append(UInt8((word >> 24) & 0xff))",
-				"      out.append(UInt8((word >> 16) & 0xff))",
-				"      out.append(UInt8((word >> 8) & 0xff))",
-				"      out.append(UInt8(word & 0xff))",
-				"    }",
-				"    return out",
-				"  }",
-				"  public static func encode(_ s: String) -> String { return make(Array(s.utf8)).toHex() }",
-				"}",
-				""
-			];
+			var shaLines = buildSha256EnumSwift(true);
 			var shi = 0;
 			while (shi < shaLines.length) {
 				lines.push(shaLines[shi]);
@@ -2942,6 +2875,80 @@ class SwiftAstPipeline {
 		};
 	}
 
+	private static function buildSha256EnumSwift(includeEncode:Bool):Array<String> {
+		var out:Array<String> = [
+			"public enum Sha256 {",
+			"  private static let k: [UInt32] = [",
+			"    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,",
+			"    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,",
+			"    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,",
+			"    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,",
+			"    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,",
+			"    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,",
+			"    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,",
+			"    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2",
+			"  ]",
+			"  @inline(__always) private static func rotr(_ x: UInt32, _ n: UInt32) -> UInt32 { return (x >> n) | (x << (32 - n)) }",
+			"  public static func make(_ input: [UInt8]) -> [UInt8] {",
+			"    var msg = input",
+			"    let bitLen = UInt64(msg.count) * 8",
+			"    msg.append(0x80)",
+			"    while (msg.count % 64) != 56 { msg.append(0) }",
+			"    for shift in stride(from: 56, through: 0, by: -8) { msg.append(UInt8(truncatingIfNeeded: bitLen >> UInt64(shift))) }",
+			"    var h0: UInt32 = 0x6a09e667",
+			"    var h1: UInt32 = 0xbb67ae85",
+			"    var h2: UInt32 = 0x3c6ef372",
+			"    var h3: UInt32 = 0xa54ff53a",
+			"    var h4: UInt32 = 0x510e527f",
+			"    var h5: UInt32 = 0x9b05688c",
+			"    var h6: UInt32 = 0x1f83d9ab",
+			"    var h7: UInt32 = 0x5be0cd19",
+			"    var w = [UInt32](repeating: 0, count: 64)",
+			"    var off = 0",
+			"    while off < msg.count {",
+			"      for i in 0..<16 {",
+			"        let b = off + i * 4",
+			"        w[i] = (UInt32(msg[b]) << 24) | (UInt32(msg[b + 1]) << 16) | (UInt32(msg[b + 2]) << 8) | UInt32(msg[b + 3])",
+			"      }",
+			"      for i in 16..<64 {",
+			"        let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)",
+			"        let s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10)",
+			"        w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1",
+			"      }",
+			"      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7",
+			"      for i in 0..<64 {",
+			"        let S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)",
+			"        let ch = (e & f) ^ ((~e) & g)",
+			"        let temp1 = h &+ S1 &+ ch &+ k[i] &+ w[i]",
+			"        let S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)",
+			"        let maj = (a & b) ^ (a & c) ^ (b & c)",
+			"        let temp2 = S0 &+ maj",
+			"        h = g; g = f; f = e; e = d &+ temp1; d = c; c = b; b = a; a = temp1 &+ temp2",
+			"      }",
+			"      h0 = h0 &+ a; h1 = h1 &+ b; h2 = h2 &+ c; h3 = h3 &+ d",
+			"      h4 = h4 &+ e; h5 = h5 &+ f; h6 = h6 &+ g; h7 = h7 &+ h",
+			"      off += 64",
+			"    }",
+			"    let words = [h0, h1, h2, h3, h4, h5, h6, h7]",
+			"    var out = [UInt8]()",
+			"    out.reserveCapacity(32)",
+			"    for word in words {",
+			"      out.append(UInt8((word >> 24) & 0xff))",
+			"      out.append(UInt8((word >> 16) & 0xff))",
+			"      out.append(UInt8((word >> 8) & 0xff))",
+			"      out.append(UInt8(word & 0xff))",
+			"    }",
+			"    return out",
+			"  }"
+		];
+		if (includeEncode) {
+			out.push("  public static func encode(_ s: String) -> String { return make(Array(s.utf8)).toHex() }");
+		}
+		out.push("}");
+		out.push("");
+		return out;
+	}
+
 	public static function emitBeepRuntimeSource(standalone:Bool = true, includeStringError:Bool = true, includeReadError:Bool = true, includeOption:Bool = false, includeJsonError:Bool = false, includeArithErr:Bool = false, includeFs:Bool = false, hasFsType:Bool = false, includeVmPlugin:Bool = false, ?program:bir.IrModule.IrProgram):String {
 		var lines:Array<String> = [
 			"// Generated by the brbr Swift target (Beep runtime). Do not edit.",
@@ -3249,23 +3256,15 @@ class SwiftAstPipeline {
 			lines.push("public typealias std__BytesView = [UInt8]");
 			lines.push("public typealias std__bytes__Bytes = [UInt8]");
 			lines.push("public typealias std__bytes__BytesView = [UInt8]");
+			if (program == null || !hasModule(program, "haxe.crypto.Sha256")) {
+				for (shl in buildSha256EnumSwift(false)) {
+					lines.push(shl);
+				}
+			}
 			lines.push("public enum BeepCrypto {");
 			lines.push("  private static func sha256First16Parts(_ parts: [[UInt8]]) -> [UInt8] {");
-			lines.push("    var h: [UInt32] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]");
-			lines.push("    let k: [UInt32] = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]");
 			lines.push("    var data: [UInt8] = []; for p in parts { data.append(contentsOf: p) }");
-			lines.push("    let bitLen = UInt64(data.count) * 8");
-			lines.push("    data.append(0x80); while data.count % 64 != 56 { data.append(0) }");
-			lines.push("    for i in (0..<8).reversed() { data.append(UInt8((bitLen >> (i * 8)) & 0xFF)) }");
-			lines.push("    var w = Array<UInt32>(repeating: 0, count: 64)");
-			lines.push("    var off = 0; while off < data.count {");
-			lines.push("      for i in 0..<16 { w[i] = (UInt32(data[off+i*4])<<24)|(UInt32(data[off+i*4+1])<<16)|(UInt32(data[off+i*4+2])<<8)|UInt32(data[off+i*4+3]) }");
-			lines.push("      for i in 16..<64 { let x = w[i-15]; let y = w[i-2]; let s0 = ((x>>7)|(x<<25))^((x>>18)|(x<<14))^(x>>3); let s1 = ((y>>17)|(y<<15))^((y>>19)|(y<<13))^(y>>10); w[i] = w[i-16] &+ s0 &+ w[i-7] &+ s1 }");
-			lines.push("      var a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7]");
-			lines.push("      for i in 0..<64 { let S1=((e>>6)|(e<<26))^((e>>11)|(e<<21))^((e>>25)|(e<<7)); let ch=(e&f)^(~e&g); let t1=hh&+S1&+ch&+k[i]&+w[i]; let S0=((a>>2)|(a<<30))^((a>>13)|(a<<19))^((a>>22)|(a<<10)); let maj=(a&b)^(a&c)^(b&c); let t2=S0&+maj; hh=g; g=f; f=e; e=d&+t1; d=c; c=b; b=a; a=t1&+t2 }");
-			lines.push("      h[0]=h[0]&+a; h[1]=h[1]&+b; h[2]=h[2]&+c; h[3]=h[3]&+d; h[4]=h[4]&+e; h[5]=h[5]&+f; h[6]=h[6]&+g; h[7]=h[7]&+hh; off += 64");
-			lines.push("    }");
-			lines.push("    var out: [UInt8] = []; for i in 0..<4 { out.append(UInt8((h[i]>>24)&0xFF)); out.append(UInt8((h[i]>>16)&0xFF)); out.append(UInt8((h[i]>>8)&0xFF)); out.append(UInt8(h[i]&0xFF)) }; return out");
+			lines.push("    return Array(Sha256.make(data).prefix(16))");
 			lines.push("  }");
 			lines.push("  public static func sha256First16(_ a: [UInt8]) -> [UInt8] { return sha256First16Parts([a]) }");
 			lines.push("  public static func sha256First16(_ a: ArraySlice<UInt8>) -> [UInt8] { return sha256First16Parts([Array(a)]) }");
@@ -3381,22 +3380,7 @@ class SwiftAstPipeline {
 				lines.push("public enum BeepCrypto {");
 				lines.push("  private static func sha256First16Parts(_ parts: [[UInt8]]) -> [UInt8] {");
 				lines.push("    var data: [UInt8] = []; for p in parts { data.append(contentsOf: p) }");
-				lines.push("    let bitLen = UInt64(data.count) * 8");
-				lines.push("    data.append(0x80)");
-				lines.push("    while (data.count % 64) != 56 { data.append(0) }");
-				lines.push("    for s in stride(from: 56, through: 0, by: -8) { data.append(UInt8((bitLen >> UInt64(s)) & 0xFF)) }");
-				lines.push("    var h: [UInt32] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]");
-				lines.push("    let k: [UInt32] = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]");
-				lines.push("    var off = 0");
-				lines.push("    while off < data.count {");
-				lines.push("      var w = [UInt32](repeating: 0, count: 64)");
-				lines.push("      for i in 0..<16 { w[i] = (UInt32(data[off+i*4])<<24)|(UInt32(data[off+i*4+1])<<16)|(UInt32(data[off+i*4+2])<<8)|UInt32(data[off+i*4+3]) }");
-				lines.push("      for i in 16..<64 { let s0=((w[i-15]>>7)|(w[i-15]<<25))^((w[i-15]>>18)|(w[i-15]<<14))^(w[i-15]>>3); let s1=((w[i-2]>>17)|(w[i-2]<<15))^((w[i-2]>>19)|(w[i-2]<<13))^(w[i-2]>>10); w[i]=w[i-16]&+s0&+w[i-7]&+s1 }");
-				lines.push("      var a=h[0], b=h[1], c=h[2], d=h[3], e=h[4], f=h[5], g=h[6], hh=h[7]");
-				lines.push("      for i in 0..<64 { let S1=((e>>6)|(e<<26))^((e>>11)|(e<<21))^((e>>25)|(e<<7)); let ch=(e&f)^(~e&g); let t1=hh&+S1&+ch&+k[i]&+w[i]; let S0=((a>>2)|(a<<30))^((a>>13)|(a<<19))^((a>>22)|(a<<10)); let maj=(a&b)^(a&c)^(b&c); let t2=S0&+maj; hh=g; g=f; f=e; e=d&+t1; d=c; c=b; b=a; a=t1&+t2 }");
-				lines.push("      h[0]=h[0]&+a; h[1]=h[1]&+b; h[2]=h[2]&+c; h[3]=h[3]&+d; h[4]=h[4]&+e; h[5]=h[5]&+f; h[6]=h[6]&+g; h[7]=h[7]&+hh; off += 64");
-				lines.push("    }");
-				lines.push("    var out: [UInt8] = []; for i in 0..<4 { out.append(UInt8((h[i]>>24)&0xFF)); out.append(UInt8((h[i]>>16)&0xFF)); out.append(UInt8((h[i]>>8)&0xFF)); out.append(UInt8(h[i]&0xFF)) }; return out");
+				lines.push("    return Array(Sha256.make(data).prefix(16))");
 				lines.push("  }");
 				lines.push("  public static func sha256First16(_ a: [UInt8]) -> [UInt8] { return sha256First16Parts([a]) }");
 				lines.push("  public static func sha256First16(_ a: ArraySlice<UInt8>) -> [UInt8] { return sha256First16Parts([Array(a)]) }");

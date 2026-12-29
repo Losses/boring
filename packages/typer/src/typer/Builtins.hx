@@ -503,8 +503,10 @@ class BuiltinEnv {
 		addStaticMethod(json, "parse", mkFn([mkArg("text", Ty.TyString, false)], mkDyn()));
 
 		var sha = newType("haxe.crypto.Sha256", BTKClass, [], null);
-		addStaticMethod(sha, "encode", mkFn([mkArg("s", Ty.TyString, false)], Ty.TyString));
-		addStaticMethod(sha, "make", mkFn([mkArg("b", tyBytes, false)], tyBytes));
+		setCtor(sha, mkFn([], Ty.TyVoid));
+		addMethod(sha, "update", mkFn([mkArg("data", tyBytes, false)], Ty.TyVoid));
+		addMethod(sha, "digest", mkFn([], tyBytes));
+		addStaticMethod(sha, "make", mkFn([mkArg("data", tyBytes, false)], tyBytes));
 
 		var md5 = newType("haxe.crypto.Md5", BTKClass, [], null);
 		addStaticMethod(md5, "encode", mkFn([mkArg("s", Ty.TyString, false)], Ty.TyString));

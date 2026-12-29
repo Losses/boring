@@ -595,6 +595,9 @@ class KotlinCompiler {
 			fi = fi + 1;
 		}
 		emitShim(ctx, sink, "std.Fs", "Fs.kt", KotlinRuntime.fsSource(hasFsError), "", fsErrorInTestRoot);
+		if (state.isShimUsed("std.Result")) {
+			state.markShimUsed("haxe.crypto.Sha256");
+		}
 		emitShim(ctx, sink, "haxe.crypto.Sha256", "Sha256.kt", KotlinRuntime.SHA256_SOURCE, "", false);
 		emitShim(ctx, sink, "EReg", "EReg.kt", KotlinRuntime.EREG_SOURCE, "", false);
 		emitShim(ctx, sink, "std.Result", "BoringResult.kt", KotlinRuntime.RESULT_SOURCE, "", false);
@@ -779,7 +782,7 @@ class KotlinCompiler {
 				"object Int64Ops { fun from(v: Any?): Long = (v as? Number)?.toLong() ?: 0L; fun tryFrom(v: Any?): Long? = (v as? Number)?.toLong()?.takeIf { it >= 0L }; fun parse(s: String): Long? = s.toLongOrNull() }"
 			];
 			if (state.isShimUsed("std.Result")) {
-				bbKt.push("object BeepCrypto { fun sha256First16(a: BytesView): Bytes { val md = java.security.MessageDigest.getInstance(\"SHA-256\"); md.update(a); return md.digest().copyOf(16) }; fun sha256First16Pair(a: BytesView, b: BytesView): Bytes { val md = java.security.MessageDigest.getInstance(\"SHA-256\"); md.update(a); md.update(b); return md.digest().copyOf(16) }; fun sha256First16Triple(a: BytesView, b: BytesView, c: BytesView): Bytes { val md = java.security.MessageDigest.getInstance(\"SHA-256\"); md.update(a); md.update(b); md.update(c); return md.digest().copyOf(16) } }");
+				bbKt.push("object BeepCrypto { private fun first16(vararg parts: BytesView): Bytes { var len = 0; for (p in parts) len += p.size; val buf = ByteArray(len); var pos = 0; for (p in parts) { System.arraycopy(p, 0, buf, pos, p.size); pos += p.size }; return " + resPkg + ".Sha256.make(buf).copyOf(16) }; fun sha256First16(a: BytesView): Bytes = first16(a); fun sha256First16Pair(a: BytesView, b: BytesView): Bytes = first16(a, b); fun sha256First16Triple(a: BytesView, b: BytesView, c: BytesView): Bytes = first16(a, b, c) }");
 				var ktHasVmPlugin = false;
 				if (view != null && view.program != null && view.program.modules != null) {
 					for (vmMod in view.program.modules) {

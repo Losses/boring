@@ -242,7 +242,8 @@ class SyncTrywriteBatch1Test {
 		var toI32CheckedId = findPoolIdx(pool, "toI32Checked");
 		var utf8ByteLenId = findPoolIdx(pool, "utf8ByteLength");
 		var freezeId = findPoolIdx(pool, "freeze");
-		var arrPushId = findPoolIdx(pool, "Array.push");
+		var arrPushId = findPoolIdx(pool, "MutArray.push");
+		if (arrPushId < 0) arrPushId = findPoolIdx(pool, "Array.push");
 		var cpIdx = findPoolIdx(pool, "cp");
 		var valIdx = findPoolIdx(pool, "value");
 		var advIdx = findPoolIdx(pool, "advance");
@@ -589,11 +590,43 @@ class SyncTrywriteBatch1Test {
 			var strRef = allocHeapString(sOut, heap);
 			return Ok(mkResOk(mkHeapRefSlot(strRef)));
 		});
-		if (arrPushId >= 0) hosts.register(arrPushId, function(args, h, _m) {
+		if (arrPushId >= 0) hosts.register(arrPushId, function(args, h, m) {
+			var hs = h != null ? h : heap;
 			var item = args.length > 1 ? args[1] : mkI32Slot(0);
-			retainSlot(item, h);
+			retainSlot(item, hs);
 			if (arrStore.length == 0) arrStore.push([]);
 			arrStore[0].push(item);
+			if (args.length >= 2 && args[0].tag == VmMemory.TAG_HEAP_REF) {
+				var arrSlot = args[0];
+				var valSlot = args[1];
+				var curLen = switch (hs.getMeta16(arrSlot.lo)) {
+					case Ok(n): n;
+					case Err(e): return Err({ code: VM_EXEC_HEAP_ERROR, message: e.message, fnIdx: 0, pc: 0, opcode: 0 });
+				};
+				var outSlots = new VmL1Slots(curLen + 4, cfg.config.pageSize);
+				var ei = 0;
+				while (ei < curLen) {
+					var getSlots = new VmL1Slots(4, cfg.config.pageSize);
+					switch (hs.incRef(arrSlot.lo)) { case Ok(_): case Err(_): }
+					getSlots.pushRaw(arrSlot.tag, arrSlot.lo, arrSlot.hi, arrSlot.f64);
+					getSlots.pushI32(ei);
+					switch (VmExecAgg.execIndexGet(getSlots, hs, slices)) {
+						case Err(ae): return Err({ code: VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+						case Ok(_):
+					}
+					var elem = VmExecCtrl.popSaved(getSlots);
+					if (elem != null) outSlots.pushRaw(elem.tag, elem.lo, elem.hi, elem.f64);
+					ei = ei + 1;
+				}
+				retainSlot(valSlot, hs);
+				outSlots.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
+				switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, curLen + 1, outSlots, m, hs, slices)) {
+					case Err(ae): return Err({ code: VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+					case Ok(_):
+				}
+				var nextArr = VmExecCtrl.popSaved(outSlots);
+				if (nextArr != null) return Ok(nextArr);
+			}
 			return Ok(mkUnitSlot());
 		});
 		if (utf8ByteLenId >= 0) hosts.register(utf8ByteLenId, function(args, _h, _m) {
@@ -1560,11 +1593,46 @@ class SyncTrywriteBatch1Test {
 
 		if (fname == "31-cow-gc-hotloop.beep") {
 			var pushed:Array<Int> = [];
-			var pushId = findPoolIdx(pool, "Array.push");
+			var pushId = findPoolIdx(pool, "MutArray.push");
+			if (pushId < 0) pushId = findPoolIdx(pool, "Array.push");
 			if (pushId >= 0) {
-				hosts.register(pushId, function(args:Array<VmSavedSlot>, _h:Null<VmSlabHeap>, _m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+				hosts.register(pushId, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, m:VmSandboxMeter):Result<VmSavedSlot, beep.VmExec.VmExecError> {
+					var hs = h != null ? h : heap;
 					if (args.length >= 2) {
 						pushed.push(args[args.length - 1].lo);
+						var arrSlot = args[0];
+						var valSlot = args[1];
+						if (arrSlot.tag == VmMemory.TAG_HEAP_REF) {
+							var curLen = switch (hs.getMeta16(arrSlot.lo)) {
+								case Ok(n): n;
+								case Err(e): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: e.message, fnIdx: 0, pc: 0, opcode: 0 });
+							};
+							var outSlots = new VmL1Slots(curLen + 4, cfg.config.pageSize);
+							var ei = 0;
+							while (ei < curLen) {
+								var getSlots = new VmL1Slots(4, cfg.config.pageSize);
+								switch (hs.incRef(arrSlot.lo)) { case Ok(_): case Err(_): }
+								getSlots.pushRaw(arrSlot.tag, arrSlot.lo, arrSlot.hi, arrSlot.f64);
+								getSlots.pushI32(ei);
+								switch (VmExecAgg.execIndexGet(getSlots, hs, slices)) {
+									case Err(ae): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+									case Ok(_):
+								}
+								var elem = VmExecCtrl.popSaved(getSlots);
+								if (elem != null) outSlots.pushRaw(elem.tag, elem.lo, elem.hi, elem.f64);
+								ei = ei + 1;
+							}
+							if (valSlot.tag == VmMemory.TAG_HEAP_REF) {
+								switch (hs.incRef(valSlot.lo)) { case Ok(_): case Err(_): }
+							}
+							outSlots.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
+							switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, curLen + 1, outSlots, m, hs, slices)) {
+								case Err(ae): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+								case Ok(_):
+							}
+							var nextArr = VmExecCtrl.popSaved(outSlots);
+							if (nextArr != null) return Ok(nextArr);
+						}
 					}
 					return Ok(mkUnitSlot());
 				});

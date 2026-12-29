@@ -1117,8 +1117,50 @@ class SyncTrywriteBatch2Test {
 				}
 				return Ok(mkErr47(0, h));
 			});
-			regAll47(["Array.push", "MutArray.push", "push"], function(_args, _h, _m) {
-				return Ok({ tag: VmMemory.TAG_UNIT, lo: 0, hi: 0, f64: 0.0 });
+			regAll47(["Array.push", "MutArray.push", "push"], function(args, h, m) {
+				var hs = h != null ? h : heap;
+				if (args.length < 2) {
+					return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_STACK_UNDERFLOW, message: "MutArray.push requires 2 args", fnIdx: 0, pc: 0, opcode: 0 });
+				}
+				var arrSlot = args[0];
+				var valSlot = args[1];
+				if (arrSlot.tag != VmMemory.TAG_HEAP_REF) {
+					return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_TYPE_ERROR, message: "MutArray.push requires HeapRef array", fnIdx: 0, pc: 0, opcode: 0 });
+				}
+				var curLen = switch (hs.getMeta16(arrSlot.lo)) {
+					case Ok(n): n;
+					case Err(e): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: e.message, fnIdx: 0, pc: 0, opcode: 0 });
+				};
+				var outSlots = new VmL1Slots(curLen + 4, cfg.config.pageSize);
+				var ei = 0;
+				while (ei < curLen) {
+					var getSlots = new VmL1Slots(4, cfg.config.pageSize);
+					switch (hs.incRef(arrSlot.lo)) { case Ok(_): case Err(_): }
+					getSlots.pushRaw(arrSlot.tag, arrSlot.lo, arrSlot.hi, arrSlot.f64);
+					getSlots.pushI32(ei);
+					switch (beep.VmExecAgg.execIndexGet(getSlots, hs, slices)) {
+						case Err(ae): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+						case Ok(_):
+					}
+					var elem = beep.VmExecCtrl.popSaved(getSlots);
+					if (elem != null) {
+						outSlots.pushRaw(elem.tag, elem.lo, elem.hi, elem.f64);
+					}
+					ei = ei + 1;
+				}
+				if (valSlot.tag == VmMemory.TAG_HEAP_REF) {
+					switch (hs.incRef(valSlot.lo)) { case Ok(_): case Err(_): }
+				}
+				outSlots.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
+				switch (beep.VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, curLen + 1, outSlots, m, hs, slices)) {
+					case Err(ae): return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+					case Ok(_):
+				}
+				var nextArr = beep.VmExecCtrl.popSaved(outSlots);
+				if (nextArr == null) {
+					return Err({ code: beep.VmExec.VmExecErrorCode.VM_EXEC_STACK_UNDERFLOW, message: "MutArray.push missing result", fnIdx: 0, pc: 0, opcode: 0 });
+				}
+				return Ok(nextArr);
 			});
 			var pValid = callVmFn(flatMod, "parseBbcIndex", [mkRef(validRef)], cfg, heap, hosts47);
 			var pBad = callVmFn(flatMod, "parseBbcIndex", [mkRef(badRef)], cfg, heap, hosts47);

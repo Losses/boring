@@ -3062,6 +3062,67 @@ class VmExec {
 											hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, hostName + " missing array result", curFn.fnIdx, pc, op);
 										}
 								}
+							} else if (hostName == "MutArray.push") {
+								hHandled = true;
+								if (heap == null) {
+									hErr = makeErr(VM_EXEC_HEAP_ERROR, "MutArray.push requires heap", curFn.fnIdx, pc, op);
+								} else if (rawArgs.length < 2) {
+									hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, "MutArray.push requires 2 args", curFn.fnIdx, pc, op);
+								} else {
+									var arrSlot = rawArgs[0];
+									var valSlot = rawArgs[1];
+									var hNN:VmSlabHeap = heap;
+									if (arrSlot.tag != VmMemory.TAG_HEAP_REF) {
+										hErr = makeErr(VM_EXEC_TYPE_ERROR, "MutArray.push requires HeapRef array", curFn.fnIdx, pc, op);
+									} else {
+										switch (hNN.getMeta16(arrSlot.lo)) {
+											case Err(he):
+												hErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, curFn.fnIdx, pc, op);
+											case Ok(curLen):
+												var outSlots = new VmL1Slots(curLen + 4, slots.pageSize);
+												var ei = 0;
+												while (ei < curLen && hErr == null) {
+													var getSlots = new VmL1Slots(4, slots.pageSize);
+													switch (hNN.incRef(arrSlot.lo)) {
+														case Ok(_):
+														case Err(_):
+													}
+													getSlots.pushRaw(arrSlot.tag, arrSlot.lo, arrSlot.hi, arrSlot.f64);
+													getSlots.pushI32(ei);
+													switch (VmExecAgg.execIndexGet(getSlots, hNN, frameSlices)) {
+														case Err(ae):
+															hErr = makeErr(VM_EXEC_HEAP_ERROR, ae.message, curFn.fnIdx, pc, op);
+														case Ok(_):
+															var elem = VmExecCtrl.popSaved(getSlots);
+															if (elem != null) {
+																outSlots.pushRaw(elem.tag, elem.lo, elem.hi, elem.f64);
+															}
+													}
+													ei = ei + 1;
+												}
+												if (hErr == null) {
+													if (valSlot.tag == VmMemory.TAG_HEAP_REF) {
+														switch (hNN.incRef(valSlot.lo)) {
+															case Ok(_):
+															case Err(_):
+														}
+													}
+													outSlots.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
+													switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, curLen + 1, outSlots, meter, hNN, frameSlices)) {
+														case Err(ae):
+															hErr = makeErr(VM_EXEC_HEAP_ERROR, ae.message, curFn.fnIdx, pc, op);
+														case Ok(_):
+															var nextArr = VmExecCtrl.popSaved(outSlots);
+															if (nextArr != null) {
+																hVal = nextArr;
+															} else {
+																hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, "MutArray.push missing array result", curFn.fnIdx, pc, op);
+															}
+													}
+												}
+										}
+									}
+								}
 							}
 						}
 						if (!hHandled) {

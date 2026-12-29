@@ -4,6 +4,8 @@ import std.HashMap;
 import beep.Ast;
 import beep.Typer;
 import beep.TyperEffects;
+import beep.TyperMono;
+import beep.TyperMono.MonoProgram;
 import beep.TyperOwnership;
 import beep.TyperSymbols;
 import beep.TypeVm;
@@ -149,12 +151,14 @@ class TyperLowerSync {
 	var activeTypeParamNames:Array<String>;
 	var unsignedVarIds:HashMap<Int, Bool>;
 	var typeVmCtx:Null<TypeVmContext>;
+	var monoProgram:Null<MonoProgram>;
 
 	function new(symbols:SymbolTable, typed:TypedProgram) {
 		this.symbols = symbols;
 		this.typed = typed;
 		this.errors = [];
 		this.typeVmCtx = null;
+		this.monoProgram = null;
 		this.nextTypeId = 1;
 		this.nextVarId = 1;
 		this.nextDeferId = 1;
@@ -855,6 +859,19 @@ class TyperLowerSync {
 		modNames:Array<String>,
 		options:Null<LowerSyncOptions>
 	):BirResult<IrProgram, Array<LowerSyncError>> {
+		var monoSeeds = TyperMono.collectFromTypedProgram(typed);
+		if (monoSeeds.length > 0) {
+			switch (TyperMono.monomorphize(typed, monoSeeds)) {
+				case Ok(mp):
+					monoProgram = mp;
+				case Err(monoErrs):
+					var mei = 0;
+					while (mei < monoErrs.length) {
+						addError(LSLoweringError, "monomorphization: " + monoErrs[mei].message, monoErrs[mei].span);
+						mei = mei + 1;
+					}
+			}
+		}
 		registerKnownTypes(modNames);
 		var modules:Array<IrModule> = [];
 		var mi = 0;
@@ -6689,45 +6706,107 @@ class TyperLowerSync {
 		};
 	}
 
-	function substIrTypeParams(ty:IrType, tps:Array<IrTypeParamInfo>, args:Array<IrType>):IrType {
+	function splitQualifiedName(fullName:String):{ modName:String, typeName:String } {
+		var dot = fullName.lastIndexOf(".");
+		if (dot < 0) {
+			return { modName: "", typeName: fullName };
+		}
+		return {
+			modName: fullName.substr(0, dot),
+			typeName: fullName.substr(dot + 1)
+		};
+	}
+
+	function irTypeToBeepType(ty:IrType):BeepType {
 		return switch (ty) {
-			case TParam(info):
+			case TVoid: BTUnit;
+			case TBool: BTBool;
+			case TInt(8): BTInt8;
+			case TInt(16): BTInt16;
+			case TInt(64): BTInt64;
+			case TInt(_): BTInt;
+			case TFloat(FRValue): BTFloat32;
+			case TFloat(_): BTFloat;
+			case TString: BTString;
+			case TParam(info): BTTypeParam(info.ownerId, info.name);
+			case TNull(inner):
+				BTNamed("", "Option", [irTypeToBeepType(inner)]);
+			case TClass("std.Decimal128", _): BTDecimal;
+			case TClass("std.Bytes", _): BTBytes;
+			case TClass("std.Tuple", targs):
+				var items:Array<BeepType> = [];
 				var i = 0;
-				while (i < tps.length && i < args.length) {
-					if (tps[i].name == info.name && tps[i].ownerId == info.ownerId) {
-						return args[i];
-					}
+				while (i < targs.length) {
+					items.push(irTypeToBeepType(targs[i]));
 					i = i + 1;
 				}
-				ty;
-			case TClass(fullName, targs) if (targs.length > 0):
-				var next:Array<IrType> = [];
-				for (a in targs) next.push(substIrTypeParams(a, tps, args));
-				TClass(fullName, next);
-			case TEnum(fullName, targs) if (targs.length > 0):
-				var next:Array<IrType> = [];
-				for (a in targs) next.push(substIrTypeParams(a, tps, args));
-				TEnum(fullName, next);
-			case TAbstract(fullName, targs, underlying) if (targs.length > 0):
-				var next:Array<IrType> = [];
-				for (a in targs) next.push(substIrTypeParams(a, tps, args));
-				TAbstract(fullName, next, substIrTypeParams(underlying, tps, args));
-			case TNull(inner):
-				TNull(substIrTypeParams(inner, tps, args));
+				BTTuple(items);
+			case TClass("Union", targs):
+				var members:Array<BeepType> = [];
+				var i = 0;
+				while (i < targs.length) {
+					members.push(irTypeToBeepType(targs[i]));
+					i = i + 1;
+				}
+				BTUnion(members);
+			case TClass(fullName, targs):
+				var sp = splitQualifiedName(fullName);
+				var bArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < targs.length) {
+					bArgs.push(irTypeToBeepType(targs[i]));
+					i = i + 1;
+				}
+				BTNamed(sp.modName, sp.typeName, bArgs);
+			case TEnum(fullName, targs):
+				var sp = splitQualifiedName(fullName);
+				var bArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < targs.length) {
+					bArgs.push(irTypeToBeepType(targs[i]));
+					i = i + 1;
+				}
+				BTNamed(sp.modName, sp.typeName, bArgs);
+			case TInterface(fullName, targs):
+				var sp = splitQualifiedName(fullName);
+				var bArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < targs.length) {
+					bArgs.push(irTypeToBeepType(targs[i]));
+					i = i + 1;
+				}
+				BTDyn(sp.modName, sp.typeName, bArgs);
+			case TAbstract(fullName, targs, _):
+				var sp = splitQualifiedName(fullName);
+				var bArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < targs.length) {
+					bArgs.push(irTypeToBeepType(targs[i]));
+					i = i + 1;
+				}
+				BTNamed(sp.modName, sp.typeName, bArgs);
 			case TFn(fnArgs, ret):
-				var nextArgs:Array<IrFnArg> = [];
-				for (fa in fnArgs) {
-					nextArgs.push({ name: fa.name, ty: substIrTypeParams(fa.ty, tps, args), isOptional: fa.isOptional });
+				var params:Array<BeepType> = [];
+				var i = 0;
+				while (i < fnArgs.length) {
+					params.push(irTypeToBeepType(fnArgs[i].ty));
+					i = i + 1;
 				}
-				TFn(nextArgs, substIrTypeParams(ret, tps, args));
-			case TAnon(tid, anonFields):
-				var nextFields:Array<IrAnonField> = [];
-				for (af in anonFields) {
-					nextFields.push({ name: af.name, ty: substIrTypeParams(af.ty, tps, args), isOptional: af.isOptional, isFinal: af.isFinal });
+				BTFn(params, irTypeToBeepType(ret), false);
+			case TAnon(_, anonFields):
+				var fields:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < anonFields.length) {
+					fields.push({
+						name: anonFields[i].name,
+						ty: irTypeToBeepType(anonFields[i].ty),
+						declOrder: i
+					});
+					i = i + 1;
 				}
-				TAnon(tid, nextFields);
-			case _:
-				ty;
+				BTRecord(fields);
+			case TTypeRef(_): BTUnit;
+			case _: BTUnit;
 		};
 	}
 
@@ -6744,14 +6823,70 @@ class TyperLowerSync {
 					}
 				}
 				if (direct != null && args.length > 0) {
+					var bArgs:Array<BeepType> = [];
+					var ai = 0;
+					while (ai < args.length) {
+						bArgs.push(irTypeToBeepType(args[ai]));
+						ai = ai + 1;
+					}
+					var sp = splitQualifiedName(key);
+					var mp = monoProgram;
+					if (mp != null) {
+						var mangled = TyperMono.mangleTypeName(sp.modName, sp.typeName, bArgs);
+						var inst = mp.types.get(mangled);
+						if (inst != null && inst.fields.length > 0) {
+							var instMap = new HashMap<String, IrType>();
+							var ii = 0;
+							while (ii < inst.fields.length) {
+								instMap.set(inst.fields[ii].name, lowerBeepType(inst.fields[ii].ty));
+								ii = ii + 1;
+							}
+							return instMap;
+						}
+					}
 					var tps = knownRecordTypeParams.get(key);
 					if (tps != null && tps.length > 0) {
+						var gParams:Array<GenericParamInfo> = [];
+						var pi = 0;
+						while (pi < tps.length) {
+							gParams.push({
+								id: tps[pi].ownerId,
+								name: tps[pi].name,
+								bounds: [],
+								defaultType: null,
+								span: zeroSpan()
+							});
+							pi = pi + 1;
+						}
+						var typedMod = typed.modules.get(sp.modName);
+						var tScheme = typedMod != null ? typedMod.typeSchemes.get(sp.typeName) : null;
 						var substMap = new HashMap<String, IrType>();
 						var dkeys = knownRecordFieldKeys.get(key);
 						if (dkeys != null) {
 							for (k in dkeys) {
+								var schemeFieldTy:Null<BeepType> = null;
+								if (tScheme != null) {
+									var sfi = 0;
+									while (sfi < tScheme.fields.length) {
+										if (tScheme.fields[sfi].name == k) {
+											schemeFieldTy = tScheme.fields[sfi].ty;
+											break;
+										}
+										sfi = sfi + 1;
+									}
+								}
 								var ft = direct.get(k);
-								if (ft != null) substMap.set(k, substIrTypeParams(ft, tps, args));
+								if (schemeFieldTy != null) {
+									switch (TyperMono.substituteType(schemeFieldTy, tScheme.typeParams, bArgs, tScheme.span)) {
+										case Ok(st): substMap.set(k, lowerBeepType(st));
+										case Err(_): if (ft != null) substMap.set(k, ft);
+									}
+								} else if (ft != null) {
+									switch (TyperMono.substituteType(irTypeToBeepType(ft), gParams, bArgs, zeroSpan())) {
+										case Ok(st): substMap.set(k, lowerBeepType(st));
+										case Err(_): substMap.set(k, ft);
+									}
+								}
 							}
 						}
 						substMap;
