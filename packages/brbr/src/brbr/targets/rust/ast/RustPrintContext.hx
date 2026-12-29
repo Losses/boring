@@ -34,6 +34,8 @@ class RustPrintContext {
 	public var inReturnValue:Bool = false;
 	public var emitBeepEnumImpl:Bool = false;
 	public var compressStaticTables:Bool = true;
+	public var testSuiteRecords:Null<Map<String, {id:String, name:String, excluded:Bool}>> = null;
+	public var inUnitMatchArm:Bool = false;
 	public var hoistedStaticReads:Map<String, String> = new Map();
 	public var unwrappedOptLocals:Map<String, Bool> = new Map();
 	public var currentFnRetTy:Null<TType<RustTyExt>> = null;

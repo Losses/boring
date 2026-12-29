@@ -205,7 +205,7 @@ class RustSharedCellPass {
 	):Void {
 		switch (decl) {
 			case DClass(c):
-				if (c.isValueType || c.isDataClass || c.superType != null || c.interfaces.length > 0) {
+				if (c.isValueType || c.isDataClass || c.superType != null) {
 					return;
 				}
 				var idx = classNames.indexOf(c.name);
@@ -219,10 +219,11 @@ class RustSharedCellPass {
 					return;
 				}
 				for (f in c.fields) {
-					if (f.init != null || isAlreadyWrappedType(f.ty)) {
+					if (isAlreadyWrappedType(f.ty)) {
 						continue;
 					}
-					var wantScalar = f.mutability == TMVar
+					var wantScalar = f.init == null
+						&& f.mutability == TMVar
 						&& isScalarFieldType(f.ty)
 						&& classHasFieldAssignMethod(prog, c.name, f.name);
 					var wantVec = isVecFieldType(f.ty)

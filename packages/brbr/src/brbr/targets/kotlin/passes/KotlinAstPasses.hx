@@ -2250,7 +2250,11 @@ class KotlinAstPasses {
 		}
 		var nullableParams = new haxe.ds.StringMap<Bool>();
 		for (p in ctor.params) {
-			if (!isKotlinNonNullTy(p.ty)) nullableParams.set(p.name, true);
+			var hasNonNullDefault = switch (p.defaultExpr) {
+				case null | {kind: EConst(ICNull)}: false;
+				case _: true;
+			};
+			if (!isKotlinNonNullTy(p.ty) && !hasNonNullDefault) nullableParams.set(p.name, true);
 		}
 		if (!nullableParams.keys().hasNext()) {
 			return {ctor: ctor, fields: fields, methods: methods};

@@ -176,7 +176,7 @@ class KotlinImports {
 		if (module == "std.Result" && (resolvedName == "Result" || resolvedName == "ResultTools")) {
 			return;
 		}
-		if (module == "std.IntRange" || resolvedName == "IntRange") {
+		if (module == "std.IntRange") {
 			return;
 		}
 		if ((module == "Map" || module == "haxe.ds.Map") && resolvedName == "Map") {

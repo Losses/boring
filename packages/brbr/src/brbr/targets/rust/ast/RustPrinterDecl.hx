@@ -8,7 +8,6 @@ import brbr.targets.rust.ast.RustPrintContext;
 
 class RustPrinterDecl {
 
-
 	public static function resetPartialEqTypes(ctx:RustPrintContext):Void {
 		ctx.partialEqTypes = new Map();
 		ctx.partialEqTypesInitialized = false;
@@ -1520,9 +1519,19 @@ class RustPrinterDecl {
 		w.writeln("}");
 	}
 
-	static function printTestSuite(ctx:RustPrintContext, 
+	static function escapeSuiteTestString(value:String):String {
+		var out = StringTools.replace(value, "\\", "\\\\");
+		out = StringTools.replace(out, '"', '\\"');
+		out = StringTools.replace(out, "\n", "\\n");
+		out = StringTools.replace(out, "\r", "\\r");
+		out = StringTools.replace(out, "\t", "\\t");
+		return out;
+	}
+
+	static function printTestSuite(
+		ctx:RustPrintContext,
 		w:SourceWriter,
-		_name:String,
+		name:String,
 		helpers:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
 		staticHelpers:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>>,
 		cases:Array<TTestCase<RustStmtExt, RustExprExt, RustTyExt>>
@@ -1542,7 +1551,42 @@ class RustPrinterDecl {
 		for (tc in cases) {
 			w.newline();
 			w.writeln("#[test]");
-			if (tc.returnsResult) {
+			var rec = ctx.testSuiteRecords != null ? ctx.testSuiteRecords.get(name + "::" + tc.name) : null;
+			if (rec != null && rec.excluded) {
+				var idEsc = escapeSuiteTestString(rec.id);
+				var nameEsc = escapeSuiteTestString(rec.name);
+				w.writeln("fn " + tc.name + "() {");
+				w.indent();
+				w.writeln('crate::runtime::test::record_not_applicable("' + idEsc + '", "' + nameEsc + '");');
+				w.dedent();
+				w.writeln("}");
+			} else if (rec != null) {
+				var idEsc = escapeSuiteTestString(rec.id);
+				var nameEsc = escapeSuiteTestString(rec.name);
+				w.writeln("fn " + tc.name + "() {");
+				w.indent();
+				w.writeln('crate::runtime::test::run("' + idEsc + '", "' + nameEsc + '", || {');
+				w.indent();
+				if (tc.returnsResult) {
+					w.writeln("let res = (|| {");
+					w.indent();
+					RustPrinterStmt.printStmts(ctx, w, tc.body);
+					w.dedent();
+					w.writeln("})();");
+					w.writeln("match res {");
+					w.indent();
+					w.writeln("Ok(_) => {},");
+					w.writeln("Err(e) => panic!(\"{:?}\", e),");
+					w.dedent();
+					w.writeln("}");
+				} else {
+					RustPrinterStmt.printStmts(ctx, w, tc.body);
+				}
+				w.dedent();
+				w.writeln("});");
+				w.dedent();
+				w.writeln("}");
+			} else if (tc.returnsResult) {
 				w.writeln("fn " + tc.name + "() {");
 				w.indent();
 				w.writeln("let res = (|| {");

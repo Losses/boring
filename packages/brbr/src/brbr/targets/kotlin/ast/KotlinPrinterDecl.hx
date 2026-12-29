@@ -1338,9 +1338,12 @@ class KotlinPrinterDecl {
 				w.withIndent(function() {
 					if (c.returnsResult) {
 						w.writeln("fun __testBody(): Any? = run {");
+						var prevRetTy = KotlinPrinterStmt.activeReturnType;
+						KotlinPrinterStmt.activeReturnType = "Any?";
 						w.withIndent(function() {
 							KotlinPrinterStmt.printStmts(w, c.body);
 						});
+						KotlinPrinterStmt.activeReturnType = prevRetTy;
 						w.writeln("}");
 						w.writeln("val __res = __testBody()");
 						w.writeln("if (__res is BoringResult.Err<*>) {");

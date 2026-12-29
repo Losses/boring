@@ -2830,17 +2830,30 @@ class KotlinLowerExpr {
 		}
 		if (typeName == "Type" || typeName == "std.Type") {
 			if (methodName == "enumConstructor" && kArgs.length > 0) {
-				return CoreAst.mkExpr(EField(kArgs[0], "name"), CoreAst.stringType(), span);
+				var target = kArgs[0];
+				var nonNullTy = switch (target.ty) {
+					case TTyNullable(inner): inner;
+					case _: target.ty;
+				};
+				if (isNullableTType(target.ty)) {
+					target = lowerNotNull(target, nonNullTy, span);
+				}
+				return CoreAst.mkExpr(EField(target, "name"), CoreAst.stringType(), span);
 			}
 			if (methodName == "allEnums" && kArgs.length == 1) {
 				var entries = CoreAst.mkExpr(EField(kArgs[0], "entries"), kTy, span);
 				return CoreAst.mkExpr(ECall(TCTMethod(entries, "toMutableList"), []), kTy, span);
 			}
 			if (methodName == "createEnum" && kArgs.length >= 2) {
-				var entriesExpr = CoreAst.mkExpr(EField(kArgs[0], "entries"), kTy, span);
-				var rawMatch = CoreAst.mkExpr(EBinary(TBEq, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("it"), kTy, span), "name"), CoreAst.stringType(), span), kArgs[1]), CoreAst.boolType(), span);
-				var pred = CoreAst.mkExpr(ELambda([{name: "it", label: null, ty: kTy, isOptional: false, isMutable: false, isInout: false, span: span}], CoreAst.boolType(), TLBExpr(rawMatch)), CoreAst.boolType(), span);
-				return CoreAst.mkExpr(ECall(TCTMethod(entriesExpr, "firstOrNull"), [pred]), kTy, span);
+				var elemTy = switch (kTy) {
+					case TTyNullable(inner): inner;
+					case _: kTy;
+				};
+				var retTy = isNullableTType(kTy) ? kTy : CoreAst.nullableType(kTy);
+				var entriesExpr = CoreAst.mkExpr(EField(kArgs[0], "entries"), elemTy, span);
+				var rawMatch = CoreAst.mkExpr(EBinary(TBEq, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("it"), elemTy, span), "name"), CoreAst.stringType(), span), kArgs[1]), CoreAst.boolType(), span);
+				var pred = CoreAst.mkExpr(ELambda([{name: "it", label: null, ty: elemTy, isOptional: false, isMutable: false, isInout: false, span: span}], CoreAst.boolType(), TLBExpr(rawMatch)), CoreAst.boolType(), span);
+				return CoreAst.mkExpr(ECall(TCTMethod(entriesExpr, "firstOrNull"), [pred]), retTy, span);
 			}
 		}
 		if (typeName == "Lambda" || typeName == "std.Lambda") {

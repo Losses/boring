@@ -265,7 +265,7 @@ class KotlinPrinterExpr {
 				};
 				var sep = if (isSafeCallChain(recv) || (name == "ordinal" && isNullableRecv)) {
 					"?.";
-				} else if (isNullableCallRecv) {
+				} else if (isNullableCallRecv || (name == "size" && isNullableRecv)) {
 					if (isNullableOuter) {
 						"?.";
 					} else {

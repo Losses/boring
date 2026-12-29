@@ -95,7 +95,6 @@ class RustPrinterExpr {
 		}
 	}
 
-
 	public static function collectPatternBindings(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
 		RustExt.RustPatternUtil.collectPatternBindings(pat, out);
 	}
@@ -714,7 +713,14 @@ class RustPrinterExpr {
 							case _: recv;
 						};
 						var prevLV = ctx.inLValue;
-						ctx.inLValue = prevLV || (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(ctx, effRecv));
+						var isMutatingPlaceMethod = (name == "push" || name == "pop" || name == "insert" || name == "remove"
+							|| name == "clear" || name == "splice" || name == "put" || name == "set" || name == "add"
+							|| name == "delete" || name == "push_str" || name == "extend" || name == "extend_from_slice"
+							|| name == "resize_with" || name == "sort" || name == "sort_by" || name == "reverse"
+							|| name == "truncate" || name == "retain" || name == "append" || name == "swap" || name == "shift" || name == "unshift");
+						ctx.inLValue = prevLV
+							|| (isMutatingPlaceMethod && (switch (effRecv.kind) { case EIndex(_, _): true; case _: false; }))
+							|| (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(ctx, effRecv));
 						var recvStr = if (canUnwrapAsMut) {
 							var placeStr = printLValueExpr(ctx, unwrapMut.place);
 							var ep = unwrapMut.enumPrefix;
@@ -2865,6 +2871,8 @@ class RustPrinterExpr {
 						}
 						arm.enumName + "::" + arm.variantName + " { " + fParts.join(", ") + " }";
 					};
+					var prevUnitMatchArm = ctx.inUnitMatchArm;
+					ctx.inUnitMatchArm = isUnitMatch;
 					var armValStr = if (isUnitMatch) {
 						switch (arm.value.kind) {
 							case EBlockExpr(bStmts, bTail):
@@ -2875,6 +2883,7 @@ class RustPrinterExpr {
 					} else {
 						printRootExpr(ctx, arm.value);
 					};
+					ctx.inUnitMatchArm = prevUnitMatchArm;
 					if (arm.enumName != "" && armValStr.indexOf(arm.enumName + "::First { value: __p, .. } => __p, _ => unreachable!()") >= 0 && arm.variantName == "Second") {
 						patStr = arm.enumName + "::First { value: payload, .. } | " + patStr;
 						armValStr = ~/match [^;]+First \{ value: __p, \.\. \} => __p, _ => unreachable!\(\) \};\s*/.replace(armValStr, "");
@@ -3434,7 +3443,7 @@ class RustPrinterExpr {
 					}
 				case SBlock(innerStmts, innerSpan):
 					CoreAst.mkExpr(EBlockExpr(innerStmts, null), null, innerSpan);
-				case SReturn(retVal, _) if (retVal != null && stmts.length > 1 && switch (retVal.kind) {
+				case SReturn(retVal, _) if (!ctx.inUnitMatchArm && retVal != null && stmts.length > 1 && switch (retVal.kind) {
 					case ECall(TCTFreeFunc("Err" | "Ok", _), _): false;
 					case ECall(TCTStaticMethod("Result", "Err" | "Ok") | TCTStaticMethod("", "Err" | "Ok"), _): false;
 					case EExt(REPathCall(["Err"] | ["Result", "Err"] | ["Ok"] | ["Result", "Ok"], _)): false;

@@ -869,11 +869,11 @@ class SwiftLowerExpr {
 			}
 		}
 		var recvExpr = lowerExpr(target);
-		if (fieldName == "length" && (isArrayType(target.ty) || isStringType(target.ty) || isHashMapType(target.ty) || isBytesType(target.ty))) {
-			if (isStringType(target.ty) && !isNullableType(target.ty)) {
+		if (fieldName == "length" && (isArrayType(target.ty) || isStringType(target.ty) || isStringBufType(target.ty) || isHashMapType(target.ty) || isBytesType(target.ty))) {
+			if ((isStringType(target.ty) || isStringBufType(target.ty)) && !isNullableType(target.ty)) {
 				return CoreAst.mkExpr(ECall(TCTFreeFunc("boringStrLen", null), [recvExpr]), outTy, span);
 			}
-			var lenProp = isStringType(target.ty) ? "utf16.count" : "count";
+			var lenProp = (isStringType(target.ty) || isStringBufType(target.ty)) ? "utf16.count" : "count";
 			var countExpr = isNullableType(target.ty)
 				? lowerOptionalChain(recvExpr, lenProp, outTy, span)
 				: CoreAst.mkExpr(EField(recvExpr, lenProp), outTy, span);
@@ -1042,6 +1042,27 @@ class SwiftLowerExpr {
 				case "string" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("boringToString", null), args), CoreAst.stringType(), span);
 				case "int" if (args.length == 1):
+					switch (args[0].kind) {
+						case EBinary(TBDiv, dL, dR):
+							var iL = unwrapIntFromFloatCast(dL);
+							var iR = unwrapIntFromFloatCast(dR);
+							if (iL != null && iR != null && isSameIntScalarTy(iL.ty, iR.ty)) {
+								var intDiv = CoreAst.mkExpr(EBinary(TBDiv, iL, iR), iL.ty, span);
+								var isInt64 = switch (iL.ty) {
+									case TTyScalar(TSInt64): true;
+									case _: false;
+								};
+								var outIsInt32 = switch (outTy) {
+									case TTyScalar(TSInt32): true;
+									case _: false;
+								};
+								if (isInt64 && outIsInt32) {
+									return CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [intDiv]), outTy, span);
+								}
+								return intDiv;
+							}
+						case _:
+					}
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), args), outTy, span);
 				case "parseFloat" if (args.length == 1):
 					CoreAst.mkExpr(ECall(TCTFreeFunc("boringParseFloat", null), args), outTy, span);
@@ -1561,6 +1582,34 @@ class SwiftLowerExpr {
 				fullName == "Float32" || fullName == "std.Float32" || fullName == "Single";
 			case _:
 				false;
+		};
+	}
+
+	static function isIntScalarTy(ty:Null<TType<SwiftTyExt>>):Bool {
+		return switch (ty) {
+			case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+			case _: false;
+		};
+	}
+
+	static function isSameIntScalarTy(a:TType<SwiftTyExt>, b:TType<SwiftTyExt>):Bool {
+		return switch ([a, b]) {
+			case [TTyScalar(TSInt32), TTyScalar(TSInt32)]: true;
+			case [TTyScalar(TSInt64), TTyScalar(TSInt64)]: true;
+			case [TTyScalar(TSInt16), TTyScalar(TSInt16)]: true;
+			case [TTyScalar(TSInt8), TTyScalar(TSInt8)]: true;
+			case _: false;
+		};
+	}
+
+	static function unwrapIntFromFloatCast(
+		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc(fn, _), args) if ((fn == "Float" || fn == "Double") && args.length == 1):
+				isIntScalarTy(args[0].ty) ? args[0] : null;
+			case _:
+				isIntScalarTy(e.ty) ? e : null;
 		};
 	}
 
