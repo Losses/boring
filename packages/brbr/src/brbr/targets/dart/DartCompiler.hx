@@ -570,11 +570,9 @@ class DartCompiler {
 						}
 						var isImpUsed = impNames.length == 0;
 						for (iname in impNames) {
-							if (containsWord(body, iname)) {
-								if (!usedPrefixed || body.indexOf(impPrefix + "." + iname) < 0) {
-									isImpUsed = true;
-									break;
-								}
+							if (containsUnprefixedWord(body, iname, impPrefix)) {
+								isImpUsed = true;
+								break;
 							}
 						}
 						if (usedPrefixed || isImpUsed) {
@@ -953,7 +951,7 @@ class DartCompiler {
 		if (brbr.PackageArtifacts.enabled(ctx)) {
 			var shellOk = shellVal != "none";
 			if (brbr.PackageArtifacts.requireShell(ctx, shellOk)) {
-				var pubName = brbr.PackageArtifacts.artifactStem(ctx);
+				var pubName = brbr.PackageArtifacts.artifactStem(ctx).split("-").join("_");
 				brbr.PackageArtifacts.emitTarGz(ctx, sink.files, ".tar.gz", pubName, false);
 			}
 		}
@@ -1363,7 +1361,7 @@ class DartCompiler {
 		depVals:Array<String>
 	):String {
 		var nameVal = ctx.definedValue("package-name");
-		var pkgName = nameVal != null && nameVal != "" ? nameVal : "generated";
+		var pkgName = (nameVal != null && nameVal != "" ? nameVal : "generated").split("-").join("_");
 		var verVal = ctx.definedValue("package-version");
 		var pkgVersion = verVal != null && verVal != "" ? verVal : "0.1.0";
 		var lines:Array<String> = [
@@ -1460,4 +1458,24 @@ class DartCompiler {
 		return "class EnumRecord<K, V> { final Map<String, V> data; const EnumRecord([this.data = const {}]); static final Map<String, List<dynamic>> _enumRegistry = <String, List<dynamic>>{}; static final Map<String, dynamic Function(String)> _decoderRegistry = <String, dynamic Function(String)>{}; static void registerEnum(String typeName, List<dynamic> casesList) { _enumRegistry[typeName] = List<dynamic>.from(casesList); } static void registerDecoder(String typeName, dynamic Function(String) decoder) { _decoderRegistry[typeName] = decoder; } static String _keyOf(Object? k) => k is String ? k : (k?.toString() ?? ''); static String _low(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1); static List<E> cases<E>([String? typeName]) { final src = typeName != null ? (_enumRegistry[typeName] ?? const <dynamic>[]) : _enumRegistry.values.expand((e) => e); return src.cast<E>().toList(); } static List<String> keys(Object? rec) { if (rec is EnumRecord) return rec.data.keys.toList(); if (rec is Map) return rec.keys.map((e) => e.toString()).toList(); return <String>[]; } static String name(Object? e) => _keyOf(e); static dynamic fromName(String name, [String? typeName]) { final pool = typeName != null ? (_enumRegistry[typeName] ?? const <dynamic>[]) : _enumRegistry.values.expand((e) => e); final low = name.toLowerCase(); for (final c in pool) { final k = _keyOf(c); if (k == name || k.toLowerCase() == low) return c; } return null; } static EnumRecord<K, V> fromKeys<K, V>(List<dynamic> keys, V Function(K) f) { final m = <String, V>{}; for (final k in keys) { m[_low(_keyOf(k))] = f(k as K); } return EnumRecord<K, V>(m); } static EnumRecord<K, V> fromEntries<K, V>(List<List<dynamic>> entries) { final m = <String, V>{}; for (final e in entries) { if (e.length >= 2) { m[_low(_keyOf(e[0]))] = e[1] as V; } } return EnumRecord<K, V>(m); } static dynamic get(Object? rec, Object? key) { final k = _keyOf(key); final l = _low(k); if (rec is EnumRecord) { final m = rec.data; if (m.containsKey(k)) return m[k]; if (m.containsKey(l)) return m[l]; return m[k.toLowerCase()]; } if (rec is Map) { if (rec.containsKey(k)) return rec[k]; if (rec.containsKey(l)) return rec[l]; return rec[k.toLowerCase()]; } if (rec is runtime.BoringComparable) { final d = rec as dynamic; final v1 = d.boringGetField(k); if (v1 != null) return v1; final v2 = d.boringGetField(l); if (v2 != null) return v2; return d.boringGetField(k.toLowerCase()); } return null; } static String fmtCell(Object? x) { if (x == null) return ''; if (x is bool) return x ? 'Yes' : 'No'; return x.toString(); } static int compareCell(Object? a, Object? b) { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is num && b is num) return a.compareTo(b); if (a is bool && b is bool) return a == b ? 0 : (!a ? -1 : 1); return a.toString().compareTo(b.toString()); } " + parseFn + " " + decodeFn + " }";
 	}
 
+
+	static function containsUnprefixedWord(haystack:String, needle:String, prefix:String):Bool {
+		if (needle.length == 0) return false;
+		var qual = prefix + ".";
+		var pos = 0;
+		while (true) {
+			var idx = haystack.indexOf(needle, pos);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentChar(haystack.charCodeAt(idx - 1));
+			var afterIdx = idx + needle.length;
+			var afterOk = afterIdx >= haystack.length || !isIdentChar(haystack.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) {
+				var isQualified = idx >= qual.length
+					&& haystack.substr(idx - qual.length, qual.length) == qual
+					&& (idx == qual.length || !isIdentChar(haystack.charCodeAt(idx - qual.length - 1)));
+				if (!isQualified) return true;
+			}
+			pos = idx + 1;
+		}
+	}
 }
