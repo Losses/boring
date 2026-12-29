@@ -1128,7 +1128,15 @@ class RustPrinterStmt {
 						for (hd in hoists.decls) w.writeln(hd);
 						ctx.hoistedStaticReads = hoists.map;
 					}
-					var retStr = RustPrinterExpr.printReturnExpr(ctx, value);
+					var effectiveVal = value;
+					if (ctx.currentFnRetTy != null) {
+						switch ([ctx.currentFnRetTy, value.kind]) {
+							case [TTyNamed(_, targetName, _), EExt(REStructLit(litName, fields, spread))] if (StringTools.startsWith(litName, "AnonStruct_") && targetName != "" && targetName != litName):
+								effectiveVal = CoreAst.mkExpr(EExt(REStructLit(targetName, fields, spread)), ctx.currentFnRetTy, value.span);
+							case _:
+						}
+					}
+					var retStr = RustPrinterExpr.printReturnExpr(ctx, effectiveVal);
 					ctx.hoistedStaticReads = prevHoists;
 					w.writeln("return " + retStr + ";");
 				}

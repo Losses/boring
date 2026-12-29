@@ -215,9 +215,6 @@ class DartLowerType {
 		if (fullName == "std.UStringFault" || fullName == "UStringFault") {
 			return TTyNamed("std.UStringFault", "UStringFault", []);
 		}
-		if (fullName == "std.FsError") {
-			return CoreAst.stringType();
-		}
 		return TTyNamed(fullName, shortNameOf(fullName), lowerTypeList(params));
 	}
 

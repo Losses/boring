@@ -563,6 +563,10 @@ class RustMutInferPass {
 					}
 				case EExt(REMatchArm(subj, _)):
 					cur = subj;
+				case ECast(inner, _, _):
+					cur = inner;
+				case EBlockExpr([], inner) if (inner != null):
+					cur = inner;
 				case _:
 					return null;
 			}

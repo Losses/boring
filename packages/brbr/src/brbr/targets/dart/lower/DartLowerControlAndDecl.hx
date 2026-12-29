@@ -1279,7 +1279,7 @@ class DartLowerControlAndDecl {
 				var enumName = enumFullNameOf(enumExpr.ty);
 				var isResultEnum = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
 				if (enumName != null && (isResultEnum || (ctx.isSealedEnum != null && ctx.isSealedEnum(enumName)))) {
-					var isStringFsError = enumName == "std.FsError";
+					var isStringFsError = false;
 					var coveredCtorIndices = new Array<Int>();
 					var dartArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
 					var i = 0;
@@ -3966,6 +3966,10 @@ class DartLowerControlAndDecl {
 					var re = e != null ? waveUCleanupExpr(e, view, widenedArrayElems) : null;
 					if (re != null && retTy != null) {
 						switch [retTy, re.kind] {
+							case [TTyNamed(_, targetName, _), ERecordLit(rn, rfields)] if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && rn != targetName):
+								re = CoreAst.mkExpr(ERecordLit(targetName, rfields), retTy, re.span);
+							case [TTyNullable(TTyNamed(_, targetName, _)), ERecordLit(rn, rfields)] if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && rn != targetName):
+								re = CoreAst.mkExpr(ERecordLit(targetName, rfields), retTy, re.span);
 							case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)] if (!StringTools.startsWith(elemName, "AnonStruct_")):
 								var changed = false;
 								var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();

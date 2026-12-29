@@ -1224,115 +1224,7 @@ class UString {
   static BoringResult<String, BoringUStringFault> fromCodePoint(int code) => uStringFromCodePoint(code);
 }
 
-class Fs {
-  static BoringResult<List<int>, String> read(Object? path) {
-    final p = path?.toString() ?? '';
-    try {
-      return BoringOk<List<int>, String>(File(p).readAsBytesSync());
-    } catch (e) {
-      return BoringErr<List<int>, String>(e.toString());
-    }
-  }
 
-  static BoringResult<bool, String> makeDirs(String path) {
-    try {
-      Directory(path).createSync(recursive: true);
-      return const BoringOk<bool, String>(true);
-    } catch (e) {
-      return BoringErr<bool, String>(e.toString());
-    }
-  }
-
-  static BoringResult<bool, String> writeText(String path, String text) {
-    try {
-      final f = File(path);
-      f.parent.createSync(recursive: true);
-      f.writeAsStringSync(text);
-      return const BoringOk<bool, String>(true);
-    } catch (e) {
-      return BoringErr<bool, String>(e.toString());
-    }
-  }
-
-  static BoringResult<String, String> readText(String path) {
-    try {
-      return BoringOk<String, String>(File(path).readAsStringSync());
-    } catch (e) {
-      return BoringErr<String, String>(e.toString());
-    }
-  }
-
-  static bool exists(String path) {
-    return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
-  }
-
-  static bool isDirectory(String path) {
-    return FileSystemEntity.isDirectorySync(path);
-  }
-
-  static BoringResult<List<String>, String> readDir(String path) {
-    try {
-      final entries = Directory(path)
-          .listSync()
-          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
-          .toList()
-        ..sort();
-      return BoringOk<List<String>, String>(entries);
-    } catch (e) {
-      return BoringErr<List<String>, String>(e.toString());
-    }
-  }
-
-  static BoringResult<bool, String> appendText(String path, String text) {
-    try {
-      final f = File(path);
-      f.parent.createSync(recursive: true);
-      f.writeAsStringSync(text, mode: FileMode.append);
-      return const BoringOk<bool, String>(true);
-    } catch (e) {
-      return BoringErr<bool, String>(e.toString());
-    }
-  }
-
-  static BoringResult<bool, String> deleteFile(String path) {
-    try {
-      File(path).deleteSync();
-      return const BoringOk<bool, String>(true);
-    } catch (e) {
-      return BoringErr<bool, String>(e.toString());
-    }
-  }
-
-  static BoringResult<bool, String> deleteTree(String path) {
-    try {
-      final type = FileSystemEntity.typeSync(path, followLinks: false);
-      if (type == FileSystemEntityType.notFound) {
-        return const BoringErr<bool, String>('NotFound');
-      }
-      if (type != FileSystemEntityType.directory) {
-        return const BoringErr<bool, String>('NotDirectory');
-      }
-      Directory(path).deleteSync(recursive: true);
-      return const BoringOk<bool, String>(true);
-    } catch (e) {
-      return BoringErr<bool, String>(e.toString());
-    }
-  }
-
-  static BoringResult<bool, String> rename(String fromPath, String toPath) {
-    try {
-      final type = FileSystemEntity.typeSync(fromPath, followLinks: false);
-      if (type == FileSystemEntityType.directory) {
-        Directory(fromPath).renameSync(toPath);
-      } else {
-        File(fromPath).renameSync(toPath);
-      }
-      return const BoringOk<bool, String>(true);
-    } catch (e) {
-      return BoringErr<bool, String>(e.toString());
-    }
-  }
-}
 
 class ProcessEnv {
   final String name;
@@ -1890,4 +1782,251 @@ class TestCore {
   }
 }
 ";
+
+	public static final FS_SOURCE = "
+class Fs {
+  static BoringResult<List<int>, String> read(Object? path) {
+    final p = path?.toString() ?? '';
+    try {
+      return BoringOk<List<int>, String>(File(p).readAsBytesSync());
+    } catch (e) {
+      return BoringErr<List<int>, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> makeDirs(String path) {
+    try {
+      Directory(path).createSync(recursive: true);
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> writeText(String path, String text) {
+    try {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(text);
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<String, String> readText(String path) {
+    try {
+      return BoringOk<String, String>(File(path).readAsStringSync());
+    } catch (e) {
+      return BoringErr<String, String>(e.toString());
+    }
+  }
+
+  static bool exists(String path) {
+    return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+  }
+
+  static bool isDirectory(String path) {
+    return FileSystemEntity.isDirectorySync(path);
+  }
+
+  static BoringResult<List<String>, String> readDir(String path) {
+    try {
+      final entries = Directory(path)
+          .listSync()
+          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+          .toList()
+        ..sort();
+      return BoringOk<List<String>, String>(entries);
+    } catch (e) {
+      return BoringErr<List<String>, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> appendText(String path, String text) {
+    try {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(text, mode: FileMode.append);
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> deleteFile(String path) {
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.link) {
+        Link(path).deleteSync();
+      } else {
+        File(path).deleteSync();
+      }
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> deleteTree(String path) {
+    try {
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        return const BoringErr<bool, String>('NotFound');
+      }
+      if (type != FileSystemEntityType.directory) {
+        return const BoringErr<bool, String>('NotDirectory');
+      }
+      Directory(path).deleteSync(recursive: true);
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+
+  static BoringResult<bool, String> rename(String fromPath, String toPath) {
+    try {
+      final type = FileSystemEntity.typeSync(fromPath, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        Directory(fromPath).renameSync(toPath);
+      } else {
+        File(fromPath).renameSync(toPath);
+      }
+      return const BoringOk<bool, String>(true);
+    } catch (e) {
+      return BoringErr<bool, String>(e.toString());
+    }
+  }
+}
+";
+
+	public static final FS_TYPED_SOURCE = "
+FsError _boringMapFsError(String op, String path, Object e) {
+  final detail = e.toString();
+  if (e is FileSystemException) {
+    final code = e.osError?.errorCode ?? -1;
+    if (code == 2) return NotFound(op, path, detail);
+    if (code == 13 || code == 1) return PermissionDenied(op, path, detail);
+    if (code == 20) return NotDirectory(op, path, detail);
+    if (code == 17) return AlreadyExists(op, path, detail);
+    if (code == 22 || code == 36) return InvalidInput(op, path, detail);
+    if (code == 21) return IsDirectory(op, path, detail);
+  }
+  return Other(op, path, detail);
+}
+
+class Fs {
+  static BoringResult<List<int>, FsError> read(Object? path) {
+    final p = path?.toString() ?? '';
+    try {
+      return BoringOk<List<int>, FsError>(File(p).readAsBytesSync());
+    } catch (e) {
+      return BoringErr<List<int>, FsError>(_boringMapFsError('read', p, e));
+    }
+  }
+
+  static BoringResult<bool, FsError> makeDirs(String path) {
+    try {
+      Directory(path).createSync(recursive: true);
+      return const BoringOk<bool, FsError>(true);
+    } catch (e) {
+      return BoringErr<bool, FsError>(_boringMapFsError('makeDirs', path, e));
+    }
+  }
+
+  static BoringResult<bool, FsError> writeText(String path, String text) {
+    try {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(text);
+      return const BoringOk<bool, FsError>(true);
+    } catch (e) {
+      return BoringErr<bool, FsError>(_boringMapFsError('writeText', path, e));
+    }
+  }
+
+  static BoringResult<String, FsError> readText(String path) {
+    try {
+      return BoringOk<String, FsError>(File(path).readAsStringSync());
+    } catch (e) {
+      return BoringErr<String, FsError>(_boringMapFsError('readText', path, e));
+    }
+  }
+
+  static bool exists(String path) {
+    return FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+  }
+
+  static bool isDirectory(String path) {
+    return FileSystemEntity.isDirectorySync(path);
+  }
+
+  static BoringResult<List<String>, FsError> readDir(String path) {
+    try {
+      final entries = Directory(path)
+          .listSync()
+          .map((e) => e.uri.pathSegments.where((s) => s.isNotEmpty).last)
+          .toList()
+        ..sort();
+      return BoringOk<List<String>, FsError>(entries);
+    } catch (e) {
+      return BoringErr<List<String>, FsError>(_boringMapFsError('readDir', path, e));
+    }
+  }
+
+  static BoringResult<bool, FsError> appendText(String path, String text) {
+    try {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(text, mode: FileMode.append);
+      return const BoringOk<bool, FsError>(true);
+    } catch (e) {
+      return BoringErr<bool, FsError>(_boringMapFsError('appendText', path, e));
+    }
+  }
+
+  static BoringResult<bool, FsError> deleteFile(String path) {
+    try {
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.link) {
+        Link(path).deleteSync();
+      } else {
+        File(path).deleteSync();
+      }
+      return const BoringOk<bool, FsError>(true);
+    } catch (e) {
+      return BoringErr<bool, FsError>(_boringMapFsError('deleteFile', path, e));
+    }
+  }
+
+  static BoringResult<bool, FsError> deleteTree(String path) {
+    try {
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        return BoringErr<bool, FsError>(NotFound('deleteTree', path, 'not found'));
+      }
+      if (type != FileSystemEntityType.directory) {
+        return BoringErr<bool, FsError>(NotDirectory('deleteTree', path, 'not a directory'));
+      }
+      Directory(path).deleteSync(recursive: true);
+      return const BoringOk<bool, FsError>(true);
+    } catch (e) {
+      return BoringErr<bool, FsError>(_boringMapFsError('deleteTree', path, e));
+    }
+  }
+
+  static BoringResult<bool, FsError> rename(String fromPath, String toPath) {
+    try {
+      final type = FileSystemEntity.typeSync(fromPath, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        Directory(fromPath).renameSync(toPath);
+      } else {
+        File(fromPath).renameSync(toPath);
+      }
+      return const BoringOk<bool, FsError>(true);
+    } catch (e) {
+      return BoringErr<bool, FsError>(_boringMapFsError('rename', fromPath, e));
+    }
+  }
+}
+";
+
 }

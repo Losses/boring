@@ -51,18 +51,23 @@ class SwiftPrinterType {
 			var p = params[i];
 			out.add(p.name);
 			if (p.bounds.length > 0) {
-				out.add(": ");
-				var boundStrs:Array<String> = [];
+				var boundParts:Array<String> = [];
 				var bi = 0;
 				while (bi < p.bounds.length) {
-					var bs = switch (p.bounds[bi]) {
+					var bStr = switch (p.bounds[bi]) {
 						case TTyExt(STExistential(protocolName)): protocolName;
 						case _: printType(p.bounds[bi]);
 					};
-					boundStrs.push(bs);
+					if (bStr == "Double" || bStr == "Float" || bStr == "Int" || bStr == "Int8" || bStr == "Int16" || bStr == "Int32" || bStr == "Int64" || bStr == "UInt" || bStr == "UInt8" || bStr == "UInt16" || bStr == "UInt32" || bStr == "UInt64") {
+						bStr = "Comparable";
+					}
+					if (boundParts.indexOf(bStr) < 0) {
+						boundParts.push(bStr);
+					}
 					bi = bi + 1;
 				}
-				out.add(boundStrs.join(" & "));
+				out.add(": ");
+				out.add(boundParts.join(" & "));
 			}
 			i = i + 1;
 		}

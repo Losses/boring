@@ -101,14 +101,28 @@ class RustLowerLitAndOp {
 				CoreAst.mkExpr(EUnary(TUBitNot, lowered), rTy, span);
 			case UOIncrement | UODecrement:
 				var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
-				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rTy, span);
+				var innerOptTy:Null<TType<RustTyExt>> = lowered.ty == null ? null : switch (lowered.ty) {
+					case TTyNullable(t): t;
+					case _: null;
+				};
+				var isNullableInt = innerOptTy != null && switch (innerOptTy) {
+					case TTyScalar(TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+					case _: false;
+				};
+				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), isNullableInt ? innerOptTy : rTy, span);
 				if (isPostfix) {
 					var tmpName = "__prev";
-					var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), rTy, span);
+					var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), isNullableInt ? innerOptTy : rTy, span);
+					var assignStmt = if (isNullableInt) {
+						var nextVal = CoreAst.mkExpr(EBinary(binOp, tmpIdent, one), innerOptTy, span);
+						SAssign(lowered, null, CoreAst.mkExpr(EExt(REPathCall(["Some"], [nextVal])), lowered.ty, span), span);
+					} else {
+						SAssign(lowered, binOp, one, span);
+					};
 					CoreAst.mkExpr(EBlockExpr([
-						SLocal(tmpName, rTy, TMLet, lowered, span),
-						SAssign(lowered, binOp, one, span)
-					], tmpIdent), rTy, span);
+						SLocal(tmpName, isNullableInt ? innerOptTy : rTy, TMLet, lowered, span),
+						assignStmt
+					], tmpIdent), isNullableInt ? innerOptTy : rTy, span);
 				} else {
 					CoreAst.mkExpr(EBlockExpr([
 						SAssign(lowered, binOp, one, span)

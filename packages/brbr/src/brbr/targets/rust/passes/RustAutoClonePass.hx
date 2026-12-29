@@ -647,6 +647,16 @@ class RustAutoClonePass {
 				markReads(t, live); markReads(v, live);
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
 				markReads(e, live);
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (st in tb) markStmtReads(st, live);
+				for (st in cb) markStmtReads(st, live);
+				if (fb != null) for (st in fb) markStmtReads(st, live);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)):
+				for (st in tb) markStmtReads(st, live);
+				for (st in cb) markStmtReads(st, live);
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				for (st in tb) markStmtReads(st, live);
+				for (c in catches) for (st in c.body) markStmtReads(st, live);
 			case _:
 		}
 	}
@@ -803,6 +813,38 @@ class RustAutoClonePass {
 				SExt(RSExprTail(rewriteExpr(e, nonCopy, live, true, inLoop)));
 			case SExt(RSThrowPanic(e)):
 				SExt(RSThrowPanic(rewriteExpr(e, nonCopy, live, true, inLoop)));
+			case STryCatch(tb, cn, ct, cb, fb, sp):
+				var rFb = fb == null ? null : rewriteStmts(fb, nonCopy, live, inLoop);
+				var lc = cloneMap(live);
+				lc.remove(cn);
+				var rCb = rewriteStmts(cb, nonCopy, lc, inLoop);
+				var lt = cloneMap(live);
+				unionInto(lt, lc);
+				var rTb = rewriteStmts(tb, nonCopy, lt, inLoop);
+				unionInto(live, lt);
+				STryCatch(rTb, cn, ct, rCb, rFb, sp);
+			case SExt(RSTryCatchPanic(tb, cn, ct, cb)):
+				var lc = cloneMap(live);
+				lc.remove(cn);
+				var rCb = rewriteStmts(cb, nonCopy, lc, inLoop);
+				var lt = cloneMap(live);
+				unionInto(lt, lc);
+				var rTb = rewriteStmts(tb, nonCopy, lt, inLoop);
+				unionInto(live, lt);
+				SExt(RSTryCatchPanic(rTb, cn, ct, rCb));
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				var merged = cloneMap(live);
+				var rCatches = [];
+				for (c in catches) {
+					var lc = cloneMap(live);
+					lc.remove(c.errName);
+					var rBody = rewriteStmts(c.body, nonCopy, lc, inLoop);
+					unionInto(merged, lc);
+					rCatches.push({errName: c.errName, catchType: c.catchType, body: rBody});
+				}
+				var rTb = rewriteStmts(tb, nonCopy, cloneMap(merged), inLoop);
+				unionInto(live, merged);
+				SExt(RSTryCatchMultiPanic(rTb, rCatches));
 			case other:
 				other;
 		};
