@@ -218,7 +218,7 @@ class Plan {
         directories win over anything the roots file states, and the
         roots file wins over the driver's defaults.
     **/
-    public static function genArgs(project:Project, bundle:BundleSpec, pack:Bool, genDir:String, genTestsDir:String, packageTsc:Null<String>, packageKotlinc:Null<String>, discoveredTypes:Array<String>):Array<String> {
+    public static function genArgs(project:Project, bundle:BundleSpec, pack:Bool, genDir:String, genTestsDir:String, packageTsc:Null<String>, packageKotlinc:Null<String>, discoveredTypes:Array<String>, noCompileCheck:Bool = false):Array<String> {
         final args:Array<String> = [];
         for (root in project.sourceRoots) {
             args.push("-cp");
@@ -272,7 +272,10 @@ class Plan {
             } else {
                 args.push("-D");
                 args.push("package-artifacts=emit");
-                if (bundle.target == "ts") {
+                if (noCompileCheck) {
+                    args.push("-D");
+                    args.push("package-compile-check=none");
+                } else if (bundle.target == "ts") {
                     args.push("-D");
                     args.push("package-tsc=" + packageTsc);
                 } else if (bundle.target == "kotlin") {
@@ -453,7 +456,7 @@ class Plan {
     /** Arguments for the brbr emission stage of the default brbr pipeline. */
     public static function brbrEmitArgs(project:Project, bundle:BundleSpec, birJsonlPath:String, genDir:String,
         pack:Bool = false, depFilePath:Null<String> = null, ?extraDefines:Array<String>, packageTsc:Null<String> = null,
-        genTestsDir:Null<String> = null, packageKotlinc:Null<String> = null):Array<String> {
+        genTestsDir:Null<String> = null, packageKotlinc:Null<String> = null, noCompileCheck:Bool = false):Array<String> {
         final args:Array<String> = [
             "--bir", birJsonlPath,
             "--target", bundle.target,
@@ -507,7 +510,9 @@ class Plan {
                 setDefine(defines, "package-artifacts=none");
             } else {
                 setDefine(defines, "package-artifacts=emit");
-                if (bundle.target == "ts" && packageTsc != null && packageTsc != "") {
+                if (noCompileCheck) {
+                    setDefine(defines, "package-compile-check=none");
+                } else if (bundle.target == "ts" && packageTsc != null && packageTsc != "") {
                     setDefine(defines, "package-tsc=" + packageTsc);
                 } else if (bundle.target == "kotlin" && packageKotlinc != null && packageKotlinc != "") {
                     setDefine(defines, "package-kotlinc=" + packageKotlinc);

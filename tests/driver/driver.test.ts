@@ -442,7 +442,7 @@ test("pack passes the package name of the bundle's own ecosystem", () => {
   writeFileSync(join(bin, "tsc"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(bin, "tsc"), 0o755);
   const argLog = join(dir, "brbr-args.txt");
-  const result = run(file, ["pack", "reference", "shared", "protocol-rust", "protocol-dart", "protocol-kotlin"],
+  const result = run(file, ["pack", "--no-compile-check", "reference", "shared", "protocol-rust", "protocol-dart", "protocol-kotlin"],
     { ...env, BORING_ARG_LOG: argLog });
   expect(result.code, result.output).toBe(0);
   const args = readFileSync(argLog, "utf8").split("\n");
@@ -781,3 +781,20 @@ test("gen writes declared Rust dependencies into Cargo.toml", () => {
   expect(manifest).toContain("[dependencies]");
   expect(manifest).toContain('base_pkg = { package = "base-pkg", version = "1.2.3" }');
 }, 30000);
+
+test("pack --no-compile-check skips target compile checks and passes package-compile-check=none", () => {
+  const { dir, file } = fixture({ baseline: "ts-pkg", bundles: [
+    { id: "ts-pkg", target: "ts", package: { name: "demo-ts", version: "1.0.0" } },
+    { id: "rust-pkg", target: "rust", package: { name: "demo-rust", version: "1.0.0" } },
+    { id: "swift-pkg", target: "swift", package: { name: "demo-swift", version: "1.0.0" } },
+    { id: "dart-pkg", target: "dart", package: { name: "demo-dart", version: "1.0.0" } },
+    { id: "kotlin-pkg", target: "kotlin", package: { name: "demo-kotlin", version: "1.0.0" } },
+  ] });
+  const { env } = writeFakeBrbrToolchain(dir, '#!/bin/sh\nprintf "%s\\n" "$@" >> "$BORING_ARG_LOG"\n');
+  const argLog = join(dir, "brbr-args.txt");
+  const result = run(file, ["pack", "--no-compile-check", "ts-pkg", "rust-pkg", "swift-pkg", "dart-pkg", "kotlin-pkg"],
+    { ...env, BORING_ARG_LOG: argLog });
+  expect(result.code, result.output).toBe(0);
+  const args = readFileSync(argLog, "utf8").split("\n");
+  expect(args.filter((a) => a === "package-compile-check=none").length).toBe(5);
+});

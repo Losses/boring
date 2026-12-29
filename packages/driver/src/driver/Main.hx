@@ -235,12 +235,12 @@ class Main {
         return defs;
     }
 
-    static function genArgs(project:Project, bundle:BundleSpec, pack:Bool):Array<String> {
-        final packageTsc = pack && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
-        final packageKotlinc = pack && bundle.target == "kotlin" && bundle.mavenPublication == null && !bundle.kmpPublication
+    static function genArgs(project:Project, bundle:BundleSpec, pack:Bool, noCompileCheck:Bool = false):Array<String> {
+        final packageTsc = pack && !noCompileCheck && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
+        final packageKotlinc = pack && !noCompileCheck && bundle.target == "kotlin" && bundle.mavenPublication == null && !bundle.kmpPublication
             ? resolvePackTool("BORING_PACKAGE_KOTLINC", "kotlinc", bundle) : null;
         final args = Plan.genArgs(project, bundle, pack, genDir(project, bundle), genTestsDir(project, bundle), packageTsc, packageKotlinc,
-            discoverSourceTypes(project, bundle.sourceSet));
+            discoverSourceTypes(project, bundle.sourceSet), noCompileCheck);
         args.push("-D");
         args.push("package-modules-file=" + moduleManifestPath(project, bundle));
         if (bundle.dependsOn.length > 0) {
@@ -876,7 +876,63 @@ class Main {
         return {command: fallback, prefixArgs: []};
     }
 
-    static function actionGen(project:Project, bundles:Array<BundleSpec>, pack:Bool):Void {
+    static function packTempDir(prefix:String, bundleId:String):String {
+        final configured = Host.env("TMPDIR");
+        final tempRoot = (configured == null || configured == "") ? "/tmp" : configured;
+        final stamp = Std.string(Std.random(1000000)) + "-" + StringTools.replace(Std.string(Date.now().getTime()), ".", "_");
+        return joinPath(tempRoot, prefix + "-" + bundleId + "-" + stamp);
+    }
+
+    static function runPackCompileCheck(project:Project, bundle:BundleSpec, generated:String):Void {
+        final buildEnv:Array<EnvVar> = bundle.build != null ? bundle.build.env : [];
+        final buildArgs:Array<String> = bundle.build != null ? bundle.build.args : [];
+        switch (bundle.target) {
+            case "ts" | "kotlin":
+                // TypeScript compiles inside emitNpmTarGz (package-tsc); Kotlin
+                // compiles inside emitMaven (package-kotlinc) or kmp/maven publication.
+            case "swift":
+                final swiftBin = resolvePackTool("BORING_PACKAGE_SWIFT", "swift", bundle);
+                final scratchDir = packTempDir("boring-swift-build", bundle.id);
+                final swiftArgs = ["build", "--package-path", generated, "--disable-automatic-resolution", "--scratch-path", scratchDir].concat(buildArgs);
+                final swiftFailure = step(project, bundle, "pack", "package-swift-build", swiftBin, swiftArgs, buildEnv, generated);
+                deleteTree(scratchDir);
+                if (swiftFailure != null) exit(1);
+            case "dart":
+                final dartBin = resolvePackTool("BORING_PACKAGE_DART", "dart", bundle);
+                final dartArgs = ["analyze", "--no-fatal-warnings", generated];
+                final dartFailure = step(project, bundle, "pack", "package-dart-analyze", dartBin, dartArgs, buildEnv, generated);
+                if (dartFailure != null) exit(1);
+            case "rust":
+                final cargoBin = resolvePackTool("BORING_PACKAGE_CARGO", "cargo", bundle);
+                final targetDir = packTempDir("boring-cargo-target", bundle.id);
+                final manifest = joinPath(generated, "Cargo.toml");
+                final cargoArgs = ["build", "--release", "--manifest-path", manifest, "--target-dir", targetDir];
+                for (depId in bundle.dependsOn) {
+                    var dep:Null<BundleSpec> = null;
+                    for (candidate in project.bundles) {
+                        if (candidate.id == depId) {
+                            dep = candidate;
+                            break;
+                        }
+                    }
+                    if (dep == null) continue;
+                    final depGen = genDir(project, dep);
+                    if (exists(joinPath(depGen, "Cargo.toml")) && dep.packageName != "") {
+                        final escaped = StringTools.replace(depGen, "\\", "\\\\");
+                        cargoArgs.push("--config");
+                        cargoArgs.push('patch.crates-io.' + dep.packageName + '.path="' + escaped + '"');
+                    }
+                }
+                for (arg in buildArgs) cargoArgs.push(arg);
+                final cargoFailure = step(project, bundle, "pack", "package-cargo-build", cargoBin, cargoArgs, buildEnv, generated);
+                deleteTree(targetDir);
+                if (cargoFailure != null) exit(1);
+            case other:
+                fail('bundle "${bundle.id}": no pack compile check implemented for target "$other"; pass --no-compile-check to skip');
+        }
+    }
+
+    static function actionGen(project:Project, bundles:Array<BundleSpec>, pack:Bool, noCompileCheck:Bool = false):Void {
         final rawBackend = Host.env("BORING_BACKEND");
         final backend:String = rawBackend == null ? "" : rawBackend;
         if (backend == "legacy") {
@@ -908,15 +964,15 @@ class Main {
                 if (typerFailure != null) exit(1);
                 final extraDefs = dependencyDefines(project, bundle, pack);
                 extraDefs.push("package-modules-file=" + moduleManifestPath(project, bundle));
-                final packageTsc = pack && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
-                final packageKotlinc = pack && bundle.target == "kotlin" && bundle.mavenPublication == null && !bundle.kmpPublication
+                final packageTsc = pack && !noCompileCheck && bundle.target == "ts" ? resolvePackTool("BORING_PACKAGE_TSC", "tsc", bundle) : null;
+                final packageKotlinc = pack && !noCompileCheck && bundle.target == "kotlin" && bundle.mavenPublication == null && !bundle.kmpPublication
                     ? resolvePackTool("BORING_PACKAGE_KOTLINC", "kotlinc", bundle) : null;
                 final brbrFailure = step(project, bundle, pack ? "pack" : "gen", "brbr", brbrTool.command,
                     brbrTool.prefixArgs.concat(Plan.brbrEmitArgs(project, bundle, birPath, generated, pack, depFilePath, extraDefs, packageTsc,
-                        bundle.hasTests ? genTests : null, packageKotlinc)), [], null);
+                        bundle.hasTests ? genTests : null, packageKotlinc, noCompileCheck)), [], null);
                 if (brbrFailure != null) exit(1);
             } else {
-                final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack), [], null);
+                final genFailure = step(project, bundle, pack ? "pack" : "gen", "generate", "haxe", genArgs(project, bundle, pack, noCompileCheck), [], null);
                 if (genFailure != null) exit(1);
             }
             // The TypeScript and Rust compilers write the authoritative module
@@ -933,11 +989,11 @@ class Main {
                 if (afterFailure != null) exit(1);
             }
             final publication = bundle.mavenPublication;
-            if (pack && publication == null && bundle.kmpPublication) {
+            if (pack && !noCompileCheck && publication == null && bundle.kmpPublication) {
                 final kmpFailure = publishKotlinBundle(project, bundle);
                 if (kmpFailure != null) exit(1);
             }
-            if (pack && publication != null) {
+            if (pack && !noCompileCheck && publication != null) {
                 final mavenDir = joinPath(joinPath(resolveAgainst(project.root, project.outRoot), bundle.id), "maven");
                 deleteTree(mavenDir);
                 makeDirs(mavenDir);
@@ -948,6 +1004,9 @@ class Main {
                 final publicationFailure = step(project, bundle, "pack", "mavenPublication", publication.command,
                     publicationArguments(publication.args, mavenDir, bundle.packageVersion), publicationEnv, null);
                 if (publicationFailure != null) exit(1);
+            }
+            if (pack && !noCompileCheck) {
+                runPackCompileCheck(project, bundle, generated);
             }
         }
         if (pack && packRegistry != null) {
@@ -1230,6 +1289,7 @@ class Main {
         final rawArgs = Host.args();
         var projectPath = "boring.json";
         var withPack = false;
+        var noCompileCheck = false;
         var outputPath = "";
         var baseRev = "HEAD";
         var registryOut = "";
@@ -1255,6 +1315,11 @@ class Main {
             }
             if (arg == "--with-pack") {
                 withPack = true;
+                i++;
+                continue;
+            }
+            if (arg == "--no-compile-check") {
+                noCompileCheck = true;
                 i++;
                 continue;
             }
@@ -1328,7 +1393,7 @@ class Main {
             i++;
         }
         if (rest.length == 0) {
-            printErr("Usage: boring <gen|test|pack|compare|verify|roots|gp-diff|gp-ablate> [<id>...] [--project <file>] [--with-pack] [--output <file>] [--base <rev>] [--registry-out <dir> --owner <name> --repo <name> --asset-base <url>]");
+            printErr("Usage: boring <gen|test|pack|compare|verify|roots|gp-diff|gp-ablate> [<id>...] [--project <file>] [--with-pack] [--no-compile-check] [--output <file>] [--base <rev>] [--registry-out <dir> --owner <name> --repo <name> --asset-base <url>]");
             exit(2);
             return;
         }
@@ -1384,7 +1449,7 @@ class Main {
             }
         } else if (action == "pack") {
             if (ids.length == 0) fail('pack names no bundle; this project declares ${known.join(", ")}');
-            actionGen(project, selectBundles(project, ids), true);
+            actionGen(project, selectBundles(project, ids), true, noCompileCheck);
         } else if (action == "compare") {
             actionCompare(project);
         } else if (action == "verify") {
