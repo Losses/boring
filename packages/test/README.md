@@ -28,7 +28,6 @@ Boring 的测试与 CI 工具层。八块的职责边界（一句一块）：
 | tools/runner-record/runner-record.sh | packages/test/harness/runner-record.sh |
 | tests/haxe/GenerateMain.hx | packages/test/build-stubs/GenerateMain.hx |
 | tools/test-consistency/* | packages/test/assertions/consistency/* |
-| tests/degradation-probe/ | packages/test/probes/degradation-probe/ |
 | tools/trace-emit-origin.mjs | packages/test/probes/trace-emit-origin.mjs |
 | tools/emit-invariant-check.ts | packages/test/ci/emit-invariant-check.ts |
 | tools/gen-vector.ts | packages/test/ci/gen-vector.ts |
