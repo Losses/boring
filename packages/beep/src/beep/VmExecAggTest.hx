@@ -13,6 +13,7 @@ import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
+import std.Test;
 
 /**
  * Pure Boring test suite for WU-32 Aggregate Opcodes Part 1 (0x0D-0x12):
@@ -28,18 +29,18 @@ class VmExecAggTest {
 
 	static function check(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label);
 		}
 	}
 
 	static function checkEqInt(actual:Int, expected:Int, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected " + expected + ", got " + actual + ")");
 		}
 	}
@@ -716,7 +717,7 @@ class VmExecAggTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failed = 0;
 
@@ -730,6 +731,17 @@ class VmExecAggTest {
 
 		var total = passed + failed;
 		Console.log("VmExecAggTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");
+	}
+
+	@:test("VmExecAggTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "VmExecAggTest failures");
+		Test.ok(passed > 0, "VmExecAggTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

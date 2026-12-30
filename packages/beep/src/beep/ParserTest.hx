@@ -7,6 +7,8 @@ import std.Result;
 import beep.Ast;
 import beep.Lexer;
 import beep.Parser;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Self-contained Parser test runner for Beep 1.0 (pure Boring).
@@ -149,6 +151,41 @@ class ParserTest {
 						);
 				}
 		}
+	}
+
+	static function runSuite(dir:String):Void {
+		passed = 0;
+		failed = 0;
+		if (!Fs.exists(dir) || !Fs.isDirectory(dir)) {
+			Console.log("Directory not found: " + dir);
+			failed++;
+			return;
+		}
+		var entries:Array<String> = [];
+		switch (Fs.readDir(dir)) {
+			case Ok(list): entries = list;
+			case Err(_):
+				Console.log("Failed to read directory: " + dir);
+				failed++;
+				return;
+		}
+		sortStrings(entries);
+		var i = 0;
+		while (i < entries.length) {
+			var entry = entries[i];
+			if (endsWith(entry, ".beep")) {
+				parseFile(dir, entry);
+			}
+			i = i + 1;
+		}
+		Console.log("ParserTest: " + passed + " passed, " + failed + " failed");
+	}
+
+	@:test("ParserTest")
+	public static function testSuite():Void {
+		runSuite(BeepTestPaths.resolveRepoPath("packages/beep/trywrites"));
+		Test.equals(0, failed, "ParserTest failures");
+		Test.ok(passed > 0, "ParserTest ran checks");
 	}
 
 	public static function main():Void {

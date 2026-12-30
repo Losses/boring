@@ -13,6 +13,7 @@ import beep.VmSandbox.SipHash24;
 import beep.VmSandbox.SipHashKey;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
+import std.Test;
 
 /**
  * Pure Boring test suite for aggregate opcodes Part 2 (0x26-0x29):
@@ -28,18 +29,18 @@ class VmExecAgg2Test {
 
 	static function check(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label);
 		}
 	}
 
 	static function checkEqInt(actual:Int, expected:Int, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected " + expected + ", got " + actual + ")");
 		}
 	}
@@ -522,7 +523,9 @@ class VmExecAgg2Test {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failed = 0;
 		testEnumPositive();
 		testEnumNegative();
 		testTuplePositiveAndNegative();
@@ -530,6 +533,17 @@ class VmExecAgg2Test {
 		testMapNegative();
 		testEndToEndExec();
 		Console.log("VmExecAgg2Test: " + passed + "/" + (passed + failed));
+	}
+
+	@:test("VmExecAgg2Test")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "VmExecAgg2Test failures");
+		Test.ok(passed > 0, "VmExecAgg2Test ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

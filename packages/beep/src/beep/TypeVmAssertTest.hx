@@ -10,6 +10,8 @@ import beep.Ast.TopDecl;
 import beep.Lexer;
 import beep.Parser;
 import beep.TypeVm;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Pure Boring assertion suite for isolated vm0 TypeVm evaluator
@@ -21,10 +23,10 @@ class TypeVmAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -36,7 +38,7 @@ class TypeVmAssertTest {
 				toks = t;
 				0;
 			case Err(le):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL [LEX " + name + "]: " + le.message);
 				0;
 		};
@@ -48,7 +50,7 @@ class TypeVmAssertTest {
 				mod = m;
 				0;
 			case Err(pe):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL [PARSE " + name + "]: " + pe.message);
 				0;
 		};
@@ -104,7 +106,7 @@ class TypeVmAssertTest {
 	}
 
 	static function testTrywrite48():Void {
-		var path = "packages/beep/trywrites/48-type-level-router-and-orm.beep";
+		var path = BeepTestPaths.resolveRepoPath("packages/beep/trywrites/48-type-level-router-and-orm.beep");
 		var src = "";
 		switch (Fs.readText(path)) {
 			case Ok(text): src = text;
@@ -758,13 +760,26 @@ class TypeVmAssertTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failures = 0;
 		testTrywrite48();
 		testSameModulePrivateAndDagMemoAndHashes();
 		testMemoHitsAndRegisterModuleInvalidation();
 		testRm15cAnd15d();
 		testNegatives();
 		Console.log("TypeVmAssertTest: passed=" + passed + " failures=" + failures);
+	}
+
+	@:test("TypeVmAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TypeVmAssertTest failures");
+		Test.ok(passed > 0, "TypeVmAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

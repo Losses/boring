@@ -26,6 +26,7 @@ import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox;
 import beep.VmSlabHeap;
+import std.Test;
 
 /**
  * Pure Boring tests for WU-36: Beep native Option/Result, match_variant,
@@ -39,9 +40,9 @@ class VmExecErrTest {
 
 	static function check(name:String, cond:Bool, detail:String = ""):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + name + (detail.length > 0 ? " (" + detail + ")" : ""));
 		}
 	}
@@ -1153,7 +1154,9 @@ class VmExecErrTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failed = 0;
 		testOptionInlineAndHeap();
 		testResultAndOriginSpan();
 		testNoL3InL2AndHeapRequired();
@@ -1165,6 +1168,17 @@ class VmExecErrTest {
 		testFaultBoundaryControlFlowAndTailCall();
 		testBirToBbcFaultBoundaryCatch();
 		Console.log("VmExecErrTest: passed=" + passed + " failed=" + failed);
+	}
+
+	@:test("VmExecErrTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "VmExecErrTest failures");
+		Test.ok(passed > 0, "VmExecErrTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

@@ -9,6 +9,7 @@ import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperOwnership;
 import beep.TyperTraits.VTableLayout;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperOwnership (WU-16):
@@ -23,10 +24,10 @@ class TyperOwnershipAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -856,7 +857,9 @@ class TyperOwnershipAssertTest {
 		assertTrue(rOkUses.errors.length == 0, "P2-5 island uses PureHost is allowed");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failures = 0;
 		testHostClassSendSync();
 		testCowAndNonEscapingMut();
 		testL3InL2Ban();
@@ -870,6 +873,17 @@ class TyperOwnershipAssertTest {
 		testSAssignEscapeAndBreakAndUses();
 
 		Console.log("TyperOwnershipAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperOwnershipAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperOwnershipAssertTest failures");
+		Test.ok(passed > 0, "TyperOwnershipAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

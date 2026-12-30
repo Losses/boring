@@ -17,6 +17,7 @@ import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
+import std.Test;
 
 /**
  * Pure Boring test suite for Control Flow & Call Opcodes Part 1 (0x15-0x1A):
@@ -29,18 +30,18 @@ class VmExecCtrlTest {
 
 	static function check(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label);
 		}
 	}
 
 	static function checkEqInt(actual:Int, expected:Int, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected " + expected + ", got " + actual + ")");
 		}
 	}
@@ -976,7 +977,9 @@ class VmExecCtrlTest {
 		checkEqInt(heap.liveObjects, 0, "switch_scalar scrutVal released on trap");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failed = 0;
 		testBlockAndIfExpr();
 		testWhileLoop();
 		testSwitchScalar();
@@ -993,6 +996,17 @@ class VmExecCtrlTest {
 		testFrameStackBaseIsolationAndLeftoverRelease();
 		testSwitchScalarNonScalarTrapReleasesScrutinee();
 		Console.log("VmExecCtrlTest: " + passed + "/" + (passed + failed));
+	}
+
+	@:test("VmExecCtrlTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "VmExecCtrlTest failures");
+		Test.ok(passed > 0, "VmExecCtrlTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

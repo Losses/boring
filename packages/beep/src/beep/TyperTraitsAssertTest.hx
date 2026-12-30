@@ -8,6 +8,7 @@ import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperTraits;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperTraits (WU-12):
@@ -24,10 +25,10 @@ class TyperTraitsAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -578,7 +579,7 @@ class TyperTraitsAssertTest {
 		assertTrue(TyperTraits.recordSatisfiesStructuralTrait(privFields, privVis, "pkgA.app", "pkgB.other", "Display", subst, emptyLookup, 0), "structuralDerive vis: hidden private field skipped for Display");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testOrphanRules();
@@ -586,6 +587,17 @@ class TyperTraitsAssertTest {
 		testDynObjectSafety();
 		testStructuralDerive();
 		Console.log("TyperTraitsAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperTraitsAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperTraitsAssertTest failures");
+		Test.ok(passed > 0, "TyperTraitsAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

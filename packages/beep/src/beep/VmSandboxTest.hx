@@ -8,6 +8,7 @@ import beep.VmExec;
 import beep.VmMemory;
 import beep.VmSandbox;
 import beep.VmSlabHeap;
+import std.Test;
 
 /**
  * Positive and negative assertion suite for Track E WU-27:
@@ -22,17 +23,17 @@ class VmSandboxTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
 	static function expectErr<T>(res:Result<T, SandboxError>, expected:SandboxErrorCode, label:String):Void {
 		var _x:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("NEG FAIL [UNEXPECTED OK]: " + label);
 				0;
 			case Err(e):
@@ -47,7 +48,7 @@ class VmSandboxTest {
 				assertTrue(v == expected, label + " (got " + Std.string(v) + ", expected " + Std.string(expected) + ")");
 				0;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("POS FAIL [" + ExternalBufTable.errorCodeName(e.code) + "]: " + label);
 				0;
 		};
@@ -68,7 +69,7 @@ class VmSandboxTest {
 		var keyOpt:Null<SipHashKey> = switch (SipHash24.keyFromBytes(keyBytes)) {
 			case Ok(k): k;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL keyFromBytes: " + e.message);
 				null;
 		};
@@ -114,7 +115,7 @@ class VmSandboxTest {
 				assertTrue(h1 != h2, "different SipHash keys produce distinct hashes");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				0;
 		};
 
@@ -131,7 +132,7 @@ class VmSandboxTest {
 				assertTrue(SipHash24.toHexLE(h) == SipHash24.toHexLE(SipHash24.hashBytes(key, sub)), "hashBytesRange matches sub-slice hashBytes");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("POS FAIL: hashBytesRange valid slice");
 				0;
 		};
@@ -235,7 +236,7 @@ class VmSandboxTest {
 		var meterOpt:Null<VmSandboxMeter> = switch (VmSandboxMeter.create(cfg)) {
 			case Ok(m): m;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (meterOpt == null) {
@@ -257,7 +258,7 @@ class VmSandboxTest {
 		var linOpt:Null<VmSandboxMeter> = switch (VmSandboxMeter.create(linCfg)) {
 			case Ok(m): m;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (linOpt == null) {
@@ -287,7 +288,7 @@ class VmSandboxTest {
 		var allocOpt:Null<VmSandboxMeter> = switch (VmSandboxMeter.create(allocCfg)) {
 			case Ok(m): m;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (allocOpt == null) {
@@ -311,7 +312,7 @@ class VmSandboxTest {
 		var roHandleOpt:Null<ExternalBufHandle> = switch (tbl.register(roData, true)) {
 			case Ok(h): h;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (roHandleOpt == null) {
@@ -327,7 +328,7 @@ class VmSandboxTest {
 				assertTrue(sl.offset == 4 && sl.length == 8 && sl.readOnly, "readSlice descriptor exact");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				0;
 		};
 		expectOkInt(tbl.readByte(ro, 0), 10, "readByte offset 0");
@@ -348,7 +349,7 @@ class VmSandboxTest {
 		var rwHandleOpt:Null<ExternalBufHandle> = switch (tbl.register(rwData, false)) {
 			case Ok(h): h;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (rwHandleOpt == null) {
@@ -361,7 +362,7 @@ class VmSandboxTest {
 				assertTrue(ok, "writeByte on writable succeeds");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				0;
 		};
 		expectOkInt(tbl.readByte(rw, 5), 0xAB, "written byte visible zero-copy");
@@ -372,7 +373,7 @@ class VmSandboxTest {
 				assertTrue(ok, "unregister succeeds");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				0;
 		};
 		assertTrue(tbl.liveCount() == 1, "liveCount decremented");
@@ -382,7 +383,7 @@ class VmSandboxTest {
 		var reusedOpt:Null<ExternalBufHandle> = switch (tbl.register(makeSeqBytes(16, 50), true)) {
 			case Ok(h): h;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (reusedOpt == null) {
@@ -402,7 +403,7 @@ class VmSandboxTest {
 				assertTrue(u.liveCount() == 0, "ExternalBufTable.create(0) succeeds");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("POS FAIL: ExternalBufTable.create(0)");
 				0;
 		};
@@ -411,7 +412,7 @@ class VmSandboxTest {
 		var genTblOpt:Null<ExternalBufTable> = switch (ExternalBufTable.create(256)) {
 			case Ok(t): t;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (genTblOpt == null) {
@@ -421,7 +422,7 @@ class VmSandboxTest {
 		var g1Opt:Null<ExternalBufHandle> = switch (genTbl.register(makeSeqBytes(8, 1), true)) {
 			case Ok(h): h;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (g1Opt == null) {
@@ -433,7 +434,7 @@ class VmSandboxTest {
 				assertTrue(ok, "setSlotGenForTest sets MAX_GEN");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				0;
 		};
 		var maxGenHandle:ExternalBufHandle = {
@@ -447,14 +448,14 @@ class VmSandboxTest {
 				assertTrue(ok, "unregister at MAX_GEN succeeds");
 				0;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				0;
 		};
 		expectErr(genTbl.readByte(maxGenHandle, 0), VM_EXT_BUF_STALE_HANDLE, "retired MAX_GEN handle is stale");
 		var g2Opt:Null<ExternalBufHandle> = switch (genTbl.register(makeSeqBytes(8, 2), true)) {
 			case Ok(h): h;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				null;
 		};
 		if (g2Opt == null) {
@@ -473,7 +474,7 @@ class VmSandboxTest {
 		var m = switch (VmSandboxMeter.create(cfg)) {
 			case Ok(v): v;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				return;
 		};
 		expectOkInt(m.releaseAlloc(0), 0, "RM-31 releaseAlloc(0) idempotent on zero");
@@ -493,7 +494,7 @@ class VmSandboxTest {
 		var validMem = switch (VmMemory.validateConfig(memCfg)) {
 			case Ok(v): v;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				return;
 		};
 		var mem = new VmPagedMemory(validMem);
@@ -535,7 +536,7 @@ class VmSandboxTest {
 		var tightMeter = switch (VmSandboxMeter.create(tightCfg)) {
 			case Ok(v): v;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				return;
 		};
 		var tinyMemCfg = VmMemory.defaultConfig();
@@ -547,7 +548,7 @@ class VmSandboxTest {
 		var tinyValidMem = switch (VmMemory.validateConfig(tinyMemCfg)) {
 			case Ok(v): v;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				return;
 		};
 		var tinyMem = new VmPagedMemory(tinyValidMem);
@@ -620,7 +621,9 @@ class VmSandboxTest {
 		assertTrue(heap.getNestingDepth(leaf) == 1 && heap.getNodeCount(leaf) == 1, "RM-32 metrics cleaned up on free");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failures = 0;
 		testSipHashVectors();
 		testSipHashMap();
 		testSandboxMeter();
@@ -629,6 +632,17 @@ class VmSandboxTest {
 		testExternalBufTable();
 
 		Console.log("VmSandboxTest: passed=" + Std.string(passed) + " failures=" + Std.string(failures));
+	}
+
+	@:test("VmSandboxTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "VmSandboxTest failures");
+		Test.ok(passed > 0, "VmSandboxTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

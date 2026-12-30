@@ -23,6 +23,7 @@ import beep.VmPlugin.VmPluginConfig;
 import beep.VmPlugin.VmPluginErrorCode;
 import beep.VmPlugin.VmPluginInstance;
 import beep.VmSandbox.SipHash24;
+import std.Test;
 
 class VmPluginSandboxTest {
 	static var passed:Int = 0;
@@ -30,27 +31,27 @@ class VmPluginSandboxTest {
 
 	static function check(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label);
 		}
 	}
 
 	static function checkEqInt(actual:Int, expected:Int, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected=" + expected + ", actual=" + actual + ")");
 		}
 	}
 
 	static function checkEqStr(actual:String, expected:String, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected=" + expected + ", actual=" + actual + ")");
 		}
 	}
@@ -1083,7 +1084,9 @@ class VmPluginSandboxTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failed = 0;
 		testMultiInstanceIsolation();
 		testHostCapabilityAllowlist();
 		testFaultIsolationPanicFuelDivZero();
@@ -1097,6 +1100,17 @@ class VmPluginSandboxTest {
 		testMaxCompiledBytesLimits();
 
 		Console.log("VmPluginSandboxTest: passed=" + passed + " failed=" + failed);
+	}
+
+	@:test("VmPluginSandboxTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "VmPluginSandboxTest failures");
+		Test.ok(passed > 0, "VmPluginSandboxTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

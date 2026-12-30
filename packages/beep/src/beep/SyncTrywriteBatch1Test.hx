@@ -29,6 +29,8 @@ import beep.VmMemory.ValidatedVmMemoryConfig;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Batch 1 sync trywrite end-to-end verification harness.
@@ -41,18 +43,9 @@ class SyncTrywriteBatch1Test {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
-	public static function main():Void {
-		var args = Process.args();
-		var emitBirDir:String = "";
-		var i = 0;
-		while (i < args.length) {
-			if (args[i] == "--emit-bir-dir" && i + 1 < args.length) {
-				emitBirDir = args[i + 1];
-				i = i + 2;
-				continue;
-			}
-			i = i + 1;
-		}
+	static function runSuite(emitBirDir:String):Void {
+		passed = 0;
+		failed = 0;
 		if (emitBirDir.length > 0 && !Fs.exists(emitBirDir)) {
 			Fs.makeDirs(emitBirDir);
 		}
@@ -75,6 +68,28 @@ class SyncTrywriteBatch1Test {
 		}
 
 		Console.log("BATCH1 SUMMARY: " + passed + " passed, " + failed + " failed, " + files.length + " total");
+	}
+
+	@:test("SyncTrywriteBatch1Test")
+	public static function testSuite():Void {
+		runSuite("");
+		Test.equals(0, failed, "SyncTrywriteBatch1Test failures");
+		Test.ok(passed > 0, "SyncTrywriteBatch1Test ran checks");
+	}
+
+	public static function main():Void {
+		var args = Process.args();
+		var emitBirDir:String = "";
+		var i = 0;
+		while (i < args.length) {
+			if (args[i] == "--emit-bir-dir" && i + 1 < args.length) {
+				emitBirDir = args[i + 1];
+				i = i + 2;
+				continue;
+			}
+			i = i + 1;
+		}
+		runSuite(emitBirDir);
 		if (failed > 0) {
 			Process.exit(1);
 		}
@@ -663,7 +678,7 @@ class SyncTrywriteBatch1Test {
 		var truncStr = "ERR";
 		switch (VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, l1, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-exec-trunc]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				return;
 			case Ok(res):
@@ -689,7 +704,7 @@ class SyncTrywriteBatch1Test {
 		lTrunc3.pushHeapRef(b3Ref);
 		switch (VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, lTrunc3, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-exec-trunc3]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				return;
 			case Ok(res):
@@ -724,7 +739,7 @@ class SyncTrywriteBatch1Test {
 		var crcStr = "ERR";
 		switch (VmExec.execModuleEx(flatMod, crcFnIdx, cfg, meter, heap, lCrc, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-exec-crc]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				return;
 			case Ok(res):
@@ -781,7 +796,7 @@ class SyncTrywriteBatch1Test {
 		var csumStr = "ERR";
 		switch (VmExec.execModuleEx(flatMod, 1, cfg, meter, heap, lEnc, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-exec-enc]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				return;
 			case Ok(res):
@@ -797,7 +812,7 @@ class SyncTrywriteBatch1Test {
 							lDec.pushHeapRef(bufSlot.lo);
 							switch (VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, lDec, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts)) {
 								case Err(e):
-									failed = failed + 1;
+									failed++;
 									Console.log("FAIL " + fname + " [vm-exec-dec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 									return;
 								case Ok(decRes):
@@ -862,11 +877,11 @@ class SyncTrywriteBatch1Test {
 		var parityStr = "trunc=" + truncStr + ";trunc3=" + trunc3Str + ";crc=" + crcStr + ";rt=" + rtStr + ";csum=" + csumStr;
 		var expectedParity = "trunc=Truncated(0,4);trunc3=Truncated(3,4);crc=2270993156;rt=Ok(3:65:A:1|44:,:2|20013:han:3);csum=BadChecksum";
 		if (parityStr != expectedParity) {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL " + fname + " [vm-assert]: expected parity=" + expectedParity + ", got " + parityStr);
 			return;
 		}
-		passed = passed + 1;
+		passed++;
 		Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parityStr + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 	}
 
@@ -1212,14 +1227,14 @@ class SyncTrywriteBatch1Test {
 		var cfg = switch (VmMemory.validateConfig(VmMemory.defaultConfig())) {
 			case Ok(c): c;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-cfg]: " + e.message);
 				return;
 		};
 		var meter = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig())) {
 			case Ok(m): m;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-meter]: " + e.message);
 				return;
 		};
@@ -1287,7 +1302,7 @@ class SyncTrywriteBatch1Test {
 						valRef = savedV.lo;
 					}
 				case Err(ae):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
 					return;
 			}
@@ -1302,7 +1317,7 @@ class SyncTrywriteBatch1Test {
 						lblRef = savedL.lo;
 					}
 				case Err(ae):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
 					return;
 			}
@@ -1312,12 +1327,12 @@ class SyncTrywriteBatch1Test {
 			var r23 = VmExec.execModuleEx(flatMod, 0, cfg, meter, heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts);
 			switch (r23) {
 				case Err(e):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				case Ok(res):
 					var top = VmExecCtrl.popSaved(res.slots);
 					if (!selectCalled || top == null || top.lo != 77) {
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL " + fname + " [vm-assert]: expected Html.select called and expected pick id");
 						return;
 					}
@@ -1345,7 +1360,7 @@ class SyncTrywriteBatch1Test {
 						var statusZhSlot = evalStaticConstInVm(prog, "STATUS_ZH", cfg, meter, heap, slices, enumRecStore);
 						var priorityJaSlot = evalStaticConstInVm(prog, "PRIORITY", cfg, meter, heap, slices, enumRecStore, "ja");
 						if (statusEnSlot == null || statusJaSlot == null || statusZhSlot == null || priorityJaSlot == null) {
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-const-init]: failed to evaluate module constants in VM");
 							return;
 						}
@@ -1418,12 +1433,12 @@ class SyncTrywriteBatch1Test {
 									if (lt != null && lt.tag == VmMemory.TAG_HEAP_REF) {
 										readHeapString(lt.lo, heap);
 									} else {
-										failed = failed + 1;
+										failed++;
 										Console.log("FAIL " + fname + " [vm-exec-label-ret]: tag=" + (lt != null ? Std.string(lt.tag) : "null") + " lo=" + (lt != null ? Std.string(lt.lo) : "null"));
 										null;
 									}
 								case Err(le):
-									failed = failed + 1;
+									failed++;
 									Console.log("FAIL " + fname + " [vm-exec-label]: " + VmExec.errorCodeName(le.code) + ": " + le.message);
 									null;
 							};
@@ -1437,7 +1452,7 @@ class SyncTrywriteBatch1Test {
 						var zhAKey = (statusNames != null && statusNames.length > 0) ? statusNames[0] : "";
 						var zhASlot = lookupEnumRec(statusZhRef, zhAKey);
 						if (zhASlot == null || zhASlot.tag != VmMemory.TAG_HEAP_REF) {
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-assert-zhA]: missing STATUS_ZH[" + zhAKey + "]");
 							return;
 						}
@@ -1445,14 +1460,14 @@ class SyncTrywriteBatch1Test {
 						var prioNormalKey = (priorityNames != null && priorityNames.length > 1) ? priorityNames[1] : "";
 						var prioJSlot = lookupEnumRec(priorityJaRef, prioNormalKey);
 						if (prioJSlot == null || prioJSlot.tag != VmMemory.TAG_HEAP_REF) {
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-assert-prioJ]: missing PRIORITY.ja[" + prioNormalKey + "]");
 							return;
 						}
 						var rPrioJ = readHeapString(prioJSlot.lo, heap);
 						lblOut = "lblA=" + rLblA + ";lblP=" + rLblP + ";lblR=" + rLblR + ";zhA=" + rZhA + ";prioJ=" + rPrioJ;
 					}
-					passed = passed + 1;
+					passed++;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " htmlSelect=parity parity=" + lblOut + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
@@ -1539,7 +1554,7 @@ class SyncTrywriteBatch1Test {
 			var viewRef = switch (VmExecAgg.execRecordNew(2, [hiddenIdx >= 0 ? hiddenIdx : 0, sortIdx >= 0 ? sortIdx : 1], viewSlots, meter, heap, slices)) {
 				case Ok(_): var vv = VmExecCtrl.popSaved(viewSlots); vv != null ? vv.lo : -1;
 				case Err(ae):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
 					return;
 			};
@@ -1616,12 +1631,12 @@ class SyncTrywriteBatch1Test {
 			var r25 = VmExec.execModuleEx(flatMod, 2, cfg, meter, heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts);
 			switch (r25) {
 				case Err(e):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				case Ok(res):
 					var top = VmExecCtrl.popSaved(res.slots);
 					if (!keysCalled || !mapCalled || top == null || top.tag != VmMemory.TAG_HEAP_REF) {
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL " + fname + " [vm-assert]: expected keys+map called and HtmlTable heap ref, got keys=" + keysCalled + " map=" + mapCalled + " tag=" + (top != null ? Std.string(top.tag) : "null"));
 						return;
 					}
@@ -1654,11 +1669,11 @@ class SyncTrywriteBatch1Test {
 					var r0NameStr = r0Name != null && r0Name.tag == VmMemory.TAG_HEAP_REF ? readHeapString(r0Name.lo, heap) : "";
 					var parity25 = "tier=" + tierNames.join(",") + ";head=" + headLen + ";rows=" + bodyLen + ";r0=" + r0NameStr;
 					if (headLen != renderedHead.length || bodyLen != renderedBodyLen || r0NameStr != "Alice") {
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL " + fname + " [vm-assert-nonempty]: " + parity25);
 						return;
 					}
-					passed = passed + 1;
+					passed++;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity25 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
@@ -1718,14 +1733,14 @@ class SyncTrywriteBatch1Test {
 			switch (locals.pushI32(5)) {
 				case Ok(_):
 				case Err(e):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-args]: " + e.message);
 					return;
 			}
 			var r31 = VmExec.execModuleEx(flatMod, 0, cfg, meter, heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts);
 			switch (r31) {
 				case Err(e):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				case Ok(_):
 					var expected = [0, 1, 3, 6, 10];
@@ -1740,7 +1755,7 @@ class SyncTrywriteBatch1Test {
 						}
 					}
 					if (!ok) {
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL " + fname + " [vm-assert]: expected [0,1,3,6,10], got len=" + pushed.length);
 						return;
 					}
@@ -1749,7 +1764,7 @@ class SyncTrywriteBatch1Test {
 					var meter10k = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(5000000))) {
 						case Ok(m): m;
 						case Err(e):
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-meter-10k]: " + e.message);
 							return;
 					};
@@ -1774,24 +1789,24 @@ class SyncTrywriteBatch1Test {
 					switch (locals10k.pushI32(10000)) {
 						case Ok(_):
 						case Err(e):
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-args-10k]: " + e.message);
 							return;
 					}
 					switch (VmExec.execModuleEx(flatMod, 0, cfg, meter10k, heap10k, locals10k, null, null, slices10k, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts10k)) {
 						case Err(e):
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-exec-10k]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 							return;
 						case Ok(_):
 							if (pushed10k.length != 10000 || pushed10k[4999] != 17500 || pushed10k[9999] != 35000) {
-								failed = failed + 1;
+								failed++;
 								Console.log("FAIL " + fname + " [vm-assert-10k]: len=" + pushed10k.length + " mid=" + (pushed10k.length > 4999 ? Std.string(pushed10k[4999]) : "NA") + " last=" + (pushed10k.length > 0 ? Std.string(pushed10k[pushed10k.length - 1]) : "NA"));
 								return;
 							}
 					}
 					var parity31 = "[" + pushed.join(",") + "];n=" + pushed10k.length + ";mid=" + pushed10k[4999] + ";last=" + pushed10k[9999];
-					passed = passed + 1;
+					passed++;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity31 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
@@ -1930,11 +1945,11 @@ class SyncTrywriteBatch1Test {
 			var parity30 = "neg=" + negS + ";pos=" + posS + ";hu=" + huS + ";he1=" + he1S + ";he2=" + he2S + ";fl=" + flS + ";ce=" + ceS + ";dn=" + dnS + ";up=" + upS;
 			var exp30 = "neg=Err(NegativeQty);pos=Ok(36.00);hu=Ok(3.02);he1=1.00;he2=1.02;fl=-1.01;ce=1.01;dn=-1.00;up=-1.01";
 			if (parity30 != exp30) {
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-assert]: expected parity=" + exp30 + ", got " + parity30);
 				return;
 			}
-			passed = passed + 1;
+			passed++;
 			Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity30 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			return;
 		}
@@ -2221,11 +2236,11 @@ class SyncTrywriteBatch1Test {
 			var parity32 = "ok=" + okStr + ";bad=" + badStr + ";sum=" + sumStr + ";empty=" + emptyStr + ";all=" + allStr;
 			var exp32 = "ok=Ok(42);bad=Err(BadInt:abc);sum=Ok(42);empty=Err(Empty);all=[Ok(10),Err(BadInt:bad),Ok(32)]";
 			if (parity32 != exp32) {
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-assert]: expected parity=" + exp32 + ", got " + parity32);
 				return;
 			}
-			passed = passed + 1;
+			passed++;
 			Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity32 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			return;
 		}
@@ -2268,7 +2283,7 @@ class SyncTrywriteBatch1Test {
 						moneyRef = savedM.lo;
 					}
 				case Err(ae):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
 					return;
 			}
@@ -2282,7 +2297,7 @@ class SyncTrywriteBatch1Test {
 						wireRef = savedW.lo;
 					}
 				case Err(ae):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-args]: " + ae.message);
 					return;
 			}
@@ -2291,7 +2306,7 @@ class SyncTrywriteBatch1Test {
 			var r36 = VmExec.execModuleEx(flatMod, enc36Idx, cfg, meter, heap, locals, null, null, slices, VmMemory.MAX_FRAME_BYTES, null, 0, null, null, hosts);
 			switch (r36) {
 				case Err(e):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 				case Ok(res):
 					var top = VmExecCtrl.popSaved(res.slots);
@@ -2310,7 +2325,7 @@ class SyncTrywriteBatch1Test {
 						}
 					}
 					if (top == null || encodedLen != 8 || encodedB0 != 85 || encodedB3 != 58) {
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL " + fname + " [vm-assert]: expected encodeCompact to return USD:9.99 (len=8,b0=85,b3=58), got len=" + encodedLen + ",b0=" + encodedB0 + ",b3=" + encodedB3);
 						return;
 					}
@@ -2337,18 +2352,18 @@ class SyncTrywriteBatch1Test {
 								fmtOut = readHeapString(ft.lo, heap);
 							}
 						case Err(fe):
-							failed = failed + 1;
+							failed++;
 							Console.log("FAIL " + fname + " [vm-exec-fmt]: " + VmExec.errorCodeName(fe.code) + ": " + fe.message);
 							return;
 					}
 					var parity36 = "len=" + encodedLen + ";b0=" + encodedB0 + ";b3=" + encodedB3 + ";fmt=" + fmtOut;
 					var exp36 = "len=8;b0=85;b3=58;fmt=$9.99 USD";
 					if (parity36 != exp36) {
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL " + fname + " [vm-assert]: expected " + exp36 + ", got " + parity36);
 						return;
 					}
-					passed = passed + 1;
+					passed++;
 					Console.log("PASS " + fname + " [bir+bbc+vmExec+assert]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " parity=" + parity36 + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			}
 			return;
@@ -2357,21 +2372,21 @@ class SyncTrywriteBatch1Test {
 		var execRes = VmExec.execModule(flatMod, 0, cfg, meter, heap);
 		switch (execRes) {
 			case Ok(_):
-				passed = passed + 1;
+				passed++;
 				Console.log("PASS " + fname + " [bir+bbc+vmExec]: decls=" + bbcMod.decls.length + " fns=" + flatMod.functions.length + " bytes=" + bbcBytesLen + " executeTypeFns=false");
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-exec]: " + VmExec.errorCodeName(e.code) + ": " + e.message);
 		}
 	}
 
 	static function runOne(fname:String, emitBirDir:String):Void {
-		var path = "packages/beep/trywrites/" + fname;
+		var path = BeepTestPaths.resolveRepoPath("packages/beep/trywrites/" + fname);
 		var stem = stemOf(fname);
 		var src = switch (Fs.readText(path)) {
 			case Ok(t): t;
 			case Err(_):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [read]: failed to read file");
 				return;
 		};
@@ -2379,7 +2394,7 @@ class SyncTrywriteBatch1Test {
 		var tokens = switch (Lexer.tokenize(path, src)) {
 			case Ok(ts): ts;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [lex]: " + e.span.line + ":" + e.span.col + " " + e.message);
 				return;
 		};
@@ -2387,7 +2402,7 @@ class SyncTrywriteBatch1Test {
 		var mod:ModuleDecl = switch (Parser.parse(tokens, path)) {
 			case Ok(m): m;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [parse]: " + e.span.line + ":" + e.span.col + " " + e.message);
 				return;
 		};
@@ -2456,7 +2471,7 @@ class SyncTrywriteBatch1Test {
 		var syms = switch (TyperSymbols.build(inputs)) {
 			case Ok(s): s;
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				var msg = errs.length > 0 ? errs[0].message : "symbol error";
 				Console.log("FAIL " + fname + " [symbols]: " + msg);
 				return;
@@ -2465,7 +2480,7 @@ class SyncTrywriteBatch1Test {
 		var typed = switch (Typer.typeCheck(syms)) {
 			case Ok(t): t;
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				var msg = errs.length > 0 ? Typer.formatError(errs[0]) : "type error";
 				Console.log("FAIL " + fname + " [typer]: " + msg);
 				return;
@@ -2474,7 +2489,7 @@ class SyncTrywriteBatch1Test {
 		var prog:IrProgram = switch (TyperLowerSync.lowerProgram(syms, typed)) {
 			case Ok(p): p;
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				var msg = errs.length > 0 ? errs[0].message : "lower error";
 				Console.log("FAIL " + fname + " [lower]: " + msg);
 				return;
@@ -2483,7 +2498,7 @@ class SyncTrywriteBatch1Test {
 		switch (BirVerify.verifyProgram(prog)) {
 			case Ok(_):
 			case Err(msg):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [bir-verify]: " + msg);
 				return;
 		}
@@ -2494,7 +2509,7 @@ class SyncTrywriteBatch1Test {
 			switch (Fs.writeText(outPath, jsonl)) {
 				case Ok(_):
 				case Err(_):
-					failed = failed + 1;
+					failed++;
 					Console.log("FAIL " + fname + " [emit-bir]: failed to write " + outPath);
 					return;
 			}
@@ -2503,7 +2518,7 @@ class SyncTrywriteBatch1Test {
 		var bbcOut = switch (BirToBbc.emit(prog, {includeSmap: true})) {
 			case Ok(b): b;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [bir-to-bbc]: " + e.message);
 				return;
 		};
@@ -2511,13 +2526,13 @@ class SyncTrywriteBatch1Test {
 		var bbcDecoded = switch (BbcReader.decode(bbcOut.bytes)) {
 			case Ok(m): m;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [bbc-read]: [" + e.code + "] " + e.message);
 				return;
 		};
 
 		if (bbcDecoded.executeTypeFns) {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL " + fname + " [bbc-security]: executeTypeFns must be false");
 			return;
 		}
@@ -2525,7 +2540,7 @@ class SyncTrywriteBatch1Test {
 		var bbcMod = switch (BbcReader.read(bbcOut.bytes)) {
 			case Ok(m): m;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [bbc-read]: [" + e.code + "] " + e.message);
 				return;
 		};
@@ -2533,14 +2548,14 @@ class SyncTrywriteBatch1Test {
 		var flatMod = switch (VmLower.lowerModule(bbcDecoded, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
 			case Ok(fm): fm;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL " + fname + " [vm-lower]: " + e.message);
 				return;
 		};
 
 		var fnCount = flatMod.functions.length;
 		if (fnCount == 0) {
-			passed = passed + 1;
+			passed++;
 			Console.log("PASS " + fname + " [bir+bbc+vmLower]: decls=" + bbcMod.decls.length + " fns=0 bytes=" + bbcOut.bytes.length + " executeTypeFns=false");
 			return;
 		}

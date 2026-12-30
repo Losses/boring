@@ -19,6 +19,7 @@ import beep.Typer.TypedProgram;
 import beep.TyperMono;
 import beep.TyperNumerics;
 import beep.TyperTraits.VTableLayout;
+import std.Test;
 
 /**
  * Standalone assertion suite for Beep monomorphization (RM-17a):
@@ -33,10 +34,10 @@ class TyperMonoAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -408,7 +409,7 @@ class TyperMonoAssertTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testGenericFunctionsAndDedup();
@@ -418,6 +419,17 @@ class TyperMonoAssertTest {
 		testArityAndUnresolvedErrors();
 		testCollectFromTypedProgram();
 		Console.log("TyperMonoAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperMonoAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperMonoAssertTest failures");
+		Test.ok(passed > 0, "TyperMonoAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

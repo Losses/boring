@@ -45,6 +45,8 @@ import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
 import haxe.io.Bytes;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Positive and negative end-to-end tests for BirToBbc (bir.IrProgram -> .bbc).
@@ -55,9 +57,9 @@ class BirToBbcAssertTest {
 
 	static function assertTrue(name:String, cond:Bool, detail:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + name + " (" + detail + ")");
 		}
 	}
@@ -86,7 +88,7 @@ class BirToBbcAssertTest {
 		switch (lexRes) {
 			case Ok(t): tokens = t;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: lex " + modName + ": " + e.message);
 				return null;
 		}
@@ -97,7 +99,7 @@ class BirToBbcAssertTest {
 		switch (parseRes) {
 			case Ok(m): mod = m;
 			case Err(e):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: parse " + modName + ": " + e.message);
 				return null;
 		}
@@ -125,7 +127,7 @@ class BirToBbcAssertTest {
 		switch (symRes) {
 			case Ok(s): syms = s;
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: symbols " + modName + ": " + (errs.length > 0 ? errs[0].message : "err"));
 				return null;
 		}
@@ -136,7 +138,7 @@ class BirToBbcAssertTest {
 		switch (tyRes) {
 			case Ok(tp): typed = tp;
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: typer " + modName + ": " + (errs.length > 0 ? Typer.formatError(errs[0]) : "err"));
 				return null;
 		}
@@ -150,7 +152,7 @@ class BirToBbcAssertTest {
 		switch (lowRes) {
 			case Ok(prog): return prog;
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: lower " + modName + ": " + (errs.length > 0 ? TyperLowerSync.formatError(errs[0]) : "err"));
 				return null;
 		}
@@ -529,7 +531,8 @@ pub fn switch_val(x: Int) -> Int {
 
 	static function testTrywriteFile(relPath:String, modName:String):Void {
 		var src = "";
-		switch (Fs.readText(relPath)) {
+		var resolvedPath = BeepTestPaths.resolveRepoPath(relPath);
+		switch (Fs.readText(resolvedPath)) {
 			case Ok(text): src = text;
 			case Err(_):
 				assertTrue("trywrite " + modName + " read", false, "cannot read " + relPath);
@@ -540,7 +543,8 @@ pub fn switch_val(x: Int) -> Int {
 
 	static function expectTrywriteError(relPath:String, modName:String, expectedCode:String):Void {
 		var src = "";
-		switch (Fs.readText(relPath)) {
+		var resolvedPath = BeepTestPaths.resolveRepoPath(relPath);
+		switch (Fs.readText(resolvedPath)) {
 			case Ok(text): src = text;
 			case Err(_):
 				assertTrue("trywrite " + modName + " read", false, "cannot read " + relPath);
@@ -2629,8 +2633,9 @@ pub fn mutate(start: Int) -> Int {
 			}
 			i = i + 1;
 		}
-		if (Fs.exists("out/beep/crypto.bir.jsonl")) {
-			return "out/beep/crypto.bir.jsonl";
+		var repoCrypto = BeepTestPaths.resolveRepoPath("out/beep/crypto.bir.jsonl");
+		if (Fs.exists(repoCrypto)) {
+			return repoCrypto;
 		}
 		return "/tmp/w6e_run/crypto.bir.jsonl";
 	}
@@ -3171,7 +3176,9 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failed = 0;
 		testPositiveCases();
 		testVmExecution();
 		testRm22ThisAndReceiverCalls();
@@ -3189,6 +3196,17 @@ pub fn mutate(start: Int) -> Int {
 		testNegativeCases();
 		testWu22IsolationAndDigests();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");
+	}
+
+	@:test("BirToBbcAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "BirToBbcAssertTest failures");
+		Test.ok(passed > 0, "BirToBbcAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

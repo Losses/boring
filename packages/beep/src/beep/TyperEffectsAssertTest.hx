@@ -8,6 +8,7 @@ import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperEffects;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperEffects (WU-13):
@@ -25,10 +26,10 @@ class TyperEffectsAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -713,7 +714,7 @@ class TyperEffectsAssertTest {
 		assertTrue(ok, "TypedProgram.arithSemantics records Int OpAdd and UNeg as ASPanic and skips Float");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testArithSemanticsClassification();
@@ -732,6 +733,17 @@ class TyperEffectsAssertTest {
 		testDeferredBTVarPropagationRejected();
 		testTypedProgramArithSemanticsRecorded();
 		Console.log("TyperEffectsAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperEffectsAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperEffectsAssertTest failures");
+		Test.ok(passed > 0, "TyperEffectsAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

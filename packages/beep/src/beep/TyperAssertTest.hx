@@ -11,6 +11,7 @@ import beep.TyperTraits.VTableLayout;
 import beep.TyperNumerics;
 import beep.TypeVm;
 import beep.TypeVmBridge.ComptimeEvalCache;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for Typer (WU-10):
@@ -28,10 +29,10 @@ class TyperAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -259,18 +260,18 @@ class TyperAssertTest {
 		var symRes = TyperSymbols.build(inputs);
 		switch (symRes) {
 			case Err(se):
-				failures = failures + 1;
+				failures++;
 				Console.log("ASSERT FAIL: " + label + " (unexpected symbol error: " + (se.length > 0 ? TyperSymbols.formatError(se[0]) : "unknown") + ")");
 			case Ok(syms):
 				switch (Typer.typeCheck(syms)) {
 					case Ok(_):
-						failures = failures + 1;
+						failures++;
 						Console.log("ASSERT FAIL: " + label + " (expected " + Typer.errorKindName(want) + ", got Ok)");
 					case Err(errs):
 						if (hasErr(errs, want) && !hasErr(errs, forbid) && errs.length == 1) {
-							passed = passed + 1;
+							passed++;
 						} else {
-							failures = failures + 1;
+							failures++;
 							var summary = errs.length > 0 ? Typer.formatError(errs[0]) : "none";
 							Console.log("ASSERT FAIL: " + label + " (expected sole " + Typer.errorKindName(want) + ", not " + Typer.errorKindName(forbid) + ", count=" + errs.length + ", first=" + summary + ")");
 						}
@@ -292,16 +293,16 @@ class TyperAssertTest {
 		var symRes = TyperSymbols.build(inputs);
 		switch (symRes) {
 			case Err(se):
-				failures = failures + 1;
+				failures++;
 				Console.log("ASSERT FAIL: " + label + " (symbol error: " + (se.length > 0 ? TyperSymbols.formatError(se[0]) : "unknown") + ")");
 				return null;
 			case Ok(syms):
 				switch (Typer.typeCheck(syms)) {
 					case Ok(prog):
-						passed = passed + 1;
+						passed++;
 						return prog;
 					case Err(errs):
-						failures = failures + 1;
+						failures++;
 						Console.log("ASSERT FAIL: " + label + " (type error: " + (errs.length > 0 ? Typer.formatError(errs[0]) : "unknown") + ")");
 						return null;
 				}
@@ -312,12 +313,12 @@ class TyperAssertTest {
 		var symRes = TyperSymbols.build(inputs);
 		switch (symRes) {
 			case Err(se):
-				failures = failures + 1;
+				failures++;
 				Console.log("ASSERT FAIL: " + label + " (unexpected symbol error: " + (se.length > 0 ? TyperSymbols.formatError(se[0]) : "unknown") + ")");
 			case Ok(syms):
 				switch (Typer.typeCheck(syms)) {
 					case Ok(_):
-						failures = failures + 1;
+						failures++;
 						Console.log("ASSERT FAIL: " + label + " (expected " + Typer.errorKindName(kind) + ", got Ok)");
 					case Err(errs):
 						assertTrue(hasErr(errs, kind), label + " (got " + (errs.length > 0 ? Typer.formatError(errs[0]) : "none") + ")");
@@ -1298,7 +1299,7 @@ class TyperAssertTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testPositiveCases();
@@ -1306,6 +1307,17 @@ class TyperAssertTest {
 		testRm12AliasExpansion();
 		testRm15bUnionAndLiteralTypes();
 		Console.log("TyperAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperAssertTest failures");
+		Test.ok(passed > 0, "TyperAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

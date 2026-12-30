@@ -32,6 +32,8 @@ import beep.VmMemory.VmL1Slots;
 import beep.VmPlugin;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Batch 2 sync trywrite end-to-end verification harness (WU-50).
@@ -50,18 +52,9 @@ class SyncTrywriteBatch2Test {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
-	public static function main():Void {
-		var args = Process.args();
-		var emitBirDir:String = "";
-		var i = 0;
-		while (i < args.length) {
-			if (args[i] == "--emit-bir-dir" && i + 1 < args.length) {
-				emitBirDir = args[i + 1];
-				i = i + 2;
-				continue;
-			}
-			i = i + 1;
-		}
+	static function runSuite(emitBirDir:String):Void {
+		passed = 0;
+		failed = 0;
 		if (emitBirDir.length > 0 && !Fs.exists(emitBirDir)) {
 			Fs.makeDirs(emitBirDir);
 		}
@@ -88,6 +81,28 @@ class SyncTrywriteBatch2Test {
 
 		var total = passed + failed;
 		Console.log("BATCH2 SUMMARY: " + passed + " passed, " + failed + " failed, " + total + " total");
+	}
+
+	@:test("SyncTrywriteBatch2Test")
+	public static function testSuite():Void {
+		runSuite("");
+		Test.equals(0, failed, "SyncTrywriteBatch2Test failures");
+		Test.ok(passed > 0, "SyncTrywriteBatch2Test ran checks");
+	}
+
+	public static function main():Void {
+		var args = Process.args();
+		var emitBirDir:String = "";
+		var i = 0;
+		while (i < args.length) {
+			if (args[i] == "--emit-bir-dir" && i + 1 < args.length) {
+				emitBirDir = args[i + 1];
+				i = i + 2;
+				continue;
+			}
+			i = i + 1;
+		}
+		runSuite(emitBirDir);
 		if (failed > 0) {
 			Process.exit(1);
 		}
@@ -241,10 +256,10 @@ class SyncTrywriteBatch2Test {
 			}
 		}
 		if (ok) {
-			passed = passed + 1;
+			passed++;
 			Console.log("PASS NEG_43 Decimal128(OBJ_DECIMAL128, canonical eq, 0.1+0.2, 34-digit overflow trap, -Int32.min trap)");
 		} else {
-			failed = failed + 1;
+			failed++;
 		}
 	}
 
@@ -367,21 +382,21 @@ class SyncTrywriteBatch2Test {
 				}
 		}
 		if (ok) {
-			passed = passed + 1;
+			passed++;
 			Console.log("PASS NEG_47 PluginSandbox(tampered SHA-256 reject, executeTypeFns=false, untrusted CAP_PURE_HOST reject)");
 		} else {
-			failed = failed + 1;
+			failed++;
 		}
 	}
 
 	static function runOne(fname:String, emitBirDir:String):Void {
-		var path = "packages/beep/trywrites/" + fname;
+		var path = BeepTestPaths.resolveRepoPath("packages/beep/trywrites/" + fname);
 		var stem = stemOf(fname);
 		var source = switch (Fs.readText(path)) {
 			case Ok(s): s;
 			case Err(e):
 				Console.log("FAIL " + fname + " [Fs.readText]: " + e);
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 
@@ -389,14 +404,14 @@ class SyncTrywriteBatch2Test {
 			case Ok(t): t;
 			case Err(e):
 				Console.log("FAIL " + fname + " [lex]: " + e.span.line + ":" + e.span.col + " " + e.message);
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var parsed:ModuleDecl = switch (Parser.parse(tokens, path)) {
 			case Ok(m): m;
 			case Err(e):
 				Console.log("FAIL " + fname + " [parse]: " + e.span.line + ":" + e.span.col + " " + e.message);
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var modName = "tw_" + StringTools.replace(stem, "-", "_");
@@ -417,28 +432,28 @@ class SyncTrywriteBatch2Test {
 			case Ok(s): s;
 			case Err(errs):
 				Console.log("FAIL " + fname + " [symbols]: " + (errs.length > 0 ? errs[0].message : "unknown"));
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var typed = switch (Typer.typeCheck(syms)) {
 			case Ok(t): t;
 			case Err(errs):
 				Console.log("FAIL " + fname + " [typer]: " + (errs.length > 0 ? Typer.formatError(errs[0]) : "unknown"));
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var irProg:IrProgram = switch (TyperLowerSync.lowerProgram(syms, typed)) {
 			case Ok(p): p;
 			case Err(errs):
 				Console.log("FAIL " + fname + " [lower]: " + (errs.length > 0 ? errs[0].message : "unknown"));
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		switch (BirVerify.verifyProgram(irProg)) {
 			case Ok(_):
 			case Err(ve):
 				Console.log("FAIL " + fname + " [BirVerify]: " + ve);
-				failed = failed + 1;
+				failed++;
 				return;
 		}
 		if (emitBirDir.length > 0) {
@@ -447,7 +462,7 @@ class SyncTrywriteBatch2Test {
 				case Ok(_):
 				case Err(we):
 					Console.log("FAIL " + fname + " [Fs.writeText]: " + we);
-					failed = failed + 1;
+					failed++;
 					return;
 			}
 		}
@@ -455,30 +470,30 @@ class SyncTrywriteBatch2Test {
 			case Ok(b): b;
 			case Err(be):
 				Console.log("FAIL " + fname + " [BirToBbc]: " + be.code + ": " + be.message + " @" + be.line + ":" + be.col);
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var bbcMod = switch (BbcReader.decode(bbcRes.bytes)) {
 			case Ok(m): m;
 			case Err(re):
 				Console.log("FAIL " + fname + " [BbcReader]: " + re.code + ": " + re.message);
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var flatMod = switch (VmLower.lowerModule(bbcMod)) {
 			case Ok(fm): fm;
 			case Err(le):
 				Console.log("FAIL " + fname + " [VmLower]: " + le.code + ": " + le.message);
-				failed = failed + 1;
+				failed++;
 				return;
 		};
 		var vmOk = runVmDriver(fname, flatMod, bbcMod.poolStrings);
 		if (!vmOk) {
-			failed = failed + 1;
+			failed++;
 			return;
 		}
 		Console.log("PASS " + fname + " [compile+bbc+lower+vm] fns=" + flatMod.functions.length + " bbcBytes=" + bbcRes.bytes.length);
-		passed = passed + 1;
+		passed++;
 	}
 
 	static function findFnIdx(flatMod:beep.VmLower.FlatModule, suffix:String):Int {

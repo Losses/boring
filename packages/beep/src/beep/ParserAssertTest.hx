@@ -7,6 +7,8 @@ import std.Result;
 import beep.Ast;
 import beep.Lexer;
 import beep.Parser;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * AST assertion and negative-test suite for Beep Parser (pure Boring).
@@ -448,9 +450,16 @@ class ParserAssertTest {
 		}
 	}
 
-	public static function main():Void {
-		var args = Process.args();
-		var dir = args.length > 0 ? args[0] : "packages/beep/trywrites";
+	static function runSuite(dir:String):Void {
+		failures = 0;
+		flowBlocks = 0;
+		cancelFlows = 0;
+		spawns = 0;
+		joins = 0;
+		uses01To06 = 0;
+		totalUses = 0;
+		totalStateFields = 0;
+		
 		var entries:Array<String> = [];
 		switch (Fs.readDir(dir)) {
 			case Ok(list): entries = list;
@@ -522,7 +531,19 @@ class ParserAssertTest {
 			+ " ESpawn=" + spawns
 			+ " EJoin=" + joins
 			+ " failures=" + failures);
+	}
 
+	@:test("ParserAssertTest")
+	public static function testSuite():Void {
+		runSuite(BeepTestPaths.resolveRepoPath("packages/beep/trywrites"));
+		Test.equals(0, failures, "ParserAssertTest failures");
+		Test.ok(passed > 0, "ParserAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		var args = Process.args();
+		var dir = args.length > 0 ? args[0] : BeepTestPaths.resolveRepoPath("packages/beep/trywrites");
+		runSuite(dir);
 		if (failures > 0) {
 			Process.exit(1);
 		}

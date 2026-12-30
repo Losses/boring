@@ -6,6 +6,7 @@ import std.Result;
 import beep.VmMemory;
 import beep.VmSlabHeap;
 import beep.VmArena;
+import std.Test;
 
 /**
  * Positive and negative assertion suite for Track E WU-26:
@@ -19,17 +20,17 @@ class VmArenaTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
 	static function expectErr<T>(res:Result<T, ArenaError>, expected:ArenaErrorCode, label:String):Void {
 		var _x:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("NEG FAIL [UNEXPECTED OK]: " + label);
 				0;
 			case Err(e):
@@ -44,7 +45,7 @@ class VmArenaTest {
 			case Ok(vcfg):
 				new VmSlabHeap(new VmPagedMemory(vcfg));
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL makeSlab: " + VmMemory.errorCodeName(e.code));
 				null;
 		};
@@ -53,10 +54,10 @@ class VmArenaTest {
 	static function mustCreateTable(cfg:VmArenaConfig, ?slab:VmSlabHeap):Null<VmArenaTable> {
 		return switch (VmArenaTable.create(cfg, slab)) {
 			case Ok(t):
-				passed = passed + 1;
+				passed++;
 				t;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL createTable: " + VmArena.errorCodeName(e.code) + " " + e.message);
 				null;
 		};
@@ -65,10 +66,10 @@ class VmArenaTest {
 	static function mustCreateArena(table:VmArenaTable, label:String, maxSlotsOverride:Int = -1):Int {
 		return switch (table.createArena(maxSlotsOverride)) {
 			case Ok(id):
-				passed = passed + 1;
+				passed++;
 				id;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL createArena " + label + ": " + VmArena.errorCodeName(e.code) + " " + e.message);
 				-1;
 		};
@@ -77,10 +78,10 @@ class VmArenaTest {
 	static function mustAllocSlot(table:VmArenaTable, arenaId:Int, tag:Int, lo:Int, hi:Int, label:String):VmArenaHandle {
 		return switch (table.allocSlot(arenaId, tag, lo, hi)) {
 			case Ok(h):
-				passed = passed + 1;
+				passed++;
 				h;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL allocSlot " + label + ": " + VmArena.errorCodeName(e.code) + " " + e.message);
 				VmArena.nullHandle();
 		};
@@ -113,14 +114,14 @@ class VmArenaTest {
 			case Ok(v):
 				assertTrue(v.tag == VmMemory.TAG_I32 && v.lo == 42 && v.hi == 0, "getSlot h1 matches");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getSlot h1: " + VmArena.errorCodeName(e.code));
 		};
 
 		switch (table.setSlot(h1, VmMemory.TAG_I32, 99, 7)) {
 			case Ok(ok): assertTrue(ok, "setSlot h1 ok");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL setSlot h1: " + VmArena.errorCodeName(e.code));
 		};
 
@@ -128,14 +129,14 @@ class VmArenaTest {
 			case Ok(v):
 				assertTrue(v.tag == VmMemory.TAG_I32 && v.lo == 99 && v.hi == 7, "getSlot h1 updated");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getSlot h1 updated: " + VmArena.errorCodeName(e.code));
 		};
 
 		switch (table.freeSlot(h1)) {
 			case Ok(ok): assertTrue(ok, "freeSlot h1 ok");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL freeSlot h1: " + VmArena.errorCodeName(e.code));
 		};
 		assertTrue(!table.isLiveHandle(h1), "h1 is dead after freeSlot");
@@ -144,7 +145,7 @@ class VmArenaTest {
 		switch (table.dropArena(a0)) {
 			case Ok(freed): assertTrue(freed == 1, "dropArena frees 1 remaining occupied slot");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL dropArena a0: " + VmArena.errorCodeName(e.code));
 		};
 		assertTrue(table.liveArenaCount() == 0, "liveArenaCount is 0 after drop");
@@ -160,9 +161,9 @@ class VmArenaTest {
 		var h1 = mustAllocSlot(table, a0, VmMemory.TAG_I32, 11, 0, "h1");
 
 		switch (table.freeSlot(h1)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL freeSlot h1: " + VmArena.errorCodeName(e.code));
 		};
 
@@ -182,7 +183,7 @@ class VmArenaTest {
 		switch (table.dropArena(a0)) {
 			case Ok(freed): assertTrue(freed == 1, "dropArena freed 1 slot");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL dropArena a0: " + VmArena.errorCodeName(e.code));
 		};
 		expectErr(table.getSlot(h1Reused), ARENA_STALE_HANDLE, "handle rejected after dropArena");
@@ -207,9 +208,9 @@ class VmArenaTest {
 		var a0 = mustCreateArena(table, "a0");
 		var h0 = mustAllocSlot(table, a0, VmMemory.TAG_I32, 1, 0, "h0");
 		switch (table.setSlotGenForTest(h0, VmArena.MAX_GEN)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL setSlotGenForTest: " + VmArena.errorCodeName(e.code));
 		};
 		var h0Max:VmArenaHandle = {
@@ -222,9 +223,9 @@ class VmArenaTest {
 
 		// Freeing slot at MAX_GEN must tombstone/retire it permanently (never wrap to 1)
 		switch (table.freeSlot(h0Max)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL freeSlot MAX_GEN: " + VmArena.errorCodeName(e.code));
 		};
 		assertTrue(!table.isLiveHandle(h0Max), "retired slot is no longer live");
@@ -243,15 +244,15 @@ class VmArenaTest {
 		if (aTable == null) return;
 		var ar = mustCreateArena(aTable, "ar");
 		switch (aTable.setArenaGenForTest(ar, VmArena.MAX_GEN)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL setArenaGenForTest: " + VmArena.errorCodeName(e.code));
 		};
 		switch (aTable.dropArena(ar)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL dropArena MAX_GEN: " + VmArena.errorCodeName(e.code));
 		};
 		assertTrue(aTable.retiredArenas == 1, "arena at MAX_GEN is permanently retired");
@@ -267,14 +268,14 @@ class VmArenaTest {
 		var objA = switch (slab.alloc(VmSlabHeap.OBJ_RECORD, 16, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL slab.alloc objA: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
 		var objB = switch (slab.alloc(VmSlabHeap.OBJ_RECORD, 16, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL slab.alloc objB: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
@@ -285,35 +286,35 @@ class VmArenaTest {
 		switch (slab.getRefCount(objA)) {
 			case Ok(rc): assertTrue(rc == 2, "allocSlot with L2 HeapRef increments RC to 2");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getRefCount objA: " + VmSlabHeap.errorCodeName(e.code));
 		};
 
 		// Self-overwrite preserves RC == 2
 		switch (table.setSlot(hA, VmMemory.TAG_HEAP_REF, objA, 0)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL self setSlot hA: " + VmArena.errorCodeName(e.code));
 		};
 		switch (slab.getRefCount(objA)) {
 			case Ok(rc): assertTrue(rc == 2, "self setSlot keeps RC == 2");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getRefCount objA self: " + VmSlabHeap.errorCodeName(e.code));
 		};
 
 		// Overwrite with scalar decrements RC back to 1
 		switch (table.setSlot(hA, VmMemory.TAG_I32, 123, 0)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL overwrite hA with i32: " + VmArena.errorCodeName(e.code));
 		};
 		switch (slab.getRefCount(objA)) {
 			case Ok(rc): assertTrue(rc == 1, "overwriting L2 slot with scalar decrements RC to 1");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getRefCount objA after overwrite: " + VmSlabHeap.errorCodeName(e.code));
 		};
 
@@ -322,19 +323,19 @@ class VmArenaTest {
 		switch (slab.decRef(objB)) {
 			case Ok(freedCount): assertTrue(freedCount == 0, "caller decRef objB frees 0 objects (L3 still owns ref)");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL caller decRef objB: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		switch (slab.getRefCount(objB)) {
 			case Ok(rc): assertTrue(rc == 1, "caller decRef leaves RC 1 owned by L3 arena");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getRefCount objB: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		switch (table.freeSlot(hB)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL freeSlot hB: " + VmArena.errorCodeName(e.code));
 		};
 		assertTrue(slab.liveObjects == 1, "freeSlot on L3 slot releases owned L2 objB (liveObjects == 1)");
@@ -344,20 +345,20 @@ class VmArenaTest {
 		switch (slab.decRef(objA)) {
 			case Ok(freedCount): assertTrue(freedCount == 0, "caller decRef objA frees 0 objects (L3 still owns ref)");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL caller decRef objA: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		switch (slab.getRefCount(objA)) {
 			case Ok(rc): assertTrue(rc == 1, "caller decRef objA leaves RC 1 owned by L3 arena");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL getRefCount objA: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		// Hard No-L3-in-L2 enforcement check using live objC
 		var objC = switch (slab.alloc(VmSlabHeap.OBJ_RECORD, 16, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL slab.alloc objC: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
@@ -374,13 +375,13 @@ class VmArenaTest {
 		switch (VmArena.writeL2SlotChecked(slab, objC, 0, VmMemory.TAG_I32, 777, 0)) {
 			case Ok(ok): assertTrue(ok, "writeL2SlotChecked allows L1 scalar in L2 object");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL writeL2SlotChecked scalar: " + VmArena.errorCodeName(e.code));
 		};
 		switch (slab.readPayloadI32LE(objC, 4)) {
 			case Ok(v): assertTrue(v == 777, "L2 payload readback matches 777");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL readPayloadI32LE objC: " + VmSlabHeap.errorCodeName(e.code));
 		};
 
@@ -388,7 +389,7 @@ class VmArenaTest {
 		switch (table.dropArena(a0)) {
 			case Ok(freed): assertTrue(freed == 2, "dropArena freed hA and hA2");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL dropArena a0: " + VmArena.errorCodeName(e.code));
 		};
 		assertTrue(slab.liveObjects == 1, "dropArena released L2 objA leaving only objC");
@@ -409,20 +410,20 @@ class VmArenaTest {
 		var objSmall = switch (slab.alloc(VmSlabHeap.OBJ_RECORD, 8, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL slab.alloc objSmall: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
 		switch (slab.writePayloadI32LE(objSmall, 0, 0x11223344)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL writePayloadI32LE sentinel0: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		switch (slab.writePayloadI32LE(objSmall, 4, 0x55667788)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL writePayloadI32LE sentinel1: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		expectErr(
@@ -433,13 +434,13 @@ class VmArenaTest {
 		switch (slab.readPayloadI32LE(objSmall, 0)) {
 			case Ok(v): assertTrue(v == 0x11223344, "writeL2SlotChecked OOB leaves offset 0..3 unchanged");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL readPayloadI32LE sentinel0: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		switch (slab.readPayloadI32LE(objSmall, 4)) {
 			case Ok(v): assertTrue(v == 0x55667788, "writeL2SlotChecked OOB leaves offset 4..7 unchanged");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL readPayloadI32LE sentinel1: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		var _ds = slab.decRef(objSmall);
@@ -451,14 +452,14 @@ class VmArenaTest {
 		var objBad = switch (slab.alloc(VmSlabHeap.OBJ_RECORD, 16, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL slab.alloc objBad: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
 		var objGood = switch (slab.alloc(VmSlabHeap.OBJ_RECORD, 16, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL slab.alloc objGood: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
@@ -466,22 +467,22 @@ class VmArenaTest {
 		var _hGood = mustAllocSlot(table, aCorrupt, VmMemory.TAG_HEAP_REF, objGood, 0, "hGood");
 		// Release caller refs for both so each has RC=1 owned by aCorrupt
 		switch (slab.decRef(objBad)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL caller decRef objBad: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		switch (slab.decRef(objGood)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL caller decRef objGood: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		// Prematurely free objBad so its ref inside aCorrupt is now corrupted/already-zeroed
 		switch (slab.decRef(objBad)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL corrupt decRef objBad: " + VmSlabHeap.errorCodeName(e.code));
 		};
 		assertTrue(slab.liveObjects == 1, "only objGood remains live before dropArena");
@@ -561,15 +562,17 @@ class VmArenaTest {
 		expectErr(t1.allocSlot(-1, VmMemory.TAG_I32, 0, 0), ARENA_INVALID_ID, "negative arenaId rejected");
 		expectErr(t1.dropArena(99), ARENA_INVALID_ID, "dropArena out-of-bounds rejected");
 		switch (t1.dropArena(a0)) {
-			case Ok(_): passed = passed + 1;
+			case Ok(_): passed++;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL first dropArena a0: " + VmArena.errorCodeName(e.code));
 		};
 		expectErr(t1.dropArena(a0), ARENA_STALE_HANDLE, "double dropArena rejected");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failures = 0;
 		testBasicLifecycle();
 		testStaleHandlesAndArenaReuse();
 		testGenerationWraparoundTombstone();
@@ -577,6 +580,17 @@ class VmArenaTest {
 		testQuotasAndNegativeValidation();
 
 		Console.log("VmArenaTest: passed=" + passed + " failures=" + failures);
+	}
+
+	@:test("VmArenaTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "VmArenaTest failures");
+		Test.ok(passed > 0, "VmArenaTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

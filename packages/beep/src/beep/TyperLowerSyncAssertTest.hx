@@ -34,6 +34,8 @@ import bir.IrTypes.RecordOriginTag;
 import bir.IrTypes.ReprRole;
 import bir.IrTypes.ResultEscapeKind;
 import bir.IrTypes.UseMode;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Self-hosting positive and negative assertion tests for WU-18 (TyperLowerSync):
@@ -52,9 +54,9 @@ class TyperLowerSyncAssertTest {
 
 	static function assertTrue(name:String, cond:Bool, detail:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + name + " (" + detail + ")");
 		}
 	}
@@ -63,14 +65,14 @@ class TyperLowerSyncAssertTest {
 		var lex = Lexer.tokenize(file, src);
 		switch (lex) {
 			case Err(err):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: lex " + file + ": " + err.message);
 				return null;
 			case Ok(tokens):
 				var pr = Parser.parse(tokens, file);
 				switch (pr) {
 					case Err(err):
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL: parse " + file + ": " + err.message);
 						return null;
 					case Ok(mod):
@@ -95,14 +97,14 @@ class TyperLowerSyncAssertTest {
 		var symRes = TyperSymbols.build(inputs);
 		switch (symRes) {
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: symbols " + modName + ": " + (errs.length > 0 ? errs[0].message : "unknown"));
 				return null;
 			case Ok(syms):
 				var tyRes = Typer.typeCheck(syms);
 				switch (tyRes) {
 					case Err(errs):
-						failed = failed + 1;
+						failed++;
 						Console.log("FAIL: typer " + modName + ": " + (errs.length > 0 ? Typer.formatError(errs[0]) : "unknown"));
 						return null;
 					case Ok(typed):
@@ -126,7 +128,7 @@ class TyperLowerSyncAssertTest {
 		var symRes = TyperSymbols.build(inputs);
 		switch (symRes) {
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: async symbols " + modName + ": " + (errs.length > 0 ? errs[0].message : "unknown"));
 				return null;
 			case Ok(syms):
@@ -479,7 +481,7 @@ class TyperLowerSyncAssertTest {
 		var symRes = TyperSymbols.build(inputs);
 		switch (symRes) {
 			case Err(errs):
-				failed = failed + 1;
+				failed++;
 				Console.log("FAIL: async ast symbols " + modName + ": " + (errs.length > 0 ? errs[0].message : "unknown"));
 				return null;
 			case Ok(syms):
@@ -1004,7 +1006,7 @@ class TyperLowerSyncAssertTest {
 		var i = 0;
 		while (i < files.length) {
 			var fname = files[i];
-			var path = "packages/beep/trywrites/" + fname;
+			var path = BeepTestPaths.resolveRepoPath("packages/beep/trywrites/" + fname);
 			var src = switch (Fs.readText(path)) {
 				case Ok(text): text;
 				case Err(_):
@@ -1344,7 +1346,7 @@ class TyperLowerSyncAssertTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failed = 0;
 		testBasicSyncProgram();
@@ -1364,6 +1366,17 @@ class TyperLowerSyncAssertTest {
 		testRm16aTypeExprLowering();
 		testRealSyncTrywrites();
 		Console.log("TyperLowerSyncAssertTest: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
+	}
+
+	@:test("TyperLowerSyncAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "TyperLowerSyncAssertTest failures");
+		Test.ok(passed > 0, "TyperLowerSyncAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

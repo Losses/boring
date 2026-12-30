@@ -8,6 +8,7 @@ import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperNumerics;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperNumerics (WU-14):
@@ -28,10 +29,10 @@ class TyperNumericsAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -543,7 +544,7 @@ class TyperNumericsAssertTest {
 		assertTrue(anonOut.length == 1 && anonOut[0].dartAbi == "fixnum.Int64" && anonOut[0].role == "param:r", "recordHostInt64Abis traverses { off: UInt64 }");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 
@@ -559,6 +560,17 @@ class TyperNumericsAssertTest {
 		testNestedHostInt64Abis();
 
 		Console.log("TyperNumericsAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperNumericsAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperNumericsAssertTest failures");
+		Test.ok(passed > 0, "TyperNumericsAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

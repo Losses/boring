@@ -6,6 +6,7 @@ import std.Console;
 import std.Process;
 import std.Result;
 import beep.VmMemory;
+import std.Test;
 
 /**
  * Positive and negative assertion suite for BeepVM Track E WU-24:
@@ -19,10 +20,10 @@ class VmMemoryTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -30,7 +31,7 @@ class VmMemoryTest {
 		var r = VmMemory.validateConfig(cfg);
 		var _x:Int = switch (r) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("NEG FAIL [UNEXPECTED OK]: " + label);
 				0;
 			case Err(e):
@@ -42,10 +43,10 @@ class VmMemoryTest {
 	static function mustValidate(cfg:VmMemoryConfig, label:String):Null<ValidatedVmMemoryConfig> {
 		return switch (VmMemory.validateConfig(cfg)) {
 			case Ok(v):
-				passed = passed + 1;
+				passed++;
 				v;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL validateConfig " + label + ": " + VmMemory.errorCodeName(e.code) + " " + e.message);
 				null;
 		};
@@ -191,7 +192,7 @@ class VmMemoryTest {
 					assertTrue(VmMemory.decodeHeapRef32Offset(v16, addr) == 12345, "16KiB decode offset == 12345");
 					0;
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("FAIL 16KiB encodeHeapRef32: " + e.message);
 					0;
 			};
@@ -209,7 +210,7 @@ class VmMemoryTest {
 					assertTrue(VmMemory.decodeHeapRef32Offset(v64, addr) == off, "64KiB high-bit decode offset == 0xBEEF");
 					0;
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("FAIL 64KiB high-bit encodeHeapRef32: " + e.message);
 					0;
 			};
@@ -217,14 +218,14 @@ class VmMemoryTest {
 			// Negative: pageId out of range
 			var badPage = VmMemory.encodeHeapRef32(v64, 65536, 0);
 			var _bp:Int = switch (badPage) {
-				case Ok(_): failures = failures + 1; Console.log("NEG FAIL: pageId 65536 accepted"); 0;
+				case Ok(_): failures++; Console.log("NEG FAIL: pageId 65536 accepted"); 0;
 				case Err(e): assertTrue(e.code == VM_MEM_REF_OUT_OF_RANGE, "pageId 65536 rejected"); 0;
 			};
 
 			// Negative: offset out of range
 			var badOff = VmMemory.encodeHeapRef32(v64, 0, 65536);
 			var _bo:Int = switch (badOff) {
-				case Ok(_): failures = failures + 1; Console.log("NEG FAIL: offset 65536 accepted"); 0;
+				case Ok(_): failures++; Console.log("NEG FAIL: offset 65536 accepted"); 0;
 				case Err(e): assertTrue(e.code == VM_MEM_REF_OUT_OF_RANGE, "offset 65536 rejected"); 0;
 			};
 		}
@@ -244,7 +245,7 @@ class VmMemoryTest {
 					assertTrue(VmMemory.decodeHeapRef32Offset(v1m, addr) == 1048575, "1MiB decode offset == 1048575");
 					0;
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("FAIL 1MiB encodeHeapRef32: " + e.message);
 					0;
 			};
@@ -260,7 +261,7 @@ class VmMemoryTest {
 		if (vExt != null) {
 			var rBad = VmMemory.encodeHeapRef32(vExt, 0, 0);
 			var _rb:Int = switch (rBad) {
-				case Ok(_): failures = failures + 1; Console.log("NEG FAIL: compact ref accepted in extended64"); 0;
+				case Ok(_): failures++; Console.log("NEG FAIL: compact ref accepted in extended64"); 0;
 				case Err(e): assertTrue(e.code == VM_MEM_REF_OUT_OF_RANGE, "compact ref rejected in extended64"); 0;
 			};
 			var r64 = VmMemory.encodeHeapRef64(vExt, 100000, 32);
@@ -269,13 +270,13 @@ class VmMemoryTest {
 					assertTrue(hr.pageId == 100000 && hr.offset == 32, "HeapRef64 preserves pageId=100000 offset=32");
 					0;
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("FAIL encodeHeapRef64: " + e.message);
 					0;
 			};
 			var r64Bad = VmMemory.encodeHeapRef64(vExt, -1, 0);
 			var _r64b:Int = switch (r64Bad) {
-				case Ok(_): failures = failures + 1; Console.log("NEG FAIL: negative pageId in HeapRef64 accepted"); 0;
+				case Ok(_): failures++; Console.log("NEG FAIL: negative pageId in HeapRef64 accepted"); 0;
 				case Err(e): assertTrue(e.code == VM_MEM_REF_OUT_OF_RANGE, "negative pageId in HeapRef64 rejected"); 0;
 			};
 		}
@@ -296,11 +297,11 @@ class VmMemoryTest {
 		var mem = new VmPagedMemory(vcfg);
 		var p0:Int = switch (mem.allocPage()) {
 			case Ok(id): id;
-			case Err(e): failures = failures + 1; Console.log("FAIL alloc p0: " + e.message); -1;
+			case Err(e): failures++; Console.log("FAIL alloc p0: " + e.message); -1;
 		};
 		var p1:Int = switch (mem.allocPage()) {
 			case Ok(id): id;
-			case Err(e): failures = failures + 1; Console.log("FAIL alloc p1: " + e.message); -1;
+			case Err(e): failures++; Console.log("FAIL alloc p1: " + e.message); -1;
 		};
 		assertTrue(p0 == 0 && p1 == 1, "allocPage returns 0 and 1");
 		assertTrue(mem.livePageCount == 2, "livePageCount == 2");
@@ -308,7 +309,7 @@ class VmMemoryTest {
 		// Negative: 3rd page hits vmMemoryLimit
 		var p2 = mem.allocPage();
 		var _oom:Int = switch (p2) {
-			case Ok(_): failures = failures + 1; Console.log("NEG FAIL: OOM not triggered on 3rd page"); 0;
+			case Ok(_): failures++; Console.log("NEG FAIL: OOM not triggered on 3rd page"); 0;
 			case Err(e): assertTrue(e.code == VM_MEM_OUT_OF_MEMORY, "3rd page returns VM_MEM_OUT_OF_MEMORY"); 0;
 		};
 
@@ -564,7 +565,9 @@ class VmMemoryTest {
 		assertTrue(switch (bEnd) { case Ok(v): v == 0x3C; case Err(_): false; }, "RM-36 allocPage does not full-zero retained buffer end");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failures = 0;
 		testConfigValidation();
 		testHeapRefEncoding();
 		testPagedLinearMemory();
@@ -573,6 +576,17 @@ class VmMemoryTest {
 		testRm36AllocPageSkipsFullZeroLoop();
 
 		Console.log("VmMemoryTest SUMMARY: passed=" + passed + " failures=" + failures);
+	}
+
+	@:test("VmMemoryTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "VmMemoryTest failures");
+		Test.ok(passed > 0, "VmMemoryTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

@@ -25,6 +25,8 @@ import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Positive and negative assertion suite for Beep .bbc binary writer/reader (pure Boring).
@@ -41,7 +43,7 @@ class BbcAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		}
 	}
@@ -231,7 +233,7 @@ class BbcAssertTest {
 		var ok = false;
 		var _r:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("WU23 NEG FAIL [UNEXPECTED OK] " + label + " (expected " + expectedCode + ")");
 				0;
 			case Err(err):
@@ -239,7 +241,7 @@ class BbcAssertTest {
 					Console.log("WU23 NEG OK [ERR " + err.code + "] " + label);
 					ok = true;
 				} else {
-					failures = failures + 1;
+					failures++;
 					Console.log("WU23 NEG FAIL [WRONG CODE " + err.code + ", expected " + expectedCode + "] " + label + " -> " + err.message);
 				}
 				0;
@@ -260,7 +262,7 @@ class BbcAssertTest {
 		var ok = false;
 		var _r:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("WU01 NEG FAIL [UNEXPECTED OK] " + label + " (expected " + expectedCode + ")");
 				0;
 			case Err(err):
@@ -268,7 +270,7 @@ class BbcAssertTest {
 					Console.log("WU01 NEG OK [ERR " + err.code + "] " + label);
 					ok = true;
 				} else {
-					failures = failures + 1;
+					failures++;
 					Console.log("WU01 NEG FAIL [WRONG CODE " + err.code + ", expected " + expectedCode + "] " + label + " -> " + err.message);
 				}
 				0;
@@ -335,28 +337,28 @@ class BbcAssertTest {
 										return out;
 									case Err(be):
 										if (logErrors) {
-											failures = failures + 1;
+											failures++;
 											Console.log("FAIL [BIR2BBC " + name + "]: " + be.message);
 										}
 										return null;
 								}
 							case Err(le):
 								if (logErrors) {
-									failures = failures + 1;
+									failures++;
 									Console.log("FAIL [LOWER " + name + "]: " + (le.length > 0 ? le[0].message : "lower error"));
 								}
 								return null;
 						}
 					case Err(te):
 						if (logErrors) {
-							failures = failures + 1;
+							failures++;
 							Console.log("FAIL [TYPE " + name + "]: " + (te.length > 0 ? te[0].message : "type error"));
 						}
 						return null;
 				}
 			case Err(se):
 				if (logErrors) {
-					failures = failures + 1;
+					failures++;
 					Console.log("FAIL [SYMS " + name + "]: " + (se.length > 0 ? se[0].message : "symbol error"));
 				}
 				return null;
@@ -371,7 +373,7 @@ class BbcAssertTest {
 				toks = t;
 				0;
 			case Err(le):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL [LEX " + name + "]: " + le.message);
 				0;
 		};
@@ -383,7 +385,7 @@ class BbcAssertTest {
 				mod = m;
 				0;
 			case Err(pe):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL [PARSE " + name + "]: " + pe.message);
 				0;
 		};
@@ -559,7 +561,7 @@ class BbcAssertTest {
 			Console.log("WU20 NEG OK [ERR " + err.code + "] " + label);
 			return true;
 		}
-		failures = failures + 1;
+		failures++;
 		if (err == null) {
 			Console.log("WU20 NEG FAIL [UNEXPECTED OK] " + label + " (expected " + expectedCode + ")");
 		} else {
@@ -576,7 +578,7 @@ class BbcAssertTest {
 				mod = m;
 				0;
 			case Err(err):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL [READ " + label + "]: " + err.code + " @ " + err.offset + " - " + err.message);
 				0;
 		};
@@ -587,7 +589,7 @@ class BbcAssertTest {
 		var res = BbcReader.read(bytes);
 		var _r:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("NEG FAIL [UNEXPECTED OK] " + label);
 				0;
 			case Err(err):
@@ -608,9 +610,9 @@ class BbcAssertTest {
 		}
 	}
 
-	public static function main():Void {
-		var args = Process.args();
-		var dir = args.length > 0 ? args[0] : "packages/beep/trywrites";
+	static function runSuite(dir:String):Void {
+		failures = 0;
+		
 
 		// 1. Positive test: a && b vs a || b
 		var resAnd = parseAndEmit("and.beep", "fn f(a: Bool, b: Bool) -> Bool { a && b }", false);
@@ -680,7 +682,7 @@ class BbcAssertTest {
 		switch (Fs.readDir(dir)) {
 			case Ok(list): entries = list;
 			case Err(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL [READDIR " + dir + "]");
 		}
 		sortStrings(entries);
@@ -698,7 +700,7 @@ class BbcAssertTest {
 						content = text;
 						readOk = true;
 					case Err(_):
-						failures = failures + 1;
+						failures++;
 						Console.log("FAIL [READ " + name + "]");
 				}
 				if (readOk) {
@@ -707,7 +709,7 @@ class BbcAssertTest {
 					switch (lexRes) {
 						case Ok(t): toks = t;
 						case Err(le):
-							failures = failures + 1;
+							failures++;
 							Console.log("FAIL [LEX " + name + "]: " + le.message);
 					}
 					var mod:Null<ModuleDecl> = null;
@@ -717,7 +719,7 @@ class BbcAssertTest {
 								mod = m;
 								trywriteParsed = trywriteParsed + 1;
 							case Err(pe):
-								failures = failures + 1;
+								failures++;
 								Console.log("FAIL [PARSE " + name + "]: " + pe.message);
 						}
 					}
@@ -823,7 +825,7 @@ class BbcAssertTest {
 				wu01PosPassed = wu01PosPassed + 1;
 				Console.log("WU01 POS OK [3-section META/POOL/BODY]");
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU01 POS FAIL [3-section META/POOL/BODY]");
 			}
 		}
@@ -833,7 +835,7 @@ class BbcAssertTest {
 				wu01PosPassed = wu01PosPassed + 1;
 				Console.log("WU01 POS OK [4-section META/POOL/BODY/SMAP]");
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU01 POS FAIL [4-section META/POOL/BODY/SMAP]");
 			}
 			// Valid SEC_DATA: tableCount=1, name="T"(len=1), kind=DKBytes(4), declOrder=0, payloadLen=2, [0x01, 0x02]
@@ -853,7 +855,7 @@ class BbcAssertTest {
 				wu01PosPassed = wu01PosPassed + 1;
 				Console.log("WU01 POS OK [5-section META/POOL/BODY/SMAP/DATA]");
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU01 POS FAIL [5-section META/POOL/BODY/SMAP/DATA]");
 			}
 		}
@@ -943,7 +945,7 @@ class BbcAssertTest {
 			if (BbcWriter.isCanonicalOpcode(opVal) && BbcWriter.opcodeName(opVal) != "invalid" && singleErr == null) {
 				wu20OpsPassed = wu20OpsPassed + 1;
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU20 POS FAIL opcode 0x" + StringTools.hex(opVal, 2)
 					+ (singleErr == null ? "" : (" -> " + singleErr.code + ": " + singleErr.message)));
 			}
@@ -1106,7 +1108,7 @@ class BbcAssertTest {
 							fi2 = fi2 + 1;
 						}
 						if (fnIdx < 0) {
-							failures = failures + 1;
+							failures++;
 							Console.log("FAIL VM " + fnName + ": function not found");
 							return;
 						}
@@ -1115,24 +1117,24 @@ class BbcAssertTest {
 						var meterRes = VmSandboxMeter.create(VmSandboxMeter.defaultConfig());
 						switch (flatRes) {
 							case Err(e):
-								failures = failures + 1;
+								failures++;
 								Console.log("FAIL VM " + fnName + " lower: " + e.message);
 							case Ok(flatMod):
 								switch (cfgRes) {
 									case Err(e):
-										failures = failures + 1;
+										failures++;
 										Console.log("FAIL VM " + fnName + " cfg: " + e.message);
 									case Ok(cfg):
 										switch (meterRes) {
 											case Err(e):
-												failures = failures + 1;
+												failures++;
 												Console.log("FAIL VM " + fnName + " meter: " + e.message);
 											case Ok(meter):
 												var mem = new VmPagedMemory(cfg);
 												var heap = new VmSlabHeap(mem);
 												switch (VmExec.execModule(flatMod, fnIdx, cfg, meter, heap)) {
 													case Err(e):
-														failures = failures + 1;
+														failures++;
 														Console.log("FAIL VM " + fnName + ": " + e.message);
 													case Ok(res):
 														var top = VmExecCtrl.popSaved(res.slots);
@@ -1157,7 +1159,7 @@ class BbcAssertTest {
 					checkF64("f32Pos", 1.5);
 					checkF64("f32Neg", -0.25);
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("WU20 RT DECODE FAIL: " + e.code + " @ " + e.offset + " - " + e.message);
 			}
 			assertTrue(rtDecoded, "WU-20 round-trip BbcReader.decode returned Ok");
@@ -1191,7 +1193,7 @@ class BbcAssertTest {
 			if (BbcReader.validateUtf8(vb, 0, vb.length) == -1) {
 				wu23PosPassed = wu23PosPassed + 1;
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU23 POS FAIL valid UTF-8 sample #" + ui);
 			}
 			ui = ui + 1;
@@ -1221,7 +1223,7 @@ class BbcAssertTest {
 			if (BbcReader.validateUtf8(ib, 0, ib.length) >= 0) {
 				wu23NegPassed = wu23NegPassed + 1;
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU23 NEG FAIL invalid UTF-8 sample #" + ui + " accepted");
 			}
 			ui = ui + 1;
@@ -1237,11 +1239,11 @@ class BbcAssertTest {
 						wu23PosPassed = wu23PosPassed + 1;
 						Console.log("WU23 POS OK [optional EXT_0x0100 skipped safely]");
 					} else {
-						failures = failures + 1;
+						failures++;
 						Console.log("WU23 POS FAIL [optional EXT_0x0100 unexpected state]");
 					}
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("WU23 POS FAIL [optional EXT_0x0100] " + e.code + ": " + e.message);
 			}
 
@@ -1417,7 +1419,7 @@ class BbcAssertTest {
 				case Ok(bm):
 					baseNodes = bm.poolStrings.length + bm.poolSigs.length + bm.metaDecls.length;
 				case Err(_):
-					failures = failures + 1;
+					failures++;
 			}
 			var origMetaOff = findSectionOffset(res3.bytes, BbcWriter.SEC_META);
 			var origMetaLen = 0;
@@ -1451,7 +1453,7 @@ class BbcAssertTest {
 				wu23NegPassed = wu23NegPassed + 1;
 				Console.log("WU23 NEG OK [ERR LOCAL_SLOT_OOB] drop_local_oob");
 			} else {
-				failures = failures + 1;
+				failures++;
 				Console.log("WU23 NEG FAIL drop_local_oob");
 			}
 
@@ -1475,11 +1477,11 @@ class BbcAssertTest {
 						wu23PosPassed = wu23PosPassed + 1;
 						Console.log("WU23 POS OK [untrusted plugin loads with executeTypeFns=false & typeFns stripped]");
 					} else {
-						failures = failures + 1;
+						failures++;
 						Console.log("WU23 POS FAIL [untrusted plugin typeFns/executeTypeFns]");
 					}
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("WU23 POS FAIL [untrusted clean load] " + e.code + ": " + e.message);
 			}
 		}
@@ -1597,6 +1599,18 @@ class BbcAssertTest {
 		}
 
 		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm25b=" + runRm25bSuite() + "/6 rm29Neg=" + runRm29Suite() + "/7 failures=" + failures);
+	}
+
+	@:test("BbcAssertTest")
+	public static function testSuite():Void {
+		runSuite(BeepTestPaths.resolveRepoPath("packages/beep/trywrites"));
+		Test.equals(0, failures, "BbcAssertTest failures");
+	}
+
+	public static function main():Void {
+		var args = Process.args();
+		var dir = args.length > 0 ? args[0] : BeepTestPaths.resolveRepoPath("packages/beep/trywrites");
+		runSuite(dir);
 		if (failures > 0) {
 			Process.exit(1);
 		}
@@ -1735,7 +1749,7 @@ class BbcAssertTest {
 			case Ok(_):
 				Console.log("RM29 POS OK [valid jump boundary + valid decimal128 literal]");
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("RM29 POS FAIL: " + e.code + " " + e.message);
 		}
 

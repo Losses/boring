@@ -212,19 +212,9 @@ class TsCompiler {
 					+ (hasVmPluginMod ? "export type { BeepVm, CompiledModule, VmFuel } from \"./beep_builtins.ts\";\n" : "");
 			}
 			if (hasBeepMod && file.outputPath != beepBuiltinsOutPath && file.outputPath.indexOf("std/") != 0) {
-				var relBb = file.outputPath.indexOf("/") >= 0
-					? "../" + beepBuiltinsOutPath
-					: "./" + beepBuiltinsOutPath;
-				var depth = file.outputPath.split("/").length - 1;
-				if (depth > 0) {
-					var prefixes:Array<String> = [];
-					var di = 0;
-					while (di < depth) {
-						prefixes.push("..");
-						di = di + 1;
-					}
-					relBb = prefixes.join("/") + "/" + beepBuiltinsOutPath;
-				}
+				var fromAbs = ModulePathResolver.canonicalize(plan.rootOutDir, file.outputPath);
+				var toAbs = ModulePathResolver.canonicalize(plan.rootOutDir, beepBuiltinsOutPath);
+				var relBb = ModulePathResolver.relativeFromTo(ModulePathResolver.dirname(fromAbs), toAbs);
 				var bbSyms:Array<String> = [];
 				if (hasVmPluginMod) {
 					if (rendered.indexOf("BeepVm") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bBeepVm\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("BeepVm");
@@ -998,7 +988,12 @@ class TsCompiler {
 		var ri = 0;
 		while (ri < modules.length) {
 			var rmod = modules[ri];
-			if (rmod.name == "__extern__" || SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name)) {
+			if (rmod.name == "__extern__"
+				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name)
+				|| rmod.name == "beep.VmPlugin"
+				|| rmod.name == "VmPlugin"
+				|| rmod.name == "beep.VmMemory"
+				|| rmod.name == "VmMemory") {
 				residentModules.push(rmod.name);
 			} else if (moduleHasTest(rmod)) {
 				testRoots.push(rmod.name);

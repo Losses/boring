@@ -29,6 +29,7 @@ import beep.VmSlabHeap;
 import bir.IrAst;
 import bir.IrModule;
 import bir.IrTypes;
+import std.Test;
 
 /**
  * Positive, negative, security, and end-to-end tests for WU-38
@@ -43,27 +44,27 @@ class TypeVmBridgeTest {
 
 	static function check(cond:Bool, label:String):Void {
 		if (cond) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label);
 		}
 	}
 
 	static function checkEqInt(actual:Int, expected:Int, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected=" + expected + ", actual=" + actual + ")");
 		}
 	}
 
 	static function checkEqStr(actual:String, expected:String, label:String):Void {
 		if (actual == expected) {
-			passed = passed + 1;
+			passed++;
 		} else {
-			failed = failed + 1;
+			failed++;
 			Console.log("FAIL: " + label + " (expected=" + expected + ", actual=" + actual + ")");
 		}
 	}
@@ -1025,7 +1026,9 @@ class TypeVmBridgeTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failed = 0;
 		testPositiveLiterals();
 		testPositiveCompositesAndRecursion();
 		testCacheAndEndToEndBbc();
@@ -1034,6 +1037,17 @@ class TypeVmBridgeTest {
 		testBoxedOptionAndDecodeLimits();
 		testConfigCacheErrorsAndCapWhitelist();
 		Console.log("TypeVmBridgeTest: " + passed + "/" + (passed + failed) + " passed (" + failed + " failed)");
+	}
+
+	@:test("TypeVmBridgeTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failed, "TypeVmBridgeTest failures");
+		Test.ok(passed > 0, "TypeVmBridgeTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failed > 0) {
 			Process.exit(1);
 		}

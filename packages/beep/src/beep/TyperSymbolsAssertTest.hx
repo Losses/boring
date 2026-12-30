@@ -5,6 +5,7 @@ import std.Process;
 import std.Result;
 import beep.Ast;
 import beep.TyperSymbols;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperSymbols (WU-09):
@@ -20,10 +21,10 @@ class TyperSymbolsAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -209,10 +210,10 @@ class TyperSymbolsAssertTest {
 		var _s:Int = switch (res) {
 			case Ok(t):
 				out = t;
-				passed = passed + 1;
+				passed++;
 				0;
 			case Err(errs):
-				failures = failures + 1;
+				failures++;
 				var msg = errs.length > 0 ? TyperSymbols.formatError(errs[0]) : "unknown";
 				Console.log("ASSERT FAIL: " + label + " (unexpected err: " + msg + ")");
 				0;
@@ -224,7 +225,7 @@ class TyperSymbolsAssertTest {
 		var res = TyperSymbols.build(inputs);
 		var _s:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("ASSERT FAIL: " + label + " (expected error " + TyperSymbols.errorKindName(kind) + ", got Ok)");
 				0;
 			case Err(errs):
@@ -249,11 +250,11 @@ class TyperSymbolsAssertTest {
 			assertTrue(t1.packageOrder.length == 1 && t1.packageOrder[0] == "pkg", "pos: single package order");
 			// 2. Visibility checks on mutual table
 			switch (TyperSymbols.checkSymbolAccess(t1, "pkg.a", "pkg.b", "helperB", sp("a.beep"))) {
-				case Ok(_): passed = passed + 1;
+				case Ok(_): passed++;
 				case Err(e): assertTrue(false, "pos: VPackage access inside same package failed: " + e.message);
 			}
 			switch (TyperSymbols.checkSymbolAccess(t1, "pkg.b", "pkg.b", "secretB", sp("b.beep"))) {
-				case Ok(_): passed = passed + 1;
+				case Ok(_): passed++;
 				case Err(e): assertTrue(false, "pos: VPrivate access inside own module failed: " + e.message);
 			}
 		}
@@ -287,7 +288,7 @@ class TyperSymbolsAssertTest {
 
 			// Positive field access: public field from outside package
 			switch (TyperSymbols.checkFieldAccess(t2, "app.main", "core.base", "User", "id", sp("app.beep"))) {
-				case Ok(_): passed = passed + 1;
+				case Ok(_): passed++;
 				case Err(e): assertTrue(false, "pos: public field access failed: " + e.message);
 			}
 			// Negative field access: private field from outside module
@@ -536,12 +537,23 @@ class TyperSymbolsAssertTest {
 		expectErr([privTarget, ms], SEMissingSymbol, false, "neg: missing imported symbol");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testPositiveCases();
 		testNegativeCases();
 		Console.log("TyperSymbolsAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperSymbolsAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperSymbolsAssertTest failures");
+		Test.ok(passed > 0, "TyperSymbolsAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

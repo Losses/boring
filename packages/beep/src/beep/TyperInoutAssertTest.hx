@@ -8,6 +8,7 @@ import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperInout;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperInout (WU-15):
@@ -20,10 +21,10 @@ class TyperInoutAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -890,7 +891,7 @@ class TyperInoutAssertTest {
 		}
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testPositiveCases();
@@ -903,6 +904,17 @@ class TyperInoutAssertTest {
 		testCrossModuleHost();
 		testCrossModuleValueTypes();
 		Console.log("TyperInoutAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperInoutAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperInoutAssertTest failures");
+		Test.ok(passed > 0, "TyperInoutAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

@@ -8,6 +8,8 @@ import beep.Lexer;
 import beep.Lexer.Token;
 import beep.Lexer.TokenKind;
 import beep.Ast.NumSuffix;
+import std.Test;
+import beep.BeepTestPaths;
 
 /**
  * Self-contained Lexer test runner for Beep 1.0 (pure Boring).
@@ -130,17 +132,27 @@ class LexerTest {
 		Console.log("Scanned " + fileCount + " .beep files, total tokens = " + totalTokens);
 	}
 
-	public static function main():Void {
+	static function runSuite(dirs:Array<String>):Void {
+		passed = 0;
+		failed = 0;
 		runUnitTests();
-		var args = Process.args();
-		if (args.length > 0) {
-			var i = 0;
-			while (i < args.length) {
-				testDirectory(args[i]);
-				i = i + 1;
-			}
+		var i = 0;
+		while (i < dirs.length) {
+			testDirectory(dirs[i]);
+			i = i + 1;
 		}
 		Console.log("LexerTest: " + passed + " passed, " + failed + " failed");
+	}
+
+	@:test("LexerTest")
+	public static function testSuite():Void {
+		runSuite([BeepTestPaths.resolveRepoPath("packages/beep/trywrites")]);
+		Test.equals(0, failed, "LexerTest failures");
+		Test.ok(passed > 0, "LexerTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite(Process.args());
 		if (failed > 0) {
 			Process.exit(1);
 		}

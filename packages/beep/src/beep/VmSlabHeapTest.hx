@@ -6,6 +6,7 @@ import std.Process;
 import std.Result;
 import beep.VmMemory;
 import beep.VmSlabHeap;
+import std.Test;
 
 /**
  * Positive and negative assertion suite for Track E WU-25:
@@ -22,10 +23,10 @@ class VmSlabHeapTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -35,7 +36,7 @@ class VmSlabHeapTest {
 				var mem = new VmPagedMemory(vcfg);
 				new VmSlabHeap(mem);
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL validateConfig: " + VmMemory.errorCodeName(e.code) + " " + e.message);
 				null;
 		};
@@ -44,10 +45,10 @@ class VmSlabHeapTest {
 	static function mustAlloc(heap:VmSlabHeap, objTag:Int, payloadBytes:Int, label:String):Int {
 		return switch (heap.alloc(objTag, payloadBytes, 0, 0)) {
 			case Ok(r):
-				passed = passed + 1;
+				passed++;
 				r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL alloc " + label + ": " + VmSlabHeap.errorCodeName(e.code) + " " + e.message);
 				0;
 		};
@@ -56,7 +57,7 @@ class VmSlabHeapTest {
 	static function expectErr<T>(res:Result<T, SlabError>, expected:SlabErrorCode, label:String):Void {
 		var _x:Int = switch (res) {
 			case Ok(_):
-				failures = failures + 1;
+				failures++;
 				Console.log("NEG FAIL [UNEXPECTED OK]: " + label);
 				0;
 			case Err(e):
@@ -204,7 +205,7 @@ class VmSlabHeapTest {
 		var tail = switch (heap.allocComposite(VmSlabHeap.OBJ_RECORD, [], 0)) {
 			case Ok(r): r;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL deep chain tail: " + VmSlabHeap.errorCodeName(e.code));
 				return;
 		};
@@ -214,7 +215,7 @@ class VmSlabHeapTest {
 			var node = switch (heap.allocComposite(VmSlabHeap.OBJ_RECORD, [head], 0)) {
 				case Ok(r): r;
 				case Err(e):
-					failures = failures + 1;
+					failures++;
 					Console.log("FAIL deep chain node " + i + ": " + VmSlabHeap.errorCodeName(e.code));
 					return;
 			};
@@ -227,7 +228,7 @@ class VmSlabHeapTest {
 		var freed = switch (heap.decRef(head)) {
 			case Ok(c): c;
 			case Err(e):
-				failures = failures + 1;
+				failures++;
 				Console.log("FAIL deep chain decRef: " + VmSlabHeap.errorCodeName(e.code));
 				0;
 		};
@@ -688,7 +689,9 @@ class VmSlabHeapTest {
 		assertTrue(heap.emptySlabPages == 1 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 final free brings emptySlabPages to 1");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
+		passed = 0;
+		failures = 0;
 		testSizeClassesAndAlignment();
 		testDualListAndBitmapSignBit();
 		testHeaderAndImmortalSaturation();
@@ -701,6 +704,17 @@ class VmSlabHeapTest {
 		testRm36LiveSlotZeroingAndEmptyPageInvariants();
 
 		Console.log("VmSlabHeapTest: passed=" + passed + " failures=" + failures);
+	}
+
+	@:test("VmSlabHeapTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "VmSlabHeapTest failures");
+		Test.ok(passed > 0, "VmSlabHeapTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}

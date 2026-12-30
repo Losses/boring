@@ -8,6 +8,7 @@ import beep.Ast;
 import beep.TyperSymbols;
 import beep.Typer;
 import beep.TyperRecords;
+import std.Test;
 
 /**
  * Pure Boring assertion suite for TyperRecords (WU-11):
@@ -26,10 +27,10 @@ class TyperRecordsAssertTest {
 
 	static function assertTrue(cond:Bool, label:String):Void {
 		if (!cond) {
-			failures = failures + 1;
+			failures++;
 			Console.log("ASSERT FAIL: " + label);
 		} else {
-			passed = passed + 1;
+			passed++;
 		}
 	}
 
@@ -996,7 +997,7 @@ class TyperRecordsAssertTest {
 		assertTrue(countErrors(errs5bad, TENonExhaustiveMatch) == 1, "RM-11(5b): named sub-patterns missing a:false must report TENonExhaustiveMatch");
 	}
 
-	public static function main():Void {
+	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
 		testNamedRecordDeclOrder();
@@ -1019,6 +1020,17 @@ class TyperRecordsAssertTest {
 		testUnreachableMatchArms();
 		testNestedVariantExhaustiveness();
 		Console.log("TyperRecordsAssertTest: " + passed + " passed, " + failures + " failed");
+	}
+
+	@:test("TyperRecordsAssertTest")
+	public static function testSuite():Void {
+		runSuite();
+		Test.equals(0, failures, "TyperRecordsAssertTest failures");
+		Test.ok(passed > 0, "TyperRecordsAssertTest ran checks");
+	}
+
+	public static function main():Void {
+		runSuite();
 		if (failures > 0) {
 			Process.exit(1);
 		}
