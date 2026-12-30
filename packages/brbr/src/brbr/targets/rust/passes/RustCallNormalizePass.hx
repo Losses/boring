@@ -2187,6 +2187,33 @@ class RustCallNormalizePass {
 				switch (a.kind) {
 					case EExt(REStructLit(sn, _, _)) if (sn != targetSn && structFields.exists(targetSn)):
 						coerceElemToTarget(a, targetTy);
+					case EExt(RERef(isMut, inner)):
+						switch (inner.kind) {
+							case EExt(REStructLit(sn, _, _)) if (sn != targetSn && StringTools.startsWith(sn, "AnonStruct_") && structFields.exists(targetSn)):
+								CoreAst.mkExpr(EExt(RERef(isMut, coerceElemToTarget(inner, targetTy))), a.ty, a.span);
+							case EIdent(id) if (localTypes.exists(id) && structFields.exists(targetSn)):
+								var lSn = switch (unwrapRefType(localTypes.get(id)).inner) {
+									case TTyNamed(_, n, _): n;
+									case _: null;
+								};
+								if (lSn != null && lSn != targetSn && StringTools.startsWith(lSn, "AnonStruct_") && structFields.exists(lSn)) {
+									var lFields = structFields.get(lSn);
+									var tFields = structFields.get(targetSn);
+									var allMatch = true;
+									var copied:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+									for (fn in lFields.keys()) {
+										if (!tFields.exists(fn)) { allMatch = false; break; }
+										var fTy = lFields.get(fn);
+										var fAccess = CoreAst.mkExpr(EField(inner, fn), fTy, a.span);
+										copied.push({name: fn, value: CoreAst.mkExpr(EExt(REClone(fAccess)), fTy, a.span)});
+									}
+									if (allMatch) {
+										var conv = CoreAst.mkExpr(EExt(REStructLit(targetSn, copied, null)), targetTy, a.span);
+										CoreAst.mkExpr(EExt(RERef(isMut, conv)), a.ty, a.span);
+									} else a;
+								} else a;
+							case _: a;
+						}
 					case ECond(c, t, f):
 						var rt = coerceValueToTarget(t, targetTy);
 						var rf = coerceValueToTarget(f, targetTy);
@@ -3436,6 +3463,111 @@ class RustCallNormalizePass {
 			case EBlockExpr(stmts, tail):
 				var rStmts = rewriteStmts(stmts, staticSigs, methodSigs);
 				var rTail = tail == null ? null : rewriteExpr(tail, staticSigs, methodSigs);
+				if (rTail != null) {
+					switch (rTail.kind) {
+						case ECall(TCTClosure(callee), boundArgs):
+							var cInner = switch (callee.kind) {
+								case EExt(REBorrowCall(inner, _)): inner;
+								case _: callee;
+							};
+							var cTy = effectiveTypeOfExpr(cInner);
+							if (cTy == null) {
+								for (st in rStmts) {
+									switch (st) {
+										case SLocal(ln, lt, _, lInit, _) if (ln == switch (cInner.kind) { case EIdent(id): id; case _: ""; }):
+											if (lt != null) {
+												cTy = lt;
+											} else if (lInit != null) {
+												cTy = switch (lInit.kind) {
+													case EExt(REBorrowCall(bInner, _)): effectiveTypeOfExpr(bInner);
+													case _: effectiveTypeOfExpr(lInit);
+												};
+											}
+										case _:
+									}
+								}
+							}
+							var fnParams:Null<Array<TFnParamType<RustTyExt>>> = cTy == null ? null : switch (unwrapRefType(cTy).inner) {
+								case TTyFn(ps, _): ps;
+								case TTyExt(RTRcRefCell(TTyFn(ps, _))): ps;
+								case _: null;
+							};
+							var clsSig:Null<Array<ParamSig>> = null;
+							if (fnParams != null) {
+								var psList:Array<ParamSig> = [];
+								for (pt in fnParams) psList.push({ty: pt.ty, isOptional: pt.isOptional});
+								clsSig = psList;
+							} else {
+								var dynFnStr:Null<String> = cTy == null ? null : switch (unwrapRefType(cTy).inner) {
+									case TTyExt(RTRcRefCell(TTyNamed("FnMut", df, _))): df;
+									case TTyNamed("FnMut", df, _): df;
+									case _: null;
+								};
+								if (dynFnStr != null && StringTools.startsWith(dynFnStr, "dyn FnMut(")) {
+									var closeIdx = -1;
+									var depth = 0;
+									var pStart = "dyn FnMut(".length;
+									var parts:Array<String> = [];
+									var curStart = pStart;
+									for (ci in pStart...dynFnStr.length) {
+										var ch = dynFnStr.charAt(ci);
+										if (ch == "(" || ch == "<" || ch == "[") depth++;
+										else if (ch == "]") depth--;
+										else if (ch == ">" && (ci == 0 || dynFnStr.charAt(ci - 1) != "-")) depth--;
+										else if (ch == ")") {
+											if (depth == 0) {
+												var seg = StringTools.trim(dynFnStr.substr(curStart, ci - curStart));
+												if (seg.length > 0) parts.push(seg);
+												closeIdx = ci;
+												break;
+											}
+											depth--;
+										} else if (ch == "," && depth == 0) {
+											parts.push(StringTools.trim(dynFnStr.substr(curStart, ci - curStart)));
+											curStart = ci + 1;
+										}
+									}
+									if (closeIdx >= 0 && parts.length > 0) {
+										var psList:Array<ParamSig> = [];
+										for (ptStr in parts) {
+											if (StringTools.startsWith(ptStr, "Option<") && StringTools.endsWith(ptStr, ">")) {
+												var innerStr = ptStr.substr(7, ptStr.length - 8);
+												var innerTy:TType<RustTyExt> = innerStr == "String" ? TTyScalar(TSString) : innerStr == "i32" ? TTyScalar(TSInt32) : innerStr == "f64" ? TTyFloat(64, bir.IrTypes.FloatRole.FRNone) : innerStr == "bool" ? TTyScalar(TSBool) : TTyNamed(innerStr, innerStr, []);
+												psList.push({ty: TTyNullable(innerTy), isOptional: true});
+											} else {
+												psList.push({ty: TTyNamed(ptStr, ptStr, []), isOptional: false});
+											}
+										}
+										clsSig = psList;
+									}
+								}
+							}
+							if (clsSig != null) {
+								var argTargets = new Map<String, TType<RustTyExt>>();
+								var limit = boundArgs.length < clsSig.length ? boundArgs.length : clsSig.length;
+								for (ai in 0...limit) {
+									switch (boundArgs[ai].kind) {
+										case EIdent(an) if (StringTools.startsWith(an, "__arg")):
+											argTargets.set(an, unwrapRefType(clsSig[ai].ty).inner);
+										case _:
+									}
+								}
+								if (argTargets.keys().hasNext()) {
+									var patchedStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+									for (st in rStmts) {
+										switch (st) {
+											case SLocal(ln, lt, lm, lInit, lsp) if (lInit != null && argTargets.exists(ln)):
+												patchedStmts.push(SLocal(ln, lt, lm, coerceValueToTarget(lInit, argTargets.get(ln)), lsp));
+											case _:
+												patchedStmts.push(st);
+										}
+									}
+									rStmts = patchedStmts;
+								}
+							}
+						case _:
+					}
+				}
 				var isErrRet = function(ex:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
 					if (ex == null) return false;
 					return switch (ex.kind) {
@@ -3618,6 +3750,17 @@ class RustCallNormalizePass {
 							var fv = rewriteExpr(f.value, staticSigs, methodSigs);
 							if (fMap != null && fMap.exists(f.name) && !isAnonStruct) {
 								var fTy = fMap.get(f.name);
+								if (sKey == "BirResult::Ok" && f.name == "value" && e.ty != null) {
+									switch (unwrapRefType(e.ty).inner) {
+										case TTyNamed(_, "BirResult", [okTy, _]): fTy = okTy;
+										case _:
+									}
+								} else if (sKey == "BirResult::Err" && f.name == "error" && e.ty != null) {
+									switch (unwrapRefType(e.ty).inner) {
+										case TTyNamed(_, "BirResult", [_, errTy]): fTy = errTy;
+										case _:
+									}
+								}
 								fv = coerceValueToTarget(fv, fTy);
 								switch (fTy) {
 									case TTyNullable(optInner):
@@ -4477,12 +4620,12 @@ class RustCallNormalizePass {
 				};
 				var identExpr = CoreAst.mkExpr(EIdent(toName), r.ty, r.span);
 				var lenCall = if (isStr) {
-					var encCall = CoreAst.mkExpr(ECall(TCTMethod(identExpr, "encode_utf16"), []), CoreAst.int32Type(), e.span);
-					CoreAst.mkExpr(ECall(TCTMethod(encCall, "count"), []), CoreAst.int32Type(), e.span);
+					var refExpr = CoreAst.mkExpr(EExt(RERef(false, identExpr)), r.ty, r.span);
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_utf16_len"], [refExpr])), CoreAst.int32Type(), e.span);
 				} else {
 					CoreAst.mkExpr(ECall(TCTMethod(identExpr, "len"), []), CoreAst.int32Type(), e.span);
 				};
-				ECast(lenCall, CoreAst.int32Type(), TCNumeric);
+				if (isStr) lenCall.kind else ECast(lenCall, CoreAst.int32Type(), TCNumeric);
 			case EField(r, n):
 				EField(substFieldInExpr(r, objName, fieldName, toName), n);
 			case ECall(target, args):

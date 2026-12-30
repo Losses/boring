@@ -15,6 +15,7 @@ class RustAutoClonePass {
 	var fnDeclCounts:Map<String, Int> = new Map();
 	var fnParamNames:Map<String, Bool> = new Map();
 	var mutRefParams:Map<String, Bool> = new Map();
+	var closureCaptures:Map<String, Array<String>> = new Map();
 
 	function incDeclCount(name:String, counts:Map<String, Int>):Void {
 		if (name == "_") return;
@@ -546,10 +547,23 @@ class RustAutoClonePass {
 			switch (s) {
 				case SLocal(n, ty, _, init, _):
 					var effTy = ty != null ? ty : (init != null ? init.ty : null);
-					if (effTy != null && !isCopyOrRefType(effTy)) {
+					var isStructLitInit = init != null && switch (init.kind) {
+						case EExt(REStructLit(_, fields, _)) if (fields.length > 0): true;
+						case ERecordLit(_, fields) if (fields.length > 0): true;
+						case _: false;
+					};
+					var isFakeUnit = effTy != null && isStructLitInit && switch (effTy) {
+						case TTyScalar(TSUnit | TSVoid): true;
+						case _: false;
+					};
+					if (isFakeUnit) {
+						nonCopy.set(n, true);
+					} else if (effTy != null && !isCopyOrRefType(effTy)) {
 						nonCopy.set(n, true);
 					} else if (effTy != null && isCopyOrRefType(effTy)) {
 						nonCopy.remove(n);
+					} else if (effTy == null && isStructLitInit) {
+						nonCopy.set(n, true);
 					}
 				case SIf(_, tb, eb, _):
 					collectNonCopyLocals(tb, nonCopy);
@@ -646,6 +660,99 @@ class RustAutoClonePass {
 		}
 	}
 
+	function cloneMoveClosureCaptures(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		caps:Map<String, Bool>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		return [for (s in stmts) cloneMoveClosureCapturesStmt(s, caps)];
+	}
+
+	function cloneMoveClosureCapturesStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		caps:Map<String, Bool>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? cloneMoveClosureCapturesExpr(init, caps, true) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(t, op, cloneMoveClosureCapturesExpr(v, caps, true), sp);
+			case SReturn(v, sp):
+				SReturn(v != null ? cloneMoveClosureCapturesExpr(v, caps, true) : null, sp);
+			case SExpr(e, sp):
+				SExpr(cloneMoveClosureCapturesExpr(e, caps, false), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(cloneMoveClosureCapturesExpr(c, caps, false), cloneMoveClosureCaptures(tb, caps), eb != null ? cloneMoveClosureCaptures(eb, caps) : null, sp);
+			case SWhile(c, b, sp):
+				SWhile(cloneMoveClosureCapturesExpr(c, caps, false), cloneMoveClosureCaptures(b, caps), sp);
+			case SBlock(b, sp):
+				SBlock(cloneMoveClosureCaptures(b, caps), sp);
+			case SExt(RSMatchArmBlock(p, g, b)):
+				SExt(RSMatchArmBlock(p, g, cloneMoveClosureCaptures(b, caps)));
+			case SExt(RSLetElse(p, init, eb)):
+				SExt(RSLetElse(p, cloneMoveClosureCapturesExpr(init, caps, true), cloneMoveClosureCaptures(eb, caps)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop(cloneMoveClosureCaptures(b, caps)));
+			case _: s;
+		};
+	}
+
+	function cloneMoveClosureCapturesExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		caps:Map<String, Bool>,
+		inMovePos:Bool
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(n) if (inMovePos && caps.exists(n)):
+				CoreAst.mkExpr(EExt(REClone(e)), e.ty, e.span);
+			case ECond(c, t, f):
+				CoreAst.mkExpr(ECond(
+					cloneMoveClosureCapturesExpr(c, caps, false),
+					cloneMoveClosureCapturesExpr(t, caps, inMovePos),
+					cloneMoveClosureCapturesExpr(f, caps, inMovePos)
+				), e.ty, e.span);
+			case EBlockExpr(bs, tail):
+				CoreAst.mkExpr(EBlockExpr(
+					cloneMoveClosureCaptures(bs, caps),
+					tail != null ? cloneMoveClosureCapturesExpr(tail, caps, inMovePos) : null
+				), e.ty, e.span);
+			case EExt(REIfExpr(c, t, f)):
+				CoreAst.mkExpr(EExt(REIfExpr(
+					cloneMoveClosureCapturesExpr(c, caps, false),
+					cloneMoveClosureCapturesExpr(t, caps, inMovePos),
+					cloneMoveClosureCapturesExpr(f, caps, inMovePos)
+				)), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				var na:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (a in arms) {
+					var innerCaps = cloneMap(caps);
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(a.pat, binds);
+					for (b in binds) innerCaps.remove(b);
+					na.push({
+						pat: a.pat,
+						guard: a.guard != null ? cloneMoveClosureCapturesExpr(a.guard, innerCaps, false) : null,
+						value: cloneMoveClosureCapturesExpr(a.value, innerCaps, inMovePos)
+					});
+				}
+				CoreAst.mkExpr(EExt(REMatchArm(cloneMoveClosureCapturesExpr(subj, caps, true), na)), e.ty, e.span);
+			case EExt(REStructEnumMatch(subj, arms)):
+				var na:Array<RustStructEnumArm> = [];
+				for (a in arms) {
+					var innerCaps = cloneMap(caps);
+					for (f in a.fields) if (f.bind != "_") innerCaps.remove(f.bind);
+					na.push({
+						enumName: a.enumName,
+						variantName: a.variantName,
+						fields: a.fields,
+						isWildcard: a.isWildcard,
+						value: cloneMoveClosureCapturesExpr(a.value, innerCaps, inMovePos)
+					});
+				}
+				CoreAst.mkExpr(EExt(REStructEnumMatch(cloneMoveClosureCapturesExpr(subj, caps, true), na)), e.ty, e.span);
+			case _: e;
+		};
+	}
+
 	function cloneMap(m:Map<String, Bool>):Map<String, Bool> {
 		var out = new Map<String, Bool>();
 		for (k in m.keys()) out.set(k, true);
@@ -658,7 +765,12 @@ class RustAutoClonePass {
 
 	function markReads(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, live:Map<String, Bool>):Void {
 		switch (e.kind) {
-			case EIdent(n): live.set(n, true);
+			case EIdent(n):
+				live.set(n, true);
+				var caps = closureCaptures.get(n);
+				if (caps != null) {
+					for (c in caps) live.set(c, true);
+				}
 			case ECall(t, args):
 				switch (t) {
 					case TCTMethod(r, _): markReads(r, live);
@@ -674,6 +786,8 @@ class RustAutoClonePass {
 			case EIndex(r, i): markReads(r, live); markReads(i, live);
 			case EArrayLit(elems) | ETupleLit(elems):
 				for (el in elems) markReads(el, live);
+			case ERecordLit(_, fields):
+				for (f in fields) markReads(f.value, live);
 			case EBlockExpr(stmts, tail):
 				for (s in stmts) markStmtReads(s, live);
 				if (tail != null) markReads(tail, live);
@@ -778,10 +892,39 @@ class RustAutoClonePass {
 		inLoop:Bool
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+		var savedClosures:Array<{name:String, prev:Null<Array<String>>}> = [];
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, _, _, init, _) if (init != null):
+					switch (init.kind) {
+						case EExt(REBorrowClosure(params, _, body)):
+							var capMap = new Map<String, Bool>();
+							for (bst in body) markStmtReads(bst, capMap);
+							for (p in params) capMap.remove(p.name);
+							var decls = new Map<String, Bool>();
+							collectDeclaredLocals(body, decls);
+							for (dn in decls.keys()) capMap.remove(dn);
+							var capList = [for (k in capMap.keys()) k];
+							if (capList.length > 0) {
+								savedClosures.push({name: n, prev: closureCaptures.get(n)});
+								closureCaptures.set(n, capList);
+							}
+						case _:
+					}
+				case _:
+			}
+		}
 		var i = stmts.length - 1;
 		while (i >= 0) {
 			out.push(rewriteStmt(stmts[i], nonCopy, live, inLoop));
 			i--;
+		}
+		var sci = savedClosures.length - 1;
+		while (sci >= 0) {
+			var sc = savedClosures[sci];
+			if (sc.prev == null) closureCaptures.remove(sc.name);
+			else closureCaptures.set(sc.name, sc.prev);
+			sci--;
 		}
 		out.reverse();
 		return out;
@@ -1104,6 +1247,16 @@ class RustAutoClonePass {
 				if (inMovePos && isAlwaysCloneOnMoveTy(e.ty)) CoreAst.mkExpr(EExt(REClone(out)), e.ty, e.span) else out;
 			case EArrayLit(elems):
 				CoreAst.mkExpr(EArrayLit(rewriteExprList(elems, nonCopy, live, true, inLoop)), e.ty, e.span);
+			case ERecordLit(n, fields):
+				var rf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				var i = fields.length - 1;
+				while (i >= 0) {
+					var f = fields[i];
+					rf.push({name: f.name, value: rewriteExpr(f.value, nonCopy, live, true, inLoop)});
+					i--;
+				}
+				rf.reverse();
+				CoreAst.mkExpr(ERecordLit(n, rf), e.ty, e.span);
 			case ETupleLit(elems):
 				CoreAst.mkExpr(ETupleLit(rewriteExprList(elems, nonCopy, live, true, inLoop)), e.ty, e.span);
 			case EBlockExpr(stmts, tail):
@@ -1120,7 +1273,12 @@ class RustAutoClonePass {
 			case EExt(ext):
 				var rExt = switch (ext) {
 					case RERef(m, inner):
-						RERef(m, rewriteExpr(inner, nonCopy, live, false, inLoop));
+						var effInner = switch (inner.kind) {
+							case EExt(REMoveClosure(ps, rt, body)) if (m):
+								CoreAst.mkExpr(EExt(REBorrowClosure(ps, rt, body)), inner.ty, inner.span);
+							case _: inner;
+						};
+						RERef(m, rewriteExpr(effInner, nonCopy, live, false, inLoop));
 					case REDeref(inner):
 						REDeref(rewriteExpr(inner, nonCopy, live, false, inLoop));
 					case REClone(inner):
@@ -1229,6 +1387,12 @@ class RustAutoClonePass {
 						}
 						collectNonCopyLocals(body, innerNonCopy);
 						var innerLive = new Map<String, Bool>();
+						var preDeclared = new Map<String, Bool>();
+						collectDeclaredLocals(body, preDeclared);
+						for (k in nonCopy.keys()) {
+							if (!preDeclared.exists(k)) innerLive.set(k, true);
+						}
+						for (p in params) innerLive.remove(p.name);
 						var prevClLoop = curLoopLocal;
 						curLoopLocal = new Map<String, Bool>();
 						closureDepth++;
@@ -1241,8 +1405,18 @@ class RustAutoClonePass {
 						var closureDeclared = new Map<String, Bool>();
 						collectDeclaredLocals(rBody, closureDeclared);
 						for (dn in closureDeclared.keys()) captured.remove(dn);
+						var capNonCopy = new Map<String, Bool>();
+						for (cap in captured.keys()) {
+							if (cap != "self" && cap != "__fn_guard" && !StringTools.startsWith(cap, "__arg") && (nonCopy.exists(cap) || mutRefParams.exists(cap))) {
+								capNonCopy.set(cap, true);
+							}
+						}
+						if (capNonCopy.keys().hasNext()) {
+							rBody = cloneMoveClosureCaptures(rBody, capNonCopy);
+						}
 						var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						for (cap in captured.keys()) {
+							if (cap == "__fn_guard" || StringTools.startsWith(cap, "__arg")) continue;
 							if (cap == "self") {
 								var selfExpr = CoreAst.mkExpr(EIdent("self"), null, e.span);
 								var selfClone = CoreAst.mkExpr(EExt(REClone(selfExpr)), null, e.span);
@@ -1252,6 +1426,9 @@ class RustAutoClonePass {
 								var idExpr = CoreAst.mkExpr(EIdent(cap), null, e.span);
 								var cloneExpr = CoreAst.mkExpr(EExt(REClone(idExpr)), null, e.span);
 								preStmts.push(SLocal(cap, null, TMVar, cloneExpr, e.span));
+								if (mutRefParams.exists(cap)) {
+									rBody = reborrowMutRefArgInStmts(rBody, cap);
+								}
 							}
 							live.set(cap, true);
 						}
@@ -1348,6 +1525,58 @@ class RustAutoClonePass {
 					case other: other;
 				};
 				EExt(re);
+			case other: other;
+		};
+		return CoreAst.mkExpr(k, e.ty, e.span);
+	}
+
+	function reborrowMutRefArgInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? reborrowMutRefArgInExpr(init, name) : null, sp);
+				case SAssign(lhs, op, rhs, sp): SAssign(lhs, op, reborrowMutRefArgInExpr(rhs, name), sp);
+				case SReturn(v, sp): SReturn(v != null ? reborrowMutRefArgInExpr(v, name) : null, sp);
+				case SExpr(v, sp): SExpr(reborrowMutRefArgInExpr(v, name), sp);
+				case SIf(c, t, f, sp): SIf(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInStmts(t, name), f != null ? reborrowMutRefArgInStmts(f, name) : null, sp);
+				case SBlock(bs, sp): SBlock(reborrowMutRefArgInStmts(bs, name), sp);
+				case other: other;
+			});
+		}
+		return out;
+	}
+
+	function reborrowMutRefArgInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var wrapArg = function(a:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+			return switch (a.kind) {
+				case EIdent(id) if (id == name):
+					CoreAst.mkExpr(EExt(RERef(true, a)), a.ty, a.span);
+				case _:
+					reborrowMutRefArgInExpr(a, name);
+			};
+		};
+		var k = switch (e.kind) {
+			case ECall(t, args):
+				var rt = switch (t) {
+					case TCTMethod(recv, m): TCTMethod(reborrowMutRefArgInExpr(recv, name), m);
+					case TCTClosure(cl): TCTClosure(reborrowMutRefArgInExpr(cl, name));
+					case other: other;
+				};
+				ECall(rt, [for (a in args) wrapArg(a)]);
+			case EBlockExpr(stmts, tail):
+				EBlockExpr(reborrowMutRefArgInStmts(stmts, name), tail != null ? reborrowMutRefArgInExpr(tail, name) : null);
+			case EExt(ext):
+				EExt(switch (ext) {
+					case REPathCall(p, args): REPathCall(p, [for (a in args) wrapArg(a)]);
+					case REIfExpr(c, t, f): REIfExpr(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInExpr(t, name), reborrowMutRefArgInExpr(f, name));
+					case other: other;
+				});
 			case other: other;
 		};
 		return CoreAst.mkExpr(k, e.ty, e.span);

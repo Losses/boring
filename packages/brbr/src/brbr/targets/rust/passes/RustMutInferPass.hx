@@ -500,7 +500,8 @@ class RustMutInferPass {
 				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
 				| "write_bytes" | "u8" | "u16" | "u32" | "f64" | "str"
 				| "tag" | "bool" | "emit_bits" | "bytes_str_list" | "raw"
-				| "intern" | "unshift" | "shift" | "blit" | "copy_from_slice":
+				| "intern" | "unshift" | "shift" | "blit" | "copy_from_slice"
+				| "set_float" | "set_double":
 				true;
 			case _:
 				false;

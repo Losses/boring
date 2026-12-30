@@ -23,6 +23,7 @@ import brbr.targets.rust.passes.RustClosureBorrowPass;
 import brbr.targets.rust.passes.RustCloneElidePass;
 import brbr.targets.rust.passes.RustConstPromotePass;
 import brbr.targets.rust.passes.RustDeadStorePass;
+import brbr.targets.rust.passes.RustMathFloatWidenPass;
 import brbr.targets.rust.passes.RustImmutableRcPass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
@@ -119,7 +120,8 @@ class RustAstPipeline {
 		?state:RustPassState
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var st = state != null ? state : new RustPassState();
-		var p = RustMutInferPass.run(prog, st);
+		var p = RustMathFloatWidenPass.run(prog);
+		p = RustMutInferPass.run(p, st);
 		var borrowIter = 0;
 		while (borrowIter < 12) {
 			p = RustBorrowRewritePass.run(p, st);
@@ -137,7 +139,7 @@ class RustAstPipeline {
 		p = RustClosureBorrowPass.run(p, st);
 		var postNormIter = 0;
 		while (postNormIter < 4) {
-			p = RustBorrowRewritePass.run(p, st);
+			p = RustBorrowRewritePass.run(p, st, true);
 			if (st.lastBorrowRewrittenCount == 0) {
 				break;
 			}
@@ -170,6 +172,10 @@ class RustAstPipeline {
 		p = RustImmutableRcPass.run(p, st);
 		p = RustSharedCapturePass.run(p, st);
 		p = RustSharedLocalPass.run(p, st);
+		p = RustBorrowRewritePass.run(p, st);
+		p = RustBorrowRewritePass.syncMutRefCallArgs(p, st);
+		p = RustSharedCapturePass.fixMutBorrowOfIndexedClone(p);
+		p = RustMutInferPass.run(p, st, true);
 		p = RustRecClosurePass.run(p);
 		p = RustDeadStorePass.run(p);
 		return p;
@@ -242,6 +248,7 @@ class RustAstPipeline {
 
 		var localThisIds = new Map<Int, Bool>();
 		var localClosureInoutMasks = new Map<Int, Int>();
+		var activeLocalClosureImplicitInoutMask:Int = 0;
 		var topLevelInoutMasks = collectTopLevelInoutMasks(view);
 		var topLevelFreeFuncNames = collectTopLevelFreeFuncNames(view);
 		var controlCb:RustControlCallbacks = {
@@ -256,6 +263,26 @@ class RustAstPipeline {
 			resolveEnumCtorByIndex: resolveEnumCtorByIndexFn,
 			onLocalThis: function(id:Int):Void {
 				localThisIds.set(id, true);
+			},
+			onVarDecl: function(v:bir.IrAst.IrVar, init:Null<IrExpr>):Void {
+				if (init != null) {
+					switch (init.kind) {
+						case EFunction(func):
+							var m = buildInoutMaskFromVars(func.args);
+							var extraMask = computeImplicitArrayInoutMask(func);
+							m = m | extraMask;
+							if (m != 0) localClosureInoutMasks.set(v.id, m);
+							activeLocalClosureImplicitInoutMask = extraMask;
+						case ELocal(src) if (localClosureInoutMasks.exists(src.id)):
+							localClosureInoutMasks.set(v.id, localClosureInoutMasks.get(src.id));
+						case _:
+							var fnMask = resolveInoutMaskFromType(v.ty);
+							if (fnMask != 0) localClosureInoutMasks.set(v.id, fnMask);
+					}
+				} else {
+					var fnMask = resolveInoutMaskFromType(v.ty);
+					if (fnMask != 0) localClosureInoutMasks.set(v.id, fnMask);
+				}
 			}
 		};
 
@@ -412,10 +439,15 @@ class RustAstPipeline {
 				case ENew(classFullName, typeParams, args):
 					RustLowerCallAndHost.lowerNew(classFullName, typeParams, args, e.ty, e.span, lowerExprFn, lowerTypeFn, ownership);
 				case EFunction(func):
+					var implMask = activeLocalClosureImplicitInoutMask;
+					activeLocalClosureImplicitInoutMask = 0;
 					var params:Array<TParam<RustTyExt>> = [];
+					var ai = 0;
 					for (a in func.args) {
-						var pTy = lowerParamTypeFn(a.ty);
-						if (a.isInout) {
+						var isImplicitInout = ai < 31 && ((implMask & (1 << ai)) != 0);
+						var effInout = a.isInout || isImplicitInout;
+						var pTy = lowerTypeFn(a.ty);
+						if (effInout) {
 							var alreadyMutRef = switch (pTy) {
 								case TTyExt(RTRef(true, _, _)): true;
 								case _: false;
@@ -428,11 +460,12 @@ class RustAstPipeline {
 							name: RustImports.toSnakeCase(a.name),
 							label: null,
 							ty: pTy,
-							isMutable: a.isInout ? false : a.isMutable,
+							isMutable: effInout ? false : a.isMutable,
 							isOptional: false,
-							isInout: a.isInout,
+							isInout: effInout,
 							span: a.span
 						});
+						ai = ai + 1;
 					}
 					var retTy = lowerTypeFn(func.retTy);
 					var bodyStmts = func.body == null ? [] : RustLowerControl.lowerBlockStmts(func.body, controlCb);
@@ -442,11 +475,15 @@ class RustAstPipeline {
 					if (v.name == "this") {
 						localThisIds.set(v.id, true);
 					}
+					var prevImplicitMask = activeLocalClosureImplicitInoutMask;
 					if (init != null) {
 						switch (init.kind) {
 							case EFunction(func):
 								var m = buildInoutMaskFromVars(func.args);
+								var extraMask = computeImplicitArrayInoutMask(func);
+								m = m | extraMask;
 								if (m != 0) localClosureInoutMasks.set(v.id, m);
+								activeLocalClosureImplicitInoutMask = extraMask;
 							case ELocal(src) if (localClosureInoutMasks.exists(src.id)):
 								localClosureInoutMasks.set(v.id, localClosureInoutMasks.get(src.id));
 							case _:
@@ -457,7 +494,9 @@ class RustAstPipeline {
 						var fnMask = resolveInoutMaskFromType(v.ty);
 						if (fnMask != 0) localClosureInoutMasks.set(v.id, fnMask);
 					}
-					CoreAst.mkExpr(EBlockExpr([RustLowerControl.lowerStmt(e, controlCb)], null), lowerTypeFn(e.ty), e.span);
+					var loweredVar = CoreAst.mkExpr(EBlockExpr([RustLowerControl.lowerStmt(e, controlCb)], null), lowerTypeFn(e.ty), e.span);
+					activeLocalClosureImplicitInoutMask = prevImplicitMask;
+					loweredVar;
 				case EBlock(stmts):
 					var isVoidBlock = e.ty == null || switch (e.ty) {
 						case TVoid: true;
@@ -1475,5 +1514,80 @@ class RustAstPipeline {
 			i++;
 		}
 		return out;
+	}
+
+	static function computeImplicitArrayInoutMask(func:bir.IrAst.IrFunc):Int {
+		if (func == null || func.body == null) return 0;
+		var mask = 0;
+		var i = 0;
+		while (i < func.args.length && i < 31) {
+			var a = func.args[i];
+			var isArr = switch (a.ty) {
+				case TClass(fn, _) if (fn == "Array" || fn == "std.Array"): true;
+				case _: false;
+			};
+			if (isArr && !a.isInout && irExprDirectlyMutatesArrayVar(func.body, a.id)) {
+				mask = mask | (1 << i);
+			}
+			i = i + 1;
+		}
+		return mask;
+	}
+
+	static function irExprDirectlyMutatesArrayVar(expr:IrExpr, varId:Int):Bool {
+		if (expr == null) return false;
+		return switch (expr.kind) {
+			case EFunction(_):
+				false;
+			case ECall(callee, args):
+				var hit = switch (callee.kind) {
+					case EField(target, fName, false):
+						var isMutMethod = fName == "push" || fName == "pop" || fName == "shift" || fName == "unshift" || fName == "splice" || fName == "insert" || fName == "remove" || fName == "sort" || fName == "reverse";
+						isMutMethod && switch (target.kind) {
+							case ELocal(v): v.id == varId;
+							case _: false;
+						};
+					case _: false;
+				};
+				if (hit) {
+					true;
+				} else if (irExprDirectlyMutatesArrayVar(callee, varId)) {
+					true;
+				} else {
+					var found = false;
+					for (a in args) {
+						if (irExprDirectlyMutatesArrayVar(a, varId)) { found = true; break; }
+					}
+					found;
+				}
+			case EBlock(stmts):
+				var found = false;
+				for (s in stmts) {
+					if (irExprDirectlyMutatesArrayVar(s, varId)) { found = true; break; }
+				}
+				found;
+			case EBinOp(BOAssign, lhs, rhs):
+				var lhsHit = switch (lhs.kind) {
+					case EArray(arr, _):
+						switch (arr.kind) {
+							case ELocal(v): v.id == varId;
+							case _: false;
+						};
+					case _: false;
+				};
+				lhsHit || irExprDirectlyMutatesArrayVar(lhs, varId) || irExprDirectlyMutatesArrayVar(rhs, varId);
+			case EBinOp(_, lhs, rhs):
+				irExprDirectlyMutatesArrayVar(lhs, varId) || irExprDirectlyMutatesArrayVar(rhs, varId);
+			case EIf(cond, thenB, elseB):
+				irExprDirectlyMutatesArrayVar(cond, varId) || irExprDirectlyMutatesArrayVar(thenB, varId) || (elseB != null && irExprDirectlyMutatesArrayVar(elseB, varId));
+			case EWhile(cond, body, _):
+				irExprDirectlyMutatesArrayVar(cond, varId) || irExprDirectlyMutatesArrayVar(body, varId);
+			case EVar(_, init):
+				init != null && irExprDirectlyMutatesArrayVar(init, varId);
+			case EReturn(val):
+				val != null && irExprDirectlyMutatesArrayVar(val, varId);
+			case _:
+				false;
+		};
 	}
 }

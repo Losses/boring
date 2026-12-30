@@ -48,6 +48,9 @@ class RustSharedCellPass {
 			outFiles.push(rewriteFile(prog.files[i], cells));
 			i = i + 1;
 		}
+		outFiles = wrapOptionalMutableVecFields(outFiles);
+		outFiles = wrapSharedNestedVecGetters(outFiles);
+		outFiles = rewriteStructInitMutRefParams(outFiles);
 		outFiles = relaxSelfMutability(outFiles);
 		return {
 			target: prog.target,
@@ -105,14 +108,23 @@ class RustSharedCellPass {
 		var classCounts:Array<Int> = [];
 		var hashDerived:Array<String> = [];
 
+		var manualHashClasses:Array<String> = [];
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				scanDeclForCandidates(decl, candidates, classNames, classCounts, hashDerived, false);
+				switch (decl) {
+					case DExt(RDTraitImpl(traitName, typeName, _, _)) if (traitName == "Hash" || traitName == "std::hash::Hash"):
+						if (manualHashClasses.indexOf(typeName) < 0) manualHashClasses.push(typeName);
+					case DExt(RDManualEqHash(typeName, _, _)):
+						if (manualHashClasses.indexOf(typeName) < 0) manualHashClasses.push(typeName);
+					case _:
+				}
 			}
 		}
-		collectAliasedMutableScalarFields(prog, candidates, classNames, classCounts, hashDerived);
+		var hashStripAllowed:Array<String> = [];
+		collectAliasedMutableScalarFields(prog, candidates, classNames, classCounts, hashDerived, hashStripAllowed);
 
-		// Keep only unique, non-Hash candidates that are never directly referenced via `&`/`&mut` on the field.
+		// Keep only unique, non-Hash (or safe-to-strip-derive-Hash) candidates that are never directly referenced via `&`/`&mut` on the field.
 		var filtered:Array<SharedCellEntry> = [];
 		for (c in candidates) {
 			if (hasCell(filtered, c.className, c.fieldName)) {
@@ -122,7 +134,7 @@ class RustSharedCellPass {
 			if (idx >= 0 && classCounts[idx] > 1) {
 				continue;
 			}
-			if (hashDerived.indexOf(c.className) >= 0) {
+			if (hashDerived.indexOf(c.className) >= 0 && (hashStripAllowed.indexOf(c.className) < 0 || manualHashClasses.indexOf(c.className) >= 0)) {
 				continue;
 			}
 			if (isCellFieldDirectlyRefBorrowed(prog, c)) {
@@ -159,6 +171,24 @@ class RustSharedCellPass {
 		};
 	}
 
+	static function isMapFieldType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "BTreeMap" || rn == "Map" || rn == "IntMap" || rn == "StringMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BTreeMap")): true;
+			case _: false;
+		};
+	}
+
+	static function isMutatingMapMethod(mName:String):Bool {
+		return switch (mName) {
+			case "insert" | "remove" | "remove_entry" | "clear" | "retain"
+				| "entry" | "get_mut" | "extend" | "drain": true;
+			case _: false;
+		};
+	}
+
 	static function isMutatingVecMethod(mName:String):Bool {
 		return switch (mName) {
 			case "push" | "pop" | "insert" | "remove" | "swap_remove" | "clear"
@@ -176,7 +206,8 @@ class RustSharedCellPass {
 		candidates:Array<SharedCellEntry>,
 		classNames:Array<String>,
 		classCounts:Array<Int>,
-		hashDerived:Array<String>
+		hashDerived:Array<String>,
+		hashStripAllowed:Array<String>
 	):Void {
 		var clonedClasses:Array<String> = [];
 		for (file in prog.files) {
@@ -191,6 +222,460 @@ class RustSharedCellPass {
 			for (decl in file.decls) {
 				scanDeclForAliasedScalarFields(prog, decl, clonedClasses, candidates, classNames, classCounts, hashDerived);
 			}
+		}
+		collectAliasedMutableMapFields(prog, candidates, classNames, classCounts, hashDerived, hashStripAllowed);
+	}
+
+	function collectAliasedMutableMapFields(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		candidates:Array<SharedCellEntry>,
+		classNames:Array<String>,
+		classCounts:Array<Int>,
+		hashDerived:Array<String>,
+		hashStripAllowed:Array<String>
+	):Void {
+		var aliased:Array<String> = [];
+		var optAliased:Array<String> = [];
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				collectStructAliasedClassNamesInDecl(decl, aliased, optAliased);
+			}
+		}
+		if (aliased.length == 0 && optAliased.length == 0) {
+			return;
+		}
+		var mutatedMapFields = new Map<String, Bool>();
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				collectMutatedMapFieldsInDecl(decl, mutatedMapFields);
+			}
+		}
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				scanDeclForAliasedMapFields(prog, decl, aliased, optAliased, mutatedMapFields, candidates, classNames, classCounts, hashDerived, hashStripAllowed);
+			}
+		}
+	}
+
+	function scanDeclForAliasedMapFields(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		aliasedClasses:Array<String>,
+		optAliasedClasses:Array<String>,
+		mutatedMapFields:Map<String, Bool>,
+		candidates:Array<SharedCellEntry>,
+		classNames:Array<String>,
+		classCounts:Array<Int>,
+		hashDerived:Array<String>,
+		hashStripAllowed:Array<String>
+	):Void {
+		switch (decl) {
+			case DClass(c):
+				if (c.superType != null) {
+					return;
+				}
+				var idx = classNames.indexOf(c.name);
+				if (idx >= 0 && classCounts[idx] > 1) {
+					return;
+				}
+				var isHashDerived = hashDerived.indexOf(c.name) >= 0;
+				var isAliased = aliasedClasses.indexOf(c.name) >= 0;
+				var isOptAliased = optAliasedClasses.indexOf(c.name) >= 0;
+				if (!isAliased && !isOptAliased) {
+					return;
+				}
+				for (f in c.fields) {
+					if (isAlreadyWrappedType(f.ty)) {
+						continue;
+					}
+					var key = c.name + "." + f.name;
+					var wantVec = isAliased && isVecFieldType(f.ty) && mutatedMapFields.exists(key);
+					if (isHashDerived) {
+						if (wantVec && !isTypeUsedInHashStruct(prog, c.name) && !hasCell(candidates, c.name, f.name)) {
+							if (hashStripAllowed.indexOf(c.name) < 0) hashStripAllowed.push(c.name);
+							candidates.push({className: c.name, fieldName: f.name});
+						}
+						continue;
+					}
+					var wantMapOrVec = isAliased && (isMapFieldType(f.ty) || isVecFieldType(f.ty)) && mutatedMapFields.exists(key);
+					var isNullable = switch (f.ty) {
+						case TTyNullable(_) | TTyNamed(_, "Option", _): true;
+						case _: false;
+					};
+					var isNullableFn = switch (f.ty) {
+						case TTyNullable(TTyExt(RTRcRefCell(TTyNamed(_, n, _))))
+							| TTyNamed(_, "Option", [TTyExt(RTRcRefCell(TTyNamed(_, n, _)))])
+							| TTyNullable(TTyNamed(_, n, _))
+							| TTyNamed(_, "Option", [TTyNamed(_, n, _)]): StringTools.startsWith(n, "dyn Fn");
+						case TTyNullable(TTyFn(_, _)) | TTyNamed(_, "Option", [TTyFn(_, _)]): true;
+						case _: false;
+					};
+					var wantOptScalar = isOptAliased && !isNullable && isScalarFieldType(f.ty) && mutatedMapFields.exists(key);
+					var wantAliasedNullable = isAliased && isNullable && !isNullableFn && f.mutability == TMVar && mutatedMapFields.exists(key);
+					if ((wantMapOrVec || wantOptScalar || wantAliasedNullable) && !hasCell(candidates, c.name, f.name)) {
+						candidates.push({className: c.name, fieldName: f.name});
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				scanDeclForAliasedMapFields(prog, inner, aliasedClasses, optAliasedClasses, mutatedMapFields, candidates, classNames, classCounts, hashDerived, hashStripAllowed);
+			case _:
+		}
+	}
+
+	function collectStructAliasedClassNamesInDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		out:Array<String>,
+		optOut:Array<String>
+	):Void {
+		switch (decl) {
+			case DClass(c):
+				if (c.ctor != null && c.ctor.body != null) collectStructAliasedClassNamesInStmts(c.ctor.body, out, optOut);
+				for (m in c.methods) if (m.body != null) collectStructAliasedClassNamesInStmts(m.body, out, optOut);
+				for (sm in c.staticMethods) if (sm.body != null) collectStructAliasedClassNamesInStmts(sm.body, out, optOut);
+			case DFunc(fn):
+				if (fn.body != null) collectStructAliasedClassNamesInStmts(fn.body, out, optOut);
+			case DExt(RDAttr(_, inner)):
+				collectStructAliasedClassNamesInDecl(inner, out, optOut);
+			case DExt(RDImplBlock(_, _, methods, _)) | DExt(RDTraitImpl(_, _, _, methods)):
+				for (m in methods) if (m.body != null) collectStructAliasedClassNamesInStmts(m.body, out, optOut);
+			case _:
+		}
+	}
+
+	function unwrapOptionInnerStructName(ty:Null<TType<RustTyExt>>):Null<String> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNullable(inner): unwrapRefTypeName(inner);
+			case TTyNamed(_, "Option", [inner]): unwrapRefTypeName(inner);
+			case _: null;
+		};
+	}
+
+	function recordAliasedClone(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Void {
+		switch (e.kind) {
+			case EExt(REClone(inner)):
+				var name = unwrapOptionInnerStructName(inner.ty);
+				if (name == null) name = unwrapRefTypeName(inner.ty);
+				if (name != null && out.indexOf(name) < 0) {
+					out.push(name);
+				}
+			case _:
+		}
+	}
+
+	function collectStructAliasedClassNamesInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		out:Array<String>,
+		optOut:Array<String>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _) if (init != null):
+					recordAliasedClone(init, out);
+					collectStructAliasedClassNamesInExpr(init, out, optOut);
+				case SAssign(t, _, v, _):
+					recordAliasedClone(v, out);
+					collectStructAliasedClassNamesInExpr(t, out, optOut);
+					collectStructAliasedClassNamesInExpr(v, out, optOut);
+				case SExpr(e, _) | SThrow(e, _):
+					collectStructAliasedClassNamesInExpr(e, out, optOut);
+				case SReturn(e, _) if (e != null):
+					collectStructAliasedClassNamesInExpr(e, out, optOut);
+				case SIf(c, tb, eb, _):
+					collectStructAliasedClassNamesInExpr(c, out, optOut);
+					collectStructAliasedClassNamesInStmts(tb, out, optOut);
+					if (eb != null) collectStructAliasedClassNamesInStmts(eb, out, optOut);
+				case SWhile(c, b, _) | SDoWhile(b, c, _):
+					collectStructAliasedClassNamesInExpr(c, out, optOut);
+					collectStructAliasedClassNamesInStmts(b, out, optOut);
+				case SForRange(_, st, en, _, b, _):
+					collectStructAliasedClassNamesInExpr(st, out, optOut);
+					collectStructAliasedClassNamesInExpr(en, out, optOut);
+					collectStructAliasedClassNamesInStmts(b, out, optOut);
+				case SForIter(_, it, b, _):
+					collectStructAliasedClassNamesInExpr(it, out, optOut);
+					collectStructAliasedClassNamesInStmts(b, out, optOut);
+				case SBlock(st, _):
+					collectStructAliasedClassNamesInStmts(st, out, optOut);
+				case SSwitch(subj, arms, def, _):
+					collectStructAliasedClassNamesInExpr(subj, out, optOut);
+					for (a in arms) {
+						if (a.guard != null) collectStructAliasedClassNamesInExpr(a.guard, out, optOut);
+						collectStructAliasedClassNamesInStmts(a.body, out, optOut);
+					}
+					if (def != null) collectStructAliasedClassNamesInStmts(def, out, optOut);
+				case SExt(RSLoop(b)): collectStructAliasedClassNamesInStmts(b, out, optOut);
+				case SExt(RSLetElse(_, init, eb)):
+					collectStructAliasedClassNamesInExpr(init, out, optOut);
+					collectStructAliasedClassNamesInStmts(eb, out, optOut);
+				case SExt(RSMatchArmBlock(_, g, b)):
+					if (g != null) collectStructAliasedClassNamesInExpr(g, out, optOut);
+					collectStructAliasedClassNamesInStmts(b, out, optOut);
+				case SExt(RSMutAssign(t, v)):
+					recordAliasedClone(v, out);
+					collectStructAliasedClassNamesInExpr(t, out, optOut);
+					collectStructAliasedClassNamesInExpr(v, out, optOut);
+				case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+					collectStructAliasedClassNamesInExpr(e, out, optOut);
+				case _:
+			}
+		}
+	}
+
+	function collectStructAliasedClassNamesInExpr(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		out:Array<String>,
+		optOut:Array<String>
+	):Void {
+		switch (expr.kind) {
+			case EExt(REStructLit(sName, fields, spread)):
+				var isOptSome = sName == "Option::Some" || sName == "Some";
+				for (f in fields) {
+					recordAliasedClone(f.value, out);
+					if (isOptSome) recordAliasedClone(f.value, optOut);
+					collectStructAliasedClassNamesInExpr(f.value, out, optOut);
+				}
+				if (spread != null) collectStructAliasedClassNamesInExpr(spread, out, optOut);
+			case EExt(REClone(inner)):
+				switch (inner.kind) {
+					case ECall(TCTMethod(_, "get"), _):
+						var innerName = unwrapOptionInnerStructName(inner.ty);
+						if (innerName != null && out.indexOf(innerName) < 0) out.push(innerName);
+						if (innerName != null && optOut.indexOf(innerName) < 0) optOut.push(innerName);
+					case _:
+				}
+				collectStructAliasedClassNamesInExpr(inner, out, optOut);
+			case EExt(RERef(_, inner) | REDeref(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | RETryOp(inner) | REBorrowCall(inner, _) | REStaticMutexSet(_, inner)):
+				collectStructAliasedClassNamesInExpr(inner, out, optOut);
+			case EExt(REIfExpr(c, t, f)):
+				collectStructAliasedClassNamesInExpr(c, out, optOut);
+				collectStructAliasedClassNamesInExpr(t, out, optOut);
+				collectStructAliasedClassNamesInExpr(f, out, optOut);
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) collectStructAliasedClassNamesInExpr(a, out, optOut);
+			case EExt(REMatchArm(subj, arms)):
+				collectStructAliasedClassNamesInExpr(subj, out, optOut);
+				for (a in arms) {
+					if (a.guard != null) collectStructAliasedClassNamesInExpr(a.guard, out, optOut);
+					collectStructAliasedClassNamesInExpr(a.value, out, optOut);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				collectStructAliasedClassNamesInExpr(subj, out, optOut);
+				for (a in arms) {
+					collectStructAliasedClassNamesInExpr(a.value, out, optOut);
+				}
+			case EField(recv, _): collectStructAliasedClassNamesInExpr(recv, out, optOut);
+			case EIndex(recv, idx):
+				collectStructAliasedClassNamesInExpr(recv, out, optOut);
+				collectStructAliasedClassNamesInExpr(idx, out, optOut);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, mName):
+						collectStructAliasedClassNamesInExpr(recv, out, optOut);
+						if (mName == "insert" || mName == "set" || mName == "push") {
+							for (a in args) recordAliasedClone(a, out);
+						} else if (mName == "cloned") {
+							switch (recv.kind) {
+								case ECall(TCTMethod(_, "get"), _):
+									var innerName = unwrapOptionInnerStructName(expr.ty);
+									if (innerName != null && out.indexOf(innerName) < 0) out.push(innerName);
+									if (innerName != null && optOut.indexOf(innerName) < 0) optOut.push(innerName);
+								case _:
+							}
+						}
+					case TCTFreeFunc(fnName, _) if (fnName == "Some" || fnName == "Option::Some"):
+						for (a in args) {
+							recordAliasedClone(a, out);
+							recordAliasedClone(a, optOut);
+						}
+					case TCTClosure(c): collectStructAliasedClassNamesInExpr(c, out, optOut);
+					case _:
+				}
+				for (a in args) collectStructAliasedClassNamesInExpr(a, out, optOut);
+			case EBinary(_, l, r):
+				collectStructAliasedClassNamesInExpr(l, out, optOut);
+				collectStructAliasedClassNamesInExpr(r, out, optOut);
+			case EUnary(_, inner) | ECast(inner, _, _): collectStructAliasedClassNamesInExpr(inner, out, optOut);
+			case ECond(c, t, f):
+				collectStructAliasedClassNamesInExpr(c, out, optOut);
+				collectStructAliasedClassNamesInExpr(t, out, optOut);
+				collectStructAliasedClassNamesInExpr(f, out, optOut);
+			case EBlockExpr(st, tail):
+				collectStructAliasedClassNamesInStmts(st, out, optOut);
+				if (tail != null) collectStructAliasedClassNamesInExpr(tail, out, optOut);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): collectStructAliasedClassNamesInExpr(e, out, optOut);
+					case TLBBlock(st): collectStructAliasedClassNamesInStmts(st, out, optOut);
+				}
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)):
+				collectStructAliasedClassNamesInStmts(b, out, optOut);
+			case _:
+		}
+	}
+
+	function collectMutatedMapFieldsInDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		out:Map<String, Bool>
+	):Void {
+		switch (decl) {
+			case DClass(c):
+				if (c.ctor != null && c.ctor.body != null) collectMutatedMapFieldsInStmts(c.ctor.body, out);
+				for (m in c.methods) if (m.body != null) collectMutatedMapFieldsInStmts(m.body, out);
+				for (sm in c.staticMethods) if (sm.body != null) collectMutatedMapFieldsInStmts(sm.body, out);
+			case DFunc(fn):
+				if (fn.body != null) collectMutatedMapFieldsInStmts(fn.body, out);
+			case DExt(RDAttr(_, inner)):
+				collectMutatedMapFieldsInDecl(inner, out);
+			case DExt(RDImplBlock(_, _, methods, _)) | DExt(RDTraitImpl(_, _, _, methods)):
+				for (m in methods) if (m.body != null) collectMutatedMapFieldsInStmts(m.body, out);
+			case _:
+		}
+	}
+
+	function collectMutatedMapFieldsInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		out:Map<String, Bool>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _) if (init != null):
+					collectMutatedMapFieldsInExpr(init, out);
+				case SAssign(t, _, v, _):
+					switch (t.kind) {
+						case EField(recv, fName):
+							var cn = unwrapRefTypeName(recv.ty);
+							if (cn != null) out.set(cn + "." + fName, true);
+						case _:
+					}
+					collectMutatedMapFieldsInExpr(t, out);
+					collectMutatedMapFieldsInExpr(v, out);
+				case SExpr(e, _) | SThrow(e, _):
+					collectMutatedMapFieldsInExpr(e, out);
+				case SReturn(e, _) if (e != null):
+					collectMutatedMapFieldsInExpr(e, out);
+				case SIf(c, tb, eb, _):
+					collectMutatedMapFieldsInExpr(c, out);
+					collectMutatedMapFieldsInStmts(tb, out);
+					if (eb != null) collectMutatedMapFieldsInStmts(eb, out);
+				case SWhile(c, b, _) | SDoWhile(b, c, _):
+					collectMutatedMapFieldsInExpr(c, out);
+					collectMutatedMapFieldsInStmts(b, out);
+				case SForRange(_, st, en, _, b, _):
+					collectMutatedMapFieldsInExpr(st, out);
+					collectMutatedMapFieldsInExpr(en, out);
+					collectMutatedMapFieldsInStmts(b, out);
+				case SForIter(_, it, b, _):
+					collectMutatedMapFieldsInExpr(it, out);
+					collectMutatedMapFieldsInStmts(b, out);
+				case SBlock(st, _):
+					collectMutatedMapFieldsInStmts(st, out);
+				case SSwitch(subj, arms, def, _):
+					collectMutatedMapFieldsInExpr(subj, out);
+					for (a in arms) {
+						if (a.guard != null) collectMutatedMapFieldsInExpr(a.guard, out);
+						collectMutatedMapFieldsInStmts(a.body, out);
+					}
+					if (def != null) collectMutatedMapFieldsInStmts(def, out);
+				case SExt(RSLoop(b)): collectMutatedMapFieldsInStmts(b, out);
+				case SExt(RSLetElse(_, init, eb)):
+					collectMutatedMapFieldsInExpr(init, out);
+					collectMutatedMapFieldsInStmts(eb, out);
+				case SExt(RSMatchArmBlock(_, g, b)):
+					if (g != null) collectMutatedMapFieldsInExpr(g, out);
+					collectMutatedMapFieldsInStmts(b, out);
+				case SExt(RSMutAssign(t, v)):
+					switch (t.kind) {
+						case EField(recv, fName):
+							var cn = unwrapRefTypeName(recv.ty);
+							if (cn != null) out.set(cn + "." + fName, true);
+						case _:
+					}
+					collectMutatedMapFieldsInExpr(t, out);
+					collectMutatedMapFieldsInExpr(v, out);
+				case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+					collectMutatedMapFieldsInExpr(e, out);
+				case _:
+			}
+		}
+	}
+
+	function collectMutatedMapFieldsInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		out:Map<String, Bool>
+	):Void {
+		switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), args):
+				if (isMutatingMapMethod(mName) || isMutatingVecMethod(mName)) {
+					switch (recv.kind) {
+						case EField(rRecv, fName):
+							var cn = unwrapRefTypeName(rRecv.ty);
+							if (cn != null) out.set(cn + "." + fName, true);
+						case _:
+					}
+				}
+				collectMutatedMapFieldsInExpr(recv, out);
+				for (a in args) collectMutatedMapFieldsInExpr(a, out);
+			case ECall(TCTClosure(c), args):
+				collectMutatedMapFieldsInExpr(c, out);
+				for (a in args) collectMutatedMapFieldsInExpr(a, out);
+			case ECall(_, args):
+				for (a in args) collectMutatedMapFieldsInExpr(a, out);
+			case EField(recv, _): collectMutatedMapFieldsInExpr(recv, out);
+			case EIndex(recv, idx):
+				collectMutatedMapFieldsInExpr(recv, out);
+				collectMutatedMapFieldsInExpr(idx, out);
+			case EBinary(_, l, r):
+				collectMutatedMapFieldsInExpr(l, out);
+				collectMutatedMapFieldsInExpr(r, out);
+			case EUnary(_, inner) | ECast(inner, _, _): collectMutatedMapFieldsInExpr(inner, out);
+			case ECond(c, t, f):
+				collectMutatedMapFieldsInExpr(c, out);
+				collectMutatedMapFieldsInExpr(t, out);
+				collectMutatedMapFieldsInExpr(f, out);
+			case EBlockExpr(st, tail):
+				collectMutatedMapFieldsInStmts(st, out);
+				if (tail != null) collectMutatedMapFieldsInExpr(tail, out);
+			case EExt(RERef(isMut, inner)):
+				if (isMut) {
+					switch (inner.kind) {
+						case EField(rRecv, fName):
+							var cn = unwrapRefTypeName(rRecv.ty);
+							if (cn != null) out.set(cn + "." + fName, true);
+						case _:
+					}
+				}
+				collectMutatedMapFieldsInExpr(inner, out);
+			case EExt(REClone(inner) | REDeref(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | RETryOp(inner) | REBorrowCall(inner, _) | REStaticMutexSet(_, inner)):
+				collectMutatedMapFieldsInExpr(inner, out);
+			case EExt(REIfExpr(c, t, f)):
+				collectMutatedMapFieldsInExpr(c, out);
+				collectMutatedMapFieldsInExpr(t, out);
+				collectMutatedMapFieldsInExpr(f, out);
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) collectMutatedMapFieldsInExpr(f.value, out);
+				if (spread != null) collectMutatedMapFieldsInExpr(spread, out);
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) collectMutatedMapFieldsInExpr(a, out);
+			case EExt(REMatchArm(subj, arms)):
+				collectMutatedMapFieldsInExpr(subj, out);
+				for (a in arms) {
+					if (a.guard != null) collectMutatedMapFieldsInExpr(a.guard, out);
+					collectMutatedMapFieldsInExpr(a.value, out);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				collectMutatedMapFieldsInExpr(subj, out);
+				for (a in arms) {
+					collectMutatedMapFieldsInExpr(a.value, out);
+				}
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(le): collectMutatedMapFieldsInExpr(le, out);
+					case TLBBlock(st): collectMutatedMapFieldsInStmts(st, out);
+				}
+			case EExt(REBlockUnit(b) | REUnsafe(b) | REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)):
+				collectMutatedMapFieldsInStmts(b, out);
+			case _:
 		}
 	}
 
@@ -338,6 +823,11 @@ class RustSharedCellPass {
 				collectClonedClassNamesInExpr(subj, out);
 				for (a in arms) {
 					if (a.guard != null) collectClonedClassNamesInExpr(a.guard, out);
+					collectClonedClassNamesInExpr(a.value, out);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				collectClonedClassNamesInExpr(subj, out);
+				for (a in arms) {
 					collectClonedClassNamesInExpr(a.value, out);
 				}
 			case EField(recv, _): collectClonedClassNamesInExpr(recv, out);
@@ -743,6 +1233,12 @@ class RustSharedCellPass {
 					if (exprHasDirectRefBorrow(a.value, cells)) return true;
 				}
 				false;
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (exprHasDirectRefBorrow(subj, cells)) return true;
+				for (a in arms) {
+					if (exprHasDirectRefBorrow(a.value, cells)) return true;
+				}
+				false;
 			case EField(recv, _): exprHasDirectRefBorrow(recv, cells);
 			case EIndex(recv, idx): exprHasDirectRefBorrow(recv, cells) || exprHasDirectRefBorrow(idx, cells);
 			case ECall(target, args):
@@ -753,7 +1249,16 @@ class RustSharedCellPass {
 				};
 				if (hit) return true;
 				for (a in args) {
-					if (exprHasDirectRefBorrow(a, cells)) return true;
+					var argSafeDirectRef = switch (a.kind) {
+						case EExt(RERef(true, inner)):
+							switch (inner.kind) {
+								case EField(recv, fName) if (cellForExpr(cells, recv, fName) != null):
+									!exprHasDirectRefBorrow(recv, cells);
+								case _: false;
+							}
+						case _: false;
+					};
+					if (!argSafeDirectRef && exprHasDirectRefBorrow(a, cells)) return true;
 				}
 				false;
 			case EBinary(_, l, r): exprHasDirectRefBorrow(l, cells) || exprHasDirectRefBorrow(r, cells);
@@ -852,7 +1357,26 @@ class RustSharedCellPass {
 				DTestSuite(name, nh, nsh, nc, span);
 			case DExt(ext):
 				DExt(switch (ext) {
-					case RDAttr(attr, inner): RDAttr(attr, rewriteDecl(inner, cells));
+					case RDAttr(attr, inner):
+						var newAttr = switch (attr) {
+							case RADerive(traits) if (traits.indexOf("Hash") >= 0):
+								var innerClass = switch (inner) {
+									case DClass(ic): ic.name;
+									case _: null;
+								};
+								var hasWrapped = false;
+								if (innerClass != null) {
+									for (ce in cells) {
+										if (ce.className == innerClass) {
+											hasWrapped = true;
+											break;
+										}
+									}
+								}
+								hasWrapped ? RADerive(traits.filter(function(t) return t != "Hash")) : attr;
+							case _: attr;
+						};
+						RDAttr(newAttr, rewriteDecl(inner, cells));
 					case RDImplBlock(tn, tp, methods, consts):
 						var nm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						for (m in methods) nm.push(rewriteFunc(m, cells, tn));
@@ -926,7 +1450,8 @@ class RustSharedCellPass {
 
 	function rewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
-		cells:Array<SharedCellEntry>
+		cells:Array<SharedCellEntry>,
+		?tailExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (s in stmts) {
@@ -937,7 +1462,7 @@ class RustSharedCellPass {
 				out.push(rewriteStmt(s, cells));
 			}
 		}
-		return rewriteMemoSlotBorrows(out);
+		return rewriteMemoSlotBorrows(out, tailExpr);
 	}
 
 	function tryExpandCellIndexRefLocal(
@@ -1138,7 +1663,7 @@ class RustSharedCellPass {
 							case EField(rRecv, fName) if (cellForExpr(cells, rRecv, fName) != null):
 								var newRRecv = rewriteExpr(rRecv, cells);
 								var rawField = CoreAst.mkExpr(EField(newRRecv, fName), TTyExt(RTRcRefCell(recv.ty)), recv.span);
-								TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(rawField, isMutatingVecMethod(mName))), recv.ty, recv.span), mName);
+								TCTMethod(CoreAst.mkExpr(EExt(REBorrowCall(rawField, isMutatingVecMethod(mName) || isMutatingMapMethod(mName))), recv.ty, recv.span), mName);
 							case _:
 								TCTMethod(rewriteExpr(recv, cells), mName);
 						}
@@ -1165,8 +1690,8 @@ class RustSharedCellPass {
 			case ECond(c, t, f):
 				CoreAst.mkExpr(ECond(rewriteExpr(c, cells), rewriteExpr(t, cells), rewriteExpr(f, cells)), ty, span);
 			case EBlockExpr(st, tail):
-				var rSt = rewriteStmts(st, cells);
 				var rTail = tail != null ? rewriteExpr(tail, cells) : null;
+				var rSt = rewriteStmts(st, cells, rTail);
 				if (rTail != null) {
 					rTail = tryElideBlockTailMatchSubjClone(rSt, rTail);
 				}
@@ -1185,6 +1710,17 @@ class RustSharedCellPass {
 					case TLBBlock(st): TLBBlock(rewriteStmts(st, cells));
 				};
 				CoreAst.mkExpr(ELambda(params, ret, newBody), ty, span);
+			case EExt(RERef(isMut, inner)):
+				switch (inner.kind) {
+					case EField(rRecv, fName) if (cellForExpr(cells, rRecv, fName) != null):
+						var newRRecv = rewriteExpr(rRecv, cells);
+						var rawField = CoreAst.mkExpr(EField(newRRecv, fName), TTyExt(RTRcRefCell(inner.ty)), inner.span);
+						var borrowed = CoreAst.mkExpr(EExt(REBorrowCall(rawField, isMut)), inner.ty, inner.span);
+						var derefed = CoreAst.mkExpr(EExt(REDeref(borrowed)), inner.ty, inner.span);
+						CoreAst.mkExpr(EExt(RERef(isMut, derefed)), ty, span);
+					case _:
+						CoreAst.mkExpr(EExt(RERef(isMut, rewriteExpr(inner, cells))), ty, span);
+				}
 			case EExt(ext):
 				CoreAst.mkExpr(EExt(switch (ext) {
 					case RERef(isMut, inner): RERef(isMut, rewriteExpr(inner, cells));
@@ -1271,7 +1807,8 @@ class RustSharedCellPass {
 	}
 
 	function rewriteMemoSlotBorrows(
-		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		?tailExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var i = 0;
@@ -1320,6 +1857,15 @@ class RustSharedCellPass {
 					}
 					out.push(mgMatched.retStmt);
 					return out;
+				}
+				var mgGen = tryMatchMapGetBorrowGeneral(stmts, i, tailExpr);
+				if (mgGen != null) {
+					out.push(mgGen.replacement);
+					if (mgGen.nextIdx >= stmts.length) {
+						return out;
+					}
+					i = mgGen.nextIdx;
+					continue;
 				}
 			}
 			out.push(stmts[i]);
@@ -1718,6 +2264,113 @@ class RustSharedCellPass {
 		return {letElseStmt: letElseStmt, retStmt: retStmt};
 	}
 
+	/**
+	 * Eliminates full-entry clones on `let opt = map.get(&key).cloned();`
+	 * followed by either `match opt { Some(entry) => ..., ... }` or
+	 * `let Some(entry) = opt else { ... }; <rest>` when `opt` is dead afterward,
+	 * `map` is untouched in the body, and `entry` is only read via field
+	 * projections or shared borrows.
+	 */
+	function tryMatchMapGetBorrowGeneral(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		i:Int,
+		?tailExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Null<{
+		replacement:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		nextIdx:Int
+	}> {
+		if (i + 1 >= stmts.length) return null;
+		var entryName:String;
+		var mapGetExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
+		var mapKey:Null<String>;
+		switch (stmts[i]) {
+			case SLocal(n, TTyNullable(_), TMLet, {kind: ECall(TCTMethod(mg, "cloned"), [])}, _):
+				switch (mg.kind) {
+					case ECall(TCTMethod(mapExpr, "get"), [_]):
+						var rawMap = switch (mapExpr.kind) {
+							case EExt(REBorrowCall(inner, false)): inner;
+							case _: mapExpr;
+						};
+						mapKey = exprPlaceKey(rawMap);
+						if (mapKey == null) return null;
+						entryName = n;
+						mapGetExpr = mg;
+					case _:
+						return null;
+				}
+			case _:
+				return null;
+		}
+		if (tailExpr != null && exprMentionsIdent(tailExpr, entryName)) return null;
+		var mk = mapKey;
+		var mapRoot:Null<String> = switch (mapGetExpr.kind) {
+			case ECall(TCTMethod(mapExpr, "get"), [_]):
+				var rawMap = switch (mapExpr.kind) {
+					case EExt(REBorrowCall(inner, false)): inner;
+					case _: mapExpr;
+				};
+				exprRootIdent(rawMap);
+			case _: null;
+		};
+		// Case A: followed immediately by `match entryName { Option::Some(b) => ..., ... }`
+		switch (stmts[i + 1]) {
+			case SSwitch(subj, arms, def, sp) if (isOptCloneOrIdent(subj, entryName)):
+				var deadAfter = true;
+				var k = i + 2;
+				while (k < stmts.length) {
+					if (stmtMentionsIdent(stmts[k], entryName)) {
+						deadAfter = false;
+						break;
+					}
+					k = k + 1;
+				}
+				if (!deadAfter) return null;
+				for (a in arms) {
+					if (a.guard != null) return null;
+					switch (a.pattern) {
+						case PEnum(_, "Some", [PBind(bn, false)]):
+							if (stmtsMentionPlaceKey(a.body, mk)) return null;
+							if (mapRoot != null && stmtsMutateOrMutBorrowIdent(a.body, mapRoot)) return null;
+							if (!stmtsOnlyBorrowOrReadFields(a.body, bn)) return null;
+						case PEnum(_, "None", []) | PWildcard:
+						case _:
+							return null;
+					}
+				}
+				return {
+					replacement: SSwitch(mapGetExpr, arms, def, sp),
+					nextIdx: i + 2
+				};
+			// Case B: followed by `let Option::Some(b) = entryName else { elseBody }; <rest>`
+			case SExt(RSLetElse(PEnum("Option", "Some", [PBind(bn, false)]), {kind: EIdent(sn)}, elseBody)) if (sn == entryName && i + 2 < stmts.length):
+				var k = i + 2;
+				while (k < stmts.length) {
+					if (bn != entryName && stmtMentionsIdent(stmts[k], entryName)) return null;
+					if (stmtMentionsPlaceKey(stmts[k], mk)) return null;
+					if (mapRoot != null && stmtMutatesOrMutBorrowsIdent(stmts[k], mapRoot)) return null;
+					if (!stmtOnlyBorrowsOrReadsFields(stmts[k], bn)) return null;
+					k = k + 1;
+				}
+				var rest:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var r = i + 2;
+				while (r < stmts.length) {
+					rest.push(stmts[r]);
+					r = r + 1;
+				}
+				var someArm:TSwitchArm<RustStmtExt, RustExprExt, RustTyExt> = {
+					pattern: PEnum("Option", "Some", [PBind(bn, false)]),
+					guard: null,
+					body: rest
+				};
+				return {
+					replacement: SSwitch(mapGetExpr, [someArm], elseBody, mapGetExpr.span),
+					nextIdx: stmts.length
+				};
+			case _:
+				return null;
+		}
+	}
+
 	// ---- Fix A: single-use owned Vec<T> loop move via into_iter().enumerate() ----
 
 	function rewriteDeadVecLoopMoves(
@@ -1863,6 +2516,101 @@ class RustSharedCellPass {
 			sp
 		);
 		return SForIter("(__boring_idx, mut " + shiftedName + ")", enumExpr, newBody, sp);
+	}
+
+	function stmtsMutateOrMutBorrowIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) {
+			if (stmtMutatesOrMutBorrowsIdent(s, name)) return true;
+		}
+		return false;
+	}
+
+	function stmtMutatesOrMutBorrowsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprMutatesOrMutBorrowsIdent(init, name);
+			case SAssign(t, _, v, _): exprRootIdent(t) == name || exprMutatesOrMutBorrowsIdent(t, name) || exprMutatesOrMutBorrowsIdent(v, name);
+			case SExpr(e, _) | SThrow(e, _): exprMutatesOrMutBorrowsIdent(e, name);
+			case SReturn(e, _): e != null && exprMutatesOrMutBorrowsIdent(e, name);
+			case SIf(c, tb, eb, _):
+				exprMutatesOrMutBorrowsIdent(c, name) || stmtsMutateOrMutBorrowIdent(tb, name) || (eb != null && stmtsMutateOrMutBorrowIdent(eb, name));
+			case SWhile(c, b, _): exprMutatesOrMutBorrowsIdent(c, name) || stmtsMutateOrMutBorrowIdent(b, name);
+			case SForRange(_, st, en, _, b, _):
+				exprMutatesOrMutBorrowsIdent(st, name) || exprMutatesOrMutBorrowsIdent(en, name) || stmtsMutateOrMutBorrowIdent(b, name);
+			case SForIter(_, it, b, _): exprMutatesOrMutBorrowsIdent(it, name) || stmtsMutateOrMutBorrowIdent(b, name);
+			case SBlock(b, _): stmtsMutateOrMutBorrowIdent(b, name);
+			case SSwitch(subj, arms, def, _):
+				if (exprMutatesOrMutBorrowsIdent(subj, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMutatesOrMutBorrowsIdent(a.guard, name)) return true;
+					if (stmtsMutateOrMutBorrowIdent(a.body, name)) return true;
+				}
+				def != null && stmtsMutateOrMutBorrowIdent(def, name);
+			case SExt(RSMutAssign(t, v)): exprRootIdent(t) == name || exprMutatesOrMutBorrowsIdent(t, name) || exprMutatesOrMutBorrowsIdent(v, name);
+			case SExt(RSLetElse(_, init, eb)): exprMutatesOrMutBorrowsIdent(init, name) || stmtsMutateOrMutBorrowIdent(eb, name);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprMutatesOrMutBorrowsIdent(g, name)) || stmtsMutateOrMutBorrowIdent(b, name);
+			case SExt(RSLoop(b)): stmtsMutateOrMutBorrowIdent(b, name);
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): exprMutatesOrMutBorrowsIdent(e, name);
+			case _: false;
+		};
+	}
+
+	function exprMutatesOrMutBorrowsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(_): false;
+			case EField(r, _): exprMutatesOrMutBorrowsIdent(r, name);
+			case EIndex(r, i): exprMutatesOrMutBorrowsIdent(r, name) || exprMutatesOrMutBorrowsIdent(i, name);
+			case EBinary(_, l, r): exprMutatesOrMutBorrowsIdent(l, name) || exprMutatesOrMutBorrowsIdent(r, name);
+			case EUnary(_, x) | ECast(x, _, _): exprMutatesOrMutBorrowsIdent(x, name);
+			case ECond(c, t, f): exprMutatesOrMutBorrowsIdent(c, name) || exprMutatesOrMutBorrowsIdent(t, name) || exprMutatesOrMutBorrowsIdent(f, name);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (exprMutatesOrMutBorrowsIdent(el, name)) return true;
+				false;
+			case EBlockExpr(st, tail): stmtsMutateOrMutBorrowIdent(st, name) || (tail != null && exprMutatesOrMutBorrowsIdent(tail, name));
+			case ECall(t, args):
+				var hit = switch (t) {
+					case TCTMethod(r, m):
+						var isKnownReadOnly = m == "borrow" || m == "get" || m == "len" || m == "is_empty" || m == "contains_key" || m == "cloned" || m == "as_ref" || m == "clone";
+						if (exprRootIdent(r) == name && !isKnownReadOnly) {
+							true;
+						} else {
+							exprMutatesOrMutBorrowsIdent(r, name);
+						}
+					case TCTClosure(c): exprMutatesOrMutBorrowsIdent(c, name);
+					case _: false;
+				};
+				if (hit) return true;
+				for (a in args) if (exprMutatesOrMutBorrowsIdent(a, name)) return true;
+				false;
+			case EExt(ext):
+				switch (ext) {
+					case RERef(true, x): exprRootIdent(x) == name || exprMutatesOrMutBorrowsIdent(x, name);
+					case REBorrowCall(x, true): exprRootIdent(x) == name || exprMutatesOrMutBorrowsIdent(x, name);
+					case RERef(false, x) | REBorrowCall(x, false) | REDeref(x) | REClone(x) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x) | REStaticMutexSet(_, x):
+						exprMutatesOrMutBorrowsIdent(x, name);
+					case REPathCall(_, args) | REVecMacro(args) | REFormatMacro(_, args) | RESliceLit(args):
+						for (a in args) if (exprMutatesOrMutBorrowsIdent(a, name)) return true;
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprMutatesOrMutBorrowsIdent(f.value, name)) return true;
+						spread != null && exprMutatesOrMutBorrowsIdent(spread, name);
+					case REIfExpr(c, t, f): exprMutatesOrMutBorrowsIdent(c, name) || exprMutatesOrMutBorrowsIdent(t, name) || exprMutatesOrMutBorrowsIdent(f, name);
+					case REMatchArm(subj, arms):
+						if (exprMutatesOrMutBorrowsIdent(subj, name)) return true;
+						for (a in arms) {
+							if (a.guard != null && exprMutatesOrMutBorrowsIdent(a.guard, name)) return true;
+							if (exprMutatesOrMutBorrowsIdent(a.value, name)) return true;
+						}
+						false;
+					case REStructEnumMatch(subj, arms):
+						if (exprMutatesOrMutBorrowsIdent(subj, name)) return true;
+						for (a in arms) if (exprMutatesOrMutBorrowsIdent(a.value, name)) return true;
+						false;
+					case REBlockUnit(b) | REUnsafe(b): stmtsMutateOrMutBorrowIdent(b, name);
+					case REMoveClosure(_, _, b) | REBorrowClosure(_, _, b): stmtsMutateOrMutBorrowIdent(b, name);
+					case _: false;
+				}
+			case _: false;
+		};
 	}
 
 	function stmtMutatesOrMovesIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
@@ -2466,9 +3214,22 @@ class RustSharedCellPass {
 		return switch (e.kind) {
 			case EIdent(n): n != valName;
 			case EField(r, _):
-				switch (r.kind) {
+				var cur = r;
+				while (true) {
+					switch (cur.kind) {
+						case ECast(inner, _, _): cur = inner;
+						case EBlockExpr([], tail) if (tail != null): cur = tail;
+						case _: break;
+					}
+				}
+				switch (cur.kind) {
 					case EIdent(n) if (n == valName): true;
-					case _: exprOnlyBorrowsOrReadsFields(r, valName);
+					case EExt(REClone({kind: EIdent(n)})) if (n == valName): true;
+					case EExt(REDeref({kind: EIdent(n)})) if (n == valName): true;
+					case EExt(REBorrowCall({kind: EIdent(n)}, false)) if (n == valName): true;
+					case EExt(RERef(false, {kind: EIdent(n)})) if (n == valName): true;
+					case ECall(TCTMethod({kind: EIdent(n)}, "as_ref" | "unwrap"), []) if (n == valName): true;
+					case _: exprOnlyBorrowsOrReadsFields(cur, valName);
 				}
 			case EExt(RERef(false, {kind: EIdent(n)})) if (n == valName): true;
 			case EExt(RERef(true, {kind: EIdent(n)})) if (n == valName): false;
@@ -2924,5 +3685,1974 @@ class RustSharedCellPass {
 				DExt(RDImplBlock(tn, tp, nm, consts));
 			case other: other;
 		};
+	}
+
+	static function isVecOrBytesFieldType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case TTyScalar(TSBytes): true;
+			case TTyNamed(_, "Vec" | "Bytes" | "haxe.io.Bytes", _): true;
+			case _: false;
+		};
+	}
+
+	function unwrapOptionVecInnerTy(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNullable(inner) if (isVecOrBytesFieldType(inner) && !isAlreadyWrappedType(inner)): inner;
+			case TTyNamed(_, "Option", [inner]) if (isVecOrBytesFieldType(inner) && !isAlreadyWrappedType(inner)): inner;
+			case _: null;
+		};
+	}
+
+	function wrapOptionVecTy(ty:TType<RustTyExt>, innerVecTy:TType<RustTyExt>):TType<RustTyExt> {
+		var wrapped = TTyExt(RTRcRefCell(innerVecTy));
+		return switch (ty) {
+			case TTyNullable(_): TTyNullable(wrapped);
+			case TTyNamed(m, "Option", _): TTyNamed(m, "Option", [wrapped]);
+			case _: TTyNullable(wrapped);
+		};
+	}
+
+	function extractOptVecFieldRead(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>
+	):Null<{className:String, fieldName:String, innerTy:TType<RustTyExt>}> {
+		var inner = switch (e.kind) {
+			case ECall(TCTMethod(recv, "clone"), []): recv;
+			case EExt(REClone(recv)): recv;
+			case _: e;
+		};
+		return switch (inner.kind) {
+			case EField(recv, fName):
+				var clsName = unwrapRefTypeName(recv.ty);
+				if (clsName == null) return null;
+				for (en in entries) {
+					if (en.className == clsName && en.fieldName == fName) return en;
+				}
+				null;
+			case _: null;
+		};
+	}
+
+	function extractLetElseSomeBind(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		optName:String
+	):Null<String> {
+		return switch (s) {
+			case SExt(RSLetElse(pat, init, _)):
+				var matchesInit = switch (init.kind) {
+					case EIdent(n): n == optName;
+					case EExt(REClone({kind: EIdent(n)})): n == optName;
+					case ECall(TCTMethod({kind: EIdent(n)}, "clone"), []): n == optName;
+					case _: false;
+				};
+				if (!matchesInit) return null;
+				switch (pat) {
+					case PEnum("Option" | "", "Some" | "Option::Some", [PBind(bn, _)]): bn;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	function stmtMutatesVecLocal(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SAssign({kind: EIndex({kind: EIdent(n)}, _)}, _, _, _) if (n == name): true;
+			case SExt(RSMutAssign({kind: EIndex({kind: EIdent(n)}, _)}, _)) if (n == name): true;
+			case SExpr(e, _): exprMutatesVecLocal(e, name);
+			case SReturn(e, _): e != null && exprMutatesVecLocal(e, name);
+			case SIf(_, tb, eb, _):
+				stmtsMutateVecLocal(tb, name) || (eb != null && stmtsMutateVecLocal(eb, name));
+			case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+				stmtsMutateVecLocal(b, name);
+			case SSwitch(_, arms, def, _):
+				for (a in arms) if (stmtsMutateVecLocal(a.body, name)) return true;
+				def != null && stmtsMutateVecLocal(def, name);
+			case SExt(RSLoop(b)): stmtsMutateVecLocal(b, name);
+			case SExt(RSMatchArmBlock(_, _, b)): stmtsMutateVecLocal(b, name);
+			case _: false;
+		};
+	}
+
+	function exprReadsVecElem(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EExt(REClone(inner)): cur = inner;
+				case ECall(TCTMethod(recv, "clone"), []): cur = recv;
+				case _: break;
+			}
+		}
+		return switch (cur.kind) {
+			case EIndex(recv, _):
+				var r = switch (recv.kind) {
+					case EExt(REBorrowCall(x, _)): x;
+					case ECall(TCTMethod(x, "borrow" | "borrow_mut"), []): x;
+					case _: recv;
+				};
+				switch (r.kind) {
+					case EIdent(n): n == name;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	function exprRootIdentForAlias(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EIdent(n): n;
+			case EField(r, _): exprRootIdentForAlias(r);
+			case EExt(REDeref(r) | RERef(_, r)): exprRootIdentForAlias(r);
+			case _: null;
+		};
+	}
+
+	function stmtMutatesAnyIdentField(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, aliases:Array<String>):Bool {
+		return switch (s) {
+			case SAssign({kind: EField(r, _)}, _, _, _):
+				var root = exprRootIdentForAlias(r);
+				root != null && aliases.indexOf(root) >= 0;
+			case SExt(RSMutAssign({kind: EField(r, _)}, _)):
+				var root = exprRootIdentForAlias(r);
+				root != null && aliases.indexOf(root) >= 0;
+			case _: false;
+		};
+	}
+
+	function stmtsMutateVecLocal(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String, ?aliases:Array<String>):Bool {
+		var curAliases = aliases != null ? aliases.copy() : [];
+		for (s in stmts) {
+			if (stmtMutatesVecLocalWithAliases(s, name, curAliases)) return true;
+			switch (s) {
+				case SLocal(ln, _, _, init, _) if (init != null && exprReadsVecElem(init, name)):
+					if (curAliases.indexOf(ln) < 0) curAliases.push(ln);
+				case _:
+			}
+		}
+		return false;
+	}
+
+	function stmtMutatesVecLocalWithAliases(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String,
+		aliases:Array<String>
+	):Bool {
+		if (aliases.length > 0 && stmtMutatesAnyIdentField(s, aliases)) return true;
+		return switch (s) {
+			case SAssign({kind: EIndex({kind: EIdent(n)}, _)}, _, _, _) if (n == name): true;
+			case SExt(RSMutAssign({kind: EIndex({kind: EIdent(n)}, _)}, _)) if (n == name): true;
+			case SExpr(e, _): exprMutatesVecLocal(e, name);
+			case SReturn(e, _): e != null && exprMutatesVecLocal(e, name);
+			case SIf(_, tb, eb, _):
+				stmtsMutateVecLocal(tb, name, aliases) || (eb != null && stmtsMutateVecLocal(eb, name, aliases));
+			case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+				stmtsMutateVecLocal(b, name, aliases);
+			case SSwitch(_, arms, def, _):
+				for (a in arms) if (stmtsMutateVecLocal(a.body, name, aliases)) return true;
+				def != null && stmtsMutateVecLocal(def, name, aliases);
+			case SExt(RSLoop(b)): stmtsMutateVecLocal(b, name, aliases);
+			case SExt(RSMatchArmBlock(_, _, b)): stmtsMutateVecLocal(b, name, aliases);
+			case _: false;
+		};
+	}
+
+	function unwrapOptVecLocalRecv(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var cur = e;
+		while (true) {
+			switch (cur.kind) {
+				case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(REBorrowCall(inner, _)) | ECast(inner, _, _):
+					cur = inner;
+				case _:
+					break;
+			}
+		}
+		return cur;
+	}
+
+	function exprMutatesVecLocal(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), _) if (isMutatingVecMethod(mName) || mName == "set"):
+				switch (unwrapOptVecLocalRecv(recv).kind) {
+					case EIdent(n): n == name;
+					case _: false;
+				}
+			case EBlockExpr(st, tail): stmtsMutateVecLocal(st, name) || (tail != null && exprMutatesVecLocal(tail, name));
+			case EExt(REBlockUnit(st)): stmtsMutateVecLocal(st, name);
+			case EExt(REIfExpr(c, t, f)): exprMutatesVecLocal(c, name) || exprMutatesVecLocal(t, name) || exprMutatesVecLocal(f, name);
+			case EExt(REMatchArm(_, arms)):
+				for (a in arms) if (exprMutatesVecLocal(a.value, name)) return true;
+				false;
+			case _: false;
+		};
+	}
+
+	function scanStmtsForOptVecMut(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		cands:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>,
+		mutated:Array<String>
+	):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			switch (s) {
+				case SLocal(optName, _, _, init, _) if (init != null):
+					var hit = extractOptVecFieldRead(init, cands);
+					if (hit != null) {
+						var k = i + 1;
+						while (k < stmts.length) {
+							var bufName = extractLetElseSomeBind(stmts[k], optName);
+							if (bufName != null) {
+								var anyMut = false;
+								var j = k + 1;
+								while (j < stmts.length) {
+									if (stmtMutatesVecLocal(stmts[j], bufName)) {
+										anyMut = true;
+										break;
+									}
+									j = j + 1;
+								}
+								if (anyMut) {
+									var key = hit.className + "." + hit.fieldName;
+									if (mutated.indexOf(key) < 0) mutated.push(key);
+								}
+								break;
+							}
+							k = k + 1;
+						}
+					}
+				case SIf(_, tb, eb, _):
+					scanStmtsForOptVecMut(tb, cands, mutated);
+					if (eb != null) scanStmtsForOptVecMut(eb, cands, mutated);
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+					scanStmtsForOptVecMut(b, cands, mutated);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) scanStmtsForOptVecMut(a.body, cands, mutated);
+					if (def != null) scanStmtsForOptVecMut(def, cands, mutated);
+				case SExt(RSLoop(b)): scanStmtsForOptVecMut(b, cands, mutated);
+				case SExt(RSMatchArmBlock(_, _, b)): scanStmtsForOptVecMut(b, cands, mutated);
+				case SExpr(e, _): scanExprForOptVecMut(e, cands, mutated);
+				case SReturn(e, _) if (e != null): scanExprForOptVecMut(e, cands, mutated);
+				case _:
+			}
+			i = i + 1;
+		}
+	}
+
+	function scanExprForOptVecMut(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		cands:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>,
+		mutated:Array<String>
+	):Void {
+		switch (e.kind) {
+			case EBlockExpr(st, tail):
+				scanStmtsForOptVecMut(st, cands, mutated);
+				if (tail != null) scanExprForOptVecMut(tail, cands, mutated);
+			case EExt(REBlockUnit(st)): scanStmtsForOptVecMut(st, cands, mutated);
+			case EExt(REMatchArm(subj, arms)):
+				scanExprForOptVecMut(subj, cands, mutated);
+				for (a in arms) scanExprForOptVecMut(a.value, cands, mutated);
+			case EExt(REStructEnumMatch(subj, arms)):
+				scanExprForOptVecMut(subj, cands, mutated);
+				for (a in arms) scanExprForOptVecMut(a.value, cands, mutated);
+			case EExt(REIfExpr(c, t, f)):
+				scanExprForOptVecMut(c, cands, mutated);
+				scanExprForOptVecMut(t, cands, mutated);
+				scanExprForOptVecMut(f, cands, mutated);
+			case _:
+		}
+	}
+
+	function optVecWrapSomeArg(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, innerTy:TType<RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var wrappedTy = TTyExt(RTRcRefCell(innerTy));
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc(fnName, tArgs), [arg]) if (fnName == "Some" || fnName == "Option::Some"):
+				CoreAst.mkExpr(ECall(TCTFreeFunc(fnName, tArgs), [CoreAst.mkExpr(EExt(RERcRefCellNew(arg)), wrappedTy, arg.span)]), e.ty, e.span);
+			case EExt(REStructLit("Option::Some", [{name: fn, value: arg}], sp)):
+				CoreAst.mkExpr(EExt(REStructLit("Option::Some", [{name: fn, value: CoreAst.mkExpr(EExt(RERcRefCellNew(arg)), wrappedTy, arg.span)}], sp)), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	function rewriteOptVecExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>,
+		borrows:Array<String>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EExt(REStructLit(tn, fields, spread)):
+				var nf = [];
+				var ch = false;
+				for (f in fields) {
+					var val = rewriteOptVecExpr(f.value, entries, borrows);
+					for (en in entries) {
+						if (en.className == tn && en.fieldName == f.name) {
+							val = optVecWrapSomeArg(val, en.innerTy);
+						}
+					}
+					if (val != f.value) ch = true;
+					nf.push({name: f.name, value: val});
+				}
+				var ns = spread != null ? rewriteOptVecExpr(spread, entries, borrows) : null;
+				if (ns != spread) ch = true;
+				ch ? CoreAst.mkExpr(EExt(REStructLit(tn, nf, ns)), e.ty, e.span) : e;
+			case EIndex(recv, idx):
+				var nr = switch (recv.kind) {
+					case EIdent(n) if (borrows.indexOf(n) >= 0):
+						CoreAst.mkExpr(EExt(REBorrowCall(recv, false)), recv.ty, recv.span);
+					case _: rewriteOptVecExpr(recv, entries, borrows);
+				};
+				var ni = rewriteOptVecExpr(idx, entries, borrows);
+				(nr != recv || ni != idx) ? CoreAst.mkExpr(EIndex(nr, ni), e.ty, e.span) : e;
+			case EField(recv, fName):
+				var nr = rewriteOptVecExpr(recv, entries, borrows);
+				nr != recv ? CoreAst.mkExpr(EField(nr, fName), e.ty, e.span) : e;
+			case ECall(TCTMethod(recv, mName), args):
+				var unwrappedRecv = unwrapOptVecLocalRecv(recv);
+				var nr = switch (unwrappedRecv.kind) {
+					case EIdent(n) if (borrows.indexOf(n) >= 0):
+						CoreAst.mkExpr(EExt(REBorrowCall(unwrappedRecv, isMutatingVecMethod(mName) || mName == "set")), unwrappedRecv.ty, unwrappedRecv.span);
+					case _: rewriteOptVecExpr(recv, entries, borrows);
+				};
+				var na = [for (a in args) rewriteOptVecExpr(a, entries, borrows)];
+				CoreAst.mkExpr(ECall(TCTMethod(nr, mName), na), e.ty, e.span);
+			case ECall(target, args):
+				var na = [for (a in args) rewriteOptVecExpr(a, entries, borrows)];
+				CoreAst.mkExpr(ECall(target, na), e.ty, e.span);
+			case EBinary(op, l, r):
+				var nl = rewriteOptVecExpr(l, entries, borrows);
+				var nr = rewriteOptVecExpr(r, entries, borrows);
+				(nl != l || nr != r) ? CoreAst.mkExpr(EBinary(op, nl, nr), e.ty, e.span) : e;
+			case EUnary(op, inner):
+				var ni = rewriteOptVecExpr(inner, entries, borrows);
+				ni != inner ? CoreAst.mkExpr(EUnary(op, ni), e.ty, e.span) : e;
+			case ECast(inner, ty, k):
+				var ni = rewriteOptVecExpr(inner, entries, borrows);
+				ni != inner ? CoreAst.mkExpr(ECast(ni, ty, k), e.ty, e.span) : e;
+			case EBlockExpr(st, tail):
+				var blockBorrows = borrows.copy();
+				var ns = rewriteOptVecStmts(st, entries, blockBorrows);
+				var nt = tail != null ? rewriteOptVecExpr(tail, entries, blockBorrows) : null;
+				if (nt != null && blockBorrows.length > borrows.length) {
+					var tmpName = "__opt_vec_tail";
+					ns.push(SLocal(tmpName, nt.ty, TMFinal, nt, nt.span));
+					nt = CoreAst.mkExpr(EIdent(tmpName), nt.ty, nt.span);
+				}
+				CoreAst.mkExpr(EBlockExpr(ns, nt), e.ty, e.span);
+			case EExt(REBlockUnit(st)):
+				CoreAst.mkExpr(EExt(REBlockUnit(rewriteOptVecStmts(st, entries, borrows.copy()))), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				var ns = rewriteOptVecExpr(subj, entries, borrows);
+				var na = [for (a in arms) {pat: a.pat, guard: a.guard, value: rewriteOptVecExpr(a.value, entries, borrows.copy())}];
+				CoreAst.mkExpr(EExt(REMatchArm(ns, na)), e.ty, e.span);
+			case EExt(REStructEnumMatch(subj, arms)):
+				var ns = rewriteOptVecExpr(subj, entries, borrows);
+				var na = [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rewriteOptVecExpr(a.value, entries, borrows.copy())}];
+				CoreAst.mkExpr(EExt(REStructEnumMatch(ns, na)), e.ty, e.span);
+			case EExt(REIfExpr(c, t, f)):
+				CoreAst.mkExpr(EExt(REIfExpr(rewriteOptVecExpr(c, entries, borrows), rewriteOptVecExpr(t, entries, borrows), rewriteOptVecExpr(f, entries, borrows))), e.ty, e.span);
+			case EExt(RERef(isMut, inner)):
+				var ni = rewriteOptVecExpr(inner, entries, borrows);
+				ni != inner ? CoreAst.mkExpr(EExt(RERef(isMut, ni)), e.ty, e.span) : e;
+			case EExt(REDeref(inner)):
+				var ni = rewriteOptVecExpr(inner, entries, borrows);
+				ni != inner ? CoreAst.mkExpr(EExt(REDeref(ni)), e.ty, e.span) : e;
+			case EExt(REClone(inner)):
+				var ni = rewriteOptVecExpr(inner, entries, borrows);
+				ni != inner ? CoreAst.mkExpr(EExt(REClone(ni)), e.ty, e.span) : e;
+			case EExt(REPathCall(segs, args)):
+				var na = [for (a in args) rewriteOptVecExpr(a, entries, borrows)];
+				CoreAst.mkExpr(EExt(REPathCall(segs, na)), e.ty, e.span);
+			case EExt(REVecMacro(args)):
+				var na = [for (a in args) rewriteOptVecExpr(a, entries, borrows)];
+				CoreAst.mkExpr(EExt(REVecMacro(na)), e.ty, e.span);
+			case EExt(RESliceLit(args)):
+				var na = [for (a in args) rewriteOptVecExpr(a, entries, borrows)];
+				CoreAst.mkExpr(EExt(RESliceLit(na)), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, args)):
+				var na = [for (a in args) rewriteOptVecExpr(a, entries, borrows)];
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, na)), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	function rewriteOptVecStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>,
+		borrows:Array<String>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var pendingOpts:Array<String> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, ty, mut, init, sp):
+					var ni = init != null ? rewriteOptVecExpr(init, entries, borrows) : null;
+					var hit = ni != null ? extractOptVecFieldRead(ni, entries) : null;
+					if (hit != null) {
+						var newTy = ty != null ? wrapOptionVecTy(ty, hit.innerTy) : null;
+						if (pendingOpts.indexOf(n) < 0) pendingOpts.push(n);
+						out.push(SLocal(n, newTy, mut, ni, sp));
+					} else {
+						out.push(SLocal(n, ty, mut, ni, sp));
+					}
+				case SExt(RSLetElse(pat, init, eb)):
+					var matchedOpt:Null<String> = null;
+					var matchedBuf:Null<String> = null;
+					for (po in pendingOpts) {
+						var bn = extractLetElseSomeBind(s, po);
+						if (bn != null) {
+							matchedOpt = po;
+							matchedBuf = bn;
+							break;
+						}
+					}
+					var neb = rewriteOptVecStmts(eb, entries, borrows.copy());
+					if (matchedBuf != null) {
+						if (borrows.indexOf(matchedBuf) < 0) borrows.push(matchedBuf);
+						out.push(SExt(RSLetElse(pat, init, neb)));
+					} else {
+						out.push(SExt(RSLetElse(pat, rewriteOptVecExpr(init, entries, borrows), neb)));
+					}
+				case SAssign(lhs, op, rhs, sp):
+					var nr = rewriteOptVecExpr(rhs, entries, borrows);
+					var nl = switch (lhs.kind) {
+						case EIndex(recv, idx):
+							var isB = switch (recv.kind) { case EIdent(n): borrows.indexOf(n) >= 0; case _: false; };
+							isB ? CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EExt(REBorrowCall(recv, true)), recv.ty, recv.span), rewriteOptVecExpr(idx, entries, borrows)), lhs.ty, lhs.span) : rewriteOptVecExpr(lhs, entries, borrows);
+						case EField(recv, fName):
+							var clsName = unwrapRefTypeName(recv.ty);
+							if (clsName != null) {
+								for (en in entries) {
+									if (en.className == clsName && en.fieldName == fName) {
+										nr = optVecWrapSomeArg(nr, en.innerTy);
+									}
+								}
+							}
+							rewriteOptVecExpr(lhs, entries, borrows);
+						case _: rewriteOptVecExpr(lhs, entries, borrows);
+					};
+					out.push(SAssign(nl, op, nr, sp));
+				case SExt(RSMutAssign(lhs, rhs)):
+					var nr = rewriteOptVecExpr(rhs, entries, borrows);
+					var nl = switch (lhs.kind) {
+						case EIndex(recv, idx):
+							var isB = switch (recv.kind) { case EIdent(n): borrows.indexOf(n) >= 0; case _: false; };
+							isB ? CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EExt(REBorrowCall(recv, true)), recv.ty, recv.span), rewriteOptVecExpr(idx, entries, borrows)), lhs.ty, lhs.span) : rewriteOptVecExpr(lhs, entries, borrows);
+						case EField(recv, fName):
+							var clsName = unwrapRefTypeName(recv.ty);
+							if (clsName != null) {
+								for (en in entries) {
+									if (en.className == clsName && en.fieldName == fName) {
+										nr = optVecWrapSomeArg(nr, en.innerTy);
+									}
+								}
+							}
+							rewriteOptVecExpr(lhs, entries, borrows);
+						case _: rewriteOptVecExpr(lhs, entries, borrows);
+					};
+					out.push(SExt(RSMutAssign(nl, nr)));
+				case SExpr(e, sp):
+					out.push(SExpr(rewriteOptVecExpr(e, entries, borrows), sp));
+				case SReturn(e, sp):
+					out.push(SReturn(e != null ? rewriteOptVecExpr(e, entries, borrows) : null, sp));
+				case SIf(c, tb, eb, sp):
+					out.push(SIf(rewriteOptVecExpr(c, entries, borrows), rewriteOptVecStmts(tb, entries, borrows.copy()), eb != null ? rewriteOptVecStmts(eb, entries, borrows.copy()) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(rewriteOptVecExpr(c, entries, borrows), rewriteOptVecStmts(b, entries, borrows.copy()), sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(rewriteOptVecStmts(b, entries, borrows.copy()), rewriteOptVecExpr(c, entries, borrows), sp));
+				case SForRange(v, s0, e0, inc, b, sp):
+					out.push(SForRange(v, rewriteOptVecExpr(s0, entries, borrows), rewriteOptVecExpr(e0, entries, borrows), inc, rewriteOptVecStmts(b, entries, borrows.copy()), sp));
+				case SForIter(v, it, b, sp):
+					out.push(SForIter(v, rewriteOptVecExpr(it, entries, borrows), rewriteOptVecStmts(b, entries, borrows.copy()), sp));
+				case SBlock(b, sp):
+					out.push(SBlock(rewriteOptVecStmts(b, entries, borrows.copy()), sp));
+				case SSwitch(subj, arms, def, sp):
+					var na = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: rewriteOptVecStmts(a.body, entries, borrows.copy())}];
+					var nd = def != null ? rewriteOptVecStmts(def, entries, borrows.copy()) : null;
+					out.push(SSwitch(rewriteOptVecExpr(subj, entries, borrows), na, nd, sp));
+				case SExt(RSLoop(b)):
+					out.push(SExt(RSLoop(rewriteOptVecStmts(b, entries, borrows.copy()))));
+				case SExt(RSMatchArmBlock(p, g, b)):
+					out.push(SExt(RSMatchArmBlock(p, g, rewriteOptVecStmts(b, entries, borrows.copy()))));
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
+	}
+
+	function extractSomeIdentArg(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		var arg:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (e.kind) {
+			case ECall(TCTFreeFunc(fnName, _), [a]) if (fnName == "Some" || fnName == "Option::Some"): a;
+			case EExt(REStructLit("Option::Some", [{name: _, value: a}], _)): a;
+			case _: null;
+		};
+		if (arg == null) return null;
+		var cur = arg;
+		while (true) {
+			switch (cur.kind) {
+				case EExt(REClone(inner)): cur = inner;
+				case ECall(TCTMethod(inner, "clone"), []): cur = inner;
+				case _: break;
+			}
+		}
+		return switch (cur.kind) {
+			case EIdent(n): n;
+			case _: null;
+		};
+	}
+
+	function collectAliasedOptVecLocals(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>,
+		localTys:Map<String, TType<RustTyExt>>,
+		aliased:Array<String>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, ty, _, init, _) if (init != null && ty != null && isVecOrBytesFieldType(ty) && !isAlreadyWrappedType(ty)):
+					localTys.set(n, ty);
+				case SAssign({kind: EField(recv, fName)}, _, rhs, _):
+					var clsName = unwrapRefTypeName(recv.ty);
+					if (clsName != null) {
+						for (en in entries) {
+							if (en.className == clsName && en.fieldName == fName) {
+								var id = extractSomeIdentArg(rhs);
+								if (id != null && localTys.exists(id) && aliased.indexOf(id) < 0) {
+									aliased.push(id);
+								}
+							}
+						}
+					}
+				case SExt(RSMutAssign({kind: EField(recv, fName)}, rhs)):
+					var clsName = unwrapRefTypeName(recv.ty);
+					if (clsName != null) {
+						for (en in entries) {
+							if (en.className == clsName && en.fieldName == fName) {
+								var id = extractSomeIdentArg(rhs);
+								if (id != null && localTys.exists(id) && aliased.indexOf(id) < 0) {
+									aliased.push(id);
+								}
+							}
+						}
+					}
+				case SIf(_, tb, eb, _):
+					collectAliasedOptVecLocals(tb, entries, localTys, aliased);
+					if (eb != null) collectAliasedOptVecLocals(eb, entries, localTys, aliased);
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+					collectAliasedOptVecLocals(b, entries, localTys, aliased);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) collectAliasedOptVecLocals(a.body, entries, localTys, aliased);
+					if (def != null) collectAliasedOptVecLocals(def, entries, localTys, aliased);
+				case SExt(RSLoop(b)): collectAliasedOptVecLocals(b, entries, localTys, aliased);
+				case SExt(RSMatchArmBlock(_, _, b)): collectAliasedOptVecLocals(b, entries, localTys, aliased);
+				case _:
+			}
+		}
+	}
+
+	function rewriteAliasedVecExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		aliased:Array<String>,
+		localTys:Map<String, TType<RustTyExt>>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EIdent(n) if (aliased.indexOf(n) >= 0):
+				var innerTy = localTys.get(n);
+				var bCall = CoreAst.mkExpr(EExt(REBorrowCall(e, false)), innerTy, e.span);
+				CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(bCall)), innerTy, e.span))), innerTy, e.span);
+			case EExt(REClone({kind: EIdent(n)})) if (aliased.indexOf(n) >= 0):
+				var innerTy = localTys.get(n);
+				var id = CoreAst.mkExpr(EIdent(n), TTyExt(RTRcRefCell(innerTy)), e.span);
+				var bCall = CoreAst.mkExpr(EExt(REBorrowCall(id, false)), innerTy, e.span);
+				CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(bCall)), innerTy, e.span))), innerTy, e.span);
+			case ECall(TCTMethod(recv, mName), args):
+				var ur = unwrapOptVecLocalRecv(recv);
+				var nr = switch (ur.kind) {
+					case EIdent(n) if (aliased.indexOf(n) >= 0):
+						if (mName == "clone") {
+							var innerTy = localTys.get(n);
+							var bCall = CoreAst.mkExpr(EExt(REBorrowCall(ur, false)), innerTy, ur.span);
+							return CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(bCall)), innerTy, ur.span))), innerTy, e.span);
+						}
+						CoreAst.mkExpr(EExt(REBorrowCall(ur, isMutatingVecMethod(mName) || mName == "set")), ur.ty, ur.span);
+					case _: rewriteAliasedVecExpr(recv, aliased, localTys, entries);
+				};
+				var na = [for (a in args) rewriteAliasedVecExpr(a, aliased, localTys, entries)];
+				CoreAst.mkExpr(ECall(TCTMethod(nr, mName), na), e.ty, e.span);
+			case ECall(target, args):
+				CoreAst.mkExpr(ECall(target, [for (a in args) rewriteAliasedVecExpr(a, aliased, localTys, entries)]), e.ty, e.span);
+			case EIndex(recv, idx):
+				var nr = switch (recv.kind) {
+					case EIdent(n) if (aliased.indexOf(n) >= 0):
+						CoreAst.mkExpr(EExt(REBorrowCall(recv, false)), recv.ty, recv.span);
+					case _: rewriteAliasedVecExpr(recv, aliased, localTys, entries);
+				};
+				CoreAst.mkExpr(EIndex(nr, rewriteAliasedVecExpr(idx, aliased, localTys, entries)), e.ty, e.span);
+			case EField(recv, fn):
+				CoreAst.mkExpr(EField(rewriteAliasedVecExpr(recv, aliased, localTys, entries), fn), e.ty, e.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, rewriteAliasedVecExpr(l, aliased, localTys, entries), rewriteAliasedVecExpr(r, aliased, localTys, entries)), e.ty, e.span);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, rewriteAliasedVecExpr(inner, aliased, localTys, entries)), e.ty, e.span);
+			case ECast(inner, ty, k):
+				CoreAst.mkExpr(ECast(rewriteAliasedVecExpr(inner, aliased, localTys, entries), ty, k), e.ty, e.span);
+			case EExt(REStructLit(tn, fields, spread)):
+				var nf = [for (f in fields) {name: f.name, value: rewriteAliasedVecExpr(f.value, aliased, localTys, entries)}];
+				var ns = spread != null ? rewriteAliasedVecExpr(spread, aliased, localTys, entries) : null;
+				CoreAst.mkExpr(EExt(REStructLit(tn, nf, ns)), e.ty, e.span);
+			case EExt(RERef(isMut, inner)):
+				CoreAst.mkExpr(EExt(RERef(isMut, rewriteAliasedVecExpr(inner, aliased, localTys, entries))), e.ty, e.span);
+			case EExt(REDeref(inner)):
+				CoreAst.mkExpr(EExt(REDeref(rewriteAliasedVecExpr(inner, aliased, localTys, entries))), e.ty, e.span);
+			case EExt(REClone(inner)):
+				CoreAst.mkExpr(EExt(REClone(rewriteAliasedVecExpr(inner, aliased, localTys, entries))), e.ty, e.span);
+			case EExt(REPathCall(segs, args)):
+				CoreAst.mkExpr(EExt(REPathCall(segs, [for (a in args) rewriteAliasedVecExpr(a, aliased, localTys, entries)])), e.ty, e.span);
+			case EExt(REVecMacro(args)):
+				CoreAst.mkExpr(EExt(REVecMacro([for (a in args) rewriteAliasedVecExpr(a, aliased, localTys, entries)])), e.ty, e.span);
+			case EExt(RESliceLit(args)):
+				CoreAst.mkExpr(EExt(RESliceLit([for (a in args) rewriteAliasedVecExpr(a, aliased, localTys, entries)])), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, args)):
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, [for (a in args) rewriteAliasedVecExpr(a, aliased, localTys, entries)])), e.ty, e.span);
+			case EExt(REIfExpr(c, t, f)):
+				CoreAst.mkExpr(EExt(REIfExpr(rewriteAliasedVecExpr(c, aliased, localTys, entries), rewriteAliasedVecExpr(t, aliased, localTys, entries), rewriteAliasedVecExpr(f, aliased, localTys, entries))), e.ty, e.span);
+			case EBlockExpr(st, tail):
+				CoreAst.mkExpr(EBlockExpr(rewriteAliasedVecStmts(st, aliased, localTys, entries), tail != null ? rewriteAliasedVecExpr(tail, aliased, localTys, entries) : null), e.ty, e.span);
+			case EExt(REBlockUnit(st)):
+				CoreAst.mkExpr(EExt(REBlockUnit(rewriteAliasedVecStmts(st, aliased, localTys, entries))), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				var na = [for (a in arms) {pat: a.pat, guard: a.guard, value: rewriteAliasedVecExpr(a.value, aliased, localTys, entries)}];
+				CoreAst.mkExpr(EExt(REMatchArm(rewriteAliasedVecExpr(subj, aliased, localTys, entries), na)), e.ty, e.span);
+			case EExt(REStructEnumMatch(subj, arms)):
+				var na = [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rewriteAliasedVecExpr(a.value, aliased, localTys, entries)}];
+				CoreAst.mkExpr(EExt(REStructEnumMatch(rewriteAliasedVecExpr(subj, aliased, localTys, entries), na)), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	function isOptVecFieldAssignTarget(
+		lhs:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>
+	):Bool {
+		return switch (lhs.kind) {
+			case EField(recv, fName):
+				var clsName = unwrapRefTypeName(recv.ty);
+				if (clsName == null) return false;
+				var hit = false;
+				for (en in entries) {
+					if (en.className == clsName && en.fieldName == fName) { hit = true; break; }
+				}
+				hit;
+			case _: false;
+		};
+	}
+
+	function rewriteOptVecAliasAssignRhs(
+		rhs:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		aliased:Array<String>,
+		localTys:Map<String, TType<RustTyExt>>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var id = extractSomeIdentArg(rhs);
+		if (id == null || aliased.indexOf(id) < 0) return null;
+		var cellTy:TType<RustTyExt> = TTyExt(RTRcRefCell(localTys.get(id)));
+		var clonedCell = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(id), cellTy, rhs.span))), cellTy, rhs.span);
+		return switch (rhs.kind) {
+			case ECall(TCTFreeFunc(fnName, tArgs), [_]):
+				CoreAst.mkExpr(ECall(TCTFreeFunc(fnName, tArgs), [clonedCell]), rhs.ty, rhs.span);
+			case EExt(REStructLit("Option::Some", [{name: fn, value: _}], sp)):
+				CoreAst.mkExpr(EExt(REStructLit("Option::Some", [{name: fn, value: clonedCell}], sp)), rhs.ty, rhs.span);
+			case _: null;
+		};
+	}
+
+	function rewriteAliasedVecStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		aliased:Array<String>,
+		localTys:Map<String, TType<RustTyExt>>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, ty, _, init, sp) if (init != null && aliased.indexOf(n) >= 0 && ty != null):
+					var cellTy:TType<RustTyExt> = TTyExt(RTRcRefCell(ty));
+					var wrapped = CoreAst.mkExpr(EExt(RERcRefCellNew(rewriteAliasedVecExpr(init, aliased, localTys, entries))), cellTy, sp);
+					out.push(SLocal(n, cellTy, TMLet, wrapped, sp));
+				case SLocal(n, ty, mut, init, sp):
+					out.push(SLocal(n, ty, mut, init != null ? rewriteAliasedVecExpr(init, aliased, localTys, entries) : null, sp));
+				case SAssign(lhs, op, rhs, sp):
+					var aliasedRhs = isOptVecFieldAssignTarget(lhs, entries) ? rewriteOptVecAliasAssignRhs(rhs, aliased, localTys) : null;
+					var nr = aliasedRhs != null ? aliasedRhs : rewriteAliasedVecExpr(rhs, aliased, localTys, entries);
+					out.push(SAssign(rewriteAliasedVecExpr(lhs, aliased, localTys, entries), op, nr, sp));
+				case SExt(RSMutAssign(lhs, rhs)):
+					var aliasedRhs = isOptVecFieldAssignTarget(lhs, entries) ? rewriteOptVecAliasAssignRhs(rhs, aliased, localTys) : null;
+					var nr = aliasedRhs != null ? aliasedRhs : rewriteAliasedVecExpr(rhs, aliased, localTys, entries);
+					out.push(SExt(RSMutAssign(rewriteAliasedVecExpr(lhs, aliased, localTys, entries), nr)));
+				case SExpr(e, sp):
+					out.push(SExpr(rewriteAliasedVecExpr(e, aliased, localTys, entries), sp));
+				case SReturn(e, sp):
+					out.push(SReturn(e != null ? rewriteAliasedVecExpr(e, aliased, localTys, entries) : null, sp));
+				case SIf(c, tb, eb, sp):
+					out.push(SIf(rewriteAliasedVecExpr(c, aliased, localTys, entries), rewriteAliasedVecStmts(tb, aliased, localTys, entries), eb != null ? rewriteAliasedVecStmts(eb, aliased, localTys, entries) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(rewriteAliasedVecExpr(c, aliased, localTys, entries), rewriteAliasedVecStmts(b, aliased, localTys, entries), sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(rewriteAliasedVecStmts(b, aliased, localTys, entries), rewriteAliasedVecExpr(c, aliased, localTys, entries), sp));
+				case SForRange(v, s0, e0, inc, b, sp):
+					out.push(SForRange(v, rewriteAliasedVecExpr(s0, aliased, localTys, entries), rewriteAliasedVecExpr(e0, aliased, localTys, entries), inc, rewriteAliasedVecStmts(b, aliased, localTys, entries), sp));
+				case SForIter(v, it, b, sp):
+					out.push(SForIter(v, rewriteAliasedVecExpr(it, aliased, localTys, entries), rewriteAliasedVecStmts(b, aliased, localTys, entries), sp));
+				case SBlock(b, sp):
+					out.push(SBlock(rewriteAliasedVecStmts(b, aliased, localTys, entries), sp));
+				case SSwitch(subj, arms, def, sp):
+					var na = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: rewriteAliasedVecStmts(a.body, aliased, localTys, entries)}];
+					var nd = def != null ? rewriteAliasedVecStmts(def, aliased, localTys, entries) : null;
+					out.push(SSwitch(rewriteAliasedVecExpr(subj, aliased, localTys, entries), na, nd, sp));
+				case SExt(RSLoop(b)):
+					out.push(SExt(RSLoop(rewriteAliasedVecStmts(b, aliased, localTys, entries))));
+				case SExt(RSMatchArmBlock(p, g, b)):
+					out.push(SExt(RSMatchArmBlock(p, g, rewriteAliasedVecStmts(b, aliased, localTys, entries))));
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
+	}
+
+	function rewriteOptVecFunc(
+		m:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		var body = m.body;
+		if (body != null) {
+			var localTys = new Map<String, TType<RustTyExt>>();
+			var aliased:Array<String> = [];
+			collectAliasedOptVecLocals(body, entries, localTys, aliased);
+			if (aliased.length > 0) {
+				body = rewriteAliasedVecStmts(body, aliased, localTys, entries);
+			} else {
+				body = rewriteOptVecStmts(body, entries, []);
+			}
+		}
+		return {
+			name: m.name,
+			visibility: m.visibility,
+			typeParams: m.typeParams,
+			params: m.params,
+			retType: m.retType,
+			isStatic: m.isStatic,
+			isOverride: m.isOverride,
+			isAsync: m.isAsync,
+			body: body,
+			span: m.span
+		};
+	}
+
+	function rewriteOptVecDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		entries:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DClass(c):
+				var nf = [];
+				for (f in c.fields) {
+					var fty = f.ty;
+					for (en in entries) {
+						if (en.className == c.name && en.fieldName == f.name && fty != null) {
+							fty = wrapOptionVecTy(fty, en.innerTy);
+						}
+					}
+					var finit = f.init != null ? rewriteOptVecExpr(f.init, entries, []) : null;
+					nf.push({name: f.name, ty: fty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: finit, span: f.span});
+				}
+				var nm = [for (m in c.methods) rewriteOptVecFunc(m, entries)];
+				var nsm = [for (m in c.staticMethods) rewriteOptVecFunc(m, entries)];
+				DClass({
+					fullName: c.fullName, name: c.name, visibility: c.visibility, isValueType: c.isValueType,
+					isDataClass: c.isDataClass, isFinal: c.isFinal, typeParams: c.typeParams, superType: c.superType,
+					interfaces: c.interfaces, ctor: c.ctor, fields: nf, methods: nm, statics: c.statics,
+					staticMethods: nsm, span: c.span
+				});
+			case DFunc(fn):
+				DFunc(rewriteOptVecFunc(fn, entries));
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, rewriteOptVecDecl(inner, entries)));
+			case DExt(RDImplBlock(tn, tp, methods, consts)):
+				var nm = [for (m in methods) rewriteOptVecFunc(m, entries)];
+				DExt(RDImplBlock(tn, tp, nm, consts));
+			case other: other;
+		};
+	}
+
+	function wrapOptionalMutableVecFields(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
+		var cands:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}> = [];
+		var hashDerived:Array<String> = [];
+		for (f in files) {
+			for (d in f.decls) {
+				switch (d) {
+					case DExt(RDAttr(RADerive(traits), DClass(c))) if (traits.indexOf("Hash") >= 0):
+						hashDerived.push(c.name);
+					case _:
+				}
+			}
+		}
+		for (f in files) {
+			for (d in f.decls) {
+				var cls = switch (d) {
+					case DClass(c): c;
+					case DExt(RDAttr(_, DClass(c))): c;
+					case _: null;
+				};
+				if (cls == null || hashDerived.indexOf(cls.name) >= 0) continue;
+				for (fld in cls.fields) {
+					if (fld.isStatic) continue;
+					var inner = unwrapOptionVecInnerTy(fld.ty);
+					if (inner != null) {
+						cands.push({className: cls.name, fieldName: fld.name, innerTy: inner});
+					}
+				}
+			}
+		}
+		if (cands.length == 0) return files;
+		var mutated:Array<String> = [];
+		for (f in files) {
+			for (d in f.decls) {
+				var inner = switch (d) {
+					case DExt(RDAttr(_, x)): x;
+					case x: x;
+				};
+				switch (inner) {
+					case DClass(c):
+						for (m in c.methods) if (m.body != null) scanStmtsForOptVecMut(m.body, cands, mutated);
+						for (m in c.staticMethods) if (m.body != null) scanStmtsForOptVecMut(m.body, cands, mutated);
+					case DFunc(fn) if (fn.body != null):
+						scanStmtsForOptVecMut(fn.body, cands, mutated);
+					case DExt(RDImplBlock(_, _, methods, _)):
+						for (m in methods) if (m.body != null) scanStmtsForOptVecMut(m.body, cands, mutated);
+					case _:
+				}
+			}
+		}
+		if (mutated.length == 0) return files;
+		var active:Array<{className:String, fieldName:String, innerTy:TType<RustTyExt>}> = [];
+		var fakeProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust, files: files, entryPoint: null, testEntries: [], packageDeps: [], accessGrants: [], externBindings: []
+		};
+		for (c in cands) {
+			if (mutated.indexOf(c.className + "." + c.fieldName) >= 0 && !isCellFieldDirectlyRefBorrowed(fakeProg, {className: c.className, fieldName: c.fieldName})) {
+				active.push(c);
+			}
+		}
+		if (active.length == 0) return files;
+		var out:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in files) {
+			var nd = [for (d in f.decls) rewriteOptVecDecl(d, active)];
+			out.push({
+				moduleName: f.moduleName,
+				outputPath: f.outputPath,
+				isTest: f.isTest,
+				headerComments: f.headerComments,
+				imports: f.imports,
+				requiredHelpers: f.requiredHelpers,
+				decls: nd
+			});
+		}
+		return out;
+	}
+
+	function unwrapVecOfVecInnerTy(ty:Null<TType<RustTyExt>>):Null<{innerTy:TType<RustTyExt>, outerWrapped:Bool}> {
+		if (ty == null) return null;
+		var outerWrapped = false;
+		var cur:TType<RustTyExt> = ty;
+		switch (cur) {
+			case TTyExt(RTRcRefCell(inner)):
+				outerWrapped = true;
+				cur = inner;
+			case _:
+		}
+		var elemTy:Null<TType<RustTyExt>> = switch (cur) {
+			case TTyArray(e, _): e;
+			case TTyNamed(_, "Vec", [e]): e;
+			case _: null;
+		};
+		if (elemTy == null || !isVecOrBytesFieldType(elemTy) || isAlreadyWrappedType(elemTy)) return null;
+		return {innerTy: elemTy, outerWrapped: outerWrapped};
+	}
+
+	function wrapVecOfVecFieldTy(ty:TType<RustTyExt>, innerTy:TType<RustTyExt>):TType<RustTyExt> {
+		var wrappedInner = TTyExt(RTRcRefCell(innerTy));
+		return switch (ty) {
+			case TTyExt(RTRcRefCell(inner)):
+				var nextOuter = switch (inner) {
+					case TTyArray(_, k): TTyArray(wrappedInner, k);
+					case TTyNamed(p, n, _): TTyNamed(p, n, [wrappedInner]);
+					case other: other;
+				};
+				TTyExt(RTRcRefCell(nextOuter));
+			case TTyArray(_, k): TTyArray(wrappedInner, k);
+			case TTyNamed(p, n, _): TTyNamed(p, n, [wrappedInner]);
+			case other: other;
+		};
+	}
+
+	function baseClassNameForData(name:String):String {
+		return StringTools.endsWith(name, "Data") && name.length > 4 ? name.substr(0, name.length - 4) : name;
+	}
+
+	function exprReturnsIndexedFieldClone(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		fieldName:String
+	):Bool {
+		var inner = switch (e.kind) {
+			case ECall(TCTFreeFunc(fnName, _), [arg]) if (fnName == "Some" || fnName == "Option::Some"): arg;
+			case EExt(REStructLit(sName, [{name: _, value: arg}], _)) if (sName == "Some" || sName == "Option::Some"): arg;
+			case _: return false;
+		};
+		var unwrapped = switch (inner.kind) {
+			case EExt(REClone(x)): x;
+			case ECall(TCTMethod(x, "clone"), []): x;
+			case _: inner;
+		};
+		return switch (unwrapped.kind) {
+			case EIndex(recv, _):
+				var fExpr = switch (recv.kind) {
+					case EExt(REBorrowCall(x, _)): x;
+					case ECall(TCTMethod(x, "borrow"), []): x;
+					case _: recv;
+				};
+				switch (fExpr.kind) {
+					case EField(r, fn) if (fn == fieldName):
+						switch (r.kind) {
+							case EIdent("self"): true;
+							case EExt(REDeref({kind: EIdent("self")})): true;
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	function stmtsReturnIndexedFieldClone(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		fieldName:String
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SReturn(e, _) if (e != null && exprReturnsIndexedFieldClone(e, fieldName)):
+					return true;
+				case SIf(_, tb, eb, _):
+					if (stmtsReturnIndexedFieldClone(tb, fieldName)) return true;
+					if (eb != null && stmtsReturnIndexedFieldClone(eb, fieldName)) return true;
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+					if (stmtsReturnIndexedFieldClone(b, fieldName)) return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	function matchNestedVecGetterCall(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>
+	):Null<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}> {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, mName), _):
+				var rName = unwrapRefTypeName(recv.ty);
+				for (g in getters) {
+					if (g.methodName == mName && (rName == null || rName == g.className || rName == g.dataClass)) {
+						return g;
+					}
+				}
+				null;
+			case _: null;
+		};
+	}
+
+	function scanStmtsForNestedVecGetterMut(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>,
+		mutated:Array<String>
+	):Void {
+		var i = 0;
+		while (i < stmts.length) {
+			var s = stmts[i];
+			switch (s) {
+				case SLocal(optName, _, _, init, _) if (init != null):
+					var hit = matchNestedVecGetterCall(init, getters);
+					if (hit != null && i + 1 < stmts.length) {
+						var bufName = extractLetElseSomeBind(stmts[i + 1], optName);
+						if (bufName != null) {
+							var j = i + 2;
+							while (j < stmts.length) {
+								if (stmtMutatesVecLocal(stmts[j], bufName)) {
+									var key = hit.className + "." + hit.methodName;
+									if (mutated.indexOf(key) < 0) mutated.push(key);
+									break;
+								}
+								j = j + 1;
+							}
+						}
+					}
+				case SIf(_, tb, eb, _):
+					scanStmtsForNestedVecGetterMut(tb, getters, mutated);
+					if (eb != null) scanStmtsForNestedVecGetterMut(eb, getters, mutated);
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+					scanStmtsForNestedVecGetterMut(b, getters, mutated);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) scanStmtsForNestedVecGetterMut(a.body, getters, mutated);
+					if (def != null) scanStmtsForNestedVecGetterMut(def, getters, mutated);
+				case SExt(RSLoop(b)) | SExt(RSMatchArmBlock(_, _, b)):
+					scanStmtsForNestedVecGetterMut(b, getters, mutated);
+				case _:
+			}
+			i = i + 1;
+		}
+	}
+
+	function rewriteNestedVecPushExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>,
+		ownerName:String
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, "push"), [arg]):
+				var fExpr = switch (recv.kind) {
+					case EExt(REBorrowCall(x, _)): x;
+					case _: recv;
+				};
+				var matched:Null<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}> = null;
+				switch (fExpr.kind) {
+					case EField(r, fn):
+						switch (r.kind) {
+							case EIdent("self"):
+								for (g in getters) {
+									if (g.fieldName == fn && (g.className == ownerName || g.dataClass == ownerName)) {
+										matched = g;
+										break;
+									}
+								}
+							case _:
+						}
+					case _:
+				}
+				if (matched != null) {
+					var wrappedArg = CoreAst.mkExpr(EExt(RERcRefCellNew(arg)), TTyExt(RTRcRefCell(matched.innerTy)), arg.span);
+					CoreAst.mkExpr(ECall(TCTMethod(recv, "push"), [wrappedArg]), e.ty, e.span);
+				} else {
+					e;
+				}
+			case _: e;
+		};
+	}
+
+	function rewriteNestedVecOwnerStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>,
+		ownerName:String
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SExpr(e, sp):
+					out.push(SExpr(rewriteNestedVecPushExpr(e, getters, ownerName), sp));
+				case SIf(c, tb, eb, sp):
+					out.push(SIf(c, rewriteNestedVecOwnerStmts(tb, getters, ownerName), eb != null ? rewriteNestedVecOwnerStmts(eb, getters, ownerName) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(c, rewriteNestedVecOwnerStmts(b, getters, ownerName), sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(rewriteNestedVecOwnerStmts(b, getters, ownerName), c, sp));
+				case SForRange(v, s0, e0, inc, b, sp):
+					out.push(SForRange(v, s0, e0, inc, rewriteNestedVecOwnerStmts(b, getters, ownerName), sp));
+				case SForIter(v, it, b, sp):
+					out.push(SForIter(v, it, rewriteNestedVecOwnerStmts(b, getters, ownerName), sp));
+				case SBlock(b, sp):
+					out.push(SBlock(rewriteNestedVecOwnerStmts(b, getters, ownerName), sp));
+				case SSwitch(subj, arms, def, sp):
+					var na = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: rewriteNestedVecOwnerStmts(a.body, getters, ownerName)}];
+					var nd = def != null ? rewriteNestedVecOwnerStmts(def, getters, ownerName) : null;
+					out.push(SSwitch(subj, na, nd, sp));
+				case SExt(RSLoop(b)):
+					out.push(SExt(RSLoop(rewriteNestedVecOwnerStmts(b, getters, ownerName))));
+				case SExt(RSMatchArmBlock(p, g, b)):
+					out.push(SExt(RSMatchArmBlock(p, g, rewriteNestedVecOwnerStmts(b, getters, ownerName))));
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
+	}
+
+	function extractPatternSomeBind(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (pat) {
+			case PEnum(_, vn, [PBind(b, _)]) if (vn == "Some" || vn == "Option::Some"): b;
+			case _: null;
+		};
+	}
+
+	function stripPatternMut(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):TPattern<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (pat) {
+			case PEnum(en, vn, [PBind(b, _)]): PEnum(en, vn, [PBind(b, false)]);
+			case other: other;
+		};
+	}
+
+	function rewriteNestedVecCallerStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>,
+		optVars:Array<String>,
+		borrows:Array<String>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, ty, mut, init, sp) if (init != null):
+					var hit = matchNestedVecGetterCall(init, getters);
+					if (hit != null) {
+						if (optVars.indexOf(n) < 0) optVars.push(n);
+						var newTy = ty != null ? wrapOptionVecTy(ty, hit.innerTy) : null;
+						out.push(SLocal(n, newTy, mut, init, sp));
+					} else {
+						out.push(SLocal(n, ty, mut, rewriteOptVecExpr(init, [], borrows), sp));
+					}
+				case SExt(RSLetElse(pat, init, eb)):
+					var matchedBuf:Null<String> = null;
+					switch (init.kind) {
+						case EIdent(optName) if (optVars.indexOf(optName) >= 0):
+							matchedBuf = extractPatternSomeBind(pat);
+						case _:
+					}
+					var neb = rewriteNestedVecCallerStmts(eb, getters, optVars.copy(), borrows.copy());
+					if (matchedBuf != null) {
+						if (borrows.indexOf(matchedBuf) < 0) borrows.push(matchedBuf);
+						out.push(SExt(RSLetElse(stripPatternMut(pat), init, neb)));
+					} else {
+						out.push(SExt(RSLetElse(pat, rewriteOptVecExpr(init, [], borrows), neb)));
+					}
+				case SSwitch(subj, arms, def, sp):
+					var isOpt = switch (subj.kind) {
+						case EIdent(optName): optVars.indexOf(optName) >= 0;
+						case _: false;
+					};
+					var na = [];
+					for (a in arms) {
+						var armBorrows = borrows.copy();
+						var armPat = a.pattern;
+						if (isOpt) {
+							var b = extractPatternSomeBind(a.pattern);
+							if (b != null) {
+								if (armBorrows.indexOf(b) < 0) armBorrows.push(b);
+								armPat = stripPatternMut(a.pattern);
+							}
+						}
+						na.push({pattern: armPat, guard: a.guard, body: rewriteNestedVecCallerStmts(a.body, getters, optVars.copy(), armBorrows)});
+					}
+					var nd = def != null ? rewriteNestedVecCallerStmts(def, getters, optVars.copy(), borrows.copy()) : null;
+					out.push(SSwitch(rewriteOptVecExpr(subj, [], borrows), na, nd, sp));
+				case SAssign(lhs, op, rhs, sp):
+					var nr = rewriteOptVecExpr(rhs, [], borrows);
+					var nl = switch (lhs.kind) {
+						case EIndex(recv, idx):
+							var isB = switch (recv.kind) { case EIdent(n): borrows.indexOf(n) >= 0; case _: false; };
+							isB ? CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EExt(REBorrowCall(recv, true)), recv.ty, recv.span), rewriteOptVecExpr(idx, [], borrows)), lhs.ty, lhs.span) : rewriteOptVecExpr(lhs, [], borrows);
+						case _: rewriteOptVecExpr(lhs, [], borrows);
+					};
+					out.push(SAssign(nl, op, nr, sp));
+				case SExt(RSMutAssign(lhs, rhs)):
+					var nr = rewriteOptVecExpr(rhs, [], borrows);
+					var nl = switch (lhs.kind) {
+						case EIndex(recv, idx):
+							var isB = switch (recv.kind) { case EIdent(n): borrows.indexOf(n) >= 0; case _: false; };
+							isB ? CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EExt(REBorrowCall(recv, true)), recv.ty, recv.span), rewriteOptVecExpr(idx, [], borrows)), lhs.ty, lhs.span) : rewriteOptVecExpr(lhs, [], borrows);
+						case _: rewriteOptVecExpr(lhs, [], borrows);
+					};
+					out.push(SExt(RSMutAssign(nl, nr)));
+				case SExpr(e, sp):
+					out.push(SExpr(rewriteOptVecExpr(e, [], borrows), sp));
+				case SReturn(e, sp):
+					out.push(SReturn(e != null ? rewriteOptVecExpr(e, [], borrows) : null, sp));
+				case SIf(c, tb, eb, sp):
+					out.push(SIf(rewriteOptVecExpr(c, [], borrows), rewriteNestedVecCallerStmts(tb, getters, optVars.copy(), borrows.copy()), eb != null ? rewriteNestedVecCallerStmts(eb, getters, optVars.copy(), borrows.copy()) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(rewriteOptVecExpr(c, [], borrows), rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()), sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()), rewriteOptVecExpr(c, [], borrows), sp));
+				case SForRange(v, s0, e0, inc, b, sp):
+					out.push(SForRange(v, rewriteOptVecExpr(s0, [], borrows), rewriteOptVecExpr(e0, [], borrows), inc, rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()), sp));
+				case SForIter(v, it, b, sp):
+					out.push(SForIter(v, rewriteOptVecExpr(it, [], borrows), rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()), sp));
+				case SBlock(b, sp):
+					out.push(SBlock(rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()), sp));
+				case SExt(RSLoop(b)):
+					out.push(SExt(RSLoop(rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()))));
+				case SExt(RSMatchArmBlock(p, g, b)):
+					out.push(SExt(RSMatchArmBlock(p, g, rewriteNestedVecCallerStmts(b, getters, optVars.copy(), borrows.copy()))));
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
+	}
+
+	function rewriteNestedVecFunc(
+		m:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>,
+		ownerName:Null<String>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		var retTy = m.retType;
+		var body = m.body;
+		if (ownerName != null) {
+			for (g in getters) {
+				if ((g.className == ownerName || g.dataClass == ownerName) && g.methodName == m.name && retTy != null) {
+					retTy = wrapOptionVecTy(retTy, g.innerTy);
+				}
+			}
+			if (body != null) body = rewriteNestedVecOwnerStmts(body, getters, ownerName);
+		}
+		if (body != null) body = rewriteNestedVecCallerStmts(body, getters, [], []);
+		return {
+			name: m.name,
+			visibility: m.visibility,
+			typeParams: m.typeParams,
+			params: m.params,
+			retType: retTy,
+			isStatic: m.isStatic,
+			isOverride: m.isOverride,
+			isAsync: m.isAsync,
+			body: body,
+			span: m.span
+		};
+	}
+
+	function rewriteNestedVecDecl(
+		d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (d) {
+			case DClass(c):
+				var nf = [];
+				for (fld in c.fields) {
+					var ft = fld.ty;
+					for (g in getters) {
+						if (g.dataClass == c.name && g.fieldName == fld.name) {
+							ft = wrapVecOfVecFieldTy(ft, g.innerTy);
+						}
+					}
+					nf.push({
+						name: fld.name, ty: ft, visibility: fld.visibility, mutability: fld.mutability,
+						isStatic: fld.isStatic, init: fld.init, span: fld.span
+					});
+				}
+				var nm = [for (m in c.methods) rewriteNestedVecFunc(m, getters, c.name)];
+				var ns = [for (m in c.staticMethods) rewriteNestedVecFunc(m, getters, null)];
+				DClass({
+					fullName: c.fullName, name: c.name, visibility: c.visibility, isValueType: c.isValueType,
+					isDataClass: c.isDataClass, isFinal: c.isFinal, typeParams: c.typeParams, superType: c.superType,
+					interfaces: c.interfaces, ctor: c.ctor, fields: nf, methods: nm, statics: c.statics,
+					staticMethods: ns, span: c.span
+				});
+			case DFunc(fn):
+				DFunc(rewriteNestedVecFunc(fn, getters, null));
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, rewriteNestedVecDecl(inner, getters)));
+			case DExt(RDImplBlock(target, tps, methods, whereClause)):
+				var nm = [for (m in methods) rewriteNestedVecFunc(m, getters, target)];
+				DExt(RDImplBlock(target, tps, nm, whereClause));
+			case other:
+				other;
+		};
+	}
+
+	function wrapSharedNestedVecGetters(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
+		var cands:Array<{dataClass:String, className:String, fieldName:String, innerTy:TType<RustTyExt>}> = [];
+		for (f in files) {
+			for (d in f.decls) {
+				var cls = switch (d) {
+					case DClass(c): c;
+					case DExt(RDAttr(_, DClass(c))): c;
+					case _: null;
+				};
+				if (cls == null) continue;
+				for (fld in cls.fields) {
+					if (fld.isStatic) continue;
+					var info = unwrapVecOfVecInnerTy(fld.ty);
+					if (info != null) {
+						cands.push({
+							dataClass: cls.name,
+							className: baseClassNameForData(cls.name),
+							fieldName: fld.name,
+							innerTy: info.innerTy
+						});
+					}
+				}
+			}
+		}
+		if (cands.length == 0) return files;
+		var getters:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}> = [];
+		for (f in files) {
+			for (d in f.decls) {
+				var inner = switch (d) {
+					case DExt(RDAttr(_, x)): x;
+					case x: x;
+				};
+				switch (inner) {
+					case DClass(c):
+						for (m in c.methods) {
+							if (m.body == null || unwrapOptionVecInnerTy(m.retType) == null) continue;
+							for (cd in cands) {
+								if ((cd.className == c.name || cd.dataClass == c.name) && stmtsReturnIndexedFieldClone(m.body, cd.fieldName)) {
+									getters.push({dataClass: cd.dataClass, className: cd.className, fieldName: cd.fieldName, methodName: m.name, innerTy: cd.innerTy});
+								}
+							}
+						}
+					case DExt(RDImplBlock(target, _, methods, _)):
+						for (m in methods) {
+							if (m.body == null || unwrapOptionVecInnerTy(m.retType) == null) continue;
+							for (cd in cands) {
+								if ((cd.className == target || cd.dataClass == target) && stmtsReturnIndexedFieldClone(m.body, cd.fieldName)) {
+									getters.push({dataClass: cd.dataClass, className: cd.className, fieldName: cd.fieldName, methodName: m.name, innerTy: cd.innerTy});
+								}
+							}
+						}
+					case _:
+				}
+			}
+		}
+		if (getters.length == 0) return files;
+		var mutated:Array<String> = [];
+		for (f in files) {
+			for (d in f.decls) {
+				var inner = switch (d) {
+					case DExt(RDAttr(_, x)): x;
+					case x: x;
+				};
+				switch (inner) {
+					case DClass(c):
+						for (m in c.methods) if (m.body != null) scanStmtsForNestedVecGetterMut(m.body, getters, mutated);
+						for (m in c.staticMethods) if (m.body != null) scanStmtsForNestedVecGetterMut(m.body, getters, mutated);
+					case DFunc(fn) if (fn.body != null):
+						scanStmtsForNestedVecGetterMut(fn.body, getters, mutated);
+					case DExt(RDImplBlock(_, _, methods, _)):
+						for (m in methods) if (m.body != null) scanStmtsForNestedVecGetterMut(m.body, getters, mutated);
+					case _:
+				}
+			}
+		}
+		if (mutated.length == 0) return files;
+		var active:Array<{dataClass:String, className:String, fieldName:String, methodName:String, innerTy:TType<RustTyExt>}> = [];
+		for (g in getters) {
+			if (mutated.indexOf(g.className + "." + g.methodName) >= 0) active.push(g);
+		}
+		if (active.length == 0) return files;
+		var out:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in files) {
+			var nd = [for (d in f.decls) rewriteNestedVecDecl(d, active)];
+			out.push({
+				moduleName: f.moduleName,
+				outputPath: f.outputPath,
+				isTest: f.isTest,
+				headerComments: f.headerComments,
+				imports: f.imports,
+				requiredHelpers: f.requiredHelpers,
+				decls: nd
+			});
+		}
+		return out;
+	}
+
+	function siExprHasIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case EIdent(n): n == name;
+			case EField(r, _): siExprHasIdent(r, name);
+			case EIndex(r, idx): siExprHasIdent(r, name) || siExprHasIdent(idx, name);
+			case ECall(t, args):
+				var hit = switch (t) {
+					case TCTMethod(r, _): siExprHasIdent(r, name);
+					case TCTClosure(c): siExprHasIdent(c, name);
+					case _: false;
+				};
+				if (hit) true else {
+					var found = false;
+					for (a in args) if (siExprHasIdent(a, name)) found = true;
+					found;
+				};
+			case EUnary(_, o): siExprHasIdent(o, name);
+			case EBinary(_, l, r): siExprHasIdent(l, name) || siExprHasIdent(r, name);
+			case ECond(c, t, el): siExprHasIdent(c, name) || siExprHasIdent(t, name) || siExprHasIdent(el, name);
+			case ECast(i, _, _): siExprHasIdent(i, name);
+			case EArrayLit(es) | ETupleLit(es):
+				var found = false;
+				for (x in es) if (siExprHasIdent(x, name)) found = true;
+				found;
+			case ERecordLit(_, fs):
+				var found = false;
+				for (f in fs) if (siExprHasIdent(f.value, name)) found = true;
+				found;
+			case EBlockExpr(ss, tail):
+				siStmtsHaveIdent(ss, name) || (tail != null && siExprHasIdent(tail, name));
+			case ELambda(_, _, bk):
+				switch (bk) {
+					case TLBExpr(x): siExprHasIdent(x, name);
+					case TLBBlock(ss): siStmtsHaveIdent(ss, name);
+				};
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, x) | REDeref(x) | REClone(x) | REBoxNew(x) | RETryOp(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REVecWithCapacity(x):
+						siExprHasIdent(x, name);
+					case REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es) | REPathCall(_, es):
+						var found = false;
+						for (x in es) if (siExprHasIdent(x, name)) found = true;
+						found;
+					case REIfExpr(c, t, el): siExprHasIdent(c, name) || siExprHasIdent(t, name) || siExprHasIdent(el, name);
+					case REStructLit(_, fs, sp):
+						var found = false;
+						for (f in fs) if (siExprHasIdent(f.value, name)) found = true;
+						found || (sp != null && siExprHasIdent(sp, name));
+					case REMatchArm(subj, arms):
+						var found = siExprHasIdent(subj, name);
+						for (a in arms) if ((a.guard != null && siExprHasIdent(a.guard, name)) || siExprHasIdent(a.value, name)) found = true;
+						found;
+					case REStructEnumMatch(subj, arms):
+						var found = siExprHasIdent(subj, name);
+						for (a in arms) if (siExprHasIdent(a.value, name)) found = true;
+						found;
+					case REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss) | REBlockUnit(ss) | REUnsafe(ss):
+						siStmtsHaveIdent(ss, name);
+					case REStaticMutexSet(_, v): siExprHasIdent(v, name);
+					case REStaticMutexGet(_): false;
+				};
+			case _: false;
+		};
+	}
+
+	function siStmtsHaveIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) if (siStmtHasIdent(s, name)) return true;
+		return false;
+	}
+
+	function siStmtHasIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && siExprHasIdent(init, name);
+			case SAssign(t, _, v, _): siExprHasIdent(t, name) || siExprHasIdent(v, name);
+			case SExpr(e, _): siExprHasIdent(e, name);
+			case SIf(c, t, el, _): siExprHasIdent(c, name) || siStmtsHaveIdent(t, name) || (el != null && siStmtsHaveIdent(el, name));
+			case SWhile(c, b, _): siExprHasIdent(c, name) || siStmtsHaveIdent(b, name);
+			case SDoWhile(b, c, _): siStmtsHaveIdent(b, name) || siExprHasIdent(c, name);
+			case SForIter(_, it, b, _): siExprHasIdent(it, name) || siStmtsHaveIdent(b, name);
+			case SForRange(_, st, en, _, b, _): siExprHasIdent(st, name) || siExprHasIdent(en, name) || siStmtsHaveIdent(b, name);
+			case SSwitch(subj, arms, def, _):
+				var found = siExprHasIdent(subj, name);
+				for (a in arms) if ((a.guard != null && siExprHasIdent(a.guard, name)) || siStmtsHaveIdent(a.body, name)) found = true;
+				found || (def != null && siStmtsHaveIdent(def, name));
+			case STryCatch(tb, _, _, cb, fb, _):
+				siStmtsHaveIdent(tb, name) || siStmtsHaveIdent(cb, name) || (fb != null && siStmtsHaveIdent(fb, name));
+			case SReturn(v, _): v != null && siExprHasIdent(v, name);
+			case SThrow(v, _): siExprHasIdent(v, name);
+			case SBlock(ss, _): siStmtsHaveIdent(ss, name);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, eb): siExprHasIdent(init, name) || siStmtsHaveIdent(eb, name);
+					case RSMatchArmBlock(_, g, b): (g != null && siExprHasIdent(g, name)) || siStmtsHaveIdent(b, name);
+					case RSMutAssign(t, v): siExprHasIdent(t, name) || siExprHasIdent(v, name);
+					case RSLoop(b): siStmtsHaveIdent(b, name);
+					case RSExprTail(e): siExprHasIdent(e, name);
+					case RSThrowPanic(v): siExprHasIdent(v, name);
+					case RSTryCatchPanic(tb, _, _, cb): siStmtsHaveIdent(tb, name) || siStmtsHaveIdent(cb, name);
+					case RSTryCatchMultiPanic(tb, cs):
+						var found = siStmtsHaveIdent(tb, name);
+						for (c in cs) if (siStmtsHaveIdent(c.body, name)) found = true;
+						found;
+					case RSRecFn(_, _, _, rb): siStmtsHaveIdent(rb, name);
+				};
+		};
+	}
+
+	function siIsDirectOrClonedIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n == name;
+			case EExt(REClone({kind: EIdent(n)})): n == name;
+			case _: false;
+		};
+	}
+
+	function siStmtsMutateLocalOrField(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		localName:String,
+		fieldName:String
+	):Bool {
+		function chkExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+			if (e == null) return false;
+			return switch (e.kind) {
+				case EExt(RERef(true, {kind: EIdent(n)})) if (n == localName): true;
+				case EExt(RERef(true, {kind: EField({kind: EIdent(n)}, f)})) if (n == localName && f == fieldName): true;
+				case ECall(TCTMethod({kind: EField({kind: EIdent(n)}, f)}, m), args):
+					if (n == localName && f == fieldName && RustMutInferPass.isMutatingMethod(m)) {
+						true;
+					} else {
+						var hit = false;
+						for (a in args) if (chkExpr(a)) hit = true;
+						hit;
+					}
+				case ECall(t, args):
+					var hit = switch (t) {
+						case TCTMethod(r, _): chkExpr(r);
+						case TCTClosure(c): chkExpr(c);
+						case _: false;
+					};
+					if (hit) true else {
+						for (a in args) if (chkExpr(a)) hit = true;
+						hit;
+					};
+				case EField(r, _): chkExpr(r);
+				case EIndex(r, idx): chkExpr(r) || chkExpr(idx);
+				case EUnary(_, o): chkExpr(o);
+				case EBinary(_, l, r): chkExpr(l) || chkExpr(r);
+				case ECond(c, t, el): chkExpr(c) || chkExpr(t) || chkExpr(el);
+				case ECast(i, _, _): chkExpr(i);
+				case EBlockExpr(ss, tail): siStmtsMutateLocalOrField(ss, localName, fieldName) || (tail != null && chkExpr(tail));
+				case EExt(ext):
+					switch (ext) {
+						case RERef(_, x) | REDeref(x) | REClone(x) | REBoxNew(x) | RETryOp(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REVecWithCapacity(x): chkExpr(x);
+						case REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es) | REPathCall(_, es):
+							var hit = false;
+							for (x in es) if (chkExpr(x)) hit = true;
+							hit;
+						case REIfExpr(c, t, el): chkExpr(c) || chkExpr(t) || chkExpr(el);
+						case REMatchArm(subj, arms):
+							var hit = chkExpr(subj);
+							for (a in arms) if ((a.guard != null && chkExpr(a.guard)) || chkExpr(a.value)) hit = true;
+							hit;
+						case REStructEnumMatch(subj, arms):
+							var hit = chkExpr(subj);
+							for (a in arms) if (chkExpr(a.value)) hit = true;
+							hit;
+						case REBlockUnit(ss) | REUnsafe(ss): siStmtsMutateLocalOrField(ss, localName, fieldName);
+						case _: false;
+					};
+				case _: false;
+			};
+		}
+		for (s in stmts) {
+			var hit = switch (s) {
+				case SLocal(_, _, _, init, _): init != null && chkExpr(init);
+				case SAssign(t, _, v, _):
+					var lhsHit = switch (t.kind) {
+						case EField({kind: EIdent(n)}, f) if (n == localName && f == fieldName): true;
+						case _: chkExpr(t);
+					};
+					lhsHit || chkExpr(v);
+				case SExpr(e, _): chkExpr(e);
+				case SIf(c, t, el, _): chkExpr(c) || siStmtsMutateLocalOrField(t, localName, fieldName) || (el != null && siStmtsMutateLocalOrField(el, localName, fieldName));
+				case SWhile(c, b, _): chkExpr(c) || siStmtsMutateLocalOrField(b, localName, fieldName);
+				case SDoWhile(b, c, _): siStmtsMutateLocalOrField(b, localName, fieldName) || chkExpr(c);
+				case SForIter(_, it, b, _): chkExpr(it) || siStmtsMutateLocalOrField(b, localName, fieldName);
+				case SForRange(_, st, en, _, b, _): chkExpr(st) || chkExpr(en) || siStmtsMutateLocalOrField(b, localName, fieldName);
+				case SSwitch(subj, arms, def, _):
+					var h = chkExpr(subj);
+					for (a in arms) if ((a.guard != null && chkExpr(a.guard)) || siStmtsMutateLocalOrField(a.body, localName, fieldName)) h = true;
+					h || (def != null && siStmtsMutateLocalOrField(def, localName, fieldName));
+				case SReturn(v, _): v != null && chkExpr(v);
+				case SBlock(ss, _): siStmtsMutateLocalOrField(ss, localName, fieldName);
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(_, init, eb): chkExpr(init) || siStmtsMutateLocalOrField(eb, localName, fieldName);
+						case RSMatchArmBlock(_, g, b): (g != null && chkExpr(g)) || siStmtsMutateLocalOrField(b, localName, fieldName);
+						case RSMutAssign(t, v): chkExpr(t) || chkExpr(v);
+						case RSLoop(b): siStmtsMutateLocalOrField(b, localName, fieldName);
+						case RSExprTail(e): chkExpr(e);
+						case _: false;
+					};
+				case _: false;
+			};
+			if (hit) return true;
+		}
+		return false;
+	}
+
+	function siInjectWriteback(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		wb:TStmt<RustStmtExt, RustExprExt, RustTyExt>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			switch (s) {
+				case SReturn(_, _):
+					out.push(wb);
+					out.push(s);
+				case SIf(c, t, el, sp):
+					out.push(SIf(c, siInjectWriteback(t, wb), el != null ? siInjectWriteback(el, wb) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(c, siInjectWriteback(b, wb), sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(siInjectWriteback(b, wb), c, sp));
+				case SForIter(n, it, b, sp):
+					out.push(SForIter(n, it, siInjectWriteback(b, wb), sp));
+				case SForRange(n, st, en, inc, b, sp):
+					out.push(SForRange(n, st, en, inc, siInjectWriteback(b, wb), sp));
+				case SSwitch(subj, arms, def, sp):
+					out.push(SSwitch(subj, [for (a in arms) {pattern: a.pattern, guard: a.guard, body: siInjectWriteback(a.body, wb)}], def != null ? siInjectWriteback(def, wb) : null, sp));
+				case SBlock(ss, sp):
+					out.push(SBlock(siInjectWriteback(ss, wb), sp));
+				case SExt(ext):
+					var nextExt = switch (ext) {
+						case RSLetElse(p, init, eb): RSLetElse(p, init, siInjectWriteback(eb, wb));
+						case RSMatchArmBlock(p, g, b): RSMatchArmBlock(p, g, siInjectWriteback(b, wb));
+						case RSLoop(b): RSLoop(siInjectWriteback(b, wb));
+						case other: other;
+					};
+					out.push(SExt(nextExt));
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
+	}
+
+	function siRewriteCallArgs(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		targets:Array<{ownerName:Null<String>, fnName:String, paramIdx:Int, origTy:TType<RustTyExt>}>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		function wrapArg(arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+			return switch (arg.kind) {
+				case EExt(RERef(true, _)): arg;
+				case EExt(RERef(false, inner)): CoreAst.mkExpr(EExt(RERef(true, inner)), TTyExt(RTRef(true, null, inner.ty)), arg.span);
+				case EExt(REClone(inner)): CoreAst.mkExpr(EExt(RERef(true, inner)), TTyExt(RTRef(true, null, inner.ty)), arg.span);
+				case _: CoreAst.mkExpr(EExt(RERef(true, arg)), TTyExt(RTRef(true, null, arg.ty)), arg.span);
+			};
+		}
+		function findMatchingParamIdxs(owner:Null<String>, fnName:String):Array<Int> {
+			var res:Array<Int> = [];
+			for (t in targets) {
+				if (t.fnName == fnName && t.ownerName == owner) res.push(t.paramIdx);
+			}
+			return res;
+		}
+		function rwExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+			if (e == null) return null;
+			return switch (e.kind) {
+				case ECall(t, args):
+					var nt = switch (t) {
+						case TCTMethod(r, mn): TCTMethod(rwExpr(r), mn);
+						case TCTClosure(c): TCTClosure(rwExpr(c));
+						case _: t;
+					};
+					var idxs:Array<Int> = switch (nt) {
+						case TCTStaticMethod(tn, fn): findMatchingParamIdxs(tn, fn);
+						case TCTFreeFunc(fn, _): findMatchingParamIdxs(null, fn);
+						case _: [];
+					};
+					var na:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					var ai = 0;
+					while (ai < args.length) {
+						var ra = rwExpr(args[ai]);
+						na.push(idxs.indexOf(ai) >= 0 ? wrapArg(ra) : ra);
+						ai = ai + 1;
+					}
+					CoreAst.mkExpr(ECall(nt, na), e.ty, e.span);
+				case EField(r, f): CoreAst.mkExpr(EField(rwExpr(r), f), e.ty, e.span);
+				case EIndex(r, idx): CoreAst.mkExpr(EIndex(rwExpr(r), rwExpr(idx)), e.ty, e.span);
+				case EUnary(op, o): CoreAst.mkExpr(EUnary(op, rwExpr(o)), e.ty, e.span);
+				case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, rwExpr(l), rwExpr(r)), e.ty, e.span);
+				case ECond(c, t, el): CoreAst.mkExpr(ECond(rwExpr(c), rwExpr(t), rwExpr(el)), e.ty, e.span);
+				case ECast(i, ty, k): CoreAst.mkExpr(ECast(rwExpr(i), ty, k), e.ty, e.span);
+				case EArrayLit(es): CoreAst.mkExpr(EArrayLit([for (x in es) rwExpr(x)]), e.ty, e.span);
+				case ETupleLit(es): CoreAst.mkExpr(ETupleLit([for (x in es) rwExpr(x)]), e.ty, e.span);
+				case ERecordLit(sn, fs): CoreAst.mkExpr(ERecordLit(sn, [for (f in fs) {name: f.name, value: rwExpr(f.value)}]), e.ty, e.span);
+				case EBlockExpr(ss, tail): CoreAst.mkExpr(EBlockExpr(siRewriteCallArgs(ss, targets), tail != null ? rwExpr(tail) : null), e.ty, e.span);
+				case ELambda(ps, rt, bk):
+					var nb = switch (bk) {
+						case TLBExpr(x): TLBExpr(rwExpr(x));
+						case TLBBlock(ss): TLBBlock(siRewriteCallArgs(ss, targets));
+					};
+					CoreAst.mkExpr(ELambda(ps, rt, nb), e.ty, e.span);
+				case EExt(ext):
+					var ne = switch (ext) {
+						case REPathCall(segs, args):
+							var idxs:Array<Int> = segs.length >= 2
+								? findMatchingParamIdxs(segs[segs.length - 2], segs[segs.length - 1])
+								: (segs.length == 1 ? findMatchingParamIdxs(null, segs[0]) : []);
+							var na:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+							var ai = 0;
+							while (ai < args.length) {
+								var ra = rwExpr(args[ai]);
+								na.push(idxs.indexOf(ai) >= 0 ? wrapArg(ra) : ra);
+								ai = ai + 1;
+							}
+							REPathCall(segs, na);
+						case RERef(m, x): RERef(m, rwExpr(x));
+						case REDeref(x): REDeref(rwExpr(x));
+						case REClone(x): REClone(rwExpr(x));
+						case REBoxNew(x): REBoxNew(rwExpr(x));
+						case RETryOp(x): RETryOp(rwExpr(x));
+						case REBorrowCall(x, m): REBorrowCall(rwExpr(x), m);
+						case RERcRefCellNew(x): RERcRefCellNew(rwExpr(x));
+						case REVecWithCapacity(x): REVecWithCapacity(rwExpr(x));
+						case REVecMacro(es): REVecMacro([for (x in es) rwExpr(x)]);
+						case RESliceLit(es): RESliceLit([for (x in es) rwExpr(x)]);
+						case REFormatMacro(fmt, es): REFormatMacro(fmt, [for (x in es) rwExpr(x)]);
+						case REIfExpr(c, t, el): REIfExpr(rwExpr(c), rwExpr(t), rwExpr(el));
+						case REStructLit(sn, fs, sp): REStructLit(sn, [for (f in fs) {name: f.name, value: rwExpr(f.value)}], sp != null ? rwExpr(sp) : null);
+						case REMatchArm(subj, arms):
+							REMatchArm(rwExpr(subj), [for (a in arms) {pat: a.pat, guard: a.guard != null ? rwExpr(a.guard) : null, value: rwExpr(a.value)}]);
+						case REStructEnumMatch(subj, arms):
+							REStructEnumMatch(rwExpr(subj), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rwExpr(a.value)}]);
+						case REMoveClosure(ps, rt, ss): REMoveClosure(ps, rt, siRewriteCallArgs(ss, targets));
+						case REBorrowClosure(ps, rt, ss): REBorrowClosure(ps, rt, siRewriteCallArgs(ss, targets));
+						case REBlockUnit(ss): REBlockUnit(siRewriteCallArgs(ss, targets));
+						case REUnsafe(ss): REUnsafe(siRewriteCallArgs(ss, targets));
+						case REStaticMutexSet(n, v): REStaticMutexSet(n, rwExpr(v));
+						case REStaticMutexGet(n): REStaticMutexGet(n);
+					};
+					CoreAst.mkExpr(EExt(ne), e.ty, e.span);
+				case _: e;
+			};
+		}
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) {
+			var ns:TStmt<RustStmtExt, RustExprExt, RustTyExt> = switch (s) {
+				case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? rwExpr(init) : null, sp);
+				case SAssign(t, op, v, sp): SAssign(rwExpr(t), op, rwExpr(v), sp);
+				case SExpr(e, sp): SExpr(rwExpr(e), sp);
+				case SIf(c, t, el, sp): SIf(rwExpr(c), siRewriteCallArgs(t, targets), el != null ? siRewriteCallArgs(el, targets) : null, sp);
+				case SWhile(c, b, sp): SWhile(rwExpr(c), siRewriteCallArgs(b, targets), sp);
+				case SDoWhile(b, c, sp): SDoWhile(siRewriteCallArgs(b, targets), rwExpr(c), sp);
+				case SForIter(n, it, b, sp): SForIter(n, rwExpr(it), siRewriteCallArgs(b, targets), sp);
+				case SForRange(n, st, en, inc, b, sp): SForRange(n, rwExpr(st), rwExpr(en), inc, siRewriteCallArgs(b, targets), sp);
+				case SSwitch(subj, arms, def, sp):
+					SSwitch(rwExpr(subj), [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? rwExpr(a.guard) : null, body: siRewriteCallArgs(a.body, targets)}], def != null ? siRewriteCallArgs(def, targets) : null, sp);
+				case STryCatch(tb, en, ct, cb, fb, sp):
+					STryCatch(siRewriteCallArgs(tb, targets), en, ct, siRewriteCallArgs(cb, targets), fb != null ? siRewriteCallArgs(fb, targets) : null, sp);
+				case SReturn(v, sp): SReturn(v != null ? rwExpr(v) : null, sp);
+				case SThrow(v, sp): SThrow(rwExpr(v), sp);
+				case SBlock(ss, sp): SBlock(siRewriteCallArgs(ss, targets), sp);
+				case SExt(ext):
+					SExt(switch (ext) {
+						case RSLetElse(p, init, eb): RSLetElse(p, rwExpr(init), siRewriteCallArgs(eb, targets));
+						case RSMatchArmBlock(p, g, b): RSMatchArmBlock(p, g != null ? rwExpr(g) : null, siRewriteCallArgs(b, targets));
+						case RSMutAssign(t, v): RSMutAssign(rwExpr(t), rwExpr(v));
+						case RSLoop(b): RSLoop(siRewriteCallArgs(b, targets));
+						case RSExprTail(e): RSExprTail(rwExpr(e));
+						case RSThrowPanic(v): RSThrowPanic(rwExpr(v));
+						case RSTryCatchPanic(tb, en, ct, cb): RSTryCatchPanic(siRewriteCallArgs(tb, targets), en, ct, siRewriteCallArgs(cb, targets));
+						case RSTryCatchMultiPanic(tb, cs): RSTryCatchMultiPanic(siRewriteCallArgs(tb, targets), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: siRewriteCallArgs(c.body, targets)}]);
+						case RSRecFn(rn, rp, rr, rb): RSRecFn(rn, rp, rr, siRewriteCallArgs(rb, targets));
+					});
+				case other: other;
+			};
+			out.push(ns);
+		}
+		return out;
+	}
+
+	function rewriteStructInitMutRefParams(
+		files:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> {
+		var targets:Array<{ownerName:Null<String>, fnName:String, paramIdx:Int, origTy:TType<RustTyExt>}> = [];
+		function processFn(ownerName:Null<String>, fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+			if (fn.body == null) return fn;
+			var newParams = fn.params.copy();
+			var newBody = fn.body.copy();
+			var changed = false;
+			var pi = 0;
+			while (pi < newParams.length) {
+				var p = newParams[pi];
+				var isVec = switch (p.ty) {
+					case TTyArray(_, _): true;
+					case _: false;
+				};
+				if (isVec) {
+					var si = 0;
+					while (si < newBody.length) {
+						var matched = false;
+						switch (newBody[si]) {
+							case SLocal(localName, localTy, localMut, init, sp) if (init != null):
+								var after = newBody.slice(si + 1);
+								var fieldHit:Null<String> = null;
+								var newInit:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+								switch (init.kind) {
+									case ERecordLit(sn, fs):
+										var nfs = fs.copy();
+										var fi = 0;
+										while (fi < nfs.length) {
+											if (siIsDirectOrClonedIdent(nfs[fi].value, p.name)) {
+												fieldHit = nfs[fi].name;
+												var deref = CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(p.name), p.ty, sp))), p.ty, sp);
+												nfs[fi] = {name: nfs[fi].name, value: CoreAst.mkExpr(EExt(REClone(deref)), p.ty, sp)};
+												newInit = CoreAst.mkExpr(ERecordLit(sn, nfs), init.ty, init.span);
+												break;
+											}
+											fi = fi + 1;
+										}
+									case EExt(REStructLit(sn, fs, spread)):
+										var nfs = fs.copy();
+										var fi = 0;
+										while (fi < nfs.length) {
+											if (siIsDirectOrClonedIdent(nfs[fi].value, p.name)) {
+												fieldHit = nfs[fi].name;
+												var deref = CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(p.name), p.ty, sp))), p.ty, sp);
+												nfs[fi] = {name: nfs[fi].name, value: CoreAst.mkExpr(EExt(REClone(deref)), p.ty, sp)};
+												newInit = CoreAst.mkExpr(EExt(REStructLit(sn, nfs, spread)), init.ty, init.span);
+												break;
+											}
+											fi = fi + 1;
+										}
+									case _:
+								}
+								if (fieldHit != null && newInit != null && siStmtsMutateLocalOrField(after, localName, fieldHit) && !siStmtsHaveIdent(after, p.name)) {
+									var refTy:TType<RustTyExt> = TTyExt(RTRef(true, null, p.ty));
+									newParams[pi] = {
+										name: p.name,
+										label: p.label,
+										ty: refTy,
+										isMutable: false,
+										isInout: p.isInout,
+										isOptional: p.isOptional,
+										defaultExpr: p.defaultExpr,
+										span: p.span
+									};
+									var wbTarget = CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(p.name), refTy, sp))), p.ty, sp);
+									var wbField = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent(localName), localTy, sp), fieldHit), p.ty, sp);
+									var wbVal = CoreAst.mkExpr(EExt(REClone(wbField)), p.ty, sp);
+									var wbStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SAssign(wbTarget, null, wbVal, sp);
+									var rwAfter = siInjectWriteback(after, wbStmt);
+									var lastIsReturn = rwAfter.length > 0 && (switch (rwAfter[rwAfter.length - 1]) {
+										case SReturn(_, _): true;
+										case _: false;
+									});
+									if (!lastIsReturn) {
+										rwAfter.push(wbStmt);
+									}
+									newBody = newBody.slice(0, si).concat([SLocal(localName, localTy, localMut, newInit, sp)]).concat(rwAfter);
+									targets.push({ownerName: ownerName, fnName: fn.name, paramIdx: pi, origTy: p.ty});
+									changed = true;
+									matched = true;
+								}
+							case _:
+						}
+						if (matched) break;
+						si = si + 1;
+					}
+				}
+				pi = pi + 1;
+			}
+			if (!changed) return fn;
+			return {
+				name: fn.name,
+				visibility: fn.visibility,
+				typeParams: fn.typeParams,
+				params: newParams,
+				retType: fn.retType,
+				isStatic: fn.isStatic,
+				isOverride: fn.isOverride,
+				isAsync: fn.isAsync,
+				body: newBody,
+				span: fn.span
+			};
+		}
+		function processDecl(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+			return switch (d) {
+				case DFunc(fn): DFunc(processFn(null, fn));
+				case DClass(c):
+					DClass({
+						fullName: c.fullName,
+						name: c.name,
+						visibility: c.visibility,
+						isValueType: c.isValueType,
+						isDataClass: c.isDataClass,
+						isFinal: c.isFinal,
+						typeParams: c.typeParams,
+						superType: c.superType,
+						interfaces: c.interfaces,
+						ctor: c.ctor,
+						fields: c.fields,
+						methods: [for (m in c.methods) processFn(c.name, m)],
+						statics: c.statics,
+						staticMethods: [for (m in c.staticMethods) processFn(c.name, m)],
+						span: c.span
+					});
+				case DExt(RDImplBlock(tn, tr, methods, ext)):
+					DExt(RDImplBlock(tn, tr, [for (m in methods) processFn(tn, m)], ext));
+				case DExt(RDAttr(a, inner)):
+					DExt(RDAttr(a, processDecl(inner)));
+				case other: other;
+			};
+		}
+		var pass1:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in files) {
+			pass1.push({
+				moduleName: f.moduleName,
+				outputPath: f.outputPath,
+				isTest: f.isTest,
+				headerComments: f.headerComments,
+				imports: f.imports,
+				requiredHelpers: f.requiredHelpers,
+				decls: [for (d in f.decls) processDecl(d)]
+			});
+		}
+		if (targets.length == 0) return files;
+		function rwCallFn(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+			if (fn.body == null) return fn;
+			return {
+				name: fn.name,
+				visibility: fn.visibility,
+				typeParams: fn.typeParams,
+				params: fn.params,
+				retType: fn.retType,
+				isStatic: fn.isStatic,
+				isOverride: fn.isOverride,
+				isAsync: fn.isAsync,
+				body: siRewriteCallArgs(fn.body, targets),
+				span: fn.span
+			};
+		}
+		function rwCallDecl(d:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+			return switch (d) {
+				case DFunc(fn):
+					DFunc(rwCallFn(fn));
+				case DClass(c):
+					DClass({
+						fullName: c.fullName,
+						name: c.name,
+						visibility: c.visibility,
+						isValueType: c.isValueType,
+						isDataClass: c.isDataClass,
+						isFinal: c.isFinal,
+						typeParams: c.typeParams,
+						superType: c.superType,
+						interfaces: c.interfaces,
+						ctor: c.ctor,
+						fields: c.fields,
+						methods: [for (m in c.methods) rwCallFn(m)],
+						statics: c.statics,
+						staticMethods: [for (m in c.staticMethods) rwCallFn(m)],
+						span: c.span
+					});
+				case DExt(RDImplBlock(tn, tr, methods, ext)):
+					DExt(RDImplBlock(tn, tr, [for (m in methods) rwCallFn(m)], ext));
+				case DExt(RDAttr(a, inner)): DExt(RDAttr(a, rwCallDecl(inner)));
+				case other: other;
+			};
+		}
+		return [for (f in pass1) {
+			moduleName: f.moduleName,
+			outputPath: f.outputPath,
+			isTest: f.isTest,
+			headerComments: f.headerComments,
+			imports: f.imports,
+			requiredHelpers: f.requiredHelpers,
+			decls: [for (d in f.decls) rwCallDecl(d)]
+		}];
 	}
 }

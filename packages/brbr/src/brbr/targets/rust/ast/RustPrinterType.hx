@@ -22,6 +22,7 @@ class RustPrinterType {
 					case "SortedSetTableBuilder": "crate::runtime::sorted_table::SortedSetTableBuilder";
 					case "UString": "crate::runtime::u_string::UString";
 					case "UStringFault": "crate::std::u_string_fault::UStringFault";
+					case "FsError": "crate::std::fs_error::FsError";
 					case _: localName;
 				};
 				if (qName == "Union") {

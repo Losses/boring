@@ -20,8 +20,10 @@ class RustPrintContext {
 	public var borrowedMutParams:Map<String, Bool> = new Map();
 	public var refLocals:Map<String, Bool> = new Map();
 	public var narrowedOptionNames:Map<String, Bool> = new Map();
+	public var narrowedOptionExprs:Map<String, Bool> = new Map();
 	public var mutRefNarrowedOptions:Map<String, Bool> = new Map();
 	public var mutOptLetElseOuter:Map<String, String> = new Map();
+	public var mutOptAliasWritebacks:Map<String, String> = new Map();
 	public var deadOptWbLocals:Map<String, Bool> = new Map();
 	public var optionEnumRecordLocals:Map<String, Bool> = new Map();
 	public var i32CharCodeLocals:Map<String, Bool> = new Map();
@@ -42,6 +44,7 @@ class RustPrintContext {
 	public var hoistedStaticReads:Map<String, String> = new Map();
 	public var unwrappedOptLocals:Map<String, Bool> = new Map();
 	public var optLocals:Map<String, Bool> = new Map();
+	public var mutOptLocals:Map<String, Bool> = new Map();
 	public var nonNullLocals:Map<String, Bool> = new Map();
 	public var currentFnRetTy:Null<TType<RustTyExt>> = null;
 	public var emptyStructs:Map<String, Bool> = new Map();

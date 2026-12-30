@@ -147,6 +147,30 @@ class RustLowerCallAndHost {
 		ownership:SymbolOwnershipTable
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var outTy = lowerType(fieldTy);
+		if (!isStatic) {
+			var unwrapTargetTy = target.ty;
+			while (true) {
+				switch (unwrapTargetTy) {
+					case TTypeRef(t): unwrapTargetTy = t;
+					case TTypedef(_, _, _, t): unwrapTargetTy = t;
+					case TNull(inner): unwrapTargetTy = inner;
+					case _: break;
+				}
+			}
+			switch (unwrapTargetTy) {
+				case TAnon(_, anonFields):
+					for (af in anonFields) {
+						if (af.name == fieldName && af.isOptional) {
+							switch (outTy) {
+								case TTyNullable(_):
+								case _: outTy = TTyNullable(outTy);
+							}
+							break;
+						}
+					}
+				case _:
+			}
+		}
 		var ownerFullName = staticOwnerOf(target);
 		if (ownerFullName != null) {
 			var resolvedOwner = resolveTypeName(ownerFullName, ownership);
@@ -154,9 +178,8 @@ class RustLowerCallAndHost {
 		}
 		var recvExpr = lowerExpr(target);
 		if (fieldName == "length" && isStringType(target.ty)) {
-			var encCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "encode_utf16"), []), outTy, span);
-			var cntCall = CoreAst.mkExpr(ECall(TCTMethod(encCall, "count"), []), outTy, span);
-			return CoreAst.mkExpr(ECast(cntCall, CoreAst.int32Type(), TCNumeric), outTy, span);
+			var recvRef = CoreAst.mkExpr(EExt(RERef(false, recvExpr)), CoreAst.stringType(), span);
+			return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_utf16_len"], [recvRef])), CoreAst.int32Type(), span);
 		}
 		if (fieldName == "length" && isLengthMethodReceiver(target.ty)) {
 			var lenCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "len"), []), outTy, span);
@@ -240,19 +263,6 @@ class RustLowerCallAndHost {
 		lowerExpr:IrExpr->TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		lowerType:IrType->TType<RustTyExt>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
-		var loweredFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
-		var present = new Map<String, Bool>();
-		var i = 0;
-		while (i < fields.length) {
-			var f = fields[i];
-			var snake = RustImports.toSnakeCase(f.name);
-			present.set(snake, true);
-			loweredFields.push({
-				name: snake,
-				value: lowerExpr(f.expr)
-			});
-			i = i + 1;
-		}
 		var unwrapTy = objTy;
 		while (true) {
 			switch (unwrapTy) {
@@ -261,21 +271,64 @@ class RustLowerCallAndHost {
 				case _: break;
 			}
 		}
+		var optFieldMap = new Map<String, IrType>();
 		switch (unwrapTy) {
 			case TAnon(_, anonFields):
 				for (af in anonFields) {
 					if (af.isOptional) {
-						var afSnake = RustImports.toSnakeCase(af.name);
-						if (!present.exists(afSnake)) {
-							present.set(afSnake, true);
-							loweredFields.push({
-								name: afSnake,
-								value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), lowerType(af.ty), span)
-							});
-						}
+						optFieldMap.set(RustImports.toSnakeCase(af.name), af.ty);
 					}
 				}
 			case _:
+		}
+		var loweredFields:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+		var present = new Map<String, Bool>();
+		var i = 0;
+		while (i < fields.length) {
+			var f = fields[i];
+			var snake = RustImports.toSnakeCase(f.name);
+			present.set(snake, true);
+			var lv = lowerExpr(f.expr);
+			var optAfTy = optFieldMap.get(snake);
+			if (optAfTy != null) {
+				var alreadyOpt = switch (lv.ty) {
+					case TTyNullable(_): true;
+					case _: false;
+				};
+				var alreadyWrapped = switch (lv.kind) {
+					case ELit(TLNull): true;
+					case EIdent("None"): true;
+					case ECall(TCTFreeFunc("Some", _), _): true;
+					case EExt(REPathCall(["Some"], _)): true;
+					case EExt(REPathCall(["Option", "Some"], _)): true;
+					case EExt(REPathCall(["Default", "default"], _)): true;
+					case _: false;
+				};
+				if (!alreadyOpt && !alreadyWrapped) {
+					var innerTy = lv.ty != null ? lv.ty : lowerType(optAfTy);
+					lv = CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [lv]), TTyNullable(innerTy), span);
+				}
+			}
+			loweredFields.push({
+				name: snake,
+				value: lv
+			});
+			i = i + 1;
+		}
+		for (afSnake in optFieldMap.keys()) {
+			if (!present.exists(afSnake)) {
+				present.set(afSnake, true);
+				var afTy = optFieldMap.get(afSnake);
+				var optTy = lowerType(afTy);
+				switch (optTy) {
+					case TTyNullable(_):
+					case _: optTy = TTyNullable(optTy);
+				}
+				loweredFields.push({
+					name: afSnake,
+					value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), optTy, span)
+				});
+			}
 		}
 		var loweredObjTy = lowerType(objTy);
 		var typeName = switch (loweredObjTy) {
@@ -380,7 +433,15 @@ class RustLowerCallAndHost {
 			return CoreAst.mkExpr(ECast(args[0], CoreAst.int32Type(), TCNumeric), outTy, span);
 		}
 		if (memberName == "string" && args.length == 1) {
-			return CoreAst.mkExpr(ECall(TCTMethod(args[0], "to_string"), []), outTy, span);
+			var sArg = switch (args[0].kind) {
+				case ECast(inner, TTyScalar(TSInt32), TCNumeric) if (switch (inner.kind) {
+					case ECall(TCTMethod(_, "round" | "floor" | "ceil"), []): true;
+					case _: false;
+				}):
+					CoreAst.mkExpr(ECast(inner, TTyScalar(TSInt64), TCNumeric), TTyScalar(TSInt64), args[0].span);
+				case _: args[0];
+			};
+			return CoreAst.mkExpr(ECall(TCTMethod(sArg, "to_string"), []), outTy, span);
 		}
 		if (memberName == "parseInt" && args.length == 1) {
 			return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "parse_int"], args)), outTy, span);

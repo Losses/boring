@@ -23,7 +23,8 @@ typedef RustControlCallbacks = {
 	lowerPattern:RustLowerPatternFn,
 	resolveEnumCtorFieldName:Null<String->String->Int->String>,
 	?resolveEnumCtorByIndex:Null<String->Int->{name:String, hasFields:Bool}>,
-	?onLocalThis:Null<Int->Void>
+	?onLocalThis:Null<Int->Void>,
+	?onVarDecl:Null<IrVar->Null<IrExpr>->Void>
 }
 
 /**
@@ -193,6 +194,9 @@ class RustLowerControl {
 		span:IrSpan,
 		cb:RustControlCallbacks
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		if (cb.onVarDecl != null) {
+			cb.onVarDecl(v, init);
+		}
 		var loweredTy:Null<TType<RustTyExt>> = cb.lowerType(v.ty);
 		var loweredInit:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = init != null ? cb.lowerExpr(init) : null;
 		if (init != null && loweredInit != null) {
@@ -347,6 +351,36 @@ class RustLowerControl {
 										iterExpr.ty,
 										span
 									);
+									var innerMapTy:Null<TType<RustTyExt>> = iterExpr.ty;
+									while (innerMapTy != null) {
+										switch (innerMapTy) {
+											case TTyExt(RTRef(_, _, inner)): innerMapTy = inner;
+											case _: break;
+										}
+									}
+									var sortKeyTy:Null<TType<RustTyExt>> = switch (innerMapTy) {
+										case TTyNamed(_, rn, [k, _]) if ((rn == "HashMap" || rn == "std::collections::HashMap" || StringTools.endsWith(rn, "::HashMap")) && switch (k) {
+											case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString | TSBool) | TTyNamed(_, "String", _): true;
+											case _: false;
+										}): k;
+										case TTyNamed(_, "IntMap", _): CoreAst.int32Type();
+										case TTyNamed(_, "StringMap", _): CoreAst.stringType();
+										case _: null;
+									};
+									if (sortKeyTy != null) {
+										var ksVecTy:TType<RustTyExt> = TTyArray(sortKeyTy, null);
+										var ksName = "__sorted_keys";
+										var ksIdent = CoreAst.mkExpr(EIdent(ksName), ksVecTy, span);
+										var sortedIter = CoreAst.mkExpr(
+											EBlockExpr([
+												SLocal(ksName, ksVecTy, TMVar, CoreAst.mkExpr(ECall(TCTMethod(keysCall, "collect"), []), ksVecTy, span), span),
+												SExpr(CoreAst.mkExpr(ECall(TCTMethod(ksIdent, "sort"), []), CoreAst.unitType(), span), span)
+											], ksIdent),
+											ksVecTy,
+											span
+										);
+										return SForIter(itemName, sortedIter, rest, span);
+									}
 									return SForIter(itemName, keysCall, rest, span);
 								case _:
 							}

@@ -870,7 +870,7 @@ class RustRecClosurePass {
 					var cl = unwrapClosureInit(init);
 					if (cl != null) {
 						closureBodies.set(name, cl.body);
-						if (stmtsMentionIdent(cl.body, name)) {
+						if (!StringTools.startsWith(name, "__arg") && stmtsMentionIdent(cl.body, name)) {
 							forceRec.set(name, true);
 						}
 					}
@@ -911,7 +911,7 @@ class RustRecClosurePass {
 			case SLocal(name, ty, m, init, sp):
 				var cl = unwrapClosureInit(init);
 				var isForcedRec = forceRec != null && forceRec.exists(name);
-				if (cl != null && (isForcedRec || stmtsMentionIdent(cl.body, name))) {
+				if (cl != null && (isForcedRec || (!StringTools.startsWith(name, "__arg") && stmtsMentionIdent(cl.body, name)))) {
 					// Collect free outer variables referenced by the closure body.
 					var refs = new Map<String, Bool>();
 					collectIdentsInStmts(cl.body, refs);
@@ -964,11 +964,16 @@ class RustRecClosurePass {
 					var rewrittenBody = rewriteStmts(bodyRaw, innerTypes, innerRecFns, true);
 					var fullParams:Array<TParam<RustTyExt>> = [for (p in cl.params) p];
 					for (c in caps) {
+						var isRefParam = switch (c.paramTy) {
+							case TTyExt(RTRef(_, _, _)): true;
+							case _: false;
+						};
+						var needMut = c.isMut || (!isRefParam && stmtsMutBorrowIdent(rewrittenBody, c.paramName));
 						fullParams.push({
 							name: c.paramName,
 							label: null,
 							ty: c.paramTy,
-							isMutable: c.isMut,
+							isMutable: needMut,
 							isOptional: false,
 							isInout: false,
 							span: sp
@@ -1514,5 +1519,90 @@ class RustRecClosurePass {
 		var out = new Map<String, RecFnInfo>();
 		for (k in m.keys()) out.set(k, m.get(k));
 		return out;
+	}
+
+	function stmtsMutBorrowIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (st in stmts) {
+			if (stmtMutBorrowIdent(st, name)) return true;
+		}
+		return false;
+	}
+
+	function stmtMutBorrowIdent(st:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (st) {
+			case SLocal(_, _, _, init, _): init != null && exprMutBorrowIdent(init, name);
+			case SAssign(t, _, v, _): exprMutBorrowIdent(t, name) || exprMutBorrowIdent(v, name);
+			case SExpr(e, _): exprMutBorrowIdent(e, name);
+			case SReturn(v, _): v != null && exprMutBorrowIdent(v, name);
+			case SIf(c, t, f, _): exprMutBorrowIdent(c, name) || stmtsMutBorrowIdent(t, name) || (f != null && stmtsMutBorrowIdent(f, name));
+			case SWhile(c, b, _): exprMutBorrowIdent(c, name) || stmtsMutBorrowIdent(b, name);
+			case SForIter(_, it, b, _): exprMutBorrowIdent(it, name) || stmtsMutBorrowIdent(b, name);
+			case SForRange(_, st, en, _, b, _): exprMutBorrowIdent(st, name) || exprMutBorrowIdent(en, name) || stmtsMutBorrowIdent(b, name);
+			case SBlock(b, _): stmtsMutBorrowIdent(b, name);
+			case SSwitch(subj, cases, def, _):
+				if (exprMutBorrowIdent(subj, name)) return true;
+				for (cs in cases) {
+					if (stmtsMutBorrowIdent(cs.body, name)) return true;
+				}
+				def != null && stmtsMutBorrowIdent(def, name);
+			case SExt(RSRecFn(_, _, _, b)): stmtsMutBorrowIdent(b, name);
+			case SExt(RSLetElse(_, init, elseBody)): exprMutBorrowIdent(init, name) || stmtsMutBorrowIdent(elseBody, name);
+			case SExt(RSMatchArmBlock(_, guard, b)): (guard != null && exprMutBorrowIdent(guard, name)) || stmtsMutBorrowIdent(b, name);
+			case SExt(RSExprTail(e)): exprMutBorrowIdent(e, name);
+			case _: false;
+		};
+	}
+
+	function exprMutBorrowIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EExt(RERef(true, {kind: EIdent(id)})) if (id == name): true;
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBoxNew(inner)) | EExt(RERcRefCellNew(inner)):
+				exprMutBorrowIdent(inner, name);
+			case EExt(REBorrowCall(r, m)):
+				(m && switch (r.kind) { case EIdent(id): id == name; case _: false; }) || exprMutBorrowIdent(r, name);
+			case EExt(REPathCall(_, args)):
+				for (a in args) if (exprMutBorrowIdent(a, name)) return true;
+				false;
+			case EExt(REIfExpr(c, t, f)) | ECond(c, t, f):
+				exprMutBorrowIdent(c, name) || exprMutBorrowIdent(t, name) || exprMutBorrowIdent(f, name);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprMutBorrowIdent(subj, name)) return true;
+				for (arm in arms) {
+					if ((arm.guard != null && exprMutBorrowIdent(arm.guard, name)) || exprMutBorrowIdent(arm.value, name)) return true;
+				}
+				false;
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (exprMutBorrowIdent(subj, name)) return true;
+				for (arm in arms) {
+					if (exprMutBorrowIdent(arm.value, name)) return true;
+				}
+				false;
+			case EExt(REBlockUnit(ss)) | EExt(REUnsafe(ss)) | EExt(REMoveClosure(_, _, ss)) | EExt(REBorrowClosure(_, _, ss)):
+				stmtsMutBorrowIdent(ss, name);
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (exprMutBorrowIdent(f.value, name)) return true;
+				spread != null && exprMutBorrowIdent(spread, name);
+			case EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)) | EExt(REFormatMacro(_, elems)):
+				for (el in elems) if (exprMutBorrowIdent(el, name)) return true;
+				false;
+			case ECall(t, args):
+				var hit = switch (t) {
+					case TCTMethod(r, _): exprMutBorrowIdent(r, name);
+					case TCTClosure(c): exprMutBorrowIdent(c, name);
+					case _: false;
+				};
+				if (hit) return true;
+				for (a in args) if (exprMutBorrowIdent(a, name)) return true;
+				false;
+			case EBinary(_, l, r): exprMutBorrowIdent(l, name) || exprMutBorrowIdent(r, name);
+			case EUnary(_, inner) | ECast(inner, _, _): exprMutBorrowIdent(inner, name);
+			case EField(r, _): exprMutBorrowIdent(r, name);
+			case EIndex(r, idx): exprMutBorrowIdent(r, name) || exprMutBorrowIdent(idx, name);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (exprMutBorrowIdent(el, name)) return true;
+				false;
+			case EBlockExpr(ss, tail): stmtsMutBorrowIdent(ss, name) || (tail != null && exprMutBorrowIdent(tail, name));
+			case _: false;
+		};
 	}
 }

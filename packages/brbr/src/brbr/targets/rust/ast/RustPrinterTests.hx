@@ -126,8 +126,8 @@ class RustPrinterTests {
 		var fid = function(name:String) return CoreAst.mkExpr(EIdent(name), CoreAst.floatType(64, FloatRole.FRValue), CoreAst.emptySpan());
 		var fe = function(kind) return CoreAst.mkExpr(kind, CoreAst.floatType(64, FloatRole.FRValue), CoreAst.emptySpan());
 		var faddAB = fe(EBinary(TBAdd, fid("a"), fid("b")));
-		eq(c, RustPrinterExpr.printRootExpr(fe(EBinary(TBMul, faddAB, fid("c")))), "(a + b) * c", "mul over add");
-		eq(c, RustPrinterExpr.printRootExpr(fe(EBinary(TBAdd, fe(EBinary(TBMul, fid("a"), fid("b"))), fid("c")))), "a * b + c", "add over mul");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), fe(EBinary(TBMul, faddAB, fid("c")))), "(a + b) * c", "mul over add");
+		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), fe(EBinary(TBAdd, fe(EBinary(TBMul, fid("a"), fid("b"))), fid("c")))), "a * b + c", "add over mul");
 		var addAB = e(EBinary(TBAdd, id("a"), id("b")));
 		eq(c, RustPrinterExpr.printRootExpr(RustPrintContext.create(), e(EBinary(TBMul, addAB, id("c")))), "i32::wrapping_mul(i32::wrapping_add(a, b), c)", "wrapping mul over add");
 

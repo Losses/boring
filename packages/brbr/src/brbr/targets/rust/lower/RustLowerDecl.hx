@@ -461,7 +461,9 @@ class RustLowerDecl {
 			derives.push("Eq");
 			derives.push("PartialOrd");
 			derives.push("Ord");
-			derives.push("Hash");
+			if (isValueType || isDataClass) {
+				derives.push("Hash");
+			}
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
 		for (tlm in topLevelMethods) {
@@ -750,9 +752,16 @@ class RustLowerDecl {
 				var i = 0;
 				while (i < anonFields.length) {
 					var af = anonFields[i];
+					var fieldTy = ctx.lowerType(af.ty);
+					if (af.isOptional) {
+						switch (fieldTy) {
+							case TTyNullable(_):
+							case _: fieldTy = TTyNullable(fieldTy);
+						}
+					}
 					fields.push({
 						name: RustImports.toSnakeCase(af.name),
-						ty: ctx.lowerType(af.ty),
+						ty: fieldTy,
 						visibility: TVPublic,
 						mutability: af.isFinal ? TMFinal : TMVar,
 						isStatic: false,
