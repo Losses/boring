@@ -1276,7 +1276,7 @@ class SwiftLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "removeAll"), []), outTy, span);
 				case "keys":
 					CoreAst.mkExpr(
-						ECall(TCTFreeFunc("Array", null), [CoreAst.mkExpr(EField(recvExpr, "keys"), outTy, span)]),
+						ECall(TCTMethod(CoreAst.mkExpr(EField(recvExpr, "keys"), outTy, span), "sorted"), []),
 						outTy,
 						span
 					);

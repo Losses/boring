@@ -26,6 +26,7 @@ import brbr.passes.TestLoweringPass;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.tast.CoreAst;
+import brbr.targets.swift.SwiftNameEscape;
 import brbr.targets.swift.ast.SwiftExt;
 
 /**
@@ -317,6 +318,17 @@ class SwiftLowerControlAndDecl {
 		return DEnum(decl);
 	}
 
+	static function isMutableContainerFieldType(ty:Null<TType<SwiftTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNullable(inner): isMutableContainerFieldType(inner);
+			case TTyArray(_, _): true;
+			case TTyScalar(TSBytes): true;
+			case TTyNamed(_, nm, _): nm == "Dictionary" || nm == "Array";
+			case _: false;
+		};
+	}
+
 	public static function lowerTypedef(
 		def:IrTypedefDecl,
 		ctx:SwiftLowerCtx
@@ -345,7 +357,13 @@ class SwiftLowerControlAndDecl {
 					var af = anonFields[i];
 					var fieldTy = ctx.lowerType(af.ty);
 					if (af.isOptional) {
-						fieldTy = CoreAst.nullableType(fieldTy);
+						var isAlreadyNullable = switch (fieldTy) {
+							case TTyNullable(_): true;
+							case _: false;
+						};
+						if (!isAlreadyNullable) {
+							fieldTy = CoreAst.nullableType(fieldTy);
+						}
 					}
 					fields.push({
 						name: af.name,
@@ -358,13 +376,20 @@ class SwiftLowerControlAndDecl {
 					});
 					i = i + 1;
 				}
+				var hasMutableContainer = false;
+				for (fld in fields) {
+					if (isMutableContainerFieldType(fld.ty)) {
+						hasMutableContainer = true;
+						break;
+					}
+				}
 				return DClass({
 					fullName: def.fullName,
 					name: def.name,
 					visibility: vis,
-					isValueType: true,
-					isDataClass: true,
-					isFinal: false,
+					isValueType: !hasMutableContainer,
+					isDataClass: !hasMutableContainer,
+					isFinal: hasMutableContainer,
 					typeParams: typeParams,
 					superType: null,
 					interfaces: [],
@@ -591,11 +616,239 @@ class SwiftLowerControlAndDecl {
 				case _: false;
 			};
 			if (isTailMove || !SwiftLowerExpr.isVmOnlyOpExpr(s)) {
-				out.push(lowerStmt(s, ctx));
+				var lifted = tryLiftVarSwitchWithReturn(s, ctx);
+				if (lifted != null) {
+					for (ls in lifted) {
+						out.push(ls);
+					}
+				} else {
+					out.push(lowerStmt(s, ctx));
+				}
 			}
 			i = i + 1;
 		}
 		return out;
+	}
+
+	static function irExprContainsReturn(e:Null<IrExpr>):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case EReturn(_): true;
+			case EFunction(_): false;
+			case EBlock(ss):
+				var found = false;
+				for (st in ss) if (irExprContainsReturn(st)) { found = true; break; }
+				found;
+			case EIf(_, t, f): irExprContainsReturn(t) || irExprContainsReturn(f);
+			case ESwitch(_, cs, defB, _):
+				var found = irExprContainsReturn(defB);
+				if (!found) {
+					for (c in cs) if (irExprContainsReturn(c.body)) { found = true; break; }
+				}
+				found;
+			case EMeta(_, inner) | ECast(inner, _): irExprContainsReturn(inner);
+			case EWhile(_, b, _) | ERangeFor(_, _, _, b): irExprContainsReturn(b);
+			case ETry(b, cs):
+				var found = irExprContainsReturn(b);
+				if (!found) {
+					for (c in cs) if (irExprContainsReturn(c.body)) { found = true; break; }
+				}
+				found;
+			case _: false;
+		};
+	}
+
+	static function wrapTailWithAssign(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		targetName:String,
+		targetTy:TType<SwiftTyExt>,
+		span:IrSpan
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		if (stmts.length == 0) return stmts;
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(e, sp):
+				var isFatal = switch (e.kind) {
+					case ECall(TCTFreeFunc("fatalError", _), _): true;
+					case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+					case _: false;
+				};
+				if (!isFatal) {
+					out[lastIdx] = SAssign(CoreAst.mkExpr(EIdent(targetName), targetTy, sp), null, e, sp);
+				}
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(wrapTailWithAssign(inner, targetName, targetTy, sp), sp);
+			case SIf(cond, thenB, elseB, sp):
+				var wt = wrapTailWithAssign(thenB, targetName, targetTy, sp);
+				var we = elseB != null ? wrapTailWithAssign(elseB, targetName, targetTy, sp) : null;
+				out[lastIdx] = SIf(cond, wt, we, sp);
+			case SSwitch(subj, arms, defArm, sp):
+				var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (a in arms) {
+					outArms.push({pattern: a.pattern, guard: a.guard, body: wrapTailWithAssign(a.body, targetName, targetTy, sp)});
+				}
+				var outDef = defArm != null ? wrapTailWithAssign(defArm, targetName, targetTy, sp) : null;
+				out[lastIdx] = SSwitch(subj, outArms, outDef, sp);
+			case SReturn(_, _) | SThrow(_, _):
+			case _:
+		}
+		return out;
+	}
+
+	static function wrapTailWithAssignExpr(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		targetExpr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		span:IrSpan
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		if (stmts.length == 0) return stmts;
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(e, sp):
+				var isFatal = switch (e.kind) {
+					case ECall(TCTFreeFunc("fatalError", _), _): true;
+					case EExt(SELabeledCall(TCTFreeFunc("fatalError", _), _)): true;
+					case _: false;
+				};
+				if (!isFatal) {
+					out[lastIdx] = SAssign(targetExpr, null, e, sp);
+				}
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(wrapTailWithAssignExpr(inner, targetExpr, sp), sp);
+			case SIf(cond, thenB, elseB, sp):
+				var wt = wrapTailWithAssignExpr(thenB, targetExpr, sp);
+				var we = elseB != null ? wrapTailWithAssignExpr(elseB, targetExpr, sp) : null;
+				out[lastIdx] = SIf(cond, wt, we, sp);
+			case SSwitch(subj, arms, defArm, sp):
+				var outArms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (a in arms) {
+					outArms.push({pattern: a.pattern, guard: a.guard, body: wrapTailWithAssignExpr(a.body, targetExpr, sp)});
+				}
+				var outDef = defArm != null ? wrapTailWithAssignExpr(defArm, targetExpr, sp) : null;
+				out[lastIdx] = SSwitch(subj, outArms, outDef, sp);
+			case SReturn(_, _) | SThrow(_, _):
+			case _:
+		}
+		return out;
+	}
+
+	static function tryLiftAssignSwitchExpr(
+		targetExpr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		rhs:IrExpr,
+		span:IrSpan,
+		ctx:SwiftLowerCtx
+	):Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> {
+		var sw = rhs;
+		var prefixIr = new Array<IrExpr>();
+		while (true) {
+			switch (sw.kind) {
+				case EMeta(_, inner): sw = inner;
+				case EBlock(ss) if (ss.length > 0):
+					for (pi in 0...(ss.length - 1)) prefixIr.push(ss[pi]);
+					sw = ss[ss.length - 1];
+				case _: break;
+			}
+		}
+		return switch (sw.kind) {
+			case ESwitch(subject, cases, defaultBody, _):
+				var hasRet = irExprContainsReturn(defaultBody);
+				if (!hasRet) {
+					for (c in cases) if (irExprContainsReturn(c.body)) { hasRet = true; break; }
+				}
+				if (!hasRet) return null;
+				var loweredSubject = ctx.lowerExpr(subject);
+				var subjectIsEnum = isEnumType(subject.ty);
+				var arms = new Array<TSwitchArm<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				var loweredDefault:Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> = defaultBody != null
+					? wrapTailWithAssignExpr(lowerBlockStmts(defaultBody, ctx), targetExpr, span)
+					: null;
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					if (isNullDefaultCase(c.values)) {
+						loweredDefault = wrapTailWithAssignExpr(lowerBlockStmts(c.body, ctx), targetExpr, span);
+					} else {
+						var splitArms = trySplitMultiPatternEnumCase(c, subjectIsEnum, false, span, ctx);
+						if (splitArms != null) {
+							for (sa in splitArms) {
+								arms.push({
+									pattern: sa.pattern,
+									guard: sa.guard,
+									body: wrapTailWithAssignExpr(sa.body, targetExpr, span)
+								});
+							}
+						} else {
+							var pat = lowerSwitchPatterns(c.values, subjectIsEnum, ctx);
+							arms.push({
+								pattern: pat,
+								guard: null,
+								body: wrapTailWithAssignExpr(lowerBlockStmts(c.body, ctx), targetExpr, span)
+							});
+						}
+					}
+					ci = ci + 1;
+				}
+				if (loweredDefault == null) {
+					loweredDefault = [
+						SExpr(
+							CoreAst.mkExpr(
+								ECall(TCTFreeFunc("fatalError", null), [CoreAst.mkExpr(ELit(TLString("unreachable switch")), CoreAst.stringType(), span)]),
+								CoreAst.voidType(),
+								span
+							),
+							span
+						)
+					];
+				}
+				var resultStmts = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+				for (pIr in prefixIr) {
+					if (!SwiftLowerExpr.isVmOnlyOpExpr(pIr)) {
+						resultStmts.push(lowerStmt(pIr, ctx));
+					}
+				}
+				resultStmts.push(SSwitch(loweredSubject, arms, loweredDefault, sw.span));
+				resultStmts;
+			case _: null;
+		};
+	}
+
+	static function tryLiftVarSwitchWithReturn(
+		s:IrExpr,
+		ctx:SwiftLowerCtx
+	):Null<Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>> {
+		switch (s.kind) {
+			case EBinOp(BOAssign, lhs, rhs):
+				var targetExpr = ctx.lowerExpr(lhs);
+				return tryLiftAssignSwitchExpr(targetExpr, rhs, s.span, ctx);
+			case EVar(v, init) if (init != null):
+				var ty:TType<SwiftTyExt> = ctx.lowerType(v.ty);
+				var mutability:TMutability = v.isMutable ? TMVar : TMLet;
+				var targetExpr = CoreAst.mkExpr(EIdent(SwiftNameEscape.escape(v.name)), ty, s.span);
+				var lifted = tryLiftAssignSwitchExpr(targetExpr, init, s.span, ctx);
+				if (lifted != null) {
+					var out = [SLocal(v.name, ty, mutability, null, s.span)];
+					for (st in lifted) out.push(st);
+					return out;
+				}
+				switch (init.kind) {
+					case EIf(cond, thenE, elseE) if (elseE != null):
+						var lt = tryLiftAssignSwitchExpr(targetExpr, thenE, s.span, ctx);
+						var le = tryLiftAssignSwitchExpr(targetExpr, elseE, s.span, ctx);
+						if (lt != null || le != null) {
+							var thenStmts = lt != null ? lt : [SAssign(targetExpr, null, ctx.lowerExpr(thenE), thenE.span)];
+							var elseStmts = le != null ? le : [SAssign(targetExpr, null, ctx.lowerExpr(elseE), elseE.span)];
+							return [
+								SLocal(v.name, ty, mutability, null, s.span),
+								SIf(ctx.lowerExpr(cond), thenStmts, elseStmts, init.span)
+							];
+						}
+					case _:
+				}
+				return null;
+			case _:
+				return null;
+		}
 	}
 
 	static function sortIrFieldsByDeclOrder(fields:Array<IrField>):Array<IrField> {
@@ -772,6 +1025,13 @@ class SwiftLowerControlAndDecl {
 							switch (bodyStmts[0]) {
 								case SLocal(itemName, _, _, null, _):
 									var loweredIter = ctx.lowerExpr(iterTarget);
+									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
+								case _:
+							}
+						case EField(_, "keys" | "values", false) if (bodyStmts.length >= 1):
+							switch (bodyStmts[0]) {
+								case SLocal(itemName, _, _, null, _):
+									var loweredIter = ctx.lowerExpr(cond);
 									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
 								case _:
 							}
@@ -1322,7 +1582,9 @@ class SwiftLowerControlAndDecl {
 					armExprs.push(entry.stmt);
 				} else {
 					// Earlier pass stripped the duplicate unused EVar binding;
-					// re-bind using the surviving sibling EVar for this paramIndex.
+					// re-bind using the surviving sibling EVar for this paramIndex,
+					// or fall back when all sibling bindings share one variable name
+					// across constructors with different payload indices.
 					var siblingVar:Null<IrVar> = null;
 					var vi = varByParamIdx.length - 1;
 					while (vi >= 0) {
@@ -1331,6 +1593,21 @@ class SwiftLowerControlAndDecl {
 							break;
 						}
 						vi = vi - 1;
+					}
+					if (siblingVar == null && varByParamIdx.length > 0 && entries.length == 1) {
+						var uniqueName:Null<String> = varByParamIdx[0].v.name;
+						var allSameName = true;
+						var ui = 1;
+						while (ui < varByParamIdx.length) {
+							if (varByParamIdx[ui].v.name != uniqueName) {
+								allSameName = false;
+								break;
+							}
+							ui = ui + 1;
+						}
+						if (allSameName) {
+							siblingVar = varByParamIdx[varByParamIdx.length - 1].v;
+						}
 					}
 					if (siblingVar != null) {
 						armExprs.push({

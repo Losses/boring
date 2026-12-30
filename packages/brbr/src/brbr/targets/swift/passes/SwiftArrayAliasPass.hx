@@ -60,7 +60,7 @@ class SwiftArrayAliasPass {
 
 	static function unwrapClass(decl:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Null<TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
 		return switch (decl) {
-			case DClass(cls) if (!cls.isValueType): cls;
+			case DClass(cls) if (!cls.isValueType && cls.ctor != null): cls;
 			case DExt(SDAccessControl(_, inner)): unwrapClass(inner);
 			case _: null;
 		};
@@ -212,6 +212,12 @@ class SwiftArrayAliasPass {
 					if (eb != null && isMutatedInStmts(eb, name)) return true;
 				case SWhile(cond, body, _):
 					if (isMutatedInExpr(cond, name) || isMutatedInStmts(body, name)) return true;
+				case SDoWhile(body, cond, _):
+					if (isMutatedInExpr(cond, name) || isMutatedInStmts(body, name)) return true;
+				case SSwitch(subj, arms, def, _):
+					if (isMutatedInExpr(subj, name)) return true;
+					for (a in arms) if (isMutatedInStmts(a.body, name)) return true;
+					if (def != null && isMutatedInStmts(def, name)) return true;
 				case SBlock(body, _):
 					if (isMutatedInStmts(body, name)) return true;
 				case _:
@@ -253,17 +259,25 @@ class SwiftArrayAliasPass {
 		return cls + "::" + field;
 	}
 
+	static function extractArrayElemAny(ty:TType<SwiftTyExt>):Null<{elemTy:TType<SwiftTyExt>, isNullable:Bool}> {
+		return switch (ty) {
+			case TTyArray(et, _): {elemTy: et, isNullable: false};
+			case TTyNullable(TTyArray(et, _)): {elemTy: et, isNullable: true};
+			case _: null;
+		};
+	}
+
 	static function isClassArrayField(
 		classes:Map<String, TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
 		clsName:String,
 		fieldName:String
-	):Null<{elemTy:TType<SwiftTyExt>, origArrTy:TType<SwiftTyExt>}> {
+	):Null<{elemTy:TType<SwiftTyExt>, origArrTy:TType<SwiftTyExt>, isNullable:Bool}> {
 		var cls = classes.get(clsName);
 		if (cls == null) return null;
 		for (f in cls.fields) {
 			if (!f.isStatic && f.name == fieldName) {
-				var et = extractArrayElem(f.ty);
-				if (et != null) return {elemTy: et, origArrTy: f.ty};
+				var info = extractArrayElemAny(f.ty);
+				if (info != null) return {elemTy: info.elemTy, origArrTy: f.ty, isNullable: info.isNullable};
 			}
 		}
 		return null;
@@ -414,6 +428,8 @@ class SwiftArrayAliasPass {
 				EArrayLit([for (ex in elems) rewriteExpr(ex, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false)]);
 			case ETupleLit(elems):
 				ETupleLit([for (ex in elems) rewriteExpr(ex, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false)]);
+			case ERecordLit(typeName, fields):
+				ERecordLit(typeName, [for (f in fields) {name: f.name, value: rewriteExpr(f.value, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false)}]);
 			case ECast(inner, ty, ck):
 				ECast(rewriteExpr(inner, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false), ty, ck);
 			case _: e.kind;
@@ -500,6 +516,25 @@ class SwiftArrayAliasPass {
 					out.push(SWhile(
 						rewriteExpr(cond, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false),
 						rewriteStmts(body, promoted, directSources, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls),
+						sp
+					));
+				case SDoWhile(body, cond, sp):
+					out.push(SDoWhile(
+						rewriteStmts(body, promoted, directSources, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls),
+						rewriteExpr(cond, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false),
+						sp
+					));
+				case SSwitch(subj, arms, def, sp):
+					var newArms = [for (a in arms) {
+						pattern: a.pattern,
+						guard: a.guard == null ? null : rewriteExpr(a.guard, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false),
+						body: rewriteStmts(a.body, promoted, directSources, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls)
+					}];
+					var newDef = def == null ? null : rewriteStmts(def, promoted, directSources, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls);
+					out.push(SSwitch(
+						rewriteExpr(subj, promoted, idHelpers, usedHelpers, promotedFields, ctorLinksByCls, currentCls, false),
+						newArms,
+						newDef,
 						sp
 					));
 				case SBlock(body, sp):
@@ -642,6 +677,7 @@ class SwiftArrayAliasPass {
 			case EExt(SEOptionalChain(recv, op)): CoreAst.mkExpr(EExt(SEOptionalChain(rw(recv), op)), e.ty, e.span);
 			case EArrayLit(es): CoreAst.mkExpr(EArrayLit([for (x in es) rw(x)]), e.ty, e.span);
 			case ETupleLit(es): CoreAst.mkExpr(ETupleLit([for (x in es) rw(x)]), e.ty, e.span);
+			case ERecordLit(typeName, fields): CoreAst.mkExpr(ERecordLit(typeName, [for (f in fields) {name: f.name, value: rw(f.value)}]), e.ty, e.span);
 			case _: e;
 		};
 	}
@@ -679,8 +715,10 @@ class SwiftArrayAliasPass {
 		elemTy:TType<SwiftTyExt>,
 		origArrTy:TType<SwiftTyExt>
 	):Void {
+		var isNullable = switch (origArrTy) { case TTyNullable(_): true; case _: false; };
+		var innerArrTy = switch (origArrTy) { case TTyNullable(inner): inner; case _: origArrTy; };
 		var backingName = "_" + fieldName;
-		var baTy = boringArrayTy(elemTy);
+		var baTy = isNullable ? TTyNullable(boringArrayTy(elemTy)) : boringArrayTy(elemTy);
 		var origField:Null<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = null;
 		for (f in cls.fields) {
 			if (!f.isStatic && f.name == fieldName) {
@@ -691,7 +729,7 @@ class SwiftArrayAliasPass {
 		if (origField == null) return;
 		var sp = origField.span;
 
-		// Add private backing field `_field: BoringArray<T>`
+		// Add private backing field `_field: BoringArray<T>` (or `BoringArray<T>?`)
 		cls.fields.push({
 			name: backingName,
 			ty: baTy,
@@ -704,30 +742,52 @@ class SwiftArrayAliasPass {
 
 		var selfExpr = CoreAst.mkExpr(EIdent("self"), TTyNamed(cls.name, cls.name, []), sp);
 		var backingExpr = CoreAst.mkExpr(EField(selfExpr, backingName), baTy, sp);
-		var itemsExpr = CoreAst.mkExpr(EField(backingExpr, "items"), origArrTy, sp);
+		var nonNullBacking = isNullable ? CoreAst.mkExpr(EExt(SEForceUnwrap(backingExpr)), boringArrayTy(elemTy), sp) : backingExpr;
+		var itemsExpr = CoreAst.mkExpr(EField(nonNullBacking, "items"), innerArrTy, sp);
 
-		// Add getter `get_field() -> [T]`
+		// Add getter `get_field() -> [T]` (or `[T]?`)
+		var getterBody:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = if (isNullable) {
+			[SIf(
+				CoreAst.mkExpr(EBinary(TBNotEq, backingExpr, CoreAst.mkExpr(ELit(TLNull), baTy, sp)), CoreAst.boolType(), sp),
+				[SReturn(itemsExpr, sp)],
+				[SReturn(CoreAst.mkExpr(ELit(TLNull), origArrTy, sp), sp)],
+				sp
+			)];
+		} else {
+			[SReturn(itemsExpr, sp)];
+		};
 		cls.methods.push({
 			name: "get_" + fieldName,
 			visibility: TVPrivate,
 			typeParams: [],
 			params: [],
 			retType: origArrTy,
-			body: [SReturn(itemsExpr, sp)],
+			body: getterBody,
 			isStatic: false,
 			isAsync: false,
 			isOverride: false,
 			span: sp
 		});
 
-		// Add setter `set_field(_ newValue: [T])`
+		// Add setter `set_field(_ newValue: [T])` (or `[T]?`)
+		var newValIdent = CoreAst.mkExpr(EIdent("newValue"), origArrTy, sp);
+		var setterBody:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = if (isNullable) {
+			[SIf(
+				CoreAst.mkExpr(EBinary(TBNotEq, newValIdent, CoreAst.mkExpr(ELit(TLNull), origArrTy, sp)), CoreAst.boolType(), sp),
+				[SAssign(backingExpr, null, CoreAst.mkExpr(ECall(TCTNew("BoringArray", []), [CoreAst.mkExpr(EExt(SEForceUnwrap(newValIdent)), innerArrTy, sp)]), boringArrayTy(elemTy), sp), sp)],
+				[SAssign(backingExpr, null, CoreAst.mkExpr(ELit(TLNull), baTy, sp), sp)],
+				sp
+			)];
+		} else {
+			[SAssign(backingExpr, null, CoreAst.mkExpr(ECall(TCTNew("BoringArray", []), [newValIdent]), baTy, sp), sp)];
+		};
 		cls.methods.push({
 			name: "set_" + fieldName,
 			visibility: TVPrivate,
 			typeParams: [],
 			params: [{name: "newValue", label: null, ty: origArrTy, isMutable: false, isOptional: false, isInout: false, span: sp}],
 			retType: CoreAst.voidType(),
-			body: [SAssign(backingExpr, null, CoreAst.mkExpr(ECall(TCTNew("BoringArray", []), [CoreAst.mkExpr(EIdent("newValue"), origArrTy, sp)]), baTy, sp), sp)],
+			body: setterBody,
 			isStatic: false,
 			isAsync: false,
 			isOverride: false,
@@ -748,7 +808,7 @@ class SwiftArrayAliasPass {
 			span: sp
 		});
 
-		// Rewrite ctor assignment `self.field = expr` -> `self._field = BoringArray(expr)`
+		// Rewrite ctor assignment `self.field = expr` -> `self._field = BoringArray(expr)` (or `nil` for nullable)
 		// and add an internal BoringArray overload `internal init(_ p: BoringArray<T>)`
 		if (cls.ctor != null && cls.ctor.body != null) {
 			var newBody:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
@@ -764,6 +824,12 @@ class SwiftArrayAliasPass {
 							case EField(recv, fname) if (fname == fieldName):
 								switch (recv.kind) {
 									case EIdent("self"):
+										var isNullLit = switch (val.kind) { case ELit(TLNull): true; case _: false; };
+										if (isNullable && isNullLit) {
+											newBody.push(SAssign(backingExpr, null, val, ssp));
+											altBody.push(SAssign(backingExpr, null, val, ssp));
+											continue;
+										}
 										newBody.push(SAssign(
 											backingExpr,
 											null,
@@ -807,6 +873,220 @@ class SwiftArrayAliasPass {
 				});
 			}
 		}
+		// Rewrite local aliases `var x: [T]? = self.field` inside methods of this class
+		// to share the same `BoringArray<T>?` reference box without copying.
+		if (isNullable) {
+			for (m in cls.methods) {
+				if (m.body == null) continue;
+				m.body = rewriteNullableFieldAliasLocalsInStmts(m.body, fieldName, backingName, baTy, boringArrayTy(elemTy), innerArrTy);
+			}
+		}
+	}
+
+	static function rewriteNullableFieldAliasLocalsInStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		fieldName:String,
+		backingName:String,
+		nullBaTy:TType<SwiftTyExt>,
+		baTy:TType<SwiftTyExt>,
+		innerArrTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var aliasNames = new Map<String, Bool>();
+		var out:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, ty, mut, init, sp) if (init != null):
+					var isMatch = switch (ty) {
+						case TTyNullable(TTyArray(_, _)):
+							switch (init.kind) {
+								case EField(recv, fname) if (fname == fieldName):
+									switch (recv.kind) { case EIdent("self"): true; case _: false; };
+								case _: false;
+							};
+						case _: false;
+					};
+					if (isMatch) {
+						aliasNames.set(n, true);
+						var newInit = switch (init.kind) {
+							case EField(recv, _): CoreAst.mkExpr(EField(recv, backingName), nullBaTy, init.span);
+							case _: init;
+						};
+						out.push(SLocal(n, nullBaTy, mut, newInit, sp));
+					} else {
+						out.push(SLocal(n, ty, mut, rewriteNullableAliasExpr(init, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+					}
+				case SAssign(t, op, v, sp):
+					var skipWriteback = switch (t.kind) {
+						case EField(recv, fname) if (fname == fieldName):
+							var isSelf = switch (recv.kind) { case EIdent("self"): true; case _: false; };
+							var isAliasUnwrap = switch (v.kind) {
+								case EExt(SEForceUnwrap(inner)):
+									switch (inner.kind) { case EIdent(an): aliasNames.exists(an); case _: false; };
+								case EIdent(an): aliasNames.exists(an);
+								case _: false;
+							};
+							isSelf && isAliasUnwrap;
+						case _: false;
+					};
+					if (!skipWriteback) {
+						out.push(SAssign(
+							rewriteNullableAliasExpr(t, aliasNames, fieldName, backingName, baTy, innerArrTy),
+							op,
+							rewriteNullableAliasExpr(v, aliasNames, fieldName, backingName, baTy, innerArrTy),
+							sp
+						));
+					}
+				case SExpr(e, sp):
+					out.push(SExpr(rewriteNullableAliasExpr(e, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SReturn(e, sp):
+					out.push(SReturn(e == null ? null : rewriteNullableAliasExpr(e, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SIf(c, tb, eb, sp):
+					var hasAlias = aliasNames.keys().hasNext();
+					var newTb = hasAlias ? rewriteNullableAliasStmtsInner(tb, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(tb, fieldName, backingName, nullBaTy, baTy, innerArrTy);
+					var newEb = eb == null ? null : (hasAlias ? rewriteNullableAliasStmtsInner(eb, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(eb, fieldName, backingName, nullBaTy, baTy, innerArrTy));
+					out.push(SIf(rewriteNullableAliasExpr(c, aliasNames, fieldName, backingName, baTy, innerArrTy), newTb, newEb, sp));
+				case SBlock(b, sp):
+					var newB = aliasNames.keys().hasNext() ? rewriteNullableAliasStmtsInner(b, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(b, fieldName, backingName, nullBaTy, baTy, innerArrTy);
+					out.push(SBlock(newB, sp));
+				case SWhile(c, b, sp):
+					var newB = aliasNames.keys().hasNext() ? rewriteNullableAliasStmtsInner(b, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(b, fieldName, backingName, nullBaTy, baTy, innerArrTy);
+					out.push(SWhile(rewriteNullableAliasExpr(c, aliasNames, fieldName, backingName, baTy, innerArrTy), newB, sp));
+				case SDoWhile(b, c, sp):
+					var newB = aliasNames.keys().hasNext() ? rewriteNullableAliasStmtsInner(b, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(b, fieldName, backingName, nullBaTy, baTy, innerArrTy);
+					out.push(SDoWhile(newB, rewriteNullableAliasExpr(c, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SSwitch(subj, arms, def, sp):
+					var hasAlias = aliasNames.keys().hasNext();
+					var newArms = [for (a in arms) {
+						pattern: a.pattern,
+						guard: a.guard == null ? null : rewriteNullableAliasExpr(a.guard, aliasNames, fieldName, backingName, baTy, innerArrTy),
+						body: hasAlias ? rewriteNullableAliasStmtsInner(a.body, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(a.body, fieldName, backingName, nullBaTy, baTy, innerArrTy)
+					}];
+					var newDef = def == null ? null : (hasAlias ? rewriteNullableAliasStmtsInner(def, aliasNames, fieldName, backingName, baTy, innerArrTy) : rewriteNullableFieldAliasLocalsInStmts(def, fieldName, backingName, nullBaTy, baTy, innerArrTy));
+					out.push(SSwitch(rewriteNullableAliasExpr(subj, aliasNames, fieldName, backingName, baTy, innerArrTy), newArms, newDef, sp));
+				case _:
+					out.push(st);
+			}
+		}
+		return out;
+	}
+
+	static function rewriteNullableAliasStmtsInner(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		aliasNames:Map<String, Bool>,
+		fieldName:String,
+		backingName:String,
+		baTy:TType<SwiftTyExt>,
+		innerArrTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		if (!aliasNames.keys().hasNext()) return stmts;
+		var out:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, ty, mut, init, sp):
+					out.push(SLocal(n, ty, mut, init == null ? null : rewriteNullableAliasExpr(init, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SAssign(t, op, v, sp):
+					var skipWriteback = switch (t.kind) {
+						case EField(recv, fname) if (fname == fieldName):
+							var isSelf = switch (recv.kind) { case EIdent("self"): true; case _: false; };
+							var isAliasUnwrap = switch (v.kind) {
+								case EExt(SEForceUnwrap(inner)):
+									switch (inner.kind) { case EIdent(an): aliasNames.exists(an); case _: false; };
+								case EIdent(an): aliasNames.exists(an);
+								case _: false;
+							};
+							isSelf && isAliasUnwrap;
+						case _: false;
+					};
+					if (!skipWriteback) {
+						out.push(SAssign(
+							rewriteNullableAliasExpr(t, aliasNames, fieldName, backingName, baTy, innerArrTy),
+							op,
+							rewriteNullableAliasExpr(v, aliasNames, fieldName, backingName, baTy, innerArrTy),
+							sp
+						));
+					}
+				case SExpr(e, sp):
+					out.push(SExpr(rewriteNullableAliasExpr(e, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SReturn(e, sp):
+					out.push(SReturn(e == null ? null : rewriteNullableAliasExpr(e, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SIf(c, tb, eb, sp):
+					var newTb = rewriteNullableAliasStmtsInner(tb, aliasNames, fieldName, backingName, baTy, innerArrTy);
+					var newEb = eb == null ? null : rewriteNullableAliasStmtsInner(eb, aliasNames, fieldName, backingName, baTy, innerArrTy);
+					out.push(SIf(rewriteNullableAliasExpr(c, aliasNames, fieldName, backingName, baTy, innerArrTy), newTb, newEb, sp));
+				case SBlock(b, sp):
+					out.push(SBlock(rewriteNullableAliasStmtsInner(b, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(rewriteNullableAliasExpr(c, aliasNames, fieldName, backingName, baTy, innerArrTy), rewriteNullableAliasStmtsInner(b, aliasNames, fieldName, backingName, baTy, innerArrTy), sp));
+				case _:
+					out.push(st);
+			}
+		}
+		return out;
+	}
+
+	static function rewriteNullableAliasExpr(
+		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		aliasNames:Map<String, Bool>,
+		fieldName:String,
+		backingName:String,
+		baTy:TType<SwiftTyExt>,
+		innerArrTy:TType<SwiftTyExt>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		if (e == null || !aliasNames.keys().hasNext()) return e;
+		var rw = (x) -> rewriteNullableAliasExpr(x, aliasNames, fieldName, backingName, baTy, innerArrTy);
+		return switch (e.kind) {
+			case ECall(target, args):
+				var nTarget = switch (target) {
+					case TCTMethod(recv, mn):
+						var isAliasForce = switch (recv.kind) {
+							case EExt(SEForceUnwrap(inner)):
+								switch (inner.kind) { case EIdent(an): aliasNames.exists(an); case _: false; };
+							case _: false;
+						};
+						if (isAliasForce && isMutatingMethod(mn)) {
+							TCTMethod(CoreAst.mkExpr(EField(recv, "items"), innerArrTy, recv.span), mn);
+						} else {
+							TCTMethod(rw(recv), mn);
+						}
+					case TCTClosure(cl): TCTClosure(rw(cl));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nTarget, [for (a in args) rw(a)]), e.ty, e.span);
+			case EExt(SELabeledCall(callee, args)):
+				var nCallee = switch (callee) {
+					case TCTMethod(recv, mn): TCTMethod(rw(recv), mn);
+					case TCTClosure(cl): TCTClosure(rw(cl));
+					case _: callee;
+				};
+				CoreAst.mkExpr(EExt(SELabeledCall(nCallee, [for (a in args) {label: a.label, value: rw(a.value)}])), e.ty, e.span);
+			case EField(recv, fn):
+				var isAliasForce = switch (recv.kind) {
+					case EExt(SEForceUnwrap(inner)):
+						switch (inner.kind) { case EIdent(an): aliasNames.exists(an); case _: false; };
+					case _: false;
+				};
+				if (isAliasForce && (fn == "count" || fn == "length" || fn == "isEmpty" || fn == "first" || fn == "last")) {
+					e;
+				} else {
+					CoreAst.mkExpr(EField(rw(recv), fn), e.ty, e.span);
+				}
+			case EExt(SEForceUnwrap(inner)):
+				var isAlias = switch (inner.kind) { case EIdent(an): aliasNames.exists(an); case _: false; };
+				if (isAlias) {
+					CoreAst.mkExpr(EField(e, "items"), innerArrTy, e.span);
+				} else {
+					CoreAst.mkExpr(EExt(SEForceUnwrap(rw(inner))), e.ty, e.span);
+				}
+			case EBinary(op, l, r): CoreAst.mkExpr(EBinary(op, rw(l), rw(r)), e.ty, e.span);
+			case EUnary(op, inner): CoreAst.mkExpr(EUnary(op, rw(inner)), e.ty, e.span);
+			case ECond(c, t, f): CoreAst.mkExpr(ECond(rw(c), rw(t), rw(f)), e.ty, e.span);
+			case ECast(inner, ty, ck): CoreAst.mkExpr(ECast(rw(inner), ty, ck), e.ty, e.span);
+			case EIndex(recv, idx): CoreAst.mkExpr(EIndex(rw(recv), rw(idx)), e.ty, e.span);
+			case EArrayLit(es): CoreAst.mkExpr(EArrayLit([for (x in es) rw(x)]), e.ty, e.span);
+			case ETupleLit(es): CoreAst.mkExpr(ETupleLit([for (x in es) rw(x)]), e.ty, e.span);
+			case ERecordLit(typeName, fields): CoreAst.mkExpr(ERecordLit(typeName, [for (f in fields) {name: f.name, value: rw(f.value)}]), e.ty, e.span);
+			case _: e;
+		};
 	}
 
 	public static function run(

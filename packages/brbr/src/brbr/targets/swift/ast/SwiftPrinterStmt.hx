@@ -7,6 +7,117 @@ import brbr.targets.swift.ast.SwiftExt;
 import brbr.targets.swift.ast.SwiftPrinterType;
 
 class SwiftPrinterStmt {
+	static var loopLabelStack:Array<Null<String>> = [];
+	static var inSwitchDepth:Int = 0;
+	static var nextLoopLabelId:Int = 0;
+
+	public static function withFreshLoopScope(fn:Void->Void):Void {
+		var prevStack = loopLabelStack;
+		var prevSwitchDepth = inSwitchDepth;
+		loopLabelStack = [];
+		inSwitchDepth = 0;
+		fn();
+		loopLabelStack = prevStack;
+		inSwitchDepth = prevSwitchDepth;
+	}
+
+	static function printLoopBody(
+		w:SourceWriter,
+		body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		label:Null<String>
+	):Void {
+		var prevSwitchDepth = inSwitchDepth;
+		inSwitchDepth = 0;
+		loopLabelStack.push(label);
+		w.withIndent(function() {
+			printStmts(w, body);
+		});
+		loopLabelStack.pop();
+		inSwitchDepth = prevSwitchDepth;
+	}
+
+	static function stmtsHaveBreakInSwitch(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		insideSwitch:Bool
+	):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtHasBreakInSwitch(stmts[i], insideSwitch)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function stmtHasBreakInSwitch(
+		stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		insideSwitch:Bool
+	):Bool {
+		return switch (stmt) {
+			case SBreak(_):
+				insideSwitch;
+			case SIf(_, thenBranch, elseBranch, _):
+				stmtsHaveBreakInSwitch(thenBranch, insideSwitch)
+				|| (elseBranch != null && stmtsHaveBreakInSwitch(elseBranch, insideSwitch));
+			case SSwitch(_, arms, defaultArm, _):
+				var ai = 0;
+				var found = false;
+				while (ai < arms.length) {
+					if (stmtsHaveBreakInSwitch(arms[ai].body, true)) {
+						found = true;
+						break;
+					}
+					ai = ai + 1;
+				}
+				found || (defaultArm != null && stmtsHaveBreakInSwitch(defaultArm, true));
+			case SBlock(inner, _):
+				stmtsHaveBreakInSwitch(inner, insideSwitch);
+			case STryCatch(tryBody, _, _, catchBody, _, _):
+				stmtsHaveBreakInSwitch(tryBody, insideSwitch)
+				|| stmtsHaveBreakInSwitch(catchBody, insideSwitch);
+			case SExt(ext):
+				switch (ext) {
+					case SSGuardLet(_, elseBody):
+						stmtsHaveBreakInSwitch(elseBody, insideSwitch);
+					case SSIfLet(_, thenBody, elseBody):
+						stmtsHaveBreakInSwitch(thenBody, insideSwitch)
+						|| (elseBody != null && stmtsHaveBreakInSwitch(elseBody, insideSwitch));
+					case SSDoCatchTyped(doBody, clauses):
+						var ci = 0;
+						var found = stmtsHaveBreakInSwitch(doBody, insideSwitch);
+						while (!found && ci < clauses.length) {
+							var cBody = switch (clauses[ci]) {
+								case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b): b;
+							};
+							if (stmtsHaveBreakInSwitch(cBody, insideSwitch)) {
+								found = true;
+							}
+							ci = ci + 1;
+						}
+						found;
+					case SSDefer(_):
+						false;
+				};
+			case _:
+				false;
+		};
+	}
+
+	static function allocateLoopLabel(
+		w:SourceWriter,
+		body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Null<String> {
+		if (!stmtsHaveBreakInSwitch(body, false)) {
+			return null;
+		}
+		nextLoopLabelId = nextLoopLabelId + 1;
+		var label = "__boring_loop_" + Std.string(nextLoopLabelId);
+		w.write(label);
+		w.write(": ");
+		return label;
+	}
+
 	public static function printStmts(
 		w:SourceWriter,
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
@@ -24,7 +135,7 @@ class SwiftPrinterStmt {
 		}
 	}
 
-	static function blockAlwaysTerminates(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
+	public static function blockAlwaysTerminates(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):Bool {
 		var i = 0;
 		while (i < stmts.length) {
 			if (stmtAlwaysTerminates(stmts[i])) {
@@ -67,6 +178,32 @@ class SwiftPrinterStmt {
 	):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _):
+				if (mutability != TMVar && init != null) {
+					switch (init.kind) {
+						case ELambda(params, retType, TLBBlock(stmts)) if (bodyMentionsIdent(stmts, name) || closureHasFnParam(params)):
+							printLocalFunc(w, name, params, retType, stmts);
+							return;
+						case ELambda(params, retType, TLBExpr(expr)):
+							var tmpExpr:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [
+								SExpr(expr, expr.span)
+							];
+							if (bodyMentionsIdent(tmpExpr, name) || closureHasFnParam(params)) {
+								var isVoid = switch (retType) {
+									case TTyScalar(TSVoid): true;
+									case _: false;
+								};
+								var bodyStmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = isVoid
+									? [SExpr(expr, expr.span)]
+									: [SReturn(expr, expr.span)];
+								printLocalFunc(w, name, params, retType, bodyStmts);
+								return;
+							}
+						case EExt(SESwiftClosure(params, retType, _, stmts)) if (bodyMentionsIdent(stmts, name) || closureHasFnParam(params)):
+							printLocalFunc(w, name, params, retType, stmts);
+							return;
+						case _:
+					}
+				}
 				var kw = switch (mutability) {
 					case TMLet | TMConst | TMFinal: "let";
 					case TMVar: "var";
@@ -75,8 +212,16 @@ class SwiftPrinterStmt {
 				w.write(" ");
 				w.write(SwiftNameEscape.escape(name));
 				if (ty != null) {
+					var declTy = ty;
+					if (init != null && isMathFloatCallExpr(init)) {
+						switch (ty) {
+							case TTyScalar(TSInt32):
+								declTy = TTyFloat(64, FRNone);
+							case _:
+						}
+					}
 					w.write(": ");
-					w.write(SwiftPrinterType.printType(ty));
+					w.write(SwiftPrinterType.printType(declTy));
 				}
 				if (init != null) {
 					var initExpr = init;
@@ -321,6 +466,7 @@ class SwiftPrinterStmt {
 				}
 				w.writeln("}");
 			case SWhile(cond, body, _):
+				var label = allocateLoopLabel(w, body);
 				w.write("while ");
 				var condText = SwiftPrinterExpr.printRootExpr(cond);
 				var isNullableBool = SwiftPrinterType.printType(cond.ty) == "Bool?";
@@ -336,28 +482,25 @@ class SwiftPrinterStmt {
 					w.write(" == true");
 				}
 				w.writeln(" {");
-				w.withIndent(function() {
-					printStmts(w, body);
-				});
+				printLoopBody(w, body, label);
 				w.writeln("}");
 			case SDoWhile(body, cond, _):
+				var label = allocateLoopLabel(w, body);
 				w.writeln("repeat {");
-				w.withIndent(function() {
-					printStmts(w, body);
-				});
+				printLoopBody(w, body, label);
 				w.write("} while ");
 				w.writeln(SwiftPrinterExpr.printRootExpr(cond));
 			case SForIter(itemName, iter, body, _):
+				var label = allocateLoopLabel(w, body);
 				w.write("for ");
 				w.write(itemName);
 				w.write(" in ");
 				w.write(SwiftPrinterExpr.printRootExpr(iter));
 				w.writeln(" {");
-				w.withIndent(function() {
-					printStmts(w, body);
-				});
+				printLoopBody(w, body, label);
 				w.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
+				var label = allocateLoopLabel(w, body);
 				var isI64 = (start.ty != null && SwiftPrinterType.printType(start.ty) == "Int64")
 					|| (end.ty != null && SwiftPrinterType.printType(end.ty) == "Int64");
 				var loopTyStr = isI64 ? ": Int64 in " : ": Int32 in ";
@@ -377,14 +520,13 @@ class SwiftPrinterStmt {
 					w.write(SwiftPrinterExpr.printRootExpr(end));
 					w.writeln(") {");
 				}
-				w.withIndent(function() {
-					printStmts(w, body);
-				});
+				printLoopBody(w, body, label);
 				w.writeln("}");
 			case SSwitch(subject, arms, defaultArm, _):
 				w.write("switch ");
 				w.write(SwiftPrinterExpr.printRootExpr(subject));
 				w.writeln(" {");
+				inSwitchDepth = inSwitchDepth + 1;
 				var i = 0;
 				while (i < arms.length) {
 					var arm = arms[i];
@@ -427,6 +569,7 @@ class SwiftPrinterStmt {
 						}
 					});
 				}
+				inSwitchDepth = inSwitchDepth - 1;
 				w.writeln("}");
 			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
 				if (finallyBody != null) {
@@ -485,7 +628,16 @@ class SwiftPrinterStmt {
 				w.write("throw ");
 				w.writeln(SwiftPrinterExpr.printRootExpr(value));
 			case SBreak(_):
-				w.writeln("break");
+				if (inSwitchDepth > 0 && loopLabelStack.length > 0) {
+					var topLabel = loopLabelStack[loopLabelStack.length - 1];
+					if (topLabel != null) {
+						w.writeln("break " + topLabel);
+					} else {
+						w.writeln("break");
+					}
+				} else {
+					w.writeln("break");
+				}
 			case SContinue(_):
 				w.writeln("continue");
 			case SBlock(stmts, _):
@@ -699,6 +851,79 @@ class SwiftPrinterStmt {
 			pos = idx + 1;
 		}
 		return false;
+	}
+
+	static function closureHasFnParam(params:Array<TParam<SwiftTyExt>>):Bool {
+		for (p in params) {
+			switch (p.ty) {
+				case TTyFn(_, _): return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function printLocalFunc(
+		w:SourceWriter,
+		name:String,
+		params:Array<TParam<SwiftTyExt>>,
+		retType:Null<TType<SwiftTyExt>>,
+		body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Void {
+		w.write("func ");
+		w.write(SwiftNameEscape.escape(name));
+		w.write("(");
+		var i = 0;
+		while (i < params.length) {
+			if (i > 0) {
+				w.write(", ");
+			}
+			var p = params[i];
+			if (p.name == "_") {
+				w.write("_: ");
+			} else {
+				w.write("_ ");
+				w.write(SwiftNameEscape.escape(p.name));
+				w.write(": ");
+			}
+			if (p.isInout) {
+				w.write("inout ");
+			}
+			switch (p.ty) {
+				case TTyFn(_, _): w.write("@escaping ");
+				case _:
+			}
+			w.write(SwiftPrinterType.printFnParamType(p.ty));
+			i = i + 1;
+		}
+		w.write(")");
+		if (retType != null) {
+			var retStr = SwiftPrinterType.printType(retType);
+			if (retStr != "Void") {
+				w.write(" -> ");
+				w.write(retStr);
+			}
+		}
+		if (body.length == 0) {
+			w.write(" {}");
+			w.newline();
+			return;
+		}
+		w.write(" {");
+		w.newline();
+		w.withIndent(function() {
+			printStmts(w, body);
+		});
+		w.write("}");
+		w.newline();
+	}
+
+	static function isMathFloatCallExpr(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.kind) {
+			case ECall(TCTFreeFunc("floor" | "ceil", _), _): true;
+			case ECond(_, t, f): isMathFloatCallExpr(t) && isMathFloatCallExpr(f);
+			case _: false;
+		};
 	}
 
 	static function isIdentChar(code:Int):Bool {

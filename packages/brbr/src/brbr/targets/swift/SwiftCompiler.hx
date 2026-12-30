@@ -559,13 +559,20 @@ class SwiftCompiler {
 		var hasJsonError = SwiftAstPipeline.programHasEnum(view.program, "JsonError");
 		var hasArithErr = SwiftAstPipeline.programHasEnum(view.program, "ArithErr");
 		var hasVmPlugin = false;
-		if (view.program != null && view.program.modules != null) {
-			for (vmMod in view.program.modules) {
-				if (vmMod != null && (vmMod.name == "beep.VmPlugin" || vmMod.name == "VmPlugin")) {
-					hasVmPlugin = true;
-					break;
-				}
+		var vi = 0;
+		while (vi < records.length) {
+			var vrec = records[vi];
+			var vIsTest = vrec.isTest && testOutput != null && testOutput != "";
+			if (vrec != null
+				&& (vrec.moduleName == "beep.VmPlugin" || vrec.moduleName == "VmPlugin")
+				&& !packageDeps.provides(vrec.moduleName, ctx)
+				&& !vrec.isResident
+				&& vrec.content.length > 0
+				&& !vIsTest) {
+				hasVmPlugin = true;
+				break;
 			}
+			vi = vi + 1;
 		}
 		if (emitDir != null && (anyRuntime || residentParts.length > 0)) {
 			if (onlyBeepProgram) {

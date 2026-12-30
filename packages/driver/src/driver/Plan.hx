@@ -144,13 +144,14 @@ class Plan {
             final packagePath = systemPackage == null ? "" : systemPackage + "";
             final importArgs = systemPackage == null ? [] : ["-I", packagePath];
             final linkArgs = systemPackage == null ? [] : ["-L", packagePath, "-lSystemPackage"];
-            // Swift is compiled ahead of time with no runtime JIT, so the default
-            // optimization level is -O; a bundle that wants a debug build passes
-            // -Onone in build.args (swiftc keeps the last optimization flag).
-            addStep(steps, "build library", "swiftc", ["-emit-library", "-emit-module", "-O", "-wmo"].concat(importArgs).concat(swiftGenFiles)
+            // Swift is compiled ahead of time with no runtime JIT, so the library uses
+            // -O -j8 by default (a bundle that wants a debug build passes -Onone in
+            // build.args; swiftc keeps the last optimization flag). The test executable
+            // uses -Onone -j8 to avoid single-threaded -wmo hangs on large test suites.
+            addStep(steps, "build library", "swiftc", ["-emit-library", "-emit-module", "-O", "-j8"].concat(importArgs).concat(swiftGenFiles)
                 .concat(bundle.build.args).concat(["-module-name", module, "-o", build + "/" + swiftLibraryName(module, host)]), project.root, bundle.build.env);
             final interpreterArgs = swiftInterpreterArgs(host, swiftLoader);
-            addStep(steps, "build test executable", "swiftc", ["-O", "-wmo"].concat(importArgs).concat(swiftTestFiles).concat(bundle.build.args)
+            addStep(steps, "build test executable", "swiftc", ["-Onone", "-j8"].concat(importArgs).concat(swiftTestFiles).concat(bundle.build.args)
                 .concat(["-I", build, "-L", build, "-l" + module]).concat(linkArgs).concat(interpreterArgs)
                 .concat(["-o", build + "/test-runner"]), project.root, bundle.build.env);
             addStep(steps, "stage resources", "sh", ["-c", "if [ -d " + generatedDir + "/Resources ]; then mkdir -p " + build + "/Contents/Resources && cp -r " + generatedDir + "/Resources/. " + build + "/Contents/Resources/; fi"], project.root, bundle.build.env);

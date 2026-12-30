@@ -223,12 +223,14 @@ class SwiftAstPipeline {
 		var i = 0;
 		while (i < prog.modules.length) {
 			var mod = prog.modules[i];
-			planBuilder.addModule(mod.name, false, moduleRelPath(mod.name));
+			var modIsTest = isTestModuleFn != null && isTestModuleFn(mod.name);
+			planBuilder.addModule(mod.name, modIsTest, moduleRelPath(mod.name));
 			i = i + 1;
 		}
 		var plan = planBuilder.build();
 		var lowered = lowerProgram(resolvedView, ownership, plan, testImportModule, isTestModuleFn, useF32);
 		var optimized = optimizeProgram(lowered);
+		SwiftPrinterDecl.computeEquatableTypes(optimized.files);
 		var out = new Array<EmittedFile>();
 		var fi = 0;
 		while (fi < optimized.files.length) {
@@ -868,6 +870,7 @@ class SwiftAstPipeline {
 			"#endif",
 			"",
 			"extension String: @retroactive Error {}",
+			"extension Array: @retroactive Error where Element: Error {}",
 			"extension String { @inline(__always) public func get_length() -> Int32 { return boringStrLen(self) } }",
 			"",
 			"@inline(__always) public func boringSplit(_ s: String, _ sep: String) -> [String] {",
@@ -884,12 +887,81 @@ class SwiftAstPipeline {
 			"  return out",
 			"}",
 			"",
+			"private final class _BoringStrMeta {",
+			"  let str: String",
+			"  let basePtr: UnsafePointer<UInt8>",
+			"  let byteLen: Int",
+			"  let isAscii: Bool",
+			"  let utf16Len: Int32",
+			"  init(_ s: String, _ ptr: UnsafePointer<UInt8>, _ buf: UnsafeBufferPointer<UInt8>) {",
+			"    self.str = s",
+			"    self.basePtr = ptr",
+			"    self.byteLen = buf.count",
+			"    var ascii = true",
+			"    var n: Int32 = 0",
+			"    var i = 0",
+			"    let len = buf.count",
+			"    while i < len {",
+			"      let b = buf[i]",
+			"      if b < 0x80 { n += 1; i += 1 }",
+			"      else if b < 0xE0 { ascii = false; n += 1; i += 2 }",
+			"      else if b < 0xF0 { ascii = false; n += 1; i += 3 }",
+			"      else { ascii = false; n += 2; i += 4 }",
+			"    }",
+			"    self.isAscii = ascii",
+			"    self.utf16Len = n",
+			"  }",
+			"  var utf16Cache: [UInt16]? = nil",
+			"}",
+			"private let _boringStrLock = NSLock()",
+			"private var _boringStrCache: [_BoringStrMeta] = []",
+			"@inline(__always) private func _boringGetMeta(_ s: String, _ buf: UnsafeBufferPointer<UInt8>) -> _BoringStrMeta? {",
+			"  if buf.count < 64 { return nil }",
+			"  guard let ptr = buf.baseAddress else { return nil }",
+			"  _boringStrLock.lock()",
+			"  for i in 0..<_boringStrCache.count {",
+			"    let m = _boringStrCache[i]",
+			"    if m.byteLen == buf.count && m.basePtr == ptr {",
+			"      if i > 0 { _boringStrCache.remove(at: i); _boringStrCache.insert(m, at: 0) }",
+			"      _boringStrLock.unlock()",
+			"      return m",
+			"    }",
+			"  }",
+			"  let created = _BoringStrMeta(s, ptr, buf)",
+			"  _boringStrCache.insert(created, at: 0)",
+			"  if _boringStrCache.count > 4 { _boringStrCache.removeLast() }",
+			"  _boringStrLock.unlock()",
+			"  return created",
+			"}",
+			"",
 			"@inline(__always) public func boringIndexOf(_ s: String, _ sub: String, _ startIndex: Int32 = 0) -> Int32 {",
 			"  if sub.isEmpty { return startIndex }",
 			"  if startIndex <= 0 {",
 			"    guard let r = s.range(of: sub) else { return -1 }",
 			"    return Int32(s.utf16.distance(from: s.startIndex, to: r.lowerBound))",
 			"  }",
+			"  if let fast = s.utf8.withContiguousStorageIfAvailable({ sBuf -> Int32? in",
+			"    guard let m = _boringGetMeta(s, sBuf), m.isAscii else { return nil }",
+			"    return sub.utf8.withContiguousStorageIfAvailable({ nBuf -> Int32? in",
+			"      let from = max(0, Int(startIndex))",
+			"      let nLen = nBuf.count",
+			"      if nLen == 0 { return Int32(from) }",
+			"      if nLen > sBuf.count || from > sBuf.count - nLen { return -1 }",
+			"      let first = nBuf[0]",
+			"      let limit = sBuf.count - nLen",
+			"      var i = from",
+			"      while i <= limit {",
+			"        if sBuf[i] == first {",
+			"          var ok = true",
+			"          var j = 1",
+			"          while j < nLen { if sBuf[i + j] != nBuf[j] { ok = false; break }; j += 1 }",
+			"          if ok { return Int32(i) }",
+			"        }",
+			"        i += 1",
+			"      }",
+			"      return -1",
+			"    }) ?? nil",
+			"  }), let out = fast { return out }",
 			"  let units = Array(s.utf16)",
 			"  let needle = Array(sub.utf16)",
 			"  let from = max(0, Int(startIndex))",
@@ -911,6 +983,7 @@ class SwiftAstPipeline {
 			"",
 			"@inline(__always) public func boringStrLen(_ s: String) -> Int32 {",
 			"  if let n = s.utf8.withContiguousStorageIfAvailable({ buf -> Int32 in",
+			"    if let m = _boringGetMeta(s, buf) { return m.utf16Len }",
 			"    let len = buf.count",
 			"    var n: Int32 = 0",
 			"    var i = 0",
@@ -931,6 +1004,13 @@ class SwiftAstPipeline {
 			"  if let res = s.utf8.withContiguousStorageIfAvailable({ buf -> String? in",
 			"    let byteLen = buf.count",
 			"    var startUnit = Int(pos)",
+			"    if let m = _boringGetMeta(s, buf), m.isAscii {",
+			"      if startUnit < 0 { startUnit = max(0, byteLen + startUnit) }",
+			"      if startUnit >= byteLen { return \"\" }",
+			"      let endByte = len.map { min(byteLen, startUnit + max(0, Int($0))) } ?? byteLen",
+			"      if endByte <= startUnit { return \"\" }",
+			"      return String(decoding: buf[startUnit..<endByte], as: UTF8.self)",
+			"    }",
 			"    if startUnit < 0 {",
 			"      var uLen = 0",
 			"      var k = 0",
@@ -981,6 +1061,12 @@ class SwiftAstPipeline {
 			"    var b = endIndex.map { max(0, Int($0)) } ?? Int.max",
 			"    if a > b { let tmp = a; a = b; b = tmp }",
 			"    if b <= a { return \"\" }",
+			"    if let m = _boringGetMeta(s, buf), m.isAscii {",
+			"      if a >= byteLen { return \"\" }",
+			"      let eb = min(byteLen, b)",
+			"      if eb <= a { return \"\" }",
+			"      return String(decoding: buf[a..<eb], as: UTF8.self)",
+			"    }",
 			"    var u = 0",
 			"    var i = 0",
 			"    var startByte = -1",
@@ -1068,6 +1154,9 @@ class SwiftAstPipeline {
 			"  if target < 0 { return -1 }",
 			"  if let code = s.utf8.withContiguousStorageIfAvailable({ buf -> Int32 in",
 			"    let byteLen = buf.count",
+			"    if let m = _boringGetMeta(s, buf), m.isAscii {",
+			"      return target < byteLen ? Int32(buf[target]) : -1",
+			"    }",
 			"    var u = 0",
 			"    var i = 0",
 			"    while i < byteLen {",
@@ -1116,6 +1205,13 @@ class SwiftAstPipeline {
 			"",
 			"@inline(__always) public func boringToUtf16(_ s: String) -> [UInt16] {",
 			"  if let units = s.utf8.withContiguousStorageIfAvailable({ buf -> [UInt16] in",
+			"    let meta = _boringGetMeta(s, buf)",
+			"    if let m = meta {",
+			"      _boringStrLock.lock()",
+			"      let cached = m.utf16Cache",
+			"      _boringStrLock.unlock()",
+			"      if let c = cached { return c }",
+			"    }",
 			"    let byteLen = buf.count",
 			"    var out: [UInt16] = []",
 			"    out.reserveCapacity(byteLen)",
@@ -1145,6 +1241,11 @@ class SwiftAstPipeline {
 			"        out.append(UInt16(0xDC00 + (cp & 0x3FF)))",
 			"        i += 4",
 			"      }",
+			"    }",
+			"    if let m = meta {",
+			"      _boringStrLock.lock()",
+			"      m.utf16Cache = out",
+			"      _boringStrLock.unlock()",
 			"    }",
 			"    return out",
 			"  }) { return units }",
@@ -1532,9 +1633,53 @@ class SwiftAstPipeline {
 			"  @inline(__always) public var length: Int32 { return Int32(self.count) }",
 			"}",
 			"",
+			"public final class BoringDictRef<Key: Hashable, Value> {",
+			"  public var value: Dictionary<Key, Value>",
+			"  public init(_ value: Dictionary<Key, Value> = [:]) { self.value = value }",
+			"  public subscript(key: Key) -> Value? {",
+			"    get { return value[key] }",
+			"    set { value[key] = newValue }",
+			"  }",
+			"}",
+			"",
+			"public final class BoringArrayRef<Element> {",
+			"  public var value: [Element]",
+			"  public init(_ value: [Element] = []) { self.value = value }",
+			"  public var count: Int { return value.count }",
+			"  public func append(_ element: Element) { value.append(element) }",
+			"  public subscript(index: Int) -> Element {",
+			"    get { return value[index] }",
+			"    set { value[index] = newValue }",
+			"  }",
+			"}",
+			"",
 			"extension Array where Element == UInt8 {",
 			"  @inline(__always) public func get(_ pos: Int32) -> Int32 { return Int32(self[Int(pos)]) }",
 			"  @inline(__always) public mutating func set(_ pos: Int32, _ value: Int32) { self[Int(pos)] = UInt8(value & 0xFF) }",
+			"  @inline(__always) public func getFloat(_ pos: Int32) -> Double {",
+			"    let i = Int(pos)",
+			"    let u = UInt32(self[i]) | (UInt32(self[i + 1]) << 8) | (UInt32(self[i + 2]) << 16) | (UInt32(self[i + 3]) << 24)",
+			"    return Double(Float(bitPattern: u))",
+			"  }",
+			"  @inline(__always) public mutating func setFloat(_ pos: Int32, _ value: Double) {",
+			"    let i = Int(pos)",
+			"    let u = Float(value).bitPattern",
+			"    self[i] = UInt8(u & 0xFF)",
+			"    self[i + 1] = UInt8((u >> 8) & 0xFF)",
+			"    self[i + 2] = UInt8((u >> 16) & 0xFF)",
+			"    self[i + 3] = UInt8((u >> 24) & 0xFF)",
+			"  }",
+			"  @inline(__always) public func getDouble(_ pos: Int32) -> Double {",
+			"    let i = Int(pos)",
+			"    var u: UInt64 = 0",
+			"    for k in 0..<8 { u |= UInt64(self[i + k]) << UInt64(k * 8) }",
+			"    return Double(bitPattern: u)",
+			"  }",
+			"  @inline(__always) public mutating func setDouble(_ pos: Int32, _ value: Double) {",
+			"    let i = Int(pos)",
+			"    let u = value.bitPattern",
+			"    for k in 0..<8 { self[i + k] = UInt8((u >> UInt64(k * 8)) & 0xFF) }",
+			"  }",
 			"  @inline(__always) public func getString(_ pos: Int32, _ len: Int32) -> String {",
 			"    let start = Int(pos)",
 			"    let end = Swift.min(self.count, start + Int(len))",
@@ -1939,20 +2084,27 @@ class SwiftAstPipeline {
 			useF32 ? "  @inline(__always) public static func i32ToFloat(_ v: Int32) -> Float { return Float(bitPattern: UInt32(bitPattern: v)) }" : "  @inline(__always) public static func i32ToFloat(_ v: Int32) -> Double { return Double(Float(bitPattern: UInt32(bitPattern: v))) }",
 			"}",
 			"",
+			"@inline(__always) private func boringFloatToI32Wrapping(_ x: Double) -> Int32 {",
+			"  if x.isNaN || !x.isFinite { return 0 }",
+			"  if x >= -2147483648.0 && x <= 2147483647.0 { return Int32(x) }",
+			"  let m = x.truncatingRemainder(dividingBy: 4294967296.0)",
+			"  let u = m < 0.0 ? m + 4294967296.0 : m",
+			"  return u >= 2147483648.0 ? Int32(u - 4294967296.0) : Int32(u)",
+			"}",
 			"@_disfavoredOverload @inline(__always) public func floor(_ x: Double) -> Double { return Foundation.floor(x) }",
-			"@inline(__always) public func floor(_ x: Double) -> Int32 { return Int32(Foundation.floor(x)) }",
+			"@_disfavoredOverload @inline(__always) public func floor(_ x: Double) -> Int32 { return boringFloatToI32Wrapping(Foundation.floor(x)) }",
 			"@_disfavoredOverload @inline(__always) public func floor(_ x: Float) -> Float { return Foundation.floor(x) }",
-			"@inline(__always) public func floor(_ x: Float) -> Int32 { return Int32(Foundation.floor(x)) }",
+			"@_disfavoredOverload @inline(__always) public func floor(_ x: Float) -> Int32 { return boringFloatToI32Wrapping(Double(Foundation.floor(x))) }",
 			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Double) -> Double { return Foundation.ceil(x) }",
-			"@inline(__always) public func ceil(_ x: Double) -> Int32 { return Int32(Foundation.ceil(x)) }",
+			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Double) -> Int32 { return boringFloatToI32Wrapping(Foundation.ceil(x)) }",
 			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Float) -> Float { return Foundation.ceil(x) }",
-			"@inline(__always) public func ceil(_ x: Float) -> Int32 { return Int32(Foundation.ceil(x)) }",
+			"@_disfavoredOverload @inline(__always) public func ceil(_ x: Float) -> Int32 { return boringFloatToI32Wrapping(Double(Foundation.ceil(x))) }",
 			"@_disfavoredOverload @inline(__always) public func sqrt(_ x: Double) -> Double { return Foundation.sqrt(x) }",
 			"@_disfavoredOverload @inline(__always) public func pow(_ x: Double, _ y: Double) -> Double { return Foundation.pow(x, y) }",
 			"@_disfavoredOverload @inline(__always) public func round(_ x: Double) -> Double { return Foundation.round(x) }",
-			"@inline(__always) public func round(_ x: Double) -> Int32 { return Int32(Foundation.round(x)) }",
+			"@_disfavoredOverload @inline(__always) public func round(_ x: Double) -> Int32 { return boringFloatToI32Wrapping(Foundation.round(x)) }",
 			"@_disfavoredOverload @inline(__always) public func round(_ x: Float) -> Float { return Foundation.round(x) }",
-			"@inline(__always) public func round(_ x: Float) -> Int32 { return Int32(Foundation.round(x)) }",
+			"@_disfavoredOverload @inline(__always) public func round(_ x: Float) -> Int32 { return boringFloatToI32Wrapping(Double(Foundation.round(x))) }",
 			""
 		];
 		for (hl in helperTailLines) lines.push(hl);
@@ -2006,6 +2158,52 @@ class SwiftAstPipeline {
 		return out.join("\n");
 	}
 
+	static function irEnumCtorsMatch(a:bir.IrAst.IrEnumDecl, b:bir.IrAst.IrEnumDecl):Bool {
+		if (a.ctors.length != b.ctors.length) return false;
+		var i = 0;
+		while (i < a.ctors.length) {
+			var ca = a.ctors[i];
+			var cb = b.ctors[i];
+			if (ca.name != cb.name || ca.index != cb.index || ca.args.length != cb.args.length) return false;
+			var ai = 0;
+			while (ai < ca.args.length) {
+				if (ca.args[ai].name != cb.args[ai].name) return false;
+				if (Std.string(ca.args[ai].ty) != Std.string(cb.args[ai].ty)) return false;
+				ai = ai + 1;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
+	static function isDuplicatePublicIrEnum(prog:IrProgram, modIdx:Int, declIdx:Int, en:bir.IrAst.IrEnumDecl):Bool {
+		if (IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE)) return false;
+		var shortName = en.name;
+		var dot = shortName.lastIndexOf(".");
+		if (dot >= 0) shortName = shortName.substr(dot + 1);
+		var mi = 0;
+		while (mi <= modIdx) {
+			var mod = prog.modules[mi];
+			var limit = mi == modIdx ? declIdx : mod.decls.length;
+			var di = 0;
+			while (di < limit) {
+				switch (mod.decls[di]) {
+					case IDEnum(prev) if (!IrTypeUtil.hasFlag(prev.metaFlags, DeclMetaFlags.PRIVATE)):
+						var prevShort = prev.name;
+						var pdot = prevShort.lastIndexOf(".");
+						if (pdot >= 0) prevShort = prevShort.substr(pdot + 1);
+						if (prevShort == shortName && irEnumCtorsMatch(prev, en)) {
+							return true;
+						}
+					case _:
+				}
+				di = di + 1;
+			}
+			mi = mi + 1;
+		}
+		return false;
+	}
+
 	static function emitModuleScopedHelpers(prog:IrProgram, includeModule:Null<String->Bool>, useF32:Bool = false):Array<String> {
 		var lines:Array<String> = [];
 		var mi = 0;
@@ -2018,7 +2216,7 @@ class SwiftAstPipeline {
 			var di = 0;
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
-					case IDEnum(en) if (en.ctors.length > 0 && !SwiftLowerType.isStdResultEnum(en.fullName)):
+					case IDEnum(en) if (en.ctors.length > 0 && !SwiftLowerType.isStdResultEnum(en.fullName) && !isDuplicatePublicIrEnum(prog, mi, di, en)):
 						var tParams = "";
 						if (en.typeParams.length > 0) {
 							var names:Array<String> = [];
@@ -2448,16 +2646,27 @@ class SwiftAstPipeline {
 				out.push(shortName);
 			}
 		}
+		function addErrFromType(errTy:IrType):Void {
+			switch (errTy) {
+				case TEnum(errFull, _) | TTypedef(_, errFull, _, _):
+					addErrType(errFull);
+				case TClass(errFull, errParams):
+					if ((errFull == "Array" || errFull == "std.Array" || errFull == "std.Vec") && errParams.length == 1) {
+						addErrFromType(errParams[0]);
+					} else {
+						addErrType(errFull);
+					}
+				case TNull(inner):
+					addErrFromType(inner);
+				case _:
+			}
+		}
 		function visitType(ty:Null<IrType>):Void {
 			if (ty == null) return;
 			switch (ty) {
 				case TEnum(fullName, params):
 					if (SwiftLowerType.isStdResultEnum(fullName) && params.length == 2) {
-						switch (params[1]) {
-							case TEnum(errFull, _) | TTypedef(_, errFull, _, _) | TClass(errFull, _):
-								addErrType(errFull);
-							case _:
-						}
+						addErrFromType(params[1]);
 					}
 					var pi = 0;
 					while (pi < params.length) {
@@ -3080,6 +3289,7 @@ class SwiftAstPipeline {
 		];
 		if (standalone && includeStringError) {
 			lines.push("extension String: @retroactive Error {}");
+			lines.push("extension Array: @retroactive Error where Element: Error {}");
 			lines.push("");
 		}
 		var pageAndOps:Array<String> = [
@@ -3516,7 +3726,7 @@ class SwiftAstPipeline {
 				lines.push("public typealias std__sys__FsError = FsError");
 				lines.push("public typealias extern__Clock = Clock");
 				lines.push("public typealias extern__Path = Path");
-				lines.push("public struct BeepFs { public init() {}; public func read(_ path: Path) -> BeepResult<[UInt8], FsError> { do { let data = try Data(contentsOf: URL(fileURLWithPath: path.raw)); return .ok([UInt8](data)) } catch { return .err(.notFound(operation: [], path: Array(path.raw.utf16), nativeDetail: Array(String(describing: error).utf16))) } } }");
+				lines.push("public struct BeepFs { public init() {}; public func read(_ path: Path) -> BeepResult<[UInt8], FsError> { do { let data = try Data(contentsOf: URL(fileURLWithPath: path.raw)); return .ok([UInt8](data)) } catch { return .err(.NotFound(\"\", path.raw, String(describing: error))) } } }");
 				lines.push("public typealias extern__Fs = BeepFs");
 				lines.push("public typealias std__sys__Fs = BeepFs");
 				if (collectResultErrorTypes(program).indexOf("FsError") < 0) {
@@ -3526,7 +3736,11 @@ class SwiftAstPipeline {
 				lines.push("public func boringEnumIndex<T, E>(_ r: BeepResult<T, E>) -> Int32 { switch r { case .ok: return 0; case .err: return 1 } }");
 				lines.push("@inline(__always) public func boringEnumParam_Result_Ok_0<T, E>(_ r: BeepResult<T, E>) -> T { switch r { case .ok(let v): return v; case .err: fatalError(\"enum param mismatch\") } }");
 				lines.push("@inline(__always) public func boringEnumParam_Result_Err_0<T, E>(_ r: BeepResult<T, E>) -> E { switch r { case .err(let e): return e; case .ok: fatalError(\"enum param mismatch\") } }");
-				lines.push("public struct BeepVm { public init() {}; public func loadBbc(_ raw: [UInt8], _ meta: Any? = nil, _ pool: Any? = nil, _ body: Any? = nil) -> BeepResult<CompiledModule, VmError> { let cfg = VmPlugin.defaultConfig(true, 100000, 16); switch VmPlugin.loadFromBbc(raw, cfg) { case .success: return .ok(CompiledModule(raw)); case .failure(let e): return .err(VmError(\"\\(e.detailCode): \\(e.message)\")) } }; public func instantiateSession<S>(_ mod: CompiledModule, _ fuel: VmFuel) -> BeepResult<S, VmError> { if fuel.limit <= 0 || fuel.limit > Int64(Int32.max) { return .err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")) }; let cfg = VmPlugin.defaultConfig(true, Int32(fuel.limit), 16); switch VmPlugin.loadFromBbc(mod.raw, cfg) { case .success: return .err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\")); case .failure(let e): return .err(VmError(\"\\(e.detailCode): \\(e.message)\")) } } }");
+				if (includeVmPlugin) {
+					lines.push("public struct BeepVm { public init() {}; public func loadBbc(_ raw: [UInt8], _ meta: Any? = nil, _ pool: Any? = nil, _ body: Any? = nil) -> BeepResult<CompiledModule, VmError> { let cfg = VmPlugin.defaultConfig(true, 100000, 16); switch VmPlugin.loadFromBbc(raw, cfg) { case .success: return .ok(CompiledModule(raw)); case .failure(let e): return .err(VmError(\"\\(e.detailCode): \\(e.message)\")) } }; public func instantiateSession<S>(_ mod: CompiledModule, _ fuel: VmFuel) -> BeepResult<S, VmError> { if fuel.limit <= 0 || fuel.limit > Int64(Int32.max) { return .err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")) }; let cfg = VmPlugin.defaultConfig(true, Int32(fuel.limit), 16); switch VmPlugin.loadFromBbc(mod.raw, cfg) { case .success: return .err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\")); case .failure(let e): return .err(VmError(\"\\(e.detailCode): \\(e.message)\")) } } }");
+				} else {
+					lines.push("public struct BeepVm { public init() {}; public func loadBbc(_ raw: [UInt8], _ meta: Any? = nil, _ pool: Any? = nil, _ body: Any? = nil) -> BeepResult<CompiledModule, VmError> { return .err(VmError(\"VM_PLUGIN_UNAVAILABLE: VmPlugin module is not linked\")) }; public func instantiateSession<S>(_ mod: CompiledModule, _ fuel: VmFuel) -> BeepResult<S, VmError> { return .err(VmError(\"VM_PLUGIN_UNAVAILABLE: VmPlugin module is not linked\")) } }");
+				}
 				var swAdapters2 = brbr.BeepSessionAdapters.collectAdapters(program);
 				for (al in brbr.BeepSessionAdapters.emitSwiftAdapterClasses(swAdapters2)) lines.push(al);
 				for (fl in brbr.BeepSessionAdapters.emitSwiftFactoryMethods(swAdapters2)) lines.push(fl);

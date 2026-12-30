@@ -9,6 +9,195 @@ import brbr.targets.swift.ast.SwiftPrinterExpr;
 
 class SwiftPrinterDecl {
 	public static var fnTypeAliases:Map<String, Bool> = new Map();
+	public static var equatableTypes:Map<String, Bool> = new Map();
+
+	public static function computeEquatableTypes(
+		files:Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Void {
+		equatableTypes = new Map();
+		var seedNames = [
+			"Decimal128",
+			"ArithErr",
+			"VmError",
+			"CodePoint",
+			"Utf16Offset",
+			"FsError",
+			"BoringUStringFault",
+			"WireField",
+			"BoundsEm",
+			"GlyphMetrics",
+			"WireValue",
+			"AnyHashable",
+			"Bool",
+			"String",
+			"Character",
+			"Int",
+			"Int8",
+			"Int16",
+			"Int32",
+			"Int64",
+			"UInt",
+			"UInt8",
+			"UInt16",
+			"UInt32",
+			"UInt64",
+			"Float",
+			"Double"
+		];
+		for (sn in seedNames) {
+			equatableTypes.set(sn, true);
+		}
+		var candidateStructs:Array<TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+		var candidateEnums:Array<{shortName:String, decl:TEnumDecl<SwiftTyExt>}> = [];
+		var typeAliases:Map<String, TType<SwiftTyExt>> = new Map();
+		for (f in files) {
+			if (f.moduleName == "__extern__") continue;
+			for (d in f.decls) {
+				collectEquatableDecl(d, candidateStructs, candidateEnums, typeAliases);
+			}
+		}
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (st in candidateStructs) {
+				if (!equatableTypes.exists(st.name)) continue;
+				var ok = true;
+				for (fl in st.fields) {
+					if (fl.isStatic) continue;
+					if (!isTypeEquatable(fl.ty, equatableTypes, typeAliases, 0)) {
+						ok = false;
+						break;
+					}
+				}
+				if (!ok) {
+					equatableTypes.remove(st.name);
+					changed = true;
+				}
+			}
+			for (ce in candidateEnums) {
+				if (!equatableTypes.exists(ce.shortName)) continue;
+				var ok = true;
+				for (v in ce.decl.variants) {
+					for (vf in v.fields) {
+						if (!isTypeEquatable(vf.ty, equatableTypes, typeAliases, 0)) {
+							ok = false;
+							break;
+						}
+					}
+					if (!ok) break;
+				}
+				if (!ok) {
+					equatableTypes.remove(ce.shortName);
+					changed = true;
+				}
+			}
+		}
+	}
+
+	static function isTypeEquatable(
+		ty:TType<SwiftTyExt>,
+		eq:Map<String, Bool>,
+		aliases:Map<String, TType<SwiftTyExt>>,
+		depth:Int
+	):Bool {
+		if (depth > 8) return false;
+		return switch (ty) {
+			case TTyScalar(TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString | TSChar | TSBytes):
+				true;
+			case TTyScalar(_):
+				false;
+			case TTyFloat(_, _):
+				true;
+			case TTyNullable(inner):
+				isTypeEquatable(inner, eq, aliases, depth + 1);
+			case TTyArray(elem, _):
+				isTypeEquatable(elem, eq, aliases, depth + 1);
+			case TTyTuple(elems):
+				var allOk = true;
+				for (e in elems) {
+					if (!isTypeEquatable(e, eq, aliases, depth + 1)) {
+						allOk = false;
+						break;
+					}
+				}
+				allOk;
+			case TTyNamed(fullName, localName, typeArgs):
+				var shortName = localName;
+				var dot = shortName.lastIndexOf(".");
+				if (dot >= 0) shortName = shortName.substr(dot + 1);
+				if (typeArgs.length == 0) {
+					if (aliases.exists(shortName)) {
+						isTypeEquatable(aliases.get(shortName), eq, aliases, depth + 1);
+					} else if (aliases.exists(fullName)) {
+						isTypeEquatable(aliases.get(fullName), eq, aliases, depth + 1);
+					} else {
+						eq.exists(shortName) || eq.exists(fullName);
+					}
+				} else if (shortName == "Array" || shortName == "BoringArray" || shortName == "ReadOnlyArray" || shortName == "SortedMapTable" || shortName == "SortedSetTable" || shortName == "Dictionary" || shortName == "Set" || shortName == "Optional") {
+					var allOk = true;
+					for (ta in typeArgs) {
+						if (!isTypeEquatable(ta, eq, aliases, depth + 1)) {
+							allOk = false;
+							break;
+						}
+					}
+					allOk;
+				} else {
+					false;
+				}
+			case TTyFn(_, _) | TTyParam(_) | TTyResult(_, _) | TTyExt(_):
+				false;
+		};
+	}
+
+	static function isEquatableDecl(name:String):Bool {
+		return equatableTypes.exists(name);
+	}
+
+	static function collectEquatableDecl(
+		d:TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		candidateStructs:Array<TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		candidateEnums:Array<{shortName:String, decl:TEnumDecl<SwiftTyExt>}>,
+		typeAliases:Map<String, TType<SwiftTyExt>>
+	):Void {
+		switch (d) {
+			case DTypeAlias(name, _, typeParams, target, _):
+				if (typeParams.length == 0) {
+					typeAliases.set(name, target);
+				}
+			case DClass(st):
+				if (!st.isValueType && st.superType == null && st.typeParams.length == 0 && st.name != "BoringException" && st.name != "Test") {
+					equatableTypes.set(st.name, true);
+				} else if (st.isValueType && st.superType == null && st.typeParams.length == 0) {
+					if (!equatableTypes.exists(st.name)) {
+						equatableTypes.set(st.name, true);
+						candidateStructs.push(st);
+					}
+				}
+			case DEnum(en) | DExt(SDIndirectEnum(en)):
+				var shortName = en.name;
+				var dot = shortName.lastIndexOf(".");
+				if (dot >= 0) shortName = shortName.substr(dot + 1);
+				if (en.typeParams.length == 0 && en.variants.length > 0) {
+					var allEmpty = true;
+					for (v in en.variants) {
+						if (v.fields.length > 0) {
+							allEmpty = false;
+							break;
+						}
+					}
+					if (allEmpty) {
+						equatableTypes.set(shortName, true);
+					} else if (!equatableTypes.exists(shortName)) {
+						equatableTypes.set(shortName, true);
+						candidateEnums.push({shortName: shortName, decl: en});
+					}
+				}
+			case DExt(SDAccessControl(_, inner)):
+				collectEquatableDecl(inner, candidateStructs, candidateEnums, typeAliases);
+			case _:
+		}
+	}
 
 	public static function printFile(
 		file:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
@@ -153,7 +342,7 @@ class SwiftPrinterDecl {
 		if (addRefEquatable) {
 			inherit.push("Equatable");
 		}
-		if (decl.isValueType && (decl.name == "WireField" || decl.name == "BoundsEm" || decl.name == "GlyphMetrics")) {
+		if (decl.isValueType && (decl.name == "WireField" || decl.name == "BoundsEm" || decl.name == "GlyphMetrics" || (decl.superType == null && decl.typeParams.length == 0 && isEquatableDecl(decl.name)))) {
 			inherit.push("Equatable");
 		}
 		var hasDescription = false;
@@ -520,8 +709,17 @@ class SwiftPrinterDecl {
 			w.write(": Equatable");
 		} else if (isParameterless) {
 			w.write(emitDesc ? ": String, CaseIterable, BoringSortedComparable, CustomStringConvertible" : ": String, CaseIterable, BoringSortedComparable");
-		} else if (emitDesc) {
-			w.write(": CustomStringConvertible");
+		} else {
+			var enumInherit:Array<String> = [];
+			if (isEquatableDecl(enumShortName)) {
+				enumInherit.push("Equatable");
+			}
+			if (emitDesc) {
+				enumInherit.push("CustomStringConvertible");
+			}
+			if (enumInherit.length > 0) {
+				w.write(": " + enumInherit.join(", "));
+			}
 		}
 		w.writeln(" {");
 		w.withIndent(function() {
@@ -618,7 +816,22 @@ class SwiftPrinterDecl {
 		w.write(SwiftNameEscape.escape(fn.name));
 		w.write(SwiftPrinterType.printTypeParams(fn.typeParams));
 		w.write("(");
-		w.write(formatParams(fn.params, true));
+		var nonEscaping:Null<Array<String>> = null;
+		if (fn.isStatic && !fn.isOverride && fn.body != null) {
+			for (p in fn.params) {
+				if (p.isInout) continue;
+				var isFnTy = switch (p.ty) {
+					case TTyFn(_, _): true;
+					case TTyNamed(_, ln, _): fnTypeAliases.exists(ln);
+					case _: false;
+				};
+				if (isFnTy && isParamOnlyDirectCalled(fn.body, p.name)) {
+					if (nonEscaping == null) nonEscaping = [];
+					nonEscaping.push(p.name);
+				}
+			}
+		}
+		w.write(formatParams(fn.params, true, nonEscaping));
 		w.write(")");
 		if (fn.isAsync) {
 			w.write(" async");
@@ -892,7 +1105,7 @@ class SwiftPrinterDecl {
 		w.writeln("}");
 	}
 
-	static function formatParams(params:Array<TParam<SwiftTyExt>>, allowDefaultNil:Bool = false):String {
+	static function formatParams(params:Array<TParam<SwiftTyExt>>, allowDefaultNil:Bool = false, nonEscaping:Null<Array<String>> = null):String {
 		var buf = new StringBuf();
 		var seenDefault = false;
 		var i = 0;
@@ -911,7 +1124,7 @@ class SwiftPrinterDecl {
 			buf.add(": ");
 			if (p.isInout) {
 				buf.add("inout ");
-			} else {
+			} else if (nonEscaping == null || nonEscaping.indexOf(p.name) < 0) {
 				switch (p.ty) {
 					case TTyFn(_, _): buf.add("@escaping ");
 					case TTyNamed(_, ln, _) if (fnTypeAliases.exists(ln)): buf.add("@escaping ");
@@ -1164,6 +1377,152 @@ class SwiftPrinterDecl {
 					case _: false;
 				};
 			case _: false;
+		};
+	}
+
+	static function isParamOnlyDirectCalled(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
+		var esc = SwiftNameEscape.escape(name);
+		return stmtsOnlyDirectCall(stmts, name, esc, false);
+	}
+
+	static function stmtsOnlyDirectCall(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		name:String,
+		esc:String,
+		inClosure:Bool
+	):Bool {
+		for (st in stmts) {
+			if (!stmtOnlyDirectCall(st, name, esc, inClosure)) return false;
+		}
+		return true;
+	}
+
+	static function stmtOnlyDirectCall(
+		stmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		name:String,
+		esc:String,
+		inClosure:Bool
+	):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _): init == null || exprOnlyDirectCall(init, name, esc, inClosure);
+			case SAssign(target, _, value, _): exprOnlyDirectCall(target, name, esc, inClosure) && exprOnlyDirectCall(value, name, esc, inClosure);
+			case SExpr(expr, _): exprOnlyDirectCall(expr, name, esc, inClosure);
+			case SIf(cond, thenB, elseB, _):
+				exprOnlyDirectCall(cond, name, esc, inClosure)
+				&& stmtsOnlyDirectCall(thenB, name, esc, inClosure)
+				&& (elseB == null || stmtsOnlyDirectCall(elseB, name, esc, inClosure));
+			case SWhile(cond, body, _): exprOnlyDirectCall(cond, name, esc, inClosure) && stmtsOnlyDirectCall(body, name, esc, inClosure);
+			case SDoWhile(body, cond, _): stmtsOnlyDirectCall(body, name, esc, inClosure) && exprOnlyDirectCall(cond, name, esc, inClosure);
+			case SForIter(_, iter, body, _): exprOnlyDirectCall(iter, name, esc, inClosure) && stmtsOnlyDirectCall(body, name, esc, inClosure);
+			case SForRange(_, start, end, _, body, _):
+				exprOnlyDirectCall(start, name, esc, inClosure)
+				&& exprOnlyDirectCall(end, name, esc, inClosure)
+				&& stmtsOnlyDirectCall(body, name, esc, inClosure);
+			case SSwitch(subject, arms, defaultArm, _):
+				if (!exprOnlyDirectCall(subject, name, esc, inClosure)) return false;
+				for (a in arms) {
+					if (a.guard != null && !exprOnlyDirectCall(a.guard, name, esc, inClosure)) return false;
+					if (!stmtsOnlyDirectCall(a.body, name, esc, inClosure)) return false;
+				}
+				defaultArm == null || stmtsOnlyDirectCall(defaultArm, name, esc, inClosure);
+			case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+				stmtsOnlyDirectCall(tryBody, name, esc, inClosure)
+				&& stmtsOnlyDirectCall(catchBody, name, esc, inClosure)
+				&& (finallyBody == null || stmtsOnlyDirectCall(finallyBody, name, esc, inClosure));
+			case SReturn(value, _): value == null || exprOnlyDirectCall(value, name, esc, inClosure);
+			case SThrow(value, _): exprOnlyDirectCall(value, name, esc, inClosure);
+			case SBlock(inner, _): stmtsOnlyDirectCall(inner, name, esc, inClosure);
+			case SBreak(_) | SContinue(_) | SComment(_): true;
+			case SExt(ext):
+				switch (ext) {
+					case SSGuardLet(bindings, elseBody):
+						for (b in bindings) if (!exprOnlyDirectCall(b.value, name, esc, inClosure)) return false;
+						stmtsOnlyDirectCall(elseBody, name, esc, inClosure);
+					case SSIfLet(bindings, thenBody, elseBody):
+						for (b in bindings) if (!exprOnlyDirectCall(b.value, name, esc, inClosure)) return false;
+						stmtsOnlyDirectCall(thenBody, name, esc, inClosure)
+						&& (elseBody == null || stmtsOnlyDirectCall(elseBody, name, esc, inClosure));
+					case SSDoCatchTyped(doBody, clauses):
+						if (!stmtsOnlyDirectCall(doBody, name, esc, inClosure)) return false;
+						for (c in clauses) {
+							var cb = switch (c) {
+								case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b): b;
+							};
+							if (!stmtsOnlyDirectCall(cb, name, esc, inClosure)) return false;
+						}
+						true;
+					case SSDefer(body): stmtsOnlyDirectCall(body, name, esc, true);
+				};
+		};
+	}
+
+	static function callTargetOnlyDirectCall(
+		target:TCallTarget<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		name:String,
+		esc:String,
+		inClosure:Bool
+	):Bool {
+		return switch (target) {
+			case TCTClosure(callee):
+				switch (callee.kind) {
+					case EIdent(nm) if (nm == name || nm == esc): !inClosure;
+					case _: exprOnlyDirectCall(callee, name, esc, inClosure);
+				};
+			case TCTMethod(recv, _): exprOnlyDirectCall(recv, name, esc, inClosure);
+			case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): true;
+		};
+	}
+
+	static function exprOnlyDirectCall(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		name:String,
+		esc:String,
+		inClosure:Bool
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(nm): nm != name && nm != esc;
+			case ELit(_) | EQualifiedIdent(_, _): true;
+			case EField(recv, _): exprOnlyDirectCall(recv, name, esc, inClosure);
+			case EIndex(recv, idx): exprOnlyDirectCall(recv, name, esc, inClosure) && exprOnlyDirectCall(idx, name, esc, inClosure);
+			case ECall(target, args):
+				if (!callTargetOnlyDirectCall(target, name, esc, inClosure)) return false;
+				for (a in args) if (!exprOnlyDirectCall(a, name, esc, inClosure)) return false;
+				true;
+			case EUnary(_, inner) | ECast(inner, _, _):
+				exprOnlyDirectCall(inner, name, esc, inClosure);
+			case EBinary(_, l, r): exprOnlyDirectCall(l, name, esc, inClosure) && exprOnlyDirectCall(r, name, esc, inClosure);
+			case ECond(c, t, f):
+				exprOnlyDirectCall(c, name, esc, inClosure)
+				&& exprOnlyDirectCall(t, name, esc, inClosure)
+				&& exprOnlyDirectCall(f, name, esc, inClosure);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (!exprOnlyDirectCall(el, name, esc, inClosure)) return false;
+				true;
+			case ERecordLit(_, fields):
+				for (fl in fields) if (!exprOnlyDirectCall(fl.value, name, esc, inClosure)) return false;
+				true;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): exprOnlyDirectCall(e, name, esc, true);
+					case TLBBlock(ss): stmtsOnlyDirectCall(ss, name, esc, true);
+				};
+			case EBlockExpr(stmts, tail):
+				stmtsOnlyDirectCall(stmts, name, esc, inClosure)
+				&& (tail == null || exprOnlyDirectCall(tail, name, esc, inClosure));
+			case EExt(ext):
+				switch (ext) {
+					case SELabeledCall(callee, args):
+						if (!callTargetOnlyDirectCall(callee, name, esc, inClosure)) return false;
+						for (a in args) if (!exprOnlyDirectCall(a.value, name, esc, inClosure)) return false;
+						true;
+					case SETryExpr(_, inner) | SEInOut(inner) | SEForceUnwrap(inner) | SEOptionalChain(inner, _) | SEIsCheck(inner, _):
+						exprOnlyDirectCall(inner, name, esc, inClosure);
+					case SENilCoalesce(l, r): exprOnlyDirectCall(l, name, esc, inClosure) && exprOnlyDirectCall(r, name, esc, inClosure);
+					case SESwiftClosure(_, _, _, body): stmtsOnlyDirectCall(body, name, esc, true);
+					case SEStringInterp(_, exprs):
+						for (el in exprs) if (!exprOnlyDirectCall(el, name, esc, inClosure)) return false;
+						true;
+				};
 		};
 	}
 }

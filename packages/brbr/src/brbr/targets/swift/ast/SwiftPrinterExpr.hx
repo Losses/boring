@@ -418,7 +418,9 @@ class SwiftPrinterExpr {
 				} else {
 					w.newline();
 					w.withIndent(function() {
-						SwiftPrinterStmt.printStmts(w, stmts);
+						SwiftPrinterStmt.withFreshLoopScope(function() {
+							SwiftPrinterStmt.printStmts(w, stmts);
+						});
 					});
 					w.write("}");
 				}
@@ -448,7 +450,9 @@ class SwiftPrinterExpr {
 		} else {
 			w.newline();
 			w.withIndent(function() {
-				SwiftPrinterStmt.printStmts(w, body);
+				SwiftPrinterStmt.withFreshLoopScope(function() {
+					SwiftPrinterStmt.printStmts(w, body);
+				});
 			});
 			w.write("}");
 		}
@@ -624,6 +628,12 @@ class SwiftPrinterExpr {
 						var head = stmts.slice(0, stmts.length - 1);
 						SwiftPrinterStmt.printStmts(w, head);
 						SwiftPrinterStmt.printStmt(w, last, true);
+						if (!SwiftPrinterStmt.blockAlwaysTerminates([last]) && switch (retTy) {
+							case TTyNullable(_): true;
+							case _: false;
+						}) {
+							w.writeln("return nil");
+						}
 					case _:
 						SwiftPrinterStmt.printStmts(w, stmts);
 				}
