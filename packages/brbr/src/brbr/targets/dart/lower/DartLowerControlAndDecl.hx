@@ -581,6 +581,21 @@ class DartLowerControlAndDecl {
 					switch (unwrapped.kind) {
 						case ESwitch(swSubj, swCases, swDef, _):
 							lowerSwitchImpl(swSubj, swCases, swDef, unwrapped.span, ctx, true);
+						case EBlock(bStmts) if (bStmts.length > 0):
+							var lastUnwrapped = unwrapMeta(bStmts[bStmts.length - 1]);
+							switch (lastUnwrapped.kind) {
+								case ESwitch(swSubj, swCases, swDef, _):
+									var hoistedStmts = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+									var pi = 0;
+									while (pi < bStmts.length - 1) {
+										hoistedStmts.push(lowerStmt(bStmts[pi], ctx));
+										pi = pi + 1;
+									}
+									hoistedStmts.push(lowerSwitchImpl(swSubj, swCases, swDef, lastUnwrapped.span, ctx, true));
+									SBlock(hoistedStmts, expr.span);
+								case _:
+									SReturn(ctx.lowerExpr(value), expr.span);
+							}
 						case _:
 							SReturn(ctx.lowerExpr(value), expr.span);
 					}
@@ -690,6 +705,299 @@ class DartLowerControlAndDecl {
 		};
 	}
 
+	static function irSwitchHasMismatchedReturn(
+		swIr:IrExpr,
+		targetTyStr:String,
+		ctx:DartLowerCtx
+	):Bool {
+		return switch (swIr.kind) {
+			case ESwitch(_, cases, def, _):
+				var found = def != null && irArmHasMismatchedReturn(def, targetTyStr, ctx);
+				if (!found) {
+					for (c in cases) {
+						if (irArmHasMismatchedReturn(c.body, targetTyStr, ctx)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				found;
+			case _:
+				false;
+		};
+	}
+
+	static function irArmHasMismatchedReturn(
+		expr:IrExpr,
+		targetTyStr:String,
+		ctx:DartLowerCtx
+	):Bool {
+		return switch (expr.kind) {
+			case EReturn(val) if (val != null):
+				var valTy = ctx.lowerType(val.ty);
+				if (valTy == null) {
+					false;
+				} else {
+					var valTyStr = brbr.targets.dart.ast.DartPrinterType.printType(valTy);
+					if (valTyStr == targetTyStr) {
+						false;
+					} else if (StringTools.startsWith(targetTyStr, "dynamic") || targetTyStr == "Object?" || targetTyStr == "Object") {
+						false;
+					} else if (StringTools.endsWith(targetTyStr, "?") && targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr) {
+						false;
+					} else if (StringTools.endsWith(targetTyStr, "?") && valTyStr == "Null") {
+						false;
+					} else {
+						true;
+					}
+				}
+			case EBlock(stmts):
+				var found = false;
+				for (st in stmts) {
+					if (irArmHasMismatchedReturn(st, targetTyStr, ctx)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case EIf(_, t, e):
+				irArmHasMismatchedReturn(t, targetTyStr, ctx) || (e != null && irArmHasMismatchedReturn(e, targetTyStr, ctx));
+			case EMeta(_, inner):
+				irArmHasMismatchedReturn(inner, targetTyStr, ctx);
+			case _: false;
+		};
+	}
+
+	static function assignTailStmtsToTarget(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		targetName:String,
+		targetTy:TType<DartTyExt>,
+		targetTyStr:String,
+		fallbackSpan:IrSpan
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		if (stmts.length == 0) {
+			return stmts;
+		}
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(val, sp):
+				var targetExpr = CoreAst.mkExpr(EIdent(targetName), targetTy, sp);
+				out[lastIdx] = SAssign(targetExpr, null, val, sp);
+			case SReturn(val, sp) if (val != null):
+				var valTyStr = val.ty != null ? brbr.targets.dart.ast.DartPrinterType.printType(val.ty) : "";
+				var matchesTarget = valTyStr == targetTyStr
+					|| (StringTools.endsWith(targetTyStr, "?") && (valTyStr == "Null" || targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr));
+				if (matchesTarget) {
+					var targetExpr = CoreAst.mkExpr(EIdent(targetName), targetTy, sp);
+					out[lastIdx] = SAssign(targetExpr, null, val, sp);
+				}
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(assignTailStmtsToTarget(inner, targetName, targetTy, targetTyStr, sp), sp);
+			case SIf(cond, thenB, elseB, sp):
+				var newThen = assignTailStmtsToTarget(thenB, targetName, targetTy, targetTyStr, sp);
+				var newElse = elseB != null ? assignTailStmtsToTarget(elseB, targetName, targetTy, targetTyStr, sp) : null;
+				out[lastIdx] = SIf(cond, newThen, newElse, sp);
+			case SSwitch(subj, arms, def, sp):
+				var newArms:Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>> = [];
+				for (a in arms) {
+					newArms.push({
+						pattern: a.pattern,
+						guard: a.guard,
+						body: assignTailStmtsToTarget(a.body, targetName, targetTy, targetTyStr, sp)
+					});
+				}
+				var newDef = def != null ? assignTailStmtsToTarget(def, targetName, targetTy, targetTyStr, sp) : null;
+				out[lastIdx] = SSwitch(subj, newArms, newDef, sp);
+			case SExt(DSSwitchPattern(subj, arms, def)):
+				var newArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
+				for (a in arms) {
+					newArms.push({
+						pattern: a.pattern,
+						guard: a.guard,
+						body: assignTailStmtsToTarget(a.body, targetName, targetTy, targetTyStr, fallbackSpan)
+					});
+				}
+				var newDef = def != null ? assignTailStmtsToTarget(def, targetName, targetTy, targetTyStr, fallbackSpan) : null;
+				out[lastIdx] = SExt(DSSwitchPattern(subj, newArms, newDef));
+			case _:
+		}
+		return out;
+	}
+
+	static function assignTailStmtsToExpr(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		targetExpr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		targetTyStr:String,
+		fallbackSpan:IrSpan
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		if (stmts.length == 0) {
+			return stmts;
+		}
+		var out = stmts.copy();
+		var lastIdx = out.length - 1;
+		switch (out[lastIdx]) {
+			case SExpr(val, sp):
+				out[lastIdx] = SAssign(targetExpr, null, val, sp);
+			case SReturn(val, sp) if (val != null):
+				var valTyStr = val.ty != null ? brbr.targets.dart.ast.DartPrinterType.printType(val.ty) : "";
+				var matchesTarget = valTyStr == targetTyStr
+					|| (StringTools.endsWith(targetTyStr, "?") && (valTyStr == "Null" || targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr));
+				if (matchesTarget) {
+					out[lastIdx] = SAssign(targetExpr, null, val, sp);
+				}
+			case SBlock(inner, sp):
+				out[lastIdx] = SBlock(assignTailStmtsToExpr(inner, targetExpr, targetTyStr, sp), sp);
+			case SIf(cond, thenB, elseB, sp):
+				var newThen = assignTailStmtsToExpr(thenB, targetExpr, targetTyStr, sp);
+				var newElse = elseB != null ? assignTailStmtsToExpr(elseB, targetExpr, targetTyStr, sp) : null;
+				out[lastIdx] = SIf(cond, newThen, newElse, sp);
+			case SSwitch(subj, arms, def, sp):
+				var newArms:Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>> = [];
+				for (a in arms) {
+					newArms.push({
+						pattern: a.pattern,
+						guard: a.guard,
+						body: assignTailStmtsToExpr(a.body, targetExpr, targetTyStr, sp)
+					});
+				}
+				var newDef = def != null ? assignTailStmtsToExpr(def, targetExpr, targetTyStr, sp) : null;
+				out[lastIdx] = SSwitch(subj, newArms, newDef, sp);
+			case SExt(DSSwitchPattern(subj, arms, def)):
+				var newArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
+				for (a in arms) {
+					newArms.push({
+						pattern: a.pattern,
+						guard: a.guard,
+						body: assignTailStmtsToExpr(a.body, targetExpr, targetTyStr, fallbackSpan)
+					});
+				}
+				var newDef = def != null ? assignTailStmtsToExpr(def, targetExpr, targetTyStr, fallbackSpan) : null;
+				out[lastIdx] = SExt(DSSwitchPattern(subj, newArms, newDef));
+			case _:
+		}
+		return out;
+	}
+
+	static function extractTrailingSwitch(expr:IrExpr):Null<IrExpr> {
+		var u = unwrapMeta(expr);
+		return switch (u.kind) {
+			case ESwitch(_, _, _, _): u;
+			case EBlock(bStmts) if (bStmts.length > 0):
+				var last = unwrapMeta(bStmts[bStmts.length - 1]);
+				switch (last.kind) {
+					case ESwitch(_, _, _, _): last;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function tryHoistVarSwitchEarlyReturn(
+		stmt:IrExpr,
+		ctx:DartLowerCtx
+	):Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> {
+		var unwrappedStmt = unwrapMeta(stmt);
+		var v:Null<IrVar> = null;
+		var lhsIr:Null<IrExpr> = null;
+		var init:Null<IrExpr> = null;
+		switch (unwrappedStmt.kind) {
+			case EVar(ev, einit) if (einit != null):
+				v = ev;
+				init = einit;
+			case EBinOp(BOAssign, elhs, erhs):
+				lhsIr = elhs;
+				init = erhs;
+			case _:
+				return null;
+		}
+		var unwrappedInit = unwrapMeta(init);
+		var prefixIr:Array<IrExpr> = [];
+		var swIr:Null<IrExpr> = null;
+		switch (unwrappedInit.kind) {
+			case ESwitch(_, _, _, _):
+				swIr = unwrappedInit;
+			case EBlock(bStmts) if (bStmts.length > 0):
+				var lastUnwrapped = unwrapMeta(bStmts[bStmts.length - 1]);
+				switch (lastUnwrapped.kind) {
+					case ESwitch(_, _, _, _):
+						var pi = 0;
+						while (pi < bStmts.length - 1) {
+							prefixIr.push(bStmts[pi]);
+							pi = pi + 1;
+						}
+						swIr = lastUnwrapped;
+					case _:
+						return null;
+				}
+			case EIf(ifCond, thenBr, elseBr) if (elseBr != null):
+				var targetTyIf = v != null ? ctx.lowerType(v.ty) : ctx.lowerType(lhsIr.ty);
+				if (targetTyIf == null) {
+					return null;
+				}
+				var targetTyIfStr = brbr.targets.dart.ast.DartPrinterType.printType(targetTyIf);
+				var thenSw = extractTrailingSwitch(thenBr);
+				var elseSw = extractTrailingSwitch(elseBr);
+				var hasMismatch = (thenSw != null && irSwitchHasMismatchedReturn(thenSw, targetTyIfStr, ctx))
+					|| (elseSw != null && irSwitchHasMismatchedReturn(elseSw, targetTyIfStr, ctx));
+				if (!hasMismatch) {
+					return null;
+				}
+				var ifOut = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+				if (v != null) {
+					var vName = escapeDartIdent(v.name);
+					var vMut:TMutability = v.isMutable ? TMVar : TMFinal;
+					ifOut.push(SLocal(vName, targetTyIf, vMut, null, unwrappedStmt.span));
+				}
+				var loweredCond = ctx.lowerExpr(ifCond);
+				var loweredThen = lowerBlockStmts(thenBr, ctx);
+				var loweredElse = lowerBlockStmts(elseBr, ctx);
+				var assignedThen = v != null
+					? assignTailStmtsToTarget(loweredThen, escapeDartIdent(v.name), targetTyIf, targetTyIfStr, thenBr.span)
+					: assignTailStmtsToExpr(loweredThen, ctx.lowerExpr(lhsIr), targetTyIfStr, thenBr.span);
+				var assignedElse = v != null
+					? assignTailStmtsToTarget(loweredElse, escapeDartIdent(v.name), targetTyIf, targetTyIfStr, elseBr.span)
+					: assignTailStmtsToExpr(loweredElse, ctx.lowerExpr(lhsIr), targetTyIfStr, elseBr.span);
+				ifOut.push(SIf(loweredCond, assignedThen, assignedElse, unwrappedInit.span));
+				return ifOut;
+			case _:
+				return null;
+		}
+		if (swIr == null) {
+			return null;
+		}
+		var targetTy = v != null ? ctx.lowerType(v.ty) : ctx.lowerType(lhsIr.ty);
+		if (targetTy == null) {
+			return null;
+		}
+		var targetTyStr = brbr.targets.dart.ast.DartPrinterType.printType(targetTy);
+		if (!irSwitchHasMismatchedReturn(swIr, targetTyStr, ctx)) {
+			return null;
+		}
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		if (v != null) {
+			var varName = escapeDartIdent(v.name);
+			var mut:TMutability = v.isMutable ? TMVar : TMFinal;
+			out.push(SLocal(varName, targetTy, mut, null, unwrappedStmt.span));
+		}
+		for (pre in prefixIr) {
+			out.push(lowerStmt(pre, ctx));
+		}
+		switch (swIr.kind) {
+			case ESwitch(swSubj, swCases, swDef, _):
+				var swStmt = lowerSwitchImpl(swSubj, swCases, swDef, swIr.span, ctx, false);
+				var assigned = v != null
+					? assignTailStmtsToTarget([swStmt], escapeDartIdent(v.name), targetTy, targetTyStr, swIr.span)
+					: assignTailStmtsToExpr([swStmt], ctx.lowerExpr(lhsIr), targetTyStr, swIr.span);
+				for (a in assigned) {
+					out.push(a);
+				}
+			case _:
+				return null;
+		}
+		return out;
+	}
+
 	public static function lowerBlock(
 		stmts:Array<IrExpr>,
 		ctx:DartLowerCtx
@@ -697,6 +1005,14 @@ class DartLowerControlAndDecl {
 		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
 		var i = 0;
 		while (i < stmts.length) {
+			var hoisted = tryHoistVarSwitchEarlyReturn(stmts[i], ctx);
+			if (hoisted != null) {
+				for (hs in hoisted) {
+					out.push(hs);
+				}
+				i = i + 1;
+				continue;
+			}
 			var s = lowerStmt(stmts[i], ctx);
 			var isEmptyVmStrip = switch (s) {
 				case SBlock(inner, _) if (inner.length == 0): true;
@@ -742,7 +1058,7 @@ class DartLowerControlAndDecl {
 						init.span
 					);
 				case _:
-					loweredInit = ctx.lowerExpr(init);
+					loweredInit = narrowAndChainFieldGuards(ctx.lowerExpr(init));
 			}
 			if (loweredInit != null && ty != null) {
 				switch (loweredInit.kind) {
@@ -973,6 +1289,16 @@ class DartLowerControlAndDecl {
 							case EIdent(rn): out.push({recv: rn, field: f});
 							case _:
 						}
+					case [EExt(DEConditionalAccess(rv, f)), ELit(TLNull)]:
+						switch (rv.kind) {
+							case EIdent(rn): out.push({recv: rn, field: f});
+							case _:
+						}
+					case [ELit(TLNull), EExt(DEConditionalAccess(rv, f))]:
+						switch (rv.kind) {
+							case EIdent(rn): out.push({recv: rn, field: f});
+							case _:
+						}
 					case _:
 				}
 			case _:
@@ -1112,6 +1438,16 @@ class DartLowerControlAndDecl {
 					nr = assertNonNullFieldExpr(nr, g.recv, g.field);
 				}
 				CoreAst.mkExpr(EBinary(TBBoolAnd, nl, nr), cond.ty, cond.span);
+			case ECond(c, t, e):
+				var nc = narrowAndChainFieldGuards(c);
+				var nt = narrowAndChainFieldGuards(t);
+				var ne = narrowAndChainFieldGuards(e);
+				var guards = new Array<{recv:String, field:String}>();
+				collectNonNullFieldGuards(nc, guards);
+				for (g in guards) {
+					nt = assertNonNullFieldExpr(nt, g.recv, g.field);
+				}
+				CoreAst.mkExpr(ECond(nc, nt, ne), cond.ty, cond.span);
 			case _: cond;
 		};
 	}
@@ -1193,6 +1529,17 @@ class DartLowerControlAndDecl {
 							switch (bodyStmts[0]) {
 								case SLocal(itemName, _, _, null, _):
 									var loweredIter = ctx.lowerExpr(iterTarget);
+									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
+								case _:
+							}
+						case EField(iterTarget, "keys", false) if (bodyStmts.length >= 1):
+							switch (bodyStmts[0]) {
+								case SLocal(itemName, _, _, null, _):
+									var loweredIter = CoreAst.mkExpr(
+										EField(ctx.lowerExpr(iterTarget), "keys"),
+										ctx.lowerType(cond.ty),
+										span
+									);
 									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
 								case _:
 							}
@@ -1293,7 +1640,7 @@ class DartLowerControlAndDecl {
 							case EBlock(stmts): stmts;
 							case _: [c.body];
 						};
-						var fieldBindings = new Array<{name:String, pattern:TDartPattern}>();
+						var leadingParams = new Array<{ctName:String, paramIdx:Int, varName:Null<String>, isFinal:Bool}>();
 						var bodyStart = 0;
 						var fallbackCtorName:Null<String> = null;
 						while (bodyStart < bodyExprs.length) {
@@ -1304,21 +1651,26 @@ class DartLowerControlAndDecl {
 									switch (unwrapMeta(init).kind) {
 										case EEnumParameter(_, _, ctName, paramIdx):
 											fallbackCtorName = ctName;
-											var fName = if (isResultEnum) {
-												ctorIdx == 1 ? "error" : "value";
-											} else if (ctorInfo != null && paramIdx < ctorInfo.fields.length) {
-												var rawF = ctorInfo.fields[paramIdx];
-												if (ctorInfo.name == "Some" && rawF == "_0") "arg0" else rawF;
-											} else {
-												"arg" + Std.string(paramIdx);
-											};
-											var pat:TDartPattern = lv.name == "_"
-												? DPWildcard
-												: DPBind(escapeDartIdent(lv.name), !lv.isMutable);
-											fieldBindings.push({name: fName, pattern: pat});
+											leadingParams.push({
+												ctName: ctName,
+												paramIdx: paramIdx,
+												varName: lv.name,
+												isFinal: !lv.isMutable
+											});
 											matched = true;
 										case _:
 									}
+								case EEnumParameter(_, _, ctName, paramIdx):
+									// DeadLocalPass strips `var x =` from shadowed or-pattern bindings with 0 reads,
+									// leaving bare `EEnumParameter` statements ahead of the surviving `EVar` binding.
+									fallbackCtorName = ctName;
+									leadingParams.push({
+										ctName: ctName,
+										paramIdx: paramIdx,
+										varName: null,
+										isFinal: true
+									});
+									matched = true;
 								case _:
 							}
 							if (!matched) {
@@ -1326,6 +1678,72 @@ class DartLowerControlAndDecl {
 							}
 							bodyStart = bodyStart + 1;
 						}
+						// Group leading bindings per constructor and infer shared slot names for or-patterns.
+						var perCtorOrder = new Array<String>();
+						var perCtorMap = new Map<String, Array<{ctName:String, paramIdx:Int, varName:Null<String>, isFinal:Bool}>>();
+						for (lp in leadingParams) {
+							var list = perCtorMap.get(lp.ctName);
+							if (list == null) {
+								list = new Array<{ctName:String, paramIdx:Int, varName:Null<String>, isFinal:Bool}>();
+								perCtorMap.set(lp.ctName, list);
+								perCtorOrder.push(lp.ctName);
+							}
+							list.push(lp);
+						}
+						var slotTemplates = new Array<{name:Null<String>, isFinal:Bool}>();
+						for (cn in perCtorOrder) {
+							var list = perCtorMap.get(cn);
+							if (list != null) {
+								var si = 0;
+								while (si < list.length) {
+									if (si >= slotTemplates.length) {
+										slotTemplates.push({name: list[si].varName, isFinal: list[si].isFinal});
+									} else if (slotTemplates[si].name == null && list[si].varName != null) {
+										slotTemplates[si] = {name: list[si].varName, isFinal: list[si].isFinal};
+									}
+									si = si + 1;
+								}
+							}
+						}
+						var buildCtorFieldBindings = function(
+							targetCtorName:String,
+							targetCtorIdx:Null<Int>,
+							targetCtorInfo:Null<{name:String, fields:Array<String>}>
+						):Array<{name:String, pattern:TDartPattern}> {
+							var result = new Array<{name:String, pattern:TDartPattern}>();
+							var list = perCtorMap.get(targetCtorName);
+							if (list == null) {
+								if (c.values.length == 1 && leadingParams.length > 0) {
+									list = leadingParams;
+								} else {
+									return result;
+								}
+							}
+							var si = 0;
+							while (si < list.length) {
+								var lp = list[si];
+								var fName = if (isResultEnum) {
+									targetCtorIdx == 1 ? "error" : "value";
+								} else if (targetCtorInfo != null && lp.paramIdx < targetCtorInfo.fields.length) {
+									var rawF = targetCtorInfo.fields[lp.paramIdx];
+									if (targetCtorInfo.name == "Some" && rawF == "_0") "arg0" else rawF;
+								} else {
+									"arg" + Std.string(lp.paramIdx);
+								};
+								var chosenName = lp.varName;
+								var chosenFinal = lp.isFinal;
+								if (chosenName == null && si < slotTemplates.length) {
+									chosenName = slotTemplates[si].name;
+									chosenFinal = slotTemplates[si].isFinal;
+								}
+								var pat:TDartPattern = (chosenName == null || chosenName == "_")
+									? DPWildcard
+									: DPBind(escapeDartIdent(chosenName), chosenFinal);
+								result.push({name: fName, pattern: pat});
+								si = si + 1;
+							}
+							return result;
+						};
 						var ctorName = if (isResultEnum) {
 							ctorIdx == 0 ? "BoringOk" : (ctorIdx == 1 ? "BoringErr" : "_");
 						} else if (ctorInfo != null) {
@@ -1335,6 +1753,7 @@ class DartLowerControlAndDecl {
 						} else {
 							"_";
 						};
+						var fieldBindings = buildCtorFieldBindings(ctorName, ctorIdx, ctorInfo);
 						if (ctorIdx != null && coveredCtorIndices.indexOf(ctorIdx) < 0) {
 							coveredCtorIndices.push(ctorIdx);
 						}
@@ -1343,7 +1762,8 @@ class DartLowerControlAndDecl {
 						} else if (isStringFsError) {
 							DPLit(TLString(ctorName));
 						} else {
-							DPObject(null, ctorName, fieldBindings);
+							var patPrefix = isResultEnum ? null : DartImports.qualifyTypeMemberIfColliding(enumName, ctorName, ctx.view);
+							DPObject(patPrefix, ctorName, fieldBindings);
 						};
 						var remStmts = new Array<IrExpr>();
 						var ri = bodyStart;
@@ -1387,8 +1807,11 @@ class DartLowerControlAndDecl {
 								if (extraIdx != null && coveredCtorIndices.indexOf(extraIdx) < 0) {
 									coveredCtorIndices.push(extraIdx);
 								}
+								var extraBindings = buildCtorFieldBindings(extraName, extraIdx, extraInfo);
 								dartArms.push({
-									pattern: isStringFsError ? DPLit(TLString(extraName)) : DPObject(null, extraName, []),
+									pattern: isStringFsError
+										? DPLit(TLString(extraName))
+										: DPObject(isResultEnum ? null : DartImports.qualifyTypeMemberIfColliding(enumName, extraName, ctx.view), extraName, extraBindings),
 									guard: null,
 									body: armBody
 								});
@@ -1485,7 +1908,14 @@ class DartLowerControlAndDecl {
 					var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
 					var i = 0;
 					while (i < stmts.length - 1) {
-						out.push(lowerStmt(stmts[i], ctx));
+						var hoisted = tryHoistVarSwitchEarlyReturn(stmts[i], ctx);
+						if (hoisted != null) {
+							for (hs in hoisted) {
+								out.push(hs);
+							}
+						} else {
+							out.push(lowerStmt(stmts[i], ctx));
+						}
 						i = i + 1;
 					}
 					var lastStmts = lowerBlockStmtsForReturn(stmts[stmts.length - 1], ctx);

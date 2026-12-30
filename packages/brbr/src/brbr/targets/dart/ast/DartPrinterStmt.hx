@@ -5,6 +5,10 @@ import brbr.tast.CoreAst;
 import brbr.targets.dart.ast.DartExt;
 
 class DartPrinterStmt {
+	static var loopLabelCounter:Int = 0;
+	static var activeLoopLabel:String = "";
+	static var insideSwitch:Bool = false;
+
 	public static function printStmts(
 		w:SourceWriter,
 		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
@@ -31,20 +35,31 @@ class DartPrinterStmt {
 	):Void {
 		switch (stmt) {
 			case SLocal(name, ty, mutability, init, _):
+				var isLambdaInit = init != null && switch (init.kind) {
+					case ELambda(_, _, _): true;
+					case _: false;
+				};
 				var declPrefix = switch (mutability) {
 					case TMConst:
 						ty != null ? "const " + DartPrinterType.printType(ty) + " " : "const ";
 					case TMLet | TMFinal:
-						ty != null ? "final " + DartPrinterType.printType(ty) + " " : "final ";
+						var mod = isLambdaInit ? "late final " : "final ";
+						ty != null ? mod + DartPrinterType.printType(ty) + " " : mod;
 					case TMVar:
-						ty != null ? DartPrinterType.printType(ty) + " " : "var ";
+						var mod = isLambdaInit ? "late " : "";
+						ty != null ? mod + DartPrinterType.printType(ty) + " " : (isLambdaInit ? "late var " : "var ");
 				};
 				if (init != null) {
 					var initText = DartPrinterExpr.printExpr(init);
-					if (ty != null && switch (ty) { case TTyNamed(_, "Option", args) if (args.length > 0): true; case _: false; }) {
-						if (StringTools.startsWith(initText, "(() {") && StringTools.endsWith(initText, "})()")) {
-							var optTyStr = DartPrinterType.printType(ty);
-							initText = "((" + optTyStr + " Function() _f) => _f())" + initText.substr(0, initText.length - 2);
+					if (isLambdaInit && ty != null && mutability != TMConst) {
+						w.writeln(declPrefix + name + ";");
+						w.writeln(name + " = " + initText + ";");
+						return;
+					}
+					if (ty != null) {
+						var tyStr = DartPrinterType.printType(ty);
+						if (tyStr != "void" && tyStr != "dynamic" && tyStr != "Object?" && tyStr != "Object" && StringTools.startsWith(initText, "(() {") && StringTools.endsWith(initText, "})()")) {
+							initText = "((" + tyStr + " Function() _f) => _f())" + initText.substr(0, initText.length - 2);
 						}
 					}
 					var isIntLit = switch (init.kind) {
@@ -107,24 +122,42 @@ class DartPrinterStmt {
 				}
 				w.writeln("}");
 			case SWhile(cond, body, _):
+				var prevLabel = activeLoopLabel;
+				var prevInSwitch = insideSwitch;
+				var lbl = beginLoopLabel(w, body);
 				w.writeln("while (" + DartPrinterExpr.printExpr(cond) + ") {");
 				w.indent();
 				printStmts(w, body);
 				w.dedent();
 				w.writeln("}");
+				activeLoopLabel = prevLabel;
+				insideSwitch = prevInSwitch;
 			case SDoWhile(body, cond, _):
+				var prevLabel = activeLoopLabel;
+				var prevInSwitch = insideSwitch;
+				var lbl = beginLoopLabel(w, body);
 				w.writeln("do {");
 				w.indent();
 				printStmts(w, body);
 				w.dedent();
 				w.writeln("} while (" + DartPrinterExpr.printExpr(cond) + ");");
+				activeLoopLabel = prevLabel;
+				insideSwitch = prevInSwitch;
 			case SForIter(itemName, iter, body, _):
+				var prevLabel = activeLoopLabel;
+				var prevInSwitch = insideSwitch;
+				var lbl = beginLoopLabel(w, body);
 				w.writeln("for (final " + itemName + " in " + DartPrinterExpr.printExpr(iter) + ") {");
 				w.indent();
 				printStmts(w, body);
 				w.dedent();
 				w.writeln("}");
+				activeLoopLabel = prevLabel;
+				insideSwitch = prevInSwitch;
 			case SForRange(itemName, start, end, inclusive, body, _):
+				var prevLabel = activeLoopLabel;
+				var prevInSwitch = insideSwitch;
+				var lbl = beginLoopLabel(w, body);
 				var loopName = itemName == "_" ? "__for_idx" : itemName;
 				var cmp = inclusive ? " <= " : " < ";
 				var header = "for (var "
@@ -143,10 +176,14 @@ class DartPrinterStmt {
 				printStmts(w, body);
 				w.dedent();
 				w.writeln("}");
+				activeLoopLabel = prevLabel;
+				insideSwitch = prevInSwitch;
 			case SSwitch(subject, arms, defaultArm, _):
 				if (hasNonConstSwitchArm(subject, arms)) {
 					printSwitchAsIfChain(w, subject, arms, defaultArm);
 				} else {
+					var prevInSwitch = insideSwitch;
+					insideSwitch = true;
 					w.writeln("switch (" + DartPrinterExpr.printExpr(subject) + ") {");
 					w.indent();
 					for (arm in arms) {
@@ -168,6 +205,7 @@ class DartPrinterStmt {
 					}
 					w.dedent();
 					w.writeln("}");
+					insideSwitch = prevInSwitch;
 				}
 			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
 				w.writeln("try {");
@@ -203,7 +241,11 @@ class DartPrinterStmt {
 			case SThrow(value, _):
 				w.writeln("throw " + DartPrinterExpr.printExpr(value) + ";");
 			case SBreak(_):
-				w.writeln("break;");
+				if (insideSwitch && activeLoopLabel != "") {
+					w.writeln("break " + activeLoopLabel + ";");
+				} else {
+					w.writeln("break;");
+				}
 			case SContinue(_):
 				w.writeln("continue;");
 			case SBlock(stmts, _):
@@ -213,6 +255,76 @@ class DartPrinterStmt {
 			case SExt(ext):
 				printExtStmt(w, ext);
 		}
+	}
+
+	static function beginLoopLabel(
+		w:SourceWriter,
+		body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):String {
+		if (stmtsHaveBreakInSwitch(body, false)) {
+			loopLabelCounter++;
+			var lbl = "__boring_loop_" + loopLabelCounter;
+			w.writeln(lbl + ":");
+			activeLoopLabel = lbl;
+			insideSwitch = false;
+			return lbl;
+		}
+		activeLoopLabel = "";
+		insideSwitch = false;
+		return "";
+	}
+
+	static function stmtsHaveBreakInSwitch(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		inSwitch:Bool
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SBreak(_):
+					if (inSwitch) {
+						return true;
+					}
+				case SIf(_, thenBranch, elseBranch, _):
+					if (stmtsHaveBreakInSwitch(thenBranch, inSwitch)) {
+						return true;
+					}
+					if (elseBranch != null && stmtsHaveBreakInSwitch(elseBranch, inSwitch)) {
+						return true;
+					}
+				case SBlock(inner, _):
+					if (stmtsHaveBreakInSwitch(inner, inSwitch)) {
+						return true;
+					}
+				case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+					if (stmtsHaveBreakInSwitch(tryBody, inSwitch)
+						|| stmtsHaveBreakInSwitch(catchBody, inSwitch)
+						|| (finallyBody != null && stmtsHaveBreakInSwitch(finallyBody, inSwitch))) {
+						return true;
+					}
+				case SSwitch(_, arms, defaultArm, _):
+					for (arm in arms) {
+						if (stmtsHaveBreakInSwitch(arm.body, true)) {
+							return true;
+						}
+					}
+					if (defaultArm != null && stmtsHaveBreakInSwitch(defaultArm, true)) {
+						return true;
+					}
+				case SExt(DSSwitchPattern(_, arms, defaultBody)):
+					for (arm in arms) {
+						if (stmtsHaveBreakInSwitch(arm.body, true)) {
+							return true;
+						}
+					}
+					if (defaultBody != null && stmtsHaveBreakInSwitch(defaultBody, true)) {
+						return true;
+					}
+				case SWhile(_, _, _) | SDoWhile(_, _, _) | SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _):
+					// Inner loops capture their own breaks.
+				case _:
+			}
+		}
+		return false;
 	}
 
 	static function printExtStmt(w:SourceWriter, ext:DartStmtExt):Void {
@@ -225,6 +337,8 @@ class DartPrinterStmt {
 					w.writeln(decl + ";");
 				}
 			case DSSwitchPattern(subject, arms, defaultBody):
+				var prevInSwitch = insideSwitch;
+				insideSwitch = true;
 				w.writeln("switch (" + DartPrinterExpr.printExpr(subject) + ") {");
 				w.indent();
 				for (arm in arms) {
@@ -246,6 +360,7 @@ class DartPrinterStmt {
 				}
 				w.dedent();
 				w.writeln("}");
+				insideSwitch = prevInSwitch;
 		}
 	}
 

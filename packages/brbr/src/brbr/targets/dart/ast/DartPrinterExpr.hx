@@ -459,8 +459,16 @@ class DartPrinterExpr {
 		body:TLambdaBody<DartStmtExt, DartExprExt, DartTyExt>
 	):String {
 		var paramParts = new Array<String>();
+		var wildcardCount = 0;
 		for (param in params) {
-			paramParts.push(DartPrinterType.printType(param.ty) + " " + param.name);
+			var pname = param.name;
+			if (pname == "_") {
+				if (wildcardCount > 0) {
+					pname = "__unused_" + Std.string(wildcardCount);
+				}
+				wildcardCount = wildcardCount + 1;
+			}
+			paramParts.push(DartPrinterType.printType(param.ty) + " " + pname);
 		}
 		var header = "(" + joinStrings(paramParts, ", ") + ")";
 		return switch (body) {

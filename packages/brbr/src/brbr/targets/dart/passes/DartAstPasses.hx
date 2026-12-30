@@ -39,6 +39,7 @@ class DartAstPasses {
 				}
 			}
 		}
+		buildAnonAliasesFromFiles(files);
 	}
 
 	static function collectStructFieldTypes(
@@ -69,6 +70,260 @@ class DartAstPasses {
 			case TTyNullable(_): true;
 			case _: false;
 		};
+	}
+
+	static function isStructFieldNullable(expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>):Bool {
+		return switch (expr.kind) {
+			case EField(recv, field):
+				var recvName:Null<String> = switch (recv.ty) {
+					case TTyNamed(_, n, _) | TTyNullable(TTyNamed(_, n, _)): n;
+					case _: null;
+				};
+				if (recvName != null) {
+					var ft = lookupStructFieldType(recvName, field);
+					ft != null && isNullableDartTy(ft);
+				} else {
+					false;
+				}
+			case _:
+				false;
+		};
+	}
+
+	static var anonAliases:Map<String, String> = new Map<String, String>();
+
+	static function resolveAliasName(name:String):String {
+		var cur = name;
+		var steps = 0;
+		while (steps < 8 && anonAliases.exists(cur)) {
+			var next = anonAliases.get(cur);
+			if (next == null || next == cur) break;
+			cur = next;
+			steps++;
+		}
+		return cur;
+	}
+
+	static function rewriteAliasType(ty:TType<DartTyExt>):TType<DartTyExt> {
+		return switch (ty) {
+			case TTyNamed(fqn, name, args):
+				var resolved = resolveAliasName(name);
+				var outArgs = [for (a in args) rewriteAliasType(a)];
+				TTyNamed(fqn, resolved, outArgs);
+			case TTyNullable(inner):
+				TTyNullable(rewriteAliasType(inner));
+			case TTyArray(elem, isMut):
+				TTyArray(rewriteAliasType(elem), isMut);
+			case TTyTuple(elems):
+				TTyTuple([for (e in elems) rewriteAliasType(e)]);
+			case TTyFn(params, ret):
+				TTyFn([for (p in params) {name: p.name, ty: rewriteAliasType(p.ty), isOptional: p.isOptional}], rewriteAliasType(ret));
+			case TTyResult(okTy, errTy):
+				TTyResult(rewriteAliasType(okTy), rewriteAliasType(errTy));
+			case _:
+				ty;
+		};
+	}
+
+	static function findBestRealClassForFields(fieldNames:Array<String>, requireNullableExtras:Bool = false):Null<String> {
+		var bestName:Null<String> = null;
+		var bestExtra = 999999;
+		for (entry in structFieldTypes) {
+			if (StringTools.startsWith(entry.name, "AnonStruct_")) continue;
+			if (entry.fields.length < fieldNames.length) continue;
+			var allMatch = true;
+			for (fn in fieldNames) {
+				if (entry.fields.indexOf(fn) < 0) {
+					allMatch = false;
+					break;
+				}
+			}
+			if (!allMatch) continue;
+			if (requireNullableExtras) {
+				var extrasNullable = true;
+				for (i in 0...entry.fields.length) {
+					if (fieldNames.indexOf(entry.fields[i]) < 0 && !isNullableDartTy(entry.types[i])) {
+						extrasNullable = false;
+						break;
+					}
+				}
+				if (!extrasNullable) continue;
+			}
+			var extra = entry.fields.length - fieldNames.length;
+			if (extra < bestExtra) {
+				bestExtra = extra;
+				bestName = entry.name;
+				if (extra == 0) return bestName;
+			}
+		}
+		return bestName;
+	}
+
+	static function collectMissingAnonInExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		definedNames:Map<String, Bool>
+	):Void {
+		if (expr == null) return;
+		switch (expr.kind) {
+			case ERecordLit(rn, rfields):
+				if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && !definedNames.exists(rn) && !anonAliases.exists(rn)) {
+					var fnames = [for (rf in rfields) rf.name];
+					var match = findBestRealClassForFields(fnames);
+					if (match != null) {
+						anonAliases.set(rn, match);
+					}
+				}
+				for (rf in rfields) collectMissingAnonInExpr(rf.value, definedNames);
+			case EField(recv, _): collectMissingAnonInExpr(recv, definedNames);
+			case EIndex(recv, idx):
+				collectMissingAnonInExpr(recv, definedNames);
+				collectMissingAnonInExpr(idx, definedNames);
+			case EUnary(_, inner): collectMissingAnonInExpr(inner, definedNames);
+			case ECast(inner, _, _): collectMissingAnonInExpr(inner, definedNames);
+			case EBinary(_, l, r):
+				collectMissingAnonInExpr(l, definedNames);
+				collectMissingAnonInExpr(r, definedNames);
+			case ECond(c, t, e):
+				collectMissingAnonInExpr(c, definedNames);
+				collectMissingAnonInExpr(t, definedNames);
+				collectMissingAnonInExpr(e, definedNames);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) collectMissingAnonInExpr(el, definedNames);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, _): collectMissingAnonInExpr(recv, definedNames);
+					case TCTClosure(callee): collectMissingAnonInExpr(callee, definedNames);
+					case _:
+				}
+				for (a in args) collectMissingAnonInExpr(a, definedNames);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): collectMissingAnonInExpr(e, definedNames);
+					case TLBBlock(ss): collectMissingAnonInStmts(ss, definedNames);
+				}
+			case EBlockExpr(ss, tail):
+				collectMissingAnonInStmts(ss, definedNames);
+				if (tail != null) collectMissingAnonInExpr(tail, definedNames);
+			case EExt(DENullAssert(i)) | EExt(DEIsCheck(i, _, _)) | EExt(DEConditionalAccess(i, _)):
+				collectMissingAnonInExpr(i, definedNames);
+			case EExt(DEIfNull(l, r)):
+				collectMissingAnonInExpr(l, definedNames);
+				collectMissingAnonInExpr(r, definedNames);
+			case _:
+		}
+	}
+
+	static function collectMissingAnonInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		definedNames:Map<String, Bool>
+	):Void {
+		if (stmts == null) return;
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(_, _, _, init, _):
+					if (init != null) collectMissingAnonInExpr(init, definedNames);
+				case SAssign(t, _, v, _):
+					collectMissingAnonInExpr(t, definedNames);
+					collectMissingAnonInExpr(v, definedNames);
+				case SExpr(e, _) | SThrow(e, _):
+					collectMissingAnonInExpr(e, definedNames);
+				case SReturn(e, _):
+					if (e != null) collectMissingAnonInExpr(e, definedNames);
+				case SIf(c, tb, eb, _):
+					collectMissingAnonInExpr(c, definedNames);
+					collectMissingAnonInStmts(tb, definedNames);
+					if (eb != null) collectMissingAnonInStmts(eb, definedNames);
+				case SWhile(c, b, _):
+					collectMissingAnonInExpr(c, definedNames);
+					collectMissingAnonInStmts(b, definedNames);
+				case SDoWhile(b, c, _):
+					collectMissingAnonInStmts(b, definedNames);
+					collectMissingAnonInExpr(c, definedNames);
+				case SForIter(_, it, b, _):
+					collectMissingAnonInExpr(it, definedNames);
+					collectMissingAnonInStmts(b, definedNames);
+				case SForRange(_, s, e, _, b, _):
+					collectMissingAnonInExpr(s, definedNames);
+					collectMissingAnonInExpr(e, definedNames);
+					collectMissingAnonInStmts(b, definedNames);
+				case SBlock(b, _):
+					collectMissingAnonInStmts(b, definedNames);
+				case SSwitch(subj, arms, defArm, _):
+					collectMissingAnonInExpr(subj, definedNames);
+					for (a in arms) {
+						if (a.guard != null) collectMissingAnonInExpr(a.guard, definedNames);
+						collectMissingAnonInStmts(a.body, definedNames);
+					}
+					if (defArm != null) collectMissingAnonInStmts(defArm, definedNames);
+				case STryCatch(tb, _, _, cb, fb, _):
+					collectMissingAnonInStmts(tb, definedNames);
+					collectMissingAnonInStmts(cb, definedNames);
+					if (fb != null) collectMissingAnonInStmts(fb, definedNames);
+				case SExt(DSLateVar(_, _, init)):
+					if (init != null) collectMissingAnonInExpr(init, definedNames);
+				case SExt(DSSwitchPattern(subj, arms, defArm)):
+					collectMissingAnonInExpr(subj, definedNames);
+					for (a in arms) {
+						if (a.guard != null) collectMissingAnonInExpr(a.guard, definedNames);
+						collectMissingAnonInStmts(a.body, definedNames);
+					}
+					if (defArm != null) collectMissingAnonInStmts(defArm, definedNames);
+				case _:
+			}
+		}
+	}
+
+	static function buildAnonAliasesFromFiles(files:Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>):Void {
+		anonAliases = new Map<String, String>();
+		var definedNames = new Map<String, Bool>();
+		for (entry in structFieldTypes) {
+			definedNames.set(entry.name, true);
+		}
+		for (file in files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(c):
+						for (f in c.fields) if (f.init != null) collectMissingAnonInExpr(f.init, definedNames);
+						for (m in c.methods) collectMissingAnonInStmts(m.body, definedNames);
+						for (m in c.staticMethods) collectMissingAnonInStmts(m.body, definedNames);
+					case DFunc(fn):
+						collectMissingAnonInStmts(fn.body, definedNames);
+					case DConst(f):
+						if (f.init != null) collectMissingAnonInExpr(f.init, definedNames);
+					case _:
+				}
+			}
+		}
+		// Map defined AnonStruct_* classes to matching real classes (extra fields must be nullable).
+		for (entry in structFieldTypes) {
+			if (!StringTools.startsWith(entry.name, "AnonStruct_")) continue;
+			if (anonAliases.exists(entry.name)) continue;
+			var match = findBestRealClassForFields(entry.fields, true);
+			if (match != null) {
+				anonAliases.set(entry.name, match);
+			}
+		}
+		// Deduplicate remaining defined AnonStruct_* classes whose normalized field signatures match.
+		var sigToName = new Map<String, String>();
+		for (entry in structFieldTypes) {
+			if (!StringTools.startsWith(entry.name, "AnonStruct_")) continue;
+			if (anonAliases.exists(entry.name)) continue;
+			var parts = new Array<String>();
+			for (i in 0...entry.fields.length) {
+				var normTy = rewriteAliasType(entry.types[i]);
+				parts.push(entry.fields[i] + ":" + brbr.targets.dart.ast.DartPrinterType.printType(normTy));
+			}
+			parts.sort(function(a, b) return a < b ? -1 : (a > b ? 1 : 0));
+			var sig = parts.join("|");
+			if (sigToName.exists(sig)) {
+				var canonical = sigToName.get(sig);
+				if (canonical != null && canonical != entry.name) {
+					anonAliases.set(entry.name, canonical);
+				}
+			} else {
+				sigToName.set(sig, entry.name);
+			}
+		}
 	}
 
 	public static function run(
@@ -300,7 +555,7 @@ class DartAstPasses {
 		}
 		return {
 			name: field.name,
-			ty: field.ty,
+			ty: rewriteAliasType(field.ty),
 			visibility: field.visibility,
 			mutability: outMutability,
 			isStatic: field.isStatic,
@@ -312,20 +567,24 @@ class DartAstPasses {
 	static function transformFunc(
 		fn:TFunc<DartStmtExt, DartExprExt, DartTyExt>
 	):TFunc<DartStmtExt, DartExprExt, DartTyExt> {
+		var outParams:Array<TParam<DartTyExt>> = [for (p in fn.params) {name: p.name, label: p.label, ty: rewriteAliasType(p.ty), isMutable: p.isMutable, isOptional: p.isOptional, isInout: p.isInout, span: p.span, defaultExpr: p.defaultExpr}];
 		var outBody:Null<Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>> = null;
 		if (fn.body != null) {
 			var scope = new Array<LocalBinding>();
-			for (param in fn.params) {
-				scope.push({name: param.name, assigned: false});
+			for (param in outParams) {
+				scope.push({name: param.name, assigned: false, nullable: isNullableDartTy(param.ty)});
 			}
-			outBody = transformBlock(propagateCoalescedNullableParams(fn.params, fn.body), scope);
+			outBody = transformBlock(propagateCoalescedNullableParams(outParams, fn.body), scope);
+			if (fn.retType != null && isNonVoidExprTy(fn.retType)) {
+				outBody = fixNullTailReturnsInStmts(outBody);
+			}
 		}
 		return {
 			name: fn.name,
 			visibility: fn.visibility,
 			typeParams: fn.typeParams,
-			params: fn.params,
-			retType: fn.retType,
+			params: outParams,
+			retType: fn.retType != null ? rewriteAliasType(fn.retType) : null,
 			body: outBody,
 			isStatic: fn.isStatic,
 			isAsync: fn.isAsync,
@@ -382,16 +641,84 @@ class DartAstPasses {
 							rj++;
 						}
 					}
+					if (outInit != null && ty != null) {
+						switch [ty, outInit.kind] {
+							case [TTyArray(TTyNamed(_, elemName, _), _), EArrayLit(elems)]:
+								var fixedElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+								var changed = false;
+								for (el in elems) {
+									switch (el.kind) {
+										case ERecordLit(rn, rfields)
+											if (rn != null && rn != elemName && StringTools.startsWith(rn, "AnonStruct_") && StringTools.startsWith(elemName, "AnonStruct_")):
+											fixedElems.push(CoreAst.mkExpr(ERecordLit(elemName, rfields), TTyNamed(elemName, elemName, []), el.span));
+											changed = true;
+										case _:
+											fixedElems.push(el);
+									}
+								}
+								if (changed) {
+									outInit = CoreAst.mkExpr(EArrayLit(fixedElems), outInit.ty, outInit.span);
+								}
+							case [TTyFn(_, retTy), ELambda(lParams, lRet, TLBBlock(lStmts))] if (isNonVoidExprTy(retTy)):
+								var fixedLambdaBody = fixNullTailReturnsInStmts(lStmts);
+								outInit = CoreAst.mkExpr(ELambda(lParams, lRet, TLBBlock(fixedLambdaBody)), outInit.ty, outInit.span);
+							case [TTyExt(DTFunction(_, _, retTy)), ELambda(lParams, lRet, TLBBlock(lStmts))] if (isNonVoidExprTy(retTy)):
+								var fixedLambdaBody = fixNullTailReturnsInStmts(lStmts);
+								outInit = CoreAst.mkExpr(ELambda(lParams, lRet, TLBBlock(fixedLambdaBody)), outInit.ty, outInit.span);
+							case [_, EBlockExpr(bstmts, btail)]:
+								var tyStr = brbr.targets.dart.ast.DartPrinterType.printType(ty);
+								if (tyStr != "void" && tyStr != "dynamic" && tyStr != "Object?" && tyStr != "Object") {
+									var nextB = replaceBareReturnsInStmts(bstmts);
+									if (!isNullableDartTy(ty)) {
+										nextB = fixNullTailReturnsInStmts(nextB);
+									}
+									if (btail == null && !isNullableDartTy(ty) && !blockAlwaysExits(nextB)) {
+										nextB.push(mkStateErrorThrow("unreachable", outInit.span));
+									}
+									outInit = CoreAst.mkExpr(EBlockExpr(nextB, btail), outInit.ty, outInit.span);
+								}
+							case _:
+						}
+					}
 					if (outInit != null) {
 						addAssertedNonNullNames(outInit, promoted);
 					}
 					removeName(promoted, effName);
 					binding = {name: effName, assigned: false, nullable: ty != null && isNullableDartTy(ty)};
 					scope.push(binding);
-					SLocal(effName, ty, mutability, outInit, span);
+					SLocal(effName, ty != null ? rewriteAliasType(ty) : null, mutability, outInit, span);
 				case SAssign(target, op, value, span):
-					var outTarget = transformExpr(target, scope, promoted);
+					var outTarget = transformExpr(target, scope, promoted, true);
 					var outValue = transformExpr(value, scope, promoted);
+					if (op == null) {
+						switch (outValue.kind) {
+							case ELambda(lParams, lRet, TLBBlock(lStmts)):
+								var fnRet = switch (outTarget.ty) {
+									case TTyFn(_, r): r;
+									case TTyExt(DTFunction(_, _, r)): r;
+									case _: lRet;
+								};
+								if (fnRet != null && isNonVoidExprTy(fnRet)) {
+									outValue = CoreAst.mkExpr(ELambda(lParams, lRet, TLBBlock(fixNullTailReturnsInStmts(lStmts))), outValue.ty, outValue.span);
+								}
+							case _:
+						}
+					}
+					if (op == null) {
+						switch [outTarget.kind, outValue.kind] {
+							case [EIndex(recv, _), ERecordLit(rn, rfields)]
+								if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+								var valTargetName:Null<String> = switch (recv.ty) {
+									case TTyNamed(_, "Map", [_, TTyNamed(_, tn, _)]): tn;
+									case TTyNullable(TTyNamed(_, "Map", [_, TTyNamed(_, tn, _)])): tn;
+									case _: null;
+								};
+								if (valTargetName != null && valTargetName != rn && !StringTools.startsWith(valTargetName, "AnonStruct_")) {
+									outValue = CoreAst.mkExpr(ERecordLit(valTargetName, rfields), TTyNamed(valTargetName, valTargetName, []), outValue.span);
+								}
+							case _:
+						}
+					}
 					markAssignedTarget(outTarget, scope);
 					switch (outTarget.kind) {
 						case EIdent(tname):
@@ -406,11 +733,58 @@ class DartAstPasses {
 					addAssertedNonNullNames(outValue, promoted);
 					SAssign(outTarget, op, outValue, span);
 				case SExpr(expr, span):
-					var outExpr = transformExpr(expr, scope, promoted);
-					addAssertedNonNullNames(outExpr, promoted);
-					SExpr(outExpr, span);
+					switch (expr.kind) {
+						case EBlockExpr(innerStmts, null) if (innerStmts.length == 1):
+							switch (innerStmts[0]) {
+								case SAssign(t, op, v, asp):
+									var outT = transformExpr(t, scope, promoted, true);
+									var outV = transformExpr(v, scope, promoted);
+									if (op == null) {
+										switch [outT.kind, outV.kind] {
+											case [EIndex(recv, _), ERecordLit(rn, rfields)]
+												if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+												var valTargetName:Null<String> = switch (recv.ty) {
+													case TTyNamed(_, "Map", [_, TTyNamed(_, tn, _)]): tn;
+													case TTyNullable(TTyNamed(_, "Map", [_, TTyNamed(_, tn, _)])): tn;
+													case _: null;
+												};
+												if (valTargetName != null && valTargetName != rn && !StringTools.startsWith(valTargetName, "AnonStruct_")) {
+													outV = CoreAst.mkExpr(ERecordLit(valTargetName, rfields), TTyNamed(valTargetName, valTargetName, []), outV.span);
+												}
+											case _:
+										}
+									}
+									markAssignedTarget(outT, scope);
+									addAssertedNonNullNames(outT, promoted);
+									addAssertedNonNullNames(outV, promoted);
+									SAssign(outT, op, outV, asp);
+								case _:
+									var outExpr = transformExpr(expr, scope, promoted);
+									addAssertedNonNullNames(outExpr, promoted);
+									SExpr(outExpr, span);
+							}
+						case _:
+							var outExpr = transformExpr(expr, scope, promoted);
+							addAssertedNonNullNames(outExpr, promoted);
+							SExpr(outExpr, span);
+					}
 				case SIf(cond, thenBranch, elseBranch, span):
 					var outCond = transformExpr(cond, scope, promoted);
+					var condIsNullableBool = switch (outCond.ty) {
+						case TTyNullable(TTyScalar(TSBool)): true;
+						case _: isStructFieldNullable(outCond);
+					};
+					if (condIsNullableBool) {
+						switch (outCond.kind) {
+							case EBinary(TBEq | TBNotEq, _, _) | EExt(DENullAssert(_)):
+							case _:
+								outCond = CoreAst.mkExpr(
+									EBinary(TBEq, outCond, CoreAst.mkExpr(ELit(TLBool(true)), TTyScalar(TSBool), outCond.span)),
+									TTyScalar(TSBool),
+									outCond.span
+								);
+						}
+					}
 					var thenPromoted = promoted.copy();
 					addAssertedNonNullNames(outCond, thenPromoted);
 					addNonNullGuards(outCond, thenPromoted);
@@ -604,7 +978,8 @@ class DartAstPasses {
 	static function transformExpr(
 		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		scope:Array<LocalBinding>,
-		?nonNullVars:Null<Array<String>>
+		?nonNullVars:Null<Array<String>>,
+		suppressNullAssert:Bool = false
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var promoted = nonNullVars != null ? nonNullVars : new Array<String>();
 		var nextKind = switch (expr.kind) {
@@ -615,24 +990,18 @@ class DartAstPasses {
 			case EQualifiedIdent(qualifier, name):
 				EQualifiedIdent(qualifier, name);
 			case EField(recv, name):
-				EField(transformExpr(recv, scope, promoted), name);
+				var outRecv = transformExpr(recv, scope, promoted);
+				var rk = nullableExprKey(recv);
+				if (rk != null && promoted.indexOf(rk) >= 0) {
+					switch (outRecv.kind) {
+						case EIndex(_, _):
+							outRecv = CoreAst.mkExpr(EExt(DENullAssert(outRecv)), outRecv.ty, outRecv.span);
+						case _:
+					}
+				}
+				EField(outRecv, name);
 			case EIndex(recv, index):
 				EIndex(transformExpr(recv, scope, promoted), transformExpr(index, scope, promoted));
-			case EBlockExpr(stmts, tail) if (stmts.length == 1 && tail != null):
-				switch ([stmts[0], tail.kind]) {
-					case [SLocal(lName, _, _, init, _), EIdent(rName)] if (lName == "this_" && rName == "this_" && init != null):
-						var outInit = transformExpr(init, scope, promoted);
-						switch (outInit.kind) {
-							case EField(_, "value"): outInit.kind;
-							case _: EField(outInit, "value");
-						}
-					case _:
-						var saved = scope.length;
-						var outStmts = transformBlock(stmts, scope, promoted);
-						var outTail = transformExpr(tail, scope, promoted);
-						scope.resize(saved);
-						EBlockExpr(outStmts, outTail);
-				}
 			case ECall(target, args):
 				var outTarget = switch (target) {
 					case TCTFreeFunc(name, moduleName):
@@ -654,10 +1023,10 @@ class DartAstPasses {
 					outArgs.push(outArg);
 				}
 				switch (outTarget) {
-					case TCTStaticMethod("runtime", "BoringOk") if (outArgs.length == 1):
+					case TCTStaticMethod(_, "Ok") | TCTStaticMethod("runtime", "BoringOk") if (outArgs.length == 1):
 						switch [expr.ty, outArgs[0].kind] {
 							case [TTyNamed(_, local, targs), ERecordLit(rn, rfields)]
-								if ((local == "BoringResult" || local == "Result") && targs.length == 2 && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+								if ((local == "BoringResult" || local == "Result" || local == "BirResult") && targs.length == 2 && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
 								switch (targs[0]) {
 									case TTyNamed(_, okName, _) if (okName != rn):
 										outArgs[0] = CoreAst.mkExpr(ERecordLit(okName, rfields), targs[0], outArgs[0].span);
@@ -697,10 +1066,14 @@ class DartAstPasses {
 				addNullGuards(outLeft, rightPromoted);
 				EBinary(TBBoolOr, outLeft, transformExpr(right, scope, rightPromoted));
 			case EBinary(op, left, right):
-				var outLeft = transformExpr(left, scope, promoted);
+				var isNullCmp = (op == TBEq || op == TBNotEq) && (switch [left.kind, right.kind] {
+					case [_, ELit(TLNull)] | [ELit(TLNull), _]: true;
+					case _: false;
+				});
+				var outLeft = transformExpr(left, scope, promoted, isNullCmp);
 				var rightPromoted = promoted.copy();
 				addAssertedNonNullNames(outLeft, rightPromoted);
-				EBinary(op, outLeft, transformExpr(right, scope, rightPromoted));
+				EBinary(op, outLeft, transformExpr(right, scope, rightPromoted, isNullCmp));
 			case EArrayLit(elems):
 				var outElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
 				for (elem in elems) {
@@ -714,11 +1087,35 @@ class DartAstPasses {
 				}
 				ETupleLit(outElems);
 			case ERecordLit(typeName, fields):
+				var resolvedTypeName = typeName != null ? resolveAliasName(typeName) : null;
 				var outFields = new Array<{name:String, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}>();
 				for (field in fields) {
 					var val = transformExpr(field.value, scope, promoted);
-					if (typeName != null) {
-						var declaredTy = lookupStructFieldType(typeName, field.name);
+					if (resolvedTypeName != null) {
+						var declaredTy = lookupStructFieldType(resolvedTypeName, field.name);
+						if (declaredTy != null) {
+							switch [declaredTy, val.kind] {
+								case [TTyArray(_, _), EArrayLit(elems)] if (elems.length == 0):
+									val = CoreAst.mkExpr(EArrayLit([]), rewriteAliasType(declaredTy), val.span);
+								case [TTyFloat(_, _), _] | [TTyNullable(TTyFloat(_, _)), _]:
+									var valIsInt = switch (val.ty) {
+										case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+										case _: false;
+									};
+									if (valIsInt) {
+										var targetFloat = switch (declaredTy) {
+											case TTyNullable(inner): inner;
+											case _: declaredTy;
+										};
+										val = CoreAst.mkExpr(
+											ECall(TCTMethod(val, "toDouble"), []),
+											targetFloat,
+											val.span
+										);
+									}
+								case _:
+							}
+						}
 						var valIsNullable = isNullableDartTy(val.ty) || switch (val.kind) {
 							case EIdent(nm):
 								var found = false;
@@ -748,7 +1145,7 @@ class DartAstPasses {
 						value: val
 					});
 				}
-				ERecordLit(typeName, outFields);
+				ERecordLit(resolvedTypeName, outFields);
 			case ECond(cond, thenExpr, elseExpr):
 				var outCond = transformExpr(cond, scope, promoted);
 				var folded:Null<TExprKind<DartStmtExt, DartExprExt, DartTyExt>> = switch (outCond.kind) {
@@ -794,15 +1191,49 @@ class DartAstPasses {
 				popScopeTo(scope, saved);
 				ELambda(params, retType, outBody);
 			case EBlockExpr(stmts, tail):
-				var saved = scope.length;
-				var outStmts = transformBlock(stmts, scope, promoted);
-				var outTail = tail != null ? transformExpr(tail, scope, promoted) : null;
-				popScopeTo(scope, saved);
-				EBlockExpr(outStmts, outTail);
+				var unwrappedThis:Null<TExprKind<DartStmtExt, DartExprExt, DartTyExt>> = null;
+				if (stmts.length == 1 && tail != null) {
+					switch ([stmts[0], tail.kind]) {
+						case [SLocal(lName, _, _, init, _), EIdent(rName)] if (lName == "this_" && rName == "this_" && init != null):
+							var outInit = transformExpr(init, scope, promoted);
+							unwrappedThis = switch (outInit.kind) {
+								case EField(_, "value"): outInit.kind;
+								case _: EField(outInit, "value");
+							};
+						case _:
+					}
+				}
+				if (unwrappedThis != null) {
+					unwrappedThis;
+				} else {
+					var saved = scope.length;
+					var outStmts = transformBlock(stmts, scope, promoted);
+					var outTail = tail != null ? transformExpr(tail, scope, promoted) : null;
+					var capNames = new Array<String>();
+					for (pn in promoted) {
+						if (pn.indexOf(".") < 0 && pn.indexOf("[") < 0 && isNullableLocal(pn, scope)) {
+							capNames.push(pn);
+						}
+					}
+					if (capNames.length > 0) {
+						outStmts = assertCapturedInStmts(outStmts, capNames);
+						if (outTail != null) {
+							outTail = assertCapturedInExpr(outTail, capNames, false);
+						}
+					}
+					if (expr.ty != null && isNonVoidExprTy(expr.ty)) {
+						outStmts = replaceBareReturnsInStmts(outStmts);
+						if (outTail == null && !blockAlwaysExits(outStmts)) {
+							outStmts.push(mkStateErrorThrow("unreachable", expr.span));
+						}
+					}
+					popScopeTo(scope, saved);
+					EBlockExpr(outStmts, outTail);
+				}
 			case EExt(ext):
 				switch (ext) {
 					case DENullAssert(inner):
-						var outInner = transformExpr(inner, scope, promoted);
+						var outInner = transformExpr(inner, scope, promoted, true);
 						switch (outInner.kind) {
 							case EIdent(name) if (promoted.indexOf(name) >= 0 || isKnownNonNullLocal(name, scope)):
 								outInner.kind;
@@ -825,7 +1256,7 @@ class DartAstPasses {
 								EExt(DEIfNull(outLeft, outRight));
 						}
 					case DEConditionalAccess(recv, member):
-						var outRecv = transformExpr(recv, scope, promoted);
+						var outRecv = transformExpr(recv, scope, promoted, true);
 						switch (outRecv.kind) {
 							case EIdent(name) if (promoted.indexOf(name) >= 0):
 								EField(outRecv, member);
@@ -836,11 +1267,27 @@ class DartAstPasses {
 						EExt(transformExprExt(ext, scope, promoted));
 				}
 		};
-		return {
+		var outTy = expr.ty != null ? rewriteAliasType(expr.ty) : null;
+		var outExpr:TExpr<DartStmtExt, DartExprExt, DartTyExt> = {
 			kind: nextKind,
-			ty: expr.ty,
+			ty: outTy,
 			span: expr.span
 		};
+		if (!suppressNullAssert) {
+			switch (nextKind) {
+				case EField(_, _):
+					var ek = nullableExprKey(outExpr);
+					if (ek != null && promoted.indexOf(ek) >= 0) {
+						outExpr = {
+							kind: EExt(DENullAssert(outExpr)),
+							ty: outTy,
+							span: expr.span
+						};
+					}
+				case _:
+			}
+		}
+		return outExpr;
 	}
 
 	static function nameInScope(name:String, scope:Array<LocalBinding>):Bool {
@@ -949,6 +1396,234 @@ class DartAstPasses {
 			i--;
 		}
 		return false;
+	}
+
+	static function isNonVoidExprTy(ty:TType<DartTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSUnit) | TTyNullable(_): false;
+			case _: true;
+		};
+	}
+
+	static function mkStateErrorThrow(msg:String, span:bir.IrAst.IrSpan):TStmt<DartStmtExt, DartExprExt, DartTyExt> {
+		var msgExpr = CoreAst.mkExpr(ELit(TLString(msg)), TTyScalar(TSString), span);
+		var errExpr = CoreAst.mkExpr(
+			ECall(TCTNew("StateError", []), [msgExpr]),
+			TTyNamed("StateError", "StateError", []),
+			span
+		);
+		return SThrow(errExpr, span);
+	}
+
+	static function fixNullTailReturnsInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SReturn(val, sp) if (val != null):
+					switch (val.kind) {
+						case EBlockExpr(bstmts, btail):
+							var isTailNull = btail != null && btail.kind.match(ELit(TLNull));
+							var isLastReturnNull = btail == null && bstmts.length > 0 && switch (bstmts[bstmts.length - 1]) {
+								case SReturn(rv, _) if (rv != null && rv.kind.match(ELit(TLNull))): true;
+								case _: false;
+							};
+							if (isTailNull || isLastReturnNull) {
+								var newB = isLastReturnNull ? bstmts.slice(0, bstmts.length - 1) : bstmts.copy();
+								if (newB.length > 0) {
+									switch (newB[newB.length - 1]) {
+										case SIf(ic, itb, ieb, isp) if (itb.length > 0):
+											var nt = itb.copy();
+											switch (nt[nt.length - 1]) {
+												case SExpr(e, esp):
+													nt[nt.length - 1] = SReturn(e, esp);
+													newB[newB.length - 1] = SIf(ic, nt, ieb, isp);
+												case _:
+											}
+										case _:
+									}
+								}
+								if (!blockAlwaysExits(newB)) {
+									newB.push(mkStateErrorThrow("unreachable", val.span));
+								}
+								SReturn(CoreAst.mkExpr(EBlockExpr(newB, null), val.ty, val.span), sp);
+							} else {
+								st;
+							}
+						case _:
+							st;
+					}
+				case SIf(c, tb, eb, sp):
+					SIf(c, fixNullTailReturnsInStmts(tb), eb != null ? fixNullTailReturnsInStmts(eb) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, fixNullTailReturnsInStmts(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(fixNullTailReturnsInStmts(b), c, sp);
+				case SForIter(n, it, b, sp):
+					SForIter(n, it, fixNullTailReturnsInStmts(b), sp);
+				case SForRange(n, st2, en, inc, b, sp):
+					SForRange(n, st2, en, inc, fixNullTailReturnsInStmts(b), sp);
+				case SBlock(b, sp):
+					SBlock(fixNullTailReturnsInStmts(b), sp);
+				case STryCatch(tb, cv, ct, cb, fb, sp):
+					STryCatch(fixNullTailReturnsInStmts(tb), cv, ct, fixNullTailReturnsInStmts(cb), fb != null ? fixNullTailReturnsInStmts(fb) : null, sp);
+				case SSwitch(subj, arms, def, sp):
+					var outArms = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: fixNullTailReturnsInStmts(a.body)}];
+					SSwitch(subj, outArms, def != null ? fixNullTailReturnsInStmts(def) : null, sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var outArms = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: fixNullTailReturnsInStmts(a.body)}];
+					SExt(DSSwitchPattern(subj, outArms, def != null ? fixNullTailReturnsInStmts(def) : null));
+				case _:
+					st;
+			});
+		}
+		return out;
+	}
+
+	static function replaceBareReturnsInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			out.push(switch (st) {
+				case SReturn(null, sp):
+					mkStateErrorThrow("early return in typed block", sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, replaceBareReturnsInStmts(tb), eb != null ? replaceBareReturnsInStmts(eb) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, replaceBareReturnsInStmts(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(replaceBareReturnsInStmts(b), c, sp);
+				case SForIter(n, it, b, sp):
+					SForIter(n, it, replaceBareReturnsInStmts(b), sp);
+				case SForRange(n, st, en, inc, b, sp):
+					SForRange(n, st, en, inc, replaceBareReturnsInStmts(b), sp);
+				case SBlock(b, sp):
+					SBlock(replaceBareReturnsInStmts(b), sp);
+				case STryCatch(tb, cv, ct, cb, fb, sp):
+					STryCatch(replaceBareReturnsInStmts(tb), cv, ct, replaceBareReturnsInStmts(cb), fb != null ? replaceBareReturnsInStmts(fb) : null, sp);
+				case SSwitch(subj, arms, def, sp):
+					var outArms = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: replaceBareReturnsInStmts(a.body)}];
+					SSwitch(subj, outArms, def != null ? replaceBareReturnsInStmts(def) : null, sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var outArms = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: replaceBareReturnsInStmts(a.body)}];
+					SExt(DSSwitchPattern(subj, outArms, def != null ? replaceBareReturnsInStmts(def) : null));
+				case _:
+					st;
+			});
+		}
+		return out;
+	}
+
+	static function isNullableLocal(name:String, scope:Array<LocalBinding>):Bool {
+		var i = scope.length - 1;
+		while (i >= 0) {
+			if (scope[i].name == name) {
+				return scope[i].nullable == true;
+			}
+			i--;
+		}
+		return false;
+	}
+
+	static function assertCapturedInExpr(
+		expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		capNames:Array<String>,
+		suppress:Bool
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var nextKind = switch (expr.kind) {
+			case EIdent(name) if (!suppress && capNames.indexOf(name) >= 0):
+				return {
+					kind: EExt(DENullAssert(expr)),
+					ty: expr.ty,
+					span: expr.span
+				};
+			case EField(recv, field):
+				EField(assertCapturedInExpr(recv, capNames, false), field);
+			case EIndex(recv, idx):
+				EIndex(assertCapturedInExpr(recv, capNames, false), assertCapturedInExpr(idx, capNames, false));
+			case EUnary(op, inner):
+				EUnary(op, assertCapturedInExpr(inner, capNames, false));
+			case ECast(inner, ty, ck):
+				ECast(assertCapturedInExpr(inner, capNames, false), ty, ck);
+			case EBinary(op, l, r):
+				var isNullCmp = (op == TBEq || op == TBNotEq) && (switch [l.kind, r.kind] {
+					case [_, ELit(TLNull)] | [ELit(TLNull), _]: true;
+					case _: false;
+				});
+				EBinary(op, assertCapturedInExpr(l, capNames, isNullCmp), assertCapturedInExpr(r, capNames, isNullCmp));
+			case ECond(c, t, e):
+				ECond(assertCapturedInExpr(c, capNames, false), assertCapturedInExpr(t, capNames, false), assertCapturedInExpr(e, capNames, false));
+			case EArrayLit(elems):
+				EArrayLit([for (el in elems) assertCapturedInExpr(el, capNames, false)]);
+			case ETupleLit(elems):
+				ETupleLit([for (el in elems) assertCapturedInExpr(el, capNames, false)]);
+			case ERecordLit(tn, fields):
+				ERecordLit(tn, [for (f in fields) {name: f.name, value: assertCapturedInExpr(f.value, capNames, false)}]);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(assertCapturedInExpr(recv, capNames, false), m);
+					case TCTClosure(callee): TCTClosure(assertCapturedInExpr(callee, capNames, false));
+					case _: target;
+				};
+				ECall(nt, [for (a in args) assertCapturedInExpr(a, capNames, false)]);
+			case EBlockExpr(stmts, tail):
+				EBlockExpr(assertCapturedInStmts(stmts, capNames), tail != null ? assertCapturedInExpr(tail, capNames, false) : null);
+			case EExt(DENullAssert(inner)):
+				EExt(DENullAssert(assertCapturedInExpr(inner, capNames, true)));
+			case EExt(DEIsCheck(inner, t, neg)):
+				EExt(DEIsCheck(assertCapturedInExpr(inner, capNames, true), t, neg));
+			case EExt(DEConditionalAccess(recv, m)):
+				EExt(DEConditionalAccess(assertCapturedInExpr(recv, capNames, true), m));
+			case _:
+				expr.kind;
+		};
+		return {kind: nextKind, ty: expr.ty, span: expr.span};
+	}
+
+	static function assertCapturedInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		capNames:Array<String>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var active = capNames.copy();
+		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		for (st in stmts) {
+			if (active.length == 0) {
+				out.push(st);
+				continue;
+			}
+			out.push(switch (st) {
+				case SLocal(n, ty, m, init, sp):
+					var ni = init != null ? assertCapturedInExpr(init, active, false) : null;
+					removeName(active, n);
+					SLocal(n, ty, m, ni, sp);
+				case SAssign(t, op, v, sp):
+					SAssign(assertCapturedInExpr(t, active, true), op, assertCapturedInExpr(v, active, false), sp);
+				case SExpr(e, sp):
+					SExpr(assertCapturedInExpr(e, active, false), sp);
+				case SReturn(e, sp):
+					SReturn(e != null ? assertCapturedInExpr(e, active, false) : null, sp);
+				case SThrow(e, sp):
+					SThrow(assertCapturedInExpr(e, active, false), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(assertCapturedInExpr(c, active, false), assertCapturedInStmts(tb, active), eb != null ? assertCapturedInStmts(eb, active) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(assertCapturedInExpr(c, active, false), assertCapturedInStmts(b, active), sp);
+				case SBlock(b, sp):
+					SBlock(assertCapturedInStmts(b, active), sp);
+				case SSwitch(subj, arms, defArm, sp):
+					var nArms = [for (a in arms) {
+						pattern: a.pattern,
+						guard: a.guard != null ? assertCapturedInExpr(a.guard, active, false) : null,
+						body: assertCapturedInStmts(a.body, active)
+					}];
+					SSwitch(assertCapturedInExpr(subj, active, false), nArms, defArm != null ? assertCapturedInStmts(defArm, active) : null, sp);
+				case _:
+					st;
+			});
+		}
+		return out;
 	}
 
 	static function isDefinitelyNonNullExpr(
@@ -1127,6 +1802,30 @@ class DartAstPasses {
 		}
 	}
 
+	static function nullableExprKey(expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>):Null<String> {
+		return switch (expr.kind) {
+			case EIdent(name):
+				name;
+			case EField(recv, field):
+				var rk = nullableExprKey(recv);
+				rk != null ? rk + "." + field : null;
+			case EExt(DEConditionalAccess(recv, member)):
+				var rk = nullableExprKey(recv);
+				rk != null ? rk + "." + member : null;
+			case EExt(DENullAssert(inner)):
+				nullableExprKey(inner);
+			case EIndex(recv, idx):
+				var rk = nullableExprKey(recv);
+				var ik = switch (idx.kind) {
+					case ELit(TLInt(n, _)): n;
+					case _: null;
+				};
+				(rk != null && ik != null) ? rk + "[" + ik + "]" : null;
+			case _:
+				null;
+		};
+	}
+
 	static function addNonNullGuards(
 		cond:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		out:Array<String>
@@ -1135,10 +1834,36 @@ class DartAstPasses {
 			case EBinary(TBBoolAnd, l, r):
 				addNonNullGuards(l, out);
 				addNonNullGuards(r, out);
+			case EBinary(TBBoolOr, l, r):
+				var lGuards = new Array<String>();
+				var rGuards = new Array<String>();
+				addNonNullGuards(l, lGuards);
+				addNonNullGuards(r, rGuards);
+				for (g in lGuards) {
+					if (rGuards.indexOf(g) >= 0) addName(out, g);
+				}
 			case EBinary(TBNotEq, l, r):
 				switch [l.kind, r.kind] {
 					case [EIdent(name), ELit(TLNull)] | [ELit(TLNull), EIdent(name)]:
 						addName(out, name);
+					case [EExt(DEConditionalAccess(recv, "index" | "boringIndex")), ELit(TLNull)]
+						| [ELit(TLNull), EExt(DEConditionalAccess(recv, "index" | "boringIndex"))]:
+						var rk = nullableExprKey(recv);
+						if (rk != null) addName(out, rk);
+					case [_, ELit(TLNull)]:
+						var lk = nullableExprKey(l);
+						if (lk != null) addName(out, lk);
+					case [ELit(TLNull), _]:
+						var rk = nullableExprKey(r);
+						if (rk != null) addName(out, rk);
+					case _:
+				}
+			case EBinary(TBEq, l, r):
+				switch [l.kind, r.kind] {
+					case [EExt(DEConditionalAccess(recv, "index" | "boringIndex")), ELit(TLInt(_))]
+						| [ELit(TLInt(_)), EExt(DEConditionalAccess(recv, "index" | "boringIndex"))]:
+						var rk = nullableExprKey(recv);
+						if (rk != null) addName(out, rk);
 					case _:
 				}
 			case _:
@@ -1157,6 +1882,12 @@ class DartAstPasses {
 				switch [l.kind, r.kind] {
 					case [EIdent(name), ELit(TLNull)] | [ELit(TLNull), EIdent(name)]:
 						addName(out, name);
+					case [_, ELit(TLNull)]:
+						var lk = nullableExprKey(l);
+						if (lk != null) addName(out, lk);
+					case [ELit(TLNull), _]:
+						var rk = nullableExprKey(r);
+						if (rk != null) addName(out, rk);
 					case _:
 				}
 			case _:

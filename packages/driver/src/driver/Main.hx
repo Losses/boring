@@ -903,6 +903,7 @@ class Main {
                 deleteTree(scratchDir);
                 if (swiftFailure != null) exit(1);
             case "dart":
+                ensureDartPackageConfig(bundle, generated);
                 final dartBin = resolvePackTool("BORING_PACKAGE_DART", "dart", bundle);
                 final dartArgs = ["analyze", "--no-fatal-warnings", generated];
                 final dartFailure = step(project, bundle, "pack", "package-dart-analyze", dartBin, dartArgs, buildEnv, generated);
@@ -1041,6 +1042,9 @@ class Main {
                 for (file in walkFiles(generated, suffix)) genFiles.push(joinPath(generated, file));
                 for (file in walkFiles(genTests, suffix)) testFiles.push(joinPath(genTests, file));
             }
+            if (bundle.target == "dart") {
+                ensureDartPackageConfig(bundle, generated);
+            }
             final swiftModule = bundle.target == "swift" ? swiftTestImport(project, bundle) : null;
             final systemPackage = bundle.target == "swift" ? swiftSystemPackageDir(bundle, genFiles, testFiles) : null;
             final host = Host.platform();
@@ -1069,6 +1073,121 @@ class Main {
             }
         }
         return failures;
+    }
+
+    /**
+        Writes `.dart_tool/package_config.json` for a generated Dart package
+        that depends on `fixnum` when no package configuration exists yet.
+        Looks up `fixnum` offline from `FIXNUM_DIR`, the pub cache, or the
+        Nix store.
+    **/
+    static function ensureDartPackageConfig(bundle:BundleSpec, generated:String):Void {
+        final pubspecPath = joinPath(generated, "pubspec.yaml");
+        final configPath = joinPath(joinPath(generated, ".dart_tool"), "package_config.json");
+        if (!exists(pubspecPath) || exists(configPath)) {
+            return;
+        }
+        final pubspec = readText(pubspecPath);
+        if (pubspec.indexOf("fixnum") < 0) {
+            return;
+        }
+        final fixnumDir = resolveFixnumDir();
+        if (fixnumDir == null) {
+            return;
+        }
+        var pkgName = bundle.packagePubName != "" ? bundle.packagePubName : (bundle.packageName != "" ? bundle.packageName : bundle.id);
+        for (rawLine in pubspec.split("\n")) {
+            final line = StringTools.trim(rawLine);
+            if (StringTools.startsWith(line, "name:")) {
+                final parsed = StringTools.trim(line.substr(5));
+                if (parsed.length > 0) {
+                    pkgName = parsed;
+                }
+                break;
+            }
+        }
+        final dartToolDir = joinPath(generated, ".dart_tool");
+        makeDirs(dartToolDir);
+        final json = '{\n'
+            + '  "configVersion": 2,\n'
+            + '  "packages": [\n'
+            + '    {\n'
+            + '      "name": "fixnum",\n'
+            + '      "rootUri": "file://' + fixnumDir + '",\n'
+            + '      "packageUri": "lib/",\n'
+            + '      "languageVersion": "3.1"\n'
+            + '    },\n'
+            + '    {\n'
+            + '      "name": "' + pkgName + '",\n'
+            + '      "rootUri": "../",\n'
+            + '      "packageUri": "lib/",\n'
+            + '      "languageVersion": "3.3"\n'
+            + '    }\n'
+            + '  ],\n'
+            + '  "generated": "2026-01-01T00:00:00.000000Z",\n'
+            + '  "generator": "boring-driver",\n'
+            + '  "generatorVersion": "1.0.0"\n'
+            + '}\n';
+        Host.writeText(configPath, json);
+    }
+
+    static function latestDirMatching(parent:String, prefix:String, marker:String):Null<String> {
+        if (!exists(parent) || !Host.isDirectory(parent)) {
+            return null;
+        }
+        final matches:Array<String> = [];
+        for (entry in Host.readDir(parent)) {
+            if (prefix == "" || StringTools.startsWith(entry, prefix)) {
+                final candidate = joinPath(parent, entry);
+                if (Host.isDirectory(candidate) && exists(joinPath(candidate, marker))) {
+                    matches.push(candidate);
+                }
+            }
+        }
+        if (matches.length == 0) {
+            return null;
+        }
+        sortStrings(matches);
+        return matches[matches.length - 1];
+    }
+
+    static function resolveFixnumDir():Null<String> {
+        final configured = Host.env("FIXNUM_DIR");
+        if (configured != null && configured.length > 0 && exists(joinPath(configured, "lib/fixnum.dart"))) {
+            return configured;
+        }
+        final pubCacheRoots:Array<String> = [];
+        final pubCacheEnv = Host.env("PUB_CACHE");
+        if (pubCacheEnv != null && pubCacheEnv.length > 0) {
+            pubCacheRoots.push(pubCacheEnv);
+        }
+        final homeEnv = Host.env("HOME");
+        if (homeEnv != null && homeEnv.length > 0) {
+            pubCacheRoots.push(joinPath(homeEnv, ".pub-cache"));
+        }
+        for (cacheRoot in pubCacheRoots) {
+            final found = latestDirMatching(joinPath(joinPath(cacheRoot, "hosted"), "pub.dev"), "fixnum-", "lib/fixnum.dart");
+            if (found != null) {
+                return found;
+            }
+        }
+        final nixStore = "/nix/store";
+        if (exists(nixStore) && Host.isDirectory(nixStore)) {
+            final matches:Array<String> = [];
+            for (entry in Host.readDir(nixStore)) {
+                if (entry.indexOf("-pub-fixnum-") >= 0) {
+                    final candidate = joinPath(nixStore, entry);
+                    if (Host.isDirectory(candidate) && exists(joinPath(candidate, "lib/fixnum.dart"))) {
+                        matches.push(candidate);
+                    }
+                }
+            }
+            if (matches.length > 0) {
+                sortStrings(matches);
+                return matches[matches.length - 1];
+            }
+        }
+        return null;
     }
 
     /**

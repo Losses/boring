@@ -1000,28 +1000,7 @@ class DartLowerExpr {
 		?view:IrView
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
 		var dTy = lowerType(ty);
-		var targetFields:Null<Array<{name:String, ty:IrType}>> = null;
-		var curTy:Null<IrType> = ty;
-		var guard = 0;
-		while (curTy != null && targetFields == null && guard < 8) {
-			guard = guard + 1;
-			switch (curTy) {
-				case TNull(inner) | TTypeRef(inner):
-					curTy = inner;
-				case TTypedef(_, _, _, target):
-					curTy = target;
-				case TAnon(_, afs):
-					targetFields = [for (af in afs) {name: af.name, ty: af.ty}];
-				case TClass(fn, _) if (view != null):
-					var cls = view.getClass(fn);
-					if (cls != null) {
-						targetFields = [for (cf in cls.fields) {name: cf.name, ty: cf.ty}];
-					}
-					curTy = null;
-				case _:
-					curTy = null;
-			}
-		}
+		var targetFields = lookupObjectTargetFields(ty, view);
 		var out:Array<{name:String, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}> = [];
 		var i = 0;
 		while (i < fields.length) {
@@ -1031,11 +1010,7 @@ class DartLowerExpr {
 				for (tf in targetFields) {
 					if (tf.name == f.name) {
 						var expTy = lowerType(tf.ty);
-						switch [expTy, fv.kind] {
-							case [TTyNamed(_, expName, _), ERecordLit(rn, rfields)] if (!StringTools.startsWith(expName, "AnonStruct_") && rn != null && StringTools.startsWith(rn, "AnonStruct_")):
-								fv = CoreAst.mkExpr(ERecordLit(expName, rfields), expTy, fv.span);
-							case _:
-						}
+						fv = rewriteAnonStructArgExpr(fv, expTy, tf.ty, lowerType, view);
 						break;
 					}
 				}
@@ -1100,7 +1075,12 @@ class DartLowerExpr {
 										}
 									case _:
 								}
-								return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(fieldName), ctorTyArgs), []), dTy, span);
+								var escapedField = escapeDartIdent(fieldName);
+								var collPrefix = DartImports.qualifyTypeMemberIfColliding(ownerName, escapedField, view);
+								if (collPrefix != null) {
+									return CoreAst.mkExpr(ECall(TCTStaticMethod(collPrefix, escapedField), []), dTy, span);
+								}
+								return CoreAst.mkExpr(ECall(TCTNew(escapedField, ctorTyArgs), []), dTy, span);
 							}
 						}
 					}
@@ -1108,6 +1088,10 @@ class DartLowerExpr {
 				if (view.getAbstract(ownerName) != null) {
 					resolvedOwner = resolvedOwner + "_Impl_";
 				}
+			}
+			var ownerPrefix = DartImports.qualifyTypeMemberIfColliding(ownerName, resolvedOwner, view);
+			if (ownerPrefix != null) {
+				return CoreAst.mkExpr(EExt(DEPrefixedRef(ownerPrefix + "." + resolvedOwner, escapeDartIdent(fieldName))), dTy, span);
 			}
 			return CoreAst.mkExpr(EExt(DEPrefixedRef(resolvedOwner, escapeDartIdent(fieldName))), dTy, span);
 		}
@@ -1180,6 +1164,10 @@ class DartLowerExpr {
 		}
 		if (classFullName == "haxe.ds.StringMap" || classFullName == "StringMap") {
 			var mapTypeArgs = dTypeArgs.length == 1 ? [CoreAst.stringType(), dTypeArgs[0]] : dTypeArgs;
+			return CoreAst.mkExpr(ECall(TCTNew("Map", mapTypeArgs), dArgs), dTy, span);
+		}
+		if (classFullName == "haxe.ds.IntMap" || classFullName == "IntMap") {
+			var mapTypeArgs = dTypeArgs.length == 1 ? [CoreAst.int32Type(), dTypeArgs[0]] : dTypeArgs;
 			return CoreAst.mkExpr(ECall(TCTNew("Map", mapTypeArgs), dArgs), dTy, span);
 		}
 		if (classFullName == "haxe.ds.HashMap" || classFullName == "std.HashMap" || classFullName == "HashMap") {
@@ -1429,7 +1417,36 @@ class DartLowerExpr {
 				if (constIdx != null) {
 					CoreAst.mkExpr(ELit(TLInt(Std.string(constIdx), 32, true)), CoreAst.int32Type(), expr.span);
 				} else {
-					CoreAst.mkExpr(EField(lExpr(inner), "index"), CoreAst.int32Type(), expr.span);
+					var idxField = "index";
+					if (callbacks.view != null && inner.ty != null) {
+						var enumFull = switch (inner.ty) {
+							case TEnum(fullName, _): fullName;
+							case _: null;
+						};
+						if (enumFull != null) {
+							var en = callbacks.view.getEnum(enumFull);
+							if (en != null) {
+								for (ct in en.ctors) {
+									for (arg in ct.args) {
+										if (arg.name == "index") {
+											idxField = "boringIndex";
+											break;
+										}
+									}
+									if (idxField == "boringIndex") {
+										break;
+									}
+								}
+							}
+						}
+					}
+					var loweredInner = lExpr(inner);
+					switch (loweredInner.ty) {
+						case TTyNullable(_):
+							CoreAst.mkExpr(EExt(DEConditionalAccess(loweredInner, idxField)), CoreAst.nullableType(CoreAst.int32Type()), expr.span);
+						case _:
+							CoreAst.mkExpr(EField(loweredInner, idxField), CoreAst.int32Type(), expr.span);
+					}
 				}
 			case EEnumParameter(inner, enumName, ctorName, paramIndex):
 				var isRes = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
@@ -1508,7 +1525,27 @@ class DartLowerExpr {
 			};
 		}
 		if (isSealedEnum != null && isSealedEnum(typeName)) {
-			return CoreAst.mkExpr(ECall(TCTNew(escapeDartIdent(methodName), []), dArgs), dTy, span);
+			if (view != null) {
+				var enumDecl = view.getEnum(typeName);
+				if (enumDecl != null) {
+					for (ct in enumDecl.ctors) {
+						if (ct.name == methodName) {
+							var pTys:Array<IrType> = [];
+							for (ca in ct.args) {
+								pTys.push(ca.ty);
+							}
+							dArgs = rewriteCallArgAnonStructs(dArgs, pTys, lowerType, view);
+							break;
+						}
+					}
+				}
+			}
+			var escapedMethod = escapeDartIdent(methodName);
+			var collPrefix = DartImports.qualifyTypeMemberIfColliding(typeName, escapedMethod, view);
+			if (collPrefix != null) {
+				return CoreAst.mkExpr(ECall(TCTStaticMethod(collPrefix, escapedMethod), dArgs), dTy, span);
+			}
+			return CoreAst.mkExpr(ECall(TCTNew(escapedMethod, []), dArgs), dTy, span);
 		}
 		if (typeName == "Math" || typeName == "std.Math") {
 			return lowerMathCall(methodName, dArgs, dTy, span);
@@ -1611,6 +1648,20 @@ class DartLowerExpr {
 		if (view != null && typeName != "" && isClassStatic) {
 			var ownerCls = view.getClass(typeName);
 			if (ownerCls != null) {
+				for (sf in ownerCls.statics) {
+					if (sf.name == methodName) {
+						switch (sf.kind) {
+							case IFKMethod(f):
+								var pTys:Array<IrType> = [];
+								for (fa in f.args) {
+									pTys.push(fa.ty);
+								}
+								dArgs = rewriteCallArgAnonStructs(dArgs, pTys, lowerType, view);
+							case _:
+						}
+						break;
+					}
+				}
 				var inferredTArgs = inferGenericStaticFnCallTypeArgs(ownerCls, methodName, dArgs, dTy, lowerType);
 				if (inferredTArgs.length > 0) {
 					return CoreAst.mkExpr(
@@ -1622,6 +1673,142 @@ class DartLowerExpr {
 			}
 		}
 		return CoreAst.mkExpr(ECall(TCTStaticMethod(resolvedOwner, escapedMethod), dArgs), dTy, span);
+	}
+
+	static function lookupObjectTargetFields(
+		ty:Null<IrType>,
+		view:Null<IrView>
+	):Null<Array<{name:String, ty:IrType}>> {
+		var curTy:Null<IrType> = ty;
+		var guard = 0;
+		while (curTy != null && guard < 8) {
+			guard = guard + 1;
+			switch (curTy) {
+				case TNull(inner) | TTypeRef(inner):
+					curTy = inner;
+				case TTypedef(_, _, _, target):
+					curTy = target;
+				case TAnon(_, afs):
+					return [for (af in afs) {name: af.name, ty: af.ty}];
+				case TClass(fn, _) if (view != null):
+					var cls = view.getClass(fn);
+					if (cls != null) {
+						return [for (cf in cls.fields) {name: cf.name, ty: cf.ty}];
+					}
+					curTy = null;
+				case _:
+					curTy = null;
+			}
+		}
+		return null;
+	}
+
+	static function lookupArrayElemIrType(ty:Null<IrType>):Null<IrType> {
+		var curTy:Null<IrType> = ty;
+		var guard = 0;
+		while (curTy != null && guard < 8) {
+			guard = guard + 1;
+			switch (curTy) {
+				case TNull(inner) | TTypeRef(inner):
+					curTy = inner;
+				case TTypedef(_, _, _, target):
+					curTy = target;
+				case TClass("Array", params) if (params.length == 1):
+					return params[0];
+				case TClass("List", params) if (params.length == 1):
+					return params[0];
+				case _:
+					curTy = null;
+			}
+		}
+		return null;
+	}
+
+	static function rewriteAnonStructArgExpr(
+		arg:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		expTy:TType<DartTyExt>,
+		?expIrTy:IrType,
+		?lowerType:Null<IrType>->TType<DartTyExt>,
+		?view:Null<IrView>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var isNullable = switch (expTy) {
+			case TTyNullable(_): true;
+			case _: false;
+		};
+		var innerTy = switch (expTy) {
+			case TTyNullable(t): t;
+			case _: expTy;
+		};
+		var outTy = isNullable ? expTy : innerTy;
+		return switch [innerTy, arg.kind] {
+			case [TTyNamed(_, expName, _), ERecordLit(rn, rfields)] if (rn != null):
+				var targetName = (!StringTools.startsWith(expName, "AnonStruct_") && StringTools.startsWith(rn, "AnonStruct_"))
+					? expName
+					: rn;
+				var changed = targetName != rn;
+				var newFields = rfields;
+				if (expIrTy != null && lowerType != null && view != null) {
+					var targetFields = lookupObjectTargetFields(expIrTy, view);
+					if (targetFields != null) {
+						var updated:Array<{name:String, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}> = [];
+						for (rf in rfields) {
+							var rv = rf.value;
+							for (tf in targetFields) {
+								if (escapeDartIdent(tf.name) == rf.name) {
+									var fExpTy = lowerType(tf.ty);
+									var nextRv = rewriteAnonStructArgExpr(rv, fExpTy, tf.ty, lowerType, view);
+									if (nextRv != rv) {
+										changed = true;
+										rv = nextRv;
+									}
+									break;
+								}
+							}
+							updated.push({name: rf.name, value: rv});
+						}
+						if (changed) {
+							newFields = updated;
+						}
+					}
+				}
+				changed ? CoreAst.mkExpr(ERecordLit(targetName, newFields), outTy, arg.span) : arg;
+			case [TTyArray(elemTy, ro), EArrayLit(elems)]:
+				var elemIrTy = lookupArrayElemIrType(expIrTy);
+				var newElems:Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = [];
+				var changed = false;
+				for (el in elems) {
+					var nel = rewriteAnonStructArgExpr(el, elemTy, elemIrTy, lowerType, view);
+					if (nel != el) {
+						changed = true;
+					}
+					newElems.push(nel);
+				}
+				changed ? CoreAst.mkExpr(EArrayLit(newElems), TTyArray(elemTy, ro), arg.span) : arg;
+			case _:
+				arg;
+		};
+	}
+
+	static function rewriteCallArgAnonStructs(
+		dArgs:Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>,
+		paramTypes:Array<IrType>,
+		lowerType:Null<IrType>->TType<DartTyExt>,
+		?view:Null<IrView>
+	):Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>> {
+		var n = dArgs.length < paramTypes.length ? dArgs.length : paramTypes.length;
+		if (n == 0) {
+			return dArgs;
+		}
+		var out = dArgs.copy();
+		var i = 0;
+		while (i < n) {
+			var pTy = lowerType(paramTypes[i]);
+			if (pTy != null) {
+				out[i] = rewriteAnonStructArgExpr(out[i], pTy, paramTypes[i], lowerType, view);
+			}
+			i = i + 1;
+		}
+		return out;
 	}
 
 	static function inferGenericStaticFnCallTypeArgs(
@@ -2122,7 +2309,7 @@ class DartLowerExpr {
 		return switch (classFullName) {
 			case "Array" | "List": "List";
 			case "StringBuf" | "std.StringBuf": "StringBuffer";
-			case "haxe.ds.HashMap" | "HashMap" | "haxe.ds.StringMap" | "StringMap": "Map";
+			case "haxe.ds.HashMap" | "HashMap" | "haxe.ds.StringMap" | "StringMap" | "haxe.ds.IntMap" | "IntMap": "Map";
 			case "haxe.io.Bytes" | "Bytes" | "std.Bytes": "Uint8List";
 			case _: resolveTypeSymbol(classFullName, ownership);
 		};

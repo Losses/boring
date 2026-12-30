@@ -128,6 +128,16 @@ extension BoringUint8ListBlitExt on Uint8List {
   void blit(int pos, Uint8List src, int srcPos, int len) {
     setRange(pos, pos + len, src, srcPos);
   }
+  void setFloat(int pos, double value) {
+    ByteData.sublistView(this).setFloat32(pos, value, Endian.little);
+  }
+  void setDouble(int pos, double value) {
+    ByteData.sublistView(this).setFloat64(pos, value, Endian.little);
+  }
+  double getFloat(int pos) =>
+      ByteData.sublistView(this).getFloat32(pos, Endian.little);
+  double getDouble(int pos) =>
+      ByteData.sublistView(this).getFloat64(pos, Endian.little);
 }
 
 /// Materializes a zero-allocation Result-returning call into BoringResult.

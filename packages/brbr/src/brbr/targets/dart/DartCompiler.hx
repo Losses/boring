@@ -167,7 +167,12 @@ class DartCompiler {
 			var rIsRes = DartImports.isResidentModule(rmod.name)
 				|| DartImports.isTestResidentModule(rmod.name)
 				|| SymbolOwnershipTable.isRuntimeProvidedStdModule(rmod.name);
-			if (rIsRes || packageDeps.packageOf(rmod.name) != null) {
+			if (rIsRes
+				|| packageDeps.packageOf(rmod.name) != null
+				|| rmod.name == "beep.VmPlugin"
+				|| rmod.name == "VmPlugin"
+				|| rmod.name == "beep.VmMemory"
+				|| rmod.name == "VmMemory") {
 				residentMods.push(rmod.name);
 			} else if (testModules.indexOf(rmod.name) >= 0 || moduleHasTestClass(rmod)) {
 				testRoots.push(rmod.name);
@@ -219,7 +224,10 @@ class DartCompiler {
 				li = li + 1;
 				continue;
 			}
+			var collidingForMod = computeCollidingNamesForModule(mod, route, view, plan, packageDeps);
+			DartImports.setModuleCollisions(mod.name, collidingForMod);
 			var lowered = DartAstPipeline.lowerModule(mod, view, ownership, plan);
+			DartImports.setModuleCollisions("", []);
 			if (lowered.decls.length == 0 && mod.name != "__beep_builtins__") {
 				li = li + 1;
 				continue;
@@ -516,6 +524,7 @@ class DartCompiler {
 			var referencedMods:Array<String> = [];
 			collectModuleReferencedModules(mod, view, referencedMods);
 			sortStrings(referencedMods);
+			var collidingNames = computeCollidingNamesForModule(mod, route, view, plan, packageDeps);
 			var importedDeclNames:Array<String> = [];
 			var moduleImportLines:Array<String> = [];
 			var impIdx = 0;
@@ -533,7 +542,7 @@ class DartCompiler {
 				}
 				if (impMod != mod.name && impMod != "__beep_builtins__" && emittedModNames.indexOf(impMod) >= 0 && !DartImports.isResidentModule(impMod) && !DartImports.isTestResidentModule(impMod)) {
 					var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
-					if (impRoute != null) {
+					if (impRoute != null && (route.isTest || !impRoute.isTest)) {
 						var impNames:Array<String> = [];
 						collectModuleTopLevelNames(impMod, view, impNames);
 						var impModDecl = view.getModule(impMod);
@@ -587,7 +596,15 @@ class DartCompiler {
 								}
 							}
 							if (isImpUsed) {
-								var impLine = "import '" + impSpec + "';";
+								var hideList:Array<String> = [];
+								for (iname in impNames) {
+									if (collidingNames.indexOf(iname) >= 0 && hideList.indexOf(iname) < 0) {
+										hideList.push(iname);
+									}
+								}
+								sortStrings(hideList);
+								var hideSuffix = hideList.length > 0 ? (" hide " + hideList.join(", ")) : "";
+								var impLine = "import '" + impSpec + "'" + hideSuffix + ";";
 								if (moduleImportLines.indexOf(impLine) < 0) {
 									moduleImportLines.push(impLine);
 								}
@@ -1001,6 +1018,59 @@ class DartCompiler {
 			items[b + 1] = cur;
 			a = a + 1;
 		}
+	}
+
+	static function computeCollidingNamesForModule(
+		mod:IrModule,
+		route:brbr.pipeline.EmitPlan.ModuleRoute,
+		view:IrView,
+		plan:brbr.pipeline.EmitPlan,
+		packageDeps:PackageDependencies
+	):Array<String> {
+		var refs:Array<String> = [];
+		collectModuleReferencedModules(mod, view, refs);
+		sortStrings(refs);
+		var seen:Array<String> = [];
+		var colliding:Array<String> = [];
+		for (impMod in refs) {
+			if (impMod == mod.name || impMod == "__beep_builtins__" || DartImports.isResidentModule(impMod) || DartImports.isTestResidentModule(impMod)) {
+				continue;
+			}
+			if (packageDeps.specifier(impMod) != null) {
+				continue;
+			}
+			var impRoute = EmitPlanBuilder.routeFor(plan, impMod);
+			if (impRoute == null || (!route.isTest && impRoute.isTest)) {
+				continue;
+			}
+			var names:Array<String> = [];
+			collectModuleTopLevelNames(impMod, view, names);
+			var impDecl = view.getModule(impMod);
+			if (impDecl != null) {
+				for (md in impDecl.decls) {
+					switch (md) {
+						case IDEnum(en):
+							for (ct in en.ctors) {
+								if (names.indexOf(ct.name) < 0) {
+									names.push(ct.name);
+								}
+							}
+						case _:
+					}
+				}
+			}
+			for (n in names) {
+				if (seen.indexOf(n) >= 0) {
+					if (colliding.indexOf(n) < 0) {
+						colliding.push(n);
+					}
+				} else {
+					seen.push(n);
+				}
+			}
+		}
+		sortStrings(colliding);
+		return colliding;
 	}
 
 	static function collectModuleTopLevelNames(modName:String, view:IrView, out:Array<String>):Void {

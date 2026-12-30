@@ -374,15 +374,14 @@ class DartPrinterDecl {
 						}
 					}
 				}
-				if (!hasIndexField) {
-					var idxArms = new Array<String>();
-					var vi = 0;
-					for (variant in en.variants) {
-						idxArms.push(variant.name + tp + "() => " + Std.string(vi));
-						vi = vi + 1;
-					}
-					w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+				var idxArms = new Array<String>();
+				var vi = 0;
+				for (variant in en.variants) {
+					idxArms.push(variant.name + tp + "() => " + Std.string(vi));
+					vi = vi + 1;
 				}
+				var idxGetterName = hasIndexField ? "boringIndex" : "index";
+				w.writeln("int get " + idxGetterName + " => switch (this) { " + joinStrings(idxArms, ", ") + " };");
 				var ai = 0;
 				while (ai < maxArgs) {
 					var argArms = new Array<String>();
@@ -762,15 +761,14 @@ class DartPrinterDecl {
 							}
 						}
 					}
-					if (!hasIndexField) {
-						var idxArms = new Array<String>();
-						var vi = 0;
-						for (variant in variants) {
-							idxArms.push(variant.name + tp + "() => " + Std.string(vi));
-							vi = vi + 1;
-						}
-						w.writeln("int get index => switch (this) { " + joinStrings(idxArms, ", ") + " };");
+					var idxArms = new Array<String>();
+					var vi = 0;
+					for (variant in variants) {
+						idxArms.push(variant.name + tp + "() => " + Std.string(vi));
+						vi = vi + 1;
 					}
+					var idxGetterName = hasIndexField ? "boringIndex" : "index";
+					w.writeln("int get " + idxGetterName + " => switch (this) { " + joinStrings(idxArms, ", ") + " };");
 					var ai = 0;
 					while (ai < maxArgs) {
 						var argArms = new Array<String>();
@@ -786,10 +784,12 @@ class DartPrinterDecl {
 						ai = ai + 1;
 					}
 					var fieldNames = new Array<String>();
-					var skipFields = ["index", "hashCode", "runtimeType", "toString", "noSuchMethod"];
+					var skipFields = hasIndexField
+						? ["hashCode", "runtimeType", "toString", "noSuchMethod"]
+						: ["index", "hashCode", "runtimeType", "toString", "noSuchMethod"];
 					for (v in variants) {
 						for (f in v.fields) {
-							if (skipFields.indexOf(f.name) < 0 && fieldNames.indexOf(f.name) < 0 && f.name.charAt(0) != "_" && !(f.name.indexOf("arg") == 0 && f.name.length > 3)) {
+							if (skipFields.indexOf(f.name) < 0 && fieldNames.indexOf(f.name) < 0 && f.name.charAt(0) != "_" && !isArgSlotName(f.name)) {
 								fieldNames.push(f.name);
 							}
 						}
@@ -946,6 +946,19 @@ class DartPrinterDecl {
 			parts.push(item.name);
 		}
 		return joinStrings(parts, ", ");
+	}
+
+	static function isArgSlotName(name:String):Bool {
+		if (name == null || name.length <= 3 || name.substr(0, 3) != "arg") {
+			return false;
+		}
+		for (i in 3...name.length) {
+			var c = name.charCodeAt(i);
+			if (c < 48 || c > 57) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	static function joinStrings(parts:Array<String>, sep:String):String {

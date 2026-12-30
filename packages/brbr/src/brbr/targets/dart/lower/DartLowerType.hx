@@ -195,6 +195,8 @@ class DartLowerType {
 				TTyNamed(fullName, "Map", [lowerType(params[0]), lowerType(params[1])]);
 			case "haxe.ds.StringMap", "StringMap" if (params.length == 1):
 				TTyNamed(fullName, "Map", [CoreAst.stringType(), lowerType(params[0])]);
+			case "haxe.ds.IntMap", "IntMap" if (params.length == 1):
+				TTyNamed(fullName, "Map", [CoreAst.int32Type(), lowerType(params[0])]);
 			case "std.SortedMap", "runtime.SortedMapTable", "SortedMapTable" if (params.length == 2):
 				TTyNamed(fullName, "SortedMapTable", [lowerType(params[0]), lowerType(params[1])]);
 			case "std.SortedMapBuilder", "runtime.SortedMapTableBuilder", "SortedMapTableBuilder" if (params.length == 2):
@@ -215,7 +217,12 @@ class DartLowerType {
 		if (fullName == "std.UStringFault" || fullName == "UStringFault") {
 			return TTyNamed("std.UStringFault", "UStringFault", []);
 		}
-		return TTyNamed(fullName, shortNameOf(fullName), lowerTypeList(params));
+		var shortName = shortNameOf(fullName);
+		var collPrefix = DartImports.qualifyPrefixIfColliding(moduleOf(fullName), shortName);
+		if (collPrefix != null) {
+			return TTyNamed(fullName, collPrefix + "." + shortName, lowerTypeList(params));
+		}
+		return TTyNamed(fullName, shortName, lowerTypeList(params));
 	}
 
 	function lowerAbstract(fullName:String, params:Array<IrType>, underlying:IrType):TType<DartTyExt> {

@@ -54,6 +54,41 @@ class DartImports {
 		"runtime.TestCore"
 	];
 
+	public static var activeSelfModule:String = "";
+	public static var activeCollidingNames:Array<String> = [];
+
+	/** Sets the colliding imported symbol names for the module currently being lowered. */
+	public static function setModuleCollisions(selfMod:String, names:Array<String>):Void {
+		activeSelfModule = selfMod;
+		activeCollidingNames = names;
+	}
+
+	/** Returns the import prefix when `symbolName` collides across imported modules. */
+	public static function qualifyPrefixIfColliding(ownerMod:String, symbolName:String):Null<String> {
+		if (ownerMod == null || ownerMod == "" || ownerMod == activeSelfModule) {
+			return null;
+		}
+		if (activeCollidingNames.indexOf(symbolName) >= 0) {
+			return importPrefixOf(ownerMod);
+		}
+		return null;
+	}
+
+	/** Resolves `typeFullName`'s module through `view` and returns the import prefix on collision. */
+	public static function qualifyTypeMemberIfColliding(
+		typeFullName:String,
+		symbolName:String,
+		?view:brbr.ir.IrView
+	):Null<String> {
+		var ownerMod = if (view != null) {
+			var entry = view.getType(typeFullName);
+			entry != null ? entry.moduleName : brbr.pipeline.SymbolOwnershipTable.moduleOf(typeFullName);
+		} else {
+			brbr.pipeline.SymbolOwnershipTable.moduleOf(typeFullName);
+		};
+		return qualifyPrefixIfColliding(ownerMod, symbolName);
+	}
+
 	public function new(selfModule:String, ctx:CompileContext) {
 		this.selfModule = selfModule;
 		this.selfResident = isResidentModule(selfModule);
