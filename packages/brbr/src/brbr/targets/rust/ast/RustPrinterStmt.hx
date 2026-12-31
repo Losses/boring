@@ -394,9 +394,10 @@ class RustPrinterStmt {
 		while (i < stmts.length) {
 			var stmt = stmts[i];
 			switch (stmt) {
-				case SExpr(firstExpr, _) if (!(allowTail && i == stmts.length - 1)):
+				case SExpr(firstExpr, firstSpan) if (!(allowTail && i == stmts.length - 1)):
 					var firstM = extractSingleUnreachableEnumMatch(firstExpr);
 					if (firstM != null && isPurePayloadExtract(firstM.arm.value)) {
+						var merged = false;
 						var normSubj = function(s:String):String {
 							var t = StringTools.replace(StringTools.trim(s), ".clone()", "");
 							while (StringTools.startsWith(t, "(*") && StringTools.endsWith(t, ")")) {
@@ -439,9 +440,22 @@ class RustPrinterStmt {
 										mergedArms.push(lastM.wild);
 										stmt = SLocal(lName, lTy, lMut, CoreAst.mkExpr(EExt(REStructEnumMatch(lastM.subject, mergedArms)), lInit.ty, lInit.span), lSpan);
 										i = j;
+										merged = true;
 									}
 								case _:
 							}
+						}
+						if (!merged) {
+							var tagFields = firstM.arm.fields.length == 0 ? [] : [{name: "..", bind: "_"}];
+							var unitBody = CoreAst.mkExpr(EExt(REBlockUnit([])), CoreAst.voidType(), firstExpr.span);
+							stmt = SExpr(CoreAst.mkExpr(
+								EExt(REStructEnumMatch(firstM.subject, [
+									{enumName: firstM.arm.enumName, variantName: firstM.arm.variantName, fields: tagFields, isWildcard: false, value: unitBody},
+									firstM.wild
+								])),
+								CoreAst.voidType(),
+								firstExpr.span
+							), firstSpan);
 						}
 					}
 				case _:
@@ -2871,6 +2885,20 @@ class RustPrinterStmt {
 				{kind: ECall(TCTMethod({kind: ECall(TCTMethod({kind: EIdent(id)}, "encode_utf16"), [])}, "count"), [])},
 				_, _
 			) if (id != "self"): id;
+			case EExt(REPathCall(["crate", "boring_rt", "str_utf16_len"], [arg0])):
+				var inner = arg0;
+				while (true) {
+					switch (inner.kind) {
+						case EExt(RERef(false, x)) | EExt(REClone(x)) | EExt(REDeref(x)):
+							inner = x;
+						case _:
+							break;
+					}
+				}
+				switch (inner.kind) {
+					case EIdent(id) if (id != "self"): id;
+					case _: null;
+				}
 			case _: null;
 		};
 	}

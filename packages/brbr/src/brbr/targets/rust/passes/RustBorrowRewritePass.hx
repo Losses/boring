@@ -3169,6 +3169,21 @@ class RustBorrowRewritePass {
 		}
 	}
 
+	public static function unwrapSelfCapMoveClosure(
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (expr.kind) {
+			case EBlockExpr(
+				[SLocal("__self_cap", _, _, {kind: EExt(REClone({kind: EIdent("self") | EExt(REDeref({kind: EIdent("self")}))}))}, _)],
+				{kind: EExt(REMoveClosure(ps, rt, body)), ty: cTy, span: cSpan}
+			):
+				var helper = new RustBorrowRewritePass();
+				CoreAst.mkExpr(EExt(REBorrowClosure(ps, rt, helper.renameIdentInStmts(body, "__self_cap", "self"))), cTy, cSpan);
+			case _:
+				expr;
+		};
+	}
+
 	function wrapMutRefArg(
 		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		mutRefNames:Array<String>

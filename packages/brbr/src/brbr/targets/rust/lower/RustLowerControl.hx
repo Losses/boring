@@ -346,6 +346,10 @@ class RustLowerControl {
 								case SLocal(itemName, _, _, null, _):
 									var rest = bodyStmts.slice(1);
 									var iterExpr = cb.lowerExpr(target);
+									switch (iterExpr.kind) {
+										case EExt(REClone(clonedInner)): iterExpr = clonedInner;
+										case _:
+									}
 									var keysCall = CoreAst.mkExpr(
 										ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTMethod(iterExpr, "keys"), []), iterExpr.ty, span), "cloned"), []),
 										iterExpr.ty,

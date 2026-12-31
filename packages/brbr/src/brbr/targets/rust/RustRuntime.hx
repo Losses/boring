@@ -843,7 +843,8 @@ pub fn count(s: &str) -> u32 {
 // scalar values and gives one count for a surrogate pair; encode_utf16
 // yields the units the member reports.
 pub fn unit_count(s: &str) -> u32 {
-    u32::try_from(s.encode_utf16().count()).unwrap_or(0)
+    let n = if s.is_ascii() { s.len() } else { s.encode_utf16().count() };
+    u32::try_from(n).unwrap_or(0)
 }
 
 // The UTF-16 code-unit vector of a string, built once. Per-character

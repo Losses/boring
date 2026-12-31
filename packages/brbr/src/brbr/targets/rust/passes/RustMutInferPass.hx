@@ -1866,12 +1866,20 @@ class RustMutInferPass {
 								nArgs[idx] = switch (a.kind) {
 									case EExt(RERef(false, inner)):
 										changed = true;
-										CoreAst.mkExpr(EExt(RERef(true, inner)), TTyExt(RTRef(true, null, inner.ty)), a.span);
-									case EExt(RERef(true, _)):
-										a;
+										var uw = RustBorrowRewritePass.unwrapSelfCapMoveClosure(inner);
+										CoreAst.mkExpr(EExt(RERef(true, uw)), TTyExt(RTRef(true, null, uw.ty)), a.span);
+									case EExt(RERef(true, inner)):
+										var uw = RustBorrowRewritePass.unwrapSelfCapMoveClosure(inner);
+										if (uw != inner) {
+											changed = true;
+											CoreAst.mkExpr(EExt(RERef(true, uw)), a.ty, a.span);
+										} else {
+											a;
+										}
 									case _:
 										changed = true;
-										CoreAst.mkExpr(EExt(RERef(true, a)), TTyExt(RTRef(true, null, a.ty)), a.span);
+										var uw = RustBorrowRewritePass.unwrapSelfCapMoveClosure(a);
+										CoreAst.mkExpr(EExt(RERef(true, uw)), TTyExt(RTRef(true, null, uw.ty)), a.span);
 								};
 							}
 						}
