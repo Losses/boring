@@ -777,6 +777,40 @@ test("gen writes declared Rust dependencies into Cargo.toml", () => {
   expect(manifest).toContain('base_pkg = { package = "base-pkg", version = "1.2.3" }');
 }, 30000);
 
+test("pack writes matching staging package-version into Rust dependency and consumer Cargo.toml", () => {
+  const stagingVersion = "0.0.0-staging.e9c60d6";
+  const { dir, file } = fixture({
+    sourceRoots: ["src"],
+    sourceSets: {
+      base: { types: ["demo.Base"] },
+      consumer: { types: ["demo.Consumer"] },
+    },
+    baseline: "consumer",
+    bundles: [
+      { id: "consumer", target: "rust", sourceSet: "consumer", dependsOn: ["base"], dependencyMode: "path", dependencyPaths: { base: "../base/gen" }, package: { name: "consumer-pkg", version: stagingVersion } },
+      { id: "base", target: "rust", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: stagingVersion } },
+    ],
+  });
+  const compilerArgs = [
+    "-D", "runtime-import=crate::runtime", "-D", "runtime-emit=runtime",
+  ];
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  writeFileSync(file, JSON.stringify(config));
+  mkdirSync(join(dir, "src", "demo"), { recursive: true });
+  writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");
+  writeFileSync(join(dir, "src", "demo", "Consumer.hx"), "package demo; class Consumer { public static function value():Int return Base.value(); }\n");
+  const base = run(file, ["pack", "base", "--no-compile-check"]);
+  if (base.code !== 0) throw new Error(base.output);
+  const consumer = run(file, ["pack", "consumer", "--no-compile-check"]);
+  if (consumer.code !== 0) throw new Error(consumer.output);
+  const baseManifest = readFileSync(join(dir, "out", "base", "gen", "Cargo.toml"), "utf8");
+  const consumerManifest = readFileSync(join(dir, "out", "consumer", "gen", "Cargo.toml"), "utf8");
+  expect(baseManifest).toContain(`version = "${stagingVersion}"`);
+  expect(consumerManifest).toContain(`version = "${stagingVersion}"`);
+  expect(consumerManifest).toContain(`base_pkg = { package = "base-pkg", version = "${stagingVersion}" }`);
+}, 30000);
+
 test("pack --no-compile-check skips target compile checks and passes package-compile-check=none", () => {
   const { dir, file } = fixture({ baseline: "ts-pkg", bundles: [
     { id: "ts-pkg", target: "ts", package: { name: "demo-ts", version: "1.0.0" } },
