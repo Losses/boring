@@ -465,7 +465,12 @@ class RustPrinterStmt {
 					var elemTy = vecElementType(ty);
 					var pushVal = extractSinglePushValue(stmts[i + 2]);
 					if (elemTy != null && pushVal != null) {
-						w.writeln("let " + name + ": [" + RustPrinterType.printType(elemTy) + "; 1] = [" + RustPrinterExpr.printRootExpr(ctx, pushVal) + "];");
+						var borrowedInner = tryExtractBorrowableSingleElemInner(ctx, name, elemTy, pushVal, stmts, i + 3);
+						if (borrowedInner != null) {
+							w.writeln("let " + name + ": [&" + RustPrinterType.printType(elemTy) + "; 1] = [&" + RustPrinterExpr.printLValueExpr(ctx, borrowedInner) + "];");
+						} else {
+							w.writeln("let " + name + ": [" + RustPrinterType.printType(elemTy) + "; 1] = [" + RustPrinterExpr.printRootExpr(ctx, pushVal) + "];");
+						}
 						var s = RustPrinterExpr.shadowBorrowedParams(ctx, [name]);
 						for (n in s.immut) savedBorrowed.immut.push(n); for (n in s.mut) savedBorrowed.mut.push(n);
 						i = i + 3;
@@ -2172,6 +2177,259 @@ class RustPrinterStmt {
 		return {safe: true, used: used};
 	}
 
+	static function tryExtractBorrowableSingleElemInner(
+		ctx:RustPrintContext,
+		name:String,
+		elemTy:TType<RustTyExt>,
+		pushVal:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var inner = switch (pushVal.kind) {
+			case EExt(REClone(e)): e;
+			case EField(_, _) if (pushVal.ty != null && RustPrinterExpr.isKnownNonCopyType(pushVal.ty)): pushVal;
+			case _: return null;
+		};
+		if (!isBorrowableDirectPlace(inner)) return null;
+		if (RustPrinterExpr.hasBoxedSelfField(ctx, inner)) return null;
+		if (hasRcRefCellReceiver(inner)) return null;
+		var root = fieldChainRootIdent(inner);
+		if (root == null || root == "" || root == name) return null;
+		if (ctx.lazyLockStatics.exists(root)) return null;
+		if (ctx.borrowedMutParams.exists(root)) return null;
+		var hasUse = false;
+		for (j in startIdx...stmts.length) {
+			if (stmtMutatesOrShadowsIdent(stmts[j], root, ctx.mutSelfMethods)) return null;
+			var u = checkStmtSingleElemRefOnly(stmts[j], name);
+			if (!u.safe) return null;
+			if (u.used) hasUse = true;
+		}
+		return hasUse ? inner : null;
+	}
+
+	static function isBorrowableDirectPlace(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_): true;
+			case EField(recv, _): isBorrowableDirectPlace(recv);
+			case EExt(REDeref(inner)): isBorrowableDirectPlace(inner);
+			case _: false;
+		};
+	}
+
+	static function hasRcRefCellReceiver(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EField(recv, _):
+				var isRc = recv.ty != null && switch (recv.ty) {
+					case TTyExt(RTRcRefCell(_)): true;
+					case _: false;
+				};
+				isRc || hasRcRefCellReceiver(recv);
+			case EExt(REDeref(inner)): hasRcRefCellReceiver(inner);
+			case _: false;
+		};
+	}
+
+	static function stmtMutatesOrShadowsIdent(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		ident:String,
+		mutSelfMap:Map<String, Bool>
+	):Bool {
+		return switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				n == ident || (init != null && RustPrinterExpr.exprMutatesIdent(init, ident, mutSelfMap));
+			case SAssign(lhs, _, rhs, _):
+				fieldChainRootIdent(lhs) == ident
+					|| RustPrinterExpr.exprMutatesIdent(lhs, ident, mutSelfMap)
+					|| RustPrinterExpr.exprMutatesIdent(rhs, ident, mutSelfMap);
+			case SReturn(e, _):
+				e != null && RustPrinterExpr.exprMutatesIdent(e, ident, mutSelfMap);
+			case SExpr(e, _):
+				RustPrinterExpr.exprMutatesIdent(e, ident, mutSelfMap);
+			case SIf(c, t, e, _):
+				RustPrinterExpr.exprMutatesIdent(c, ident, mutSelfMap)
+					|| stmtsMutateOrShadowIdent(t, ident, mutSelfMap)
+					|| (e != null && stmtsMutateOrShadowIdent(e, ident, mutSelfMap));
+			case SWhile(c, b, _):
+				RustPrinterExpr.exprMutatesIdent(c, ident, mutSelfMap)
+					|| stmtsMutateOrShadowIdent(b, ident, mutSelfMap);
+			case SDoWhile(b, c, _):
+				stmtsMutateOrShadowIdent(b, ident, mutSelfMap)
+					|| RustPrinterExpr.exprMutatesIdent(c, ident, mutSelfMap);
+			case SForRange(v, s, en, _, b, _):
+				v == ident
+					|| RustPrinterExpr.exprMutatesIdent(s, ident, mutSelfMap)
+					|| RustPrinterExpr.exprMutatesIdent(en, ident, mutSelfMap)
+					|| stmtsMutateOrShadowIdent(b, ident, mutSelfMap);
+			case SForIter(v, it, b, _):
+				v == ident
+					|| RustPrinterExpr.exprMutatesIdent(it, ident, mutSelfMap)
+					|| stmtsMutateOrShadowIdent(b, ident, mutSelfMap);
+			case SSwitch(subj, arms, def, _):
+				var bad = RustPrinterExpr.exprMutatesIdent(subj, ident, mutSelfMap);
+				if (!bad) {
+					for (a in arms) {
+						if (a.guard != null && RustPrinterExpr.exprMutatesIdent(a.guard, ident, mutSelfMap)) {
+							bad = true;
+							break;
+						}
+						if (stmtsMutateOrShadowIdent(a.body, ident, mutSelfMap)) {
+							bad = true;
+							break;
+						}
+					}
+				}
+				bad || (def != null && stmtsMutateOrShadowIdent(def, ident, mutSelfMap));
+			case SBlock(b, _):
+				stmtsMutateOrShadowIdent(b, ident, mutSelfMap);
+			case SBreak(_) | SContinue(_):
+				false;
+			case _:
+				true;
+		};
+	}
+
+	static function stmtsMutateOrShadowIdent(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		ident:String,
+		mutSelfMap:Map<String, Bool>
+	):Bool {
+		for (s in stmts) {
+			if (stmtMutatesOrShadowsIdent(s, ident, mutSelfMap)) return true;
+		}
+		return false;
+	}
+
+	static function checkStmtSingleElemRefOnly(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):{safe:Bool, used:Bool} {
+		var used = false;
+		inline function merge(r:{safe:Bool, used:Bool}):Bool {
+			if (!r.safe) return false;
+			if (r.used) used = true;
+			return true;
+		}
+		switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				if (n == name) return {safe: false, used: used};
+				if (init != null && !merge(checkExprSingleElemRefOnly(init, name))) return {safe: false, used: used};
+			case SAssign(lhs, _, rhs, _):
+				if (fieldChainRootIdent(lhs) == name) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(lhs, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(rhs, name))) return {safe: false, used: used};
+			case SReturn(e, _):
+				if (e != null && !merge(checkExprSingleElemRefOnly(e, name))) return {safe: false, used: used};
+			case SExpr(e, _):
+				if (!merge(checkExprSingleElemRefOnly(e, name))) return {safe: false, used: used};
+			case SIf(c, t, e, _):
+				if (!merge(checkExprSingleElemRefOnly(c, name))) return {safe: false, used: used};
+				for (s in t) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+				if (e != null) for (s in e) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case SWhile(c, b, _):
+				if (!merge(checkExprSingleElemRefOnly(c, name))) return {safe: false, used: used};
+				for (s in b) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case SDoWhile(b, c, _):
+				for (s in b) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(c, name))) return {safe: false, used: used};
+			case SForRange(_, start, end, _, b, _):
+				if (!merge(checkExprSingleElemRefOnly(start, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(end, name))) return {safe: false, used: used};
+				for (s in b) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case SForIter(_, iter, b, _):
+				if (!merge(checkExprSingleElemRefOnly(iter, name))) return {safe: false, used: used};
+				for (s in b) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case SSwitch(subj, arms, def, _):
+				if (!merge(checkExprSingleElemRefOnly(subj, name))) return {safe: false, used: used};
+				for (a in arms) {
+					if (a.guard != null && !merge(checkExprSingleElemRefOnly(a.guard, name))) return {safe: false, used: used};
+					for (s in a.body) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+				}
+				if (def != null) for (s in def) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case SBreak(_) | SContinue(_):
+			case SBlock(b, _):
+				for (s in b) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case _:
+				return {safe: false, used: used};
+		}
+		return {safe: true, used: used};
+	}
+
+	static function checkExprSingleElemRefOnly(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):{safe:Bool, used:Bool} {
+		var used = false;
+		inline function merge(r:{safe:Bool, used:Bool}):Bool {
+			if (!r.safe) return false;
+			if (r.used) used = true;
+			return true;
+		}
+		switch (expr.kind) {
+			case EIdent(id):
+				if (id == name) return {safe: false, used: true};
+			case ELit(_) | EQualifiedIdent(_, _):
+			case EExt(RERef(false, {kind: EIndex({kind: EIdent(id)}, idx)})) if (id == name):
+				used = true;
+				if (!merge(checkExprSingleElemRefOnly(idx, name))) return {safe: false, used: used};
+			case EIndex({kind: EIdent(id)}, _) if (id == name):
+				return {safe: false, used: true};
+			case EIndex(arr, idx):
+				if (!merge(checkExprSingleElemRefOnly(arr, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(idx, name))) return {safe: false, used: used};
+			case EField(recv, _):
+				if (!merge(checkExprSingleElemRefOnly(recv, name))) return {safe: false, used: used};
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner)) | EExt(RETryOp(inner)) | EExt(REBoxNew(inner)) | EExt(RERcRefCellNew(inner)) | EExt(REVecWithCapacity(inner)) | EExt(REBorrowCall(inner, _)):
+				if (!merge(checkExprSingleElemRefOnly(inner, name))) return {safe: false, used: used};
+			case EExt(REPathCall(_, args)) | EExt(REVecMacro(args)) | EExt(RESliceLit(args)) | EExt(REFormatMacro(_, args)):
+				for (a in args) if (!merge(checkExprSingleElemRefOnly(a, name))) return {safe: false, used: used};
+			case EExt(REMatchArm(subj, arms)):
+				if (!merge(checkExprSingleElemRefOnly(subj, name))) return {safe: false, used: used};
+				for (a in arms) {
+					if (a.guard != null && !merge(checkExprSingleElemRefOnly(a.guard, name))) return {safe: false, used: used};
+					if (!merge(checkExprSingleElemRefOnly(a.value, name))) return {safe: false, used: used};
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				switch (subj.kind) {
+					case EIndex({kind: EIdent(id)}, idx) if (id == name):
+						used = true;
+						if (!merge(checkExprSingleElemRefOnly(idx, name))) return {safe: false, used: used};
+					case _:
+						if (!merge(checkExprSingleElemRefOnly(subj, name))) return {safe: false, used: used};
+				}
+				for (a in arms) {
+					if (!merge(checkExprSingleElemRefOnly(a.value, name))) return {safe: false, used: used};
+				}
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (!merge(checkExprSingleElemRefOnly(f.value, name))) return {safe: false, used: used};
+				if (spread != null && !merge(checkExprSingleElemRefOnly(spread, name))) return {safe: false, used: used};
+			case EExt(REIfExpr(c, t, e)):
+				if (!merge(checkExprSingleElemRefOnly(c, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(t, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(e, name))) return {safe: false, used: used};
+			case ECall(TCTMethod(recv, _), args):
+				if (!merge(checkExprSingleElemRefOnly(recv, name))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprSingleElemRefOnly(a, name))) return {safe: false, used: used};
+			case ECall(TCTStaticMethod(_, _) | TCTFreeFunc(_, _) | TCTNew(_, _), args):
+				for (a in args) if (!merge(checkExprSingleElemRefOnly(a, name))) return {safe: false, used: used};
+			case ECall(TCTClosure(fn), args):
+				if (!merge(checkExprSingleElemRefOnly(fn, name))) return {safe: false, used: used};
+				for (a in args) if (!merge(checkExprSingleElemRefOnly(a, name))) return {safe: false, used: used};
+			case EBinary(_, l, r):
+				if (!merge(checkExprSingleElemRefOnly(l, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(r, name))) return {safe: false, used: used};
+			case EUnary(_, inner) | ECast(inner, _, _):
+				if (!merge(checkExprSingleElemRefOnly(inner, name))) return {safe: false, used: used};
+			case ECond(c, t, e):
+				if (!merge(checkExprSingleElemRefOnly(c, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(t, name))) return {safe: false, used: used};
+				if (!merge(checkExprSingleElemRefOnly(e, name))) return {safe: false, used: used};
+			case EArrayLit(items) | ETupleLit(items):
+				for (it in items) if (!merge(checkExprSingleElemRefOnly(it, name))) return {safe: false, used: used};
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+				if (tail != null && !merge(checkExprSingleElemRefOnly(tail, name))) return {safe: false, used: used};
+			case EExt(REBlockUnit(stmts)):
+				for (s in stmts) if (!merge(checkStmtSingleElemRefOnly(s, name))) return {safe: false, used: used};
+			case _:
+				return {safe: false, used: used};
+		}
+		return {safe: true, used: used};
+	}
+
 	static function isOwnedStringType(ty:Null<TType<RustTyExt>>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
@@ -2204,6 +2462,7 @@ class RustPrinterStmt {
 		return switch (expr.kind) {
 			case EIdent(id): id;
 			case EField(recv, _): fieldChainRootIdent(recv);
+			case EExt(REDeref(inner)): fieldChainRootIdent(inner);
 			case _: null;
 		};
 	}

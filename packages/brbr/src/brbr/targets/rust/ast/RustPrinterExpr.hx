@@ -335,7 +335,7 @@ class RustPrinterExpr {
 		};
 	}
 
-	static function hasBoxedSelfField(ctx:RustPrintContext, e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+	public static function hasBoxedSelfField(ctx:RustPrintContext, e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
 			case EField(recv, name): isBoxedSelfField(ctx, structNameOfType(recv.ty), name) || hasBoxedSelfField(ctx, recv);
 			case EIndex(recv, _): hasBoxedSelfField(ctx, recv);
@@ -518,7 +518,7 @@ class RustPrinterExpr {
 		};
 	}
 
-	static function isKnownNonCopyType(ty:TType<RustTyExt>):Bool {
+	public static function isKnownNonCopyType(ty:TType<RustTyExt>):Bool {
 		if (ty == null) {
 			return false;
 		}
@@ -3419,7 +3419,19 @@ class RustPrinterExpr {
 									}
 								} else if (isBoxedField && f.bind != "_") {
 									if (subjIsTrueRef && !prelimIsGenericResult) {
-										unboxStmts.push("let " + escBind + " = (**" + escBind + ").clone();");
+										var canBorrowBoxed = !exprMutatesIdent(arm.value, f.bind, ctx.mutSelfMethods)
+											&& exprOnlyUsesIdentByImmutRef(arm.value, f.bind);
+										if (canBorrowBoxed) {
+											unboxStmts.push("let " + escBind + " = &**" + escBind + ";");
+											for (bn in [f.bind, escBind]) {
+												if (!ctx.borrowedImmutParams.exists(bn)) {
+													addedArmBorrowed.push(bn);
+													ctx.borrowedImmutParams.set(bn, true);
+												}
+											}
+										} else {
+											unboxStmts.push("let " + escBind + " = (**" + escBind + ").clone();");
+										}
 									} else {
 										unboxStmts.push("let " + escBind + " = *" + escBind + ";");
 									}

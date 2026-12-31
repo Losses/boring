@@ -414,7 +414,8 @@ class RustCloneElidePass {
 				var loopReads = collectExprReads(cond);
 				loopReads = setUnion(loopReads, collectStmtsReads(body));
 				var liveInside = setUnion(liveAfter, loopReads);
-				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
+				var liveBody = setRemoveAll(liveInside, collectTopLevelDeclaredNames(body));
+				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				var condRes = transformExpr(cond, setUnion(liveInside, bodyRes.live), []);
 				{stmt: SWhile(condRes.expr, bodyRes.stmts, span), live: setUnion(liveInside, condRes.live)};
 			case SDoWhile(body, cond, span):
@@ -422,18 +423,21 @@ class RustCloneElidePass {
 				loopReads = setUnion(loopReads, collectStmtsReads(body));
 				var liveInside = setUnion(liveAfter, loopReads);
 				var condRes = transformExpr(cond, liveInside, []);
-				var bodyRes = transformStmts(body, setUnion(liveInside, condRes.live), [], effectiveRetOwned);
+				var liveBody = setRemoveAll(setUnion(liveInside, condRes.live), collectTopLevelDeclaredNames(body));
+				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				{stmt: SDoWhile(bodyRes.stmts, condRes.expr, span), live: setUnion(liveInside, bodyRes.live)};
 			case SForIter(itemName, iter, body, span):
 				var bodyReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
-				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
+				var liveBody = setRemoveAll(liveInside, collectTopLevelDeclaredNames(body));
+				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				var iterRes = transformExpr(iter, setUnion(liveInside, bodyRes.live), ownedScope);
 				{stmt: SForIter(itemName, iterRes.expr, bodyRes.stmts, span), live: iterRes.live};
 			case SForRange(itemName, start, end, inclusive, body, span):
 				var bodyReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
-				var bodyRes = transformStmts(body, liveInside, [], effectiveRetOwned);
+				var liveBody = setRemoveAll(liveInside, collectTopLevelDeclaredNames(body));
+				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				var endRes = transformExpr(end, setUnion(liveInside, bodyRes.live), ownedScope);
 				var startRes = transformExpr(start, endRes.live, ownedScope);
 				{stmt: SForRange(itemName, startRes.expr, endRes.expr, inclusive, bodyRes.stmts, span), live: startRes.live};
@@ -1151,6 +1155,35 @@ class RustCloneElidePass {
 		var out = new Array<String>();
 		for (item in s) {
 			if (item != name) {
+				out.push(item);
+			}
+		}
+		return out;
+	}
+
+	static function collectTopLevelDeclaredNames(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<String> {
+		var out = new Array<String>();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, _, _, _, _):
+					if (!setContains(out, name)) {
+						out.push(name);
+					}
+				case _:
+			}
+		}
+		return out;
+	}
+
+	static function setRemoveAll(s:Array<String>, names:Array<String>):Array<String> {
+		if (names.length == 0) {
+			return s;
+		}
+		var out = new Array<String>();
+		for (item in s) {
+			if (!setContains(names, item)) {
 				out.push(item);
 			}
 		}
