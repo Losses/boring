@@ -7,7 +7,11 @@ cd "$REPO_ROOT"
 HAXE_BIN="${HAXE_BIN:-haxe}"
 BUN_BIN="${BUN_BIN:-bun}"
 DART_BIN="${DART_BIN:-dart}"
-export HOME="${HOME:-/home/losses}"
+if [ -z "${HOME:-}" ]; then
+  echo "ERROR: HOME environment variable is not set" >&2
+  exit 1
+fi
+export HOME
 PUB_CACHE_DIR="${PUB_CACHE:-$HOME/.pub-cache}"
 
 TMPDIR="$(mktemp -d /tmp/verify-beep-dart-XXXXXX)"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -14,7 +14,14 @@ mkdir -p "$TMPDIR/bir" "$TMPDIR/gen" "$TMPDIR/parity"
 
 FIXNUM_DIR="${FIXNUM_DIR:-}"
 if [ -z "$FIXNUM_DIR" ]; then
-  FIXNUM_DIR="$(find "${HOME:-/home/losses}/.pub-cache/hosted/pub.dev" -maxdepth 1 -type d -name 'fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -z "${HOME:-}" ]; then
+    echo "ERROR: HOME is not set and FIXNUM_DIR is empty" >&2
+    exit 1
+  fi
+  PUB_DEV_DIR="${HOME}/.pub-cache/hosted/pub.dev"
+  if [ -d "$PUB_DEV_DIR" ]; then
+    FIXNUM_DIR="$(find "$PUB_DEV_DIR" -maxdepth 1 -type d -name 'fixnum-*' | sort -V | tail -n 1)"
+  fi
 fi
 
 write_dart_package_config() {
@@ -76,8 +83,8 @@ cat > "$TMPDIR/run_sync.ts" << EOF
 import { SyncTrywriteBatch2Test } from "$TMPDIR/beep-ts/beep/SyncTrywriteBatch2Test.ts";
 SyncTrywriteBatch2Test.main();
 EOF
-bun "$TMPDIR/run_sync.ts" --emit-bir-dir "$TMPDIR/bir" > "$TMPDIR/sync.log" 2>&1
-SYNC_EXIT=$?
+SYNC_EXIT=0
+bun "$TMPDIR/run_sync.ts" --emit-bir-dir "$TMPDIR/bir" > "$TMPDIR/sync.log" 2>&1 || SYNC_EXIT=$?
 cat "$TMPDIR/sync.log"
 echo "SYNC_EXIT=$SYNC_EXIT"
 
@@ -178,6 +185,7 @@ done
 echo "=== [4/4] 6-end runtime parity (BeepVM == TS == Kotlin == Rust == Swift == Dart) ==="
 PARITY_PASS=0
 PARITY_FAIL=0
+PASSED_PARITY_STEMS=""
 
 check_parity_6() {
   local stem="$1"
@@ -196,6 +204,7 @@ check_parity_6() {
     && [ "$dt_out_val" = "$vm_out" ]; then
     echo "PASS parity $stem: VM==TS==KT==RS==SW==DT [$vm_out]"
     PARITY_PASS=$((PARITY_PASS + 1))
+    PASSED_PARITY_STEMS="${PASSED_PARITY_STEMS} ${stem}"
   else
     echo "FAIL parity $stem:"
     echo "  VM : $vm_out"
@@ -210,7 +219,12 @@ check_parity_6() {
 
 parse_vm_line() {
   local key="$1"
-  grep -m1 "^${key}=" "$TMPDIR/sync.log" | sed "s/^${key}=//"
+  local line=""
+  if line="$(grep -m1 "^${key}=" "$TMPDIR/sync.log")"; then
+    printf '%s\n' "${line#${key}=}"
+  else
+    printf '\n'
+  fi
 }
 
 # --- 40-generic-enum-and-grid ---
@@ -1415,38 +1429,128 @@ else
 fi
 
 echo "TYPECHECK_ONLY 37-type-vm-prebake (fns=0, excluded from runtime parity denominator)"
-# Per-file concrete emitted function/method coverage (interface declarations without bodies are reported separately)
-B2_40_C=2; B2_40_D=2; B2_40_P=$((B2_40_C * 100 / B2_40_D))
-B2_42_C=3; B2_42_D=4; B2_42_P=$((B2_42_C * 100 / B2_42_D))
-B2_43_C=11; B2_43_D=11; B2_43_P=$((B2_43_C * 100 / B2_43_D))
-B2_44_C=26; B2_44_D=27; B2_44_P=$((B2_44_C * 100 / B2_44_D))
-B2_47_C=13; B2_47_D=13; B2_47_P=$((B2_47_C * 100 / B2_47_D))
-B2_48_C=11; B2_48_D=11; B2_48_P=$((B2_48_C * 100 / B2_48_D))
-echo "PARITY_COVERAGE_FILE batch2 40-generic-enum-and-grid called=${B2_40_C} declared=${B2_40_D} pct=${B2_40_P}%"
-echo "PARITY_COVERAGE_FILE batch2 42-tiqian-zero-copy-capability called=${B2_42_C} declared=${B2_42_D} pct=${B2_42_P}% interface_sigs=3"
-echo "PARITY_COVERAGE_FILE batch2 43-ledger-settlement called=${B2_43_C} declared=${B2_43_D} pct=${B2_43_P}%"
-echo "PARITY_COVERAGE_FILE batch2 44-generic-projection-export called=${B2_44_C} declared=${B2_44_D} pct=${B2_44_P}% interface_sigs=3 unemitted=attachRowIndex"
-echo "PARITY_COVERAGE_FILE batch2 47-plugin-host-bbc-loader called=${B2_47_C} declared=${B2_47_D} pct=${B2_47_P}% interface_sigs=7"
-echo "PARITY_COVERAGE_FILE batch2 48-type-level-router-and-orm called=${B2_48_C} declared=${B2_48_D} pct=${B2_48_P}% interface_sigs=2"
-B2_CALLED=$((B2_40_C + B2_42_C + B2_43_C + B2_44_C + B2_47_C + B2_48_C))
-B2_DECLARED=$((B2_40_D + B2_42_D + B2_43_D + B2_44_D + B2_47_D + B2_48_D))
-B2_PCT=$((B2_CALLED * 100 / B2_DECLARED))
-echo "PARITY_COVERAGE batch2 called=${B2_CALLED} declared=${B2_DECLARED} pct=${B2_PCT}% typecheck_only=37-type-vm-prebake"
-echo "PARITY SUMMARY: pass=$PARITY_PASS fail=$PARITY_FAIL"
-echo "MATRIX SUMMARY: pass=$PASS_COUNT fail=$FAIL_COUNT total=$((PASS_COUNT + FAIL_COUNT)) sync_exit=$SYNC_EXIT parity_pass=$PARITY_PASS parity_fail=$PARITY_FAIL"
-COV_FAIL=0
-if [ "$B2_PCT" -lt 85 ]; then
-  echo "FAIL coverage batch2 total pct=${B2_PCT}% < 85%"
+COV_RC=0
+COV_OUTPUT="$(python3 - "$REPO_ROOT" "$REPO_ROOT/tools/brbr-verify/verify-beep-trywrites-batch2.sh" "$PASSED_PARITY_STEMS" << 'PY'
+import pathlib, re, sys
+
+repo_root = pathlib.Path(sys.argv[1])
+script_text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+passed_stems = set(sys.argv[3].split())
+
+samples = [
+    "40-generic-enum-and-grid",
+    "42-tiqian-zero-copy-capability",
+    "43-ledger-settlement",
+    "44-generic-projection-export",
+    "47-plugin-host-bbc-loader",
+    "48-type-level-router-and-orm",
+]
+
+marker = "=== [4/4] 6-end runtime parity"
+parity_section = script_text.split(marker, 1)[1] if marker in script_text else script_text
+parity_section = parity_section.split('echo "TYPECHECK_ONLY', 1)[0]
+parity_code = "\n".join(
+    ln for ln in parity_section.splitlines() if not ln.lstrip().startswith("#")
+)
+
+def extract_top_level_fns(path: pathlib.Path):
+    text = path.read_text(encoding="utf-8")
+    fns = {}
+    iface_sigs = 0
+    in_iface = False
+    depth = 0
+    cur_fn = None
+    cur_body = []
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0]
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if depth == 0 and re.match(r"^(pub\s+)?interface\b", stripped):
+            in_iface = True
+        m = re.match(r"^(?:pub\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)", stripped)
+        if m and depth == 0 and not in_iface:
+            cur_fn = m.group(1)
+            cur_body = [stripped]
+        elif m and in_iface and depth == 1:
+            iface_sigs += 1
+        elif cur_fn is not None:
+            cur_body.append(stripped)
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            depth = 0
+            in_iface = False
+            if cur_fn is not None:
+                fns[cur_fn] = "\n".join(cur_body)
+                cur_fn = None
+                cur_body = []
+    return fns, iface_sigs
+
+def reachable_fns(fns, direct):
+    seen = set(direct)
+    stack = list(direct)
+    while stack:
+        fn = stack.pop()
+        body = fns.get(fn, "")
+        after_sig = body.split("\n", 1)[1] if "\n" in body else ""
+        for other in fns:
+            if other not in seen and re.search(rf"\b{re.escape(other)}\b", after_sig):
+                seen.add(other)
+                stack.append(other)
+    return seen
+
+cov_fail = 0
+b2_called = 0
+b2_direct = 0
+b2_declared = 0
+for stem in samples:
+    src = repo_root / "packages" / "beep" / "trywrites" / f"{stem}.beep"
+    fns, iface_sigs = extract_top_level_fns(src)
+    n_decl = len(fns)
+    b2_declared += n_decl
+    if stem in passed_stems:
+        direct = {fn for fn in fns if re.search(rf"\b{re.escape(fn)}(?:__[A-Za-z0-9_]+)?\s*\(", parity_code)}
+        reach = reachable_fns(fns, direct)
+        n_dir = len(direct)
+        n_reach = len(reach)
+        uncalled = sorted(set(fns) - reach)
+    else:
+        n_dir = 0
+        n_reach = 0
+        uncalled = sorted(fns)
+    b2_direct += n_dir
+    b2_called += n_reach
+    fpct = (n_reach * 100 // n_decl) if n_decl > 0 else 0
+    extras = []
+    if iface_sigs > 0:
+        extras.append(f"interface_sigs={iface_sigs}")
+    if uncalled:
+        extras.append(f"uncalled={','.join(uncalled)}")
+    extra_s = (" " + " ".join(extras)) if extras else ""
+    status = "pass" if stem in passed_stems else "not_passed"
+    print(f"PARITY_COVERAGE_FILE batch2 {stem} status={status} direct={n_dir} called={n_reach} declared={n_decl} pct={fpct}%{extra_s}")
+    if n_decl >= 5 and fpct < 75:
+        fid = stem.split("-", 1)[0]
+        print(f"FAIL coverage batch2 file {fid} ({stem}) pct={fpct}% < 75%")
+        cov_fail = 1
+
+b2_pct = (b2_called * 100 // b2_declared) if b2_declared > 0 else 0
+print(f"PARITY_COVERAGE batch2 direct={b2_direct} called={b2_called} declared={b2_declared} pct={b2_pct}% typecheck_only=37-type-vm-prebake")
+if b2_pct < 85:
+    print(f"FAIL coverage batch2 total pct={b2_pct}% < 85%")
+    cov_fail = 1
+print(f"COV_FAIL={cov_fail}")
+PY
+)" || COV_RC=$?
+printf '%s\n' "$COV_OUTPUT" | grep -v '^COV_FAIL='
+COV_FAIL="$(printf '%s\n' "$COV_OUTPUT" | sed -n 's/^COV_FAIL=//p' | tail -n1)"
+COV_FAIL="${COV_FAIL:-1}"
+if [ "$COV_RC" -ne 0 ]; then
+  echo "FAIL coverage batch2 analyzer exited with rc=$COV_RC"
   COV_FAIL=1
 fi
-for entry in "43:${B2_43_P}" "44:${B2_44_P}" "47:${B2_47_P}" "48:${B2_48_P}"; do
-  fid="${entry%%:*}"
-  fpct="${entry##*:}"
-  if [ "$fpct" -lt 75 ]; then
-    echo "FAIL coverage batch2 file ${fid} pct=${fpct}% < 75%"
-    COV_FAIL=1
-  fi
-done
+echo "PARITY SUMMARY: pass=$PARITY_PASS fail=$PARITY_FAIL"
+echo "MATRIX SUMMARY: pass=$PASS_COUNT fail=$FAIL_COUNT total=$((PASS_COUNT + FAIL_COUNT)) sync_exit=$SYNC_EXIT parity_pass=$PARITY_PASS parity_fail=$PARITY_FAIL"
 if [ "$SYNC_EXIT" -ne 0 ] || [ "$FAIL_COUNT" -ne 0 ] || [ "$PARITY_FAIL" -ne 0 ] || [ "$COV_FAIL" -ne 0 ]; then
   exit 1
 fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
+set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -14,7 +14,14 @@ mkdir -p "$TMPDIR/bir" "$TMPDIR/gen"
 
 FIXNUM_DIR="${FIXNUM_DIR:-}"
 if [ -z "$FIXNUM_DIR" ]; then
-  FIXNUM_DIR="$(find "${HOME:-/home/losses}/.pub-cache/hosted/pub.dev" -maxdepth 1 -type d -name 'fixnum-*' 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -z "${HOME:-}" ]; then
+    echo "ERROR: HOME is not set and FIXNUM_DIR is empty" >&2
+    exit 1
+  fi
+  PUB_DEV_DIR="${HOME}/.pub-cache/hosted/pub.dev"
+  if [ -d "$PUB_DEV_DIR" ]; then
+    FIXNUM_DIR="$(find "$PUB_DEV_DIR" -maxdepth 1 -type d -name 'fixnum-*' | sort -V | tail -n 1)"
+  fi
 fi
 
 write_dart_package_config() {
@@ -49,8 +56,8 @@ EOF
 
 dart_run_parity() {
   local out
-  out="$(dart run "$1" 2>&1)"
-  local rc=$?
+  local rc=0
+  out="$(dart run "$1" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "$out" | grep -m1 'Error:' || printf '%s\n' "$out" | tail -n1
   else
@@ -87,8 +94,8 @@ cat > "$TMPDIR/run_sync.ts" << EOF
 import { SyncTrywriteBatch1Test } from "$TMPDIR/beep-ts/beep/SyncTrywriteBatch1Test.ts";
 SyncTrywriteBatch1Test.main();
 EOF
-bun "$TMPDIR/run_sync.ts" --emit-bir-dir "$TMPDIR/bir" > "$TMPDIR/sync.log" 2>&1
-SYNC_EXIT=$?
+SYNC_EXIT=0
+bun "$TMPDIR/run_sync.ts" --emit-bir-dir "$TMPDIR/bir" > "$TMPDIR/sync.log" 2>&1 || SYNC_EXIT=$?
 cat "$TMPDIR/sync.log"
 echo "SYNC_EXIT=$SYNC_EXIT"
 
@@ -202,6 +209,7 @@ done
 echo "=== [5/5] 6-end runtime parity (BeepVM == TS == Kotlin == Rust == Swift == Dart) ==="
 PARITY_PASS=0
 PARITY_FAIL=0
+PASSED_PARITY_STEMS=""
 
 check_parity_6() {
   local stem="$1"
@@ -230,6 +238,7 @@ check_parity_6() {
     && [ "$dt_sha" = "$exp_sha" ]; then
     echo "PASS parity $stem: VM==TS==KT==RS==SW==DT sha256=$exp_sha [$expected]"
     PARITY_PASS=$((PARITY_PASS + 1))
+    PASSED_PARITY_STEMS="${PASSED_PARITY_STEMS} ${stem}"
   else
     echo "FAIL parity $stem:"
     echo "  EXP ($exp_sha): $expected"
@@ -1244,37 +1253,115 @@ EOF
 fi
 
 echo "TYPECHECK_ONLY 34-wire-evolution-and-mono (fns=0, compile/decode only, excluded from runtime parity denominator)"
-COV_DECLARED=0
-COV_CALLED=0
-# Declared top-level fn counts (excluding typecheck-only 34-wire-evolution-and-mono):
-#   23-enum-dropdown:          5 (select, selectOpt, label, statusPicker, priorityPicker) -> 5 called
-#   25-generic-grid:           9 (fmt, compare, grid, gridWithOverride, tierZh, decodeCustomerView, renderCustomers, renderCustomersLocalized, renderAccounts) -> 8 called
-#   27-binary-table:           5 (mapReadErr, encodeTable, decodeTable, crc32, rowAt) -> 5 called
-#   30-dual-target-core:       1 (lineSubtotal) -> 1 called
-#   31-cow-gc-hotloop:         1 (buildGlyphOffsets) -> 1 called
-#   32-result-escape-lowering: 3 (parseRow, sumRows, collectAll) -> 3 called
-#   36-third-party-adapter:    1 (formatMoney) -> 1 called
-for f in \
-  packages/beep/trywrites/23-enum-dropdown.beep \
-  packages/beep/trywrites/25-generic-grid.beep \
-  packages/beep/trywrites/27-binary-table.beep \
-  packages/beep/trywrites/30-dual-target-core.beep \
-  packages/beep/trywrites/31-cow-gc-hotloop.beep \
-  packages/beep/trywrites/32-result-escape-lowering.beep \
-  packages/beep/trywrites/36-third-party-adapter.beep; do
-  n_decl="$(grep -cE '^(pub )?fn [a-zA-Z_]' "$f" || true)"
-  COV_DECLARED=$((COV_DECLARED + n_decl))
-done
-if [ "$PARITY_FAIL" -eq 0 ] && [ "$PARITY_PASS" -eq 7 ]; then
-  COV_CALLED=24
+COV_RC=0
+COV_OUTPUT="$(python3 - "$REPO_ROOT" "$REPO_ROOT/tools/brbr-verify/verify-beep-trywrites-batch1.sh" "$PASSED_PARITY_STEMS" << 'PY'
+import pathlib, re, sys
+
+repo_root = pathlib.Path(sys.argv[1])
+script_text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+passed_stems = set(sys.argv[3].split())
+
+samples = [
+    "23-enum-dropdown",
+    "25-generic-grid",
+    "27-binary-table",
+    "30-dual-target-core",
+    "31-cow-gc-hotloop",
+    "32-result-escape-lowering",
+    "36-third-party-adapter",
+]
+
+# Restrict scan to the parity section so comments/summary don't falsely match.
+marker = "=== [5/5] 6-end runtime parity"
+parity_section = script_text.split(marker, 1)[1] if marker in script_text else script_text
+# Strip shell/coverage footer after TYPECHECK_ONLY line
+parity_section = parity_section.split("echo \"TYPECHECK_ONLY", 1)[0]
+# Strip single-line comments to avoid counting names only mentioned in comments.
+parity_code = "\n".join(
+    ln for ln in parity_section.splitlines() if not ln.lstrip().startswith("#")
+)
+
+def extract_top_level_fns(path: pathlib.Path):
+    text = path.read_text(encoding="utf-8")
+    fns = {}
+    in_iface = False
+    depth = 0
+    cur_fn = None
+    cur_body = []
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0]
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if depth == 0 and re.match(r"^(pub\s+)?interface\b", stripped):
+            in_iface = True
+        m = re.match(r"^(?:pub\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)", stripped)
+        if m and depth == 0 and not in_iface:
+            cur_fn = m.group(1)
+            cur_body = [stripped]
+        elif cur_fn is not None:
+            cur_body.append(stripped)
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            depth = 0
+            in_iface = False
+            if cur_fn is not None:
+                fns[cur_fn] = "\n".join(cur_body)
+                cur_fn = None
+                cur_body = []
+    return fns
+
+def reachable_fns(fns, direct):
+    seen = set(direct)
+    stack = list(direct)
+    while stack:
+        fn = stack.pop()
+        body = fns.get(fn, "")
+        after_sig = body.split("\n", 1)[1] if "\n" in body else ""
+        for other in fns:
+            if other not in seen and re.search(rf"\b{re.escape(other)}\b", after_sig):
+                seen.add(other)
+                stack.append(other)
+    return seen
+
+cov_declared = 0
+cov_direct = 0
+cov_called = 0
+for stem in samples:
+    src = repo_root / "packages" / "beep" / "trywrites" / f"{stem}.beep"
+    fns = extract_top_level_fns(src)
+    n_decl = len(fns)
+    cov_declared += n_decl
+    if stem in passed_stems:
+        direct = {fn for fn in fns if re.search(rf"\b{re.escape(fn)}(?:__[A-Za-z0-9_]+)?\s*\(", parity_code)}
+        reach = reachable_fns(fns, direct)
+        n_dir = len(direct)
+        n_reach = len(reach)
+        uncalled = sorted(set(fns) - reach)
+    else:
+        n_dir = 0
+        n_reach = 0
+        uncalled = sorted(fns)
+    cov_direct += n_dir
+    cov_called += n_reach
+    pct = (n_reach * 100 // n_decl) if n_decl > 0 else 0
+    extra = f" uncalled={','.join(uncalled)}" if uncalled else ""
+    passed_flag = "pass" if stem in passed_stems else "not_passed"
+    print(f"PARITY_COVERAGE_FILE batch1 {stem} status={passed_flag} direct={n_dir} called={n_reach} declared={n_decl} pct={pct}%{extra}")
+
+cov_pct = (cov_called * 100 // cov_declared) if cov_declared > 0 else 0
+print(f"PARITY_COVERAGE batch1 direct={cov_direct} called={cov_called} declared={cov_declared} pct={cov_pct}% typecheck_only=34-wire-evolution-and-mono")
+print(f"COV_PCT={cov_pct}")
+PY
+)" || COV_RC=$?
+printf '%s\n' "$COV_OUTPUT" | grep -v '^COV_PCT='
+COV_PCT="$(printf '%s\n' "$COV_OUTPUT" | sed -n 's/^COV_PCT=//p' | tail -n1)"
+COV_PCT="${COV_PCT:-0}"
+if [ "$COV_RC" -ne 0 ]; then
+  echo "FAIL coverage batch1 analyzer exited with rc=$COV_RC"
 fi
-COV_PCT=0
-if [ "$COV_DECLARED" -gt 0 ]; then
-  COV_PCT=$((COV_CALLED * 100 / COV_DECLARED))
-fi
-echo "PARITY_COVERAGE batch1 called=$COV_CALLED declared=$COV_DECLARED pct=${COV_PCT}% typecheck_only=34-wire-evolution-and-mono"
 echo "PARITY SUMMARY: pass=$PARITY_PASS fail=$PARITY_FAIL"
 echo "MATRIX SUMMARY: pass=$PASS_COUNT fail=$FAIL_COUNT total=$((PASS_COUNT + FAIL_COUNT)) sync_exit=$SYNC_EXIT main_neg_exit=$MAIN_NEG_EXIT parity_pass=$PARITY_PASS parity_fail=$PARITY_FAIL"
-if [ "$SYNC_EXIT" -ne 0 ] || [ "$MAIN_NEG_EXIT" -ne 0 ] || [ "$FAIL_COUNT" -ne 0 ] || [ "$PARITY_FAIL" -ne 0 ] || [ "$COV_PCT" -lt 90 ]; then
+if [ "$SYNC_EXIT" -ne 0 ] || [ "$MAIN_NEG_EXIT" -ne 0 ] || [ "$FAIL_COUNT" -ne 0 ] || [ "$PARITY_FAIL" -ne 0 ] || [ "$COV_RC" -ne 0 ] || [ "$COV_PCT" -lt 90 ]; then
   exit 1
 fi

@@ -92,7 +92,12 @@ jobs:
             pass=0
             mapfile -t mods < <(find packages/beep/src/beep -maxdepth 1 -name "*Test.hx" | sort | sed "s|packages/beep/src/||; s|/|.|g; s|\.hx$||")
             for mod in beep.Main beep.BirToBbc "${mods[@]}"; do
-              if haxe -cp packages/beep/src -cp packages/bir/src -cp samples -main "$mod" --no-output; then
+              if [ "$mod" = "beep.BirToBbc" ]; then
+                haxe_cmd=(haxe -cp packages/beep/src -cp packages/bir/src -cp samples "$mod" --no-output)
+              else
+                haxe_cmd=(haxe -cp packages/beep/src -cp packages/bir/src -cp samples -main "$mod" --no-output)
+              fi
+              if "${haxe_cmd[@]}"; then
                 echo "PASS haxe --no-output $mod"
                 pass=$((pass + 1))
               else
@@ -103,6 +108,8 @@ jobs:
             echo "Haxe --no-output summary: pass=$pass fail=$fail"
             test "$fail" -eq 0
           '
+      # R10-01 (tracked in remediation-plan-v2): keep continue-on-error until
+      # 23-enum-dropdown Rust/Dart root causes are fixed; remove in V2-65.
       - name: Beep trywrites batch verification (batch1 and batch2)
         continue-on-error: true
         run: nix develop -c bash -c 'bash tools/brbr-verify/verify-beep-trywrites-batch1.sh && bash tools/brbr-verify/verify-beep-trywrites-batch2.sh'

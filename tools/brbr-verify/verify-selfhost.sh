@@ -123,41 +123,52 @@ EOF
   bun "$runner" "$@"
 }
 
-run_beep_test "LexerTest" "LexerTest" "./beep-ts/beep/LexerTest.ts" "packages/beep/trywrites"
-run_beep_test "ParserTest" "ParserTest" "./beep-ts/beep/ParserTest.ts" "packages/beep/trywrites"
-run_beep_test "ParserAssertTest" "ParserAssertTest" "./beep-ts/beep/ParserAssertTest.ts"
-run_beep_test "BbcAssertTest" "BbcAssertTest" "./beep-ts/beep/BbcAssertTest.ts"
-run_beep_test "VmMemoryTest" "VmMemoryTest" "./beep-ts/beep/VmMemoryTest.ts"
-run_beep_test "VmSlabHeapTest" "VmSlabHeapTest" "./beep-ts/beep/VmSlabHeapTest.ts"
-run_beep_test "VmArenaTest" "VmArenaTest" "./beep-ts/beep/VmArenaTest.ts"
-run_beep_test "VmSandboxTest" "VmSandboxTest" "./beep-ts/beep/VmSandboxTest.ts"
-run_beep_test "VmExecTest" "VmExecTest" "./beep-ts/beep/VmExecTest.ts"
-run_beep_test "VmExecAggTest" "VmExecAggTest" "./beep-ts/beep/VmExecAggTest.ts"
-run_beep_test "VmExecAgg2Test" "VmExecAgg2Test" "./beep-ts/beep/VmExecAgg2Test.ts"
-run_beep_test "VmExecCtrlTest" "VmExecCtrlTest" "./beep-ts/beep/VmExecCtrlTest.ts"
-run_beep_test "VmExecCtrl2Test" "VmExecCtrl2Test" "./beep-ts/beep/VmExecCtrl2Test.ts"
-run_beep_test "VmExecErrTest" "VmExecErrTest" "./beep-ts/beep/VmExecErrTest.ts"
-run_beep_test "VmExecDynTest" "VmExecDynTest" "./beep-ts/beep/VmExecDynTest.ts"
-run_beep_test "VmExecDeferTest" "VmExecDeferTest" "./beep-ts/beep/VmExecDeferTest.ts"
-run_beep_test "VmPluginSandboxTest" "VmPluginSandboxTest" "./beep-ts/beep/VmPluginSandboxTest.ts"
-run_beep_test "TypeVmAssertTest" "TypeVmAssertTest" "./beep-ts/beep/TypeVmAssertTest.ts"
-run_beep_test "TypeVmBridgeTest" "TypeVmBridgeTest" "./beep-ts/beep/TypeVmBridgeTest.ts"
-run_beep_test "TyperSymbolsAssertTest" "TyperSymbolsAssertTest" "./beep-ts/beep/TyperSymbolsAssertTest.ts"
-run_beep_test "TyperAssertTest" "TyperAssertTest" "./beep-ts/beep/TyperAssertTest.ts"
-run_beep_test "TyperRecordsAssertTest" "TyperRecordsAssertTest" "./beep-ts/beep/TyperRecordsAssertTest.ts"
-run_beep_test "TyperTraitsAssertTest" "TyperTraitsAssertTest" "./beep-ts/beep/TyperTraitsAssertTest.ts"
-run_beep_test "TyperEffectsAssertTest" "TyperEffectsAssertTest" "./beep-ts/beep/TyperEffectsAssertTest.ts"
-run_beep_test "TyperNumericsAssertTest" "TyperNumericsAssertTest" "./beep-ts/beep/TyperNumericsAssertTest.ts"
-run_beep_test "TyperInoutAssertTest" "TyperInoutAssertTest" "./beep-ts/beep/TyperInoutAssertTest.ts"
-run_beep_test "TyperOwnershipAssertTest" "TyperOwnershipAssertTest" "./beep-ts/beep/TyperOwnershipAssertTest.ts"
-run_beep_test "TyperLowerSyncAssertTest" "TyperLowerSyncAssertTest" "./beep-ts/beep/TyperLowerSyncAssertTest.ts"
-bun "$TMPDIR/typer/run_cli.ts" \
-  --cp samples \
-  --packages haxe.crypto \
-  --emit-bir-jsonl "$TMPDIR/crypto.bir.jsonl" \
-  --stats
-run_beep_test "BirToBbcAssertTest" "BirToBbcAssertTest" "./beep-ts/beep/BirToBbcAssertTest.ts" --crypto-bir "$TMPDIR/crypto.bir.jsonl"
-run_beep_test "SyncTrywriteBatch1Test" "SyncTrywriteBatch1Test" "./beep-ts/beep/SyncTrywriteBatch1Test.ts"
+mapfile -t BORING_BEEP_TESTS < <(python3 - "$REPO_ROOT/packages/beep/boring.json" << 'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+ss = cfg["sourceSets"]
+seen = []
+def collect(name):
+    s = ss[name]
+    if "extends" in s:
+        collect(s["extends"])
+    for t in s.get("types", []):
+        if t not in seen:
+            seen.append(t)
+collect("beep-tests")
+for t in sorted(x for x in seen if x.endswith("Test")):
+    print(t)
+PY
+)
+if [ "${#BORING_BEEP_TESTS[@]}" -eq 0 ]; then
+  echo "FAIL: no *Test classes found in packages/beep/boring.json" >&2
+  exit 1
+fi
+echo "Running ${#BORING_BEEP_TESTS[@]} beep test classes from packages/beep/boring.json"
+CRYPTO_BIR_EMITTED=0
+for fqcn in "${BORING_BEEP_TESTS[@]}"; do
+  name="${fqcn##*.}"
+  mod_path="./beep-ts/${fqcn//.//}.ts"
+  case "$fqcn" in
+    beep.LexerTest|beep.ParserTest)
+      run_beep_test "$name" "$name" "$mod_path" "packages/beep/trywrites"
+      ;;
+    beep.BirToBbcAssertTest)
+      if [ "$CRYPTO_BIR_EMITTED" -eq 0 ]; then
+        bun "$TMPDIR/typer/run_cli.ts" \
+          --cp samples \
+          --packages haxe.crypto \
+          --emit-bir-jsonl "$TMPDIR/crypto.bir.jsonl" \
+          --stats
+        CRYPTO_BIR_EMITTED=1
+      fi
+      run_beep_test "$name" "$name" "$mod_path" --crypto-bir "$TMPDIR/crypto.bir.jsonl"
+      ;;
+    *)
+      run_beep_test "$name" "$name" "$mod_path"
+      ;;
+  esac
+done
 run_beep_test "MainParseOnly" "Main" "./beep-ts/beep/Main.ts" "--parse-only" "packages/beep/trywrites"
 echo "--- beep Main negative (missing dir) ---"
 if bun "$TMPDIR/run_beep_MainParseOnly.ts" "$TMPDIR/does-not-exist" >/dev/null 2>&1; then
@@ -194,17 +205,36 @@ for target in "${TARGETS[@]}"; do
   bun "$REPO_ROOT/out/driver/driver.js" test "$target" --project "$REPO_ROOT/packages/beep/boring.json"
 done
 
-echo "=== [11/11] Mechanical fresh-mtime assertion on out/beep/test-results/*.jsonl ==="
-python3 - "$REPO_ROOT/out/beep/test-results" "$START_TS" "${TARGETS[@]}" << 'PY'
+echo "=== [11/11] Mechanical fresh-mtime & 5-target ID-set assertion on out/beep/test-results/*.jsonl ==="
+python3 - "$REPO_ROOT/out/beep/test-results" "$START_TS" "$REPO_ROOT/packages/beep/boring.json" "${TARGETS[@]}" << 'PY'
 import json
 import os
 import sys
 
 results_dir = sys.argv[1]
 start_ts = int(sys.argv[2])
-targets = sys.argv[3:]
+boring_json = sys.argv[3]
+targets = sys.argv[4:]
 failed_any = False
 
+with open(boring_json, encoding="utf-8") as fh:
+    cfg = json.load(fh)
+ss = cfg["sourceSets"]
+seen = []
+def collect(name):
+    s = ss[name]
+    if "extends" in s:
+        collect(s["extends"])
+    for t in s.get("types", []):
+        if t not in seen:
+            seen.append(t)
+collect("beep-tests")
+expected_classes = sorted(t for t in seen if t.endswith("Test"))
+if not expected_classes:
+    print(f"FAIL: no *Test classes found in {boring_json}", file=sys.stderr)
+    sys.exit(1)
+
+id_sets = {}
 for target in targets:
     path = os.path.join(results_dir, f"{target}.jsonl")
     if not os.path.isfile(path):
@@ -213,6 +243,7 @@ for target in targets:
         continue
     mtime = int(os.path.getmtime(path))
     passed = failed = skipped = total = 0
+    ids = []
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -220,6 +251,9 @@ for target in targets:
                 continue
             total += 1
             rec = json.loads(line)
+            tid = rec.get("id")
+            if isinstance(tid, str) and tid:
+                ids.append(tid)
             verdict = rec.get("verdict")
             if verdict == "pass":
                 passed += 1
@@ -227,11 +261,41 @@ for target in targets:
                 skipped += 1
             else:
                 failed += 1
-    ok = (mtime >= start_ts) and (passed > 0) and (failed == 0) and (skipped == 0)
+    unique_ids = sorted(set(ids))
+    no_dups = (len(ids) == len(unique_ids)) and (len(ids) == total)
+    classes = sorted({tid.rsplit(".", 1)[0] for tid in unique_ids})
+    classes_ok = (classes == expected_classes)
+    id_sets[target] = unique_ids
+    ok = (mtime >= start_ts) and (passed > 0) and (failed == 0) and (skipped == 0) and no_dups and classes_ok
     status = "PASS" if ok else "FAIL"
-    print(f"{status} {target}: total={total} passed={passed} failed={failed} skipped={skipped} mtime={mtime} delta=+{mtime - start_ts}s")
+    print(
+        f"{status} {target}: total={total} passed={passed} failed={failed} skipped={skipped} "
+        f"classes={len(classes)}/{len(expected_classes)} no_dups={no_dups} mtime={mtime} delta=+{mtime - start_ts}s"
+    )
+    if not classes_ok:
+        missing = sorted(set(expected_classes) - set(classes))
+        extra = sorted(set(classes) - set(expected_classes))
+        if missing:
+            print(f"  missing classes ({len(missing)}): {', '.join(missing)}", file=sys.stderr)
+        if extra:
+            print(f"  extra classes ({len(extra)}): {', '.join(extra)}", file=sys.stderr)
     if not ok:
         failed_any = True
+
+if len(id_sets) == len(targets):
+    ref_target = targets[0]
+    ref_ids = id_sets[ref_target]
+    for target in targets[1:]:
+        if id_sets[target] != ref_ids:
+            only_ref = sorted(set(ref_ids) - set(id_sets[target]))
+            only_t = sorted(set(id_sets[target]) - set(ref_ids))
+            print(
+                f"FAIL parity id-set {target} != {ref_target}: only_{ref_target}={only_ref} only_{target}={only_t}",
+                file=sys.stderr,
+            )
+            failed_any = True
+    if not failed_any:
+        print(f"PASS parity id-set: all {len(targets)} targets identical ({len(ref_ids)} test IDs == {len(expected_classes)} boring.json *Test classes)")
 
 if failed_any:
     sys.exit(1)

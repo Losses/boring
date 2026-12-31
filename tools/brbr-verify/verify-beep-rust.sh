@@ -10,7 +10,11 @@ RUST_BIN_DIR="${RUST_BIN_DIR:-}"
 if [ -n "$RUST_BIN_DIR" ] && [ -d "$RUST_BIN_DIR" ]; then
   export PATH="$RUST_BIN_DIR:$PATH"
 fi
-export HOME="${HOME:-/home/losses}"
+if [ -z "${HOME:-}" ]; then
+  echo "ERROR: HOME environment variable is not set" >&2
+  exit 1
+fi
+export HOME
 
 TMPDIR="$(mktemp -d /tmp/verify-beep-rust-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT

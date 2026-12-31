@@ -14,6 +14,11 @@ import beep.Typer;
 import beep.TyperLowerSync;
 import beep.TyperSymbols;
 
+typedef CollectResult = {
+	files:Array<String>,
+	errors:Array<String>
+}
+
 /**
  * CLI driver for Beep verification (pure Boring):
  * Default mode (strict sync): Lexer.tokenize -> Parser.parse -> TyperSymbols
@@ -25,12 +30,25 @@ class Main {
 		var args = Process.args();
 		var parseOnly = false;
 		var files:Array<String> = [];
+		var collectErrors:Array<String> = [];
 		var i = 0;
 		while (i < args.length) {
 			if (args[i] == "--parse-only") {
 				parseOnly = true;
 			} else {
-				collectBeepFiles(args[i], files);
+				var collected = collectBeepFiles(args[i]);
+				var fi = 0;
+				while (fi < collected.files.length) {
+					files.push(collected.files[fi]);
+					fi = fi + 1;
+				}
+				var ei = 0;
+				while (ei < collected.errors.length) {
+					var err = collected.errors[ei];
+					Console.log("FAIL " + err);
+					collectErrors.push(err);
+					ei = ei + 1;
+				}
 			}
 			i = i + 1;
 		}
@@ -42,13 +60,18 @@ class Main {
 		sortStrings(files);
 
 		if (files.length == 0) {
-			Console.log("FAIL: no .beep files found");
+			if (collectErrors.length > 0) {
+				var failedCount = collectErrors.length;
+				Console.log("SUMMARY: 0 passed, " + failedCount + " failed, " + failedCount + " total");
+			} else {
+				Console.log("FAIL: no .beep files found");
+			}
 			Process.exit(1);
 			return;
 		}
 
 		var passed = 0;
-		var failed = 0;
+		var failed = collectErrors.length;
 		i = 0;
 		while (i < files.length) {
 			var path = files[i];
@@ -60,7 +83,8 @@ class Main {
 			i = i + 1;
 		}
 
-		Console.log("SUMMARY: " + passed + " passed, " + failed + " failed, " + files.length + " total");
+		var total = passed + failed;
+		Console.log("SUMMARY: " + passed + " passed, " + failed + " failed, " + total + " total");
 		if (failed > 0) {
 			Process.exit(1);
 		}
@@ -89,9 +113,15 @@ class Main {
 		return s.substring(sLen - sufLen, sLen) == suffix;
 	}
 
-	static function collectBeepFiles(target:String, out:Array<String>):Void {
+	public static function collectBeepFiles(target:String):CollectResult {
+		var result:CollectResult = {files: [], errors: []};
+		collectBeepFilesInto(target, result, true);
+		return result;
+	}
+
+	static function collectBeepFilesInto(target:String, out:CollectResult, isTopLevel:Bool):Void {
 		if (!Fs.exists(target)) {
-			Console.log("FAIL " + target + ": path does not exist");
+			out.errors.push(target + ": path does not exist");
 			return;
 		}
 		if (Fs.isDirectory(target)) {
@@ -99,17 +129,19 @@ class Main {
 			switch (Fs.readDir(target)) {
 				case Ok(list): entries = list;
 				case Err(_):
-					Console.log("FAIL " + target + ": failed to read directory");
+					out.errors.push(target + ": failed to read directory");
 					return;
 			}
 			var i = 0;
 			while (i < entries.length) {
 				var sep = endsWith(target, "/") ? "" : "/";
-				collectBeepFiles(target + sep + entries[i], out);
+				collectBeepFilesInto(target + sep + entries[i], out, false);
 				i = i + 1;
 			}
 		} else if (endsWith(target, ".beep")) {
-			out.push(target);
+			out.files.push(target);
+		} else if (isTopLevel) {
+			out.errors.push(target + ": not a .beep file");
 		}
 	}
 

@@ -10,7 +10,11 @@ SWIFT_BIN_DIR="${SWIFT_BIN_DIR:-}"
 if [ -n "$SWIFT_BIN_DIR" ] && [ -d "$SWIFT_BIN_DIR" ]; then
   export PATH="$SWIFT_BIN_DIR:$PATH"
 fi
-export HOME="${HOME:-/home/losses}"
+if [ -z "${HOME:-}" ]; then
+  echo "ERROR: HOME environment variable is not set" >&2
+  exit 1
+fi
+export HOME
 
 run_swift_bin() {
   local bin="$1"
