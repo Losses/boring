@@ -155,6 +155,7 @@ class TyperLowerSync {
 	var tyPlusAliasNames:HashMap<String, Bool>;
 	var tyPlusAliasShortList:Array<String>;
 	var tyPlusAliasDecls:HashMap<String, TypeAliasDecl>;
+	var recordOfAliasFallbacks:HashMap<String, IrType>;
 	var tyPlusGenericFns:HashMap<String, Bool>;
 	var tyPlusGenericFnKeyList:Array<String>;
 	var tyPlusGenericFnDecls:HashMap<String, FnDecl>;
@@ -177,6 +178,7 @@ class TyperLowerSync {
 		this.tyPlusAliasNames = new HashMap<String, Bool>();
 		this.tyPlusAliasShortList = [];
 		this.tyPlusAliasDecls = new HashMap<String, TypeAliasDecl>();
+		this.recordOfAliasFallbacks = new HashMap<String, IrType>();
 		this.tyPlusGenericFns = new HashMap<String, Bool>();
 		this.tyPlusGenericFnKeyList = [];
 		this.tyPlusGenericFnDecls = new HashMap<String, FnDecl>();
@@ -419,6 +421,7 @@ class TyperLowerSync {
 			case EFloat(_, _, sp): sp;
 			case EBool(_, sp): sp;
 			case EString(_, _, sp): sp;
+			case EBytes(_, sp): sp;
 			case EInterpString(_, sp): sp;
 			case EChar(_, sp): sp;
 			case EUnit(sp): sp;
@@ -583,6 +586,52 @@ class TyperLowerSync {
 								var ejTy = TFn([], resTy);
 								knownFnTypes.set(fq + ".encodeJson", ejTy);
 								knownFnTypes.set(ta.name + ".encodeJson", ejTy);
+							}
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			i = i + 1;
+		}
+
+		i = 0;
+		while (i < modNames.length) {
+			var modName = modNames[i];
+			var symMod = symbols.modules.get(modName);
+			if (symMod != null) {
+				var di = 0;
+				while (di < symMod.ast.decls.length) {
+					switch (symMod.ast.decls[di]) {
+						case DTypeAlias(ta) if (ta.typeParams.length > 0):
+							switch (ta.target) {
+								case TyCall("recordOf", rcArgs, _) if (rcArgs.length == 1):
+									var valIrTy:IrType = TString;
+									switch (rcArgs[0]) {
+										case TyCall("map", mArgs, _) if (mArgs.length == 2):
+											switch (mArgs[1]) {
+												case TyFn(_, body, _, _):
+													var rfs:Null<Array<FieldDecl>> = switch (body) {
+														case TyPlus(_, TyRecord(fs, _), _): fs;
+														case TyRecord(fs, _): fs;
+														case _: null;
+													};
+													if (rfs != null) {
+														var fi = 0;
+														while (fi < rfs.length) {
+															if (rfs[fi].name == "ty") {
+																valIrTy = lowerTypeExpr(rfs[fi].ty);
+																break;
+															}
+															fi = fi + 1;
+														}
+													}
+												case _:
+											}
+										case _:
+									}
+									recordOfAliasFallbacks.set(fullTypeName(modName, ta.name), TClass("std.EnumRecord", [TString, valIrTy]));
+								case _:
 							}
 						case _:
 					}
@@ -1107,15 +1156,17 @@ class TyperLowerSync {
 						}
 						ai = ai + 1;
 					}
-				case DTypeAlias(ta) if (ta.typeParams.length > 0 && typeExprContainsTyPlus(ta.target)):
-					var taFq = fullTypeName(symMod.moduleName, ta.name);
-					if (!tyPlusAliasNames.exists(ta.name)) {
-						tyPlusAliasShortList.push(ta.name);
+				case DTypeAlias(ta) if (ta.typeParams.length > 0):
+					if (typeExprContainsTyPlus(ta.target)) {
+						var taFq = fullTypeName(symMod.moduleName, ta.name);
+						if (!tyPlusAliasNames.exists(ta.name)) {
+							tyPlusAliasShortList.push(ta.name);
+						}
+						tyPlusAliasNames.set(taFq, true);
+						tyPlusAliasNames.set(ta.name, true);
+						tyPlusAliasDecls.set(taFq, ta);
+						tyPlusAliasDecls.set(ta.name, ta);
 					}
-					tyPlusAliasNames.set(taFq, true);
-					tyPlusAliasNames.set(ta.name, true);
-					tyPlusAliasDecls.set(taFq, ta);
-					tyPlusAliasDecls.set(ta.name, ta);
 				case _:
 			}
 			psi = psi + 1;
@@ -5335,6 +5386,18 @@ class TyperLowerSync {
 				makeExpr(EConst(ICBool(b)), TBool, span);
 			case EString(s, _, span):
 				makeExpr(EConst(ICString(s)), TString, span);
+			case EBytes(s, span):
+				recordBuiltinIfNeeded("std.Bytes");
+				recordBuiltinIfNeeded("std.bytes.Buffer");
+				var bytesTy = TClass("std.Bytes", []);
+				makeExpr(
+					ECall(
+						makeExpr(EField(makeExpr(ETypeExpr("std.bytes.Buffer"), TClass("std.bytes.Buffer", []), span), "fromUtf8", true), TFn([{ name: "s", ty: TString, isOptional: false }], bytesTy), span),
+						[makeExpr(EConst(ICString(s)), TString, span)]
+					),
+					bytesTy,
+					span
+				);
 			case EChar(c, span):
 				var codeOpt = c.length > 0 ? c.charCodeAt(0) : 0;
 				var code = codeOpt != null ? codeOpt : 0;
@@ -7224,6 +7287,8 @@ class TyperLowerSync {
 					i = i + 1;
 				}
 				false;
+			case TyIf(_, thenTy, elseTy, _):
+				typeExprHasActiveParam(thenTy) || (elseTy != null && typeExprHasActiveParam(elseTy));
 			case TyMatch(scrut, arms, _):
 				if (typeExprHasActiveParam(scrut)) return true;
 				var i = 0;
@@ -7728,6 +7793,11 @@ class TyperLowerSync {
 						if (resolved != null) {
 							full = resolved;
 						}
+						var recOfFb = recordOfAliasFallbacks.get(full);
+						if (recOfFb != null) {
+							recordBuiltinIfNeeded("std.EnumRecord");
+							return recOfFb;
+						}
 						if (full == "Result" || full == "Option" || full == "std.RoundingMode" || full == "std.bytes.ReadError" || full == "std.json.JsonError" || full == "std.arith.ArithErr" || knownEnumNames.exists(full)) {
 							recordBuiltinIfNeeded(full);
 							TEnum(full, la);
@@ -7795,10 +7865,23 @@ class TyperLowerSync {
 					TString;
 				} else if (raw.length > 0 && raw.charAt(0) == "'") {
 					TInt(32);
-				} else if (raw.indexOf(".") >= 0) {
-					TFloat(FRAccumulator);
 				} else {
-					TInt(32);
+					var isNum = raw.length > 0;
+					var hasDot = false;
+					var ni = 0;
+					while (ni < raw.length) {
+						var cc = raw.charCodeAt(ni);
+						if (cc == 45 && ni == 0 && raw.length > 1) {
+							// leading minus
+						} else if (cc == 46 && !hasDot && raw.length > 1) {
+							hasDot = true;
+						} else if (cc == null || cc < 48 || cc > 57) {
+							isNum = false;
+							break;
+						}
+						ni = ni + 1;
+					}
+					if (isNum) hasDot ? TFloat(FRAccumulator) : TInt(32) else TString;
 				}
 			case TyArrayLit(items, _):
 				var elemTy:IrType = TVoid;
@@ -7936,6 +8019,9 @@ class TyperLowerSync {
 						}
 					}
 				}
+			case TyIf(_, thenTy, elseTy, sp):
+				var thenIr = lowerTypeExpr(thenTy);
+				elseTy != null ? joinIrTypes(thenIr, lowerTypeExpr(elseTy)) : thenIr;
 			case TyMatch(_, arms, sp):
 				if (typeExprHasActiveParam(ty)) {
 					var resTy:IrType = TVoid;
@@ -8017,6 +8103,11 @@ class TyperLowerSync {
 				var resolved = knownTypeNames.get(full);
 				if (resolved != null) {
 					full = resolved;
+				}
+				var recOfFb = recordOfAliasFallbacks.get(full);
+				if (recOfFb != null) {
+					recordBuiltinIfNeeded("std.EnumRecord");
+					return recOfFb;
 				}
 				if (full == "Result" || full == "Option" || full == "std.RoundingMode" || full == "std.bytes.ReadError" || full == "std.json.JsonError" || full == "std.arith.ArithErr" || knownEnumNames.exists(full)) {
 					recordBuiltinIfNeeded(full);

@@ -12,6 +12,7 @@ import beep.Ast.ImportDecl;
 import beep.Ast.ImportSymbol;
 import beep.Ast.MapEntry;
 import beep.Ast.MatchArm;
+import beep.Ast.RaceArm;
 import beep.Ast.ModuleDecl;
 import beep.Ast.NamedOrPosArg;
 import beep.Ast.Param;
@@ -965,7 +966,7 @@ class TyperSymbols {
 					}
 				}
 				collectExprDeps(obj, mod, table, deps, shadowed, errors);
-			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EInterpString(_, _),
+			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EBytes(_, _), EInterpString(_, _),
 				EChar(_, _), EUnit(_), ESpecial(_, _), EField(_, _, _), EIndex(_, _, _),
 				ECall(_, _, _, _), EUnary(_, _, _), EBinary(_, _, _, _), ETry(_, _), EAwait(_, _),
 				EBlock(_, _, _), EIf(_, _, _, _), EMatch(_, _, _), ERace(_, _), EClosure(_, _, _, _, _),
@@ -1064,7 +1065,7 @@ class TyperSymbols {
 		errors:Array<SymbolError>
 	):Void {
 		switch (e) {
-			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EChar(_, _), EUnit(_), EContinue(_):
+			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EBytes(_, _), EChar(_, _), EUnit(_), EContinue(_):
 				return;
 			case EInterpString(parts, _):
 				var i = 0;
@@ -1135,7 +1136,8 @@ class TyperSymbols {
 			case ERace(arms, _):
 				var i = 0;
 				while (i < arms.length) {
-					var arm:MatchArm = arms[i];
+					var arm:RaceArm = arms[i];
+					if (arm.awaitExpr != null) collectExprDeps(arm.awaitExpr, mod, table, deps, shadowed, errors);
 					var armScope = cloneShadowed(shadowed);
 					collectPatternBindings(arm.pattern, armScope);
 					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors);

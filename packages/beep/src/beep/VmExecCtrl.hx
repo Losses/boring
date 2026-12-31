@@ -68,8 +68,8 @@ class VmHostTable {
 class VmExecCtrl {
 	public static inline var DEFAULT_MAX_CALL_DEPTH:Int = 1024;
 
-	public static function findFunction(mod:Null<FlatModule>, fnIdx:Int):Null<FlatFunction> {
-		if (mod == null || fnIdx < 0) {
+	public static function findFunctionIn(mod:FlatModule, fnIdx:Int):Null<FlatFunction> {
+		if (fnIdx < 0) {
 			return null;
 		}
 		var byIdx:Null<Array<Null<FlatFunction>>> = mod.fnByIdx != null ? mod.fnByIdx : null;
@@ -90,6 +90,13 @@ class VmExecCtrl {
 			i = i + 1;
 		}
 		return null;
+	}
+
+	public static function findFunction(mod:Null<FlatModule>, fnIdx:Int):Null<FlatFunction> {
+		if (mod == null) {
+			return null;
+		}
+		return findFunctionIn(mod, fnIdx);
 	}
 
 	public static function makeEmptySlot():VmSavedSlot {

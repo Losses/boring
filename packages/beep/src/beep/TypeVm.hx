@@ -4,7 +4,11 @@ import haxe.crypto.Sha256;
 import haxe.io.Bytes;
 import std.HashMap;
 import std.Result;
+import beep.Ast.BinOp;
+import beep.Ast.Expr;
 import beep.Ast.FieldDecl;
+import beep.Ast.NamedOrPosArg;
+import beep.Ast.UnOp;
 import beep.Ast.GenericParam;
 import beep.Ast.ModuleDecl;
 import beep.Ast.RecordDecl;
@@ -104,7 +108,7 @@ typedef TypeVmContext = {
 }
 
 /**
- * Pure Boring bootstrapped type VM for Beep 1.0.
+ * Pure Boring bootstrapped type VM for Beep.
  * Zero std.StringBuf, zero Int/String switch, zero default: on enum switches,
  * zero V08 loop closures, zero throw/try/catch/unwrap/expect, zero sys.* / Sys.*.
  */
@@ -150,6 +154,13 @@ class TypeVm {
 		return switch (v) {
 			case TVLitInt(n): n;
 			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
+		};
+	}
+
+	static function asLitBool(v:TypeVal):Null<Bool> {
+		return switch (v) {
+			case TVLitBool(b): b;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
 		};
 	}
 
@@ -774,7 +785,7 @@ class TypeVm {
 		return switch (ty) {
 			case TyNamed(path, _, _): lookupNamedOrigin(ctx, path.join("."));
 			case TyRecord(_, _): ctx.currentModule;
-			case TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyLiteral(_, _) | TyInout(_, _) | TyArrayLit(_, _) | TySelf(_) | TyUnit(_):
+			case TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyLiteral(_, _) | TyInout(_, _) | TyArrayLit(_, _) | TySelf(_) | TyUnit(_):
 				null;
 		};
 	}
@@ -808,7 +819,7 @@ class TypeVm {
 			case TyFn(ps, ret, _, _):
 				res = evalMapFieldFnPair(ctx, ps, ret, env);
 				noop();
-			case TyNamed(_, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+			case TyNamed(_, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
 				noop();
 		}
 		return res;
@@ -1082,6 +1093,319 @@ class TypeVm {
 		return Ok(TVNamed("Self"));
 	}
 
+	static function evalConstField(objVal:TypeVal, field:String, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
+		var fs = asRecordFields(objVal);
+		if (fs == null) fs = asFieldTable(objVal);
+		if (fs != null) {
+			var i = 0;
+			while (i < fs.length) {
+				if (fs[i].name == field) return Ok(fs[i].ty);
+				i = i + 1;
+			}
+			return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown field in type-level condition: " + field);
+		}
+		var s = asLitStr(objVal);
+		if (s != null && field == "length") return Ok(TVLitInt(s.length));
+		var ks = asKeyList(objVal);
+		if (ks != null && field == "length") return Ok(TVLitInt(ks.length));
+		var nm = asNamed(objVal);
+		if (nm != null) {
+			var dotted = nm + "." + field;
+			var bound = lookupEnv(env, dotted);
+			if (bound != null) return Ok(bound);
+			return Ok(TVNamed(dotted));
+		}
+		return mkErr(TYPE_VM_INVALID_OP, "cannot access field " + field + " on " + valToString(objVal));
+	}
+
+	static function evalConstBinary(
+		ctx:TypeVmContext,
+		op:BinOp,
+		left:Expr,
+		right:Expr,
+		env:HashMap<String, TypeVal>
+	):Result<TypeVal, TypeVmError> {
+		switch (op) {
+			case OpAnd:
+				var lRes = evalConstExpr(ctx, left, env);
+				var le = errOf(lRes);
+				if (le != null) return Err(le);
+				var lb = asLitBool(okOf(lRes, TVNever));
+				if (lb == null) return mkErr(TYPE_VM_INVALID_OP, "type-level && expects Bool operand");
+				if (!lb) return Ok(TVLitBool(false));
+				var rRes = evalConstExpr(ctx, right, env);
+				var re = errOf(rRes);
+				if (re != null) return Err(re);
+				var rb = asLitBool(okOf(rRes, TVNever));
+				if (rb == null) return mkErr(TYPE_VM_INVALID_OP, "type-level && expects Bool operand");
+				return Ok(TVLitBool(rb));
+			case OpOr:
+				var lRes = evalConstExpr(ctx, left, env);
+				var le = errOf(lRes);
+				if (le != null) return Err(le);
+				var lb = asLitBool(okOf(lRes, TVNever));
+				if (lb == null) return mkErr(TYPE_VM_INVALID_OP, "type-level || expects Bool operand");
+				if (lb) return Ok(TVLitBool(true));
+				var rRes = evalConstExpr(ctx, right, env);
+				var re = errOf(rRes);
+				if (re != null) return Err(re);
+				var rb = asLitBool(okOf(rRes, TVNever));
+				if (rb == null) return mkErr(TYPE_VM_INVALID_OP, "type-level || expects Bool operand");
+				return Ok(TVLitBool(rb));
+			case OpEq | OpNotEq | OpLt | OpLtEq | OpGt | OpGtEq | OpAdd | OpSub | OpMul | OpDiv | OpMod:
+				var lRes = evalConstExpr(ctx, left, env);
+				var le = errOf(lRes);
+				if (le != null) return Err(le);
+				var rRes = evalConstExpr(ctx, right, env);
+				var re = errOf(rRes);
+				if (re != null) return Err(re);
+				var lv = okOf(lRes, TVNever);
+				var rv = okOf(rRes, TVNever);
+				return evalConstBinaryEager(op, lv, rv);
+			case OpPipe | OpRange | OpRangeEq | OpBitOr | OpBitXor | OpBitAnd | OpIs | OpSpaceship | OpShl | OpShr | OpUShr | OpNullCoalesce:
+				return mkErr(TYPE_VM_INVALID_OP, "unsupported binary operator in type-level condition");
+		}
+	}
+
+	static function evalConstBinaryEager(op:BinOp, lv:TypeVal, rv:TypeVal):Result<TypeVal, TypeVmError> {
+		switch (op) {
+			case OpEq:
+				return Ok(TVLitBool(valsEqual(lv, rv)));
+			case OpNotEq:
+				return Ok(TVLitBool(!valsEqual(lv, rv)));
+			case OpLt | OpLtEq | OpGt | OpGtEq:
+				var li = asLitInt(lv);
+				var ri = asLitInt(rv);
+				if (li != null && ri != null) {
+					var c = li < ri ? -1 : (li > ri ? 1 : 0);
+					return Ok(TVLitBool(evalCmpOp(op, c)));
+				}
+				var ls = asLitStr(lv);
+				var rs = asLitStr(rv);
+				if (ls != null && rs != null) {
+					var c = compareCanonicalNames(ls, rs);
+					return Ok(TVLitBool(evalCmpOp(op, c)));
+				}
+				return mkErr(TYPE_VM_INVALID_OP, "comparison in type-level condition requires matching Int or String literals");
+			case OpAdd:
+				var li = asLitInt(lv);
+				var ri = asLitInt(rv);
+				if (li != null && ri != null) return Ok(TVLitInt(li + ri));
+				var ls = asLitStr(lv);
+				var rs = asLitStr(rv);
+				if (ls != null && rs != null) {
+					var parts:Array<String> = [ls, rs];
+					return Ok(TVLitStr(parts.join("")));
+				}
+				return mkErr(TYPE_VM_INVALID_OP, "type-level + requires matching Int or String literals");
+			case OpSub:
+				var li = asLitInt(lv);
+				var ri = asLitInt(rv);
+				if (li != null && ri != null) return Ok(TVLitInt(li - ri));
+				return mkErr(TYPE_VM_INVALID_OP, "type-level - requires Int literals");
+			case OpMul:
+				var li = asLitInt(lv);
+				var ri = asLitInt(rv);
+				if (li != null && ri != null) return Ok(TVLitInt(li * ri));
+				return mkErr(TYPE_VM_INVALID_OP, "type-level * requires Int literals");
+			case OpDiv:
+				var li = asLitInt(lv);
+				var ri = asLitInt(rv);
+				if (li == null || ri == null) return mkErr(TYPE_VM_INVALID_OP, "type-level / requires Int literals");
+				if (ri == 0) return mkErr(TYPE_VM_INVALID_OP, "division by zero in type-level condition");
+				return Ok(TVLitInt(Std.int(li / ri)));
+			case OpMod:
+				var li = asLitInt(lv);
+				var ri = asLitInt(rv);
+				if (li == null || ri == null) return mkErr(TYPE_VM_INVALID_OP, "type-level % requires Int literals");
+				if (ri == 0) return mkErr(TYPE_VM_INVALID_OP, "modulo by zero in type-level condition");
+				return Ok(TVLitInt(li % ri));
+			case OpAnd | OpOr | OpPipe | OpRange | OpRangeEq | OpBitOr | OpBitXor | OpBitAnd | OpIs | OpSpaceship | OpShl | OpShr | OpUShr | OpNullCoalesce:
+				return mkErr(TYPE_VM_INVALID_OP, "unsupported binary operator in type-level condition");
+		}
+	}
+
+	static function evalCmpOp(op:BinOp, c:Int):Bool {
+		return switch (op) {
+			case OpLt: c < 0;
+			case OpLtEq: c <= 0;
+			case OpGt: c > 0;
+			case OpGtEq: c >= 0;
+			case OpEq: c == 0;
+			case OpNotEq: c != 0;
+			case OpAnd | OpOr | OpPipe | OpRange | OpRangeEq | OpBitOr | OpBitXor | OpBitAnd | OpIs | OpSpaceship | OpShl | OpShr | OpUShr | OpAdd | OpSub | OpMul | OpDiv | OpMod | OpNullCoalesce: false;
+		};
+	}
+
+	static function evalConstCall(
+		ctx:TypeVmContext,
+		callee:Expr,
+		args:Array<NamedOrPosArg>,
+		env:HashMap<String, TypeVal>
+	):Result<TypeVal, TypeVmError> {
+		var fnName:Null<String> = switch (callee) {
+			case EIdent(nm, _): nm;
+			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _): null;
+		};
+		if (fnName == null) return mkErr(TYPE_VM_INVALID_OP, "unsupported call target in type-level condition");
+		if (fnName == "hasField") {
+			if (args.length != 2) return mkErr(TYPE_VM_ARITY_MISMATCH, "hasField expects 2 arguments");
+			var rRes = evalConstExpr(ctx, args[0].value, env);
+			var re = errOf(rRes);
+			if (re != null) return Err(re);
+			var nRes = evalConstExpr(ctx, args[1].value, env);
+			var ne = errOf(nRes);
+			if (ne != null) return Err(ne);
+			var rv = okOf(rRes, TVNever);
+			var targetName = asLitStr(okOf(nRes, TVNever));
+			if (targetName == null) return mkErr(TYPE_VM_INVALID_OP, "hasField arg 2 must be string literal");
+			var fs = asRecordFields(rv);
+			if (fs == null) fs = asFieldTable(rv);
+			if (fs == null) return Ok(TVLitBool(false));
+			var i = 0;
+			while (i < fs.length) {
+				if (fs[i].name == targetName) return Ok(TVLitBool(true));
+				i = i + 1;
+			}
+			return Ok(TVLitBool(false));
+		}
+		if (fnName == "len") {
+			if (args.length != 1) return mkErr(TYPE_VM_ARITY_MISMATCH, "len expects 1 argument");
+			var aRes = evalConstExpr(ctx, args[0].value, env);
+			var ae = errOf(aRes);
+			if (ae != null) return Err(ae);
+			var av = okOf(aRes, TVNever);
+			var s = asLitStr(av);
+			if (s != null) return Ok(TVLitInt(s.length));
+			var ks = asKeyList(av);
+			if (ks != null) return Ok(TVLitInt(ks.length));
+			var fs = asRecordFields(av);
+			if (fs == null) fs = asFieldTable(av);
+			if (fs != null) return Ok(TVLitInt(fs.length));
+			var ums = asUnionMembers(av);
+			if (ums != null) return Ok(TVLitInt(ums.length));
+			return mkErr(TYPE_VM_INVALID_OP, "len does not support " + valToString(av));
+		}
+		if (fnName == "contains") {
+			if (args.length != 2) return mkErr(TYPE_VM_ARITY_MISMATCH, "contains expects 2 arguments");
+			var cRes = evalConstExpr(ctx, args[0].value, env);
+			var ce = errOf(cRes);
+			if (ce != null) return Err(ce);
+			var iRes = evalConstExpr(ctx, args[1].value, env);
+			var ie = errOf(iRes);
+			if (ie != null) return Err(ie);
+			var cv = okOf(cRes, TVNever);
+			var iv = okOf(iRes, TVNever);
+			var cs = asLitStr(cv);
+			var is = asLitStr(iv);
+			if (cs != null && is != null) return Ok(TVLitBool(cs.indexOf(is) >= 0));
+			var ks = asKeyList(cv);
+			if (ks != null && is != null) {
+				var ki = 0;
+				while (ki < ks.length) {
+					if (ks[ki] == is) return Ok(TVLitBool(true));
+					ki = ki + 1;
+				}
+				return Ok(TVLitBool(false));
+			}
+			var fs = asRecordFields(cv);
+			if (fs == null) fs = asFieldTable(cv);
+			if (fs != null && is != null) {
+				var fi = 0;
+				while (fi < fs.length) {
+					if (fs[fi].name == is) return Ok(TVLitBool(true));
+					fi = fi + 1;
+				}
+				return Ok(TVLitBool(false));
+			}
+			var ums = asUnionMembers(cv);
+			if (ums != null) {
+				var ui = 0;
+				while (ui < ums.length) {
+					if (valsEqual(ums[ui], iv)) return Ok(TVLitBool(true));
+					ui = ui + 1;
+				}
+				return Ok(TVLitBool(false));
+			}
+			return Ok(TVLitBool(false));
+		}
+		return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown function in type-level condition: " + fnName);
+	}
+
+	static function evalConstExpr(ctx:TypeVmContext, e:Expr, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
+		if (!consumeFuel(ctx, 1)) return mkErr(TYPE_VM_FUEL_EXCEEDED, "type VM fuel exhausted in condition");
+		return switch (e) {
+			case EBool(v, _): Ok(TVLitBool(v));
+			case EInt(raw, _, _):
+				var parsed = Std.parseInt(raw);
+				if (parsed == null) return mkErr(TYPE_VM_INVALID_OP, "invalid int literal in type-level condition: " + raw);
+				Ok(TVLitInt(parsed));
+			case EString(v, _, _): Ok(TVLitStr(v));
+			case EUnit(_): Ok(TVPrim("Unit"));
+			case EIdent(name, _):
+				var bound = lookupEnv(env, name);
+				if (bound != null) return Ok(bound);
+				if (name == "true") return Ok(TVLitBool(true));
+				if (name == "false") return Ok(TVLitBool(false));
+				if (ctx.aliases.exists(name)) return evalAlias(ctx, name, []);
+				if (ctx.records.exists(name)) {
+					var rDecl = ctx.records.get(name);
+					if (rDecl != null) return evalRecordDecl(ctx, rDecl);
+				}
+				Ok(TVNamed(name));
+			case EField(obj, field, _):
+				var oRes = evalConstExpr(ctx, obj, env);
+				var oe = errOf(oRes);
+				if (oe != null) return Err(oe);
+				evalConstField(okOf(oRes, TVNever), field, env);
+			case EUnary(op, operand, _):
+				var vRes = evalConstExpr(ctx, operand, env);
+				var ve = errOf(vRes);
+				if (ve != null) return Err(ve);
+				var v = okOf(vRes, TVNever);
+				switch (op) {
+					case UNot:
+						var b = asLitBool(v);
+						if (b == null) return mkErr(TYPE_VM_INVALID_OP, "type-level ! expects Bool operand");
+						Ok(TVLitBool(!b));
+					case UNeg:
+						var n = asLitInt(v);
+						if (n == null) return mkErr(TYPE_VM_INVALID_OP, "type-level unary - expects Int operand");
+						Ok(TVLitInt(-n));
+					case UBitNot:
+						var n = asLitInt(v);
+						if (n == null) return mkErr(TYPE_VM_INVALID_OP, "type-level ~ expects Int operand");
+						Ok(TVLitInt(~n));
+				}
+			case EBinary(op, left, right, _):
+				evalConstBinary(ctx, op, left, right, env);
+			case ECall(callee, _, args, _):
+				evalConstCall(ctx, callee, args, env);
+			case EFloat(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | ESpecial(_, _) | EIndex(_, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+				mkErr(TYPE_VM_INVALID_OP, "unsupported expression in type-level condition");
+		};
+	}
+
+	static function evalIfExpr(
+		ctx:TypeVmContext,
+		cond:Expr,
+		thenTy:TypeExpr,
+		elseTy:Null<TypeExpr>,
+		env:HashMap<String, TypeVal>
+	):Result<TypeVal, TypeVmError> {
+		var cRes = evalConstExpr(ctx, cond, env);
+		var ce = errOf(cRes);
+		if (ce != null) return Err(ce);
+		var cv = okOf(cRes, TVNever);
+		var b = asLitBool(cv);
+		if (b == null) {
+			return mkErr(TYPE_VM_INVALID_OP, "type-level if condition must evaluate to Bool, got " + valToString(cv));
+		}
+		if (b) return evalExpr(ctx, thenTy, env);
+		if (elseTy != null) return evalExpr(ctx, elseTy, env);
+		return Ok(TVPrim("Unit"));
+	}
+
 	public static function evalExpr(ctx:TypeVmContext, ty:TypeExpr, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
 		if (!consumeFuel(ctx, 1)) return mkErr(TYPE_VM_FUEL_EXCEEDED, "type VM fuel exhausted");
 		if (ctx.depth >= ctx.cfg.maxRecursionDepth) {
@@ -1106,6 +1430,7 @@ class TypeVm {
 			case TyCall(name, args, _): evalCall(ctx, name, args, env);
 			case TyArrayLit(items, _): evalArrayLitExpr(ctx, items, env);
 			case TyMatch(scrutinee, arms, _): evalMatchExpr(ctx, scrutinee, arms, env);
+			case TyIf(cond, thenTy, elseTy, _): evalIfExpr(ctx, cond, thenTy, elseTy, env);
 			case TyFn(params, ret, isFlow, _):
 				var pStrs:Array<String> = [];
 				var pi = 0;
@@ -1262,7 +1587,7 @@ class TypeVm {
 	static function isWildcardExpr(e:TypeExpr):Bool {
 		return switch (e) {
 			case TyNamed(path, _, _): path.length == 1 && path[0] == "_";
-			case TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_): false;
+			case TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_): false;
 		};
 	}
 
@@ -1333,7 +1658,7 @@ class TypeVm {
 	static function asArrayLitItems(e:TypeExpr):Null<Array<TypeExpr>> {
 		return switch (e) {
 			case TyArrayLit(xs, _): xs;
-			case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_): null;
+			case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_): null;
 		};
 	}
 
@@ -1640,7 +1965,200 @@ class TypeVm {
 			return Ok(TVRecord(mkFields));
 		}
 
+		if (name == "map") {
+			return evalMapCall(ctx, args, env);
+		}
+
 		return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown type-level primitive: " + name);
+	}
+
+	static function restoreEnvBinding(env:HashMap<String, TypeVal>, key:String, had:Bool, prev:Null<TypeVal>):Void {
+		if (had && prev != null) {
+			env.set(key, prev);
+		} else {
+			env.remove(key);
+		}
+	}
+
+	static function unwrapFieldDescBody(bodyTy:TypeExpr):TypeExpr {
+		return switch (bodyTy) {
+			case TyPlus(left, right, _):
+				switch (left) {
+					case TyNamed(path, args, _) if (args.length == 0 && path.join(".") == "FieldDesc"): right;
+					case _: bodyTy;
+				}
+			case _: bodyTy;
+		};
+	}
+
+	static function extractFieldDesc(v:TypeVal):Null<{name:String, ty:TypeVal}> {
+		var fs = asRecordFields(v);
+		if (fs == null) return null;
+		var nameVal:Null<String> = null;
+		var tyVal:Null<TypeVal> = null;
+		var i = 0;
+		while (i < fs.length) {
+			if (fs[i].name == "name") nameVal = asLitStr(fs[i].ty);
+			if (fs[i].name == "ty") tyVal = fs[i].ty;
+			i = i + 1;
+		}
+		if (nameVal != null && tyVal != null) return {name: nameVal, ty: tyVal};
+		return null;
+	}
+
+	static function evalMapCall(ctx:TypeVmContext, args:Array<TypeExpr>, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
+		if (args.length != 2) return mkErr(TYPE_VM_ARITY_MISMATCH, "map expects 2 arguments");
+		var rRes = evalExpr(ctx, args[0], env);
+		var re = errOf(rRes);
+		if (re != null) return Err(re);
+		var recvVal = okOf(rRes, TVNever);
+		var paramName:Null<String> = null;
+		var bodyTy:Null<TypeExpr> = null;
+		switch (args[1]) {
+			case TyFn(params, ret, _, _):
+				if (params.length != 1) return mkErr(TYPE_VM_ARITY_MISMATCH, "map callback expects 1 parameter");
+				switch (params[0]) {
+					case TyNamed(pPath, pArgs, _) if (pArgs.length == 0):
+						paramName = pPath.join(".");
+						bodyTy = ret;
+					case _:
+						return mkErr(TYPE_VM_INVALID_OP, "map callback parameter must be a simple identifier");
+				}
+			case _:
+				return mkErr(TYPE_VM_INVALID_OP, "map second argument must be a function expression");
+		}
+		if (paramName == null || bodyTy == null) {
+			return mkErr(TYPE_VM_INVALID_OP, "map callback is invalid");
+		}
+		var evalBody = unwrapFieldDescBody(bodyTy);
+		var fs = asFieldTable(recvVal);
+		if (fs == null) fs = asRecordFields(recvVal);
+		if (fs != null) {
+			if (hasExternalPrivateFields(ctx, fs)) {
+				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot map() on external record with private fields");
+			}
+			var kSelf = paramName;
+			var kName = paramName + ".name";
+			var kTy = paramName + ".ty";
+			var kPriv = paramName + ".isPrivate";
+			var hadSelf = env.exists(kSelf);
+			var prevSelf = env.get(kSelf);
+			var hadName = env.exists(kName);
+			var prevName = env.get(kName);
+			var hadTy = env.exists(kTy);
+			var prevTy = env.get(kTy);
+			var hadPriv = env.exists(kPriv);
+			var prevPriv = env.get(kPriv);
+			var outFields:Array<TypeFieldInfo> = [];
+			var outVals:Array<TypeVal> = [];
+			var allFieldDescs = true;
+			var fi = 0;
+			while (fi < fs.length) {
+				var f = fs[fi];
+				var fDesc = TVRecord([
+					{name: "name", ty: TVLitStr(f.name), isPrivate: false, declOrder: 0, originModule: f.originModule},
+					{name: "ty", ty: f.ty, isPrivate: false, declOrder: 1, originModule: f.originModule}
+				]);
+				env.set(kSelf, fDesc);
+				env.set(kName, TVLitStr(f.name));
+				env.set(kTy, f.ty);
+				env.set(kPriv, TVLitBool(f.isPrivate));
+				var mvRes = evalExpr(ctx, evalBody, env);
+				var me = errOf(mvRes);
+				if (me != null) {
+					restoreEnvBinding(env, kSelf, hadSelf, prevSelf);
+					restoreEnvBinding(env, kName, hadName, prevName);
+					restoreEnvBinding(env, kTy, hadTy, prevTy);
+					restoreEnvBinding(env, kPriv, hadPriv, prevPriv);
+					return Err(me);
+				}
+				var mv = okOf(mvRes, TVNever);
+				outVals.push(mv);
+				var fd = extractFieldDesc(mv);
+				if (fd != null) {
+					outFields.push({name: fd.name, ty: fd.ty, isPrivate: f.isPrivate, declOrder: fi, originModule: f.originModule});
+				} else {
+					allFieldDescs = false;
+				}
+				fi = fi + 1;
+			}
+			restoreEnvBinding(env, kSelf, hadSelf, prevSelf);
+			restoreEnvBinding(env, kName, hadName, prevName);
+			restoreEnvBinding(env, kTy, hadTy, prevTy);
+			restoreEnvBinding(env, kPriv, hadPriv, prevPriv);
+			if (allFieldDescs) return Ok(TVFieldTable(outFields));
+			return Ok(flattenUnion(outVals));
+		}
+		var ks = asKeyList(recvVal);
+		if (ks != null) {
+			var hadK = env.exists(paramName);
+			var prevK = env.get(paramName);
+			var outFields:Array<TypeFieldInfo> = [];
+			var outKeys:Array<String> = [];
+			var outVals:Array<TypeVal> = [];
+			var allFieldDescs = true;
+			var allStrings = true;
+			var ki = 0;
+			while (ki < ks.length) {
+				env.set(paramName, TVLitStr(ks[ki]));
+				var mvRes = evalExpr(ctx, evalBody, env);
+				var me = errOf(mvRes);
+				if (me != null) {
+					restoreEnvBinding(env, paramName, hadK, prevK);
+					return Err(me);
+				}
+				var mv = okOf(mvRes, TVNever);
+				outVals.push(mv);
+				var fd = extractFieldDesc(mv);
+				if (fd != null) {
+					outFields.push({name: fd.name, ty: fd.ty, isPrivate: false, declOrder: ki, originModule: ctx.currentModule});
+				} else {
+					allFieldDescs = false;
+				}
+				var ms = asLitStr(mv);
+				if (ms != null) {
+					outKeys.push(ms);
+				} else {
+					allStrings = false;
+				}
+				ki = ki + 1;
+			}
+			restoreEnvBinding(env, paramName, hadK, prevK);
+			if (allFieldDescs && outFields.length > 0) return Ok(TVFieldTable(outFields));
+			if (allStrings) return Ok(TVKeyList(outKeys));
+			return Ok(flattenUnion(outVals));
+		}
+		var ums = asUnionMembers(recvVal);
+		if (ums != null) {
+			var hadU = env.exists(paramName);
+			var prevU = env.get(paramName);
+			var outFields:Array<TypeFieldInfo> = [];
+			var outVals:Array<TypeVal> = [];
+			var allFieldDescs = true;
+			var ui = 0;
+			while (ui < ums.length) {
+				env.set(paramName, ums[ui]);
+				var mvRes = evalExpr(ctx, evalBody, env);
+				var me = errOf(mvRes);
+				if (me != null) {
+					restoreEnvBinding(env, paramName, hadU, prevU);
+					return Err(me);
+				}
+				var mv = okOf(mvRes, TVNever);
+				outVals.push(mv);
+				var fd = extractFieldDesc(mv);
+				if (fd != null) {
+					outFields.push({name: fd.name, ty: fd.ty, isPrivate: false, declOrder: ui, originModule: ctx.currentModule});
+				} else {
+					allFieldDescs = false;
+				}
+				ui = ui + 1;
+			}
+			restoreEnvBinding(env, paramName, hadU, prevU);
+			if (allFieldDescs && outFields.length > 0) return Ok(TVFieldTable(outFields));
+			return Ok(flattenUnion(outVals));
+		}
+		return mkErr(TYPE_VM_INVALID_OP, "map expects a field table, record, key list, or union, got " + valToString(recvVal));
 	}
 
 	static function unionMembersList(v:TypeVal):Array<TypeVal> {
@@ -1998,7 +2516,7 @@ class TypeVm {
 							collectDirectRecordRefs(curMod, l, byName, ctx, out);
 						}
 						noop();
-					case TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyTuple(_, _) | TyArrayLit(_, _) | TyInout(_, _) | TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+					case TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyTuple(_, _) | TyArrayLit(_, _) | TyInout(_, _) | TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
 						collectDirectRecordRefs(curMod, l, byName, ctx, out);
 						noop();
 				}
@@ -2029,7 +2547,7 @@ class TypeVm {
 					collectDirectRecordExprs(curMod, args, byName, ctx, out);
 				}
 				noop();
-			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
 				noop();
 		}
 	}

@@ -155,31 +155,37 @@ typedef Token = {
 }
 
 /**
- * Deterministic lexer for Beep 1.0.
+ * Deterministic lexer for Beep.
  * Zero exceptions: returns Result<Array<Token>, LexError>.
  */
 class Lexer {
 	var file:String;
 	var src:String;
 	var len:Int;
+	static inline var MAX_INTERP_DEPTH:Int = 64;
+
 	var pos:Int;
+	var bytePos:Int;
 	var line:Int;
 	var col:Int;
 	var sawNewline:Bool;
 	var tokens:Array<Token>;
-	// Stack of paren nesting depths for active %(...) string interpolations.
+	// Parallel stacks for active %(...) string interpolations.
 	var interpParenDepth:Array<Int>;
+	var interpEscapedDelim:Array<Bool>;
 
 	function new(file:String, src:String) {
 		this.file = file;
 		this.src = src;
 		this.len = src.length;
 		this.pos = 0;
+		this.bytePos = 0;
 		this.line = 1;
 		this.col = 1;
 		this.sawNewline = false;
 		this.tokens = [];
 		this.interpParenDepth = [];
+		this.interpEscapedDelim = [];
 	}
 
 	public static function tokenize(file:String, src:String):Result<Array<Token>, LexError> {
@@ -211,43 +217,77 @@ class Lexer {
 		return ch == null ? -1 : ch;
 	}
 
+	static inline function utf8ByteWidth(code:Int):Int {
+		if (code < 0) return 0;
+		if (code <= 0x7F) return 1;
+		if (code <= 0x7FF) return 2;
+		if (code <= 0xFFFF) return 3;
+		return 4;
+	}
+
 	function advance():Int {
 		var ch = src.charCodeAt(pos);
 		var c = ch == null ? -1 : ch;
-		pos++;
-		if (c == 10) {
+		if (c == 13) {
+			pos++;
+			bytePos++;
+			if (pos < len) {
+				var nextCh = src.charCodeAt(pos);
+				if (nextCh != null && nextCh == 10) {
+					pos++;
+					bytePos++;
+				}
+			}
 			line++;
 			col = 1;
-		} else {
-			col++;
+			return 10;
 		}
+		if (c == 10) {
+			pos++;
+			bytePos++;
+			line++;
+			col = 1;
+			return 10;
+		}
+		if (c >= 0xD800 && c <= 0xDBFF && pos + 1 < len) {
+			var lowCh = src.charCodeAt(pos + 1);
+			if (lowCh != null && lowCh >= 0xDC00 && lowCh <= 0xDFFF) {
+				pos += 2;
+				bytePos += 4;
+				col++;
+				return ((c - 0xD800) << 10) + (lowCh - 0xDC00) + 0x10000;
+			}
+		}
+		pos++;
+		bytePos += utf8ByteWidth(c);
+		col++;
 		return c;
 	}
 
-	function makeSpan(start:Int, end:Int, sLine:Int, sCol:Int):Span {
+	function makeSpan(byteStart:Int, byteEnd:Int, sLine:Int, sCol:Int):Span {
 		return {
 			file: file,
-			start: start,
-			end: end,
+			start: byteStart,
+			end: byteEnd,
 			line: sLine,
 			col: sCol
 		};
 	}
 
-	function emit(kind:TokenKind, start:Int, end:Int, sLine:Int, sCol:Int):Void {
+	function emit(kind:TokenKind, srcStart:Int, srcEnd:Int, byteStart:Int, byteEnd:Int, sLine:Int, sCol:Int):Void {
 		tokens.push({
 			kind: kind,
-			lexeme: src.substring(start, end),
-			span: makeSpan(start, end, sLine, sCol),
+			lexeme: src.substring(srcStart, srcEnd),
+			span: makeSpan(byteStart, byteEnd, sLine, sCol),
 			lineBreakBefore: sawNewline
 		});
 		sawNewline = false;
 	}
 
-	function err(message:String, start:Int, end:Int, sLine:Int, sCol:Int):Result<Array<Token>, LexError> {
+	function err(message:String, byteStart:Int, byteEnd:Int, sLine:Int, sCol:Int):Result<Array<Token>, LexError> {
 		return Err({
 			message: message,
-			span: makeSpan(start, end, sLine, sCol)
+			span: makeSpan(byteStart, byteEnd, sLine, sCol)
 		});
 	}
 
@@ -270,21 +310,21 @@ class Lexer {
 	function skipTrivia():Result<Bool, LexError> {
 		while (!isAtEnd()) {
 			var c = peek();
-			if (c == 32 || c == 9 || c == 13) {
+			if (c == 32 || c == 9) {
 				advance();
-			} else if (c == 10) {
+			} else if (c == 10 || c == 13) {
 				advance();
 				sawNewline = true;
 			} else if (c == 47 && peekAt(1) == 47) {
 				// Line comment //
 				advance();
 				advance();
-				while (!isAtEnd() && peek() != 10) {
+				while (!isAtEnd() && peek() != 10 && peek() != 13) {
 					advance();
 				}
 			} else if (c == 47 && peekAt(1) == 42) {
 				// Nested block comment /* ... */
-				var start = pos;
+				var sByte = bytePos;
 				var sLine = line;
 				var sCol = col;
 				advance();
@@ -301,14 +341,14 @@ class Lexer {
 						advance();
 						depth--;
 					} else {
-						if (ch == 10) sawNewline = true;
+						if (ch == 10 || ch == 13) sawNewline = true;
 						advance();
 					}
 				}
 				if (depth > 0) {
 					return Err({
 						message: "Unterminated block comment",
-						span: makeSpan(start, pos, sLine, sCol)
+						span: makeSpan(sByte, bytePos, sLine, sCol)
 					});
 				}
 			} else {
@@ -325,6 +365,7 @@ class Lexer {
 			if (isAtEnd()) break;
 
 			var start = pos;
+			var sByte = bytePos;
 			var sLine = line;
 			var sCol = col;
 			var c = peek();
@@ -332,31 +373,29 @@ class Lexer {
 			// Handle raw string r"..."
 			if (c == 114 && peekAt(1) == 34) {
 				advance(); // 'r'
-				var _lerr1:Null<LexError> = errOf(scanRawString(start, sLine, sCol));
+				var _lerr1:Null<LexError> = errOf(scanRawString(start, sByte, sLine, sCol));
 				if (_lerr1 != null) return Err(_lerr1);
 				continue;
 			}
 
 			// Handle string literal "..." (with optional %(...) interpolation)
 			if (c == 34) {
-				// Inside an interpolation, an escaped \" starts a nested string only if written directly;
-				// normal unescaped " always starts a string literal.
-				var _lerr2:Null<LexError> = errOf(scanString(start, sLine, sCol, true, false));
+				var _lerr2:Null<LexError> = errOf(scanString(start, sByte, sLine, sCol, true, false));
 				if (_lerr2 != null) return Err(_lerr2);
 				continue;
 			}
 
-			// Handle escaped quote \" inside %(...) interpolation (seen in real trywrites like join(\",\"))
+			// Handle escaped quote \" inside %(...) interpolation (used by trywrites such as join(\",\"))
 			if (interpParenDepth.length > 0 && c == 92 && peekAt(1) == 34) {
 				advance(); // '\'
-				var _lerr3:Null<LexError> = errOf(scanString(start, sLine, sCol, true, true));
+				var _lerr3:Null<LexError> = errOf(scanString(start, sByte, sLine, sCol, true, true));
 				if (_lerr3 != null) return Err(_lerr3);
 				continue;
 			}
 
 			// Handle char literal 'x'
 			if (c == 39) {
-				var _lerr4:Null<LexError> = errOf(scanChar(start, sLine, sCol));
+				var _lerr4:Null<LexError> = errOf(scanChar(start, sByte, sLine, sCol));
 				if (_lerr4 != null) return Err(_lerr4);
 				continue;
 			}
@@ -365,13 +404,13 @@ class Lexer {
 			if (c == 36 && isAlpha(peekAt(1))) {
 				advance();
 				while (!isAtEnd() && isAlphaNum(peek())) advance();
-				emit(TSpecial(src.substring(start, pos)), start, pos, sLine, sCol);
+				emit(TSpecial(src.substring(start, pos)), start, pos, sByte, bytePos, sLine, sCol);
 				continue;
 			}
 
 			// Numbers
 			if (isDigit(c)) {
-				var _lerr5:Null<LexError> = errOf(scanNumber(start, sLine, sCol));
+				var _lerr5:Null<LexError> = errOf(scanNumber(start, sByte, sLine, sCol));
 				if (_lerr5 != null) return Err(_lerr5);
 				continue;
 			}
@@ -380,7 +419,7 @@ class Lexer {
 			if (isAlpha(c)) {
 				while (!isAtEnd() && isAlphaNum(peek())) advance();
 				var word = src.substring(start, pos);
-				emit(keywordOrIdent(word), start, pos, sLine, sCol);
+				emit(keywordOrIdent(word), start, pos, sByte, bytePos, sLine, sCol);
 				continue;
 			}
 
@@ -389,9 +428,10 @@ class Lexer {
 				var depth = interpParenDepth[interpParenDepth.length - 1];
 				if (depth == 0) {
 					advance();
-					emit(TInterpEnd, start, pos, sLine, sCol);
+					emit(TInterpEnd, start, pos, sByte, bytePos, sLine, sCol);
 					interpParenDepth.pop();
-					var _lerr6:Null<LexError> = errOf(scanString(pos, line, col, false, false));
+					var resumeEscaped = interpEscapedDelim.length > 0 ? interpEscapedDelim.pop() : false;
+					var _lerr6:Null<LexError> = errOf(scanString(pos, bytePos, line, col, false, resumeEscaped == true));
 					if (_lerr6 != null) return Err(_lerr6);
 					continue;
 				} else {
@@ -402,18 +442,18 @@ class Lexer {
 			}
 
 			// Punctuation & operators
-			var _lerr7:Null<LexError> = errOf(scanOperator(start, sLine, sCol));
+			var _lerr7:Null<LexError> = errOf(scanOperator(start, sByte, sLine, sCol));
 			if (_lerr7 != null) return Err(_lerr7);
 		}
 
 		if (interpParenDepth.length > 0) {
-			return err("Unterminated string interpolation", pos, pos, line, col);
+			return err("Unterminated string interpolation", bytePos, bytePos, line, col);
 		}
-		emit(TEof, pos, pos, line, col);
+		emit(TEof, pos, pos, bytePos, bytePos, line, col);
 		return Ok(tokens);
 	}
 
-	function scanRawString(start:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
+	function scanRawString(start:Int, sByte:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
 		advance(); // opening "
 		var contentStart = pos;
 		while (!isAtEnd() && peek() != 34) {
@@ -422,16 +462,130 @@ class Lexer {
 		if (isAtEnd()) {
 			return Err({
 				message: "Unterminated raw string literal",
-				span: makeSpan(start, pos, sLine, sCol)
+				span: makeSpan(sByte, bytePos, sLine, sCol)
 			});
 		}
 		var value = src.substring(contentStart, pos);
 		advance(); // closing "
-		emit(TRawString(value), start, pos, sLine, sCol);
+		emit(TRawString(value), start, pos, sByte, bytePos, sLine, sCol);
 		return Ok(true);
 	}
 
-	function scanString(start:Int, sLine:Int, sCol:Int, isOpening:Bool, escapedQuoteDelim:Bool):Result<Bool, LexError> {
+	static inline function hexVal(c:Int):Int {
+		if (c >= 48 && c <= 57) return c - 48;
+		if (c >= 65 && c <= 70) return c - 55;
+		if (c >= 97 && c <= 102) return c - 87;
+		return -1;
+	}
+
+	function scanEscape(errByteStart:Int, errLine:Int, errCol:Int, allowPercent:Bool):Result<String, LexError> {
+		if (isAtEnd()) {
+			return Err({
+				message: "Unterminated escape sequence",
+				span: makeSpan(errByteStart, bytePos, errLine, errCol)
+			});
+		}
+		var esc = advance();
+		if (esc == 110) return Ok("\n");
+		if (esc == 114) return Ok("\r");
+		if (esc == 116) return Ok("\t");
+		if (esc == 34) return Ok("\"");
+		if (esc == 39) return Ok("'");
+		if (esc == 92) return Ok("\\");
+		if (esc == 48) return Ok(String.fromCharCode(0));
+		if (allowPercent && esc == 37) return Ok("%");
+		if (esc == 120) {
+			// \xNN: exactly 2 hex digits
+			if (isAtEnd() || !isHexDigit(peek())) {
+				return Err({
+					message: "Invalid \\x escape sequence; expected 2 hex digits",
+					span: makeSpan(errByteStart, bytePos, errLine, errCol)
+				});
+			}
+			var h1 = hexVal(advance());
+			if (isAtEnd() || !isHexDigit(peek())) {
+				return Err({
+					message: "Invalid \\x escape sequence; expected 2 hex digits",
+					span: makeSpan(errByteStart, bytePos, errLine, errCol)
+				});
+			}
+			var h2 = hexVal(advance());
+			return Ok(String.fromCharCode((h1 << 4) | h2));
+		}
+		if (esc == 117) {
+			if (peek() == 123) {
+				// \u{H...}: 1..6 hex digits, valid Unicode scalar value
+				advance(); // '{'
+				var val = 0;
+				var count = 0;
+				while (!isAtEnd() && peek() != 125) {
+					var d = peek();
+					if (!isHexDigit(d)) {
+						return Err({
+							message: "Invalid hex digit in \\u{...} escape sequence",
+							span: makeSpan(errByteStart, bytePos, errLine, errCol)
+						});
+					}
+					advance();
+					count++;
+					if (count > 6) {
+						return Err({
+							message: "Too many hex digits in \\u{...} escape sequence",
+							span: makeSpan(errByteStart, bytePos, errLine, errCol)
+						});
+					}
+					val = (val << 4) | hexVal(d);
+				}
+				if (isAtEnd() || peek() != 125) {
+					return Err({
+						message: "Unterminated \\u{...} escape sequence",
+						span: makeSpan(errByteStart, bytePos, errLine, errCol)
+					});
+				}
+				advance(); // '}'
+				if (count == 0) {
+					return Err({
+						message: "Empty \\u{} escape sequence",
+						span: makeSpan(errByteStart, bytePos, errLine, errCol)
+					});
+				}
+				if (val > 0x10FFFF || (val >= 0xD800 && val <= 0xDFFF)) {
+					return Err({
+						message: "Invalid Unicode scalar value in \\u{...} escape sequence",
+						span: makeSpan(errByteStart, bytePos, errLine, errCol)
+					});
+				}
+				return Ok(String.fromCharCode(val));
+			} else {
+				// \uHHHH: 4 hex digits
+				var val4 = 0;
+				var i = 0;
+				while (i < 4) {
+					if (isAtEnd() || !isHexDigit(peek())) {
+						return Err({
+							message: "Invalid \\u escape sequence; expected 4 hex digits or \\u{...}",
+							span: makeSpan(errByteStart, bytePos, errLine, errCol)
+						});
+					}
+					val4 = (val4 << 4) | hexVal(advance());
+					i++;
+				}
+				if (val4 >= 0xD800 && val4 <= 0xDFFF) {
+					return Err({
+						message: "Invalid surrogate code point in \\u escape sequence",
+						span: makeSpan(errByteStart, bytePos, errLine, errCol)
+					});
+				}
+				return Ok(String.fromCharCode(val4));
+			}
+		}
+		return Err({
+			message: "Invalid escape sequence '\\" + String.fromCharCode(esc) + "'",
+			span: makeSpan(errByteStart, bytePos, errLine, errCol)
+		});
+	}
+
+	function scanString(start:Int, sByte:Int, sLine:Int, sCol:Int, isOpening:Bool, escapedQuoteDelim:Bool):Result<Bool, LexError> {
 		if (isOpening) {
 			advance(); // opening "
 		}
@@ -443,9 +597,9 @@ class Lexer {
 				advance();
 				var text = buf;
 				if (isOpening) {
-					emit(TString(text), start, pos, sLine, sCol);
+					emit(TString(text), start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TStringEnd(text), start, pos, sLine, sCol);
+					emit(TStringEnd(text), start, pos, sByte, bytePos, sLine, sCol);
 				}
 				return Ok(true);
 			}
@@ -454,200 +608,273 @@ class Lexer {
 				advance();
 				advance();
 				var text = buf;
-				emit(TString(text), start, pos, sLine, sCol);
+				if (isOpening) {
+					emit(TString(text), start, pos, sByte, bytePos, sLine, sCol);
+				} else {
+					emit(TStringEnd(text), start, pos, sByte, bytePos, sLine, sCol);
+				}
 				return Ok(true);
 			}
 			// String interpolation %(expr)
-			if (!escapedQuoteDelim && c == 37 && peekAt(1) == 40) {
+			if (c == 37 && peekAt(1) == 40) {
+				if (interpParenDepth.length >= MAX_INTERP_DEPTH) {
+					return Err({
+						message: "Maximum string interpolation nesting depth exceeded",
+						span: makeSpan(sByte, bytePos, sLine, sCol)
+					});
+				}
 				var text = buf;
 				if (isOpening) {
-					emit(TStringStart(text), start, pos, sLine, sCol);
+					emit(TStringStart(text), start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TStringMid(text), start, pos, sLine, sCol);
+					emit(TStringMid(text), start, pos, sByte, bytePos, sLine, sCol);
 				}
 				var iStart = pos;
+				var iByte = bytePos;
 				var iLine = line;
 				var iCol = col;
 				advance(); // '%'
 				advance(); // '('
-				emit(TInterpStart, iStart, pos, iLine, iCol);
+				emit(TInterpStart, iStart, pos, iByte, bytePos, iLine, iCol);
 				interpParenDepth.push(0);
+				interpEscapedDelim.push(escapedQuoteDelim);
 				return Ok(true);
 			}
 			// Escape sequence
 			if (c == 92) {
+				var eByte = bytePos;
+				var eLine = line;
+				var eCol = col;
 				advance();
-				if (isAtEnd()) {
-					return Err({
-						message: "Unterminated escape sequence in string literal",
-						span: makeSpan(start, pos, sLine, sCol)
-					});
+				switch (scanEscape(eByte, eLine, eCol, true)) {
+					case Ok(s): buf = buf + s;
+					case Err(e): return Err(e);
 				}
-				var esc = advance();
-				if (esc == 110) buf = buf + "\n"; // \n
-				else if (esc == 114) buf = buf + "\r"; // \r
-				else if (esc == 116) buf = buf + "\t";  // \t
-				else if (esc == 34) buf = buf + "\"";  // \"
-				else if (esc == 39) buf = buf + "'";  // \'
-				else if (esc == 92) buf = buf + "\\";  // \\
-				else if (esc == 48) buf = buf + String.fromCharCode(0);   // \0
-				else if (esc == 37) buf = buf + "%";  // \%
-				else buf = buf + String.fromCharCode(esc);
 			} else {
 				buf = buf + String.fromCharCode(advance());
 			}
 		}
 		return Err({
 			message: "Unterminated string literal",
-			span: makeSpan(start, pos, sLine, sCol)
+			span: makeSpan(sByte, bytePos, sLine, sCol)
 		});
 	}
 
-	function scanChar(start:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
+	function scanChar(start:Int, sByte:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
 		advance(); // opening '
 		if (isAtEnd()) {
 			return Err({
 				message: "Unterminated char literal",
-				span: makeSpan(start, pos, sLine, sCol)
+				span: makeSpan(sByte, bytePos, sLine, sCol)
 			});
 		}
 		var buf = "";
+		var eByte = bytePos;
+		var eLine = line;
+		var eCol = col;
 		var c = advance();
 		if (c == 92) {
-			if (isAtEnd()) {
-				return Err({
-					message: "Unterminated char escape sequence",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
+			switch (scanEscape(eByte, eLine, eCol, false)) {
+				case Ok(s): buf = buf + s;
+				case Err(e): return Err(e);
 			}
-			var esc = advance();
-			if (esc == 110) buf = buf + "\n";
-			else if (esc == 114) buf = buf + "\r";
-			else if (esc == 116) buf = buf + "\t";
-			else if (esc == 39) buf = buf + "'";
-			else if (esc == 34) buf = buf + "\"";
-			else if (esc == 92) buf = buf + "\\";
-			else if (esc == 48) buf = buf + String.fromCharCode(0);
-			else buf = buf + String.fromCharCode(esc);
 		} else {
 			buf = buf + String.fromCharCode(c);
 		}
 		if (isAtEnd() || peek() != 39) {
 			return Err({
 				message: "Expected closing single quote in char literal",
-				span: makeSpan(start, pos, sLine, sCol)
+				span: makeSpan(sByte, bytePos, sLine, sCol)
 			});
 		}
 		advance(); // closing '
 		var chStr = buf;
-		emit(TChar(chStr), start, pos, sLine, sCol);
+		emit(TChar(chStr), start, pos, sByte, bytePos, sLine, sCol);
 		return Ok(true);
 	}
 
-	function scanNumber(start:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
+	static function suffixName(suf:NumSuffix):String {
+		return switch (suf) {
+			case SNone: "";
+			case SDecimal: "d";
+			case SMs: "ms";
+			case SSec: "s";
+			case STick: "tick";
+			case STicks: "ticks";
+			case SI64: "i64";
+			case SU64: "u64";
+			case SF32: "f32";
+			case SF64: "f64";
+		};
+	}
+
+	function scanBaseDigits(baseName:String, sByte:Int, sLine:Int, sCol:Int, isValidDigit:Int->Bool):Result<Bool, LexError> {
+		if (peek() == 95) {
+			return Err({
+				message: "Leading underscore in " + baseName + " literal",
+				span: makeSpan(sByte, bytePos, sLine, sCol)
+			});
+		}
+		var digits = 0;
+		var prevUnderscore = false;
+		while (!isAtEnd()) {
+			var d = peek();
+			if (d == 95) {
+				if (prevUnderscore) {
+					return Err({
+						message: "Consecutive underscores in " + baseName + " literal",
+						span: makeSpan(sByte, bytePos, sLine, sCol)
+					});
+				}
+				prevUnderscore = true;
+				advance();
+			} else if (isValidDigit(d)) {
+				digits++;
+				prevUnderscore = false;
+				advance();
+			} else {
+				break;
+			}
+		}
+		if (digits == 0) {
+			return Err({
+				message: "Expected " + baseName + " digits",
+				span: makeSpan(sByte, bytePos, sLine, sCol)
+			});
+		}
+		if (prevUnderscore) {
+			return Err({
+				message: "Trailing underscore in " + baseName + " literal",
+				span: makeSpan(sByte, bytePos, sLine, sCol)
+			});
+		}
+		if (isDigit(peek())) {
+			return Err({
+				message: "Invalid " + baseName + " digit '" + String.fromCharCode(peek()) + "'",
+				span: makeSpan(sByte, bytePos, sLine, sCol)
+			});
+		}
+		return Ok(true);
+	}
+
+	function scanDecimalDigits(label:String, sByte:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
+		var prevUnderscore = false;
+		while (!isAtEnd()) {
+			var d = peek();
+			if (d == 95) {
+				if (prevUnderscore) {
+					return Err({
+						message: "Consecutive underscores in " + label,
+						span: makeSpan(sByte, bytePos, sLine, sCol)
+					});
+				}
+				prevUnderscore = true;
+				advance();
+			} else if (isDigit(d)) {
+				prevUnderscore = false;
+				advance();
+			} else {
+				break;
+			}
+		}
+		if (prevUnderscore) {
+			return Err({
+				message: "Trailing underscore in " + label,
+				span: makeSpan(sByte, bytePos, sLine, sCol)
+			});
+		}
+		return Ok(true);
+	}
+
+	function validateNumSuffix(suf:NumSuffix, isFloat:Bool, isNonDecimalBase:Bool, sByte:Int, sLine:Int, sCol:Int):Result<NumSuffix, LexError> {
+		if (suf == SNone) return Ok(SNone);
+		if (isNonDecimalBase) {
+			if (suf != SI64 && suf != SU64) {
+				return Err({
+					message: "Suffix '" + suffixName(suf) + "' is not valid for non-decimal integer literal",
+					span: makeSpan(sByte, bytePos, sLine, sCol)
+				});
+			}
+		} else if (isFloat) {
+			if (suf != SF32 && suf != SF64 && suf != SDecimal) {
+				return Err({
+					message: "Suffix '" + suffixName(suf) + "' is not valid for float literal",
+					span: makeSpan(sByte, bytePos, sLine, sCol)
+				});
+			}
+		}
+		return Ok(suf);
+	}
+
+	function scanNumber(start:Int, sByte:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
 		var isFloat = false;
 		// Check base prefix 0x / 0b / 0o
 		if (peek() == 48 && (peekAt(1) == 120 || peekAt(1) == 88)) {
 			advance();
 			advance();
-			var digits = 0;
-			while (!isAtEnd() && (isHexDigit(peek()) || peek() == 95)) {
-				if (peek() != 95) digits++;
-				advance();
-			}
-			if (digits == 0) {
-				return Err({
-					message: "Expected hex digits after 0x",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
-			}
-			if (src.charCodeAt(pos - 1) == 95) {
-				return Err({
-					message: "Trailing underscore in numeric literal",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
-			}
+			var _herr = errOf(scanBaseDigits("hex", sByte, sLine, sCol, isHexDigit));
+			if (_herr != null) return Err(_herr);
 			var rawHex = src.substring(start, pos);
-			var suffixHex = scanNumSuffix();
-			emit(TInt(rawHex, suffixHex), start, pos, sLine, sCol);
+			var suffixHex:NumSuffix = SNone;
+			switch (scanNumSuffix(sByte, sLine, sCol)) {
+				case Ok(s): suffixHex = s;
+				case Err(e): return Err(e);
+			}
+			switch (validateNumSuffix(suffixHex, false, true, sByte, sLine, sCol)) {
+				case Ok(s): suffixHex = s;
+				case Err(e): return Err(e);
+			}
+			emit(TInt(rawHex, suffixHex), start, pos, sByte, bytePos, sLine, sCol);
 			return Ok(true);
 		}
 		if (peek() == 48 && (peekAt(1) == 98 || peekAt(1) == 66)) {
 			advance();
 			advance();
-			var digits = 0;
-			while (!isAtEnd() && (peek() == 48 || peek() == 49 || peek() == 95)) {
-				if (peek() != 95) digits++;
-				advance();
-			}
-			if (digits == 0) {
-				return Err({
-					message: "Expected binary digits after 0b",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
-			}
-			if (src.charCodeAt(pos - 1) == 95) {
-				return Err({
-					message: "Trailing underscore in numeric literal",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
-			}
+			var _berr = errOf(scanBaseDigits("binary", sByte, sLine, sCol, function(d:Int):Bool { return d == 48 || d == 49; }));
+			if (_berr != null) return Err(_berr);
 			var rawBin = src.substring(start, pos);
-			var suffixBin = scanNumSuffix();
-			emit(TInt(rawBin, suffixBin), start, pos, sLine, sCol);
+			var suffixBin:NumSuffix = SNone;
+			switch (scanNumSuffix(sByte, sLine, sCol)) {
+				case Ok(s): suffixBin = s;
+				case Err(e): return Err(e);
+			}
+			switch (validateNumSuffix(suffixBin, false, true, sByte, sLine, sCol)) {
+				case Ok(s): suffixBin = s;
+				case Err(e): return Err(e);
+			}
+			emit(TInt(rawBin, suffixBin), start, pos, sByte, bytePos, sLine, sCol);
 			return Ok(true);
 		}
 		if (peek() == 48 && (peekAt(1) == 111 || peekAt(1) == 79)) {
 			advance();
 			advance();
-			var digits = 0;
-			while (!isAtEnd() && ((peek() >= 48 && peek() <= 55) || peek() == 95)) {
-				if (peek() != 95) digits++;
-				advance();
-			}
-			if (digits == 0) {
-				return Err({
-					message: "Expected octal digits after 0o",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
-			}
-			if (src.charCodeAt(pos - 1) == 95) {
-				return Err({
-					message: "Trailing underscore in numeric literal",
-					span: makeSpan(start, pos, sLine, sCol)
-				});
-			}
+			var _oerr = errOf(scanBaseDigits("octal", sByte, sLine, sCol, function(d:Int):Bool { return d >= 48 && d <= 55; }));
+			if (_oerr != null) return Err(_oerr);
 			var rawOct = src.substring(start, pos);
-			var suffixOct = scanNumSuffix();
-			emit(TInt(rawOct, suffixOct), start, pos, sLine, sCol);
+			var suffixOct:NumSuffix = SNone;
+			switch (scanNumSuffix(sByte, sLine, sCol)) {
+				case Ok(s): suffixOct = s;
+				case Err(e): return Err(e);
+			}
+			switch (validateNumSuffix(suffixOct, false, true, sByte, sLine, sCol)) {
+				case Ok(s): suffixOct = s;
+				case Err(e): return Err(e);
+			}
+			emit(TInt(rawOct, suffixOct), start, pos, sByte, bytePos, sLine, sCol);
 			return Ok(true);
 		}
 
 		// Decimal integer part
-		while (!isAtEnd() && (isDigit(peek()) || peek() == 95)) {
-			advance();
-		}
-		if (src.charCodeAt(pos - 1) == 95) {
-			return Err({
-				message: "Trailing underscore in numeric literal",
-				span: makeSpan(start, pos, sLine, sCol)
-			});
-		}
+		var _derr = errOf(scanDecimalDigits("numeric literal", sByte, sLine, sCol));
+		if (_derr != null) return Err(_derr);
 
 		// Fractional part (only if followed by a digit, so `0..10` and `1.toF64()` work)
 		if (peek() == 46) {
 			if (isDigit(peekAt(1))) {
 				isFloat = true;
 				advance(); // '.'
-				while (!isAtEnd() && (isDigit(peek()) || peek() == 95)) {
-					advance();
-				}
-				if (src.charCodeAt(pos - 1) == 95) {
-					return Err({
-						message: "Trailing underscore in float literal",
-						span: makeSpan(start, pos, sLine, sCol)
-					});
-				}
+				var _ferr = errOf(scanDecimalDigits("float literal", sByte, sLine, sCol));
+				if (_ferr != null) return Err(_ferr);
 			} else if (isAlpha(peekAt(1))) {
 				// Check for forbidden dot-unit literals like 100.ms / 100.ticks
 				var look = pos + 1;
@@ -656,7 +883,7 @@ class Lexer {
 				if (afterDot == "ms" || afterDot == "s" || afterDot == "tick" || afterDot == "ticks") {
 					return Err({
 						message: "Dot-unit literal '" + src.substring(start, look) + "' is forbidden; use attached suffix",
-						span: makeSpan(start, look, sLine, sCol)
+						span: makeSpan(sByte, bytePos + (look - pos), sLine, sCol)
 					});
 				}
 			}
@@ -670,30 +897,31 @@ class Lexer {
 				isFloat = true;
 				advance(); // 'e' / 'E'
 				if (peek() == 43 || peek() == 45) advance();
-				while (!isAtEnd() && (isDigit(peek()) || peek() == 95)) {
-					advance();
-				}
-				if (src.charCodeAt(pos - 1) == 95) {
-					return Err({
-						message: "Trailing underscore in exponent literal",
-						span: makeSpan(start, pos, sLine, sCol)
-					});
-				}
+				var _eerr = errOf(scanDecimalDigits("exponent literal", sByte, sLine, sCol));
+				if (_eerr != null) return Err(_eerr);
 			}
 		}
 
 		var rawDec = src.substring(start, pos);
-		var suffixDec = scanNumSuffix();
+		var suffixDec:NumSuffix = SNone;
+		switch (scanNumSuffix(sByte, sLine, sCol)) {
+			case Ok(s): suffixDec = s;
+			case Err(e): return Err(e);
+		}
+		switch (validateNumSuffix(suffixDec, isFloat, false, sByte, sLine, sCol)) {
+			case Ok(s): suffixDec = s;
+			case Err(e): return Err(e);
+		}
 		if (isFloat) {
-			emit(TFloat(rawDec, suffixDec), start, pos, sLine, sCol);
+			emit(TFloat(rawDec, suffixDec), start, pos, sByte, bytePos, sLine, sCol);
 		} else {
-			emit(TInt(rawDec, suffixDec), start, pos, sLine, sCol);
+			emit(TInt(rawDec, suffixDec), start, pos, sByte, bytePos, sLine, sCol);
 		}
 		return Ok(true);
 	}
 
-	function scanNumSuffix():NumSuffix {
-		if (!isAlpha(peek())) return SNone;
+	function scanNumSuffix(numByteStart:Int, numLine:Int, numCol:Int):Result<NumSuffix, LexError> {
+		if (!isAlpha(peek())) return Ok(SNone);
 		var sStart = pos;
 		var look = pos;
 		while (look < len && isAlphaNum(src.charCodeAt(look))) look++;
@@ -708,200 +936,206 @@ class Lexer {
 		else if (suf == "u64") out = SU64;
 		else if (suf == "f32") out = SF32;
 		else if (suf == "f64") out = SF64;
-		if (out != SNone) {
-			pos = look;
-			col += (look - sStart);
+		pos = look;
+		var delta = look - sStart;
+		bytePos += delta;
+		col += delta;
+		if (out == SNone) {
+			return Err({
+				message: "Unknown numeric suffix '" + suf + "'",
+				span: makeSpan(numByteStart, bytePos, numLine, numCol)
+			});
 		}
-		return out;
+		return Ok(out);
 	}
 
-	function scanOperator(start:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
+	function scanOperator(start:Int, sByte:Int, sLine:Int, sCol:Int):Result<Bool, LexError> {
 		var c = advance();
 		var n1 = peek();
 		var n2 = peekAt(1);
 
 		if (c == 40) {
-			emit(TLParen, start, pos, sLine, sCol);
+			emit(TLParen, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 41) {
-			emit(TRParen, start, pos, sLine, sCol);
+			emit(TRParen, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 123) {
-			emit(TLBrace, start, pos, sLine, sCol);
+			emit(TLBrace, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 125) {
-			emit(TRBrace, start, pos, sLine, sCol);
+			emit(TRBrace, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 91) {
-			emit(TLBracket, start, pos, sLine, sCol);
+			emit(TLBracket, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 93) {
-			emit(TRBracket, start, pos, sLine, sCol);
+			emit(TRBracket, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 44) {
-			emit(TComma, start, pos, sLine, sCol);
+			emit(TComma, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 59) {
-			emit(TSemicolon, start, pos, sLine, sCol);
+			emit(TSemicolon, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 126) {
-			emit(TTilde, start, pos, sLine, sCol);
+			emit(TTilde, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 94) {
-			emit(TCaret, start, pos, sLine, sCol);
+			emit(TCaret, start, pos, sByte, bytePos, sLine, sCol);
 		} else if (c == 64) {
  // @ or @:
 				if (n1 == 58) {
 					advance();
-					emit(TAtColon, start, pos, sLine, sCol);
+					emit(TAtColon, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TAt, start, pos, sLine, sCol);
+					emit(TAt, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 58) {
  // :, ::, ::<
 				if (n1 == 58 && n2 == 60) {
 					advance();
 					advance();
-					emit(TTurbofish, start, pos, sLine, sCol);
+					emit(TTurbofish, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 58) {
 					advance();
-					emit(TColonColon, start, pos, sLine, sCol);
+					emit(TColonColon, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TColon, start, pos, sLine, sCol);
+					emit(TColon, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 46) {
  // ., .., ..=
 				if (n1 == 46 && n2 == 61) {
 					advance();
 					advance();
-					emit(TDotDotEq, start, pos, sLine, sCol);
+					emit(TDotDotEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 46) {
 					advance();
-					emit(TDotDot, start, pos, sLine, sCol);
+					emit(TDotDot, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TDot, start, pos, sLine, sCol);
+					emit(TDot, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 63) {
  // ?, ??
 				if (n1 == 63) {
 					advance();
-					emit(TQuestionQuestion, start, pos, sLine, sCol);
+					emit(TQuestionQuestion, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TQuestion, start, pos, sLine, sCol);
+					emit(TQuestion, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 43) {
  // +, +=
 				if (n1 == 61) {
 					advance();
-					emit(TPlusEq, start, pos, sLine, sCol);
+					emit(TPlusEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TPlus, start, pos, sLine, sCol);
+					emit(TPlus, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 45) {
  // -, -=, ->
 				if (n1 == 62) {
 					advance();
-					emit(TArrow, start, pos, sLine, sCol);
+					emit(TArrow, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 61) {
 					advance();
-					emit(TMinusEq, start, pos, sLine, sCol);
+					emit(TMinusEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TMinus, start, pos, sLine, sCol);
+					emit(TMinus, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 42) {
  // *, *=
 				if (n1 == 61) {
 					advance();
-					emit(TStarEq, start, pos, sLine, sCol);
+					emit(TStarEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TStar, start, pos, sLine, sCol);
+					emit(TStar, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 47) {
  // /, /=
 				if (n1 == 61) {
 					advance();
-					emit(TSlashEq, start, pos, sLine, sCol);
+					emit(TSlashEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TSlash, start, pos, sLine, sCol);
+					emit(TSlash, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 37) {
  // %, %=
 				if (n1 == 61) {
 					advance();
-					emit(TPercentEq, start, pos, sLine, sCol);
+					emit(TPercentEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TPercent, start, pos, sLine, sCol);
+					emit(TPercent, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 61) {
  // =, ==, =>
 				if (n1 == 61) {
 					advance();
-					emit(TEqEq, start, pos, sLine, sCol);
+					emit(TEqEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 62) {
 					advance();
-					emit(TFatArrow, start, pos, sLine, sCol);
+					emit(TFatArrow, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TEq, start, pos, sLine, sCol);
+					emit(TEq, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 33) {
  // !, !=
 				if (n1 == 61) {
 					advance();
-					emit(TNotEq, start, pos, sLine, sCol);
+					emit(TNotEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TBang, start, pos, sLine, sCol);
+					emit(TBang, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 60) {
  // <, <=, <<, <-, <->, <=>
 				if (n1 == 45 && n2 == 62) {
 					advance();
 					advance();
-					emit(TBidiArrow, start, pos, sLine, sCol);
+					emit(TBidiArrow, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 61 && n2 == 62) {
 					advance();
 					advance();
-					emit(TSpaceship, start, pos, sLine, sCol);
+					emit(TSpaceship, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 45) {
 					advance();
-					emit(TLeftArrow, start, pos, sLine, sCol);
+					emit(TLeftArrow, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 61) {
 					advance();
-					emit(TLtEq, start, pos, sLine, sCol);
+					emit(TLtEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 60) {
 					advance();
-					emit(TShl, start, pos, sLine, sCol);
+					emit(TShl, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TLt, start, pos, sLine, sCol);
+					emit(TLt, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 62) {
  // >, >=, >>, >>>
 				if (n1 == 62 && n2 == 62) {
 					advance();
 					advance();
-					emit(TUShr, start, pos, sLine, sCol);
+					emit(TUShr, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 62) {
 					advance();
-					emit(TShr, start, pos, sLine, sCol);
+					emit(TShr, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 61) {
 					advance();
-					emit(TGtEq, start, pos, sLine, sCol);
+					emit(TGtEq, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TGt, start, pos, sLine, sCol);
+					emit(TGt, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 38) {
  // &, &&
 				if (n1 == 38) {
 					advance();
-					emit(TAndAnd, start, pos, sLine, sCol);
+					emit(TAndAnd, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TAmp, start, pos, sLine, sCol);
+					emit(TAmp, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else if (c == 124) {
  // |, ||, |>
 				if (n1 == 124) {
 					advance();
-					emit(TOrOr, start, pos, sLine, sCol);
+					emit(TOrOr, start, pos, sByte, bytePos, sLine, sCol);
 				} else if (n1 == 62) {
 					advance();
-					emit(TPipeOp, start, pos, sLine, sCol);
+					emit(TPipeOp, start, pos, sByte, bytePos, sLine, sCol);
 				} else {
-					emit(TPipe, start, pos, sLine, sCol);
+					emit(TPipe, start, pos, sByte, bytePos, sLine, sCol);
 				}
 		} else {
 				return Err({
 					message: "Unexpected character '" + String.fromCharCode(c) + "'",
-					span: makeSpan(start, pos, sLine, sCol)
+					span: makeSpan(sByte, bytePos, sLine, sCol)
 				});
 		}
 		return Ok(true);

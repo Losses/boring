@@ -126,6 +126,8 @@ class TyperOwnershipAssertTest {
 			attrs: attrs,
 			name: name,
 			typeParams: [],
+			derives: null,
+			whereBounds: null,
 			fields: fields,
 			methods: methods,
 			span: sp(file)
@@ -138,6 +140,8 @@ class TyperOwnershipAssertTest {
 			attrs: [],
 			name: name,
 			typeParams: [],
+			derives: null,
+			whereBounds: null,
 			fields: fields,
 			methods: methods,
 			span: sp(file)

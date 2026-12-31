@@ -318,7 +318,7 @@ class BbcAssertTest {
 		return true;
 	}
 
-	static function emitModuleViaBir(name:String, mod:ModuleDecl, includeSmap:Bool, logErrors:Bool = true):Null<BbcEmitResult> {
+	static function lowerModuleToBir(name:String, mod:ModuleDecl, logErrors:Bool = true):Null<bir.IrModule.IrProgram> {
 		var modName = (mod.name != null && mod.name.length > 0) ? mod.name.join(".") : name;
 		var inputs:Array<ModuleInput> = [{
 			file: name,
@@ -332,16 +332,7 @@ class BbcAssertTest {
 					case Ok(typed):
 						switch (TyperLowerSync.lowerProgram(syms, typed)) {
 							case Ok(birProg):
-								switch (BirToBbc.emit(birProg, {includeSmap: includeSmap})) {
-									case Ok(out):
-										return out;
-									case Err(be):
-										if (logErrors) {
-											failures++;
-											Console.log("FAIL [BIR2BBC " + name + "]: " + be.message);
-										}
-										return null;
-								}
+								return birProg;
 							case Err(le):
 								if (logErrors) {
 									failures++;
@@ -363,6 +354,25 @@ class BbcAssertTest {
 				}
 				return null;
 		}
+	}
+
+	static function emitBirToBbc(name:String, birProg:bir.IrModule.IrProgram, includeSmap:Bool, logErrors:Bool = true):Null<BbcEmitResult> {
+		switch (BirToBbc.emit(birProg, {includeSmap: includeSmap})) {
+			case Ok(out):
+				return out;
+			case Err(be):
+				if (logErrors) {
+					failures++;
+					Console.log("FAIL [BIR2BBC " + name + "]: " + be.message);
+				}
+				return null;
+		}
+	}
+
+	static function emitModuleViaBir(name:String, mod:ModuleDecl, includeSmap:Bool, logErrors:Bool = true):Null<BbcEmitResult> {
+		var birProg = lowerModuleToBir(name, mod, logErrors);
+		if (birProg == null) return null;
+		return emitBirToBbc(name, birProg, includeSmap, logErrors);
 	}
 
 	static function parseAndEmit(name:String, src:String, includeSmap:Bool):Null<BbcEmitResult> {
@@ -728,8 +738,9 @@ class BbcAssertTest {
 						}
 					}
 					if (mod != null) {
-						var withSmap = emitModuleViaBir(name, mod, true, false);
-						var noSmap = emitModuleViaBir(name, mod, false, false);
+						var birProg = lowerModuleToBir(name, mod, false);
+						var withSmap = birProg != null ? emitBirToBbc(name, birProg, true, false) : null;
+						var noSmap = birProg != null ? emitBirToBbc(name, birProg, false, false) : null;
 						if (withSmap != null && noSmap != null) {
 							checkTrailingPadding(withSmap.bytes, name + " [SMAP]");
 							checkTrailingPadding(noSmap.bytes, name + " [no-SMAP]");

@@ -11,7 +11,7 @@ import std.Test;
 import beep.BeepTestPaths;
 
 /**
- * Self-contained Parser test runner for Beep 1.0 (pure Boring).
+ * Self-contained Parser test runner for Beep (pure Boring).
  * Parses all .beep files in Process.args()[0], prints AST counts per file,
  * and exits non-zero if any file fails to lex or parse.
  */
@@ -153,9 +153,64 @@ class ParserTest {
 		}
 	}
 
+
+	static function checkUnitAssertions():Void {
+		// TyIf real AST structure (not TyLiteral("if"))
+		switch (Lexer.tokenize("tyif.beep", "type T = if true { Int } else { String }")) {
+			case Err(le):
+				failed++;
+				Console.log("FAIL [UNIT LEX tyif]: " + le.message);
+			case Ok(toks):
+				switch (Parser.parse(toks, "tyif.beep")) {
+					case Err(pe):
+						failed++;
+						Console.log("FAIL [UNIT PARSE tyif]: " + pe.message);
+					case Ok(mod):
+						var okTyIf = false;
+						if (mod.decls.length == 1) {
+							switch (mod.decls[0]) {
+								case DTypeAlias(ta):
+									switch (ta.target) {
+										case TyIf(_, _, elseTy, _):
+											okTyIf = elseTy != null;
+										case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+											okTyIf = false;
+									}
+								case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+									okTyIf = false;
+							}
+						}
+						if (okTyIf) {
+							passed++;
+						} else {
+							failed++;
+							Console.log("FAIL [UNIT tyif]: expected TyIf with else branch");
+						}
+				}
+		}
+
+		// AstPrinter.escapeJson control chars 0x00..0x1F
+		var ctrl = String.fromCharCode(0) + String.fromCharCode(1) + String.fromCharCode(31);
+		var escaped = AstPrinter.escapeJson(ctrl);
+		var hasRaw = false;
+		var ci = 0;
+		while (ci < escaped.length) {
+			var code = escaped.charCodeAt(ci);
+			if (code != null && code >= 0 && code < 32) hasRaw = true;
+			ci++;
+		}
+		if (!hasRaw && escaped.indexOf("\\u0000") >= 0 && escaped.indexOf("\\u0001") >= 0 && escaped.indexOf("\\u001f") >= 0) {
+			passed++;
+		} else {
+			failed++;
+			Console.log("FAIL [UNIT escapeJson]: got " + escaped);
+		}
+	}
+
 	static function runSuite(dir:String):Void {
 		passed = 0;
 		failed = 0;
+		checkUnitAssertions();
 		if (!Fs.exists(dir) || !Fs.isDirectory(dir)) {
 			Console.log("Directory not found: " + dir);
 			failed++;

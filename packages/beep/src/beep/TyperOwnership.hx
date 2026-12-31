@@ -1078,6 +1078,7 @@ class TyperOwnership {
 			case ERace(arms, _):
 				var i = 0;
 				while (i < arms.length) {
+					if (arms[i].awaitExpr != null) collectFreeIdentsInExpr(arms[i].awaitExpr, bound, out);
 					var inner = cloneBoolMap(bound);
 					var pnames:Array<String> = [];
 					bindPatternNames(arms[i].pattern, pnames);
@@ -1584,6 +1585,7 @@ class TyperOwnership {
 			case ERace(arms, _):
 				var i = 0;
 				while (i < arms.length) {
+					if (arms[i].awaitExpr != null) checkExprOwnership(arms[i].awaitExpr, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
 					scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
 					var pnames:Array<String> = [];
 					bindPatternNames(arms[i].pattern, pnames);
@@ -2229,6 +2231,9 @@ class TyperOwnership {
 						));
 					}
 				case IMConst(_):
+				case IMGraph(_):
+				case IMIsland(sub):
+					checkIslandSendable(sub, modName, symbols, program, report, errors);
 			}
 			i = i + 1;
 		}

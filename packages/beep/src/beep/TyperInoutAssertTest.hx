@@ -490,7 +490,7 @@ class TyperInoutAssertTest {
 		assertTrue(hasErrorKind(checkFn(fn11, null), TEInoutAcrossSuspension), "defer with flow block inout -> TEInoutAcrossSuspension");
 
 		var fn12 = makeFn("deferRace", false, [param("p", tyNamed("Int", f), true, false, false, f)], [
-			SDefer(SExpr(ERace([{ pattern: PWildcard(sp(f)), guard: null, body: id("p", f), span: sp(f) }], sp(f)), sp(f)), sp(f))
+			SDefer(SExpr(ERace([{ pattern: PWildcard(sp(f)), awaitExpr: null, guard: null, body: id("p", f), span: sp(f) }], sp(f)), sp(f)), sp(f))
 		], f);
 		assertTrue(hasErrorKind(checkFn(fn12, null), TEInoutAcrossSuspension), "defer with race inout -> TEInoutAcrossSuspension");
 
@@ -704,6 +704,8 @@ class TyperInoutAssertTest {
 			attrs: [{ name: "host", args: [], isColonMeta: false, span: sp(fa) }],
 			name: "HostBuf",
 			typeParams: [],
+			derives: null,
+			whereBounds: null,
 			fields: [],
 			methods: [],
 			span: sp(fa)
@@ -768,6 +770,8 @@ class TyperInoutAssertTest {
 			attrs: [],
 			name: "Foo",
 			typeParams: [],
+			derives: null,
+			whereBounds: null,
 			fields: [],
 			methods: [],
 			span: sp(fa)
@@ -777,6 +781,8 @@ class TyperInoutAssertTest {
 			attrs: [{ name: "host", args: [], isColonMeta: false, span: sp(fb) }],
 			name: "Foo",
 			typeParams: [],
+			derives: null,
+			whereBounds: null,
 			fields: [],
 			methods: [],
 			span: sp(fb)
@@ -814,6 +820,8 @@ class TyperInoutAssertTest {
 			attrs: [],
 			name: "OtherRec",
 			typeParams: [],
+			derives: null,
+			whereBounds: null,
 			fields: [],
 			methods: [],
 			span: sp(fa)

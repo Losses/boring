@@ -1237,6 +1237,10 @@ class TyperInout {
 			case ERace(arms, _):
 				var i = 0;
 				while (i < arms.length) {
+					if (arms[i].awaitExpr != null) {
+						var ra = exprMentionsInout(ctx, arms[i].awaitExpr, shadowed);
+						if (ra != null) return ra;
+					}
 					var pNames:Array<String> = [];
 					collectPatternNames(arms[i].pattern, pNames);
 					var armShadow = pNames.length > 0 ? cloneShadowMap(shadowed, pNames) : shadowed;
@@ -1470,7 +1474,7 @@ class TyperInout {
 
 	static function checkExpr(ctx:InoutCtx, expr:Expr):Void {
 		switch (expr) {
-			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EChar(_, _) | EUnit(_) | EContinue(_) | ESpecial(_, _):
+			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EChar(_, _) | EUnit(_) | EContinue(_) | ESpecial(_, _):
 			case EIdent(name, span):
 				checkIdentCapture(ctx, name, span);
 			case EInterpString(parts, _):
@@ -1545,6 +1549,7 @@ class TyperInout {
 			case ERace(arms, _):
 				var i = 0;
 				while (i < arms.length) {
+					if (arms[i].awaitExpr != null) checkExpr(ctx, arms[i].awaitExpr);
 					pushScope(ctx, false, true);
 					bindPatternNames(ctx, arms[i].pattern, false);
 					if (arms[i].guard != null) {

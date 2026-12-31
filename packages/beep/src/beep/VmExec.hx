@@ -3253,7 +3253,7 @@ class VmExec {
 							VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
 							return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "module required for call opcode", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 						}
-						var calleeFn = VmExecCtrl.findFunction(mod, targetFnIdx);
+						var calleeFn = VmExecCtrl.findFunctionIn(mod, targetFnIdx);
 						if (calleeFn == null) {
 							VmExecCtrl.releaseArgs(closureCaps, frameSlices, heap);
 							VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
@@ -3483,7 +3483,7 @@ class VmExec {
 						VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
 						return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "module required for interface_call", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
-					var icCalleeFn = VmExecCtrl.findFunction(mod, mEntry.fnIdx);
+					var icCalleeFn = VmExecCtrl.findFunctionIn(mod, mEntry.fnIdx);
 					if (icCalleeFn == null) {
 						VmExecCtrl.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
 						return unwindAndFail(makeErr(VM_EXEC_FN_NOT_FOUND, "interface_call target function index not found: " + mEntry.fnIdx, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
@@ -3640,7 +3640,7 @@ class VmExec {
 		vtable:Null<VmDynVtableTable> = null,
 		deferStack:Null<DeferStack> = null
 	):Result<VmExecResult, VmExecError> {
-		var target = VmExecCtrl.findFunction(mod, fnIdx);
+		var target = VmExecCtrl.findFunctionIn(mod, fnIdx);
 		if (target == null) {
 			return Err(makeErr(
 				VM_EXEC_FN_NOT_FOUND,

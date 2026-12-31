@@ -2256,6 +2256,59 @@ class RustSharedCellPass {
 		return {letElseStmt: letElseStmt, retStmt: retStmt};
 	}
 
+	function patternBindsIdent(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, target:String):Bool {
+		return switch (pat) {
+			case PBind(n, _): n == target;
+			case PEnum(_, _, args):
+				var found = false;
+				for (a in args) {
+					if (patternBindsIdent(a, target)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case PRecord(fields):
+				var found = false;
+				for (f in fields) {
+					if (patternBindsIdent(f.pattern, target)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case POr(patterns):
+				var found = false;
+				for (p in patterns) {
+					if (patternBindsIdent(p, target)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case PWildcard | PLit(_): false;
+		};
+	}
+
+	function isLocalDeclaredBefore(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		beforeIdx:Int,
+		name:String
+	):Bool {
+		var j = 0;
+		while (j < beforeIdx) {
+			switch (stmts[j]) {
+				case SLocal(n, _, _, _, _) if (n == name):
+					return true;
+				case SExt(RSLetElse(pat, _, _)) if (patternBindsIdent(pat, name)):
+					return true;
+				case _:
+			}
+			j = j + 1;
+		}
+		return false;
+	}
+
 	/**
 	 * Eliminates full-entry clones on `let opt = map.get(&key).cloned();`
 	 * followed by either `match opt { Some(entry) => ..., ... }` or
@@ -2275,12 +2328,15 @@ class RustSharedCellPass {
 		var entryName:String;
 		var mapGetExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>;
 		var mapKey:Null<String>;
+		var mapViaRefCellBorrow = false;
 		switch (stmts[i]) {
 			case SLocal(n, TTyNullable(_), TMLet, {kind: ECall(TCTMethod(mg, "cloned"), [])}, _):
 				switch (mg.kind) {
 					case ECall(TCTMethod(mapExpr, "get"), [_]):
 						var rawMap = switch (mapExpr.kind) {
-							case EExt(REBorrowCall(inner, false)): inner;
+							case EExt(REBorrowCall(inner, false)):
+								mapViaRefCellBorrow = true;
+								inner;
 							case _: mapExpr;
 						};
 						mapKey = exprPlaceKey(rawMap);
@@ -2304,6 +2360,11 @@ class RustSharedCellPass {
 				exprRootIdent(rawMap);
 			case _: null;
 		};
+		// When `match local.map.borrow().get(k) { ... }` sits in tail position, Rust
+		// drops `local` before dropping the temporary `Ref` guard (error[E0597]).
+		if (mapViaRefCellBorrow && mapRoot != null && isLocalDeclaredBefore(stmts, i, mapRoot)) {
+			return null;
+		}
 		// Case A: followed immediately by `match entryName { Option::Some(b) => ..., ... }`
 		switch (stmts[i + 1]) {
 			case SSwitch(subj, arms, def, sp) if (isOptCloneOrIdent(subj, entryName)):

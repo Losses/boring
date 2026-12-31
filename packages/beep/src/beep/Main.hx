@@ -332,6 +332,8 @@ class Main {
 				typeExprHasCall(l) || typeExprHasCall(r);
 			case TyMinus(l, _, _) | TyInout(l, _) | TyDyn(l, _):
 				typeExprHasCall(l);
+			case TyIf(_, thenTy, elseTy, _):
+				typeExprHasCall(thenTy) || (elseTy != null && typeExprHasCall(elseTy));
 			case TyMatch(s, arms, _):
 				if (typeExprHasCall(s)) return true;
 				var i = 0;
@@ -488,7 +490,7 @@ class Main {
 					i = i + 1;
 				}
 				false;
-			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EContinue(_):
+			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EContinue(_):
 				false;
 		};
 	}

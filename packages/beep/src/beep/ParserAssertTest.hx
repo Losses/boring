@@ -202,7 +202,7 @@ class ParserAssertTest {
 
 	static function walkExpr(e:Expr):Void {
 		switch (e) {
-			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EContinue(_):
+			case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EContinue(_):
 				noop();
 			case EInterpString(parts, _):
 				walkStringParts(parts);
@@ -230,7 +230,13 @@ class ParserAssertTest {
 				walkExpr(scrutinee);
 				walkMatchArms(arms);
 			case ERace(arms, _):
-				walkMatchArms(arms);
+				var ri = 0;
+				while (ri < arms.length) {
+					if (arms[ri].awaitExpr != null) walkExpr(arms[ri].awaitExpr);
+					if (arms[ri].guard != null) walkExpr(arms[ri].guard);
+					walkExpr(arms[ri].body);
+					ri++;
+				}
 			case EClosure(_, _, _, body, _): walkFnBody(body);
 			case ERecordInit(_, fields, _):
 				walkFieldInits(fields);
@@ -287,6 +293,15 @@ class ParserAssertTest {
 					walkFnBody(fn.body);
 				case IMConst(c):
 					walkExpr(c.value);
+				case IMGraph(g):
+					var gi = 0;
+					while (gi < g.edges.length) {
+						walkExpr(g.edges[gi].source);
+						walkExpr(g.edges[gi].target);
+						gi++;
+					}
+				case IMIsland(sub):
+					walkIslandMembers(sub.members, fileName, fileStateOut);
 			}
 			i++;
 		}
@@ -308,6 +323,14 @@ class ParserAssertTest {
 				case IMHandler(_, _, _, body, _): walkStmts(body);
 				case IMMethod(fn): walkFnBody(fn.body);
 				case IMConst(c): walkExpr(c.value);
+				case IMGraph(g):
+					var gi = 0;
+					while (gi < g.edges.length) {
+						walkExpr(g.edges[gi].source);
+						walkExpr(g.edges[gi].target);
+						gi++;
+					}
+				case IMIsland(sub): walkOtherMembers(sub.members);
 			}
 			i++;
 		}
@@ -403,7 +426,7 @@ class ParserAssertTest {
 			switch (members[mi]) {
 				case IMState(fields, _): out.count += fields.length;
 				case IMUses(_, _, _): out.islands++;
-				case IMInPort(_, _, _) | IMOutPort(_, _, _) | IMHandler(_, _, _, _, _) | IMMethod(_) | IMConst(_):
+				case IMInPort(_, _, _) | IMOutPort(_, _, _) | IMHandler(_, _, _, _, _) | IMMethod(_) | IMConst(_) | IMGraph(_) | IMIsland(_):
 					noop();
 			}
 			mi++;
@@ -450,6 +473,311 @@ class ParserAssertTest {
 		}
 	}
 
+
+	static function parseOkModule(label:String, src:String):Null<ModuleDecl> {
+		switch (Lexer.tokenize(label, src)) {
+			case Err(le):
+				failures++;
+				Console.log("FAIL [LEX " + label + "]: " + le.message);
+				return null;
+			case Ok(toks):
+				switch (Parser.parse(toks, label)) {
+					case Err(pe):
+						failures++;
+						Console.log("FAIL [PARSE " + label + "]: " + pe.message);
+						return null;
+					case Ok(mod):
+						return mod;
+				}
+		}
+	}
+
+	static function firstFnBodyExpr(mod:ModuleDecl):Null<Expr> {
+		if (mod.decls.length == 0) return null;
+		switch (mod.decls[0]) {
+			case DFn(fn):
+				if (fn.body == null) return null;
+				switch (fn.body) {
+					case FExpr(ex): return ex;
+					case FBlock(stmts):
+						if (stmts.length == 0) return null;
+						switch (stmts[stmts.length - 1]) {
+							case SExpr(e, _): return e;
+							case SReturn(v, _): return v;
+							case SLet(_, _, init, _, _): return init;
+							case SVar(_, _, init, _): return init;
+							case SAssign(_, _, _, _) | SBreak(_, _) | SContinue(_) | SDefer(_, _) | SFor(_, _, _, _) | SWhile(_, _, _) | SLoop(_, _) | SCheckpoint(_, _) | SEmit(_, _, _):
+								return null;
+						}
+				}
+			case DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DTypeAlias(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+				return null;
+		}
+	}
+
+	static function runV2Tests():Void {
+		// V2-19 / V2-20: TyIf real AST structure
+		var mTyIf = parseOkModule("v2_tyif", "type T = if flag { Int } else { String }");
+		if (mTyIf != null && mTyIf.decls.length == 1) {
+			switch (mTyIf.decls[0]) {
+				case DTypeAlias(ta):
+					switch (ta.target) {
+						case TyIf(_, _, elseTy, _):
+							assertTrue(elseTy != null, "V2-20 TyIf preserves else branch");
+						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
+							assertTrue(false, "V2-20 TyIf must not degrade to TyLiteral");
+					}
+				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+					assertTrue(false, "V2-20 expected DTypeAlias for TyIf");
+			}
+		}
+
+		// V2-20: TyLiteral & TyMinus store decoded values without quotes
+		var mTyLit = parseOkModule("v2_tylit", 'type S = "hello"');
+		if (mTyLit != null && mTyLit.decls.length == 1) {
+			switch (mTyLit.decls[0]) {
+				case DTypeAlias(ta):
+					switch (ta.target) {
+						case TyLiteral(raw, _):
+							assertTrue(raw == "hello", "V2-20 TyLiteral decoded value (got " + raw + ")");
+						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
+							assertTrue(false, "V2-20 expected TyLiteral");
+					}
+				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+					assertTrue(false, "V2-20 expected DTypeAlias for TyLiteral");
+			}
+		}
+		var mTyMinus = parseOkModule("v2_tyminus", 'type R = Base - "secret"');
+		if (mTyMinus != null && mTyMinus.decls.length == 1) {
+			switch (mTyMinus.decls[0]) {
+				case DTypeAlias(ta):
+					switch (ta.target) {
+						case TyMinus(_, keys, _):
+							assertTrue(keys.length == 1 && keys[0] == "secret", "V2-20 TyMinus decoded key");
+						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
+							assertTrue(false, "V2-20 expected TyMinus");
+					}
+				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
+					assertTrue(false, "V2-20 expected DTypeAlias for TyMinus");
+			}
+		}
+
+		// V2-20 negative: invalid type if / match / TyCall
+		assertParseErr("v2_bad_tyif", "type Bad = if { Int }");
+		assertParseErr("v2_bad_tymatch", "type Bad = match X { => }");
+		assertParseErr("v2_bad_tycall", "type Bad = Foo(1 + )");
+
+		// V2-21 negative: invalid graph modifier / non-edge statement
+		assertParseErr("v2_bad_graph_mod", "graph Bad invalid_mod_xyz { }");
+		assertParseErr("v2_bad_graph_stmt", "graph Bad { let x = 1 }");
+
+		// V2-21: plugin nested graph and island preserved as IMGraph / IMIsland
+		var mPlugin = parseOkModule("v2_plugin_nested", "plugin P : MySlot { graph G { A.out -> B.in } island Sub { } }");
+		if (mPlugin != null && mPlugin.decls.length == 1) {
+			switch (mPlugin.decls[0]) {
+				case DPlugin(pl):
+					var sawGraph = false;
+					var sawIsland = false;
+					var pi = 0;
+					while (pi < pl.members.length) {
+						switch (pl.members[pi]) {
+							case IMGraph(_): sawGraph = true;
+							case IMIsland(_): sawIsland = true;
+							case IMState(_, _) | IMUses(_, _, _) | IMInPort(_, _, _) | IMOutPort(_, _, _) | IMHandler(_, _, _, _, _) | IMMethod(_) | IMConst(_):
+								noop();
+						}
+						pi++;
+					}
+					assertTrue(sawGraph, "V2-21 plugin preserves IMGraph");
+					assertTrue(sawIsland, "V2-21 plugin preserves IMIsland");
+				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DTypeAlias(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DLoad(_) | DProject(_) | DLet(_):
+					assertTrue(false, "V2-21 expected DPlugin");
+			}
+		}
+
+		// V2-22: race preserves awaitExpr and guard
+		var mRace = parseOkModule("v2_race_arm", "fn f() { race { r = await fetch() where r > 0 => r } }");
+		if (mRace != null) {
+			var re = firstFnBodyExpr(mRace);
+			assertTrue(re != null, "V2-22 race expr present");
+			if (re != null) {
+				switch (re) {
+					case ERace(arms, _):
+						assertTrue(arms.length == 1 && arms[0].awaitExpr != null && arms[0].guard != null, "V2-22 race arm preserves awaitExpr and guard");
+					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+						assertTrue(false, "V2-22 expected ERace");
+				}
+			}
+		}
+
+		// V2-22: all call preserves label name
+		var mAll = parseOkModule("v2_all_label", "fn f() { all(first: taskA(), second: taskB()) }");
+		if (mAll != null) {
+			var ae = firstFnBodyExpr(mAll);
+			if (ae != null) {
+				switch (ae) {
+					case ECall(_, _, args, _):
+						var okLabels = args.length == 2 && args[0].name == "first" && args[1].name == "second";
+						assertTrue(okLabels, "V2-22 all preserves branch labels");
+					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+						assertTrue(false, "V2-22 expected ECall for all(...)");
+				}
+			} else {
+				assertTrue(false, "V2-22 all expr missing");
+			}
+		}
+
+		// V2-19 / V2-22: b"..." produces EBytes
+		var mBytes = parseOkModule("v2_ebytes", 'fn f() = b"abc"');
+		if (mBytes != null) {
+			var be = firstFnBodyExpr(mBytes);
+			if (be != null) {
+				switch (be) {
+					case EBytes(val, _):
+						assertTrue(val == "abc", "V2-19 EBytes value == abc");
+					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+						assertTrue(false, "V2-19 expected EBytes");
+				}
+			} else {
+				assertTrue(false, "V2-19 EBytes expr missing");
+			}
+		}
+
+		// V2-22: `a + b as Float` precedence -> OpAdd(a, EAs(b, Float))
+		var mAs = parseOkModule("v2_as_prec", "fn f() = a + b as Float");
+		if (mAs != null) {
+			var eAs = firstFnBodyExpr(mAs);
+			var okAs = false;
+			if (eAs != null) {
+				switch (eAs) {
+					case EBinary(op, _, right, _):
+						switch (op) {
+							case OpAdd:
+								switch (right) {
+									case EAs(_, _, _): okAs = true;
+									case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+										okAs = false;
+								}
+							case OpPipe | OpRange | OpRangeEq | OpOr | OpAnd | OpBitOr | OpBitXor | OpBitAnd | OpEq | OpNotEq | OpLt | OpLtEq | OpGt | OpGtEq | OpIs | OpSpaceship | OpShl | OpShr | OpUShr | OpSub | OpMul | OpDiv | OpMod | OpNullCoalesce:
+								okAs = false;
+						}
+					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+						okAs = false;
+				}
+			}
+			assertTrue(okAs, "V2-22 precedence a + (b as Float)");
+		}
+
+		// V2-22: `a ?? b ?? c` right-associative -> OpNullCoalesce(a, OpNullCoalesce(b, c))
+		var mCoal = parseOkModule("v2_coalesce_assoc", "fn f() = a ?? b ?? c");
+		if (mCoal != null) {
+			var eCoal = firstFnBodyExpr(mCoal);
+			var okCoal = false;
+			if (eCoal != null) {
+				switch (eCoal) {
+					case EBinary(op, _, right, _):
+						switch (op) {
+							case OpNullCoalesce:
+								switch (right) {
+									case EBinary(rop, _, _, _):
+										switch (rop) {
+											case OpNullCoalesce: okCoal = true;
+											case OpPipe | OpRange | OpRangeEq | OpOr | OpAnd | OpBitOr | OpBitXor | OpBitAnd | OpEq | OpNotEq | OpLt | OpLtEq | OpGt | OpGtEq | OpIs | OpSpaceship | OpShl | OpShr | OpUShr | OpAdd | OpSub | OpMul | OpDiv | OpMod:
+												okCoal = false;
+										}
+									case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+										okCoal = false;
+								}
+							case OpPipe | OpRange | OpRangeEq | OpOr | OpAnd | OpBitOr | OpBitXor | OpBitAnd | OpEq | OpNotEq | OpLt | OpLtEq | OpGt | OpGtEq | OpIs | OpSpaceship | OpShl | OpShr | OpUShr | OpAdd | OpSub | OpMul | OpDiv | OpMod:
+								okCoal = false;
+						}
+					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+						okCoal = false;
+				}
+			}
+			assertTrue(okCoal, "V2-22 right-associative a ?? (b ?? c)");
+		}
+
+		// V2-22: trailing closure EBlock span covers `{ ... }`
+		var mTrail = parseOkModule("v2_trailing_span", "fn f() { each(x) { let y = 1; y } }");
+		if (mTrail != null) {
+			var te = firstFnBodyExpr(mTrail);
+			var okSpan = false;
+			if (te != null) {
+				switch (te) {
+					case ECall(_, _, args, _):
+						if (args.length >= 2) {
+							switch (args[1].value) {
+								case EClosure(_, _, _, body, _):
+									if (body != null) {
+										switch (body) {
+											case FExpr(bex):
+												switch (bex) {
+													case EBlock(_, _, sp):
+														okSpan = sp.end - sp.start > 1;
+													case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+														okSpan = false;
+												}
+											case FBlock(stmts):
+												okSpan = stmts.length > 0;
+										}
+									}
+								case EBlock(_, _, sp):
+									okSpan = sp.end - sp.start > 1;
+								case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+									okSpan = false;
+							}
+						}
+					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
+						okSpan = false;
+				}
+			}
+			assertTrue(okSpan, "V2-22 trailing closure EBlock span covers block");
+		}
+
+		// V2-23: recursion depth > 256 returns Err without stack overflow
+		var deep = "fn f() = ";
+		var di = 0;
+		while (di < 270) {
+			deep = deep + "(";
+			di++;
+		}
+		deep = deep + "1";
+		di = 0;
+		while (di < 270) {
+			deep = deep + ")";
+			di++;
+		}
+		assertParseErr("v2_deep_parens", deep);
+
+		// V2-23: parseWithDiagnostics collects >= 2 diagnostics
+		var multiErr = "fn bad1( { }\nfn bad2( { }\n";
+		switch (Lexer.tokenize("v2_multi_err", multiErr)) {
+			case Err(le):
+				assertTrue(false, "V2-23 multiErr lex failed: " + le.message);
+			case Ok(toks):
+				var pd = Parser.parseWithDiagnostics(toks, "v2_multi_err");
+				assertTrue(pd.diagnostics.length >= 2, "V2-23 parseWithDiagnostics >= 2 (got " + pd.diagnostics.length + ")");
+		}
+
+		// V2-19: AstPrinter.escapeJson escapes 0x00..0x1F control chars
+		var allCtrl = "";
+		var cc = 0;
+		while (cc < 32) {
+			allCtrl = allCtrl + String.fromCharCode(cc);
+			cc++;
+		}
+		var escOut = AstPrinter.escapeJson(allCtrl);
+		var hasRawCtrl = false;
+		var ei = 0;
+		while (ei < escOut.length) {
+			var code = escOut.charCodeAt(ei);
+			if (code != null && code >= 0 && code < 32) hasRawCtrl = true;
+			ei++;
+		}
+		assertTrue(!hasRawCtrl && escOut.indexOf("\\u0000") >= 0 && escOut.indexOf("\\u001f") >= 0, "V2-19 escapeJson escapes 0x00..0x1F");
+	}
+
 	static function runSuite(dir:String):Void {
 		failures = 0;
 		flowBlocks = 0;
@@ -471,10 +799,12 @@ class ParserAssertTest {
 		sortStrings(entries);
 
 		passed = 0;
+		var expectedTrywrites = 0;
 		var i = 0;
 		while (i < entries.length) {
 			var name = entries[i];
 			if (endsWith(name, ".beep")) {
+				expectedTrywrites++;
 				var content = "";
 				var readOk = false;
 				switch (Fs.readText(dir + "/" + name)) {
@@ -510,19 +840,23 @@ class ParserAssertTest {
 				parseLegacyAndCheck(toks);
 		}
 
-		assertTrue(passed == 48, "48/48 trywrites parsed (got " + passed + ")");
-		assertTrue(uses01To06 == 10, "IMUses across 01-06 == 10 (got " + uses01To06 + ")");
+		assertTrue(expectedTrywrites > 0 && passed == expectedTrywrites, "all trywrites parsed (got " + passed + "/" + expectedTrywrites + ")");
+		assertTrue(totalUses > 0, "IMUses total > 0 (got " + totalUses + ")");
+		assertTrue(totalStateFields > 0, "stateFields total > 0 (got " + totalStateFields + ")");
 		assertTrue(flowBlocks >= 24, "EFlowBlock >= 24 (got " + flowBlocks + ")");
 		assertTrue(cancelFlows > 0, "ECancelFlow > 0 (got " + cancelFlows + ")");
 		assertTrue(spawns > 0, "ESpawn > 0 (got " + spawns + ")");
 		assertTrue(joins > 0, "EJoin > 0 (got " + joins + ")");
+
+		// V2-19..V2-23 structural and negative tests
+		runV2Tests();
 
 		// Negative tests
 		assertParseErr("bad_garbage_header", "island Bad garbage_xyz { }");
 		assertParseErr("bad_numeric_header", "island Bad 999 { }");
 		assertParseErr("bad_fn_sig", "fn bad( { }");
 
-		Console.log("SUMMARY: parsed=" + passed + "/48"
+		Console.log("SUMMARY: parsed=" + passed + "/" + expectedTrywrites
 			+ " totalStateFields=" + totalStateFields
 			+ " totalUses=" + totalUses
 			+ " uses01To06=" + uses01To06

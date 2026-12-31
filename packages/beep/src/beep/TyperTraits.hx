@@ -510,6 +510,8 @@ class TyperTraits {
 					i = i + 1;
 				}
 				false;
+			case TyIf(_, thenTy, elseTy, _):
+				checkTypeExprUsesSelf(thenTy) || (elseTy != null && checkTypeExprUsesSelf(elseTy));
 			case TyMatch(scrutinee, arms, _):
 				if (checkTypeExprUsesSelf(scrutinee)) {
 					true;

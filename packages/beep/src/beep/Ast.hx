@@ -1,7 +1,7 @@
 package beep;
 
 /**
- * Source span (0-based byte/char offsets, 1-based line and column).
+ * Source span (0-based UTF-8 byte offsets, 1-based line and column).
  */
 typedef Span = {
 	file:String,
@@ -91,7 +91,9 @@ typedef FieldDecl = {
 typedef EnumVariant = {
 	attrs:Array<Attr>,
 	name:String,
+	?tagValue:Null<String>,
 	payload:EnumVariantPayload,
+	?discriminant:Null<Expr>,
 	declOrder:Int,
 	span:Span
 }
@@ -156,8 +158,10 @@ typedef FnDecl = {
 	name:String,
 	typeParams:Array<GenericParam>,
 	params:Array<Param>,
+	?progressType:Null<TypeExpr>,
 	retType:Null<TypeExpr>,
 	fromParam:Null<String>,
+	?emits:Array<String>,
 	whereBounds:Array<WhereBound>,
 	body:Null<FnBody>,
 	span:Span
@@ -173,8 +177,16 @@ typedef RecordDecl = {
 	attrs:Array<Attr>,
 	name:String,
 	typeParams:Array<GenericParam>,
+	?derives:Array<String>,
+	?whereBounds:Array<WhereBound>,
 	fields:Array<FieldDecl>,
 	methods:Array<FnDecl>,
+	span:Span
+}
+
+typedef EnumFromRule = {
+	source:TypeExpr,
+	variant:String,
 	span:Span
 }
 
@@ -184,6 +196,8 @@ typedef EnumDecl = {
 	isOpen:Bool,
 	name:String,
 	typeParams:Array<GenericParam>,
+	?tagField:Null<String>,
+	?fromRules:Array<EnumFromRule>,
 	variants:Array<EnumVariant>,
 	methods:Array<FnDecl>,
 	span:Span
@@ -225,7 +239,9 @@ typedef TypeAliasDecl = {
 	attrs:Array<Attr>,
 	name:String,
 	typeParams:Array<GenericParam>,
+	?kindAnnotation:Null<TypeExpr>,
 	target:TypeExpr,
+	?whereBounds:Array<WhereBound>,
 	span:Span
 }
 
@@ -251,6 +267,9 @@ typedef IslandDecl = {
 	attrs:Array<Attr>,
 	name:String,
 	typeParams:Array<GenericParam>,
+	?keyParam:Null<Param>,
+	?modifiers:Array<String>,
+	?replies:Array<String>,
 	members:Array<IslandMember>,
 	span:Span
 }
@@ -263,12 +282,23 @@ enum IslandMember {
 	IMHandler(attrs:Array<Attr>, port:String, param:Null<Param>, body:Array<Stmt>, span:Span);
 	IMMethod(fn:FnDecl);
 	IMConst(c:ConstDecl);
+	IMGraph(decl:GraphDecl);
+	IMIsland(decl:IslandDecl);
+}
+
+typedef GraphGroup = {
+	kind:String,
+	name:String,
+	items:Array<String>,
+	span:Span
 }
 
 typedef GraphDecl = {
 	vis:Visibility,
 	attrs:Array<Attr>,
 	name:String,
+	?modifiers:Array<String>,
+	?groups:Array<GraphGroup>,
 	edges:Array<GraphEdge>,
 	discards:Array<Expr>,
 	span:Span
@@ -372,6 +402,7 @@ enum TypeExpr {
 	TyCall(name:String, args:Array<TypeExpr>, span:Span);
 	TyArrayLit(items:Array<TypeExpr>, span:Span);
 	TyMatch(scrutinee:TypeExpr, arms:Array<TypeMatchArm>, span:Span);
+	TyIf(cond:Expr, thenTy:TypeExpr, elseTy:Null<TypeExpr>, span:Span);
 	TySelf(span:Span);
 	TyUnit(span:Span);
 }
@@ -394,6 +425,14 @@ typedef PatternField = {
 
 typedef MatchArm = {
 	pattern:Pattern,
+	guard:Null<Expr>,
+	body:Expr,
+	span:Span
+}
+
+typedef RaceArm = {
+	pattern:Pattern,
+	awaitExpr:Null<Expr>,
 	guard:Null<Expr>,
 	body:Expr,
 	span:Span
@@ -486,6 +525,7 @@ enum Expr {
 	EFloat(raw:String, suffix:NumSuffix, span:Span);
 	EBool(value:Bool, span:Span);
 	EString(value:String, isRaw:Bool, span:Span);
+	EBytes(value:String, span:Span);
 	EInterpString(parts:Array<StringPart>, span:Span);
 	EChar(value:String, span:Span);
 	EUnit(span:Span);
@@ -501,7 +541,7 @@ enum Expr {
 	EBlock(stmts:Array<Stmt>, tail:Null<Expr>, span:Span);
 	EIf(cond:Expr, thenBranch:Array<Stmt>, elseBranch:Null<Expr>, span:Span);
 	EMatch(scrutinee:Expr, arms:Array<MatchArm>, span:Span);
-	ERace(arms:Array<MatchArm>, span:Span);
+	ERace(arms:Array<RaceArm>, span:Span);
 	EClosure(params:Array<Param>, retType:Null<TypeExpr>, isFlow:Bool, body:FnBody, span:Span);
 	ERecordInit(path:Null<Array<String>>, fields:Array<FieldInit>, span:Span);
 	EArray(items:Array<Expr>, span:Span);
@@ -522,6 +562,7 @@ enum Expr {
  */
 class AstPrinter {
 	public static function escapeJson(s:String):String {
+		var hex = "0123456789abcdef";
 		var buf = '"';
 		var i = 0;
 		while (i < s.length) {
@@ -530,12 +571,20 @@ class AstPrinter {
 				buf = buf + '\\"';
 			} else if (c == 92) {
 				buf = buf + "\\\\";
+			} else if (c == 8) {
+				buf = buf + "\\b";
+			} else if (c == 12) {
+				buf = buf + "\\f";
 			} else if (c == 10) {
 				buf = buf + "\\n";
 			} else if (c == 13) {
 				buf = buf + "\\r";
 			} else if (c == 9) {
 				buf = buf + "\\t";
+			} else if (c != null && c >= 0 && c < 32) {
+				var hi = (c >> 4) & 15;
+				var lo = c & 15;
+				buf = buf + "\\u00" + hex.charAt(hi) + hex.charAt(lo);
 			} else if (c != null) {
 				buf = buf + String.fromCharCode(c);
 			}
@@ -621,6 +670,216 @@ class AstPrinter {
 		}
 		buf = buf + "]}";
 		return buf;
+	}
+
+
+	public static function printTypeExpr(t:TypeExpr):String {
+		return switch (t) {
+			case TyNamed(path, args, _):
+				var aBuf = "";
+				var i = 0;
+				while (i < args.length) {
+					if (i > 0) aBuf = aBuf + ",";
+					aBuf = aBuf + printTypeExpr(args[i]);
+					i++;
+				}
+				'{"kind":"named","path":' + escapeJson(path.join(".")) + ',"args":[' + aBuf + "]}";
+			case TyFn(params, ret, isFlow, _):
+				var pBuf = "";
+				var i = 0;
+				while (i < params.length) {
+					if (i > 0) pBuf = pBuf + ",";
+					pBuf = pBuf + printTypeExpr(params[i]);
+					i++;
+				}
+				'{"kind":"fn","isFlow":' + (isFlow ? "true" : "false") + ',"params":[' + pBuf + '],"ret":' + printTypeExpr(ret) + "}";
+			case TyTuple(items, _):
+				var tBuf = "";
+				var i = 0;
+				while (i < items.length) {
+					if (i > 0) tBuf = tBuf + ",";
+					tBuf = tBuf + printTypeExpr(items[i]);
+					i++;
+				}
+				'{"kind":"tuple","items":[' + tBuf + "]}";
+			case TyDyn(iface, _):
+				'{"kind":"dyn","iface":' + printTypeExpr(iface) + "}";
+			case TyRecord(fields, _):
+				var fBuf = "";
+				var i = 0;
+				while (i < fields.length) {
+					if (i > 0) fBuf = fBuf + ",";
+					fBuf = fBuf + '{"name":' + escapeJson(fields[i].name) + ',"ty":' + printTypeExpr(fields[i].ty) + "}";
+					i++;
+				}
+				'{"kind":"record","fields":[' + fBuf + "]}";
+			case TyUnion(left, right, _):
+				'{"kind":"union","left":' + printTypeExpr(left) + ',"right":' + printTypeExpr(right) + "}";
+			case TyPlus(left, right, _):
+				'{"kind":"plus","left":' + printTypeExpr(left) + ',"right":' + printTypeExpr(right) + "}";
+			case TyMinus(left, keys, _):
+				var kBuf = "";
+				var i = 0;
+				while (i < keys.length) {
+					if (i > 0) kBuf = kBuf + ",";
+					kBuf = kBuf + escapeJson(keys[i]);
+					i++;
+				}
+				'{"kind":"minus","left":' + printTypeExpr(left) + ',"keys":[' + kBuf + "]}";
+			case TyLiteral(raw, _):
+				'{"kind":"literal","raw":' + escapeJson(raw) + "}";
+			case TyInout(inner, _):
+				'{"kind":"inout","inner":' + printTypeExpr(inner) + "}";
+			case TyCall(name, args, _):
+				var aBuf = "";
+				var i = 0;
+				while (i < args.length) {
+					if (i > 0) aBuf = aBuf + ",";
+					aBuf = aBuf + printTypeExpr(args[i]);
+					i++;
+				}
+				'{"kind":"call","name":' + escapeJson(name) + ',"args":[' + aBuf + "]}";
+			case TyArrayLit(items, _):
+				var aBuf = "";
+				var i = 0;
+				while (i < items.length) {
+					if (i > 0) aBuf = aBuf + ",";
+					aBuf = aBuf + printTypeExpr(items[i]);
+					i++;
+				}
+				'{"kind":"array","items":[' + aBuf + "]}";
+			case TyMatch(scrutinee, arms, _):
+				var mBuf = "";
+				var i = 0;
+				while (i < arms.length) {
+					if (i > 0) mBuf = mBuf + ",";
+					mBuf = mBuf + '{"pattern":' + printTypeExpr(arms[i].pattern) + ',"body":' + printTypeExpr(arms[i].body) + "}";
+					i++;
+				}
+				'{"kind":"match","scrutinee":' + printTypeExpr(scrutinee) + ',"arms":[' + mBuf + "]}";
+			case TyIf(cond, thenTy, elseTy, _):
+				var elseJson = elseTy == null ? "null" : printTypeExpr(elseTy);
+				'{"kind":"if","cond":' + printExpr(cond) + ',"then":' + printTypeExpr(thenTy) + ',"else":' + elseJson + "}";
+			case TySelf(_):
+				'{"kind":"self"}';
+			case TyUnit(_):
+				'{"kind":"unit"}';
+		};
+	}
+
+	public static function printIslandMember(m:IslandMember):String {
+		return switch (m) {
+			case IMState(fields, _):
+				'{"kind":"state","count":' + fields.length + "}";
+			case IMUses(name, ty, _):
+				'{"kind":"uses","name":' + escapeJson(name) + ',"ty":' + printTypeExpr(ty) + "}";
+			case IMInPort(name, ty, _):
+				'{"kind":"in","name":' + escapeJson(name) + ',"ty":' + printTypeExpr(ty) + "}";
+			case IMOutPort(name, ty, _):
+				'{"kind":"out","name":' + escapeJson(name) + ',"ty":' + printTypeExpr(ty) + "}";
+			case IMHandler(_, port, _, body, _):
+				'{"kind":"handler","port":' + escapeJson(port) + ',"stmts":' + body.length + "}";
+			case IMMethod(fn):
+				'{"kind":"method","name":' + escapeJson(fn.name) + "}";
+			case IMConst(c):
+				'{"kind":"const","name":' + escapeJson(c.name) + ',"value":' + printExpr(c.value) + "}";
+			case IMGraph(decl):
+				'{"kind":"graph","name":' + escapeJson(decl.name) + ',"edges":' + decl.edges.length + ',"discards":' + decl.discards.length + "}";
+			case IMIsland(decl):
+				var mBuf = "";
+				var i = 0;
+				while (i < decl.members.length) {
+					if (i > 0) mBuf = mBuf + ",";
+					mBuf = mBuf + printIslandMember(decl.members[i]);
+					i++;
+				}
+				'{"kind":"island","name":' + escapeJson(decl.name) + ',"members":[' + mBuf + "]}";
+		};
+	}
+
+	public static function printExpr(e:Expr):String {
+		return switch (e) {
+			case EInt(raw, _, _):
+				'{"kind":"int","raw":' + escapeJson(raw) + "}";
+			case EFloat(raw, _, _):
+				'{"kind":"float","raw":' + escapeJson(raw) + "}";
+			case EBool(value, _):
+				'{"kind":"bool","value":' + (value ? "true" : "false") + "}";
+			case EString(value, isRaw, _):
+				'{"kind":"string","isRaw":' + (isRaw ? "true" : "false") + ',"value":' + escapeJson(value) + "}";
+			case EBytes(value, _):
+				'{"kind":"bytes","value":' + escapeJson(value) + "}";
+			case EInterpString(parts, _):
+				'{"kind":"interp_string","parts":' + parts.length + "}";
+			case EChar(value, _):
+				'{"kind":"char","value":' + escapeJson(value) + "}";
+			case EUnit(_):
+				'{"kind":"unit"}';
+			case EIdent(name, _):
+				'{"kind":"ident","name":' + escapeJson(name) + "}";
+			case ESpecial(name, _):
+				'{"kind":"special","name":' + escapeJson(name) + "}";
+			case EField(obj, field, _):
+				'{"kind":"field","obj":' + printExpr(obj) + ',"field":' + escapeJson(field) + "}";
+			case EIndex(obj, index, _):
+				'{"kind":"index","obj":' + printExpr(obj) + ',"index":' + printExpr(index) + "}";
+			case ECall(callee, typeArgs, args, _):
+				'{"kind":"call","callee":' + printExpr(callee) + ',"typeArgs":' + typeArgs.length + ',"args":' + args.length + "}";
+			case EUnary(_, operand, _):
+				'{"kind":"unary","operand":' + printExpr(operand) + "}";
+			case EBinary(_, left, right, _):
+				'{"kind":"binary","left":' + printExpr(left) + ',"right":' + printExpr(right) + "}";
+			case ETry(operand, _):
+				'{"kind":"try","operand":' + printExpr(operand) + "}";
+			case EAwait(operand, _):
+				'{"kind":"await","operand":' + printExpr(operand) + "}";
+			case EBlock(stmts, tail, _):
+				var tailJson = tail == null ? "null" : printExpr(tail);
+				'{"kind":"block","stmts":' + stmts.length + ',"tail":' + tailJson + "}";
+			case EIf(cond, thenBranch, elseBranch, _):
+				var elseJson = elseBranch == null ? "null" : printExpr(elseBranch);
+				'{"kind":"if","cond":' + printExpr(cond) + ',"thenStmts":' + thenBranch.length + ',"else":' + elseJson + "}";
+			case EMatch(scrutinee, arms, _):
+				'{"kind":"match","scrutinee":' + printExpr(scrutinee) + ',"arms":' + arms.length + "}";
+			case ERace(arms, _):
+				var rBuf = "";
+				var i = 0;
+				while (i < arms.length) {
+					if (i > 0) rBuf = rBuf + ",";
+					var aJson = arms[i].awaitExpr == null ? "null" : printExpr(arms[i].awaitExpr);
+					var gJson = arms[i].guard == null ? "null" : printExpr(arms[i].guard);
+					rBuf = rBuf + '{"awaitExpr":' + aJson + ',"guard":' + gJson + ',"body":' + printExpr(arms[i].body) + "}";
+					i++;
+				}
+				'{"kind":"race","arms":[' + rBuf + "]}";
+			case EClosure(params, _, isFlow, _, _):
+				'{"kind":"closure","params":' + params.length + ',"isFlow":' + (isFlow ? "true" : "false") + "}";
+			case ERecordInit(path, fields, _):
+				var pJson = path == null ? "null" : escapeJson(path.join("."));
+				'{"kind":"record_init","path":' + pJson + ',"fields":' + fields.length + "}";
+			case EArray(items, _):
+				'{"kind":"array","count":' + items.length + "}";
+			case ETuple(items, _):
+				'{"kind":"tuple","count":' + items.length + "}";
+			case EMap(entries, _):
+				'{"kind":"map","count":' + entries.length + "}";
+			case EReturn(value, _):
+				'{"kind":"return","value":' + (value == null ? "null" : printExpr(value)) + "}";
+			case EBreak(value, _):
+				'{"kind":"break","value":' + (value == null ? "null" : printExpr(value)) + "}";
+			case EContinue(_):
+				'{"kind":"continue"}';
+			case EAs(expr, ty, _):
+				'{"kind":"as","expr":' + printExpr(expr) + ',"ty":' + printTypeExpr(ty) + "}";
+			case EFlowBlock(name, mode, body, _):
+				'{"kind":"flow","name":' + escapeJson(name) + ',"mode":' + (mode == null ? "null" : escapeJson(mode)) + ',"stmts":' + body.length + "}";
+			case ESpawn(target, _):
+				'{"kind":"spawn","target":' + printExpr(target) + "}";
+			case ECancelFlow(name, _):
+				'{"kind":"cancel","name":' + escapeJson(name) + "}";
+			case EJoin(handle, _):
+				'{"kind":"join","handle":' + printExpr(handle) + "}";
+		};
 	}
 
 	public static function summarize(mod:ModuleDecl):String {

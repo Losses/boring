@@ -1069,6 +1069,138 @@ class Typer {
 		};
 	}
 
+	static function beepTypeToTypeVal(ctx:TypeCtx, vmCtx:TypeVmContext, ty:BeepType, span:Span):Null<TypeVal> {
+		var r = resolve(ty, ctx.subst);
+		return switch (r) {
+			case BTUnit: TVPrim("Unit");
+			case BTBool: TVPrim("Bool");
+			case BTInt: TVPrim("Int");
+			case BTInt8: TVPrim("Int8");
+			case BTInt16: TVPrim("Int16");
+			case BTInt64: TVPrim("Int64");
+			case BTUInt8: TVPrim("UInt8");
+			case BTUInt16: TVPrim("UInt16");
+			case BTUInt32: TVPrim("UInt32");
+			case BTUInt64: TVPrim("UInt64");
+			case BTFloat32: TVPrim("Float32");
+			case BTFloat: TVPrim("Float");
+			case BTString: TVPrim("String");
+			case BTChar: TVPrim("Char");
+			case BTBytes: TVPrim("Bytes");
+			case BTRecord(fields):
+				var out:Array<TypeFieldInfo> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					var fv = beepTypeToTypeVal(ctx, vmCtx, fields[fi].ty, span);
+					if (fv == null) return null;
+					out.push({
+						name: fields[fi].name,
+						ty: fv,
+						isPrivate: false,
+						declOrder: fields[fi].declOrder,
+						originModule: ctx.currentModule.moduleName
+					});
+					fi = fi + 1;
+				}
+				TVRecord(out);
+			case BTNamed(modName, name, args) if (args.length == 0):
+				var prim = resolveBuiltinType(name);
+				if (modName == "" && prim != null) {
+					TVPrim(name);
+				} else {
+					var targetMod = modName != "" ? modName : ctx.currentModule.moduleName;
+					var prevMod = ctx.currentModule.moduleName;
+					TypeVm.setActiveModule(vmCtx, targetMod);
+					var ev = TypeVm.evalExpr(vmCtx, TyNamed([name], [], span), new HashMap<String, TypeVal>());
+					TypeVm.setActiveModule(vmCtx, prevMod);
+					switch (ev) {
+						case Ok(tv): tv;
+						case Err(_): TVNamed(name);
+					}
+				}
+			case BTNamed(modName, name, args) if (modName == "" && name == "Option" && args.length == 1):
+				TVNamed("Option");
+			case _:
+				null;
+		};
+	}
+
+	static function evalDeferredAlias(ctx:TypeCtx, modName:String, name:String, ts:TypeDeclScheme, args:Array<BeepType>, span:Span):Null<BeepType> {
+		var modTab = ctx.symbols.modules.get(modName);
+		if (modTab == null) return null;
+		var sym = modTab.symbols.get(name);
+		if (sym == null) return null;
+		var ta:Null<TypeAliasDecl> = switch (sym.decl) {
+			case DTypeAlias(d): d;
+			case _: null;
+		};
+		if (ta == null) return null;
+		var vmCtx = ctx.vmCtx;
+		if (vmCtx == null) {
+			vmCtx = TypeVm.newContext(ctx.currentModule.ast, null);
+			ctx.vmCtx = vmCtx;
+		}
+		var mIdx = 0;
+		while (mIdx < ctx.symbols.moduleOrder.length) {
+			var mn = ctx.symbols.moduleOrder[mIdx];
+			var mt = ctx.symbols.modules.get(mn);
+			if (mt != null) {
+				var prevAst = ctx.vmRegisteredModules.get(mn);
+				if (prevAst == null || prevAst != mt.ast) {
+					TypeVm.registerModule(vmCtx, mt.ast, mn);
+					ctx.vmRegisteredModules.set(mn, mt.ast);
+				}
+			}
+			mIdx = mIdx + 1;
+		}
+		var tvArgs:Array<TypeVal> = [];
+		var allConcrete = true;
+		var ai = 0;
+		while (ai < args.length) {
+			var tv = beepTypeToTypeVal(ctx, vmCtx, args[ai], span);
+			if (tv == null) {
+				allConcrete = false;
+				break;
+			}
+			tvArgs.push(tv);
+			ai = ai + 1;
+		}
+		if (allConcrete && tvArgs.length == args.length && tvArgs.length > 0) {
+			var prevMod = ctx.currentModule.moduleName;
+			TypeVm.setActiveModule(vmCtx, modName);
+			var res = TypeVm.evalAlias(vmCtx, name, tvArgs);
+			TypeVm.setActiveModule(vmCtx, prevMod);
+			switch (res) {
+				case Ok(tv):
+					switch (TypeVm.validateNonEscaping(tv)) {
+						case Ok(_):
+							return typeValToBeepType(ctx, vmCtx, tv, span);
+						case Err(_):
+							return null;
+					}
+				case Err(_):
+					return null;
+			}
+		}
+		var isRecordOfAlias = switch (ta.target) {
+			case TyCall("recordOf", _, _): true;
+			case _: false;
+		};
+		if (!isRecordOfAlias) return null;
+		var saved = saveActiveTypeParams(ctx);
+		var pi = 0;
+		while (pi < ts.typeParams.length) {
+			putActiveTypeParam(ctx, ts.typeParams[pi].name, ts.typeParams[pi]);
+			pi = pi + 1;
+		}
+		var prevDefer = ctx.deferAliasExpansion;
+		ctx.deferAliasExpansion = true;
+		var approx = resolveTypeExpr(ctx, ta.target);
+		ctx.deferAliasExpansion = prevDefer;
+		restoreActiveTypeParams(ctx, saved);
+		return approx;
+	}
+
 	static function expandAliasHead(ctx:TypeCtx, ty:BeepType, span:Span):Null<BeepType> {
 		var cur = resolve(ty, ctx.subst);
 		var visited = new HashMap<String, Bool>();
@@ -1077,7 +1209,23 @@ class Typer {
 			switch (cur) {
 				case BTNamed(modName, name, args):
 					var ts = lookupTypeScheme(ctx, modName, name);
-					if (ts == null || !ts.isAlias || ts.aliasTarget == null) {
+					if (ts == null || !ts.isAlias) {
+						return cur;
+					}
+					if (ts.aliasTarget == null) {
+						if (ts.typeParams.length > 0 && args.length > 0) {
+							var aliasKey0 = modName + "." + name;
+							if (visited.exists(aliasKey0) || steps > MAX_BOUND_DEPTH) {
+								return cur;
+							}
+							var ev = evalDeferredAlias(ctx, modName, name, ts, args, span);
+							if (ev != null) {
+								visited.set(aliasKey0, true);
+								steps = steps + 1;
+								cur = resolve(ev, ctx.subst);
+								continue;
+							}
+						}
 						return cur;
 					}
 					var aliasKey = modName + "." + name;
@@ -1724,25 +1872,54 @@ class Typer {
 						case _:
 					}
 				}
-				if (calleeName == "recordOf" && cArgs.length == 0) {
-					return BTNamed("std", "EnumRecord", [freshTypeVar(ctx, span), BTString]);
-				}
 				if (calleeName == "recordOf" && cArgs.length == 1 && ctx.activeTypeParamNames.length > 0) {
-					var arg0HasTypeParam = switch (cArgs[0]) {
-						case TyCall("fields", fArgs, _) if (fArgs.length == 1):
-							switch (fArgs[0]) {
-								case TyNamed(fp, _, _) if (fp.length == 1 && ctx.activeTypeParams.exists(fp[0])): true;
+					var valTyExpr:Null<TypeExpr> = null;
+					var fromActiveFields = false;
+					switch (cArgs[0]) {
+						case TyCall("fields", fArgs, _) if (fArgs.length == 1 && tyExprMentionsActiveTypeParam(ctx, fArgs[0])):
+							fromActiveFields = true;
+						case TyCall("map", mArgs, _) if (mArgs.length == 2):
+							var innerIsFields = switch (mArgs[0]) {
+								case TyCall("fields", fArgs, _) if (fArgs.length == 1 && tyExprMentionsActiveTypeParam(ctx, fArgs[0])): true;
+								case TyCall(_, innerArgs, _) if (innerArgs.length >= 1 && tyExprMentionsActiveTypeParam(ctx, innerArgs[0])):
+									switch (innerArgs[0]) {
+										case TyCall("fields", _, _): true;
+										case _: false;
+									};
 								case _: false;
 							};
-						case _: false;
-					};
-					if (arg0HasTypeParam) {
-						return BTNamed("std", "EnumRecord", [BTString, BTString]);
+							if (innerIsFields) {
+								fromActiveFields = true;
+								switch (mArgs[1]) {
+									case TyFn(_, body, _, _):
+										var rFields:Null<Array<FieldDecl>> = switch (body) {
+											case TyPlus(_, TyRecord(fs, _), _): fs;
+											case TyRecord(fs, _): fs;
+											case _: null;
+										};
+										if (rFields != null) {
+											var fi = 0;
+											while (fi < rFields.length) {
+												if (rFields[fi].name == "ty") {
+													valTyExpr = rFields[fi].ty;
+													break;
+												}
+												fi = fi + 1;
+											}
+										}
+									case _:
+								}
+							}
+						case _:
+					}
+					if (fromActiveFields) {
+						var valTy = valTyExpr != null ? resolveTypeExpr(ctx, valTyExpr) : BTString;
+						return BTNamed("std", "EnumRecord", [freshTypeVar(ctx, span), valTy]);
 					}
 				}
 				evalTypeExprWithVm(ctx, tyExpr, span);
 			case TyUnion(_, _, span), TyPlus(_, _, span), TyMinus(_, _, span),
-				TyLiteral(_, span), TyArrayLit(_, span), TyMatch(_, _, span):
+				TyLiteral(_, span), TyArrayLit(_, span), TyMatch(_, _, span), TyIf(_, _, _, span):
 				evalTypeExprWithVm(ctx, tyExpr, span);
 		};
 	}
@@ -1932,7 +2109,7 @@ class Typer {
 
 	static function isTypeVmExpr(tyExpr:TypeExpr):Bool {
 		return switch (tyExpr) {
-			case TyPlus(_, _, _) | TyMinus(_, _, _) | TyMatch(_, _, _) | TyCall(_, _, _): true;
+			case TyPlus(_, _, _) | TyMinus(_, _, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TyCall(_, _, _): true;
 			case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _)
 				| TyRecord(_, _) | TyUnion(_, _, _) | TyLiteral(_, _) | TyInout(_, _)
 				| TyArrayLit(_, _) | TySelf(_) | TyUnit(_): false;
@@ -1994,6 +2171,8 @@ class Typer {
 					i = i + 1;
 				}
 				false;
+			case TyIf(_, thenTy, elseTy, _):
+				tyExprMentionsActiveTypeParam(ctx, thenTy) || (elseTy != null && tyExprMentionsActiveTypeParam(ctx, elseTy));
 			case TyMatch(scrut, arms, _):
 				if (tyExprMentionsActiveTypeParam(ctx, scrut)) return true;
 				var i = 0;
@@ -4098,6 +4277,7 @@ class Typer {
 			case EFloat(_, _, s): s;
 			case EBool(_, s): s;
 			case EString(_, _, s): s;
+			case EBytes(_, s): s;
 			case EInterpString(_, s): s;
 			case EChar(_, s): s;
 			case EUnit(s): s;
@@ -4150,6 +4330,7 @@ class Typer {
 				}
 			case EBool(_, _): BTBool;
 			case EString(_, _, _), EInterpString(_, _): BTString;
+			case EBytes(_, _): BTBytes;
 			case EChar(_, _): BTChar;
 			case EUnit(_): BTUnit;
 			case EContinue(_), EBreak(_, _): BTNever;
@@ -4437,7 +4618,8 @@ class Typer {
 						freshTypeVar(ctx, span);
 				}
 			case EIndex(obj, idx, span):
-				var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
+				var objTy = expandAliasHead(ctx, synthExpr(ctx, obj), span);
+				if (objTy == null) return freshTypeVar(ctx, span);
 				switch (objTy) {
 					case BTNamed("std", "EnumRecord", erArgs) if (erArgs.length == 2):
 						checkExpr(ctx, idx, erArgs[0]);
@@ -4986,6 +5168,7 @@ class Typer {
 			case ERace(arms, span):
 				var i = 0;
 				while (i < arms.length) {
+					if (arms[i].awaitExpr != null) synthExpr(ctx, arms[i].awaitExpr);
 					synthExpr(ctx, arms[i].body);
 					i = i + 1;
 				}
