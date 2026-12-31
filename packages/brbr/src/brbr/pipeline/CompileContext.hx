@@ -1,6 +1,7 @@
 package brbr.pipeline;
 
 import bir.IrAst.IrSpan;
+import brbr.tast.CoreAst.TTarget;
 
 /**
  * Diagnostic severity levels emitted by CompileContext.
@@ -34,7 +35,10 @@ typedef DefineEntry = {
 typedef TargetConfig = {
 	targetName:String,
 	outDir:String,
-	sourceRoots:Array<String>
+	sourceRoots:Array<String>,
+	?requiresAnonStruct:Bool,
+	?usesIifeTailReturn:Bool,
+	?requiresFloatPrecisionCheck:Bool
 }
 
 /**
@@ -147,6 +151,73 @@ class CompileContext {
 			i = i - 1;
 		}
 		return null;
+	}
+
+	/** Maps a target name string to its canonical TTarget enum value. */
+	public static function resolveTarget(targetName:String):TTarget {
+		var key = StringTools.trim(targetName).toLowerCase();
+		if (StringTools.startsWith(key, "rust")) return TTRust;
+		if (StringTools.startsWith(key, "dart")) return TTDart;
+		if (StringTools.startsWith(key, "kotlin")) return TTKotlin;
+		if (StringTools.startsWith(key, "swift")) return TTSwift;
+		return TTTypeScript;
+	}
+
+	/** Builds a TargetConfig with explicit target capability flags. */
+	public static function forTarget(targetName:String, outDir:String, sourceRoots:Array<String>):TargetConfig {
+		return switch (targetName) {
+			case "ts":
+				{
+					targetName: targetName,
+					outDir: outDir,
+					sourceRoots: sourceRoots,
+					requiresAnonStruct: false,
+					usesIifeTailReturn: false,
+					requiresFloatPrecisionCheck: false
+				};
+			case "dart":
+				{
+					targetName: targetName,
+					outDir: outDir,
+					sourceRoots: sourceRoots,
+					requiresAnonStruct: true,
+					usesIifeTailReturn: true,
+					requiresFloatPrecisionCheck: true
+				};
+			case _:
+				{
+					targetName: targetName,
+					outDir: outDir,
+					sourceRoots: sourceRoots,
+					requiresAnonStruct: true,
+					usesIifeTailReturn: false,
+					requiresFloatPrecisionCheck: false
+				};
+		};
+	}
+
+	/** Whether this target requires anonymous struct lowering into named typedefs. */
+	public function needsAnonStruct():Bool {
+		if (target.requiresAnonStruct != null) {
+			return target.requiresAnonStruct;
+		}
+		return target.targetName != "ts";
+	}
+
+	/** Whether this target wraps value-yielding nested blocks/switches as IIFEs. */
+	public function usesIifeTailReturn():Bool {
+		if (target.usesIifeTailReturn != null) {
+			return target.usesIifeTailReturn;
+		}
+		return target.targetName == "dart";
+	}
+
+	/** Whether this target requires the float precision preflight check. */
+	public function needsFloatPrecisionCheck():Bool {
+		if (target.requiresFloatPrecisionCheck != null) {
+			return target.requiresFloatPrecisionCheck;
+		}
+		return target.targetName == "dart";
 	}
 
 	/** Zero span helper for diagnostics with no specific source site. */

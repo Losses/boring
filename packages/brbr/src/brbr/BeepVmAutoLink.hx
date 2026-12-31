@@ -13,352 +13,318 @@ import bir.IrTypes.IrType;
 import brbr.host.HostIo;
 
 /**
- * Demand-driven linker for the 18-module pure Boring BeepVM.
+ * Demand-driven BIR library linker driven by explicit `--link-bir` paths
+ * and symbol-table reference resolution.
  *
- * When a user IrProgram references BeepVm, CompiledModule, VmSession, or
- * beep.vm.* and does not already include beep.VmPlugin, BrbrCli calls
- * `maybeLink` to merge the 18 pure Boring BeepVM modules from
- * `out/beep/beep_vm.bir.jsonl` (never /tmp) so all 5 native backends emit
- * real BeepVm.loadBbc / instantiateSession delegation without stubs.
+ * When the caller passes an explicit BIR library path, `maybeLink` builds a
+ * symbol-to-module index from that library, collects unresolved type and
+ * module references from the input `IrProgram`, computes the transitive
+ * closure of needed modules, remaps type IDs to avoid collisions, and merges
+ * any new `__extern__` declarations into the program.
  */
 class BeepVmAutoLink {
-	static final VM_MODULES:Array<String> = [
-		"beep.Ast",
-		"beep.BbcWriter",
-		"beep.BbcReader",
-		"beep.VmMemory",
-		"beep.VmSlabHeap",
-		"beep.VmArena",
-		"beep.VmDefer",
-		"beep.VmSandbox",
-		"beep.VmDecimal",
-		"beep.VmLower",
-		"beep.VmExec",
-		"beep.VmExecRecordArray",
-		"beep.VmExecEnumTupleMap",
-		"beep.VmExecCallFrame",
-		"beep.VmExecClosureLoop",
-		"beep.VmExecDyn",
-		"beep.VmExecErr",
-		"beep.VmPlugin"
-	];
-
-	static final DEFAULT_CANDIDATES:Array<String> = [
-		"out/beep/beep_vm.bir.jsonl",
-		"../out/beep/beep_vm.bir.jsonl",
-		"../../out/beep/beep_vm.bir.jsonl"
-	];
-
-	public static function isVmModuleName(name:String):Bool {
-		var i = 0;
-		while (i < VM_MODULES.length) {
-			if (VM_MODULES[i] == name) {
-				return true;
-			}
-			i = i + 1;
-		}
-		return false;
-	}
-
-	public static function hasVmPlugin(program:IrProgram):Bool {
-		var i = 0;
-		while (i < program.modules.length) {
-			var m = program.modules[i];
-			if (m != null && (m.name == "beep.VmPlugin" || m.name == "VmPlugin")) {
-				return true;
-			}
-			i = i + 1;
-		}
-		return false;
-	}
-
-	static function isVmRefName(s:Null<String>):Bool {
-		if (s == null || s == "") {
-			return false;
-		}
-		return s == "BeepVm"
-			|| s == "CompiledModule"
-			|| s == "VmSession"
-			|| StringTools.startsWith(s, "beep.vm.")
-			|| s.indexOf(".BeepVm") >= 0
-			|| s.indexOf(".CompiledModule") >= 0
-			|| s.indexOf(".VmSession") >= 0;
-	}
-
-	static function typeListRefsVm(params:Null<Array<IrType>>):Bool {
-		if (params == null) {
-			return false;
-		}
-		var i = 0;
-		while (i < params.length) {
-			if (typeRefsVm(params[i])) {
-				return true;
-			}
-			i = i + 1;
-		}
-		return false;
-	}
-
-	static function typeRefsVm(ty:Null<IrType>):Bool {
+	static function collectTypeRefNames(ty:Null<IrType>, out:Array<String>):Void {
 		if (ty == null) {
-			return false;
+			return;
 		}
-		return switch (ty) {
+		switch (ty) {
 			case TClass(name, params) | TInterface(name, params) | TEnum(name, params):
-				isVmRefName(name) || typeListRefsVm(params);
+				if (name != null && name != "") {
+					out.push(name);
+				}
+				collectTypeListRefNames(params, out);
 			case TAbstract(name, params, underlying):
-				isVmRefName(name) || typeListRefsVm(params) || typeRefsVm(underlying);
+				if (name != null && name != "") {
+					out.push(name);
+				}
+				collectTypeListRefNames(params, out);
+				collectTypeRefNames(underlying, out);
 			case TTypedef(_, name, params, target):
-				isVmRefName(name) || typeListRefsVm(params) || typeRefsVm(target);
+				if (name != null && name != "") {
+					out.push(name);
+				}
+				collectTypeListRefNames(params, out);
+				collectTypeRefNames(target, out);
 			case TAnon(_, fields):
 				var i = 0;
 				while (i < fields.length) {
-					if (typeRefsVm(fields[i].ty)) {
-						return true;
-					}
+					collectTypeRefNames(fields[i].ty, out);
 					i = i + 1;
 				}
-				false;
 			case TFn(args, ret):
 				var i = 0;
 				while (i < args.length) {
-					if (typeRefsVm(args[i].ty)) {
-						return true;
-					}
+					collectTypeRefNames(args[i].ty, out);
 					i = i + 1;
 				}
-				typeRefsVm(ret);
+				collectTypeRefNames(ret, out);
 			case TNull(inner) | TTypeRef(inner):
-				typeRefsVm(inner);
+				collectTypeRefNames(inner, out);
 			case _:
-				false;
-		};
+		}
 	}
 
-	static function funcRefsVm(fn:Null<IrFunc>):Bool {
-		if (fn == null) {
-			return false;
-		}
-		if (typeRefsVm(fn.retTy)) {
-			return true;
+	static function collectTypeListRefNames(params:Null<Array<IrType>>, out:Array<String>):Void {
+		if (params == null) {
+			return;
 		}
 		var i = 0;
-		while (i < fn.args.length) {
-			if (typeRefsVm(fn.args[i].ty)) {
-				return true;
-			}
+		while (i < params.length) {
+			collectTypeRefNames(params[i], out);
 			i = i + 1;
 		}
-		return exprRefsVm(fn.body);
 	}
 
-	static function exprListRefsVm(list:Null<Array<IrExpr>>):Bool {
+	static function collectFuncRefNames(fn:Null<IrFunc>, out:Array<String>):Void {
+		if (fn == null) {
+			return;
+		}
+		collectTypeRefNames(fn.retTy, out);
+		var i = 0;
+		while (i < fn.args.length) {
+			collectTypeRefNames(fn.args[i].ty, out);
+			i = i + 1;
+		}
+		collectExprRefNames(fn.body, out);
+	}
+
+	static function collectExprListRefNames(list:Null<Array<IrExpr>>, out:Array<String>):Void {
 		if (list == null) {
-			return false;
+			return;
 		}
 		var i = 0;
 		while (i < list.length) {
-			if (exprRefsVm(list[i])) {
-				return true;
-			}
+			collectExprRefNames(list[i], out);
 			i = i + 1;
 		}
-		return false;
 	}
 
-	static function exprRefsVm(e:Null<IrExpr>):Bool {
+	static function collectExprRefNames(e:Null<IrExpr>, out:Array<String>):Void {
 		if (e == null) {
-			return false;
+			return;
 		}
-		if (typeRefsVm(e.ty)) {
-			return true;
-		}
-		return switch (e.kind) {
+		collectTypeRefNames(e.ty, out);
+		switch (e.kind) {
 			case ELocal(v):
-				typeRefsVm(v.ty);
+				collectTypeRefNames(v.ty, out);
 			case ETypeExpr(fullName):
-				isVmRefName(fullName);
-			case ENew(classFullName, typeParams, args):
-				isVmRefName(classFullName) || typeListRefsVm(typeParams) || exprListRefsVm(args);
-			case ECall(callee, args):
-				exprRefsVm(callee) || exprListRefsVm(args);
-			case EField(target, fieldName, _):
-				fieldName == "loadBbc" || fieldName == "instantiateSession" || exprRefsVm(target);
-			case EArray(target, index):
-				exprRefsVm(target) || exprRefsVm(index);
-			case EBinOp(_, lhs, rhs):
-				exprRefsVm(lhs) || exprRefsVm(rhs);
-			case EUnOp(_, _, operand) | EMeta(_, operand) | EEnumIndex(operand):
-				exprRefsVm(operand);
-			case EEnumParameter(expr, enumFullName, _, _):
-				isVmRefName(enumFullName) || exprRefsVm(expr);
-			case EFunction(func):
-				funcRefsVm(func);
-			case EVar(v, init):
-				typeRefsVm(v.ty) || exprRefsVm(init);
-			case EBlock(stmts):
-				exprListRefsVm(stmts);
-			case EIf(cond, thenBranch, elseBranch):
-				exprRefsVm(cond) || exprRefsVm(thenBranch) || exprRefsVm(elseBranch);
-			case ERangeFor(iterVar, startExpr, endExpr, body):
-				typeRefsVm(iterVar.ty) || exprRefsVm(startExpr) || exprRefsVm(endExpr) || exprRefsVm(body);
-			case EWhile(cond, body, _):
-				exprRefsVm(cond) || exprRefsVm(body);
-			case ESwitch(subject, cases, defaultBody, _):
-				if (exprRefsVm(subject) || exprRefsVm(defaultBody)) {
-					return true;
+				if (fullName != null && fullName != "") {
+					out.push(fullName);
 				}
+			case ENew(classFullName, typeParams, args):
+				if (classFullName != null && classFullName != "") {
+					out.push(classFullName);
+				}
+				collectTypeListRefNames(typeParams, out);
+				collectExprListRefNames(args, out);
+			case ECall(callee, args):
+				collectExprRefNames(callee, out);
+				collectExprListRefNames(args, out);
+			case EField(target, _, _):
+				collectExprRefNames(target, out);
+			case EArray(target, index):
+				collectExprRefNames(target, out);
+				collectExprRefNames(index, out);
+			case EBinOp(_, lhs, rhs):
+				collectExprRefNames(lhs, out);
+				collectExprRefNames(rhs, out);
+			case EUnOp(_, _, operand) | EMeta(_, operand) | EEnumIndex(operand):
+				collectExprRefNames(operand, out);
+			case EEnumParameter(expr, enumFullName, _, _):
+				if (enumFullName != null && enumFullName != "") {
+					out.push(enumFullName);
+				}
+				collectExprRefNames(expr, out);
+			case EFunction(func):
+				collectFuncRefNames(func, out);
+			case EVar(v, init):
+				collectTypeRefNames(v.ty, out);
+				collectExprRefNames(init, out);
+			case EBlock(stmts):
+				collectExprListRefNames(stmts, out);
+			case EIf(cond, thenBranch, elseBranch):
+				collectExprRefNames(cond, out);
+				collectExprRefNames(thenBranch, out);
+				collectExprRefNames(elseBranch, out);
+			case ERangeFor(iterVar, startExpr, endExpr, body):
+				collectTypeRefNames(iterVar.ty, out);
+				collectExprRefNames(startExpr, out);
+				collectExprRefNames(endExpr, out);
+				collectExprRefNames(body, out);
+			case EWhile(cond, body, _):
+				collectExprRefNames(cond, out);
+				collectExprRefNames(body, out);
+			case ESwitch(subject, cases, defaultBody, _):
+				collectExprRefNames(subject, out);
+				collectExprRefNames(defaultBody, out);
 				var i = 0;
 				while (i < cases.length) {
-					if (exprListRefsVm(cases[i].values) || exprRefsVm(cases[i].body)) {
-						return true;
-					}
+					collectExprListRefNames(cases[i].values, out);
+					collectExprRefNames(cases[i].body, out);
 					i = i + 1;
 				}
-				false;
 			case ETry(body, catches):
-				if (exprRefsVm(body)) {
-					return true;
-				}
+				collectExprRefNames(body, out);
 				var i = 0;
 				while (i < catches.length) {
-					if (typeRefsVm(catches[i].local.ty) || exprRefsVm(catches[i].body)) {
-						return true;
-					}
+					collectTypeRefNames(catches[i].local.ty, out);
+					collectExprRefNames(catches[i].body, out);
 					i = i + 1;
 				}
-				false;
-			case EReturn(value):
-				exprRefsVm(value);
-			case EThrow(value):
-				exprRefsVm(value);
+			case EReturn(value) | EThrow(value):
+				collectExprRefNames(value, out);
 			case ECast(expr, targetTy, _):
-				typeRefsVm(targetTy) || exprRefsVm(expr);
+				collectTypeRefNames(targetTy, out);
+				collectExprRefNames(expr, out);
 			case EArrayDecl(elements):
-				exprListRefsVm(elements);
+				collectExprListRefNames(elements, out);
 			case EObjectDecl(_, fields):
 				var i = 0;
 				while (i < fields.length) {
-					if (exprRefsVm(fields[i].expr)) {
-						return true;
-					}
+					collectExprRefNames(fields[i].expr, out);
 					i = i + 1;
 				}
-				false;
 			case EConst(_) | EBreak | EContinue:
-				false;
-		};
+		}
 	}
 
-	static function classRefsVm(cls:IrClassDecl):Bool {
-		if (isVmRefName(cls.name) || isVmRefName(cls.fullName)) {
-			return true;
+	static function collectFieldRefNames(f:bir.IrAst.IrField, out:Array<String>):Void {
+		collectTypeRefNames(f.ty, out);
+		collectExprRefNames(f.init, out);
+		switch (f.kind) {
+			case IFKMethod(fn):
+				collectFuncRefNames(fn, out);
+			case _:
 		}
-		if (typeRefsVm(cls.superClass)) {
-			return true;
+	}
+
+	static function collectClassRefNames(cls:IrClassDecl, out:Array<String>):Void {
+		collectTypeRefNames(cls.superClass, out);
+		collectTypeListRefNames(cls.interfaces, out);
+		if (cls.ctor != null) {
+			collectFieldRefNames(cls.ctor, out);
 		}
 		var fi = 0;
 		while (fi < cls.fields.length) {
-			var f = cls.fields[fi];
-			if (typeRefsVm(f.ty) || exprRefsVm(f.init)) {
-				return true;
-			}
+			collectFieldRefNames(cls.fields[fi], out);
 			fi = fi + 1;
 		}
-		return false;
+		var si = 0;
+		while (si < cls.statics.length) {
+			collectFieldRefNames(cls.statics[si], out);
+			si = si + 1;
+		}
 	}
 
-	public static function referencesBeepVm(program:IrProgram):Bool {
-		var mi = 0;
-		while (mi < program.modules.length) {
-			var m = program.modules[mi];
-			if (m == null) {
-				mi = mi + 1;
-				continue;
+	static function collectModuleRefNames(m:IrModule, out:Array<String>):Void {
+		var ii = 0;
+		while (ii < m.imports.length) {
+			if (m.imports[ii] != null && m.imports[ii] != "") {
+				out.push(m.imports[ii]);
 			}
-			var ii = 0;
-			while (ii < m.imports.length) {
-				if (isVmRefName(m.imports[ii])) {
-					return true;
-				}
-				ii = ii + 1;
-			}
-			var di = 0;
-			while (di < m.decls.length) {
-				var d:IrTypeDecl = m.decls[di];
-				var hit = switch (d) {
-					case IDClass(cls) | IDInterface(cls):
-						classRefsVm(cls);
-					case IDTypedef(td):
-						typeRefsVm(td.target);
-					case IDAbstract(ab):
-						typeRefsVm(ab.underlying);
-					case IDEnum(en):
-						var eh = false;
-						var ci = 0;
-						while (ci < en.ctors.length) {
-							var pi = 0;
-							while (pi < en.ctors[ci].args.length) {
-								if (typeRefsVm(en.ctors[ci].args[pi].ty)) {
-									eh = true;
-									break;
-								}
-								pi = pi + 1;
-							}
-							if (eh) {
-								break;
-							}
-							ci = ci + 1;
+			ii = ii + 1;
+		}
+		var di = 0;
+		while (di < m.decls.length) {
+			var d:IrTypeDecl = m.decls[di];
+			switch (d) {
+				case IDClass(cls) | IDInterface(cls):
+					collectClassRefNames(cls, out);
+				case IDTypedef(td):
+					collectTypeRefNames(td.target, out);
+				case IDAbstract(ab):
+					collectTypeRefNames(ab.underlying, out);
+					collectTypeListRefNames(ab.fromTypes, out);
+					collectTypeListRefNames(ab.toTypes, out);
+					var afi = 0;
+					while (afi < ab.fields.length) {
+						collectFieldRefNames(ab.fields[afi], out);
+						afi = afi + 1;
+					}
+					var asi = 0;
+					while (asi < ab.statics.length) {
+						collectFieldRefNames(ab.statics[asi], out);
+						asi = asi + 1;
+					}
+				case IDEnum(en):
+					var ci = 0;
+					while (ci < en.ctors.length) {
+						var pi = 0;
+						while (pi < en.ctors[ci].args.length) {
+							collectTypeRefNames(en.ctors[ci].args[pi].ty, out);
+							pi = pi + 1;
 						}
-						eh;
-				};
-				if (hit) {
-					return true;
-				}
-				di = di + 1;
+						ci = ci + 1;
+					}
 			}
-			mi = mi + 1;
+			di = di + 1;
 		}
-		return false;
 	}
 
-	static function resolveVmBirPath(overridePath:Null<String>):Null<String> {
-		if (overridePath != null && overridePath != "") {
-			return HostIo.exists(overridePath) ? overridePath : null;
+	static function addSymbolOwners(symToModule:Map<String, String>, mod:IrModule):Void {
+		if (mod.name == "__extern__") {
+			return;
 		}
-		var i = 0;
-		while (i < DEFAULT_CANDIDATES.length) {
-			var c = DEFAULT_CANDIDATES[i];
-			if (HostIo.exists(c)) {
-				return c;
+		symToModule.set(mod.name, mod.name);
+		var di = 0;
+		while (di < mod.decls.length) {
+			switch (mod.decls[di]) {
+				case IDClass(c) | IDInterface(c):
+					if (c.fullName != "") symToModule.set(c.fullName, mod.name);
+					if (c.name != "" && !symToModule.exists(c.name)) symToModule.set(c.name, mod.name);
+				case IDEnum(e):
+					if (e.fullName != "") symToModule.set(e.fullName, mod.name);
+					if (e.name != "" && !symToModule.exists(e.name)) symToModule.set(e.name, mod.name);
+				case IDTypedef(t):
+					if (t.fullName != "") symToModule.set(t.fullName, mod.name);
+					if (t.name != "" && !symToModule.exists(t.name)) symToModule.set(t.name, mod.name);
+				case IDAbstract(a):
+					if (a.fullName != "") symToModule.set(a.fullName, mod.name);
+					if (a.name != "" && !symToModule.exists(a.name)) symToModule.set(a.name, mod.name);
 			}
-			i = i + 1;
+			di = di + 1;
+		}
+	}
+
+	static function resolveOwnerModule(symToModule:Map<String, String>, refName:String):Null<String> {
+		if (symToModule.exists(refName)) {
+			return symToModule.get(refName);
+		}
+		var dot = refName.lastIndexOf(".");
+		if (dot >= 0) {
+			var prefix = refName.substr(0, dot);
+			if (symToModule.exists(prefix)) {
+				return symToModule.get(prefix);
+			}
+			var shortName = refName.substr(dot + 1);
+			if (symToModule.exists(shortName)) {
+				return symToModule.get(shortName);
+			}
 		}
 		return null;
 	}
 
 	public static function maybeLink(
 		program:IrProgram,
-		overridePath:Null<String>
+		linkBirPath:Null<String>
 	):BirResult<{program:IrProgram, linkedCount:Int}, String> {
-		if (hasVmPlugin(program) || !referencesBeepVm(program)) {
+		if (linkBirPath == null || linkBirPath == "") {
 			return Ok({program: program, linkedCount: 0});
 		}
-		var vmBirPath = resolveVmBirPath(overridePath);
-		if (vmBirPath == null) {
-			return Ok({program: program, linkedCount: 0});
+		if (!HostIo.exists(linkBirPath)) {
+			return Err("link-bir file not found: " + linkBirPath);
 		}
 		var decoder = BirCodec.newProgramDecoder();
-		switch (HostIo.forEachLine(vmBirPath, function(line:String) {
+		switch (HostIo.forEachLine(linkBirPath, function(line:String) {
 			return decoder.feedLine(line);
 		})) {
 			case Err(msg):
-				return Err("BeepVmAutoLink failed to read " + vmBirPath + ": " + msg);
+				return Err("BeepVmAutoLink failed to read " + linkBirPath + ": " + msg);
 			case Ok(_):
 		}
-		var vmProg = switch (decoder.finish()) {
+		var libProg = switch (decoder.finish()) {
 			case Err(msg):
-				return Err("BeepVmAutoLink failed to decode " + vmBirPath + ": " + msg);
+				return Err("BeepVmAutoLink failed to decode " + linkBirPath + ": " + msg);
 			case Ok(p):
 				p;
 		};
@@ -392,14 +358,78 @@ class BeepVmAutoLink {
 			i = i + 1;
 		}
 
+		var libByName:Map<String, IrModule> = new Map();
+		var symToModule:Map<String, String> = new Map();
+		var li = 0;
+		while (li < libProg.modules.length) {
+			var lm = libProg.modules[li];
+			if (lm != null) {
+				libByName.set(lm.name, lm);
+				addSymbolOwners(symToModule, lm);
+			}
+			li = li + 1;
+		}
+
+		var needed:Map<String, Bool> = new Map();
+		var queue:Array<String> = [];
+		var userRefs:Array<String> = [];
+		var ui = 0;
+		while (ui < program.modules.length) {
+			var um2 = program.modules[ui];
+			if (um2 != null) {
+				collectModuleRefNames(um2, userRefs);
+			}
+			ui = ui + 1;
+		}
+		var ri = 0;
+		while (ri < userRefs.length) {
+			var rName = userRefs[ri];
+			if (!existingDecls.exists(rName) && !existing.exists(rName)) {
+				var owner = resolveOwnerModule(symToModule, rName);
+				if (owner != null && !existing.exists(owner) && !needed.exists(owner)) {
+					needed.set(owner, true);
+					queue.push(owner);
+				}
+			}
+			ri = ri + 1;
+		}
+
+		var qi = 0;
+		while (qi < queue.length) {
+			var modName = queue[qi];
+			qi = qi + 1;
+			var modObj = libByName.get(modName);
+			if (modObj == null) {
+				continue;
+			}
+			var modRefs:Array<String> = [];
+			collectModuleRefNames(modObj, modRefs);
+			var mri = 0;
+			while (mri < modRefs.length) {
+				var mr = modRefs[mri];
+				if (!existingDecls.exists(mr) && !existing.exists(mr)) {
+					var depOwner = resolveOwnerModule(symToModule, mr);
+					if (depOwner != null && !existing.exists(depOwner) && !needed.exists(depOwner)) {
+						needed.set(depOwner, true);
+						queue.push(depOwner);
+					}
+				}
+				mri = mri + 1;
+			}
+		}
+
+		if (queue.length == 0) {
+			return Ok({program: program, linkedCount: 0});
+		}
+
 		var tidOffset = maxTypeId;
 		var linked = 0;
 		var j = 0;
-		while (j < vmProg.modules.length) {
-			var vm = vmProg.modules[j];
-			if (vm != null && (vm.name == "__extern__" || (!existing.exists(vm.name) && (isVmModuleName(vm.name) || StringTools.startsWith(vm.name, "std.") || vm.name == "haxe.crypto.Sha256")))) {
-				if (vm.name == "__extern__" && existing.exists("__extern__")) {
-					var shiftedExt = tidOffset > 0 ? remapModuleTypeIds(vm, tidOffset) : vm;
+		while (j < libProg.modules.length) {
+			var lm2 = libProg.modules[j];
+			if (lm2 != null && (lm2.name == "__extern__" || (!existing.exists(lm2.name) && needed.exists(lm2.name)))) {
+				if (lm2.name == "__extern__" && existing.exists("__extern__")) {
+					var shiftedExt = tidOffset > 0 ? remapModuleTypeIds(lm2, tidOffset) : lm2;
 					var targetIdx = -1;
 					var mi = 0;
 					while (mi < merged.length) {
@@ -457,9 +487,9 @@ class BeepVmAutoLink {
 					j = j + 1;
 					continue;
 				}
-				existing.set(vm.name, true);
-				var shifted = tidOffset > 0 ? remapModuleTypeIds(vm, tidOffset) : vm;
-				if (vm.name == "__extern__") {
+				existing.set(lm2.name, true);
+				var shifted = tidOffset > 0 ? remapModuleTypeIds(lm2, tidOffset) : lm2;
+				if (lm2.name == "__extern__") {
 					var filteredDecls:Array<IrTypeDecl> = [];
 					var di = 0;
 					while (di < shifted.decls.length) {
@@ -487,7 +517,7 @@ class BeepVmAutoLink {
 					};
 				}
 				merged.push(shifted);
-				if (isVmModuleName(vm.name)) {
+				if (lm2.name != "__extern__") {
 					linked = linked + 1;
 				}
 			}

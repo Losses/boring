@@ -32,8 +32,9 @@ enum FoldedReal {
  *   divisor is zero folds to the IEEE quotient (`NaN` for zero numerator,
  *   signed infinity otherwise).
  * - A float literal whose magnitude lies outside the target precision's
- *   representable range folds to signed zero (underflow), signed infinity
- *   (overflow), or `FRLeastNonzero` for the exact minimum subnormal.
+ *   representable range folds to signed zero (underflow, including the exact
+ *   IEEE-754 half-step tie-to-even boundary), signed infinity (overflow), or
+ *   `FRLeastNonzero` for values rounding to the minimum subnormal.
  */
 class ConstantFoldPass {
 	public static inline final FOLDED_META:String = ":foldedReal";
@@ -78,10 +79,11 @@ class ConstantFoldPass {
 		if (magnitude > max) {
 			return negative ? FRNegInfinity : FRPosInfinity;
 		}
-		if (magnitude < minSubnormal) {
+		var halfMinSubnormal = 0.5 * minSubnormal;
+		if (magnitude <= halfMinSubnormal) {
 			return FRZero(negative);
 		}
-		if (magnitude == minSubnormal) {
+		if (magnitude <= minSubnormal) {
 			return FRLeastNonzero;
 		}
 		return null;

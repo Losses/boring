@@ -17,7 +17,7 @@ class TailReturnNormPass {
 	public static var lastWrappedCount:Int = 0;
 
 	static function isIifeTarget(ctx:CompileContext):Bool {
-		return ctx.target.targetName == "dart";
+		return ctx.usesIifeTailReturn();
 	}
 
 	public static function run(view:IrView, ctx:CompileContext):Void {

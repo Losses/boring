@@ -9,30 +9,57 @@ import brbr.pipeline.CompileContext;
 /**
  * Rewrites:
  * 1. Bare enum constructor values passed to `Result.mapErr(Enum.Ctor)` into
- *    explicit 1-argument lambdas `(_e) => Enum.Ctor(_e)` so Kotlin/Rust/Dart
+ *    explicit 1-argument lambdas `(_err) => Enum.Ctor(_err)` so Kotlin/Rust/Dart
  *    emit valid callable expressions for variant constructors.
- * 2. Value-position `beep.propagate` blocks (`var __try = ...; if (err) return __try else ok`)
+ * 2. Value-position `result.propagate` blocks (`var __try = ...; if (err) return __try else ok`)
  *    hoisted into the enclosing statement list so early `return` always exits
  *    the enclosing function directly.
  */
 class ResultPropagatePass {
+	public static inline final PROPAGATE_META:String = "result.propagate";
+
 	public static var lastRewrittenCount:Int = 0;
-	static var currentFnRetTy:IrType = TVoid;
 
 	public static function run(view:IrView, _ctx:CompileContext):Void {
+		var nextId = scanMaxVarId(view.program) + 1;
+		var allocId = function():Int {
+			var id = nextId;
+			nextId = nextId + 1;
+			return id;
+		};
 		var count = 0;
+		var bump = function():Void {
+			count = count + 1;
+		};
 		for (mod in view.program.modules) {
 			for (decl in mod.decls) {
 				switch (decl) {
 					case IDClass(cls):
 						if (cls.ctor != null) {
-							count += rewriteField(cls.ctor);
+							rewriteField(cls.ctor, allocId, bump);
 						}
 						for (f in cls.fields) {
-							count += rewriteField(f);
+							rewriteField(f, allocId, bump);
 						}
 						for (f in cls.statics) {
-							count += rewriteField(f);
+							rewriteField(f, allocId, bump);
+						}
+					case IDInterface(iface):
+						if (iface.ctor != null) {
+							rewriteField(iface.ctor, allocId, bump);
+						}
+						for (f in iface.fields) {
+							rewriteField(f, allocId, bump);
+						}
+						for (f in iface.statics) {
+							rewriteField(f, allocId, bump);
+						}
+					case IDAbstract(abs):
+						for (f in abs.fields) {
+							rewriteField(f, allocId, bump);
+						}
+						for (f in abs.statics) {
+							rewriteField(f, allocId, bump);
 						}
 					case _:
 				}
@@ -41,19 +68,69 @@ class ResultPropagatePass {
 		lastRewrittenCount = count;
 	}
 
-	static function rewriteField(f:IrField):Int {
-		var count = 0;
+	static function scanMaxVarId(program:IrProgram):Int {
+		var maxId = 0;
+		function bumpVar(v:IrVar):Void {
+			if (v != null && v.id > maxId) maxId = v.id;
+		}
+		function visitExpr(e:IrExpr):IrExpr {
+			if (e == null) return e;
+			switch (e.kind) {
+				case ELocal(v):
+					bumpVar(v);
+				case EVar(v, _):
+					bumpVar(v);
+				case ERangeFor(v, _, _, _):
+					bumpVar(v);
+				case ETry(_, catches):
+					for (c in catches) bumpVar(c.local);
+				case EFunction(fn):
+					for (a in fn.args) bumpVar(a);
+				case _:
+			}
+			return ExprNorm.mapChildren(e, visitExpr);
+		}
+		function visitField(f:IrField):Void {
+			if (f.init != null) visitExpr(f.init);
+			switch (f.kind) {
+				case IFKMethod(func):
+					for (a in func.args) bumpVar(a);
+					if (func.body != null) visitExpr(func.body);
+				case IFKVar(_, _):
+			}
+		}
+		for (mod in program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.ctor != null) visitField(cls.ctor);
+						for (f in cls.fields) visitField(f);
+						for (f in cls.statics) visitField(f);
+					case IDInterface(iface):
+						if (iface.ctor != null) visitField(iface.ctor);
+						for (f in iface.fields) visitField(f);
+						for (f in iface.statics) visitField(f);
+					case IDAbstract(abs):
+						for (f in abs.fields) visitField(f);
+						for (f in abs.statics) visitField(f);
+					case _:
+				}
+			}
+		}
+		return maxId;
+	}
+
+	static function rewriteField(f:IrField, allocId:Void->Int, bump:Void->Void):Void {
+		if (f.init != null) {
+			f.init = rewriteExpr(f.init, TVoid, allocId, bump);
+		}
 		switch (f.kind) {
 			case IFKMethod(func):
 				if (func.body != null) {
-					var prev = currentFnRetTy;
-					currentFnRetTy = func.retTy;
-					func.body = rewriteExpr(func.body, function() count++);
-					currentFnRetTy = prev;
+					func.body = rewriteExpr(func.body, func.retTy, allocId, bump);
 				}
 			case IFKVar(_, _):
 		}
-		return count;
 	}
 
 	static function mkExpr(kind:IrExprKind, ty:IrType, span:IrSpan):IrExpr {
@@ -66,16 +143,21 @@ class ResultPropagatePass {
 		};
 	}
 
-	static function rewriteExpr(expr:IrExpr, bump:Void->Void):IrExpr {
+	static function rewriteExpr(
+		expr:IrExpr,
+		fnRetTy:IrType,
+		allocId:Void->Int,
+		bump:Void->Void
+	):IrExpr {
 		if (expr == null) return expr;
-		var newKind = switch (expr.kind) {
+		switch (expr.kind) {
 			case EBlock(stmts):
 				var out:Array<IrExpr> = [];
 				var i = 0;
 				while (i < stmts.length) {
-					var s = rewriteExpr(stmts[i], bump);
+					var s = rewriteExpr(stmts[i], fnRetTy, allocId, bump);
 					var hoisted:Array<IrExpr> = [];
-					s = hoistPropagateFromStmt(s, hoisted, bump);
+					s = hoistPropagateFromStmt(s, hoisted, fnRetTy, bump);
 					var hi = 0;
 					while (hi < hoisted.length) {
 						out.push(hoisted[hi]);
@@ -84,16 +166,21 @@ class ResultPropagatePass {
 					out.push(s);
 					i = i + 1;
 				}
-				EBlock(out);
+				return {
+					kind: EBlock(out),
+					ty: expr.ty,
+					span: expr.span,
+					floatRole: expr.floatRole,
+					useMode: expr.useMode
+				};
 			case ECall(callee, args):
-				var c2 = rewriteExpr(callee, bump);
+				var c2 = rewriteExpr(callee, fnRetTy, allocId, bump);
 				var a2:Array<IrExpr> = [];
 				var i = 0;
 				while (i < args.length) {
-					a2.push(rewriteExpr(args[i], bump));
+					a2.push(rewriteExpr(args[i], fnRetTy, allocId, bump));
 					i = i + 1;
 				}
-				// Rewrite Result.mapErr(Enum.Ctor) -> Result.mapErr(fn(_e) => Enum.Ctor(_e))
 				var resTy = expr.ty;
 				switch (c2.kind) {
 					case EField(recv, "mapErr", false) if (a2.length == 1):
@@ -110,7 +197,7 @@ class ResultPropagatePass {
 								switch (enumTypeExpr.kind) {
 									case ETypeExpr(enFull) if (isEnumCtor):
 										var paramVar:IrVar = {
-											id: 900001,
+											id: allocId(),
 											name: "_err",
 											ty: errInTy,
 											isMutable: false,
@@ -137,19 +224,18 @@ class ResultPropagatePass {
 										};
 										a2[0] = mkExpr(EFunction(fnExpr), TFn([{name: "_err", ty: errInTy, isOptional: false}], TEnum(enFull, [])), a2[0].span);
 										bump();
-										// Also refine TVoid error type in mapErr result/callee if needed.
 										switch (resTy) {
 											case TEnum(rName, [okTy, TVoid]):
 												resTy = TEnum(rName, [okTy, TEnum(enFull, [])]);
 											case _:
 										}
 									case ETypeExpr(_) if (!isEnumCtor):
-										var fnRetTy = switch (a2[0].ty) {
+										var mapperRetTy = switch (a2[0].ty) {
 											case TFn(_, r): r;
 											case _: TVoid;
 										};
 										var paramVar:IrVar = {
-											id: 900002,
+											id: allocId(),
 											name: "_err",
 											ty: errInTy,
 											isMutable: false,
@@ -163,22 +249,22 @@ class ResultPropagatePass {
 										};
 										var callFn = mkExpr(
 											ECall(a2[0], [mkExpr(ELocal(paramVar), errInTy, a2[0].span)]),
-											fnRetTy,
+											mapperRetTy,
 											a2[0].span
 										);
-										var fnBody = mkExpr(EBlock([mkExpr(EReturn(callFn), TVoid, a2[0].span)]), fnRetTy, a2[0].span);
+										var fnBody = mkExpr(EBlock([mkExpr(EReturn(callFn), TVoid, a2[0].span)]), mapperRetTy, a2[0].span);
 										var fnExpr:IrFunc = {
 											args: [paramVar],
-											retTy: fnRetTy,
+											retTy: mapperRetTy,
 											body: fnBody,
 											span: a2[0].span,
 											resultEscape: REValueResult
 										};
-										a2[0] = mkExpr(EFunction(fnExpr), TFn([{name: "_err", ty: errInTy, isOptional: false}], fnRetTy), a2[0].span);
+										a2[0] = mkExpr(EFunction(fnExpr), TFn([{name: "_err", ty: errInTy, isOptional: false}], mapperRetTy), a2[0].span);
 										bump();
 										switch (resTy) {
-											case TEnum(rName, [okTy, TVoid]) if (fnRetTy != TVoid):
-												resTy = TEnum(rName, [okTy, fnRetTy]);
+											case TEnum(rName, [okTy, TVoid]) if (mapperRetTy != TVoid):
+												resTy = TEnum(rName, [okTy, mapperRetTy]);
 											case _:
 										}
 									case _:
@@ -195,13 +281,13 @@ class ResultPropagatePass {
 				}
 				return mkExpr(ECall(c2, a2), resTy, expr.span);
 			case EVar(v, init):
-				var init2 = init != null ? rewriteExpr(init, bump) : null;
+				var init2 = init != null ? rewriteExpr(init, fnRetTy, allocId, bump) : null;
 				var v2 = v;
 				if (init2 != null) {
 					switch (v.ty) {
 						case TEnum(rName, [_, TVoid]):
 							switch (init2.ty) {
-								case TEnum(iName, [iOk, iErr]) if (iName == rName && iErr != TVoid):
+								case TEnum(iName, [_, iErr]) if (iName == rName && iErr != TVoid):
 									v2 = {
 										id: v.id,
 										name: v.name,
@@ -220,75 +306,66 @@ class ResultPropagatePass {
 						case _:
 					}
 				}
-				EVar(v2, init2);
-			case EBinOp(op, l, r):
-				EBinOp(op, rewriteExpr(l, bump), rewriteExpr(r, bump));
-			case EUnOp(op, post, e):
-				EUnOp(op, post, rewriteExpr(e, bump));
-			case EIf(c, t, e):
-				EIf(rewriteExpr(c, bump), rewriteExpr(t, bump), e != null ? rewriteExpr(e, bump) : null);
-			case EWhile(c, b, normal):
-				EWhile(rewriteExpr(c, bump), rewriteExpr(b, bump), normal);
-			case ERangeFor(v, s, e, b):
-				ERangeFor(v, rewriteExpr(s, bump), rewriteExpr(e, bump), rewriteExpr(b, bump));
-			case EReturn(v):
-				EReturn(v != null ? rewriteExpr(v, bump) : null);
-			case EField(t, n, isStatic):
-				EField(rewriteExpr(t, bump), n, isStatic);
-			case EArray(t, i):
-				EArray(rewriteExpr(t, bump), rewriteExpr(i, bump));
-			case EArrayDecl(elems):
-				var out:Array<IrExpr> = [];
-				for (el in elems) out.push(rewriteExpr(el, bump));
-				EArrayDecl(out);
+				return {
+					kind: EVar(v2, init2),
+					ty: expr.ty,
+					span: expr.span,
+					floatRole: expr.floatRole,
+					useMode: expr.useMode
+				};
 			case EFunction(fn):
 				var fn2:IrFunc = {
 					args: fn.args,
 					retTy: fn.retTy,
-					body: fn.body != null ? rewriteExpr(fn.body, bump) : null,
+					body: fn.body != null ? rewriteExpr(fn.body, fn.retTy, allocId, bump) : null,
 					span: fn.span,
 					resultEscape: fn.resultEscape
 				};
-				EFunction(fn2);
-			case EMeta(m, e):
-				EMeta(m, rewriteExpr(e, bump));
-			case EEnumIndex(e):
-				EEnumIndex(rewriteExpr(e, bump));
-			case EEnumParameter(e, en, ct, pi):
-				EEnumParameter(rewriteExpr(e, bump), en, ct, pi);
+				return {
+					kind: EFunction(fn2),
+					ty: expr.ty,
+					span: expr.span,
+					floatRole: expr.floatRole,
+					useMode: expr.useMode
+				};
 			case _:
-				expr.kind;
-		};
-		return {
-			kind: newKind,
-			ty: expr.ty,
-			span: expr.span,
-			floatRole: expr.floatRole,
-			useMode: expr.useMode
-		};
+				return ExprNorm.mapChildren(expr, function(child) {
+					return rewriteExpr(child, fnRetTy, allocId, bump);
+				});
+		}
 	}
 
-	static function hoistPropagateFromStmt(stmt:IrExpr, hoisted:Array<IrExpr>, bump:Void->Void):IrExpr {
+	static function hoistPropagateFromStmt(
+		stmt:IrExpr,
+		hoisted:Array<IrExpr>,
+		fnRetTy:IrType,
+		bump:Void->Void
+	):IrExpr {
 		return switch (stmt.kind) {
 			case EVar(v, init) if (init != null):
-				var init2 = hoistPropagateFromExpr(init, hoisted, bump);
+				var init2 = hoistPropagateFromExpr(init, hoisted, fnRetTy, bump);
 				mkExpr(EVar(v, init2), stmt.ty, stmt.span);
 			case EBinOp(BOAssign, l, r):
-				var r2 = hoistPropagateFromExpr(r, hoisted, bump);
+				var r2 = hoistPropagateFromExpr(r, hoisted, fnRetTy, bump);
 				mkExpr(EBinOp(BOAssign, l, r2), stmt.ty, stmt.span);
 			case EReturn(v) if (v != null):
-				var v2 = hoistPropagateFromExpr(v, hoisted, bump);
+				var v2 = hoistPropagateFromExpr(v, hoisted, fnRetTy, bump);
 				mkExpr(EReturn(v2), stmt.ty, stmt.span);
 			case _:
 				stmt;
 		};
 	}
 
-	static function hoistPropagateFromExpr(expr:IrExpr, hoisted:Array<IrExpr>, bump:Void->Void):IrExpr {
+	static function hoistPropagateFromExpr(
+		expr:IrExpr,
+		hoisted:Array<IrExpr>,
+		fnRetTy:IrType,
+		bump:Void->Void
+	):IrExpr {
 		if (expr == null) return expr;
 		return switch (expr.kind) {
 			case EBlock(stmts) if (stmts.length == 1):
-				hoistPropagateFromExpr(stmts[0], hoisted, bump);
+				hoistPropagateFromExpr(stmts[0], hoisted, fnRetTy, bump);
 			case EBlock(stmts) if (stmts.length == 2):
 				var isDeadTypeBind = switch (stmts[0].kind) {
 					case EVar(_, init) if (init != null):
@@ -299,10 +376,10 @@ class ResultPropagatePass {
 					case _: false;
 				};
 				if (isDeadTypeBind) {
-					return hoistPropagateFromExpr(stmts[1], hoisted, bump);
+					return hoistPropagateFromExpr(stmts[1], hoisted, fnRetTy, bump);
 				}
 				switch (stmts[1].kind) {
-					case EMeta(m, inner) if (m.name == "beep.propagate"):
+					case EMeta(m, inner) if (m.name == PROPAGATE_META):
 						switch (inner.kind) {
 							case EIf(cond, thenB, elseE) if (elseE != null):
 								var varStmt = stmts[0];
@@ -311,7 +388,7 @@ class ResultPropagatePass {
 								switch (varStmt.kind) {
 									case EVar(v, _) if (v.ty != TVoid):
 										fixedElse = rewriteEnumParamTargetTy(elseE, v.id, v.ty);
-										fixedThen = rewritePropagateReturn(thenB, v);
+										fixedThen = rewritePropagateReturn(thenB, v, fnRetTy);
 									case _:
 								}
 								hoisted.push(varStmt);
@@ -325,14 +402,14 @@ class ResultPropagatePass {
 						expr;
 				}
 			case EMeta(m, inner):
-				mkExpr(EMeta(m, hoistPropagateFromExpr(inner, hoisted, bump)), expr.ty, expr.span);
+				mkExpr(EMeta(m, hoistPropagateFromExpr(inner, hoisted, fnRetTy, bump)), expr.ty, expr.span);
 			case EBinOp(op, l, r):
-				var l2 = hoistPropagateFromExpr(l, hoisted, bump);
-				var r2 = hoistPropagateFromExpr(r, hoisted, bump);
+				var l2 = hoistPropagateFromExpr(l, hoisted, fnRetTy, bump);
+				var r2 = hoistPropagateFromExpr(r, hoisted, fnRetTy, bump);
 				mkExpr(EBinOp(op, l2, r2), expr.ty, expr.span);
 			case ECall(c, args):
 				var a2:Array<IrExpr> = [];
-				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, bump));
+				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, fnRetTy, bump));
 				mkExpr(ECall(c, a2), expr.ty, expr.span);
 			case _:
 				expr;
@@ -370,7 +447,7 @@ class ResultPropagatePass {
 		return n == "Result" || n == "std.Result" || (n.length > 7 && n.substr(n.length - 7) == ".Result");
 	}
 
-	static function rewritePropagateReturn(thenExpr:IrExpr, v:IrVar):IrExpr {
+	static function rewritePropagateReturn(thenExpr:IrExpr, v:IrVar, fnRetTy:IrType):IrExpr {
 		var rName:Null<String> = null;
 		var innerErrTy:IrType = TVoid;
 		switch (v.ty) {
@@ -379,7 +456,7 @@ class ResultPropagatePass {
 				innerErrTy = ea[1];
 			case _:
 		}
-		var outerIsResult = switch (currentFnRetTy) {
+		var outerIsResult = switch (fnRetTy) {
 			case TEnum(on, _) if (isResultEnumName(on)): true;
 			case _: false;
 		};
@@ -387,7 +464,7 @@ class ResultPropagatePass {
 		return switch (thenExpr.kind) {
 			case EBlock(stmts):
 				var out:Array<IrExpr> = [];
-				for (s in stmts) out.push(rewritePropagateReturn(s, v));
+				for (s in stmts) out.push(rewritePropagateReturn(s, v, fnRetTy));
 				mkExpr(EBlock(out), thenExpr.ty, thenExpr.span);
 			case EReturn(retVal) if (retVal != null):
 				switch (retVal.kind) {
@@ -395,10 +472,10 @@ class ResultPropagatePass {
 						var errParam = mkExpr(EEnumParameter(mkExpr(ELocal(v), v.ty, retVal.span), rName, "Err", 0), innerErrTy, retVal.span);
 						var errCtor = mkExpr(
 							EField(mkExpr(ETypeExpr(rName), TEnum(rName, []), retVal.span), "Err", true),
-							TFn([{name: "e", ty: innerErrTy, isOptional: false}], currentFnRetTy),
+							TFn([{name: "e", ty: innerErrTy, isOptional: false}], fnRetTy),
 							retVal.span
 						);
-						var wrapped = mkExpr(ECall(errCtor, [errParam]), currentFnRetTy, retVal.span);
+						var wrapped = mkExpr(ECall(errCtor, [errParam]), fnRetTy, retVal.span);
 						mkExpr(EReturn(wrapped), TVoid, thenExpr.span);
 					case _:
 						thenExpr;

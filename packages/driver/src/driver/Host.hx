@@ -6,11 +6,13 @@ import js.Syntax;
 
 typedef HostResult = {
     code:Int,
-    output:String
+    output:String,
+    ?signal:Null<String>
 };
 
 /** Host operations used by the delivered command. */
 class Host {
+    public static final DEFAULT_TIMEOUT_MS:Int = 600000;
     public static function exists(path:String):Bool {
         #if js
         return Syntax.code("require('fs').existsSync({0})", path);
@@ -74,8 +76,7 @@ class Host {
     }
 
     /** Removes the file or symbolic link at the path. A failure raises
-        std.FsException; outside the JavaScript driver a missing path
-        raises it with NotFound. */
+        std.FsException, including NotFound when the path is missing. */
     public static function deleteFile(path:String):Void {
         #if js
         nodeRemove("deleteFile", path, false);
@@ -90,9 +91,9 @@ class Host {
     }
 
     /** Removes one directory and every entry under it. A failure raises
-        std.FsException. Outside the JavaScript driver, a symbolic link or
-        file at the path raises it with NotDirectory and a missing path
-        with NotFound. */
+        std.FsException, including NotFound when the path is missing. Outside
+        the JavaScript driver, a symbolic link or file at the path raises it
+        with NotDirectory. */
     public static function deleteTree(path:String):Void {
         #if js
         nodeRemove("deleteTree", path, true);
@@ -107,10 +108,11 @@ class Host {
     }
 
     #if js
-    /** Node rmSync with force; a Node failure raises std.FsException. */
+    /** Node rmSync without force so ENOENT raises NotFound like non-JS targets. */
     static function nodeRemove(operation:String, path:String, recursive:Bool):Void {
+        // Host filesystem exception boundary: convert Node errors into std.FsException.
         try {
-            Syntax.code("require('fs').rmSync({0}, {recursive: {1}, force: true})", path, recursive);
+            Syntax.code("require('fs').rmSync({0}, {recursive: {1}})", path, recursive);
         } catch (e:js.lib.Error) {
             final code:Null<String> = Syntax.code("{0}.code", e);
             final detail:String = Syntax.code("String({0})", e);
@@ -235,10 +237,19 @@ class Host {
 
     public static function env(name:String):Null<String> {
         #if js
-        return Syntax.code("process.env[{0}] || null", name);
+        return Syntax.code("Object.prototype.hasOwnProperty.call(process.env, {0}) ? process.env[{0}] : null", name);
         #else
         return std.Env.get(name);
         #end
+    }
+
+    public static function timeoutMs():Int {
+        final raw = env("BORING_TEST_TIMEOUT_MS");
+        if (raw == null) return DEFAULT_TIMEOUT_MS;
+        final trimmed = StringTools.trim(raw);
+        if (trimmed.length == 0) return DEFAULT_TIMEOUT_MS;
+        final parsed = Std.parseInt(trimmed);
+        return (parsed == null || parsed <= 0) ? DEFAULT_TIMEOUT_MS : parsed;
     }
 
     public static function outputLine(message:String):Void {
@@ -267,19 +278,29 @@ class Host {
 
     public static function run(command:String, args:Array<String>, cwd:String, extra:Array<EnvVar>):HostResult {
         #if js
+        final limitMs = timeoutMs();
         final env:Dynamic = Syntax.code("({...process.env})");
         for (entry in extra) Reflect.setField(env, entry.key, entry.value);
         final proc:Dynamic = Syntax.code(
-            "require('child_process').spawnSync({0}, {1}, {cwd: {2}, env: {3}, encoding: 'utf8', maxBuffer: 1024 * 1024 * 64})",
-            command, args, cwd, env);
-        if (proc.error != null) return {code: -1, output: Std.string(proc.error)};
+            "require('child_process').spawnSync({0}, {1}, {cwd: {2}, env: {3}, encoding: 'utf8', maxBuffer: 1024 * 1024 * 64, timeout: {4}, killSignal: 'SIGKILL'})",
+            command, args, cwd, env, limitMs);
+        final signal:Null<String> = proc.signal == null ? null : (proc.signal:String);
+        final output = (proc.stdout == null ? "" : proc.stdout) + (proc.stderr == null ? "" : proc.stderr);
+        if (proc.error != null) {
+            final errorCode:Null<String> = Syntax.code("{0}.code || null", proc.error);
+            if (errorCode == "ETIMEDOUT") {
+                final detail = 'command timed out after ${limitMs}ms: $command';
+                return {code: -1, output: output.length == 0 ? detail : detail + "\n" + output, signal: signal};
+            }
+            return {code: -1, output: Std.string(proc.error), signal: signal};
+        }
         final code = proc.status == null ? -1 : (proc.status:Int);
-        return {code: code, output: (proc.stdout == null ? "" : proc.stdout) + (proc.stderr == null ? "" : proc.stderr)};
+        return {code: code, output: output, signal: signal};
         #else
         final values:Array<std.Process.ProcessEnv> = [];
         for (entry in extra) values.push({name: entry.key, value: entry.value});
         final result = std.Process.run(command, args, cwd, values);
-        return {code: result.code, output: result.stdout + result.stderr};
+        return {code: result.code, output: result.stdout + result.stderr, signal: null};
         #end
     }
 }

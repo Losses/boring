@@ -21,8 +21,7 @@ class DeadLocalPass {
 	public static var lastDroppedCount:Int = 0;
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
-		var writeGuard = ctx.definedValue("dart_dead_local_ablate") != "WriteGuard";
-		var res = rewriteProgramReturning(view.program, writeGuard);
+		var res = rewriteProgramReturning(view.program, true);
 		view.program = res.program;
 		lastDroppedCount = res.dropped;
 	}

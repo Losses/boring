@@ -115,6 +115,8 @@ class HostIo {
 		if (!std.Fs.exists(path)) {
 			return Err("file not found: " + path);
 		}
+		// Self-hosted std.Fs exposes whole-file readText with no line-streaming
+		// handle, so read the file once and iterate newline slices without splitting.
 		var content:String = "";
 		switch (std.Fs.readText(path)) {
 			case Ok(text):
@@ -332,9 +334,21 @@ class HostIo {
 
 	public static function parentDir(path:String):String {
 		var normalized = StringTools.replace(path, "\\", "/");
+		while (normalized.length > 1 && StringTools.endsWith(normalized, "/")) {
+			if (normalized.length == 3 && normalized.charAt(1) == ":") {
+				break;
+			}
+			normalized = normalized.substr(0, normalized.length - 1);
+		}
 		var idx = normalized.lastIndexOf("/");
-		if (idx <= 0) {
+		if (idx < 0) {
 			return "";
+		}
+		if (idx == 0) {
+			return "/";
+		}
+		if (idx == 2 && normalized.charAt(1) == ":") {
+			return normalized.substr(0, 3);
 		}
 		return normalized.substr(0, idx);
 	}

@@ -826,7 +826,7 @@ class LowerToBir {
 				EFunction(lowerFunc(st, func));
 			case TVar(v, init):
 				var irVar = lowerVar(st, v, v.isMutable ? UMWrite : UMRead);
-				var irInit:Null<IrExpr> = init != null ? maybeUnwrapNull(st, lowerExpr(st, init, UMMove), irVar.ty, lowerSpan(init.span)) : null;
+				var irInit:Null<IrExpr> = init != null ? maybeUnwrapNull(st, lowerExpr(st, init, UMRead), irVar.ty, lowerSpan(init.span)) : null;
 				EVar(irVar, irInit);
 			case TBlock(stmts):
 				var rf = tryLowerRangeFor(st, stmts);
@@ -883,7 +883,7 @@ class LowerToBir {
 				}
 				ETry(irBody, irCatches);
 			case TReturn(value):
-				var irRetVal = value != null ? lowerExpr(st, value, UMMove) : null;
+				var irRetVal = value != null ? lowerExpr(st, value, UMRead) : null;
 				if (irRetVal != null && st.curRetTy != null) {
 					irRetVal = maybeUnwrapNull(st, irRetVal, st.curRetTy, irRetVal.span);
 				}
@@ -893,7 +893,7 @@ class LowerToBir {
 			case TContinue:
 				EContinue;
 			case TThrow(value):
-				EThrow(lowerExpr(st, value, UMMove));
+				EThrow(lowerExpr(st, value, UMRead));
 			case TCast(inner, targetTy):
 				st.castCount = st.castCount + 1;
 				var irInner = lowerExpr(st, inner, UMRead);
@@ -901,7 +901,7 @@ class LowerToBir {
 				// Placeholder CastKind; resolved in finalizeCastsInProgram against full IrSymtab.
 				ECast(irInner, irTarget, CKDowncast);
 			case TArrayDecl(elements):
-				var loweredElems = lowerExprList(st, elements, UMMove);
+				var loweredElems = lowerExprList(st, elements, UMRead);
 				var arrElemTy:Null<IrType> = switch (ty) {
 					case TClass("Array", [el]) | TClass("haxe.ds.ReadOnlyArray", [el]): el;
 					case _: null;
@@ -923,7 +923,7 @@ class LowerToBir {
 					if (f.name.length > 0) {
 						irFields.push({
 							name: f.name,
-							expr: lowerExpr(st, f.expr, UMMove),
+							expr: lowerExpr(st, f.expr, UMRead),
 							span: lowerSpan(f.span)
 						});
 					}
@@ -1033,7 +1033,7 @@ class LowerToBir {
 				}
 			case BOAssign:
 				var irLhs = lowerExpr(st, lhs, UMWrite);
-				var irRhs = maybeUnwrapNull(st, lowerExpr(st, rhs, UMMove), irLhs.ty, lowerSpan(rhs.span));
+				var irRhs = maybeUnwrapNull(st, lowerExpr(st, rhs, UMRead), irLhs.ty, lowerSpan(rhs.span));
 				EBinOp(BOAssign, irLhs, irRhs);
 			case BOAssignOp(inner):
 				EBinOp(BOAssignOp(lowerBinOp(inner)), lowerExpr(st, lhs, UMReadWrite), lowerExpr(st, rhs, UMRead));

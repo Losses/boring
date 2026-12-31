@@ -63,7 +63,7 @@ class AnonStructPass {
 	public static var lastReplacedCount:Int = 0;
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
-		if (ctx.target.targetName == "ts") {
+		if (!ctx.needsAnonStruct()) {
 			lastSynthesizedCount = 0;
 			lastReplacedCount = 0;
 			return;

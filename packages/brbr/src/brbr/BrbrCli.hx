@@ -3,7 +3,6 @@ package brbr;
 import bir.BirCodec;
 import bir.BirVerify;
 import brbr.host.HostIo;
-import brbr.passes.AnonStructPass;
 import brbr.passes.CommonPasses;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.CompileContext.DefineEntry;
@@ -20,7 +19,7 @@ import brbr.targets.ts.TsCompiler;
  * Standalone Stage-0 / self-hostable CLI for the brbr compiler.
  *
  * Usage:
- *   brbr --bir <input.bir.jsonl> --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key=val] [--source-root <dir>]
+ *   brbr --bir <input.bir.jsonl> [--link-bir <lib.bir.jsonl>] --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key=val] [--source-root <dir>]
  */
 class BrbrCli {
 	public static function main():Void {
@@ -28,20 +27,22 @@ class BrbrCli {
 		if (code != 0) {
 			#if sys
 			Sys.exit(code);
+			#elseif js
+			js.Syntax.code("if (typeof process !== 'undefined' && typeof process.exit === 'function') process.exit({0})", code);
 			#else
-			throw "BrbrCli exited with code " + Std.string(code);
+			HostIo.printLine("error: brbr exited with code " + Std.string(code));
 			#end
 		}
 	}
 
 	public static function run(args:Array<String>):Int {
 		if (args.length == 0) {
-			HostIo.printLine("usage: brbr --bir <input.bir.jsonl> --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
+			HostIo.printLine("usage: brbr --bir <input.bir.jsonl> [--link-bir <lib.bir.jsonl>] --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
 			return 1;
 		}
 
 		var birPath:Null<String> = null;
-		var beepVmBirPath:Null<String> = null;
+		var linkBirPaths:Array<String> = [];
 		var targetName:String = "ts";
 		var outDir:Null<String> = null;
 		var sourceRoots:Array<String> = [];
@@ -54,9 +55,9 @@ class BrbrCli {
 			if (a == "--bir" && i + 1 < args.length) {
 				i = i + 1;
 				birPath = args[i];
-			} else if (a == "--beep-vm-bir" && i + 1 < args.length) {
+			} else if ((a == "--link-bir" || a == "--beep-vm-bir") && i + 1 < args.length) {
 				i = i + 1;
-				beepVmBirPath = args[i];
+				linkBirPaths.push(args[i]);
 			} else if (a == "--target" && i + 1 < args.length) {
 				i = i + 1;
 				targetName = args[i];
@@ -79,7 +80,7 @@ class BrbrCli {
 					defines.push({key: kv, value: "1"});
 				}
 			} else if (a == "--help" || a == "-h") {
-				HostIo.printLine("usage: brbr --bir <input.bir.jsonl> --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
+				HostIo.printLine("usage: brbr --bir <input.bir.jsonl> [--link-bir <lib.bir.jsonl>] --target <ts|dart|kotlin|swift|rust> --out-dir <dir> [-D key[=val]] [--source-root <dir>]");
 				return 0;
 			} else {
 				HostIo.printLine("unknown argument: " + a);
@@ -156,31 +157,25 @@ class BrbrCli {
 			case Ok(_):
 		}
 
-		switch (BeepVmAutoLink.maybeLink(program, beepVmBirPath)) {
-			case Err(msg):
-				HostIo.printLine("error: " + msg);
-				return 1;
-			case Ok(linked):
-				program = linked.program;
+		var li = 0;
+		while (li < linkBirPaths.length) {
+			switch (BeepVmAutoLink.maybeLink(program, linkBirPaths[li])) {
+				case Err(msg):
+					HostIo.printLine("error: " + msg);
+					return 1;
+				case Ok(linked):
+					program = linked.program;
+			}
+			li = li + 1;
 		}
 		BeepSessionAdapters.rewriteCalls(program);
 
-		var ranAnonStruct = false;
-		if (targetName != "ts") {
-			program = AnonStructPass.runAndReturn(program);
-			ranAnonStruct = true;
-		}
-
 		var ctx = new CompileContext(
-			{
-				targetName: targetName,
-				outDir: outDir,
-				sourceRoots: sourceRoots
-			},
+			CompileContext.forTarget(targetName, outDir, sourceRoots),
 			defines
 		);
 
-		if (targetName == "dart" && !DartLowerType.checkFloatPrecision(ctx)) {
+		if (ctx.needsFloatPrecisionCheck() && !DartLowerType.checkFloatPrecision(ctx)) {
 			var di0 = 0;
 			while (di0 < ctx.diagnostics.length) {
 				var d0 = ctx.diagnostics[di0];
@@ -232,9 +227,6 @@ class BrbrCli {
 			while (pi < result.executedPasses.length) {
 				lines.push(result.executedPasses[pi] + "\t" + caller);
 				pi = pi + 1;
-			}
-			if (ranAnonStruct) {
-				lines.push("anon-struct\t" + caller);
 			}
 			var traceParent = HostIo.parentDir(tracePath);
 			if (traceParent != "" && !HostIo.exists(traceParent)) {

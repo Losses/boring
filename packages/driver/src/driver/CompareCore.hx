@@ -90,10 +90,12 @@ class CompareCore {
                 final value = StringTools.trim(line);
                 if (value == "") continue;
                 var record:Null<TestRecord> = null;
+                // Host JSON parser boundary: malformed lines are recorded as errors and skipped.
                 try {
                     record = readRecord(value);
                 } catch (error:JsonException) {
                     errors.push('Failed to parse JSONL line for ${input.id}: $value');
+                    continue;
                 }
                 if (record == null) {
                     errors.push('Invalid test record for ${input.id}: $value');

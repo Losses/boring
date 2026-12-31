@@ -1,5 +1,6 @@
 package brbr;
 
+import bir.IrTypes.BirResult;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.EmitSink.EmittedFile;
@@ -13,6 +14,11 @@ private typedef PackageToolResult = {
 private typedef PackageByteFile = {
 	final name:String;
 	final data:haxe.io.Bytes;
+}
+
+private typedef PackageTarNameSplit = {
+	final name:haxe.io.Bytes;
+	final prefix:haxe.io.Bytes;
 }
 
 private typedef PackageDepDir = {
@@ -114,8 +120,17 @@ class PackageArtifacts {
 		ensureDir(parent);
 		final artifactPath = haxe.io.Path.join([parent, stem + extension]);
 		final entries = recordedByteEntries(files);
-		final tar = tarFromEntries(enterDirectory ? stem + "/" : "", entries);
-		saveBytes(artifactPath, gzipBytes(tar));
+		switch (tarFromEntries(enterDirectory ? stem + "/" : "", entries)) {
+			case Err(msg):
+				ctx.fatalError(msg, CompileContext.emptySpan());
+			case Ok(tar):
+				switch (gzipBytes(tar)) {
+					case Err(msg):
+						ctx.fatalError(msg, CompileContext.emptySpan());
+					case Ok(gz):
+						saveBytes(artifactPath, gz);
+				}
+		}
 	}
 
 	/**
@@ -167,7 +182,18 @@ class PackageArtifacts {
 			}
 			sortByteFiles(packed);
 			final stem = StringTools.replace(artifactStem(ctx), "/", "-") + "-" + version(ctx);
-			saveBytes(haxe.io.Path.join([parent, stem + ".tgz"]), gzipBytes(tarFromEntries("package/", packed)));
+			final tgzPath = haxe.io.Path.join([parent, stem + ".tgz"]);
+			switch (tarFromEntries("package/", packed)) {
+				case Err(msg):
+					ctx.fatalError(msg, CompileContext.emptySpan());
+				case Ok(tar):
+					switch (gzipBytes(tar)) {
+						case Err(msg):
+							ctx.fatalError(msg, CompileContext.emptySpan());
+						case Ok(gz):
+							saveBytes(tgzPath, gz);
+					}
+			}
 			return;
 		}
 		final stage = haxe.io.Path.join([parent, ".package-npm-stage"]);
@@ -200,7 +226,20 @@ class PackageArtifacts {
 		sortByteFiles(packed);
 
 		final stem = StringTools.replace(artifactStem(ctx), "/", "-") + "-" + version(ctx);
-		saveBytes(haxe.io.Path.join([parent, stem + ".tgz"]), gzipBytes(tarFromEntries("package/", packed)));
+		final tgzPath = haxe.io.Path.join([parent, stem + ".tgz"]);
+		switch (tarFromEntries("package/", packed)) {
+			case Err(msg):
+				ctx.fatalError(msg, CompileContext.emptySpan());
+				return;
+			case Ok(tar):
+				switch (gzipBytes(tar)) {
+					case Err(msg):
+						ctx.fatalError(msg, CompileContext.emptySpan());
+						return;
+					case Ok(gz):
+						saveBytes(tgzPath, gz);
+				}
+		}
 
 		final installed = haxe.io.Path.join([parent, "npm"]);
 		deleteTree(installed);
@@ -828,37 +867,56 @@ class PackageArtifacts {
 		return out;
 	}
 
-	static function tarFromEntries(prefix:String, files:Array<PackageByteFile>):haxe.io.Bytes {
+	static function tarFromEntries(prefix:String, files:Array<PackageByteFile>):BirResult<haxe.io.Bytes, String> {
 		final out = new haxe.io.BytesOutput();
 		for (file in files) {
-			writeTarMember(out, prefix + file.name, file.data);
+			switch (writeTarMember(out, prefix + file.name, file.data)) {
+				case Err(msg):
+					return Err(msg);
+				case Ok(_):
+			}
 		}
 		var i = 0;
 		while (i < 2 * 512) {
 			out.writeByte(0);
 			i++;
 		}
-		return out.getBytes();
+		return Ok(out.getBytes());
 	}
 
-	static function splitTarName(full:String):{name:String, prefix:String} {
-		if (full.length <= 100) {
-			return {name: full, prefix: ""};
+	static function splitTarName(full:String):BirResult<PackageTarNameSplit, String> {
+		final fullBytes = haxe.io.Bytes.ofString(full);
+		if (fullBytes.length <= 100) {
+			return Ok({name: fullBytes, prefix: haxe.io.Bytes.alloc(0)});
 		}
-		var index = full.length - 100;
-		while (index < full.length) {
-			if (full.charAt(index) == "/" && index <= 155) {
-				return {name: full.substr(index + 1), prefix: full.substr(0, index)};
+		var index = fullBytes.length - 100;
+		if (index < 0) {
+			index = 0;
+		}
+		while (index < fullBytes.length) {
+			if (fullBytes.get(index) == 0x2F && index <= 155) {
+				final nameLen = fullBytes.length - index - 1;
+				if (nameLen <= 100) {
+					return Ok({
+						name: fullBytes.sub(index + 1, nameLen),
+						prefix: fullBytes.sub(0, index)
+					});
+				}
 			}
 			index++;
 		}
-		throw "tar member path needs a split point: " + full;
+		return Err("tar member path needs a split point within UTF-8 ustar limits: " + full);
 	}
 
-	static function writeTarMember(out:haxe.io.BytesOutput, name:String, data:haxe.io.Bytes):Void {
-		final split = splitTarName(name);
+	static function writeTarMember(out:haxe.io.BytesOutput, name:String, data:haxe.io.Bytes):BirResult<Bool, String> {
+		final split = switch (splitTarName(name)) {
+			case Err(msg):
+				return Err(msg);
+			case Ok(value):
+				value;
+		};
 		final header = haxe.io.Bytes.alloc(512);
-		putString(header, 0, 100, split.name);
+		putBytes(header, 0, 100, split.name);
 		putString(header, 100, 8, tarOctal(420 & 0x1FF, 7));
 		putString(header, 108, 8, tarOctal(0, 7));
 		putString(header, 116, 8, tarOctal(0, 7));
@@ -872,7 +930,7 @@ class PackageArtifacts {
 		header.set(156, "0".charCodeAt(0));
 		putString(header, 257, 6, "ustar");
 		putString(header, 263, 2, "00");
-		putString(header, 345, 155, split.prefix);
+		putBytes(header, 345, 155, split.prefix);
 		var sum = 0;
 		i = 0;
 		while (i < 512) {
@@ -890,14 +948,20 @@ class PackageArtifacts {
 			out.writeByte(0);
 			i++;
 		}
+		return Ok(true);
+	}
+
+	static function putBytes(target:haxe.io.Bytes, offset:Int, length:Int, value:haxe.io.Bytes):Void {
+		final count = value.length < length ? value.length : length;
+		var index = 0;
+		while (index < count) {
+			target.set(offset + index, value.get(index));
+			index++;
+		}
 	}
 
 	static function putString(target:haxe.io.Bytes, offset:Int, length:Int, value:String):Void {
-		var index = 0;
-		while (index < value.length && index < length) {
-			target.set(offset + index, value.charCodeAt(index));
-			index++;
-		}
+		putBytes(target, offset, length, haxe.io.Bytes.ofString(value));
 	}
 
 	static function tarOctal(num:Int, len:Int):String {
@@ -912,9 +976,12 @@ class PackageArtifacts {
 		return StringTools.lpad(Std.string(octal), "0", len);
 	}
 
-	static function gzipBytes(input:haxe.io.Bytes):haxe.io.Bytes {
+	static function gzipBytes(input:haxe.io.Bytes):BirResult<haxe.io.Bytes, String> {
 		#if sys
 		final zlib = haxe.zip.Compress.run(input, 9);
+		if (zlib.length < 6) {
+			return Err("compressed stream shorter than zlib framing (" + Std.string(zlib.length) + " bytes)");
+		}
 		final out = new haxe.io.BytesOutput();
 		out.writeByte(0x1f);
 		out.writeByte(0x8b);
@@ -926,7 +993,7 @@ class PackageArtifacts {
 		out.write(zlib.sub(2, zlib.length - 6));
 		out.writeInt32(haxe.crypto.Crc32.make(input));
 		out.writeInt32(input.length);
-		return out.getBytes();
+		return Ok(out.getBytes());
 		#elseif js
 		final raw:js.lib.Uint8Array = js.Syntax.code("(function(data, len) {
 			const zlib = require('node:zlib');
@@ -936,9 +1003,9 @@ class PackageArtifacts {
 			gz[9] = 3;
 			return new Uint8Array(gz.buffer, gz.byteOffset, gz.byteLength);
 		})({0}, {1})", input.getData(), input.length);
-		return haxe.io.Bytes.ofData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+		return Ok(haxe.io.Bytes.ofData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)));
 		#else
-		throw "gzipBytes unavailable on this platform";
+		return Err("gzipBytes unavailable on this platform");
 		#end
 	}
 
@@ -963,8 +1030,26 @@ class PackageArtifacts {
 	}
 
 	static function artifactDirectory(outputDir:String):String {
-		final normalized = StringTools.endsWith(outputDir, "/") ? outputDir.substring(0, outputDir.length - 1) : outputDir;
-		final parent = haxe.io.Path.directory(normalized);
-		return parent == "" ? "." : parent;
+		var normalized = StringTools.replace(outputDir, "\\", "/");
+		while (normalized.length > 1 && StringTools.endsWith(normalized, "/")) {
+			if (normalized.length == 3 && normalized.charAt(1) == ":") {
+				break;
+			}
+			normalized = normalized.substring(0, normalized.length - 1);
+		}
+		if (normalized == "/" || (normalized.length == 3 && normalized.charAt(1) == ":" && normalized.charAt(2) == "/")) {
+			return normalized;
+		}
+		final idx = normalized.lastIndexOf("/");
+		if (idx < 0) {
+			return ".";
+		}
+		if (idx == 0) {
+			return "/";
+		}
+		if (idx == 2 && normalized.charAt(1) == ":") {
+			return normalized.substring(0, 3);
+		}
+		return normalized.substring(0, idx);
 	}
 }

@@ -1,10 +1,16 @@
 package brbr;
 
-import bir.IrAst.IrSpan;
-import bir.IrTypes.FloatRole;
+import bir.IrAst;
+import bir.IrModule;
+import bir.IrTypes;
 import brbr.host.HostIo;
+import brbr.ir.IrView;
+import brbr.passes.ConstantFoldPass;
 import brbr.passes.IntLitNormPass;
+import brbr.passes.ResultPropagatePass;
 import brbr.passes.TestLoweringPass;
+import brbr.passes.TopLevelQualPass;
+import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.ModulePathResolver;
 import brbr.pipeline.SymbolOwnershipTable;
@@ -58,6 +64,9 @@ class BrbrTastTests {
 		testSourceWriter();
 		testTestLoweringPass();
 		testIntLitNormPass();
+		testResultPropagatePass();
+		testTopLevelQualPass();
+		testConstantFoldPass();
 
 		HostIo.printLine("BrbrTastTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -667,5 +676,259 @@ class BrbrTastTests {
 			case _:
 				assert(false, label + " (expected TLFloat)");
 		}
+	}
+
+	static function mkIrSpan():IrSpan {
+		return {fileIdx: 0, start: 0, end: 0, line: 1, col: 1};
+	}
+
+	static function mkIrExpr(kind:IrExprKind, ty:IrType):IrExpr {
+		return {kind: kind, ty: ty, span: mkIrSpan(), floatRole: FRNone, useMode: UMRead};
+	}
+
+	static function mkIrVar(id:Int, name:String, ty:IrType):IrVar {
+		return {
+			id: id,
+			name: name,
+			ty: ty,
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: mkIrSpan(),
+			ownership: OKOwned,
+			nonEscapingMut: false
+		};
+	}
+
+	static function mkTestField(name:String, ty:IrType, kind:IrFieldKind, init:Null<IrExpr>, order:Int):IrField {
+		return {
+			name: name,
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: ty,
+			kind: kind,
+			init: init,
+			declOrder: order,
+			span: mkIrSpan()
+		};
+	}
+
+	static function mkTestClass(name:String, fullName:String, classKind:IrClassKind, statics:Array<IrField>):IrClassDecl {
+		return {
+			typeId: 1,
+			fullName: fullName,
+			pack: ["app"],
+			name: name,
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: classKind,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: statics,
+			declOrder: 0,
+			span: mkIrSpan()
+		};
+	}
+
+	static function mkTestProgram(modName:String, decl:IrTypeDecl):IrProgram {
+		return {
+			formatVersion: 1,
+			modules: [{
+				name: modName,
+				fileIdx: 0,
+				filePath: "test.hx",
+				imports: [],
+				decls: [decl],
+				dataTables: [],
+				span: mkIrSpan()
+			}],
+			mainModule: modName,
+			mainType: modName
+		};
+	}
+
+	static function testResultPropagatePass():Void {
+		var sp = mkIrSpan();
+		var outerResTy = TEnum("std.Result", [TInt(32), TString]);
+		var innerResTy = TEnum("std.Result", [TInt(32), TBool]);
+		var errEnumTy = TEnum("app.MyErr", []);
+		var ctorFnTy = TFn([{name: "e", ty: TString, isOptional: false}], errEnumTy);
+		var mapErrTy = TFn([{name: "f", ty: ctorFnTy, isOptional: false}], TEnum("std.Result", [TInt(32), errEnumTy]));
+
+		var recvVar = mkIrVar(900001, "res", outerResTy);
+		var tmpVar = mkIrVar(900002, "__try", innerResTy);
+
+		var mkMapErrCall = function():IrExpr {
+			var ctor = mkIrExpr(EField(mkIrExpr(ETypeExpr("app.MyErr"), errEnumTy), "Wrap", true), ctorFnTy);
+			var callee = mkIrExpr(EField(mkIrExpr(ELocal(recvVar), outerResTy), "mapErr", false), mapErrTy);
+			return mkIrExpr(ECall(callee, [ctor]), TEnum("std.Result", [TInt(32), errEnumTy]));
+		};
+
+		var tryBlock = mkIrExpr(EBlock([
+			mkIrExpr(EVar(tmpVar, mkIrExpr(ELocal(mkIrVar(50, "src", innerResTy)), innerResTy)), TVoid),
+			mkIrExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []}, mkIrExpr(
+				EIf(
+					mkIrExpr(EConst(ICBool(false)), TBool),
+					mkIrExpr(EReturn(mkIrExpr(ELocal(tmpVar), innerResTy)), TVoid),
+					mkIrExpr(EEnumParameter(mkIrExpr(ELocal(tmpVar), innerResTy), "std.Result", "Ok", 0), TInt(32))
+				),
+				TInt(32)
+			)), TInt(32))
+		]), TInt(32));
+
+		var closureFunc:IrFunc = {
+			args: [],
+			retTy: innerResTy,
+			body: mkIrExpr(EBlock([mkIrExpr(EVar(mkIrVar(60, "v", TInt(32)), tryBlock), TVoid)]), TVoid),
+			span: sp,
+			resultEscape: REValueResult
+		};
+		var closureExpr = mkIrExpr(EFunction(closureFunc), TFn([], innerResTy));
+
+		var call1 = mkMapErrCall();
+		var call2 = mkMapErrCall();
+		var outerBody = mkIrExpr(EBlock([call1, call2, closureExpr]), TVoid);
+		var method = mkTestField("run", TFn([], outerResTy), IFKMethod({
+			args: [recvVar],
+			retTy: outerResTy,
+			body: outerBody,
+			span: sp,
+			resultEscape: REValueResult
+		}), null, 0);
+		var cls = mkTestClass("Sample", "app.Sample", CKNormal, [method]);
+		var prog = mkTestProgram("app.Sample", IDClass(cls));
+		var view = new IrView(prog);
+		var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		ResultPropagatePass.run(view, ctx);
+
+		assertEqInt(ResultPropagatePass.lastRewrittenCount, 3, "ResultPropagate rewrote two mapErr calls and one propagate block");
+
+		var ids:Array<Int> = [];
+		var closureRetMatches = false;
+		switch (method.kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock(stmts):
+						for (idx in [0, 1]) {
+							switch (stmts[idx].kind) {
+								case ECall(_, [arg]):
+									switch (arg.kind) {
+										case EFunction(lfn):
+											if (lfn.args.length == 1) ids.push(lfn.args[0].id);
+										case _:
+									}
+								case _:
+							}
+						}
+						switch (stmts[2].kind) {
+							case EFunction(cfn):
+								switch (cfn.body.kind) {
+									case EBlock(cstmts) if (cstmts.length >= 2):
+										switch (cstmts[1].kind) {
+											case EIf(_, thenB, null):
+												switch (thenB.kind) {
+													case EReturn(retVal) if (retVal != null):
+														switch (retVal.ty) {
+															case TEnum("std.Result", [TInt(32), TBool]):
+																closureRetMatches = true;
+															case _:
+														}
+													case _:
+												}
+											case _:
+										}
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		assertEqInt(ids.length, 2, "ResultPropagate produced two lambda args");
+		assert(ids.length == 2 && ids[0] != ids[1], "ResultPropagate allocated distinct lambda param IDs");
+		assert(ids.length == 2 && ids[0] > 900002 && ids[1] > 900002, "ResultPropagate allocated IDs above existing maxVarId");
+		assert(closureRetMatches, "ResultPropagate preserved closure return type Result<Int, Bool>");
+	}
+
+	static function testTopLevelQualPass():Void {
+		assert(CompileContext.resolveTarget("rust") == TTRust, "CompileContext resolveTarget rust");
+		assert(CompileContext.resolveTarget("rust-f32") == TTRust, "CompileContext resolveTarget rust-f32");
+		assert(CompileContext.resolveTarget("ts") == TTTypeScript, "CompileContext resolveTarget ts");
+		assert(CompileContext.resolveTarget("dart") == TTDart, "CompileContext resolveTarget dart");
+		assert(CompileContext.resolveTarget("kotlin") == TTKotlin, "CompileContext resolveTarget kotlin");
+		assert(CompileContext.resolveTarget("swift") == TTSwift, "CompileContext resolveTarget swift");
+
+		var sp = mkIrSpan();
+		var existingVar = mkIrVar(800050, "x", TInt(32));
+		var staticField = mkTestField("TOP_VAL", TInt(32), IFKVar(false, false), mkIrExpr(EConst(ICInt(1)), TInt(32)), 0);
+		var refExpr = mkIrExpr(EField(mkIrExpr(ETypeExpr("app.Top"), TClass("app.Top", [])), "TOP_VAL", true), TInt(32));
+		var useFn = mkTestField("useTop", TFn([], TInt(32)), IFKMethod({
+			args: [existingVar],
+			retTy: TInt(32),
+			body: mkIrExpr(EBlock([mkIrExpr(EReturn(refExpr), TVoid)]), TInt(32)),
+			span: sp,
+			resultEscape: REValueResult
+		}), null, 1);
+		var cls = mkTestClass("Top", "app.Top", CKTopLevel, [staticField, useFn]);
+		var prog = mkTestProgram("app.Top", IDClass(cls));
+		var view = new IrView(prog);
+		var ctx = new CompileContext({targetName: "kotlin", outDir: "out", sourceRoots: ["src"]});
+		TopLevelQualPass.run(view, ctx);
+
+		assertEqInt(TopLevelQualPass.lastStrippedCount, 1, "TopLevelQual stripped one top-level reference");
+		var assignedId = -1;
+		switch (useFn.kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([retStmt]):
+						switch (retStmt.kind) {
+							case EReturn(v) if (v != null):
+								switch (v.kind) {
+									case ELocal(lv): assignedId = lv.id;
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		assertEqInt(assignedId, 800051, "TopLevelQual allocated dynamic ID above maxVarId");
+
+		var consoleNode = mkIrExpr(ETypeExpr("Console.log"), TFn([], TVoid));
+		var normalized = TopLevelQualPass.normalizeStdlibSymbol(consoleNode);
+		var okConsole = false;
+		if (normalized != null) {
+			switch (normalized.kind) {
+				case EField(t, "log", true):
+					switch (t.kind) {
+						case ETypeExpr("std.Console"): okConsole = true;
+						case _:
+					}
+				case _:
+			}
+		}
+		assert(okConsole, "TopLevelQual normalizeStdlibSymbol rewrites Console.log to std.Console.log");
+	}
+
+	static function testConstantFoldPass():Void {
+		assert(ConstantFoldPass.outOfRangeLiteral("1.0e-45", true) == FRLeastNonzero, "ConstantFold f32 1.0e-45 -> FRLeastNonzero");
+		assert(ConstantFoldPass.outOfRangeLiteral("1.401298464324817e-45", true) == FRLeastNonzero, "ConstantFold f32 minSubnormal -> FRLeastNonzero");
+		assert(ConstantFoldPass.outOfRangeLiteral("7.006492321624085e-46", true) != null && ConstantFoldPass.foldedRealTag(ConstantFoldPass.outOfRangeLiteral("7.006492321624085e-46", true)) == "pos_zero", "ConstantFold f32 halfMinSubnormal tie-to-even -> +0");
+		assert(ConstantFoldPass.outOfRangeLiteral("-7.0e-46", true) != null && ConstantFoldPass.foldedRealTag(ConstantFoldPass.outOfRangeLiteral("-7.0e-46", true)) == "neg_zero", "ConstantFold f32 -7.0e-46 -> -0");
+		assert(ConstantFoldPass.outOfRangeLiteral("1.5e-45", true) == null, "ConstantFold f32 1.5e-45 in range -> null");
 	}
 }

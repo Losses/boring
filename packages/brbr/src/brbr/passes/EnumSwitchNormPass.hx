@@ -155,7 +155,7 @@ class EnumSwitchNormPass {
 					return null;
 				}
 				var intExpr = mkExpr(EConst(ICInt(idx)), TInt(32), v);
-				newVals.push(mkExpr(EEnumIndex(intExpr), subject.ty, v));
+				newVals.push(mkExpr(EEnumIndex(intExpr), TInt(32), v));
 				vi = vi + 1;
 			}
 			newCases.push({

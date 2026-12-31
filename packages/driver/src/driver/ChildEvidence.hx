@@ -72,6 +72,8 @@ typedef SpawnBufferOptions = {
     var env:HostEnvironmentBag;
     var maxBuffer:Int;
     var encoding:String;
+    @:optional var timeout:Null<Int>;
+    @:optional var killSignal:Null<String>;
 };
 
 /** The host outcome of one synchronous spawn, with independent absence fields. */
@@ -452,6 +454,8 @@ class ChildRun {
                 outcomeDetail = launchError;
                 captureError = errorCodeName == "ENOBUFS"
                     ? 'the host stopped the child at the $maxBufferBytes byte capture limit: $launchError'
+                    : errorCodeName == "ETIMEDOUT"
+                    ? 'the host stopped the child after the timeout limit: $launchError'
                     : 'the host reported $errorCodeName while the child ran, so the capture is uncertain: $launchError';
             } else {
                 // Nothing arrived and no status was reported: the child never
@@ -576,7 +580,10 @@ class ChildRun {
             env: environment.hostBag(),
             maxBuffer: maxBufferBytes,
             encoding: "buffer",
+            timeout: Host.timeoutMs(),
+            killSignal: "SIGKILL",
         };
+        // Host process exception boundary: capture synchronous spawn throws from Node.
         try {
             return {outcome: NodeChildProcess.spawnSync(command, argv, options), raised: null};
         } catch (problem:haxe.Exception) {

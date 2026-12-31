@@ -1078,8 +1078,7 @@ class Main {
     /**
         Writes `.dart_tool/package_config.json` for a generated Dart package
         that depends on `fixnum` when no package configuration exists yet.
-        Looks up `fixnum` offline from `FIXNUM_DIR`, the pub cache, or the
-        Nix store.
+        Looks up `fixnum` offline from `FIXNUM_DIR` or the pub cache.
     **/
     static function ensureDartPackageConfig(bundle:BundleSpec, generated:String):Void {
         final pubspecPath = joinPath(generated, "pubspec.yaml");
@@ -1169,22 +1168,6 @@ class Main {
             final found = latestDirMatching(joinPath(joinPath(cacheRoot, "hosted"), "pub.dev"), "fixnum-", "lib/fixnum.dart");
             if (found != null) {
                 return found;
-            }
-        }
-        final nixStore = "/nix/store";
-        if (exists(nixStore) && Host.isDirectory(nixStore)) {
-            final matches:Array<String> = [];
-            for (entry in Host.readDir(nixStore)) {
-                if (entry.indexOf("-pub-fixnum-") >= 0) {
-                    final candidate = joinPath(nixStore, entry);
-                    if (Host.isDirectory(candidate) && exists(joinPath(candidate, "lib/fixnum.dart"))) {
-                        matches.push(candidate);
-                    }
-                }
-            }
-            if (matches.length > 0) {
-                sortStrings(matches);
-                return matches[matches.length - 1];
             }
         }
         return null;
@@ -1319,8 +1302,8 @@ class Main {
     }
 
     static function directoryOf(path:String):String {
-        final cut = path.lastIndexOf("/");
-        return cut < 0 ? "." : path.substr(0, cut);
+        final dir = haxe.io.Path.directory(path);
+        return dir == "" ? "." : dir;
     }
 
     /**
