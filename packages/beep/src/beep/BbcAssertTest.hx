@@ -524,8 +524,12 @@ class BbcAssertTest {
 			buf.add(z);
 		} else if (op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_F64) {
 			buf.add(Bytes.alloc(8));
-		} else if (op == BbcWriter.OP_UNOP || op == BbcWriter.OP_BINOP || op == BbcWriter.OP_FAULT_BOUNDARY
-			|| op == BbcWriter.OP_CAST_NUMERIC) {
+		} else if (op == BbcWriter.OP_FAULT_BOUNDARY) {
+			// Pair FAULT_ENTER with FAULT_EXIT to satisfy R5-06 balance validation.
+			buf.addByte(BbcWriter.FAULT_ENTER);
+			buf.addByte(BbcWriter.OP_FAULT_BOUNDARY);
+			buf.addByte(BbcWriter.FAULT_EXIT);
+		} else if (op == BbcWriter.OP_UNOP || op == BbcWriter.OP_BINOP || op == BbcWriter.OP_CAST_NUMERIC) {
 			buf.addByte(0);
 		} else if (op == BbcWriter.OP_CONST_I32 || op == BbcWriter.OP_CONST_F32
 			|| op == BbcWriter.OP_CONST_STRING || op == BbcWriter.OP_CONST_BYTES
@@ -1598,7 +1602,7 @@ class BbcAssertTest {
 				}
 		}
 
-		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm25b=" + runRm25bSuite() + "/6 rm29Neg=" + runRm29Suite() + "/7 failures=" + failures);
+		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm25b=" + runRm25bSuite() + "/6 rm29Neg=" + runRm29Suite() + "/7 waveV23=" + runWaveV23Suite() + "/25 failures=" + failures);
 	}
 
 	@:test("BbcAssertTest")
@@ -1862,6 +1866,350 @@ class BbcAssertTest {
 				assertTrue(false, "rm25e FAULT_THROW decode failed: " + e.message);
 		}
 		assertTrue(ok == 6, "RM-25b/25e suite passed 6/6 (got " + ok + ")");
+		return ok;
+	}
+
+	static function buildV23Bbc(
+		headerFlags:Int,
+		poolStrings:Array<String>,
+		poolSigs:Array<{kind:Int, nameIdx:Int, detailIdx:Int}>,
+		metaDecls:Array<{declOrder:Int, declKind:Int, namePoolIdx:Int, capFlags:Int, isPub:Int}>,
+		dataDigests:Array<{namePoolIdx:Int, digest:Bytes}>,
+		fns:Array<{fnIdx:Int, localCount:Int, code:Bytes}>,
+		extraSecIds:Array<Int>,
+		extraSecFlags:Array<Int>,
+		extraSecPayloads:Array<Bytes>
+	):Bytes {
+		var pool = new BytesBuffer();
+		BbcWriter.writeU32LE(pool, poolStrings.length);
+		var si = 0;
+		while (si < poolStrings.length) {
+			BbcWriter.writeLengthPrefixedString(pool, poolStrings[si]);
+			si = si + 1;
+		}
+		BbcWriter.writeU32LE(pool, poolSigs.length);
+		si = 0;
+		while (si < poolSigs.length) {
+			var sg = poolSigs[si];
+			pool.addByte(sg.kind);
+			BbcWriter.writeU32LE(pool, sg.nameIdx);
+			BbcWriter.writeU32LE(pool, sg.detailIdx);
+			si = si + 1;
+		}
+		var poolBytes = pool.getBytes();
+
+		var meta = new BytesBuffer();
+		BbcWriter.writeU32LE(meta, 0);
+		BbcWriter.writeU32LE(meta, metaDecls.length);
+		var di = 0;
+		while (di < metaDecls.length) {
+			var md = metaDecls[di];
+			BbcWriter.writeU32LE(meta, md.declOrder);
+			meta.addByte(md.declKind);
+			BbcWriter.writeU32LE(meta, md.namePoolIdx);
+			BbcWriter.writeU16LE(meta, md.capFlags);
+			meta.addByte(md.isPub);
+			di = di + 1;
+		}
+		var z16 = Bytes.alloc(BbcWriter.DIGEST_BYTES);
+		meta.add(z16);
+		meta.add(z16);
+		BbcWriter.writeU32LE(meta, 0);
+		BbcWriter.writeU32LE(meta, dataDigests.length);
+		di = 0;
+		while (di < dataDigests.length) {
+			BbcWriter.writeU32LE(meta, dataDigests[di].namePoolIdx);
+			meta.add(dataDigests[di].digest);
+			di = di + 1;
+		}
+		var metaBytes = meta.getBytes();
+
+		var body = new BytesBuffer();
+		BbcWriter.writeU32LE(body, 0);
+		BbcWriter.writeU32LE(body, fns.length);
+		var fi = 0;
+		while (fi < fns.length) {
+			var fn = fns[fi];
+			BbcWriter.writeU32LE(body, fn.fnIdx);
+			BbcWriter.writeU32LE(body, fn.localCount);
+			BbcWriter.writeU32LE(body, 0);
+			BbcWriter.writeU32LE(body, fn.code.length);
+			body.add(fn.code);
+			fi = fi + 1;
+		}
+		var bodyBytes = body.getBytes();
+
+		var secIds:Array<Int> = [BbcWriter.SEC_META, BbcWriter.SEC_POOL, BbcWriter.SEC_BODY];
+		var secFlags:Array<Int> = [0, 0, 0];
+		var secPayloads:Array<Bytes> = [metaBytes, poolBytes, bodyBytes];
+		var ei = 0;
+		while (ei < extraSecIds.length) {
+			secIds.push(extraSecIds[ei]);
+			secFlags.push(extraSecFlags[ei]);
+			secPayloads.push(extraSecPayloads[ei]);
+			ei = ei + 1;
+		}
+
+		var dirEnd = BbcWriter.HEADER_SIZE + secIds.length * BbcWriter.DIR_ENTRY_SIZE;
+		var cur = dirEnd;
+		var offs:Array<Int> = [];
+		var i = 0;
+		while (i < secIds.length) {
+			offs.push(cur);
+			var next = cur + secPayloads[i].length;
+			while ((next & 3) != 0) next = next + 1;
+			cur = next;
+			i = i + 1;
+		}
+		var out = new BytesBuffer();
+		out.addByte(BbcWriter.MAGIC_0);
+		out.addByte(BbcWriter.MAGIC_1);
+		out.addByte(BbcWriter.MAGIC_2);
+		out.addByte(BbcWriter.MAGIC_3);
+		BbcWriter.writeU16LE(out, BbcWriter.FORMAT_VERSION);
+		BbcWriter.writeU16LE(out, headerFlags);
+		BbcWriter.writeU16LE(out, secIds.length);
+		BbcWriter.writeU16LE(out, 0);
+		i = 0;
+		while (i < secIds.length) {
+			BbcWriter.writeU16LE(out, secIds[i]);
+			BbcWriter.writeU16LE(out, secFlags[i]);
+			BbcWriter.writeU32LE(out, offs[i]);
+			BbcWriter.writeU32LE(out, secPayloads[i].length);
+			BbcWriter.writeU32LE(out, 0);
+			i = i + 1;
+		}
+		var written = dirEnd;
+		i = 0;
+		while (i < secIds.length) {
+			out.add(secPayloads[i]);
+			written = written + secPayloads[i].length;
+			var target = (i + 1 < secIds.length) ? offs[i + 1] : cur;
+			while (written < target) {
+				out.addByte(0);
+				written = written + 1;
+			}
+			i = i + 1;
+		}
+		return out.getBytes();
+	}
+
+	static function buildSmapSection(fileName:String, entries:Array<{kind:Int, itemIdx:Int, line:Int, col:Int}>):Bytes {
+		var buf = new BytesBuffer();
+		BbcWriter.writeLengthPrefixedString(buf, fileName);
+		BbcWriter.writeU32LE(buf, entries.length);
+		var i = 0;
+		while (i < entries.length) {
+			var e = entries[i];
+			buf.addByte(e.kind);
+			BbcWriter.writeU32LE(buf, e.itemIdx);
+			BbcWriter.writeU32LE(buf, e.line);
+			BbcWriter.writeU32LE(buf, e.col);
+			i = i + 1;
+		}
+		return buf.getBytes();
+	}
+
+	static function buildDataSection(tables:Array<{name:String, kind:Int, declOrder:Int, payload:Bytes}>):Bytes {
+		var buf = new BytesBuffer();
+		BbcWriter.writeU32LE(buf, tables.length);
+		var i = 0;
+		while (i < tables.length) {
+			var t = tables[i];
+			BbcWriter.writeLengthPrefixedString(buf, t.name);
+			buf.addByte(t.kind);
+			BbcWriter.writeU32LE(buf, t.declOrder);
+			BbcWriter.writeU32LE(buf, t.payload.length);
+			buf.add(t.payload);
+			i = i + 1;
+		}
+		return buf.getBytes();
+	}
+
+	static function checkDecodeOk(bbc:Bytes, label:String):Bool {
+		switch (BbcReader.decode(bbc)) {
+			case Ok(_):
+				return true;
+			case Err(e):
+				failures++;
+				Console.log("V23 POS FAIL " + label + " -> " + e.code + ": " + e.message);
+				return false;
+		}
+	}
+
+	static function runWaveV23Suite():Int {
+		var ok = 0;
+		var unitBuf = new BytesBuffer();
+		unitBuf.addByte(BbcWriter.OP_CONST_UNIT);
+		var unitCode = unitBuf.getBytes();
+		var baseStrings = ["v23_mod", "main", "0", "tbl"];
+		var baseSigs = [{kind: BbcWriter.SIG_FN, nameIdx: 1, detailIdx: 2}];
+		var baseFns = [{fnIdx: 0, localCount: 0, code: unitCode}];
+
+		// R5-02: DATA duplicate table, digest mismatch, missing table, valid digest
+		var p1 = Bytes.ofString("hello");
+		var p1Digest = BbcWriter.sha256Prefix16Bytes([p1]);
+		var goodData = buildDataSection([{name: "tbl", kind: 4, declOrder: 0, payload: p1}]);
+		var dupData = buildDataSection([
+			{name: "tbl", kind: 4, declOrder: 0, payload: p1},
+			{name: "tbl", kind: 4, declOrder: 1, payload: p1}
+		]);
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [dupData]),
+			"DATA_DUPLICATE_TABLE", "v23_r502_dup_table"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: Bytes.alloc(BbcWriter.DIGEST_BYTES)}], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [goodData]),
+			"DATA_DIGEST_MISMATCH", "v23_r502_digest_mismatch"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: p1Digest}], baseFns, [], [], []),
+			"DATA_DIGEST_MISSING_TABLE", "v23_r502_missing_table"
+		)) ok = ok + 1;
+		if (checkDecodeOk(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: p1Digest}], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [goodData]),
+			"v23_r502_valid_digest"
+		)) ok = ok + 1;
+
+		// R5-03: FLAG_HAS_DEBUG_SMAP vs SEC_SMAP consistency
+		var goodSmap = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_DECL, itemIdx: 0, line: 1, col: 1}]);
+		if (checkDecodeErr(
+			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [], [], []),
+			"SMAP_FLAG_MISMATCH", "v23_r503_flag_without_smap"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [goodSmap]),
+			"SMAP_FLAG_MISMATCH", "v23_r503_smap_without_flag"
+		)) ok = ok + 1;
+		if (checkDecodeOk(
+			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [goodSmap]),
+			"v23_r503_valid_smap"
+		)) ok = ok + 1;
+
+		// R5-04: SMAP 13-byte entry validation
+		var badSmapKind = buildSmapSection("m.beep", [{kind: 9, itemIdx: 0, line: 1, col: 1}]);
+		var badSmapItem = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_STMT, itemIdx: 0x80000000, line: 1, col: 1}]);
+		var badSmapLine = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_DECL, itemIdx: 0, line: 0, col: 1}]);
+		var badSmapCol = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_DECL, itemIdx: 0, line: 1, col: 0}]);
+		if (checkDecodeErr(
+			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapKind]),
+			"SMAP_INVALID_ENTRY", "v23_r504_bad_kind"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapItem]),
+			"SMAP_INVALID_ENTRY", "v23_r504_bad_item_bit31"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapLine]),
+			"SMAP_INVALID_ENTRY", "v23_r504_bad_line"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapCol]),
+			"SMAP_INVALID_ENTRY", "v23_r504_bad_col"
+		)) ok = ok + 1;
+
+		// R5-05: POOL.sigDescs.kind & META.decls kind/capFlags/isPub
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, [{kind: 0, nameIdx: 1, detailIdx: 2}], [], [], baseFns, [], [], []),
+			"POOL_INVALID_SIG_KIND", "v23_r505_bad_sig_kind"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: 22, namePoolIdx: 1, capFlags: 0, isPub: 1}], [], baseFns, [], [], []),
+			"META_INVALID_DECL_KIND", "v23_r505_bad_decl_kind"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: 0x0040, isPub: 1}], [], baseFns, [], [], []),
+			"META_RESERVED_CAP_FLAG", "v23_r505_bad_cap_flag"
+		)) ok = ok + 1;
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: 0, isPub: 2}], [], baseFns, [], [], []),
+			"META_INVALID_IS_PUB", "v23_r505_bad_is_pub"
+		)) ok = ok + 1;
+		if (checkDecodeOk(
+			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: BbcWriter.CAP_ASYNC, isPub: 1}], [], baseFns, [], [], []),
+			"v23_r505_cap_async_valid"
+		)) ok = ok + 1;
+
+		// R5-06: OP_FAULT_BOUNDARY balance
+		var fExit = new BytesBuffer();
+		fExit.addByte(BbcWriter.OP_FAULT_BOUNDARY);
+		fExit.addByte(BbcWriter.FAULT_EXIT);
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fExit.getBytes()}], [], [], []),
+			"UNBALANCED_FAULT_BOUNDARY", "v23_r506_extra_exit"
+		)) ok = ok + 1;
+		var fEnter = new BytesBuffer();
+		fEnter.addByte(BbcWriter.OP_FAULT_BOUNDARY);
+		fEnter.addByte(BbcWriter.FAULT_ENTER);
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fEnter.getBytes()}], [], [], []),
+			"UNBALANCED_FAULT_BOUNDARY", "v23_r506_unclosed_enter"
+		)) ok = ok + 1;
+		var fBal = new BytesBuffer();
+		fBal.addByte(BbcWriter.OP_FAULT_BOUNDARY);
+		fBal.addByte(BbcWriter.FAULT_ENTER);
+		fBal.addByte(BbcWriter.OP_FAULT_BOUNDARY);
+		fBal.addByte(BbcWriter.FAULT_EXIT);
+		if (checkDecodeOk(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fBal.getBytes()}], [], [], []),
+			"v23_r506_balanced"
+		)) ok = ok + 1;
+
+		// R5-09: unknown sectionId in reserved range < 0x0100 vs >= 0x0100
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [0x00FF], [BbcWriter.SEC_FLAG_OPTIONAL], [Bytes.alloc(4)]),
+			"UNKNOWN_RESERVED_SECTION_ID", "v23_r509_reserved_sec_id"
+		)) ok = ok + 1;
+		if (checkDecodeOk(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [0x0100], [BbcWriter.SEC_FLAG_OPTIONAL], [Bytes.alloc(4)]),
+			"v23_r509_custom_optional_sec_id"
+		)) ok = ok + 1;
+
+		// R5-10: BID128 biasedExp >= 12288 rejected
+		var badBid = Bytes.alloc(16);
+		badBid.set(14, 0x00);
+		badBid.set(15, 0x60); // biasedExp = 0x60 << 7 = 12288
+		var bidCode = new BytesBuffer();
+		bidCode.addByte(BbcWriter.OP_CONST_DECIMAL128);
+		bidCode.addByte(BbcWriter.DEC128_TAG_BID128);
+		bidCode.add(badBid);
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: bidCode.getBytes()}], [], [], []),
+			"INVALID_DECIMAL_CONST", "v23_r510_bid128_exp_12288"
+		)) ok = ok + 1;
+
+		// R5-11: OP_CALL CALL_DIRECT / CALL_TAIL out-of-range fnIdx
+		var badCall = new BytesBuffer();
+		badCall.addByte(BbcWriter.OP_CALL);
+		badCall.addByte(BbcWriter.CALL_DIRECT);
+		BbcWriter.writeU32LE(badCall, 1);
+		BbcWriter.writeU32LE(badCall, 0);
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badCall.getBytes()}], [], [], []),
+			"CALL_FN_INDEX_OUT_OF_RANGE", "v23_r511_call_direct_oob"
+		)) ok = ok + 1;
+		var badTail = new BytesBuffer();
+		badTail.addByte(BbcWriter.OP_CALL);
+		badTail.addByte(BbcWriter.CALL_TAIL);
+		BbcWriter.writeU32LE(badTail, 5);
+		BbcWriter.writeU32LE(badTail, 0);
+		if (checkDecodeErr(
+			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badTail.getBytes()}], [], [], []),
+			"CALL_FN_INDEX_OUT_OF_RANGE", "v23_r511_call_tail_oob"
+		)) ok = ok + 1;
+
+		// V2-14: BbcWriter.writeMetaTrailer rejects bad digest length
+		var mtBuf = new BytesBuffer();
+		var mtRes = BbcWriter.writeMetaTrailer(mtBuf, Bytes.alloc(15), Bytes.alloc(16), [], []);
+		switch (mtRes) {
+			case Err(msg):
+				if (msg.indexOf("META_DIGEST_LENGTH_MISMATCH") >= 0) ok = ok + 1;
+				else assertTrue(false, "v214 unexpected err: " + msg);
+			case Ok(_):
+				assertTrue(false, "v214 writeMetaTrailer accepted 15-byte digest");
+		}
+
+		assertTrue(ok == 25, "Wave V2-3 suite passed 25/25 (got " + ok + ")");
 		return ok;
 	}
 }

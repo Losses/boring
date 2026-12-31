@@ -3176,6 +3176,100 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
+	static function testV215Regressions():Void {
+		// R5-07: Canonical quiet NaN bit patterns for f32 and f64
+		var f32Buf = {bytes: ([] : Array<Int>)};
+		BirToBbc.cbF32LE(f32Buf, Math.NaN);
+		assertTrue(
+			"v215 cbF32LE canonical quiet NaN",
+			f32Buf.bytes.length == 4
+				&& f32Buf.bytes[0] == 0x00
+				&& f32Buf.bytes[1] == 0x00
+				&& f32Buf.bytes[2] == 0xC0
+				&& f32Buf.bytes[3] == 0x7F,
+			"got " + Std.string(f32Buf.bytes)
+		);
+
+		var f64Buf = {bytes: ([] : Array<Int>)};
+		BirToBbc.cbF64LE(f64Buf, Math.NaN);
+		assertTrue(
+			"v215 cbF64LE canonical quiet NaN",
+			f64Buf.bytes.length == 8
+				&& f64Buf.bytes[0] == 0x00
+				&& f64Buf.bytes[1] == 0x00
+				&& f64Buf.bytes[2] == 0x00
+				&& f64Buf.bytes[3] == 0x00
+				&& f64Buf.bytes[4] == 0x00
+				&& f64Buf.bytes[5] == 0x00
+				&& f64Buf.bytes[6] == 0xF8
+				&& f64Buf.bytes[7] == 0x7F,
+			"got " + Std.string(f64Buf.bytes)
+		);
+
+		var f32OneBuf = {bytes: ([] : Array<Int>)};
+		BirToBbc.cbF32LE(f32OneBuf, 1.0);
+		assertTrue(
+			"v215 cbF32LE 1.0 untouched",
+			f32OneBuf.bytes.length == 4 && f32OneBuf.bytes[2] == 0x80 && f32OneBuf.bytes[3] == 0x3F,
+			"got " + Std.string(f32OneBuf.bytes)
+		);
+
+		// R5-13: internBodyBytes FNV-1a bucketed deduplication + exact equality check
+		var emitter = new BirToBbc(true, false, "test", 64, 1000, 128, 256, [], []);
+		var b1 = Bytes.ofString("hello-v215");
+		var b2 = Bytes.ofString("hello-v215");
+		var b3 = Bytes.ofString("hello-v216");
+		var b4 = Bytes.ofString("hello-v215-extra");
+		var i1 = emitter.internBodyBytes(b1);
+		var i2 = emitter.internBodyBytes(b2);
+		var i3 = emitter.internBodyBytes(b3);
+		var i4 = emitter.internBodyBytes(b4);
+		assertTrue("v215 internBodyBytes dedups equal bytes", i1 == i2, "i1=" + i1 + " i2=" + i2);
+		assertTrue("v215 internBodyBytes separates same-len diff bytes", i3 != i1, "i3=" + i3 + " i1=" + i1);
+		assertTrue("v215 internBodyBytes separates diff-len bytes", i4 != i1 && i4 != i3, "i4=" + i4);
+		assertTrue("v215 internBodyBytes count == 3", emitter.bodyConsts.length == 3, "len=" + emitter.bodyConsts.length);
+		assertTrue("v215 hashBytesFnv1a empty", BirToBbc.hashBytesFnv1a(Bytes.ofString("")) == -2128831035, "bad empty hash");
+		assertTrue("v215 hashBytesFnv1a 'a'", BirToBbc.hashBytesFnv1a(Bytes.ofString("a")) == -468965076, "bad 'a' hash");
+
+		// R5-12: recordSmap skips null/invalid spans and does not fabricate 1:1
+		emitter.recordSmap(BbcWriter.SMAP_STMT, 0, null);
+		emitter.recordSmap(BbcWriter.SMAP_STMT, 1, {fileIdx: 0, start: 0, end: 0, line: 0, col: 1});
+		emitter.recordSmap(BbcWriter.SMAP_STMT, 2, {fileIdx: 0, start: 0, end: 0, line: 1, col: 0});
+		emitter.recordSmap(BbcWriter.SMAP_STMT, 3, {fileIdx: 0, start: 0, end: 0, line: -1, col: 5});
+		assertTrue("v215 recordSmap skips invalid spans", emitter.smapEntries.length == 0, "len=" + emitter.smapEntries.length);
+
+		// Empty SMAP section omitted even when includeSmap is true
+		switch (emitter.assembleContainer(emitter.internPool("empty_smap"), "")) {
+			case Ok(res):
+				assertTrue("v215 empty smap hasSmap=false", !res.hasSmap, "expected hasSmap=false");
+				switch (BbcReader.decode(res.bytes)) {
+					case Ok(dm):
+						assertTrue("v215 empty smap decoded hasSmap=false", !dm.hasSmap, "expected decoded hasSmap=false");
+					case Err(e):
+						assertTrue("v215 empty smap decode", false, e.code + ": " + e.message);
+				}
+			case Err(e):
+				assertTrue("v215 empty smap assemble", false, e.code + ": " + e.message);
+		}
+
+		emitter.recordSmap(BbcWriter.SMAP_STMT, 4, {fileIdx: 0, start: 0, end: 0, line: 7, col: 3});
+		assertTrue(
+			"v215 recordSmap keeps valid span",
+			emitter.smapEntries.length == 1 && emitter.smapEntries[0].line == 7 && emitter.smapEntries[0].col == 3,
+			"len=" + emitter.smapEntries.length
+		);
+
+		// R5-01[caller]: writeMetaTrailer Err aborts emit with META_TRAILER_FAILED
+		var baseExpr:IrExpr = {kind: EConst(ICInt(1)), ty: bir.IrTypes.IrType.TInt(32), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
+		var badTypeFns = [{name: "overflow_tf", paramCount: 0x10000, irCanonical: "() -> Void", isExported: true}];
+		switch (BirToBbc.emit(makeMinimalProg(baseExpr), {typeFns: badTypeFns})) {
+			case Ok(_):
+				assertTrue("v215 meta trailer error propagated", false, "expected Err");
+			case Err(e):
+				assertTrue("v215 meta trailer error code", e.code == "META_TRAILER_FAILED", "got " + e.code + ": " + e.message);
+		}
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failed = 0;
@@ -3195,6 +3289,7 @@ pub fn mutate(start: Int) -> Int {
 		testRm26CryptoVectors();
 		testNegativeCases();
 		testWu22IsolationAndDigests();
+		testV215Regressions();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");
 	}
 

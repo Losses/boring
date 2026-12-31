@@ -459,6 +459,12 @@ class BbcReader {
 				pc = pc + 1;
 				if (tag == BbcWriter.DEC128_TAG_BID128) {
 					if (pc + 16 > len) return {code: "TRUNCATED_OPCODE", message: "const_decimal128 BID128 truncated", offset: baseOffset + opPc};
+					var b14 = code.get(pc + 14);
+					var b15 = code.get(pc + 15);
+					var biasedExp = ((b14 >>> 1) & 0x7F) | ((b15 & 0x7F) << 7);
+					if (biasedExp > 12287) {
+						return {code: "INVALID_DECIMAL_CONST", message: "const_decimal128 BID128 biasedExp out of range: " + biasedExp, offset: baseOffset + opPc};
+					}
 					pc = pc + 16;
 				} else if (tag == BbcWriter.DEC128_TAG_POOL_STR) {
 					if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: "const_decimal128 pool idx truncated", offset: baseOffset + opPc};
@@ -520,7 +526,14 @@ class BbcReader {
 							offset: baseOffset + opPc
 						};
 					}
-				} else if (fKind == BbcWriter.FAULT_EXIT && faultDepth > 0) {
+				} else if (fKind == BbcWriter.FAULT_EXIT) {
+					if (faultDepth == 0) {
+						return {
+							code: "UNBALANCED_FAULT_BOUNDARY",
+							message: "fault_boundary exit without matching enter",
+							offset: baseOffset + opPc
+						};
+					}
 					faultDepth = faultDepth - 1;
 				}
 				pc = pc + 1;
@@ -636,6 +649,10 @@ class BbcReader {
 				if (isU32HighBitSet(code, pc + 1) || isU32HighBitSet(code, pc + 5)) {
 					return {code: "INVALID_CALL_OPERAND", message: "call operand reserved high bit set", offset: baseOffset + pc + 1};
 				}
+				var callFnIdx = readU32LE(code, pc + 1);
+				if ((callKind == BbcWriter.CALL_DIRECT || callKind == BbcWriter.CALL_TAIL) && fnCount >= 0 && (callFnIdx < 0 || callFnIdx >= fnCount)) {
+					return {code: "CALL_FN_INDEX_OUT_OF_RANGE", message: "call fnIdx out of bounds: " + callFnIdx + " (fnCount=" + fnCount + ")", offset: baseOffset + pc + 1};
+				}
 				pc = pc + 9;
 			} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {
 				if (pc + 4 > len) return {code: "TRUNCATED_OPCODE", message: BbcWriter.opcodeName(op) + " count truncated", offset: baseOffset + opPc};
@@ -670,6 +687,13 @@ class BbcReader {
 				};
 			}
 			ji = ji + 1;
+		}
+		if (faultDepth != 0) {
+			return {
+				code: "UNBALANCED_FAULT_BOUNDARY",
+				message: "unclosed fault_boundary enter count: " + faultDepth,
+				offset: baseOffset + len
+			};
 		}
 		return null;
 	}
@@ -878,6 +902,9 @@ class BbcReader {
 			} else if (secId == BbcWriter.SEC_DATA) {
 				dataEntry = entry;
 			} else {
+				if (secId < 0x0100) {
+					return mkErr("UNKNOWN_RESERVED_SECTION_ID", "unknown sectionId in reserved range 0x0000..0x00FF: 0x" + StringTools.hex(secId, 4), ePos);
+				}
 				if ((secFlags & BbcWriter.SEC_FLAG_OPTIONAL) == 0) {
 					return mkErr("UNKNOWN_REQUIRED_SECTION", "unknown required sectionId " + secId, ePos);
 				}
@@ -899,6 +926,9 @@ class BbcReader {
 
 		if (metaEntry == null || poolEntry == null || bodyEntry == null) {
 			return mkErr("MISSING_MANDATORY_SECTION", "META, POOL, and BODY sections are mandatory", 0);
+		}
+		if (((flags & BbcWriter.FLAG_HAS_DEBUG_SMAP) != 0) != (smapEntry != null)) {
+			return mkErr("SMAP_FLAG_MISMATCH", "header FLAG_HAS_DEBUG_SMAP does not match SEC_SMAP presence", 0);
 		}
 
 		var metaBytes = bytes.sub(metaEntry.offset, metaEntry.length);
@@ -961,6 +991,9 @@ class BbcReader {
 				return mkErr("POOL_TRUNCATED", "POOL sig descriptor truncated", poolEntry.offset + pCur);
 			}
 			var sKind = poolBytes.get(pCur);
+			if (sKind < BbcWriter.SIG_TYPE || sKind > BbcWriter.SIG_FN) {
+				return mkErr("POOL_INVALID_SIG_KIND", "POOL sig kind must be SIG_TYPE(1)..SIG_FN(3), got " + sKind, poolEntry.offset + pCur);
+			}
 			var sNameIdx = readU32LE(poolBytes, pCur + 1);
 			var sDetailIdx = readU32LE(poolBytes, pCur + 5);
 			var nameHigh = isU32HighBitSet(poolBytes, pCur + 1);
@@ -1017,6 +1050,16 @@ class BbcReader {
 			var isPubByte = metaBytes.get(mCur + 11);
 			if (declOrder < 0 || isU32HighBitSet(metaBytes, mCur)) {
 				return mkErr("META_BAD_DECL_ORDER", "META declOrder out of range (bit 31 set)", metaEntry.offset + mCur);
+			}
+			if (declKind < BbcWriter.DK_FN || declKind > BbcWriter.DK_LET) {
+				return mkErr("META_INVALID_DECL_KIND", "META declKind must be DK_FN(1)..DK_LET(21), got " + declKind, metaEntry.offset + mCur + 4);
+			}
+			var validCapMask = BbcWriter.CAP_EXTERN | BbcWriter.CAP_PURE_HOST | BbcWriter.CAP_WRITES | BbcWriter.CAP_SENDABLE | BbcWriter.CAP_SEALED | BbcWriter.CAP_ASYNC;
+			if ((capFlags & ~validCapMask) != 0) {
+				return mkErr("META_RESERVED_CAP_FLAG", "META capFlags has reserved bits set: 0x" + StringTools.hex(capFlags, 4), metaEntry.offset + mCur + 9);
+			}
+			if (isPubByte > 1) {
+				return mkErr("META_INVALID_IS_PUB", "META isPub byte must be 0 or 1, got " + isPubByte, metaEntry.offset + mCur + 11);
 			}
 			mCur = mCur + 12;
 			if (namePoolIdx < 0 || nameIdxHigh || namePoolIdx >= poolStrings.length) {
@@ -1301,10 +1344,31 @@ class BbcReader {
 			if (smapRem % 13 != 0 || Std.int(smapRem / 13) != smapEntryCount) {
 				return mkErr("SMAP_BAD_SIZE", "SMAP entry array length mismatch", smapEntry.offset + sCur);
 			}
+			var si = 0;
+			while (si < smapEntryCount) {
+				var seOff = sCur + si * 13;
+				var seKind = smapBytes.get(seOff);
+				if (seKind != BbcWriter.SMAP_DECL && seKind != BbcWriter.SMAP_STMT) {
+					return mkErr("SMAP_INVALID_ENTRY", "SMAP entry kind must be SMAP_DECL(1) or SMAP_STMT(2), got " + seKind, smapEntry.offset + seOff);
+				}
+				if (isU32HighBitSet(smapBytes, seOff + 1)) {
+					return mkErr("SMAP_INVALID_ENTRY", "SMAP entry itemIdx has reserved bit 31 set", smapEntry.offset + seOff + 1);
+				}
+				var seLine = readU32LE(smapBytes, seOff + 5);
+				var seCol = readU32LE(smapBytes, seOff + 9);
+				if (isU32HighBitSet(smapBytes, seOff + 5) || seLine < 1) {
+					return mkErr("SMAP_INVALID_ENTRY", "SMAP entry line must be >= 1, got " + seLine, smapEntry.offset + seOff + 5);
+				}
+				if (isU32HighBitSet(smapBytes, seOff + 9) || seCol < 1) {
+					return mkErr("SMAP_INVALID_ENTRY", "SMAP entry col must be >= 1, got " + seCol, smapEntry.offset + seOff + 9);
+				}
+				si = si + 1;
+			}
 		}
 
 		// 6b. Decode and validate optional DATA (0x0005)
 		var dataTableCount = 0;
+		var dataTablePayloads = new Map<String, Bytes>();
 		if (dataEntry != null) {
 			var dataBytes = bytes.sub(dataEntry.offset, dataEntry.length);
 			var dCur = 0;
@@ -1337,6 +1401,9 @@ class BbcReader {
 				var dtName = dataBytes.getString(dCur, nLen);
 				if (isForbiddenIdentifier(dtName)) {
 					return mkErr("FORBIDDEN_IDENTIFIER", "forbidden prototype-pollution identifier in DATA table name: " + dtName, dataEntry.offset + dCur);
+				}
+				if (dataTablePayloads.exists(dtName)) {
+					return mkErr("DATA_DUPLICATE_TABLE", "duplicate DATA table name: " + dtName, dataEntry.offset + dCur);
 				}
 				dCur = dCur + nLen;
 				if (dCur + 9 > dataBytes.length) {
@@ -1381,6 +1448,7 @@ class BbcReader {
 						dp = dp + elemLen;
 					}
 				}
+				dataTablePayloads.set(dtName, dataBytes.sub(dCur, dPayloadLen));
 				dCur = dCur + dPayloadLen;
 				ti = ti + 1;
 			}
@@ -1388,6 +1456,20 @@ class BbcReader {
 				return mkErr("DATA_TRAILING", "unexpected trailing bytes in DATA", dataEntry.offset + dCur);
 			}
 			dataTableCount = tblCount;
+		}
+
+		var ddi = 0;
+		while (ddi < exportedDataDigests.length) {
+			var dd = exportedDataDigests[ddi];
+			var tablePayload = dataTablePayloads.get(dd.name);
+			if (tablePayload == null) {
+				return mkErr("DATA_DIGEST_MISSING_TABLE", "META exported data digest references missing DATA table: " + dd.name, metaEntry.offset);
+			}
+			var actualDigest = BbcWriter.sha256Prefix16Hex([tablePayload]);
+			if (actualDigest != dd.digest) {
+				return mkErr("DATA_DIGEST_MISMATCH", "DATA table digest mismatch for " + dd.name + ": expected " + dd.digest + ", got " + actualDigest, dataEntry != null ? dataEntry.offset : metaEntry.offset);
+			}
+			ddi = ddi + 1;
 		}
 
 		// 7. Compute incremental SHA-256 hashes (first 16 bytes / 32 hex chars).

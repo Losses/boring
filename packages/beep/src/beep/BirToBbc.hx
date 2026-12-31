@@ -111,6 +111,7 @@ private typedef BbFlowResumeSite = {
  *
  * Pure Boring: zero raw AST bypass, zero VM execution imports.
  */
+@:allow(beep.BirToBbcAssertTest)
 class BirToBbc {
 	public static function emit(
 		prog:IrProgram,
@@ -211,6 +212,7 @@ class BirToBbc {
 	var metaDecls:Array<BbMetaDecl>;
 	var bodyConsts:Array<BbcBodyConst>;
 	var bodyConstMap:HashMap<String, Int>;
+	var bodyBytesBuckets:HashMap<Int, Array<Int>>;
 	var fnBodies:Array<BbFnBody>;
 	var smapEntries:Array<BbSmapEntry>;
 	var smapStmtCounter:Int;
@@ -274,6 +276,7 @@ class BirToBbc {
 		this.metaDecls = [];
 		this.bodyConsts = [];
 		this.bodyConstMap = new HashMap<String, Int>();
+		this.bodyBytesBuckets = new HashMap<Int, Array<Int>>();
 		this.fnBodies = [];
 		this.smapEntries = [];
 		this.smapStmtCounter = 0;
@@ -401,24 +404,62 @@ class BirToBbc {
 		return idx;
 	}
 
+	static function hashBytesFnv1a(b:Bytes):Int {
+		var h:Int = -2128831035; // 0x811c9dc5
+		var i = 0;
+		while (i < b.length) {
+			h = h ^ (b.get(i) & 0xFF);
+			h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) | 0;
+			i = i + 1;
+		}
+		return h;
+	}
+
+	static function bytesEqual(a:Bytes, b:Bytes):Bool {
+		if (a.length != b.length) return false;
+		var i = 0;
+		while (i < a.length) {
+			if (a.get(i) != b.get(i)) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
 	function internBodyBytes(b:Bytes):Int {
+		var h = hashBytesFnv1a(b);
+		var bucket = bodyBytesBuckets.get(h);
+		if (bucket != null) {
+			var bi = 0;
+			while (bi < bucket.length) {
+				var existingIdx = bucket[bi];
+				if (bytesEqual(bodyConsts[existingIdx].data, b)) {
+					return existingIdx;
+				}
+				bi = bi + 1;
+			}
+		}
 		var idx = bodyConsts.length;
 		bodyConsts.push({
 			kind: BbcWriter.CONST_BYTES,
 			data: b
 		});
+		if (bucket == null) {
+			bodyBytesBuckets.set(h, [idx]);
+		} else {
+			bucket.push(idx);
+		}
 		return idx;
 	}
 
 	function recordSmap(kind:Int, itemIdx:Int, span:IrSpan):Void {
-		if (includeSmap) {
-			smapEntries.push({
-				kind: kind,
-				itemIdx: itemIdx,
-				line: span.line >= 1 ? span.line : 1,
-				col: span.col >= 1 ? span.col : 1
-			});
-		}
+		if (!includeSmap) return;
+		if (span == null || span.line < 1 || span.col < 1) return;
+		smapEntries.push({
+			kind: kind,
+			itemIdx: itemIdx,
+			line: span.line,
+			col: span.col
+		});
 	}
 
 	function exprMutatesLocalArray(e:Null<IrExpr>, varId:Int):Bool {
@@ -645,7 +686,7 @@ class BirToBbc {
 		}
 
 		var smapPath = smapFiles.length > 0 ? smapFiles.join("|") : "";
-		return Ok(assembleContainer(moduleNameIdx, smapPath));
+		return assembleContainer(moduleNameIdx, smapPath);
 	}
 
 	function emitModuleDecls(mod:IrModule):Void {
@@ -3871,7 +3912,7 @@ class BirToBbc {
 		return buf.getBytes();
 	}
 
-	function assembleContainer(moduleNameIdx:Int, smapFile:String):BbcEmitResult {
+	function assembleContainer(moduleNameIdx:Int, smapFile:String):Result<BbcEmitResult, BirToBbcError> {
 		// Encode META (0x0001)
 		var metaBuf = new BytesBuffer();
 		BbcWriter.writeU32LE(metaBuf, moduleNameIdx);
@@ -3910,13 +3951,19 @@ class BirToBbc {
 			}
 			i = i + 1;
 		}
-		BbcWriter.writeMetaTrailer(
+		switch (BbcWriter.writeMetaTrailer(
 			metaBuf,
 			BbcWriter.computeCompilerSemanticsDigest(compilerSemanticsVersion),
 			BbcWriter.computeTypeVmConfigDigest(typeVmMaxRecursionDepth, typeVmMaxFuel, typeVmMaxCacheEntries, typeVmMaxKeyLength),
 			typeFnEntries,
 			dataDigestEntries
-		);
+		)) {
+			case Ok(_):
+			case Err(msg):
+				setError("META_TRAILER_FAILED", msg, {fileIdx: 0, start: 0, end: 0, line: 1, col: 1});
+				var err:BirToBbcError = emitErr != null ? emitErr : {code: "META_TRAILER_FAILED", message: msg, line: 1, col: 1};
+				return Err(err);
+		}
 		var metaBytes = metaBuf.getBytes();
 
 		// Encode POOL (0x0002)
@@ -3975,7 +4022,8 @@ class BirToBbc {
 		if (untrustedPlugin) {
 			headerFlags = headerFlags | BbcWriter.FLAG_UNTRUSTED_PLUGIN;
 		}
-		if (includeSmap) {
+		var emitSmap = includeSmap && smapEntries.length > 0;
+		if (emitSmap) {
 			headerFlags = headerFlags | BbcWriter.FLAG_HAS_DEBUG_SMAP;
 			var smapBuf = new BytesBuffer();
 			var fBytes = Bytes.ofString(smapFile);
@@ -4056,7 +4104,7 @@ class BirToBbc {
 		var bodyHash = BbcWriter.sha256Prefix16Hex([bodyBytes]);
 		var contentHash = BbcWriter.sha256Prefix16Hex([metaBytes, poolBytes, bodyBytes]);
 
-		return {
+		return Ok({
 			bytes: out.getBytes(),
 			signatureHash: signatureHash,
 			bodyHash: bodyHash,
@@ -4066,8 +4114,8 @@ class BirToBbc {
 			poolStringCount: poolStrings.length,
 			bodyConstCount: bodyConsts.length,
 			smapEntryCount: smapEntries.length,
-			hasSmap: includeSmap
-		};
+			hasSmap: emitSmap
+		});
 	}
 
 	static function cbByte(code:BbCodeBuf, b:Int):Void {
@@ -4082,11 +4130,16 @@ class BirToBbc {
 	}
 
 	static function cbF32LE(code:BbCodeBuf, v:Float):Void {
-		var bits = FPHelper.floatToI32(v);
+		var bits = Math.isNaN(v) ? 0x7FC00000 : FPHelper.floatToI32(v);
 		cbU32LE(code, bits);
 	}
 
 	static function cbF64LE(code:BbCodeBuf, v:Float):Void {
+		if (Math.isNaN(v)) {
+			cbU32LE(code, 0x00000000);
+			cbU32LE(code, 0x7FF80000);
+			return;
+		}
 		var i64 = FPHelper.doubleToI64(v);
 		cbU32LE(code, i64.low);
 		cbU32LE(code, i64.high);

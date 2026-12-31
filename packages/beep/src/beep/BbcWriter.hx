@@ -84,6 +84,7 @@ class BbcWriter {
 	public static inline var CAP_WRITES:Int = 0x0004;
 	public static inline var CAP_SENDABLE:Int = 0x0008;
 	public static inline var CAP_SEALED:Int = 0x0010;
+	public static inline var CAP_ASYNC:Int = 0x0020;
 
 	// Declaration kind tags (META)
 	public static inline var DK_FN:Int = 1;
@@ -386,11 +387,28 @@ class BbcWriter {
 		typeFns:Array<BbcMetaTypeFnEntry>,
 		dataDigests:Array<BbcMetaDataDigestEntry>
 	):Result<Bool, String> {
+		if (compilerSemDigest.length != DIGEST_BYTES) {
+			return Err("META_DIGEST_LENGTH_MISMATCH: compilerSemDigest length=" + Std.string(compilerSemDigest.length) + " expected=" + Std.string(DIGEST_BYTES));
+		}
+		if (typeVmCfgDigest.length != DIGEST_BYTES) {
+			return Err("META_DIGEST_LENGTH_MISMATCH: typeVmCfgDigest length=" + Std.string(typeVmCfgDigest.length) + " expected=" + Std.string(DIGEST_BYTES));
+		}
 		var i = 0;
 		while (i < typeFns.length) {
 			var tf = typeFns[i];
+			if (tf.irDigest.length != DIGEST_BYTES) {
+				return Err("META_TYPE_FN_DIGEST_LENGTH_MISMATCH: index=" + Std.string(i) + " length=" + Std.string(tf.irDigest.length) + " expected=" + Std.string(DIGEST_BYTES));
+			}
 			if (tf.paramCount < 0 || tf.paramCount > 0xFFFF) {
 				return Err("META_TYPE_FN_PARAM_COUNT_OVERFLOW: paramCount=" + Std.string(tf.paramCount) + " exceeds 0xFFFF");
+			}
+			i = i + 1;
+		}
+		i = 0;
+		while (i < dataDigests.length) {
+			var dd = dataDigests[i];
+			if (dd.digest.length != DIGEST_BYTES) {
+				return Err("META_DATA_DIGEST_LENGTH_MISMATCH: index=" + Std.string(i) + " length=" + Std.string(dd.digest.length) + " expected=" + Std.string(DIGEST_BYTES));
 			}
 			i = i + 1;
 		}

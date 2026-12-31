@@ -161,8 +161,8 @@ class VmPluginSandboxTest {
 		if (bbcA == null || bbcB == null) {
 			return;
 		}
-		writeU16LE(bbcA, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
-		writeU16LE(bbcB, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbcA, 6, readU16LE(bbcA, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbcB, 6, readU16LE(bbcB, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 
 		var cfgA = VmPlugin.defaultConfig(true, 50000, 8);
 		cfgA.sipKey = makeKey(0x11);
@@ -234,7 +234,7 @@ class VmPluginSandboxTest {
 		if (bbc == null) {
 			return;
 		}
-		writeU16LE(bbc, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbc, 6, readU16LE(bbc, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 
 		var allowedCalled = 0;
 		var deniedCalled = 0;
@@ -373,12 +373,12 @@ class VmPluginSandboxTest {
 		BbcWriter.writeU32LE(poolBuf, 2);
 		var poolBytes = poolBuf.getBytes();
 
-		// META: moduleNameIdx=0, declCount=1, declOrder=0, kind=0 (fn), nameIdx=1, capFlags, isPub=1
+		// META: moduleNameIdx=0, declCount=1, declOrder=0, kind=1 (DK_FN), nameIdx=1, capFlags, isPub=1
 		var metaBuf = new haxe.io.BytesBuffer();
 		BbcWriter.writeU32LE(metaBuf, 0);
 		BbcWriter.writeU32LE(metaBuf, 1);
 		BbcWriter.writeU32LE(metaBuf, 0);
-		metaBuf.addByte(0);
+		metaBuf.addByte(BbcWriter.DK_FN);
 		BbcWriter.writeU32LE(metaBuf, 1);
 		BbcWriter.writeU16LE(metaBuf, declCapFlags);
 		metaBuf.addByte(1);
@@ -451,7 +451,7 @@ class VmPluginSandboxTest {
 		if (bbcB == null) {
 			return;
 		}
-		writeU16LE(bbcB, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbcB, 6, readU16LE(bbcB, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 		var sibling = switch (VmPlugin.loadFromBbc(bbcB, VmPlugin.defaultConfig(true, 10000, 4), null, 20)) {
 			case Ok(s): s;
 			case Err(e):
@@ -513,7 +513,7 @@ class VmPluginSandboxTest {
 		if (fuelBbc == null) {
 			return;
 		}
-		writeU16LE(fuelBbc, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(fuelBbc, 6, readU16LE(fuelBbc, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 		var fuelInst = switch (VmPlugin.loadFromBbc(fuelBbc, VmPlugin.defaultConfig(true, 40, 4), null, 22)) {
 			case Ok(i): i;
 			case Err(e):
@@ -653,7 +653,7 @@ class VmPluginSandboxTest {
 
 		// 1. CAP_PURE_HOST rejected when header flag 0x0002 is set (even if cfg.untrusted == false)
 		var flagPureHost = copyBytes(baseBbc);
-		writeU16LE(flagPureHost, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(flagPureHost, 6, readU16LE(flagPureHost, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 		var metaOff = findSectionOffset(flagPureHost, BbcWriter.SEC_META);
 		check(metaOff >= 0, "META section found");
 		if (metaOff >= 0) {
@@ -691,7 +691,7 @@ class VmPluginSandboxTest {
 		BbcWriter.writeU32LE(metaBuf, 0);
 		BbcWriter.writeU32LE(metaBuf, 1);
 		BbcWriter.writeU32LE(metaBuf, 0);
-		metaBuf.addByte(0);
+		metaBuf.addByte(BbcWriter.DK_FN);
 		BbcWriter.writeU32LE(metaBuf, 1);
 		BbcWriter.writeU16LE(metaBuf, 0);
 		metaBuf.addByte(1);
@@ -827,7 +827,7 @@ class VmPluginSandboxTest {
 		if (bbc == null) {
 			return;
 		}
-		writeU16LE(bbc, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbc, 6, readU16LE(bbc, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 		var inst = switch (VmPlugin.loadFromBbc(bbc, VmPlugin.defaultConfig(true, 10000, 4), null, 61)) {
 			case Ok(i): i;
 			case Err(e):
@@ -912,8 +912,8 @@ class VmPluginSandboxTest {
 		if (bbcA == null || bbcB == null) {
 			return;
 		}
-		writeU16LE(bbcA, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
-		writeU16LE(bbcB, 6, BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbcA, 6, readU16LE(bbcA, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
+		writeU16LE(bbcB, 6, readU16LE(bbcB, 6) | BbcWriter.FLAG_UNTRUSTED_PLUGIN);
 
 		var cfgA = VmPlugin.defaultConfig(true, 1000000, 1);
 		cfgA.memConfig.pageSize = VmMemory.MIN_PAGE_SIZE;
