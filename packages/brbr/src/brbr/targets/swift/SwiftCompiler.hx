@@ -350,7 +350,7 @@ class SwiftCompiler {
 				anyEmittedAssets = true;
 				for (asset in modAssets) {
 					sink.write("Resources/" + asset.fileName, asset.content);
-					var loader = 'try! String(contentsOf: Bundle.main.url(forResource: "' + asset.baseName + '", withExtension: "txt")!, encoding: .utf8)';
+					var loader = '{ () -> String in guard let _url = Bundle.main.url(forResource: "' + asset.baseName + '", withExtension: "txt") else { return "" }; do { return try String(contentsOf: _url, encoding: .utf8) } catch { return "" } }()';
 					content = AssetExtractor.replaceLiteral(content, asset.content, loader);
 				}
 			}

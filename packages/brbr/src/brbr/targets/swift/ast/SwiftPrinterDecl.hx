@@ -23,9 +23,6 @@ class SwiftPrinterDecl {
 			"Utf16Offset",
 			"FsError",
 			"BoringUStringFault",
-			"WireField",
-			"BoundsEm",
-			"GlyphMetrics",
 			"WireValue",
 			"AnyHashable",
 			"Bool",
@@ -342,7 +339,7 @@ class SwiftPrinterDecl {
 		if (addRefEquatable) {
 			inherit.push("Equatable");
 		}
-		if (decl.isValueType && (decl.name == "WireField" || decl.name == "BoundsEm" || decl.name == "GlyphMetrics" || (decl.superType == null && decl.typeParams.length == 0 && isEquatableDecl(decl.name)))) {
+		if (decl.isValueType && decl.superType == null && decl.typeParams.length == 0 && isEquatableDecl(decl.name)) {
 			inherit.push("Equatable");
 		}
 		var hasDescription = false;

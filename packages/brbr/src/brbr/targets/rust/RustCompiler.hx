@@ -632,14 +632,14 @@ path = "' + tmRel + '.rs"
 			libLines.push("    pub fn array_splice<T>(a: &mut Vec<T>, pos: i32, len: i32) -> Vec<T> { let l = a.len() as i32; let p = if pos < 0 { (l + pos).clamp(0, l) } else { pos.clamp(0, l) } as usize; let k = if len < 0 { 0 } else { len.min(l - p as i32) } as usize; a.drain(p..(p + k)).collect() }");
 			libLines.push("    #[derive(Clone, Copy)] struct StrMeta { ptr: usize, len: usize, head: [u8; 16], mid: [u8; 16], tail: [u8; 16], is_ascii: bool, utf16_len: usize, last_byte: usize, last_u16: usize }");
 			libLines.push("    thread_local! { static STR_CACHE: std::cell::Cell<[Option<StrMeta>; 4]> = const { std::cell::Cell::new([None; 4]) }; static STR_CACHE_NEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }");
-			libLines.push("    #[inline] fn str_sig_matches(m: &StrMeta, s: &str) -> bool { let b = s.as_bytes(); let n = b.len(); let mid = n / 2; m.ptr == s.as_ptr() as usize && m.len == n && n >= 256 && &b[..16] == &m.head && &b[mid - 8..mid + 8] == &m.mid && &b[n - 16..] == &m.tail }");
+			libLines.push("    #[inline] fn str_sig_matches(m: &StrMeta, s: &str) -> bool { let b = s.as_bytes(); let n = b.len(); if n < 256 || m.ptr != s.as_ptr() as usize || m.len != n { return false; } let mid = n / 2; matches!((b.get(..16), b.get(mid - 8..mid + 8), b.get(n - 16..)), (Some(h), Some(md), Some(t)) if h == &m.head[..] && md == &m.mid[..] && t == &m.tail[..]) }");
 			libLines.push("    fn str_cache_update(m: StrMeta) { STR_CACHE.with(|c| { let mut slots = c.get(); for slot in slots.iter_mut() { if let Some(cur) = slot { if cur.ptr == m.ptr && cur.len == m.len { *slot = Some(m); c.set(slots); return; } } } let idx = STR_CACHE_NEXT.with(|n| { let i = n.get(); n.set((i + 1) & 3); i }); slots[idx] = Some(m); c.set(slots); }); }");
-			libLines.push("    fn str_meta_get(s: &str) -> StrMeta { let b = s.as_bytes(); let n = b.len(); if let Some(m) = STR_CACHE.with(|c| { let slots = c.get(); slots.into_iter().flatten().find(|m| str_sig_matches(m, s)) }) { return m; } let is_ascii = s.is_ascii(); let utf16_len = if is_ascii { n } else { s.encode_utf16().count() }; let mid = n / 2; let mut head = [0u8; 16]; head.copy_from_slice(&b[..16]); let mut mid_b = [0u8; 16]; mid_b.copy_from_slice(&b[mid - 8..mid + 8]); let mut tail = [0u8; 16]; tail.copy_from_slice(&b[n - 16..]); let m = StrMeta { ptr: s.as_ptr() as usize, len: n, head, mid: mid_b, tail, is_ascii, utf16_len, last_byte: 0, last_u16: 0 }; str_cache_update(m); m }");
+			libLines.push("    fn str_meta_get(s: &str) -> StrMeta { let b = s.as_bytes(); let n = b.len(); if n < 256 { let is_ascii = s.is_ascii(); let utf16_len = if is_ascii { n } else { s.encode_utf16().count() }; return StrMeta { ptr: s.as_ptr() as usize, len: n, head: [0u8; 16], mid: [0u8; 16], tail: [0u8; 16], is_ascii, utf16_len, last_byte: 0, last_u16: 0 }; } if let Some(m) = STR_CACHE.with(|c| { let slots = c.get(); slots.into_iter().flatten().find(|m| str_sig_matches(m, s)) }) { return m; } let is_ascii = s.is_ascii(); let utf16_len = if is_ascii { n } else { s.encode_utf16().count() }; let mid = n / 2; let mut head = [0u8; 16]; if let Some(sl) = b.get(..16) { head.copy_from_slice(sl); } let mut mid_b = [0u8; 16]; if let Some(sl) = b.get(mid - 8..mid + 8) { mid_b.copy_from_slice(sl); } let mut tail = [0u8; 16]; if let Some(sl) = b.get(n - 16..) { tail.copy_from_slice(sl); } let m = StrMeta { ptr: s.as_ptr() as usize, len: n, head, mid: mid_b, tail, is_ascii, utf16_len, last_byte: 0, last_u16: 0 }; str_cache_update(m); m }");
 			libLines.push("    #[inline] pub fn str_utf16_len(s: &str) -> i32 { if s.len() >= 256 { return str_meta_get(s).utf16_len as i32; } if s.is_ascii() { s.len() as i32 } else { s.encode_utf16().count() as i32 } }");
 			libLines.push("    #[inline] fn str_is_ascii_fast(s: &str) -> bool { if s.len() >= 256 { str_meta_get(s).is_ascii } else { s.is_ascii() } }");
 			libLines.push("    pub fn str_char_at(s: &str, i: i32) -> String { str_char_at_view(s, i).to_string() }");
 			libLines.push("    pub fn str_char_at_view<'a>(s: &'a str, i: i32) -> &'a str { if i < 0 { return \"\"; } if str_is_ascii_fast(s) { let p = i as usize; return match s.get(p..p.saturating_add(1)) { Some(v) => v, None => \"\" }; } if i == 0 { return match s.chars().next() { Some(c) => match s.get(..c.len_utf8()) { Some(v) => v, None => \"\" }, None => \"\" }; } let target = i as usize; let mut u = 0usize; for (bi, ch) in s.char_indices() { let w = ch.len_utf16(); if u == target { return match s.get(bi..bi + ch.len_utf8()) { Some(v) => v, None => \"\" }; } if target < u + w { return \"\"; } u += w; } \"\" }");
-			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { return -1; } let idx = i as usize; if s.len() >= 256 { let mut m = str_meta_get(s); if m.is_ascii { return match s.as_bytes().get(idx) { Some(&b) => b as i32, None => -1 }; } if idx >= m.utf16_len { return -1; } let (bi, mut u) = if idx >= m.last_u16 { (m.last_byte, m.last_u16) } else { (0usize, 0usize) }; for (rel, ch) in s[bi..].char_indices() { let w = ch.len_utf16(); if idx < u + w { m.last_byte = bi + rel; m.last_u16 = u; str_cache_update(m); let mut buf = [0u16; 2]; let enc = ch.encode_utf16(&mut buf); return enc[idx - u] as i32; } u += w; } return -1; } if s.is_ascii() { return match s.as_bytes().get(idx) { Some(&b) => b as i32, None => -1 }; } match Utf16Cursor::code_unit_at(s, idx) { Some(u) => u as i32, None => -1 } }");
+			libLines.push("    pub fn str_char_code_at(s: &str, i: i32) -> i32 { if i < 0 { return -1; } let idx = i as usize; if s.len() >= 256 { let mut m = str_meta_get(s); if m.is_ascii { return match s.as_bytes().get(idx) { Some(&b) => b as i32, None => -1 }; } if idx >= m.utf16_len { return -1; } let (bi, mut u) = if idx >= m.last_u16 && m.last_byte <= s.len() && s.is_char_boundary(m.last_byte) { (m.last_byte, m.last_u16) } else { (0usize, 0usize) }; let Some(tail) = s.get(bi..) else { return -1; }; for (rel, ch) in tail.char_indices() { let w = ch.len_utf16(); if idx < u + w { m.last_byte = bi + rel; m.last_u16 = u; str_cache_update(m); let mut buf = [0u16; 2]; let enc = ch.encode_utf16(&mut buf); return enc[idx - u] as i32; } u += w; } return -1; } if s.is_ascii() { return match s.as_bytes().get(idx) { Some(&b) => b as i32, None => -1 }; } match Utf16Cursor::code_unit_at(s, idx) { Some(u) => u as i32, None => -1 } }");
 			libLines.push("    pub fn str_char_code_at_opt(s: &str, i: i32) -> Option<i32> { let c = str_char_code_at(s, i); if c < 0 { None } else { Some(c) } }");
 			libLines.push("    pub enum Utf16View<'a> { Ascii(&'a [u8]), Cached(&'a str), Stack { buf: [u16; 512], len: usize }, Heap(Vec<u16>) }");
 			libLines.push("    impl<'a> Utf16View<'a> {");
@@ -648,7 +648,7 @@ path = "' + tmRel + '.rs"
 			libLines.push("        #[inline] pub fn char_code_at(&self, i: i32) -> i32 { if i < 0 { return -1; } let idx = i as usize; match self { Utf16View::Ascii(b) => match b.get(idx) { Some(&c) => c as i32, None => -1 }, Utf16View::Cached(s) => str_char_code_at(s, i), Utf16View::Stack { buf, len } => if idx < *len { buf[idx] as i32 } else { -1 }, Utf16View::Heap(v) => match v.get(idx) { Some(&c) => c as i32, None => -1 } } }");
 			libLines.push("    }");
 			libLines.push("    pub fn str_from_char_code(code: i32) -> String { if code >= 0xD800 && code <= 0xDFFF { return \"\\u{FFFD}\".to_string(); } match char::from_u32(code.max(0) as u32) { Some(c) => c.to_string(), None => String::new() } }");
-			libLines.push("    pub fn string_buf_add_char(buf: &mut String, code: i32) { thread_local! { static PENDING: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) }; } let c = code as u32; let key = buf as *const String as usize; if (0xD800..=0xDBFF).contains(&c) { PENDING.with(|p| p.set(Some((key, c)))); return; } if (0xDC00..=0xDFFF).contains(&c) { let lead = PENDING.with(|p| { match p.get() { Some((k, l)) if k == key => { p.set(None); Some(l) } _ => None } }); if let Some(l) = lead { let scalar = 0x10000 + (((l - 0xD800) << 10) | (c - 0xDC00)); if let Some(ch) = char::from_u32(scalar) { buf.push(ch); } return; } } if let Some(ch) = char::from_u32(c) { buf.push(ch); } }");
+			libLines.push("    pub fn string_buf_add_char(buf: &mut String, code: i32) { if code < 0 { return; } let c = code as u32; if (0xD800..=0xDFFF).contains(&c) { buf.push(\'\\u{FFFD}\'); return; } if let Some(ch) = char::from_u32(c) { buf.push(ch); } }");
 			libLines.push("    pub fn str_substring(s: &str, a: i32, b: i32) -> String { str_substring_view(s, a, b).to_string() }");
 			libLines.push("    pub fn str_substring_view<'a>(s: &'a str, a: i32, b: i32) -> &'a str { let a0 = a.max(0) as usize; let b0 = b.max(0) as usize; let (s1, e1) = if a0 <= b0 { (a0, b0) } else { (b0, a0) }; if str_is_ascii_fast(s) { let ss = s1.min(s.len()); let ee = e1.min(s.len()); return if ss >= ee { \"\" } else { match s.get(ss..ee) { Some(v) => v, None => \"\" } }; } let mut u = 0usize; let mut start = s.len(); let mut end = s.len(); let mut got_s = false; for (bi, ch) in s.char_indices() { let w = ch.len_utf16(); if !got_s && u >= s1 { start = bi; got_s = true; } if u >= e1 { end = bi; break; } u += w; } if !got_s { return \"\"; } if start >= end { \"\" } else { match s.get(start..end) { Some(v) => v, None => \"\" } } }");
 			libLines.push("    pub fn str_substr(s: &str, pos: i32, len: i32) -> String { if len <= 0 { return String::new(); } let ulen = str_utf16_len(s); let start = if pos < 0 { (ulen + pos).clamp(0, ulen) } else { pos.clamp(0, ulen) }; let end = start.saturating_add(len).min(ulen); str_substring_view(s, start, end).to_string() }");
@@ -676,7 +676,7 @@ path = "' + tmRel + '.rs"
 			libLines.push("    impl BoringOptDisplay for bool { fn boring_opt_fmt(&self) -> String { self.to_string() } }");
 			libLines.push("    pub fn fmt_opt<T: BoringOptDisplay>(opt: &T) -> String { opt.boring_opt_fmt() }");
 			libLines.push("    pub fn fmt_opt_slice<T: std::fmt::Display, S: AsRef<[T]>>(opt: &Option<S>) -> String { match opt { Option::Some(v) => fmt_slice(v.as_ref()), Option::None => \"null\".to_string() } }");
-			libLines.push("    pub fn fmt_map<K: std::fmt::Display, V: std::fmt::Display>(_m: &std::collections::HashMap<K, V>) -> String { \"{}\".to_string() }");
+			libLines.push("    pub fn fmt_map<K: std::fmt::Display, V: std::fmt::Display>(m: &std::collections::HashMap<K, V>) -> String { if m.is_empty() { return \"{}\".to_string(); } let mut pairs: Vec<(String, String)> = m.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(); pairs.sort_by(|a, b| a.0.cmp(&b.0)); let mut out = String::from(\"{\"); for (i, (k, v)) in pairs.iter().enumerate() { if i > 0 { out.push_str(\", \"); } out.push_str(k); out.push_str(\" => \"); out.push_str(v); } out.push(\'}\'); out }");
 			libLines.push("    pub fn string_tools_hex(n: i32, digits: i32) -> String { format!(\"{:0width$X}\", n as u32, width = digits.max(0) as usize) }");
 			libLines.push("    pub fn string_tools_starts_with(s: &str, start: &str) -> bool { s.starts_with(start) }");
 			libLines.push("    pub fn string_tools_ends_with(s: &str, end: &str) -> bool { s.ends_with(end) }");
@@ -818,7 +818,7 @@ path = "' + tmRel + '.rs"
 				rsBb.push("        }");
 				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, fuel.limit as i32, 16);");
 				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, &None) {");
-				rsBb.push("            Ok(_inst) => Err(VmError::new(\"PLUGIN_SESSION_ADAPTER_REQUIRED: VmPluginInstance loaded, host trait adapter required\")),");
+				rsBb.push("            Ok(_inst) => Err(VmError::new(format!(\"PLUGIN_SESSION_ADAPTER_REQUIRED: untyped instantiate_session<{}> is not supported; call the generated instantiate_session_<name> factory method instead\", std::any::type_name::<S>()))),");
 				rsBb.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 				rsBb.push("        }");
 				rsBb.push("    }");
@@ -1149,13 +1149,14 @@ path = "' + tmRel + '.rs"
 				rsBb.push("impl<K, V: std::fmt::Display> RowRecord for EnumRecord<K, V> { fn get_row_field(&self, key: &str) -> String { let target = key.to_lowercase(); for (ek, ev) in self.data.iter() { if ek.to_lowercase() == target { return ev.to_string(); } } String::new() } }");
 				rsBb.push("impl<K, V: Clone> EnumRecord<K, V> {");
 				rsBb.push("    pub fn from_entries(entries: Vec<(String, V)>) -> Self { Self { data: entries, _phantom: std::marker::PhantomData } }");
-				rsBb.push("    pub fn from_keys(keys: Vec<K>, f: std::rc::Rc<std::cell::RefCell<dyn FnMut(K) -> V>>) -> Self where K: Clone + std::fmt::Debug { let mut data = Vec::with_capacity(keys.len()); for k in keys { let v = f.borrow_mut()(k.clone()); data.push((EnumRecord::<(), ()>::name(k), v)); } Self { data, _phantom: std::marker::PhantomData } }");
-				rsBb.push("    pub fn get<E: std::fmt::Debug>(rec: EnumRecord<K, V>, key: E) -> V where V: Default { let k = format!(\"{:?}\", key).to_lowercase(); for (ek, ev) in rec.data.iter() { if ek.to_lowercase() == k { return ev.clone(); } } V::default() }");
+				rsBb.push("    pub fn from_keys(keys: Vec<K>, f: std::rc::Rc<std::cell::RefCell<dyn FnMut(K) -> V>>) -> Self where K: Clone + std::fmt::Display { let mut data = Vec::with_capacity(keys.len()); for k in keys { let v = f.borrow_mut()(k.clone()); data.push((EnumRecord::<(), ()>::name(k), v)); } Self { data, _phantom: std::marker::PhantomData } }");
+				rsBb.push("    pub fn try_get<E: std::fmt::Display>(rec: &EnumRecord<K, V>, key: &E) -> Option<V> { let exact = key.to_string(); for (ek, ev) in rec.data.iter() { if ek == &exact { return Some(ev.clone()); } } let lower = exact.to_lowercase(); for (ek, ev) in rec.data.iter() { if ek.to_lowercase() == lower { return Some(ev.clone()); } } None }");
+				rsBb.push("    pub fn get<E: std::fmt::Display>(rec: EnumRecord<K, V>, key: E) -> V where V: Default { Self::try_get(&rec, &key).unwrap_or_default() }");
 				rsBb.push("    pub fn keys(rec: EnumRecord<K, V>) -> Vec<String> { rec.data.into_iter().map(|(k, _)| k).collect() }");
 				rsBb.push("}");
 				rsBb.push("impl EnumRecord<(), ()> {");
 				rsBb.push("    pub fn cases<E: Enum>() -> Vec<E> { E::cases() }");
-				rsBb.push("    pub fn name<E: std::fmt::Debug>(e: E) -> String { format!(\"{:?}\", e).to_lowercase() }");
+				rsBb.push("    pub fn name<E: std::fmt::Display>(e: E) -> String { e.to_string() }");
 				rsBb.push("    pub fn from_name<E: Enum>(s: String) -> Option<E> { E::from_name(&s) }");
 				rsBb.push("    pub fn get_row<R: RowRecord, E: std::fmt::Display>(rec: R, key: &E) -> String { rec.get_row_field(&key.to_string()) }");
 				rsBb.push("    pub fn fmt_cell<X: std::fmt::Display>(x: X) -> String { x.to_string() }");
@@ -1200,11 +1201,15 @@ path = "' + tmRel + '.rs"
 				rsBb.push("}");
 			}
 			if (needHtml) {
-				rsBb.push("#[derive(Clone, Debug, PartialEq, Default)] pub struct Html { pub tag: String, pub text: String }");
+				rsBb.push("#[derive(Clone, Default)] pub struct Html { pub tag: String, pub text: String, pub on_pick: Option<std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>> }");
+				rsBb.push("impl std::fmt::Debug for Html { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct(\"Html\").field(\"tag\", &self.tag).field(\"text\", &self.text).field(\"has_on_pick\", &self.on_pick.is_some()).finish() } }");
+				rsBb.push("impl PartialEq for Html { fn eq(&self, other: &Self) -> bool { self.tag == other.tag && self.text == other.text } }");
 				rsBb.push("impl Html {");
-				rsBb.push("    pub fn option(value: String, label: String) -> Self { Self { tag: \"option\".to_string(), text: format!(\"<option value=\\\"{}\\\">{}</option>\", value, label) } }");
-				rsBb.push("    pub fn select(value: String, options: Vec<Html>, _on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { let inner: String = options.iter().map(|o| o.text.as_str()).collect(); Self { tag: \"select\".to_string(), text: format!(\"<select value=\\\"{}\\\">{}</select>\", value, inner) } }");
-				rsBb.push("    pub fn select_opt(value: String, placeholder: String, options: Vec<Html>, _on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { let inner: String = options.iter().map(|o| o.text.as_str()).collect(); Self { tag: \"select\".to_string(), text: format!(\"<select value=\\\"{}\\\" placeholder=\\\"{}\\\">{}</select>\", value, placeholder, inner) } }");
+				rsBb.push("    pub fn escape_html(s: &str) -> String { let mut out = String::with_capacity(s.len()); for c in s.chars() { match c { '&' => out.push_str(\"&amp;\"), '<' => out.push_str(\"&lt;\"), '>' => out.push_str(\"&gt;\"), '\"' => out.push_str(\"&quot;\"), '\\'' => out.push_str(\"&#39;\"), _ => out.push(c) } } out }");
+				rsBb.push("    pub fn option(value: String, label: String) -> Self { Self { tag: \"option\".to_string(), text: format!(\"<option value=\\\"{}\\\">{}</option>\", Self::escape_html(&value), Self::escape_html(&label)), on_pick: None } }");
+				rsBb.push("    pub fn select(value: String, options: Vec<Html>, on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { let inner: String = options.iter().map(|o| o.text.as_str()).collect(); Self { tag: \"select\".to_string(), text: format!(\"<select value=\\\"{}\\\">{}</select>\", Self::escape_html(&value), inner), on_pick: Some(on_pick) } }");
+				rsBb.push("    pub fn select_opt(value: String, placeholder: String, options: Vec<Html>, on_pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> ()>>) -> Self { let inner: String = options.iter().map(|o| o.text.as_str()).collect(); Self { tag: \"select\".to_string(), text: format!(\"<select value=\\\"{}\\\" placeholder=\\\"{}\\\">{}</select>\", Self::escape_html(&value), Self::escape_html(&placeholder), inner), on_pick: Some(on_pick) } }");
+				rsBb.push("    pub fn pick(&self, value: String) { if let Some(cb) = &self.on_pick { (cb.borrow_mut())(value); } }");
 				rsBb.push("}");
 			}
 			sink.write("src/beep_builtins.rs", rsBb.join("\n") + "\n");
@@ -1604,16 +1609,7 @@ path = "' + tmRel + '.rs"
 					addUnique(emitted, "sha256");
 				case "haxe.io.FPHelper":
 					writeUStringShim(sink, emitted);
-					var fpSrc = RustRuntime.FP_HELPER_SOURCE;
-					if (isF32) {
-						fpSrc = StringTools.replace(fpSrc, "pub fn float_to_i32(v: f64) -> i32 {\n        (v as f32).to_bits() as i32", "pub fn float_to_i32(v: f32) -> i32 {\n        v.to_bits() as i32");
-						fpSrc = StringTools.replace(fpSrc, "pub fn i32_to_float(v: i32) -> f64 {\n        f32::from_bits(v as u32) as f64", "pub fn i32_to_float(v: i32) -> f32 {\n        f32::from_bits(v as u32)");
-						fpSrc = StringTools.replace(fpSrc, "pub fn i64_to_double(low: u32, high: u32) -> f64 {", "pub fn i64_to_double(low: u32, high: u32) -> f32 {");
-						fpSrc = StringTools.replace(fpSrc, "f64::from_bits(bits)\n    }\n\n    pub fn double_to_i64(v: f64) -> i64 {", "f64::from_bits(bits) as f32\n    }\n\n    pub fn double_to_i64(v: f32) -> i64 {");
-						fpSrc = StringTools.replace(fpSrc, "v.to_bits() as i64", "(v as f64).to_bits() as i64");
-						fpSrc = StringTools.replace(fpSrc, "Self::double_to_i64(v as f64)", "Self::double_to_i64(v)");
-					}
-					sink.write("src/runtime/fp_helper.rs", wrapShim(fpSrc));
+					sink.write("src/runtime/fp_helper.rs", wrapShim(RustRuntime.fpHelperSource(isF32)));
 					addUnique(emitted, "fp_helper");
 				case "std.Console":
 					writeUStringShim(sink, emitted);

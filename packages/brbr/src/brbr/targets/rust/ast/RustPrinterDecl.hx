@@ -831,10 +831,6 @@ class RustPrinterDecl {
 		var tpStr = RustPrinterType.printTypeParams(effectiveTypeParams);
 		var paramParts:Array<String> = [];
 		for (p in fn.params) {
-			if (fn.name == "forward_haxe_class_paths" && p.name == "seen") {
-				paramParts.push("mut seen: &mut Vec<String>");
-				continue;
-			}
 			var isSelfReceiver = !fn.isStatic && p.name == "self" && switch (p.ty) {
 				case TTyExt(RTRef(_, _, TTyNamed(_, "Self", _))): true;
 				case _: false;
@@ -1401,20 +1397,24 @@ class RustPrinterDecl {
 				w.writeln("vec![" + listParts.join(", ") + "]");
 				w.dedent();
 				w.writeln("}");
-				w.newline();
-				w.writeln("pub fn __create_enum(name: String) -> Option<Self> {");
-				w.indent();
-				w.writeln("match name.as_str() {");
-				w.indent();
-				for (v in edecl.variants) {
-					w.writeln("\"" + v.name + "\" => Some(" + edecl.name + "::" + v.name + "),");
-				}
-				w.writeln("_ => None,");
-				w.dedent();
-				w.writeln("}");
-				w.dedent();
-				w.writeln("}");
 			}
+			w.newline();
+			w.writeln("pub fn __create_enum(name: String) -> Option<Self> {");
+			w.indent();
+			w.writeln("match name.as_str() {");
+			w.indent();
+			for (v in edecl.variants) {
+				if (v.fields.length == 0) {
+					w.writeln("\"" + v.name + "\" => Some(" + edecl.name + "::" + v.name + "),");
+				} else {
+					w.writeln("\"" + v.name + "\" => None,");
+				}
+			}
+			w.writeln("_ => None,");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
 			w.dedent();
 			w.writeln("}");
 			if (allUnit) {

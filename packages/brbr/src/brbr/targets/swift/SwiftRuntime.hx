@@ -227,7 +227,10 @@ public func boringCapture<T, E>(_ body: () throws -> T) -> BoringResult<T, E> {
     do {
         return .ok(try body())
     } catch let ex as BoringThrownErr {
-        return .err(ex.payload as! E)
+        if let typed = ex.payload as? E {
+            return .err(typed)
+        }
+        fatalError("unexpected error payload type: \\(type(of: ex.payload))")
     } catch {
         fatalError("unexpected non-BoringThrownErr: \\(error)")
     }
@@ -237,7 +240,10 @@ public func boringCaptureThrowing<T, E>(_ body: () throws -> T) throws -> Boring
     do {
         return .ok(try body())
     } catch let ex as BoringThrownErr {
-        return .err(ex.payload as! E)
+        if let typed = ex.payload as? E {
+            return .err(typed)
+        }
+        throw ex
     }
 }
 
@@ -1143,43 +1149,61 @@ extension Int64 {
     public static func gte(_ a: Int64, _ b: Int64) -> Bool { return a >= b }
 }
 
+private func compareComparable<T: Comparable>(_ x: T, _ y: T) -> Int32 {
+    return x < y ? -1 : (x > y ? 1 : 0)
+}
+
 private func resolveSortedCompare<K>(_ custom: ((K, K) -> Int32)?) -> (K, K) -> Int32 {
     if let custom = custom { return custom }
     if K.self == Int32.self {
         return {
-            let x = $0 as! Int32
-            let y = $1 as! Int32
-            return x < y ? -1 : (x > y ? 1 : 0)
+            if let x = $0 as? Int32, let y = $1 as? Int32 {
+                return compareComparable(x, y)
+            }
+            return boringSortedCompare($0, $1)
         }
     }
     if K.self == Int64.self {
         return {
-            let x = $0 as! Int64
-            let y = $1 as! Int64
-            return x < y ? -1 : (x > y ? 1 : 0)
+            if let x = $0 as? Int64, let y = $1 as? Int64 {
+                return compareComparable(x, y)
+            }
+            return boringSortedCompare($0, $1)
         }
     }
     if K.self == [UInt16].self {
-        return { boringSortedCompareStrings($0 as! [UInt16], $1 as! [UInt16]) }
+        return {
+            if let x = $0 as? [UInt16], let y = $1 as? [UInt16] {
+                return boringSortedCompareStrings(x, y)
+            }
+            return boringSortedCompare($0, $1)
+        }
     }
     if K.self == String.self {
-        return { compareStrings($0 as! String, $1 as! String) }
+        return {
+            if let x = $0 as? String, let y = $1 as? String {
+                return compareStrings(x, y)
+            }
+            return boringSortedCompare($0, $1)
+        }
     }
     if K.self == Double.self {
         return {
-            let x = $0 as! Double
-            let y = $1 as! Double
-            if x.isNaN && y.isNaN { return 0 }
-            if x.isNaN { return 1 }
-            if y.isNaN { return -1 }
-            return x < y ? -1 : (x > y ? 1 : 0)
+            if let x = $0 as? Double, let y = $1 as? Double {
+                if x.isNaN && y.isNaN { return 0 }
+                if x.isNaN { return 1 }
+                if y.isNaN { return -1 }
+                return compareComparable(x, y)
+            }
+            return boringSortedCompare($0, $1)
         }
     }
     if K.self == Bool.self {
         return {
-            let x = $0 as! Bool
-            let y = $1 as! Bool
-            return x == y ? 0 : (x ? 1 : -1)
+            if let x = $0 as? Bool, let y = $1 as? Bool {
+                return x == y ? 0 : (x ? 1 : -1)
+            }
+            return boringSortedCompare($0, $1)
         }
     }
     return boringSortedCompare

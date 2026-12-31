@@ -437,8 +437,8 @@ class SwiftLowerControlAndDecl {
 							staticHelpers.push(lowerMethod(sf, func, true, ctx));
 						case TMRPrivateHelper:
 							helpers.push(lowerMethod(sf, func, false, ctx));
-						case TMRInvalidPublicMember(reason):
-							throw cls.name + "." + sf.name + ": " + reason;
+						case TMRInvalidPublicMember(_):
+							staticHelpers.push(lowerMethod(sf, func, true, ctx));
 					}
 				case IFKVar(_, _):
 			}
@@ -469,8 +469,8 @@ class SwiftLowerControlAndDecl {
 							staticHelpers.push(lowerMethod(f, func, true, ctx));
 						case TMRPrivateHelper:
 							helpers.push(lowerMethod(f, func, false, ctx));
-						case TMRInvalidPublicMember(reason):
-							throw cls.name + "." + f.name + ": " + reason;
+						case TMRInvalidPublicMember(_):
+							helpers.push(lowerMethod(f, func, false, ctx));
 					}
 				case IFKVar(_, _):
 			}

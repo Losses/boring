@@ -176,7 +176,13 @@ impl BytesBuffer {
 }
 ';
 
-    public static final FP_HELPER_SOURCE = '
+    public static function fpHelperSource(isF32:Bool):String {
+        var fpTy = isF32 ? "f32" : "f64";
+        var floatToI32Body = isF32 ? "v.to_bits() as i32" : "(v as f32).to_bits() as i32";
+        var i32ToFloatBody = isF32 ? "f32::from_bits(v as u32)" : "f32::from_bits(v as u32) as f64";
+        var i64ToDoubleBody = isF32 ? "f64::from_bits(bits) as f32" : "f64::from_bits(bits)";
+        var doubleToI64Body = isF32 ? "(v as f64).to_bits() as i64" : "v.to_bits() as i64";
+        return '
 use crate::runtime::u_string::UString;
 
 pub struct FPHelper;
@@ -240,12 +246,12 @@ impl FPHelper {
     // with no truncation toward zero, and i32ToFloat reinterprets
     // the i32 as raw binary32 bits with no numeric widening
     // (feature spec 23; FpText round-trips compare bit patterns).
-    pub fn float_to_i32(v: f64) -> i32 {
-        (v as f32).to_bits() as i32
+    pub fn float_to_i32(v: ' + fpTy + ') -> i32 {
+        ' + floatToI32Body + '
     }
 
-    pub fn i32_to_float(v: i32) -> f64 {
-        f32::from_bits(v as u32) as f64
+    pub fn i32_to_float(v: i32) -> ' + fpTy + ' {
+        ' + i32ToFloatBody + '
     }
 
     pub fn f32_to_i32(v: f32) -> i32 {
@@ -256,15 +262,15 @@ impl FPHelper {
         f32::from_bits(v as u32)
     }
 
-    pub fn i64_to_double(low: u32, high: u32) -> f64 {
+    pub fn i64_to_double(low: u32, high: u32) -> ' + fpTy + ' {
         let h = high.to_be_bytes();
         let l = low.to_be_bytes();
         let bits = u64::from_be_bytes([h[0], h[1], h[2], h[3], l[0], l[1], l[2], l[3]]);
-        f64::from_bits(bits)
+        ' + i64ToDoubleBody + '
     }
 
-    pub fn double_to_i64(v: f64) -> i64 {
-        v.to_bits() as i64
+    pub fn double_to_i64(v: ' + fpTy + ') -> i64 {
+        ' + doubleToI64Body + '
     }
 
     // Binary32 variants of the two value edges: the same 8 wire bytes
@@ -326,10 +332,13 @@ impl FPHelper {
     }
 
     pub fn f32_to_i64(v: f32) -> i64 {
-        Self::double_to_i64(v as f64)
+        ' + (isF32 ? "Self::double_to_i64(v)" : "Self::double_to_i64(v as f64)") + '
     }
 }
 ';
+    }
+
+    public static final FP_HELPER_SOURCE = fpHelperSource(false);
 
     /** Business u32 text read with sign reinterpretation: Haxe Int is
         u32 in business modules, so a negative Int stored as its two's
@@ -377,12 +386,18 @@ impl Process {
         let mut out = Vec::new(); for argument in raw { out.push(UString::from(argument.as_str())); } out
     }
 
-    pub fn cwd() -> UString {
-        let path = std::env::current_dir().unwrap_or_else(|error| panic!("{}", error));
-        UString::from(path.to_string_lossy().as_ref())
+    pub fn try_cwd() -> Result<UString, String> {
+        match std::env::current_dir() {
+            Ok(path) => Ok(UString::from(path.to_string_lossy().as_ref())),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
-    pub fn run(command: &UStr, args: &Vec<UString>, cwd: &UStr, env: &Vec<ProcessEnv>) -> ProcessResult {
+    pub fn cwd() -> UString {
+        Self::try_cwd().unwrap_or_default()
+    }
+
+    pub fn try_run(command: &UStr, args: &Vec<UString>, cwd: &UStr, env: &Vec<ProcessEnv>) -> Result<ProcessResult, String> {
         let mut child = std::process::Command::new(command.to_utf8_lossy());
         for arg in args {
             child.arg(arg.to_utf8_lossy());
@@ -391,11 +406,24 @@ impl Process {
         for entry in env {
             child.env(entry.name.to_utf8_lossy(), entry.value.to_utf8_lossy());
         }
-        let output = child.output().unwrap_or_else(|error| panic!("{}", error));
-        ProcessResult {
-            code: u32::try_from(output.status.code().unwrap_or(1)).unwrap_or(1),
-            stdout: UString::from(String::from_utf8_lossy(&output.stdout).as_ref()),
-            stderr: UString::from(String::from_utf8_lossy(&output.stderr).as_ref()),
+        match child.output() {
+            Ok(output) => Ok(ProcessResult {
+                code: u32::try_from(output.status.code().unwrap_or(1)).unwrap_or(1),
+                stdout: UString::from(String::from_utf8_lossy(&output.stdout).as_ref()),
+                stderr: UString::from(String::from_utf8_lossy(&output.stderr).as_ref()),
+            }),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub fn run(command: &UStr, args: &Vec<UString>, cwd: &UStr, env: &Vec<ProcessEnv>) -> ProcessResult {
+        match Self::try_run(command, args, cwd, env) {
+            Ok(res) => res,
+            Err(err) => ProcessResult {
+                code: 1,
+                stdout: UString::new(),
+                stderr: UString::from(err.as_str()),
+            },
         }
     }
 }
@@ -430,9 +458,15 @@ impl Process {
         let mut out = Vec::new(); for argument in raw { out.push(UString::from(argument.as_str())); } out
     }
 
+    pub fn try_cwd() -> Result<String, String> {
+        match std::env::current_dir() {
+            Ok(path) => Ok(path.to_string_lossy().into_owned()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub fn cwd() -> String {
-        let path = std::env::current_dir().unwrap_or_else(|error| panic!("{}", error));
-        path.to_string_lossy().into_owned()
+        Self::try_cwd().unwrap_or_default()
     }
 
     pub fn platform() -> String {
@@ -1468,6 +1502,28 @@ impl UString {
         String::from_utf16(self.as_slice()).ok()
     }
 
+    /// Concatenate multiple UTF-16 slices in a single allocation before
+    /// freezing into immutable Arc<[u16]> storage.
+    pub fn append_all(&mut self, parts: &[&[u16]]) {
+        let add_len: usize = parts.iter().map(|p| p.len()).sum();
+        if add_len == 0 {
+            return;
+        }
+        let cur = self.as_slice();
+        let mut vec = Vec::with_capacity(cur.len() + add_len);
+        vec.extend_from_slice(cur);
+        for p in parts {
+            vec.extend_from_slice(p);
+        }
+        self.0 = UStringRepr::Heap(Arc::from(vec));
+    }
+
+    /// Safe Rc weak-reference helper for breaking reference cycles without unsafe.
+    #[inline]
+    pub fn downgrade_rc<T>(rc: &std::rc::Rc<T>) -> std::rc::Weak<T> {
+        std::rc::Rc::downgrade(rc)
+    }
+
     fn append_units(&mut self, rhs: &[u16]) {
         if rhs.is_empty() {
             return;
@@ -1494,8 +1550,8 @@ impl UString {
             }
             UStringRepr::Heap(arc) => {
                 // Keep UString at 24 bytes (Send + Sync, zero unsafe) with immutable
-                // Arc<[u16]> storage. Reallocates on Heap +=; hot concatenation loops
-                // lower to std String builders instead.
+                // Arc<[u16]> storage. Reserve exact capacity once before freezing;
+                // hot loops should batch through append_all or std String builders.
                 let mut vec = Vec::with_capacity(arc.len() + rhs.len());
                 vec.extend_from_slice(arc);
                 vec.extend_from_slice(rhs);

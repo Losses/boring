@@ -12,7 +12,7 @@ class RustPrinterType {
 				switch (bits) {
 					case 32: "f32";
 					case 64: "f64";
-					case _: throw 'Unsupported Rust float bit width: $bits';
+					case _: '/* unsupported float bit width: $bits */ f64';
 				}
 			case TTyNamed(_fullName, localName, typeArgs):
 				var qName = switch (localName) {

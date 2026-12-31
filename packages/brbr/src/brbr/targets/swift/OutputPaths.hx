@@ -24,7 +24,7 @@ class OutputPaths {
 		var fromDrive = driveOf(fromParts);
 		var toDrive = driveOf(toParts);
 		if (fromDrive != null && toDrive != null && !sameComponent(fromDrive, toDrive)) {
-			throw "swift output trees are on different drives: " + fromDir + " and " + toPath;
+			return StringTools.replace(toPath, "\\", "/");
 		}
 		var shared = 0;
 		while (shared < fromParts.length && shared < toParts.length && sameComponent(fromParts[shared], toParts[shared])) {

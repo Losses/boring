@@ -279,7 +279,16 @@ class RustCloneElidePass {
 				idx--;
 				continue;
 			}
-			var res = transformStmt(stmts[idx], live, ownedBefore[idx], retOwnedBefore[idx]);
+			var res = switch (stmts[idx]) {
+				case SLocal(name, ty, mutability, init, span) if (init != null && setContains(live, name) && hasPriorReadInBlock(stmts, idx, name, init)):
+					var initRes = transformExpr(init, live, ownedBefore[idx]);
+					{stmt: SLocal(name, ty, mutability, initRes.expr, span), live: setAdd(initRes.live, name)};
+				case SLocal(name, ty, mutability, init, span) if (setContains(live, name) && hasPriorReadInBlock(stmts, idx, name, null)):
+					var innerRes = transformStmt(stmts[idx], live, ownedBefore[idx], retOwnedBefore[idx]);
+					{stmt: innerRes.stmt, live: setAdd(innerRes.live, name)};
+				case _:
+					transformStmt(stmts[idx], live, ownedBefore[idx], retOwnedBefore[idx]);
+			};
 			reversed.push(res.stmt);
 			prevLiveAfter = curLiveAfter;
 			live = res.live;
@@ -414,7 +423,7 @@ class RustCloneElidePass {
 				var loopReads = collectExprReads(cond);
 				loopReads = setUnion(loopReads, collectStmtsReads(body));
 				var liveInside = setUnion(liveAfter, loopReads);
-				var liveBody = setRemoveAll(liveInside, collectTopLevelDeclaredNames(body));
+				var liveBody = setRemoveAll(liveInside, collectShadowedBeforeReadNames(body));
 				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				var condRes = transformExpr(cond, setUnion(liveInside, bodyRes.live), []);
 				{stmt: SWhile(condRes.expr, bodyRes.stmts, span), live: setUnion(liveInside, condRes.live)};
@@ -423,20 +432,20 @@ class RustCloneElidePass {
 				loopReads = setUnion(loopReads, collectStmtsReads(body));
 				var liveInside = setUnion(liveAfter, loopReads);
 				var condRes = transformExpr(cond, liveInside, []);
-				var liveBody = setRemoveAll(setUnion(liveInside, condRes.live), collectTopLevelDeclaredNames(body));
+				var liveBody = setRemoveAll(setUnion(liveInside, condRes.live), collectShadowedBeforeReadNames(body));
 				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				{stmt: SDoWhile(bodyRes.stmts, condRes.expr, span), live: setUnion(liveInside, bodyRes.live)};
 			case SForIter(itemName, iter, body, span):
 				var bodyReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
-				var liveBody = setRemoveAll(liveInside, collectTopLevelDeclaredNames(body));
+				var liveBody = setRemoveAll(liveInside, collectShadowedBeforeReadNames(body));
 				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				var iterRes = transformExpr(iter, setUnion(liveInside, bodyRes.live), ownedScope);
 				{stmt: SForIter(itemName, iterRes.expr, bodyRes.stmts, span), live: iterRes.live};
 			case SForRange(itemName, start, end, inclusive, body, span):
 				var bodyReads = collectStmtsReads(body);
 				var liveInside = setUnion(liveAfter, setRemove(bodyReads, itemName));
-				var liveBody = setRemoveAll(liveInside, collectTopLevelDeclaredNames(body));
+				var liveBody = setRemoveAll(liveInside, collectShadowedBeforeReadNames(body));
 				var bodyRes = transformStmts(body, liveBody, [], effectiveRetOwned);
 				var endRes = transformExpr(end, setUnion(liveInside, bodyRes.live), ownedScope);
 				var startRes = transformExpr(start, endRes.live, ownedScope);
@@ -1161,20 +1170,50 @@ class RustCloneElidePass {
 		return out;
 	}
 
-	static function collectTopLevelDeclaredNames(
-		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
-	):Array<String> {
-		var out = new Array<String>();
-		for (s in stmts) {
-			switch (s) {
-				case SLocal(name, _, _, _, _):
-					if (!setContains(out, name)) {
-						out.push(name);
-					}
-				case _:
+	static function hasPriorReadInBlock(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		localIdx:Int,
+		name:String,
+		init:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>
+	):Bool {
+		if (init != null && setContains(collectExprReads(init), name)) {
+			return true;
+		}
+		for (k in 0...localIdx) {
+			if (setContains(collectStmtReads(stmts[k]), name)) {
+				return true;
 			}
 		}
-		return out;
+		return false;
+	}
+
+	static function collectShadowedBeforeReadNames(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<String> {
+		var shadowed = new Array<String>();
+		var readBeforeShadow = new Array<String>();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, _, _, init, _):
+					if (init != null) {
+						for (r in collectExprReads(init)) {
+							if (!setContains(shadowed, r) && !setContains(readBeforeShadow, r)) {
+								readBeforeShadow.push(r);
+							}
+						}
+					}
+					if (!setContains(shadowed, name) && !setContains(readBeforeShadow, name)) {
+						shadowed.push(name);
+					}
+				case _:
+					for (r in collectStmtReads(s)) {
+						if (!setContains(shadowed, r) && !setContains(readBeforeShadow, r)) {
+							readBeforeShadow.push(r);
+						}
+					}
+			}
+		}
+		return shadowed;
 	}
 
 	static function setRemoveAll(s:Array<String>, names:Array<String>):Array<String> {

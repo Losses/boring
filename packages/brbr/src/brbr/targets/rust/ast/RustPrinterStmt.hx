@@ -1207,7 +1207,7 @@ class RustPrinterStmt {
 							};
 							w.writeln("{");
 							w.indent();
-							var rci1 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val, _ => panic!(\"unexpected None\") }");
+							var rci1 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val");
 							if (rci1 > 0) recvStr = recvStr.substr(0, rci1) + ".as_mut()" + recvStr.substr(rci1 + 8);
 							var rci2 = recvStr.indexOf(".clone() { Some(v) => v, None => unreachable!() }");
 							if (rci2 > 0) recvStr = recvStr.substr(0, rci2) + ".as_mut()" + recvStr.substr(rci2 + 8);
@@ -1218,12 +1218,10 @@ class RustPrinterStmt {
 								case [TTyNamed(_, targetName, _), EExt(REStructLit(litName, sFields, sSpread))] if (StringTools.startsWith(litName, "AnonStruct_") && targetName != "" && targetName != litName):
 									var fixedFields = [for (sf in sFields) {
 										var fv = sf.value;
-										if (targetName == "GlyphMetrics" && sf.name == "bounds") {
-											switch (fv.kind) {
-												case EExt(REStructLit(fn2, ff2, fs2)) if (StringTools.startsWith(fn2, "AnonStruct_")):
-													fv = CoreAst.mkExpr(EExt(REStructLit("BoundsEm", ff2, fs2)), fv.ty, fv.span);
-												case _:
-											}
+										switch ([fv.ty, fv.kind]) {
+											case [TTyNamed(_, fieldTargetName, _), EExt(REStructLit(fn2, ff2, fs2))] if (StringTools.startsWith(fn2, "AnonStruct_") && fieldTargetName != "" && fieldTargetName != fn2 && !StringTools.startsWith(fieldTargetName, "AnonStruct_")):
+												fv = CoreAst.mkExpr(EExt(REStructLit(fieldTargetName, ff2, fs2)), fv.ty, fv.span);
+											case _:
 										}
 										{name: sf.name, value: fv};
 									}];

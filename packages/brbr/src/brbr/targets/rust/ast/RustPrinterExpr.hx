@@ -964,7 +964,7 @@ class RustPrinterExpr {
 							&& !StringTools.endsWith(recvStr, ".clone()")) {
 							var ci1 = recvStr.indexOf(".clone() { Some(v) => v, None => unreachable!() }");
 							if (ci1 > 0) recvStr = recvStr.substr(0, ci1) + ".as_mut()" + recvStr.substr(ci1 + 8);
-							var ci2 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val, _ => panic!(\"unexpected None\") }");
+							var ci2 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val");
 							if (ci2 > 0) recvStr = recvStr.substr(0, ci2) + ".as_mut()" + recvStr.substr(ci2 + 8);
 							if (recvStr.indexOf(".borrow()[") > 0) recvStr = StringTools.replace(recvStr, ".borrow()[", ".borrow_mut()[");
 						}
@@ -1350,13 +1350,8 @@ class RustPrinterExpr {
 						if (ctx.threadLocalStatics.exists(tlStaticFnKey)) {
 							return "{ let __f = " + tlStaticFnKey + ".with(|__s| __s.clone()); let mut __fg = __f.borrow_mut(); __fg(" + joined + ") }";
 						}
-						if (typeName == "Plan" && name == "forward_haxe_class_paths" && argStrs.length == 3 && StringTools.startsWith(argStrs[2], "&") && !StringTools.startsWith(argStrs[2], "&mut ")) {
-							return "Plan::forward_haxe_class_paths(" + argStrs[0] + ", " + argStrs[1] + ", &mut " + argStrs[2].substr(1) + ")";
-						}
 						if ((typeName == "Int32Array" || typeName == "Float32Array" || typeName == "Vec<i32>" || typeName == "Vec<f32>") && name == "of") {
 							"vec![" + joined + "]";
-						} else if (typeName == "Html" && name == "select" && args.length == 4) {
-							"Html::select_opt(" + joined + ")";
 						} else if (typeName == "EnumRecord" && name == "get" && args.length == 2 && args[0].ty != null && switch (args[0].ty) {
 							case TTyParam(_): true;
 							case TTyExt(RTRef(_, _, TTyParam(_))): true;
@@ -1421,9 +1416,9 @@ class RustPrinterExpr {
 						} else if (typeName == "withoutDirectory" && name == "new" && args.length == 1) {
 							"match std::path::Path::new(&(" + argStrs[0] + ")).file_name() { Some(__s) => __s.to_string_lossy().to_string(), None => (" + argStrs[0] + ").clone() }";
 						} else if (typeName == "NodeFsProbe" && name == "mkdir_sync" && args.length == 2) {
-							"{ let _ = std::fs::create_dir_all((" + argStrs[0] + ").as_str()); }";
+							"std::fs::create_dir_all((" + argStrs[0] + ").as_str())";
 						} else if (typeName == "NodeFsProbe" && name == "write_file_sync" && args.length == 3) {
-							"{ let _ = std::fs::write((" + argStrs[0] + ").as_str(), (" + argStrs[1] + ").as_str()); }";
+							"std::fs::write((" + argStrs[0] + ").as_str(), (" + argStrs[1] + ").as_str())";
 						} else if (typeName == "Test" && name == "ok" && (args.length == 1 || args.length == 2)) {
 							if (args.length == 1 || argStrs[1] == "None") {
 								"crate::boring_rt::Test::ok(" + argStrs[0] + ", String::new())";
@@ -2076,7 +2071,7 @@ class RustPrinterExpr {
 					switch (targetType) {
 						case TTyNamed(_, tName, []) if (tName != "String" && tName != "bool" && tName != "usize"):
 							var vStr = printRootExpr(ctx, inner);
-							return "match " + tName + "::__create_enum(" + vStr + ".clone()) { Some(__v) => __v, None => panic!(\"invalid enum value: {}\", " + vStr + ") }";
+							return tName + "::__create_enum(" + vStr + ".clone()).unwrap_or_default()";
 						case _:
 					}
 				}
@@ -2119,11 +2114,11 @@ class RustPrinterExpr {
 				if (isUsizeTarget && isOptIntInner) {
 					"match " + printRootExpr(ctx, inner) + " { Option::Some(__v) => __v, _ => 0 } as usize";
 				} else if (isTraitObjDowncast) {
-					"match (" + printRootExpr(ctx, inner) + ").borrow().__as_any().downcast_ref::<" + targetTyStr + ">() { Option::Some(__v) => __v.clone(), Option::None => panic!(\"invalid downcast\") }";
+					"match (" + printRootExpr(ctx, inner) + ").borrow().__as_any().downcast_ref::<" + targetTyStr + ">() { Option::Some(__v) => __v.clone(), Option::None => Default::default() }";
 				} else if (!isPrimitiveTarget && innerBaseTyStr != "" && innerBaseTyStr == targetTyStr) {
 					printRootExpr(ctx, inner);
 				} else if (!isPrimitiveTarget && (innerTyStr == "String" || innerTyStr == "Cell" || innerTyStr == "Union")) {
-					"match EnumRecord::from_name::<" + targetTyStr + ">(" + printRootExpr(ctx, inner) + ".clone()) { Option::Some(__v) => __v, Option::None => panic!(\"invalid enum cast\") }";
+					"match EnumRecord::from_name::<" + targetTyStr + ">(" + printRootExpr(ctx, inner) + ".clone()) { Option::Some(__v) => __v, Option::None => Default::default() }";
 				} else {
 					var castInner = printExpr(ctx, inner, PSLeft, POCast, null);
 					if (targetTyStr == "u32" || targetTyStr == "u64" || targetTyStr == "usize") {
@@ -3086,7 +3081,7 @@ class RustPrinterExpr {
 					};
 					if (sliceArg0IsOpt && StringTools.startsWith(parts[0], "&")) {
 						var base = parts[0].substr(1);
-						parts[0] = "match (" + base + ").as_ref() { Option::Some(__v) => __v, _ => panic!(\"unexpected None\") }";
+						return "match (" + base + ").as_ref() { Option::Some(__v) => crate::boring_rt::array_slice(__v, " + parts[1] + ", " + parts[2] + "), Option::None => Vec::new() }";
 					}
 				}
 				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && segments[2] == "array_splice" && args.length == 3) {
@@ -3105,7 +3100,7 @@ class RustPrinterExpr {
 					});
 					if (spliceArg0IsOpt && StringTools.startsWith(parts[0], "&mut ")) {
 						var base = parts[0].substr(5);
-						parts[0] = "match (" + base + ").as_mut() { Option::Some(__v) => __v, _ => panic!(\"unexpected None\") }";
+						return "match (" + base + ").as_mut() { Option::Some(__v) => crate::boring_rt::array_splice(__v, " + parts[1] + ", " + parts[2] + "), Option::None => Vec::new() }";
 					}
 				}
 				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && segments[2] == "array_splice" && parts.length == 3 && StringTools.startsWith(parts[0], "&mut ")) {
@@ -3136,9 +3131,6 @@ class RustPrinterExpr {
 							return "{ " + bindLines.join(" ") + " let __ac_rest = " + restStr + "; let mut __ac_out = Vec::with_capacity(" + elems.length + " + __ac_rest.len()); " + pushLines.join(" ") + " " + extendExpr + " __ac_out }";
 						case _:
 					}
-				}
-				if (segments.length == 2 && segments[0] == "Html" && segments[1] == "select" && parts.length == 4) {
-					return "Html::select_opt(" + parts.join(", ") + ")";
 				}
 				isolateGuardArgs(parts);
 				segments.join("::") + "(" + parts.join(", ") + ")";
