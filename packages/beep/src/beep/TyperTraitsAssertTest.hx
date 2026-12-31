@@ -576,7 +576,113 @@ class TyperTraitsAssertTest {
 		var privVis:Array<Visibility> = [VPublic, VPrivate];
 		assertTrue(TyperTraits.recordSatisfiesStructuralTrait(privFields, privVis, "pkgA.app", "pkgA.app", "Eq", subst, emptyLookup, 0), "structuralDerive vis: private field visible in same module");
 		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(privFields, privVis, "pkgA.app", "pkgB.other", "Eq", subst, emptyLookup, 0), "structuralDerive vis: hidden private field degrades Eq cross-module");
-		assertTrue(TyperTraits.recordSatisfiesStructuralTrait(privFields, privVis, "pkgA.app", "pkgB.other", "Display", subst, emptyLookup, 0), "structuralDerive vis: hidden private field skipped for Display");
+		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(privFields, privVis, "pkgA.app", "pkgB.other", "Display", subst, emptyLookup, 0), "structuralDerive vis: hidden private field degrades Display cross-module");
+
+		// V2-28 R2-06: Generic substitution, opaque nominal rejection, recursive enum cycle handling.
+		var genTypes = new HashMap<String, TypeDeclScheme>();
+		var genLookup = function(m:String, n:String):Null<TypeDeclScheme> {
+			return genTypes.get(m + "." + n);
+		};
+		var s = sp("pkgA.app.beep");
+		genTypes.set("pkgA.app.Box", {
+			moduleName: "pkgA.app",
+			name: "Box",
+			typeParams: [{ id: 10, name: "T", bounds: [], defaultType: null, span: s }],
+			isRecord: true,
+			isEnum: false,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [{ name: "val", ty: BTTypeParam(10, "T"), declOrder: 0 }],
+			fieldVis: [VPublic],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		genTypes.set("pkgA.app.Handle", {
+			moduleName: "pkgA.app",
+			name: "Handle",
+			typeParams: [{ id: 11, name: "T", bounds: [], defaultType: null, span: s }],
+			isRecord: false,
+			isEnum: false,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		var boxIntField:Array<BeepRecordField> = [{ name: "b", ty: BTNamed("pkgA.app", "Box", [BTInt]), declOrder: 0 }];
+		var boxFnField:Array<BeepRecordField> = [{ name: "b", ty: BTNamed("pkgA.app", "Box", [BTFn([], BTUnit, false)]), declOrder: 0 }];
+		var opaqueHandleField:Array<BeepRecordField> = [{ name: "h", ty: BTNamed("pkgA.app", "Handle", [BTInt]), declOrder: 0 }];
+		assertTrue(TyperTraits.recordSatisfiesStructuralTrait(boxIntField, null, "pkgA.app", "pkgA.app", "Eq", subst, genLookup, 0), "R2-06 pos: Box<Int> derives Eq");
+		assertTrue(TyperTraits.recordSatisfiesStructuralTrait(boxIntField, null, "pkgA.app", "pkgA.app", "Display", subst, genLookup, 0), "R2-06 pos: Box<Int> derives Display");
+		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(boxFnField, null, "pkgA.app", "pkgA.app", "Eq", subst, genLookup, 0), "R2-06 neg: Box<fn()->Unit> rejects Eq");
+		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(opaqueHandleField, null, "pkgA.app", "pkgA.app", "Eq", subst, genLookup, 0), "R2-06 neg: opaque Handle<Int> rejects Eq");
+
+		// V2-28 R2-07: Private closure field cross-module rejected for Codec and Display.
+		var privCbFields:Array<BeepRecordField> = [
+			{ name: "pubId", ty: BTInt, declOrder: 0 },
+			{ name: "cb", ty: BTFn([], BTUnit, false), declOrder: 1 }
+		];
+		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(privCbFields, privVis, "pkgA.app", "pkgB.other", "Codec", subst, emptyLookup, 0), "R2-07 neg: private closure rejects Codec cross-module");
+		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(privCbFields, privVis, "pkgA.app", "pkgB.other", "Display", subst, emptyLookup, 0), "R2-07 neg: private closure rejects Display cross-module");
+		assertTrue(!TyperTraits.recordSatisfiesStructuralTrait(privCbFields, privVis, "pkgA.app", "pkgB.other", "Debug", subst, emptyLookup, 0), "R2-07 neg: private closure rejects Debug cross-module");
+
+		// V2-28 R2-08: Overlapping union impls rejected by checkImplOverlap / typesUnifyAlpha.
+		var uErrors:Array<BeepTypeError> = [];
+		var existingUnion:ImplEntry = {
+			moduleName: "pkgA.app",
+			ifaceModule: "pkgA.app",
+			ifaceName: "Eq",
+			ifaceArgs: [],
+			target: BTUnion([BTString, BTInt]),
+			typeParams: [],
+			isStructuralDerive: false,
+			span: s
+		};
+		var candUnion:ImplEntry = {
+			moduleName: "pkgA.app",
+			ifaceModule: "pkgA.app",
+			ifaceName: "Eq",
+			ifaceArgs: [],
+			target: BTUnion([BTTypeParam(99, "T"), BTInt]),
+			typeParams: [{ id: 99, name: "T", bounds: [], defaultType: null, span: s }],
+			isStructuralDerive: false,
+			span: s
+		};
+		assertTrue(!TyperTraits.checkImplOverlap(candUnion, [existingUnion], subst, uErrors), "R2-08 neg: (T | Int) overlaps (String | Int)");
+		assertTrue(uErrors.length == 1 && uErrors[0].kind == TEOverlappingImpl, "R2-08 neg: emits TEOverlappingImpl");
+		var uErrors2:Array<BeepTypeError> = [];
+		var candUnionReordered:ImplEntry = {
+			moduleName: "pkgA.app",
+			ifaceModule: "pkgA.app",
+			ifaceName: "Eq",
+			ifaceArgs: [],
+			target: BTUnion([BTInt, BTString]),
+			typeParams: [],
+			isStructuralDerive: false,
+			span: s
+		};
+		assertTrue(!TyperTraits.checkImplOverlap(candUnionReordered, [existingUnion], subst, uErrors2), "R2-08 neg: (Int | String) overlaps (String | Int)");
+		var uErrors3:Array<BeepTypeError> = [];
+		var candUnionDisjoint:ImplEntry = {
+			moduleName: "pkgA.app",
+			ifaceModule: "pkgA.app",
+			ifaceName: "Eq",
+			ifaceArgs: [],
+			target: BTUnion([BTBool, BTFloat]),
+			typeParams: [],
+			isStructuralDerive: false,
+			span: s
+		};
+		assertTrue(TyperTraits.checkImplOverlap(candUnionDisjoint, [existingUnion], subst, uErrors3), "R2-08 pos: (Bool | Float) does not overlap (String | Int)");
 	}
 
 	static function runSuite():Void {

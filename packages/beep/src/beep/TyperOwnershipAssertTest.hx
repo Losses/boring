@@ -861,6 +861,106 @@ class TyperOwnershipAssertTest {
 		assertTrue(rOkUses.errors.length == 0, "P2-5 island uses PureHost is allowed");
 	}
 
+	static function testV2_29DestructureAndReceiverAndNestedLocals():Void {
+		var f = "v2_29.beep";
+		var mutHost = mkHostClass(
+			"MutHost",
+			[],
+			[],
+			[mkFn("write", [mkParam("self", null, true, true, true, f)], null, null, EWrites, f)],
+			f
+		);
+
+		// 1. EMap key containing L3 handle => TEL3InL2
+		var mapKeyL3 = DFn(mkFn("mapKeyL3", [mkParam("h", tyNamed("MutHost", [], f), false, false, false, f)], null, FBlock([
+			SLet(PIdent("m", sp(f)), null, EMap([{ key: EIdent("h", sp(f)), value: EInt("1", SNone, sp(f)) }], sp(f)), null, sp(f))
+		]), null, f));
+		var rMapKey = runCheck("v229_mapkey", [mutHost, mapKeyL3]);
+		assertTrue(hasErrorKind(rMapKey.errors, TEL3InL2), "V2-29 EMap key holding L3 handle emits TEL3InL2");
+
+		// 2. ETuple element containing L3 handle => TEL3InL2
+		var tupleL3 = DFn(mkFn("tupleL3", [mkParam("h", tyNamed("MutHost", [], f), false, false, false, f)], null, FBlock([
+			SLet(PIdent("t", sp(f)), null, ETuple([EIdent("h", sp(f)), EInt("1", SNone, sp(f))], sp(f)), null, sp(f))
+		]), null, f));
+		var rTuple = runCheck("v229_tuple", [mutHost, tupleL3]);
+		assertTrue(hasErrorKind(rTuple.errors, TEL3InL2), "V2-29 ETuple element holding L3 handle emits TEL3InL2");
+
+		// 3. Destructuring let (h2, _) = (h, 1); spawn(h2) => TENonSendableAcrossIsland
+		var destructSpawnBad = DFn(mkFn("destructSpawnBad", [mkParam("h", tyNamed("MutHost", [], f), false, false, false, f)], null, FBlock([
+			SLet(
+				PTuple([PIdent("h2", sp(f)), PWildcard(sp(f))], sp(f)),
+				null,
+				ETuple([EIdent("h", sp(f)), EInt("1", SNone, sp(f))], sp(f)),
+				null,
+				sp(f)
+			),
+			SExpr(ESpawn(EIdent("h2", sp(f)), sp(f)), sp(f))
+		]), null, f));
+		var rDestructBad = runCheck("v229_destruct_bad", [mutHost, destructSpawnBad]);
+		assertTrue(hasErrorKind(rDestructBad.errors, TENonSendableAcrossIsland), "V2-29 let (h2, _) = (h, 1); spawn(h2) emits TENonSendableAcrossIsland");
+
+		// Positive: destructuring non-L3 second element does not trigger TENonSendableAcrossIsland
+		var destructSpawnOk = DFn(mkFn("destructSpawnOk", [mkParam("h", tyNamed("MutHost", [], f), false, false, false, f)], null, FBlock([
+			SLet(
+				PTuple([PWildcard(sp(f)), PIdent("n", sp(f))], sp(f)),
+				null,
+				ETuple([EIdent("h", sp(f)), EInt("1", SNone, sp(f))], sp(f)),
+				null,
+				sp(f)
+			),
+			SExpr(ESpawn(EIdent("n", sp(f)), sp(f)), sp(f))
+		]), null, f));
+		var rDestructOk = runCheck("v229_destruct_ok", [mutHost, destructSpawnOk]);
+		assertTrue(!hasErrorKind(rDestructOk.errors, TENonSendableAcrossIsland), "V2-29 let (_, n) = (h, 1); spawn(n) does not emit TENonSendableAcrossIsland");
+
+		// 4. rec.mutArr.push(l3Handle) and rec.mutArr.push(cb)
+		var holderRec = DRecord({
+			vis: VPublic,
+			attrs: [],
+			name: "Holder",
+			typeParams: [],
+			derives: null,
+			whereBounds: null,
+			fields: [mkField("mutArr", tyNamed("MutArray", [tyNamed("Int", [], f)], f), 0, [], f)],
+			methods: [],
+			span: sp(f)
+		});
+		var pushFieldL3 = DFn(mkFn("pushFieldL3", [
+			mkParam("rec", tyNamed("Holder", [], f), false, false, false, f),
+			mkParam("h", tyNamed("MutHost", [], f), false, false, false, f)
+		], null, FBlock([
+			SExpr(ECall(EField(EField(EIdent("rec", sp(f)), "mutArr", sp(f)), "push", sp(f)), [], [
+				mkArg(EIdent("h", sp(f)), f)
+			], sp(f)), sp(f))
+		]), null, f));
+		var rFieldL3 = runCheck("v229_field_l3", [mutHost, holderRec, pushFieldL3]);
+		assertTrue(hasErrorKind(rFieldL3.errors, TEL3InL2), "V2-29 rec.mutArr.push(h) emits TEL3InL2");
+
+		var pushFieldCb = DFn(mkFn("pushFieldCb", [
+			mkParam("rec", tyNamed("Holder", [], f), false, false, false, f)
+		], null, FBlock([
+			SLet(PIdent("cb", sp(f)), null, EClosure([], null, false, FExpr(EInt("1", SNone, sp(f))), sp(f)), null, sp(f)),
+			SExpr(ECall(EField(EField(EIdent("rec", sp(f)), "mutArr", sp(f)), "push", sp(f)), [], [
+				mkArg(EIdent("cb", sp(f)), f)
+			], sp(f)), sp(f))
+		]), null, f));
+		var rFieldCb = runCheck("v229_field_cb", [holderRec, pushFieldCb]);
+		assertTrue(hasErrorKind(rFieldCb.errors, TEClosureInMutContainer), "V2-29 rec.mutArr.push(cb) emits TEClosureInMutContainer");
+
+		// 5. Nested scope local metadata recorded in report.locals
+		var nestedLocalFn = DFn(mkFn("nestedLocalFn", [], null, FBlock([
+			SExpr(EIf(
+				EBool(true, sp(f)),
+				[SVar("innerBuf", tyNamed("MutArray", [tyNamed("Int", [], f)], f), ECall(EField(EIdent("MutArray", sp(f)), "new", sp(f)), [], [], sp(f)), sp(f))],
+				null,
+				sp(f)
+			), sp(f))
+		]), null, f));
+		var rNested = runCheck("v229_nested", [nestedLocalFn]);
+		var innerInfo = TyperOwnership.findLocalInfo(rNested.report, "v229_nested.nestedLocalFn", "innerBuf");
+		assertTrue(innerInfo != null && innerInfo.isMutContainer && innerInfo.nonEscapingMut, "V2-29 nested innerBuf recorded in report.locals with isMutContainer & nonEscapingMut");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -875,6 +975,7 @@ class TyperOwnershipAssertTest {
 		testTypeAliasL3InL2();
 		testWrappedL3AndClosureExprs();
 		testSAssignEscapeAndBreakAndUses();
+		testV2_29DestructureAndReceiverAndNestedLocals();
 
 		Console.log("TyperOwnershipAssertTest: " + passed + " passed, " + failures + " failed");
 	}

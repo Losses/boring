@@ -187,6 +187,7 @@ typedef TypeDeclScheme = {
 	isAlias:Bool,
 	isHostClass:Bool,
 	hasCustomImpl:Bool,
+	?isSyntheticEnum:Bool,
 	aliasTarget:Null<BeepType>,
 	fields:Array<BeepRecordField>,
 	fieldVis:Array<Visibility>,
@@ -277,6 +278,14 @@ typedef PendingPropagationCheck = {
 	span:Span
 }
 
+typedef PendingArithCheck = {
+	spec:ArithMethodSpec,
+	receiverTy:BeepType,
+	argCount:Int,
+	expectedResultTy:BeepType,
+	span:Span
+}
+
 typedef ScopeFrame = {
 	vars:HashMap<String, TypedVar>,
 	names:Array<String>
@@ -298,6 +307,7 @@ typedef TypeCtx = {
 	pendingBounds:Array<PendingBound>,
 	pendingDynChecks:Array<PendingDynCheck>,
 	pendingPropagationChecks:Array<PendingPropagationCheck>,
+	pendingArithChecks:Array<PendingArithCheck>,
 	typeParamBounds:HashMap<Int, Array<TraitBound>>,
 	allFieldBounds:HashMap<Int, Array<TraitBound>>,
 	inferredVarBounds:HashMap<Int, Array<TraitBound>>,
@@ -1249,6 +1259,129 @@ class Typer {
 		return cur;
 	}
 
+	static function isLosslessNumericWidening(src:BeepType, dst:BeepType):Bool {
+		return switch (src) {
+			case BTInt8:
+				switch (dst) {
+					case BTInt16, BTInt, BTInt64, BTFloat32, BTFloat, BTDecimal: true;
+					default: false;
+				}
+			case BTInt16:
+				switch (dst) {
+					case BTInt, BTInt64, BTFloat32, BTFloat, BTDecimal: true;
+					default: false;
+				}
+			case BTInt:
+				switch (dst) {
+					case BTInt64, BTFloat, BTDecimal: true;
+					default: false;
+				}
+			case BTInt64:
+				switch (dst) {
+					case BTDecimal: true;
+					default: false;
+				}
+			case BTUInt8:
+				switch (dst) {
+					case BTUInt16, BTUInt32, BTUInt64, BTInt16, BTInt, BTInt64, BTFloat32, BTFloat, BTDecimal: true;
+					default: false;
+				}
+			case BTUInt16:
+				switch (dst) {
+					case BTUInt32, BTUInt64, BTInt, BTInt64, BTFloat32, BTFloat, BTDecimal: true;
+					default: false;
+				}
+			case BTUInt32:
+				switch (dst) {
+					case BTUInt64, BTInt64, BTFloat, BTDecimal: true;
+					default: false;
+				}
+			case BTUInt64:
+				switch (dst) {
+					case BTDecimal: true;
+					default: false;
+				}
+			case BTFloat32:
+				switch (dst) {
+					case BTFloat: true;
+					default: false;
+				}
+			default: false;
+		};
+	}
+
+	static function intLiteralFitsTarget(val:Int, dst:BeepType):Bool {
+		return switch (dst) {
+			case BTInt8: val >= -128 && val <= 127;
+			case BTInt16: val >= -32768 && val <= 32767;
+			case BTInt, BTInt64, BTFloat32, BTFloat, BTDecimal: true;
+			case BTUInt8: val >= 0 && val <= 255;
+			case BTUInt16: val >= 0 && val <= 65535;
+			case BTUInt32, BTUInt64: val >= 0;
+			default: false;
+		};
+	}
+
+	static function checkAsCast(ctx:TypeCtx, inner:Expr, srcTy:BeepType, dstTy:BeepType, span:Span):Void {
+		var src = expandAliasHead(ctx, srcTy, span);
+		var dst = expandAliasHead(ctx, dstTy, span);
+		if (src == null || dst == null) return;
+		if (typesEqual(src, dst, ctx.subst)) return;
+		switch (src) {
+			case BTNever: return;
+			case BTVar(_): return;
+			default:
+		}
+		switch (dst) {
+			case BTVar(_): return;
+			default:
+		}
+		if (isLosslessNumericWidening(src, dst)) return;
+		switch (src) {
+			case BTLitInt(n) if (intLiteralFitsTarget(n, dst)): return;
+			case BTLitStr(_) if (dst == BTString): return;
+			case BTLitBool(_) if (dst == BTBool): return;
+			default:
+		}
+		switch (inner) {
+			case EInt(rawInt, SNone, _):
+				var parsed = Std.parseInt(rawInt);
+				if (parsed != null && intLiteralFitsTarget(parsed, dst)) return;
+			default:
+		}
+		switch (dst) {
+			case BTUnion(members):
+				var mi = 0;
+				while (mi < members.length) {
+					if (typesEqual(src, members[mi], ctx.subst)) return;
+					mi = mi + 1;
+				}
+			case BTDyn(ifaceMod, ifaceName, ifaceArgs):
+				var bound:TraitBound = {
+					moduleName: ifaceMod,
+					ifaceName: ifaceName,
+					args: ifaceArgs,
+					span: span
+				};
+				if (satisfiesBound(ctx, src, bound, 0)) {
+					ctx.pendingDynChecks.push({ moduleName: ifaceMod, ifaceName: ifaceName, span: span });
+					return;
+				}
+			default:
+		}
+		pushErr(
+			ctx,
+			TETypeMismatch,
+			"invalid cast: cannot cast " + typeToString(src, ctx.subst) + " as " + typeToString(dst, ctx.subst),
+			span
+		);
+	}
+
+	static function isSyntheticEnumType(ctx:TypeCtx, moduleName:String, name:String):Bool {
+		var ts = lookupTypeScheme(ctx, moduleName, name);
+		return ts != null && ts.isSyntheticEnum == true;
+	}
+
 	static function unify(ctx:TypeCtx, actual:BeepType, expected:BeepType, span:Span):Bool {
 		var a = expandAliasHead(ctx, actual, span);
 		if (a == null) return false;
@@ -1285,8 +1418,6 @@ class Typer {
 		}
 
 		switch (b) {
-			case BTNever:
-				return true;
 			case BTVar(idB):
 				if (occursIn(idB, a, ctx.subst)) {
 					pushErr(ctx, TEInfiniteType, "infinite type while unifying " + typeToString(a, ctx.subst) + " with " + typeToString(b, ctx.subst), span);
@@ -1313,7 +1444,7 @@ class Typer {
 				}
 			case BTString:
 				switch (b) {
-					case BTNamed(_, n, []) if (n.length == 24 && n.substr(0, 8) == "SynEnum_"):
+					case BTNamed(m, n, []) if (isSyntheticEnumType(ctx, m, n)):
 						return true;
 					case BTTypeParam(tpId, _):
 						var bs = ctx.typeParamBounds.get(tpId);
@@ -1326,7 +1457,7 @@ class Typer {
 						}
 					case _:
 				}
-			case BTNamed(_, n, []) if (n.length == 24 && n.substr(0, 8) == "SynEnum_"):
+			case BTNamed(m, n, []) if (isSyntheticEnumType(ctx, m, n)):
 				switch (b) {
 					case BTString: return true;
 					case _:
@@ -1412,6 +1543,12 @@ class Typer {
 					case BTNamed(modB, nameB, argsB):
 						if (modA == modB && nameA == nameB) {
 							if (argsA.length != argsB.length) {
+								pushErr(
+									ctx,
+									TETypeMismatch,
+									"generic type '" + nameA + "' expects " + argsB.length + " type argument(s), got " + argsA.length,
+									span
+								);
 								return false;
 							}
 							var ok = true;
@@ -2021,6 +2158,27 @@ class Typer {
 				var pb = TypeVm.prebakeType(tv, ctx.currentModule.moduleName, vmCtx);
 				switch (pb) {
 					case PBSynthesized(synName):
+						var curTm = ctx.program.modules.get(ctx.currentModule.moduleName);
+						if (curTm != null && !curTm.typeSchemes.exists(synName)) {
+							curTm.typeSchemes.set(synName, {
+								moduleName: ctx.currentModule.moduleName,
+								name: synName,
+								typeParams: [],
+								isRecord: false,
+								isEnum: true,
+								isInterface: false,
+								isAlias: false,
+								isHostClass: false,
+								hasCustomImpl: false,
+								isSyntheticEnum: true,
+								aliasTarget: null,
+								fields: [],
+								fieldVis: [],
+								variants: [],
+								ifaceMethods: [],
+								span: span
+							});
+						}
 						BTNamed(ctx.currentModule.moduleName, synName, []);
 					case PBNative:
 						if (members.length == 1) {
@@ -2456,8 +2614,31 @@ class Typer {
 			}
 		}
 		switch (resolved) {
-			case BTNamed(_, rName, _) if (rName == bound.ifaceName):
-				return true;
+			case BTNamed(rMod, rName, rArgs) if (rMod == bound.moduleName && rName == bound.ifaceName && rArgs.length == bound.args.length):
+				var rTs = lookupTypeScheme(ctx, rMod, rName);
+				if (rTs != null && rTs.isInterface) {
+					var argsMatch = true;
+					var aIdx = 0;
+					while (aIdx < rArgs.length) {
+						if (!typesEqual(rArgs[aIdx], bound.args[aIdx], ctx.subst)) {
+							argsMatch = false;
+							break;
+						}
+						aIdx = aIdx + 1;
+					}
+					if (argsMatch) return true;
+				}
+			case BTDyn(rMod, rName, rArgs) if (rMod == bound.moduleName && rName == bound.ifaceName && rArgs.length == bound.args.length):
+				var argsMatch = true;
+				var aIdx = 0;
+				while (aIdx < rArgs.length) {
+					if (!typesEqual(rArgs[aIdx], bound.args[aIdx], ctx.subst)) {
+						argsMatch = false;
+						break;
+					}
+					aIdx = aIdx + 1;
+				}
+				if (argsMatch) return true;
 			case _:
 		}
 		switch (resolved) {
@@ -2509,6 +2690,8 @@ class Typer {
 								}
 								bIdx = bIdx + 1;
 							}
+						} else if (tp.bounds.length > 0) {
+							ok = false;
 						}
 						if (!ok) break;
 						tpIdx = tpIdx + 1;
@@ -2557,6 +2740,17 @@ class Typer {
 					}
 				}
 			default:
+		}
+		if (bound.ifaceName == "Codec" && bound.args.length == 0) {
+			return TyperTraits.typeSatisfiesStructuralTrait(
+				resolved,
+				"Codec",
+				ctx.currentModule.moduleName,
+				ctx.subst,
+				function(m, n) return lookupTypeScheme(ctx, m, n),
+				depth + 1,
+				new HashMap<String, Bool>()
+			);
 		}
 		return false;
 	}
@@ -2956,9 +3150,9 @@ class Typer {
 								var resTy = synthExpr(ctx, args[0].value);
 								switch (resolve(resTy, ctx.subst)) {
 									case BTFn(_, retTy, _):
-										unify(ctx, innerTy, retTy, span);
+										unify(ctx, retTy, innerTy, span);
 									case BTUnit, BTBool, BTInt, BTInt8, BTInt16, BTInt64, BTUInt8, BTUInt16, BTUInt32, BTUInt64, BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes, BTNever, BTTypeParam(_, _), BTVar(_), BTNamed(_, _, _), BTTuple(_), BTInout(_), BTDyn(_, _, _), BTRecord(_), BTUnion(_), BTLitStr(_), BTLitInt(_), BTLitBool(_):
-										unify(ctx, innerTy, resTy, span);
+										unify(ctx, resTy, innerTy, span);
 								}
 								var r:BeepType = BTNamed("", "Iso", [innerTy]);
 								if (expected != null) unify(ctx, r, expected, span);
@@ -3579,46 +3773,79 @@ class Typer {
 					TyperEffects.rejectForbiddenUnwrap(field, fSpan, ctx.errors);
 					return expected != null ? expected : freshTypeVar(ctx, span);
 				}
-				if (TyperNumerics.isNumericConversionMethod(field)) {
-					var convObjTy = resolve(synthExpr(ctx, obj), ctx.subst);
-					var convArgIdx = 0;
-					while (convArgIdx < args.length) {
-						synthExpr(ctx, args[convArgIdx].value);
-						convArgIdx = convArgIdx + 1;
-					}
-					var convRet = TyperNumerics.checkConversionMethod(
-						field,
-						convObjTy,
-						args.length,
-						ctx.subst,
-						span,
-						ctx.errors,
-						ctx.program.floatRoles
-					);
-					if (convRet != null) {
-						if (expected != null) {
-							unify(ctx, convRet, expected, span);
-						}
-						return convRet;
-					}
-				}
-				var arithSpec = TyperEffects.lookupArithMethod(field);
-				if (arithSpec != null) {
-					var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
-					var retTy = TyperEffects.checkArithMethod(arithSpec, objTy, args.length, ctx.subst, span, ctx.errors);
+				var fieldLookup = lookupFnSchemeByExpr(ctx, callee);
+				if (fieldLookup.accessDenied) {
 					var aIdx = 0;
 					while (aIdx < args.length) {
-						if (!arithSpec.unary && aIdx == 0) {
-							checkExpr(ctx, args[aIdx].value, objTy);
-						} else {
-							synthExpr(ctx, args[aIdx].value);
-						}
+						synthExpr(ctx, args[aIdx].value);
 						aIdx = aIdx + 1;
 					}
-					if (expected != null) {
-						unify(ctx, retTy, expected, span);
+					return expected != null ? expected : freshTypeVar(ctx, span);
+				}
+				if (fieldLookup.scheme == null) {
+					if (TyperNumerics.isNumericConversionMethod(field)) {
+						var convObjTy = resolve(synthExpr(ctx, obj), ctx.subst);
+						var convArgIdx = 0;
+						while (convArgIdx < args.length) {
+							synthExpr(ctx, args[convArgIdx].value);
+							convArgIdx = convArgIdx + 1;
+						}
+						var convRet = TyperNumerics.checkConversionMethod(
+							field,
+							convObjTy,
+							args.length,
+							ctx.subst,
+							span,
+							ctx.errors,
+							ctx.program.floatRoles
+						);
+						if (convRet != null) {
+							if (expected != null) {
+								unify(ctx, convRet, expected, span);
+							}
+							return convRet;
+						}
 					}
-					return retTy;
+					var arithSpec = TyperEffects.lookupArithMethod(field);
+					if (arithSpec != null) {
+						var objTy = resolve(synthExpr(ctx, obj), ctx.subst);
+						var isUnresolvedRecv = switch (objTy) {
+							case BTVar(_): true;
+							default: false;
+						};
+						var retTy:BeepType = if (isUnresolvedRecv) {
+							if (arithSpec.returnsResult) {
+								BTNamed("", "Result", [objTy, BTNamed("", "ArithErr", [])]);
+							} else {
+								objTy;
+							}
+						} else {
+							TyperEffects.checkArithMethod(arithSpec, objTy, args.length, ctx.subst, span, ctx.errors);
+						};
+						var aIdx = 0;
+						while (aIdx < args.length) {
+							if (!arithSpec.unary && aIdx == 0) {
+								checkExpr(ctx, args[aIdx].value, objTy);
+							} else {
+								synthExpr(ctx, args[aIdx].value);
+							}
+							aIdx = aIdx + 1;
+						}
+						if (isUnresolvedRecv) {
+							var pendingArith:PendingArithCheck = {
+								spec: arithSpec,
+								receiverTy: objTy,
+								argCount: args.length,
+								expectedResultTy: retTy,
+								span: span
+							};
+							ctx.pendingArithChecks.push(pendingArith);
+						}
+						if (expected != null) {
+							unify(ctx, retTy, expected, span);
+						}
+						return retTy;
+					}
 				}
 			default:
 		}
@@ -4251,7 +4478,7 @@ class Typer {
 				popScope(ctx);
 				if (elseBranch != null) {
 					var elseTy = checkExpr(ctx, elseBranch, expected);
-					unify(ctx, elseTy, thenTy, span);
+					joinBranchTypes(ctx, thenTy, elseTy, span);
 					expected;
 				} else {
 					unify(ctx, BTUnit, expected, span);
@@ -5133,9 +5360,11 @@ class Typer {
 					TyperNumerics.recordCanonicalFloatKeyIfNeeded(kt, ctx.subst, span, ctx.program.canonicalFloatKeys);
 					BTNamed("", "Map", [kt, vt]);
 				}
-			case EAs(inner, tyAnn, _):
-				synthExpr(ctx, inner);
-				resolveTypeExpr(ctx, tyAnn);
+			case EAs(inner, tyAnn, span):
+				var srcTy = synthExpr(ctx, inner);
+				var dstTy = resolveTypeExpr(ctx, tyAnn);
+				checkAsCast(ctx, inner, srcTy, dstTy, span);
+				dstTy;
 			case ETry(operand, span):
 				var opTy = synthExpr(ctx, operand);
 				var propTy = TyperEffects.checkPropagation(
@@ -5774,6 +6003,19 @@ class Typer {
 				} else {
 					ctx.lastExprOrigin = null;
 				}
+			} else if (ts != null && ts.isAlias && ts.typeParams.length > 0) {
+				var tpi = 0;
+				while (tpi < ts.typeParams.length) {
+					var fv = freshTypeVar(ctx, span);
+					recSubst.set(ts.typeParams[tpi].id, fv);
+					recTypeArgs.push(fv);
+					tpi = tpi + 1;
+				}
+				if (hasSpread && spreadOrigin != null) {
+					ctx.lastExprOrigin = spreadOrigin;
+				} else {
+					ctx.lastExprOrigin = null;
+				}
 			}
 			return BTNamed(info.moduleName, info.name, recTypeArgs);
 		}
@@ -5810,6 +6052,7 @@ class Typer {
 						isAlias: false,
 						isHostClass: TyperRecords.hasAttr(r.attrs, "host"),
 						hasCustomImpl: false,
+						isSyntheticEnum: false,
 						aliasTarget: null,
 						fields: [],
 						fieldVis: [],
@@ -5833,6 +6076,7 @@ class Typer {
 						isAlias: false,
 						isHostClass: true,
 						hasCustomImpl: false,
+						isSyntheticEnum: false,
 						aliasTarget: null,
 						fields: [],
 						fieldVis: [],
@@ -5855,6 +6099,7 @@ class Typer {
 						isAlias: false,
 						isHostClass: false,
 						hasCustomImpl: false,
+						isSyntheticEnum: false,
 						aliasTarget: null,
 						fields: [],
 						fieldVis: [],
@@ -5878,6 +6123,7 @@ class Typer {
 								isAlias: false,
 								isHostClass: false,
 								hasCustomImpl: false,
+								isSyntheticEnum: false,
 								aliasTarget: null,
 								fields: [],
 								fieldVis: [],
@@ -5901,6 +6147,7 @@ class Typer {
 						isAlias: false,
 						isHostClass: false,
 						hasCustomImpl: false,
+						isSyntheticEnum: false,
 						aliasTarget: null,
 						fields: [],
 						fieldVis: [],
@@ -5922,6 +6169,7 @@ class Typer {
 						isAlias: true,
 						isHostClass: false,
 						hasCustomImpl: false,
+						isSyntheticEnum: false,
 						aliasTarget: null,
 						fields: [],
 						fieldVis: [],
@@ -6271,6 +6519,7 @@ class Typer {
 		ctx.pendingVars = [];
 		ctx.pendingBounds = [];
 		ctx.pendingPropagationChecks = [];
+		ctx.pendingArithChecks = [];
 		ctx.subst = new HashMap<Int, BeepType>();
 		ctx.scopes = [];
 		ctx.varOrigins = new HashMap<Int, RecordOrigin>();
@@ -6302,6 +6551,7 @@ class Typer {
 
 		popScope(ctx);
 		flushPendingPropagationChecks(ctx);
+		flushPendingArithChecks(ctx);
 		finalizePendingBounds(ctx);
 		finalizePendingVars(ctx, scheme);
 
@@ -6331,6 +6581,18 @@ class Typer {
 		});
 		tm.fnOrder.push(fn.name);
 		restoreActiveTypeParams(ctx, saved);
+	}
+
+	static function flushPendingArithChecks(ctx:TypeCtx):Void {
+		var queue = ctx.pendingArithChecks;
+		ctx.pendingArithChecks = [];
+		var i = 0;
+		while (i < queue.length) {
+			var p = queue[i];
+			var retTy = TyperEffects.checkArithMethod(p.spec, p.receiverTy, p.argCount, ctx.subst, p.span, ctx.errors);
+			unify(ctx, retTy, p.expectedResultTy, p.span);
+			i = i + 1;
+		}
 	}
 
 	static function flushPendingPropagationChecks(ctx:TypeCtx):Void {
@@ -6430,6 +6692,7 @@ class Typer {
 			pendingBounds: [],
 			pendingDynChecks: [],
 			pendingPropagationChecks: [],
+			pendingArithChecks: [],
 			typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
 			allFieldBounds: new HashMap<Int, Array<TraitBound>>(),
 			inferredVarBounds: new HashMap<Int, Array<TraitBound>>(),

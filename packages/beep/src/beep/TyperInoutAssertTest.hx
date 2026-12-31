@@ -899,6 +899,74 @@ class TyperInoutAssertTest {
 		}
 	}
 
+	static function testV2_30DestructureFieldAliasAndEmit():Void {
+		var f = "v2_30.beep";
+
+		// 1. SEmit with active inout borrow => TEInoutAcrossSuspension
+		var emitInoutFn = makeFn("emitInout", false, [param("a", tyNamed("Buf", f), true, true, false, f)], [
+			SEmit(id("out", f), id("a", f), sp(f))
+		], f);
+		var e1 = checkFn(emitInoutFn, null, null);
+		assertTrue(hasErrorKind(e1, TEInoutAcrossSuspension), "V2-30 SEmit with active inout borrow emits TEInoutAcrossSuspension");
+
+		// Positive: SEmit without active inout borrow => ok
+		var emitOkFn = makeFn("emitOk", false, [param("x", tyNamed("Int", f), false, false, false, f)], [
+			SEmit(id("out", f), id("x", f), sp(f))
+		], f);
+		var e2 = checkFn(emitOkFn, null, null);
+		assertTrue(e2.length == 0, "V2-30 SEmit without active inout borrow passes");
+
+		// 2. SLet destructuring propagates inout derivation and aliasOf
+		var destructConflictFn = makeFn("destructConflict", false, [], [
+			sVar("a", call("mk", [], f), f),
+			SLet(
+				PTuple([PIdent("alias", sp(f)), PIdent("clean", sp(f))], sp(f)),
+				null,
+				ETuple([id("a", f), EInt("1", SNone, sp(f))], sp(f)),
+				null,
+				sp(f)
+			),
+			SExpr(call("f", [argPos(id("a", f), true, f), argPos(id("alias", f), true, f)], f), sp(f))
+		], f);
+		var e3 = checkFn(destructConflictFn, null, null);
+		assertTrue(hasErrorKind(e3, TEInoutOverlap), "V2-30 destructured alias conflicts with source in inout call");
+
+		// Positive: destructured non-alias sibling does not conflict
+		var destructOkFn = makeFn("destructOk", false, [], [
+			sVar("a", call("mk", [], f), f),
+			SLet(
+				PTuple([PWildcard(sp(f)), PIdent("clean", sp(f))], sp(f)),
+				null,
+				ETuple([id("a", f), EInt("1", SNone, sp(f))], sp(f)),
+				null,
+				sp(f)
+			),
+			SExpr(call("f", [argPos(id("a", f), true, f), argPos(id("clean", f), false, f)], f), sp(f))
+		], f);
+		var e4 = checkFn(destructOkFn, null, null);
+		assertTrue(e4.length == 0, "V2-30 destructured non-alias sibling does not conflict");
+
+		// 3. SAssign field alias write: rec.f = a; f(inout a, inout rec)
+		var fieldAliasFn = makeFn("fieldAlias", false, [], [
+			sVar("a", call("mk", [], f), f),
+			sVar("rec", call("mkRec", [], f), f),
+			SAssign(fld(id("rec", f), "f", f), AEq, id("a", f), sp(f)),
+			SExpr(call("f", [argPos(id("a", f), true, f), argPos(id("rec", f), true, f)], f), sp(f))
+		], f);
+		var e5 = checkFn(fieldAliasFn, null, null);
+		assertTrue(hasErrorKind(e5, TEInoutOverlap), "V2-30 SAssign rec.f = a propagates alias so f(inout a, inout rec) conflicts");
+
+		// 4. SAssign index alias write: arr[0] = a; f(inout a, inout arr)
+		var indexAliasFn = makeFn("indexAlias", false, [], [
+			sVar("a", call("mk", [], f), f),
+			sVar("arr", call("mkArr", [], f), f),
+			SAssign(EIndex(id("arr", f), EInt("0", SNone, sp(f)), sp(f)), AEq, id("a", f), sp(f)),
+			SExpr(call("f", [argPos(id("a", f), true, f), argPos(id("arr", f), true, f)], f), sp(f))
+		], f);
+		var e6 = checkFn(indexAliasFn, null, null);
+		assertTrue(hasErrorKind(e6, TEInoutOverlap), "V2-30 SAssign arr[0] = a propagates alias so f(inout a, inout arr) conflicts");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -911,6 +979,7 @@ class TyperInoutAssertTest {
 		testTyperIntegration();
 		testCrossModuleHost();
 		testCrossModuleValueTypes();
+		testV2_30DestructureFieldAliasAndEmit();
 		Console.log("TyperInoutAssertTest: " + passed + " passed, " + failures + " failed");
 	}
 

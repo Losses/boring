@@ -392,9 +392,127 @@ class TyperTraits {
 					default:
 						false;
 				}
+			case BTUnion(membersA):
+				switch (rb) {
+					case BTUnion(membersB):
+						unifyUnionMembers(membersA, membersB, env, depth + 1);
+					default:
+						var i = 0;
+						while (i < membersA.length) {
+							var trail:Array<Int> = [];
+							if (typesUnifyAlphaTracked(membersA[i], rb, env, depth + 1, trail)) {
+								return true;
+							}
+							undoEnvTrail(env, trail);
+							i = i + 1;
+						}
+						false;
+				}
 			default:
-				Typer.typesEqual(ra, rb, env);
+				switch (rb) {
+					case BTUnion(membersB):
+						var i = 0;
+						while (i < membersB.length) {
+							var trail:Array<Int> = [];
+							if (typesUnifyAlphaTracked(ra, membersB[i], env, depth + 1, trail)) {
+								return true;
+							}
+							undoEnvTrail(env, trail);
+							i = i + 1;
+						}
+						false;
+					default:
+						Typer.typesEqual(ra, rb, env);
+				}
 		};
+	}
+
+	static function undoEnvTrail(env:HashMap<Int, BeepType>, trail:Array<Int>):Void {
+		var i = trail.length - 1;
+		while (i >= 0) {
+			env.remove(trail[i]);
+			i = i - 1;
+		}
+	}
+
+	static function typesUnifyAlphaTracked(
+		a:BeepType,
+		b:BeepType,
+		env:HashMap<Int, BeepType>,
+		depth:Int,
+		trail:Array<Int>
+	):Bool {
+		if (depth > MAX_UNIFY_DEPTH) return false;
+		var ra = Typer.resolve(a, env);
+		var rb = Typer.resolve(b, env);
+		switch (ra) {
+			case BTVar(idA):
+				switch (rb) {
+					case BTVar(idB):
+						if (idA == idB) return true;
+						if (!env.exists(idA)) trail.push(idA);
+						env.set(idA, rb);
+						return true;
+					default:
+						if (alphaOccurs(idA, rb, env, depth + 1)) return false;
+						if (!env.exists(idA)) trail.push(idA);
+						env.set(idA, rb);
+						return true;
+				}
+			default:
+		}
+		switch (rb) {
+			case BTVar(idB):
+				if (alphaOccurs(idB, ra, env, depth + 1)) return false;
+				if (!env.exists(idB)) trail.push(idB);
+				env.set(idB, ra);
+				return true;
+			default:
+		}
+		return typesUnifyAlpha(ra, rb, env, depth);
+	}
+
+	static function unifyUnionMembers(
+		membersA:Array<BeepType>,
+		membersB:Array<BeepType>,
+		env:HashMap<Int, BeepType>,
+		depth:Int
+	):Bool {
+		if (membersA.length != membersB.length) return false;
+		var usedB:Array<Bool> = [];
+		var u = 0;
+		while (u < membersB.length) {
+			usedB.push(false);
+			u = u + 1;
+		}
+		return matchUnionAt(membersA, membersB, usedB, 0, env, depth);
+	}
+
+	static function matchUnionAt(
+		membersA:Array<BeepType>,
+		membersB:Array<BeepType>,
+		usedB:Array<Bool>,
+		idxA:Int,
+		env:HashMap<Int, BeepType>,
+		depth:Int
+	):Bool {
+		if (idxA >= membersA.length) return true;
+		var j = 0;
+		while (j < membersB.length) {
+			if (!usedB[j]) {
+				usedB[j] = true;
+				var trail:Array<Int> = [];
+				if (typesUnifyAlphaTracked(membersA[idxA], membersB[j], env, depth, trail)) {
+					if (matchUnionAt(membersA, membersB, usedB, idxA + 1, env, depth)) {
+						return true;
+					}
+				}
+				undoEnvTrail(env, trail);
+				usedB[j] = false;
+			}
+			j = j + 1;
+		}
+		return false;
 	}
 
 	static function buildAlphaMap(typeParams:Array<GenericParamInfo>, baseId:Int):HashMap<Int, Int> {
@@ -625,7 +743,8 @@ class TyperTraits {
 		callerModule:String,
 		subst:HashMap<Int, BeepType>,
 		lookupType:String->String->Null<TypeDeclScheme>,
-		depth:Int
+		depth:Int,
+		visited:HashMap<String, Bool>
 	):Bool {
 		if (depth > MAX_DERIVE_DEPTH) return false;
 		var r = Typer.resolve(ty, subst);
@@ -640,7 +759,7 @@ class TyperTraits {
 			case BTUnion(members):
 				var i = 0;
 				while (i < members.length) {
-					if (!typeSatisfiesStructuralTrait(members[i], traitName, callerModule, subst, lookupType, depth + 1)) {
+					if (!typeSatisfiesStructuralTrait(members[i], traitName, callerModule, subst, lookupType, depth + 1, visited)) {
 						return false;
 					}
 					i = i + 1;
@@ -649,21 +768,61 @@ class TyperTraits {
 			case BTTuple(items):
 				var i = 0;
 				while (i < items.length) {
-					if (!typeSatisfiesStructuralTrait(items[i], traitName, callerModule, subst, lookupType, depth + 1)) {
+					if (!typeSatisfiesStructuralTrait(items[i], traitName, callerModule, subst, lookupType, depth + 1, visited)) {
 						return false;
 					}
 					i = i + 1;
 				}
 				true;
 			case BTRecord(fields):
-				recordSatisfiesStructuralTrait(fields, null, callerModule, callerModule, traitName, subst, lookupType, depth + 1);
+				recordSatisfiesStructuralTraitWithVisited(fields, null, callerModule, callerModule, traitName, subst, lookupType, depth + 1, visited);
 			case BTNamed(m, n, args):
+				var argParts:Array<String> = [];
+				var ai = 0;
+				while (ai < args.length) {
+					argParts.push(Typer.typeToString(args[ai], subst));
+					ai = ai + 1;
+				}
+				var key = argParts.length > 0
+					? m + "." + n + "<" + argParts.join(",") + ">"
+					: m + "." + n;
+				if (visited.exists(key)) return true;
 				var ts = lookupType(m, n);
-				if (ts == null) return false;
+				if (ts == null) {
+					if (n == "Option" || n == "Result" || n == "Array"
+						|| n == "MutArray" || n == "ReadOnlySlice" || n == "Map"
+						|| n == "Box" || n == "Set") {
+						var ci = 0;
+						while (ci < args.length) {
+							if (!typeSatisfiesStructuralTrait(args[ci], traitName, callerModule, subst, lookupType, depth + 1, visited)) {
+								return false;
+							}
+							ci = ci + 1;
+						}
+						return true;
+					}
+					return false;
+				}
 				if (ts.isHostClass) return false;
+				if (ts.typeParams.length != args.length) return false;
+				var pMap = TyperRecords.buildParamMap(ts.typeParams, args);
 				if (ts.isRecord) {
-					recordSatisfiesStructuralTrait(ts.fields, ts.fieldVis, ts.moduleName, callerModule, traitName, subst, lookupType, depth + 1);
+					var instFields:Array<BeepRecordField> = [];
+					var fi = 0;
+					while (fi < ts.fields.length) {
+						instFields.push({
+							name: ts.fields[fi].name,
+							ty: TyperRecords.substituteTypeParams(ts.fields[fi].ty, pMap, subst),
+							declOrder: ts.fields[fi].declOrder
+						});
+						fi = fi + 1;
+					}
+					visited.set(key, true);
+					var recOk = recordSatisfiesStructuralTraitWithVisited(instFields, ts.fieldVis, ts.moduleName, callerModule, traitName, subst, lookupType, depth + 1, visited);
+					visited.remove(key);
+					recOk;
 				} else if (ts.isEnum) {
+					visited.set(key, true);
 					var vIdx = 0;
 					while (vIdx < ts.variants.length) {
 						switch (ts.variants[vIdx].payload) {
@@ -671,35 +830,46 @@ class TyperTraits {
 							case BVPTuple(tys):
 								var tIdx = 0;
 								while (tIdx < tys.length) {
-									if (!typeSatisfiesStructuralTrait(tys[tIdx], traitName, callerModule, subst, lookupType, depth + 1)) {
+									var tTy = TyperRecords.substituteTypeParams(tys[tIdx], pMap, subst);
+									if (!typeSatisfiesStructuralTrait(tTy, traitName, callerModule, subst, lookupType, depth + 1, visited)) {
+										visited.remove(key);
 										return false;
 									}
 									tIdx = tIdx + 1;
 								}
 							case BVPNamed(fs):
-								if (!recordSatisfiesStructuralTrait(fs, null, ts.moduleName, callerModule, traitName, subst, lookupType, depth + 1)) {
+								var instNamed:Array<BeepRecordField> = [];
+								var nfIdx = 0;
+								while (nfIdx < fs.length) {
+									instNamed.push({
+										name: fs[nfIdx].name,
+										ty: TyperRecords.substituteTypeParams(fs[nfIdx].ty, pMap, subst),
+										declOrder: fs[nfIdx].declOrder
+									});
+									nfIdx = nfIdx + 1;
+								}
+								if (!recordSatisfiesStructuralTraitWithVisited(instNamed, null, ts.moduleName, callerModule, traitName, subst, lookupType, depth + 1, visited)) {
+									visited.remove(key);
 									return false;
 								}
 						}
 						vIdx = vIdx + 1;
 					}
+					visited.remove(key);
 					true;
 				} else if (ts.isAlias && ts.aliasTarget != null) {
-					typeSatisfiesStructuralTrait(ts.aliasTarget, traitName, callerModule, subst, lookupType, depth + 1);
+					var instTarget = TyperRecords.substituteTypeParams(ts.aliasTarget, pMap, subst);
+					visited.set(key, true);
+					var aliasOk = typeSatisfiesStructuralTrait(instTarget, traitName, callerModule, subst, lookupType, depth + 1, visited);
+					visited.remove(key);
+					aliasOk;
 				} else {
-					var aIdx = 0;
-					while (aIdx < args.length) {
-						if (!typeSatisfiesStructuralTrait(args[aIdx], traitName, callerModule, subst, lookupType, depth + 1)) {
-							return false;
-						}
-						aIdx = aIdx + 1;
-					}
-					args.length > 0;
+					false;
 				}
 		};
 	}
 
-	public static function recordSatisfiesStructuralTrait(
+	static function recordSatisfiesStructuralTraitWithVisited(
 		fields:Array<BeepRecordField>,
 		fieldVis:Null<Array<Visibility>>,
 		recordModule:String,
@@ -707,7 +877,8 @@ class TyperTraits {
 		traitName:String,
 		subst:HashMap<Int, BeepType>,
 		lookupType:String->String->Null<TypeDeclScheme>,
-		depth:Int
+		depth:Int,
+		visited:HashMap<String, Bool>
 	):Bool {
 		if (!isCanonicalStructuralTrait(traitName)) return false;
 		if (depth > MAX_DERIVE_DEPTH) return false;
@@ -724,15 +895,40 @@ class TyperTraits {
 					case VPrivate: isSameMod;
 				};
 			}
-			// Hidden private/package fields outside visibility scope still cannot break external Eq/Hash soundness.
-			if (!visible && (traitName == "Eq" || traitName == "Hash")) {
+			// Hidden private/package fields outside visibility scope cannot satisfy any canonical structural trait.
+			if (!visible) {
 				return false;
 			}
-			if (visible && !typeSatisfiesStructuralTrait(fields[i].ty, traitName, callerModule, subst, lookupType, depth + 1)) {
+			if (!typeSatisfiesStructuralTrait(fields[i].ty, traitName, callerModule, subst, lookupType, depth + 1, visited)) {
 				return false;
 			}
 			i = i + 1;
 		}
 		return true;
+	}
+
+	public static function recordSatisfiesStructuralTrait(
+		fields:Array<BeepRecordField>,
+		fieldVis:Null<Array<Visibility>>,
+		recordModule:String,
+		callerModule:String,
+		traitName:String,
+		subst:HashMap<Int, BeepType>,
+		lookupType:String->String->Null<TypeDeclScheme>,
+		depth:Int,
+		?visited:HashMap<String, Bool>
+	):Bool {
+		var visSet = visited != null ? visited : new HashMap<String, Bool>();
+		return recordSatisfiesStructuralTraitWithVisited(
+			fields,
+			fieldVis,
+			recordModule,
+			callerModule,
+			traitName,
+			subst,
+			lookupType,
+			depth,
+			visSet
+		);
 	}
 }

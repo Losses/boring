@@ -75,7 +75,8 @@ typedef FnScopeFrame = {
 typedef EscapeState = {
 	varNames:Array<String>,
 	escaped:HashMap<String, Bool>,
-	aliasEdges:HashMap<String, Array<String>>
+	aliasEdges:HashMap<String, Array<String>>,
+	recordedLocals:HashMap<String, LocalBindInfo>
 }
 
 /**
@@ -969,6 +970,234 @@ class TyperOwnership {
 		top.bindings.set(b.name, b);
 	}
 
+	static function popScopeAndRecord(scopes:Array<FnScopeFrame>, esc:EscapeState):Void {
+		if (scopes.length == 0) return;
+		var popped = scopes.pop();
+		if (popped != null) {
+			var i = 0;
+			while (i < popped.names.length) {
+				var nm = popped.names[i];
+				var b = popped.bindings.get(nm);
+				if (b != null) {
+					esc.recordedLocals.set(nm, b);
+				}
+				i = i + 1;
+			}
+		}
+	}
+
+	static function lookupTypeDeclByName(typeName:String, modName:String, symbols:SymbolTable):Null<TopDecl> {
+		var direct = lookupTypeDecl(typeName, symbols);
+		if (direct != null) return direct;
+		var qual = lookupTypeDecl(modName + "." + typeName, symbols);
+		if (qual != null) return qual;
+		var mi = 0;
+		while (mi < symbols.moduleOrder.length) {
+			var mn = symbols.moduleOrder[mi];
+			var found = lookupTypeDecl(mn + "." + typeName, symbols);
+			if (found != null) return found;
+			mi = mi + 1;
+		}
+		return null;
+	}
+
+	static function lookupFieldTypeExpr(ownerTy:TypeExpr, fieldName:String, modName:String, symbols:SymbolTable):Null<TypeExpr> {
+		switch (ownerTy) {
+			case TyNamed(path, _, _):
+				var full = path.join(".");
+				var decl = lookupTypeDeclByName(full, modName, symbols);
+				if (decl == null && path.length > 0) {
+					decl = lookupTypeDeclByName(path[path.length - 1], modName, symbols);
+				}
+				if (decl == null) return null;
+				switch (decl) {
+					case DRecord(r):
+						var fi = 0;
+						while (fi < r.fields.length) {
+							if (r.fields[fi].name == fieldName) return r.fields[fi].ty;
+							fi = fi + 1;
+						}
+					case DHostClass(hc):
+						var fi = 0;
+						while (fi < hc.fields.length) {
+							if (hc.fields[fi].name == fieldName) return hc.fields[fi].ty;
+							fi = fi + 1;
+						}
+					default:
+				}
+				return null;
+			default:
+				return null;
+		}
+	}
+
+	static function inferExprTypeExpr(
+		expr:Expr,
+		scopes:Array<FnScopeFrame>,
+		modName:String,
+		symbols:SymbolTable,
+		depth:Int = 0
+	):Null<TypeExpr> {
+		if (depth > MAX_DEPTH) return null;
+		switch (expr) {
+			case EIdent(name, _):
+				var b = lookupBind(scopes, name);
+				if (b != null) return b.ty;
+				return null;
+			case EField(obj, fieldName, _):
+				var ownerTy = inferExprTypeExpr(obj, scopes, modName, symbols, depth + 1);
+				if (ownerTy != null) {
+					return lookupFieldTypeExpr(ownerTy, fieldName, modName, symbols);
+				}
+				return null;
+			case EIndex(obj, _, _):
+				var ownerTy = inferExprTypeExpr(obj, scopes, modName, symbols, depth + 1);
+				if (ownerTy != null) {
+					switch (ownerTy) {
+						case TyNamed(_, args, _):
+							if (args.length == 1) return args[0];
+							if (args.length >= 2) return args[1];
+						default:
+					}
+				}
+				return null;
+			default:
+				return null;
+		}
+	}
+
+	static function exprIsMutContainerReceiver(
+		expr:Expr,
+		scopes:Array<FnScopeFrame>,
+		modName:String,
+		symbols:SymbolTable,
+		depth:Int = 0
+	):Bool {
+		if (depth > MAX_DEPTH) return false;
+		switch (expr) {
+			case EIdent(rname, _):
+				var rb = lookupBind(scopes, rname);
+				return rb != null && rb.isMutContainer;
+			case EField(_, _, _) | EIndex(_, _, _):
+				var resolvedTy = inferExprTypeExpr(expr, scopes, modName, symbols, depth + 1);
+				if (resolvedTy != null && typeExprIsMutContainer(resolvedTy)) {
+					return true;
+				}
+				return false;
+			default:
+				return false;
+		}
+	}
+
+	static function exprContainsMutContainer(expr:Expr, scopes:Array<FnScopeFrame>, depth:Int = 0):Bool {
+		if (depth > MAX_DEPTH) return false;
+		if (isMutContainerInitExpr(expr)) return true;
+		switch (expr) {
+			case EIdent(name, _):
+				var b = lookupBind(scopes, name);
+				return b != null && b.isMutContainer;
+			case ETuple(items, _) | EArray(items, _):
+				var i = 0;
+				while (i < items.length) {
+					if (exprContainsMutContainer(items[i], scopes, depth + 1)) return true;
+					i = i + 1;
+				}
+				return false;
+			case EMap(entries, _):
+				var i = 0;
+				while (i < entries.length) {
+					if (exprContainsMutContainer(entries[i].key, scopes, depth + 1)) return true;
+					if (exprContainsMutContainer(entries[i].value, scopes, depth + 1)) return true;
+					i = i + 1;
+				}
+				return false;
+			case ERecordInit(_, fields, _):
+				var i = 0;
+				while (i < fields.length) {
+					if (exprContainsMutContainer(fields[i].value, scopes, depth + 1)) return true;
+					i = i + 1;
+				}
+				return false;
+			case EBlock(_, tail, _):
+				return tail != null && exprContainsMutContainer(tail, scopes, depth + 1);
+			case EIf(_, thenB, elseB, _):
+				if (thenB.length > 0) {
+					switch (thenB[thenB.length - 1]) {
+						case SExpr(e, _):
+							if (exprContainsMutContainer(e, scopes, depth + 1)) return true;
+						case SReturn(v, _):
+							if (v != null && exprContainsMutContainer(v, scopes, depth + 1)) return true;
+						default:
+					}
+				}
+				return elseB != null && exprContainsMutContainer(elseB, scopes, depth + 1);
+			case EMatch(_, arms, _):
+				var i = 0;
+				while (i < arms.length) {
+					if (exprContainsMutContainer(arms[i].body, scopes, depth + 1)) return true;
+					i = i + 1;
+				}
+				return false;
+			default:
+				return false;
+		}
+	}
+
+	static function bindPatternOwnership(
+		pat:Pattern,
+		srcExpr:Null<Expr>,
+		srcTy:Null<TypeExpr>,
+		scopes:Array<FnScopeFrame>,
+		modName:String,
+		symbols:SymbolTable,
+		report:OwnershipReport,
+		span:Span,
+		esc:Null<EscapeState> = null
+	):Void {
+		var tyIsL3 = srcTy != null && typeExprContainsL3(srcTy, modName, symbols, report, new HashMap<String, Bool>(), 0) != null;
+		var tyIsMut = srcTy != null && typeExprIsMutContainer(srcTy);
+		switch (pat) {
+			case PTuple(pats, _):
+				switch (srcExpr) {
+					case ETuple(items, _):
+						var i = 0;
+						while (i < pats.length) {
+							var subExpr:Null<Expr> = i < items.length ? items[i] : null;
+							bindPatternOwnership(pats[i], subExpr, null, scopes, modName, symbols, report, span, esc);
+							i = i + 1;
+						}
+						return;
+					default:
+				}
+			default:
+		}
+		var isL3 = tyIsL3 || (srcExpr != null && exprContainsL3Handle(srcExpr, scopes) != null);
+		var isMut = tyIsMut || (srcExpr != null && exprContainsMutContainer(srcExpr, scopes));
+		var isClos = srcExpr != null && isClosureOrAliasExpr(srcExpr, scopes);
+		var pnames:Array<String> = [];
+		bindPatternNames(pat, pnames);
+		var pi = 0;
+		while (pi < pnames.length) {
+			var pname = pnames[pi];
+			pushBind(scopes, {
+				name: pname,
+				ty: null,
+				resolvedTy: null,
+				isClosure: isClos,
+				closureTarget: null,
+				closureDeps: [],
+				aliasOf: null,
+				isMutContainer: isMut,
+				isL3Handle: isL3,
+				span: span
+			});
+			if (esc != null && esc.varNames.indexOf(pname) < 0) {
+				esc.varNames.push(pname);
+			}
+			pi = pi + 1;
+		}
+	}
+
 	static function bindPatternNames(pat:Pattern, out:Array<String>):Void {
 		switch (pat) {
 			case PIdent(name, _):
@@ -1435,7 +1664,7 @@ class TyperOwnership {
 					case FBlock(stmts):
 						checkStmtsOwnership(stmts, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
 				}
-				scopes.pop();
+				popScopeAndRecord(scopes, esc);
 			case ECall(callee, typeArgs, args, span):
 				var tai = 0;
 				while (tai < typeArgs.length) {
@@ -1451,14 +1680,7 @@ class TyperOwnership {
 						isSafeMethod = isSafeMutContainerMethod(methodName);
 						isMutInsert = isMutContainerInsertMethod(methodName);
 						receiverIsState = isStateExpr(obj);
-						switch (obj) {
-							case EIdent(rname, _):
-								var rb = lookupBind(scopes, rname);
-								if (rb != null && rb.isMutContainer) {
-									receiverIsMutContainer = true;
-								}
-							default:
-						}
+						receiverIsMutContainer = exprIsMutContainerReceiver(obj, scopes, modName, symbols, 0);
 						if (!isSafeMethod) {
 							checkExprOwnership(obj, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
 						}
@@ -1505,6 +1727,14 @@ class TyperOwnership {
 			case EMap(entries, span):
 				var i = 0;
 				while (i < entries.length) {
+					var badKeyL3 = exprContainsL3Handle(entries[i].key, scopes);
+					if (badKeyL3 != null) {
+						errors.push(makeErr(
+							TEL3InL2,
+							"cannot store mutable L3 handle '" + badKeyL3 + "' as Map key",
+							span
+						));
+					}
 					var badL3 = exprContainsL3Handle(entries[i].value, scopes);
 					if (badL3 != null) {
 						errors.push(makeErr(
@@ -1531,9 +1761,17 @@ class TyperOwnership {
 					checkExprOwnership(fields[i].value, scopes, modName, symbols, report, errors, esc, depsMap, true, inIsland);
 					i = i + 1;
 				}
-			case ETuple(items, _):
+			case ETuple(items, span):
 				var i = 0;
 				while (i < items.length) {
+					var badL3 = exprContainsL3Handle(items[i], scopes);
+					if (badL3 != null) {
+						errors.push(makeErr(
+							TEL3InL2,
+							"cannot store mutable L3 handle '" + badL3 + "' inside Tuple literal",
+							span
+						));
+					}
 					checkExprOwnership(items[i], scopes, modName, symbols, report, errors, esc, depsMap, true, inIsland);
 					i = i + 1;
 				}
@@ -1543,12 +1781,12 @@ class TyperOwnership {
 				if (tail != null) {
 					checkExprOwnership(tail, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
 				}
-				scopes.pop();
+				popScopeAndRecord(scopes, esc);
 			case EIf(cond, thenB, elseB, _):
 				checkExprOwnership(cond, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
 				scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
 				checkStmtsOwnership(thenB, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
-				scopes.pop();
+				popScopeAndRecord(scopes, esc);
 				if (elseB != null) {
 					checkExprOwnership(elseB, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
 				}
@@ -1557,29 +1795,12 @@ class TyperOwnership {
 				var i = 0;
 				while (i < arms.length) {
 					scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
-					var pnames:Array<String> = [];
-					bindPatternNames(arms[i].pattern, pnames);
-					var pi = 0;
-					while (pi < pnames.length) {
-						pushBind(scopes, {
-							name: pnames[pi],
-							ty: null,
-							resolvedTy: null,
-							isClosure: false,
-							closureTarget: null,
-							closureDeps: [],
-							aliasOf: null,
-							isMutContainer: false,
-							isL3Handle: false,
-							span: arms[i].span
-						});
-						pi = pi + 1;
-					}
+					bindPatternOwnership(arms[i].pattern, scrut, null, scopes, modName, symbols, report, arms[i].span, esc);
 					if (arms[i].guard != null) {
 						checkExprOwnership(arms[i].guard, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
 					}
 					checkExprOwnership(arms[i].body, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
-					scopes.pop();
+					popScopeAndRecord(scopes, esc);
 					i = i + 1;
 				}
 			case ERace(arms, _):
@@ -1587,29 +1808,12 @@ class TyperOwnership {
 				while (i < arms.length) {
 					if (arms[i].awaitExpr != null) checkExprOwnership(arms[i].awaitExpr, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
 					scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
-					var pnames:Array<String> = [];
-					bindPatternNames(arms[i].pattern, pnames);
-					var pi = 0;
-					while (pi < pnames.length) {
-						pushBind(scopes, {
-							name: pnames[pi],
-							ty: null,
-							resolvedTy: null,
-							isClosure: false,
-							closureTarget: null,
-							closureDeps: [],
-							aliasOf: null,
-							isMutContainer: false,
-							isL3Handle: false,
-							span: arms[i].span
-						});
-						pi = pi + 1;
-					}
+					bindPatternOwnership(arms[i].pattern, arms[i].awaitExpr, null, scopes, modName, symbols, report, arms[i].span, esc);
 					if (arms[i].guard != null) {
 						checkExprOwnership(arms[i].guard, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
 					}
 					checkExprOwnership(arms[i].body, scopes, modName, symbols, report, errors, esc, depsMap, inEscapePos, inIsland);
-					scopes.pop();
+					popScopeAndRecord(scopes, esc);
 					i = i + 1;
 				}
 			case EReturn(v, _):
@@ -1653,7 +1857,7 @@ class TyperOwnership {
 			case EFlowBlock(_, _, body, _):
 				scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
 				checkStmtsOwnership(body, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
-				scopes.pop();
+				popScopeAndRecord(scopes, esc);
 			default:
 		}
 	}
@@ -1865,29 +2069,12 @@ class TyperOwnership {
 							checkLocalBinding(name, ty, init, span, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
 						default:
 							checkExprOwnership(init, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
-							var pnames:Array<String> = [];
-							bindPatternNames(pat, pnames);
-							var pi = 0;
-							while (pi < pnames.length) {
-								pushBind(scopes, {
-									name: pnames[pi],
-									ty: null,
-									resolvedTy: null,
-									isClosure: false,
-									closureTarget: null,
-									closureDeps: [],
-									aliasOf: null,
-									isMutContainer: false,
-									isL3Handle: false,
-									span: span
-								});
-								pi = pi + 1;
-							}
+							bindPatternOwnership(pat, init, ty, scopes, modName, symbols, report, span, esc);
 					}
 					if (elseB != null) {
 						scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
 						checkStmtsOwnership(elseB, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
-						scopes.pop();
+						popScopeAndRecord(scopes, esc);
 					}
 				case SVar(name, ty, init, span):
 					checkLocalBinding(name, ty, init, span, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
@@ -1896,15 +2083,8 @@ class TyperOwnership {
 					var targetIsContainerOrState = isStateExpr(target);
 					switch (target) {
 						case EIndex(obj, _, _):
-							if (isStateExpr(obj)) {
+							if (isStateExpr(obj) || exprIsMutContainerReceiver(obj, scopes, modName, symbols, 0)) {
 								targetIsContainerOrState = true;
-							} else {
-								switch (obj) {
-									case EIdent(rname, _):
-										var rb = lookupBind(scopes, rname);
-										if (rb != null && rb.isMutContainer) targetIsContainerOrState = true;
-									default:
-								}
 							}
 						case EIdent(tname, _):
 							// Assigning a closure to an existing closure/alias creates a potential cycle edge,
@@ -2002,35 +2182,18 @@ class TyperOwnership {
 				case SFor(pat, iter, body, span):
 					checkExprOwnership(iter, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
 					scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
-					var pnames:Array<String> = [];
-					bindPatternNames(pat, pnames);
-					var pi = 0;
-					while (pi < pnames.length) {
-						pushBind(scopes, {
-							name: pnames[pi],
-							ty: null,
-							resolvedTy: null,
-							isClosure: false,
-							closureTarget: null,
-							closureDeps: [],
-							aliasOf: null,
-							isMutContainer: false,
-							isL3Handle: false,
-							span: span
-						});
-						pi = pi + 1;
-					}
+					bindPatternOwnership(pat, iter, null, scopes, modName, symbols, report, span, esc);
 					checkStmtsOwnership(body, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
-					scopes.pop();
+					popScopeAndRecord(scopes, esc);
 				case SWhile(cond, body, _):
 					checkExprOwnership(cond, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
 					scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
 					checkStmtsOwnership(body, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
-					scopes.pop();
+					popScopeAndRecord(scopes, esc);
 				case SLoop(body, _):
 					scopes.push({ bindings: new HashMap<String, LocalBindInfo>(), names: [], isClosure: false });
 					checkStmtsOwnership(body, scopes, modName, symbols, report, errors, esc, depsMap, inIsland);
-					scopes.pop();
+					popScopeAndRecord(scopes, esc);
 				case SCheckpoint(label, _):
 					checkExprOwnership(label, scopes, modName, symbols, report, errors, esc, depsMap, false, inIsland);
 				case SEmit(port, value, span):
@@ -2066,7 +2229,8 @@ class TyperOwnership {
 		var esc:EscapeState = {
 			varNames: [],
 			escaped: new HashMap<String, Bool>(),
-			aliasEdges: new HashMap<String, Array<String>>()
+			aliasEdges: new HashMap<String, Array<String>>(),
+			recordedLocals: new HashMap<String, LocalBindInfo>()
 		};
 		var depsMap = new HashMap<String, Array<String>>();
 
@@ -2114,6 +2278,9 @@ class TyperOwnership {
 		while (li < esc.varNames.length) {
 			var vname = esc.varNames[li];
 			var b = top.bindings.get(vname);
+			if (b == null) {
+				b = esc.recordedLocals.get(vname);
+			}
 			var isMutC = b != null && b.isMutContainer;
 			var hasCow = b != null && b.ty != null
 				? typeExprContainsCowContainer(b.ty, modName, symbols, new HashMap<String, Bool>(), 0)
@@ -2191,7 +2358,8 @@ class TyperOwnership {
 					var esc:EscapeState = {
 						varNames: [],
 						escaped: new HashMap<String, Bool>(),
-						aliasEdges: new HashMap<String, Array<String>>()
+						aliasEdges: new HashMap<String, Array<String>>(),
+						recordedLocals: new HashMap<String, LocalBindInfo>()
 					};
 					var depsMap = new HashMap<String, Array<String>>();
 					if (param != null) {

@@ -409,6 +409,136 @@ class TyperMonoAssertTest {
 		}
 	}
 
+	static function testCollisionFreeManglingAndNegativeLitInt():Void {
+		var sigDot = TyperMono.canonicalTypeSig(BTLitStr("a.b"));
+		var sigUnder = TyperMono.canonicalTypeSig(BTLitStr("a_b"));
+		assertTrue(sigDot != sigUnder, "BTLitStr('a.b') and BTLitStr('a_b') produce distinct mangled names");
+		assertTrue(sigDot.indexOf("-") < 0 && sigUnder.indexOf("-") < 0, "string literal mangled names contain no bare '-'");
+
+		var namedA = TyperMono.canonicalTypeSig(BTNamed("a", "b_c", []));
+		var namedB = TyperMono.canonicalTypeSig(BTNamed("a.b", "c", []));
+		var namedC = TyperMono.canonicalTypeSig(BTNamed("a_b", "c", []));
+		assertTrue(namedA != namedB && namedB != namedC && namedA != namedC, "BTNamed module/type separators and escaping do not collide");
+
+		var negSig = TyperMono.canonicalTypeSig(BTLitInt(-5));
+		var posSig = TyperMono.canonicalTypeSig(BTLitInt(5));
+		assertTrue(negSig == "LitInt_m5", "negative BTLitInt(-5) encodes sign as 'm'");
+		assertTrue(negSig.indexOf("-") < 0, "negative BTLitInt mangled name contains no bare '-'");
+		assertTrue(negSig != posSig, "negative and positive BTLitInt signatures are distinct");
+	}
+
+	static function testCollectFnBodyAndEnumVariants():Void {
+		var f = "mono_v231.beep";
+		var built = mkEmptyProgram("app");
+		var tpT = mkParam(1, "T", f);
+
+		built.mod.typeSchemes.set("Box", mkRecordScheme("app", "Box", [tpT], [
+			{name: "v", ty: BTTypeParam(1, "T"), declOrder: 0}
+		], f));
+		built.mod.typeOrder.push("Box");
+
+		built.mod.typeSchemes.set("Event", mkEnumScheme("app", "Event", [], [
+			{name: "TuplePayload", payload: BVPTuple([BTNamed("app", "Box", [BTInt])]), declOrder: 0, span: sp(f)},
+			{name: "NamedPayload", payload: BVPNamed([{name: "msg", ty: BTNamed("app", "Box", [BTString]), declOrder: 0}]), declOrder: 1, span: sp(f)}
+		], f));
+		built.mod.typeOrder.push("Event");
+
+		var idScheme = mkFnScheme(
+			"app",
+			"id",
+			[tpT],
+			[{name: "x", ty: BTTypeParam(1, "T"), isInout: false, isMut: false, span: sp(f)}],
+			BTTypeParam(1, "T"),
+			f
+		);
+		built.mod.fnSchemes.set("id", idScheme);
+
+		var callerScheme = mkFnScheme("app", "caller", [], [], BTInt, f);
+		built.mod.fnSchemes.set("caller", callerScheme);
+		built.mod.fns.set("caller", {
+			moduleName: "app",
+			name: "caller",
+			scheme: callerScheme,
+			vars: [],
+			nextVarId: 0,
+			inferredRet: BTInt,
+			span: sp(f)
+		});
+		built.mod.fnOrder.push("caller");
+
+		var symRes = TyperSymbols.build([{
+			file: f,
+			packageName: "app",
+			moduleName: "app",
+			ast: {
+				name: ["app"],
+				imports: [],
+				decls: [
+					DFn({
+						vis: VPublic,
+						attrs: [],
+						effect: null,
+						isFlow: false,
+						isExtern: false,
+						name: "id",
+						typeParams: [{name: "T", bounds: [], defaultType: null, span: sp(f)}],
+						params: [],
+						retType: null,
+						fromParam: null,
+						whereBounds: [],
+						body: null,
+						span: sp(f)
+					}),
+					DFn({
+						vis: VPublic,
+						attrs: [],
+						effect: null,
+						isFlow: false,
+						isExtern: false,
+						name: "caller",
+						typeParams: [],
+						params: [],
+						retType: TyNamed(["Int"], [], sp(f)),
+						fromParam: null,
+						whereBounds: [],
+						body: FExpr(ECall(
+							EIdent("id", sp(f)),
+							[TyNamed(["Int"], [], sp(f))],
+							[{name: null, isInout: false, value: EInt("42", SNone, sp(f)), span: sp(f)}],
+							sp(f)
+						)),
+						span: sp(f)
+					})
+				],
+				span: sp(f)
+			}
+		}]);
+		switch (symRes) {
+			case Ok(syms):
+				var seeds = TyperMono.collectFromTypedProgram(built.prog, syms);
+				var hasIdFn = false;
+				var hasBoxInt = false;
+				var hasBoxStr = false;
+				var i = 0;
+				while (i < seeds.length) {
+					var s = seeds[i];
+					if (s.kind == MRFunction && s.name == "id" && s.typeArgs.length == 1 && s.typeArgs[0] == BTInt) {
+						hasIdFn = true;
+					}
+					if (s.kind == MRType && s.name == "Box" && s.typeArgs.length == 1) {
+						if (s.typeArgs[0] == BTInt) hasBoxInt = true;
+						if (s.typeArgs[0] == BTString) hasBoxStr = true;
+					}
+					i = i + 1;
+				}
+				assertTrue(hasIdFn, "collectFromTypedProgram collects MRFunction from fn body call");
+				assertTrue(hasBoxInt, "collectFromTypedProgram scans enum BVPTuple payload Box<Int>");
+				assertTrue(hasBoxStr, "collectFromTypedProgram scans enum BVPNamed payload Box<String>");
+			case Err(errs):
+				assertTrue(false, "symbol build failed for mono_v231: " + errs[0].message);
+		}
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -418,6 +548,8 @@ class TyperMonoAssertTest {
 		testInfinitePolymorphicRecursionGuard();
 		testArityAndUnresolvedErrors();
 		testCollectFromTypedProgram();
+		testCollisionFreeManglingAndNegativeLitInt();
+		testCollectFnBodyAndEnumVariants();
 		Console.log("TyperMonoAssertTest: " + passed + " passed, " + failures + " failed");
 	}
 

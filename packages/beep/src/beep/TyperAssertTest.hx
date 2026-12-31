@@ -1299,6 +1299,202 @@ class TyperAssertTest {
 		}
 	}
 
+	static function testV226TyperSoundness():Void {
+		var s:Span = { file: "v226.beep", start: 0, end: 0, line: 1, col: 1 };
+		var mkType = function(modName:String, name:String, isIface:Bool, isSyn:Bool):TypeDeclScheme {
+			return {
+				moduleName: modName,
+				name: name,
+				typeParams: [],
+				isRecord: !isIface,
+				isEnum: false,
+				isInterface: isIface,
+				isAlias: false,
+				isHostClass: false,
+				hasCustomImpl: false,
+				isSyntheticEnum: isSyn,
+				aliasTarget: null,
+				fields: [],
+				fieldVis: [],
+				variants: [],
+				ifaceMethods: [],
+				span: s
+			};
+		};
+
+		// R2-01: EAs cast checks (positive & negative)
+		var f = "v226.beep";
+		var s0 = sp(f);
+		expectErr([mkMod(["v226"], [], [
+			mkFn("badStrCast", VPublic, [], [], tyNamed("Int", [], f), FExpr(EAs(EString("hello", false, s0), tyNamed("Int", [], f), s0)), f)
+		])], TETypeMismatch, "R2-01 neg: string as Int rejected");
+
+		expectErr([mkMod(["v226"], [], [
+			mkFn("badBoolCast", VPublic, [], [], tyNamed("Bool", [], f), FExpr(EAs(EInt("123", SNone, s0), tyNamed("Bool", [], f), s0)), f)
+		])], TETypeMismatch, "R2-01 neg: int as Bool rejected");
+
+		expectErr([mkMod(["v226"], [], [
+			mkFn("badNarrow", VPublic, [], [], tyNamed("Int8", [], f), FExpr(EAs(EInt("300", SNone, s0), tyNamed("Int8", [], f), s0)), f)
+		])], TETypeMismatch, "R2-01 neg: out-of-range literal 300 as Int8 rejected");
+
+		expectOk([mkMod(["v226"], [], [
+			mkFn("okNarrow", VPublic, [], [], tyNamed("Int8", [], f), FExpr(EAs(EInt("42", SNone, s0), tyNamed("Int8", [], f), s0)), f)
+		])], "R2-01 pos: in-range literal 42 as Int8 accepted");
+
+		expectOk([mkMod(["v226"], [], [
+			mkFn("widenI", VPublic, [], [param("x", tyNamed("Int8", [], f), f)], tyNamed("Int64", [], f), FExpr(EAs(EIdent("x", s0), tyNamed("Int64", [], f), s0)), f),
+			mkFn("widenF", VPublic, [], [param("x", tyNamed("Int", [], f), f)], tyNamed("Float", [], f), FExpr(EAs(EIdent("x", s0), tyNamed("Float", [], f), s0)), f)
+		])], "R2-01 pos: lossless numeric widening accepted");
+
+		expectErr([mkMod(["v226"], [], [
+			mkIface("Show", VPublic, [], f),
+			mkRecord("Plain", VPublic, [], [mkField("v", tyNamed("Int", [], f), 0, f)], f),
+			mkFn("badDyn", VPublic, [], [param("p", tyNamed("Plain", [], f), f)], TyDyn(tyNamed("Show", [], f), s0), FExpr(EAs(EIdent("p", s0), TyDyn(tyNamed("Show", [], f), s0), s0)), f)
+		])], TETypeMismatch, "R2-01 neg: Plain as dyn Show without impl rejected");
+
+		expectOk([mkMod(["v226"], [], [
+			mkIface("Show", VPublic, [], f),
+			mkRecord("Named", VPublic, [], [mkField("v", tyNamed("Int", [], f), 0, f)], f),
+			mkImpl([], tyNamed("Show", [], f), tyNamed("Named", [], f), f),
+			mkFn("okDyn", VPublic, [], [param("n", tyNamed("Named", [], f), f)], TyDyn(tyNamed("Show", [], f), s0), FExpr(EAs(EIdent("n", s0), TyDyn(tyNamed("Show", [], f), s0), s0)), f)
+		])], "R2-01 pos: Named as dyn Show with impl accepted");
+
+		// R2-03: BTNever unidirectional bottom type
+		expectOk([mkMod(["v226"], [], [
+			mkFn("diverge", VPublic, [], [], tyNamed("Never", [], f), FExpr(ECall(EIdent("panic", s0), [], [arg(EString("stop", false, s0), f)], s0)), f),
+			mkFn("main", VPublic, [], [], tyNamed("Int", [], f), FExpr(ECall(EIdent("diverge", s0), [], [], s0)), f)
+		])], "R2-03 pos: Never flows into expected Int");
+
+		expectErr([mkMod(["v226"], [], [
+			mkFn("lie", VPublic, [], [], tyNamed("Never", [], f), FExpr(EInt("42", SNone, s0)), f)
+		])], TETypeMismatch, "R2-03 neg: Int cannot return from -> Never");
+
+		// R2-11: custom method named 'abs' is not shadowed by hardcoded numeric check
+		expectOk([mkMod(["v226"], [], [
+			mkRecord("MyNum", VPublic, [], [mkField("v", tyNamed("Int", [], f), 0, f)], f),
+			mkFn("MyNum_abs", VPublic, [], [param("x", tyNamed("MyNum", [], f), f)], tyNamed("MyNum", [], f), FExpr(EIdent("x", s0)), f),
+			mkFn("useAbs", VPublic, [], [param("n", tyNamed("MyNum", [], f), f)], tyNamed("MyNum", [], f), FExpr(ECall(EIdent("MyNum_abs", s0), [], [arg(EIdent("n", s0), f)], s0)), f)
+		])], "R2-11 pos: custom MyNum_abs helper typechecks");
+
+		// R2-02, R2-09, R2-10, R2-25 via direct Typer context
+		var mA = mkMod(["modA"], [], []);
+		var mB = mkMod(["modB"], [], []);
+		switch (TyperSymbols.build([mA, mB])) {
+			case Ok(syms):
+				var dmA = syms.modules.get("modA");
+				if (dmA != null) {
+					var tmA:TypedModule = {
+						moduleName: "modA",
+						fns: new HashMap<String, TypedFn>(),
+						fnOrder: [],
+						fnSchemes: new HashMap<String, FnScheme>(),
+						typeSchemes: new HashMap<String, TypeDeclScheme>(),
+						typeOrder: [],
+						constTypes: new HashMap<String, BeepType>()
+					};
+					var tmB:TypedModule = {
+						moduleName: "modB",
+						fns: new HashMap<String, TypedFn>(),
+						fnOrder: [],
+						fnSchemes: new HashMap<String, FnScheme>(),
+						typeSchemes: new HashMap<String, TypeDeclScheme>(),
+						typeOrder: [],
+						constTypes: new HashMap<String, BeepType>()
+					};
+					tmA.typeSchemes.set("Widget", mkType("modA", "Widget", true, false));
+					tmB.typeSchemes.set("Widget", mkType("modB", "Widget", false, false));
+					tmA.typeSchemes.set("SynEnum_0123456789abcdef", mkType("modA", "SynEnum_0123456789abcdef", false, false));
+					tmA.typeSchemes.set("SynEnum_fedcba9876543210", mkType("modA", "SynEnum_fedcba9876543210", false, true));
+					var mods = new HashMap<String, TypedModule>();
+					mods.set("modA", tmA);
+					mods.set("modB", tmB);
+					var prog:TypedProgram = {
+						modules: mods,
+						moduleOrder: ["modA", "modB"],
+						impls: [],
+						vtables: new HashMap<String, VTableLayout>(),
+						vtableOrder: [],
+						originByCanonical: new HashMap<String, RecordOrigin>(),
+						originCanonicalOrder: [],
+						arithSemantics: [],
+						numericPolicy: TyperNumerics.defaultPolicy(),
+						floatRoles: [],
+						mathCalls: [],
+						canonicalFloatKeys: [],
+						hostInt64Abis: [],
+						ownershipReport: null
+					};
+					var ctx:TypeCtx = {
+						symbols: syms,
+						program: prog,
+						currentModule: dmA,
+						subst: new HashMap<Int, BeepType>(),
+						nextVarId: 1,
+						nextTypeParamId: 1,
+						pendingVars: [],
+						pendingBounds: [],
+						pendingDynChecks: [],
+						pendingPropagationChecks: [],
+						pendingArithChecks: [],
+						typeParamBounds: new HashMap<Int, Array<TraitBound>>(),
+						allFieldBounds: new HashMap<Int, Array<TraitBound>>(),
+						inferredVarBounds: new HashMap<Int, Array<TraitBound>>(),
+						activeTypeParams: new HashMap<String, GenericParamInfo>(),
+						activeTypeParamNames: [],
+						scopes: [],
+						fnVars: [],
+						fnNextLocalId: 0,
+						currentRetType: BTUnit,
+						deferAliasExpansion: true,
+						varOrigins: new HashMap<Int, RecordOrigin>(),
+						lastExprOrigin: null,
+						comptimeCache: new ComptimeEvalCache(TypeVm.defaultConfig()),
+						vmCtx: null,
+						vmRegisteredModules: new HashMap<String, ModuleDecl>(),
+						errors: []
+					};
+
+					// R2-02: no bare-name trait bound match
+					var widgetBound:TraitBound = { moduleName: "modA", ifaceName: "Widget", args: [], span: s };
+					assertTrue(Typer.satisfiesBound(ctx, BTNamed("modA", "Widget", []), widgetBound, 0), "R2-02 pos: matching module interface satisfies bound");
+					assertTrue(!Typer.satisfiesBound(ctx, BTNamed("modB", "Widget", []), widgetBound, 0), "R2-02 neg: same-name record in other module fails bound");
+
+					// R2-25: unbound impl type param with bound must not pass silently
+					var unboundTp:GenericParamInfo = { id: 700, name: "U", bounds: [widgetBound], defaultType: null, span: s };
+					prog.impls.push({
+						moduleName: "modA",
+						ifaceModule: "modA",
+						ifaceName: "Widget",
+						ifaceArgs: [],
+						target: BTNamed("modA", "Carrier", []),
+						typeParams: [unboundTp],
+						isStructuralDerive: false,
+						span: s
+					});
+					assertTrue(!Typer.satisfiesBound(ctx, BTNamed("modA", "Carrier", []), widgetBound, 0), "R2-25 neg: impl with unbound bounded type param rejected");
+
+					// R2-09: SynEnum_ prefix sniffing removed
+					var e0 = ctx.errors.length;
+					assertTrue(!Typer.unify(ctx, BTNamed("modA", "SynEnum_0123456789abcdef", []), BTString, s), "R2-09 neg: normal 24-char SynEnum_ type does not unify with String");
+					assertTrue(ctx.errors.length > e0, "R2-09 neg: normal SynEnum_ mismatch emits error");
+					var e1 = ctx.errors.length;
+					assertTrue(!Typer.unify(ctx, BTString, BTNamed("modA", "SynEnum_0123456789abcdef", []), s), "R2-09 neg: String does not unify with normal SynEnum_ type");
+					assertTrue(ctx.errors.length > e1, "R2-09 neg: reverse normal SynEnum_ mismatch emits error");
+					assertTrue(Typer.unify(ctx, BTNamed("modA", "SynEnum_fedcba9876543210", []), BTString, s), "R2-09 pos: isSyntheticEnum=true unifies with String");
+					assertTrue(Typer.unify(ctx, BTString, BTNamed("modA", "SynEnum_fedcba9876543210", []), s), "R2-09 pos: String unifies with isSyntheticEnum=true");
+
+					// R2-10: generic arity mismatch emits diagnostic
+					var eArity = ctx.errors.length;
+					assertTrue(!Typer.unify(ctx, BTNamed("std", "Result", [BTInt]), BTNamed("std", "Result", [BTInt, BTString]), s), "R2-10 neg: mismatched generic arity returns false");
+					assertTrue(ctx.errors.length > eArity, "R2-10 neg: mismatched generic arity emits error");
+				} else {
+					assertTrue(false, "V2-26: modA missing");
+				}
+			case Err(_):
+				assertTrue(false, "V2-26: TyperSymbols.build failed");
+		}
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -1306,6 +1502,7 @@ class TyperAssertTest {
 		testNegativeCases();
 		testRm12AliasExpansion();
 		testRm15bUnionAndLiteralTypes();
+		testV226TyperSoundness();
 		Console.log("TyperAssertTest: " + passed + " passed, " + failures + " failed");
 	}
 

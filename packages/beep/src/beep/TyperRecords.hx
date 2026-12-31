@@ -330,7 +330,7 @@ class TyperRecords {
 				var kIdx = 0;
 				while (kIdx < keys.length) {
 					var ts = mod.get(keys[kIdx]);
-					if (ts != null && ts.isRecord && !ts.isHostClass) {
+					if (ts != null && !ts.isHostClass && (ts.isRecord || (ts.isAlias && ts.aliasTarget != null))) {
 						var qName = ts.moduleName + "." + ts.name;
 						dfsRecordCycle(program, qName, ts, state, [qName], errors);
 					}
@@ -356,10 +356,14 @@ class TyperRecords {
 		var st = state.exists(qName) ? state.get(qName) : 0;
 		if (st == 2) return;
 		state.set(qName, 1);
-		var i = 0;
-		while (i < ts.fields.length) {
-			visitFieldTypeForCycle(program, ts.fields[i].ty, state, stack, ts.span, errors);
-			i = i + 1;
+		if (ts.isAlias && ts.aliasTarget != null) {
+			visitFieldTypeForCycle(program, ts.aliasTarget, state, stack, ts.span, errors);
+		} else {
+			var i = 0;
+			while (i < ts.fields.length) {
+				visitFieldTypeForCycle(program, ts.fields[i].ty, state, stack, ts.span, errors);
+				i = i + 1;
+			}
 		}
 		state.set(qName, 2);
 	}
@@ -389,20 +393,47 @@ class TyperRecords {
 					});
 					return;
 				}
+				var nextAliasTarget:Null<BeepType> = null;
+				var nextIsRecord = false;
 				var tm = program.modules.get(modName);
 				if (tm != null && tm.typeSchemes.exists(name)) {
 					var targetTs = tm.typeSchemes.get(name);
 					if (targetTs != null) {
 						if (targetTs.isAlias && targetTs.aliasTarget != null) {
-							var nextStack = stack.copy();
-							nextStack.push(targetKey);
-							state.set(targetKey, 1);
-							visitFieldTypeForCycle(program, targetTs.aliasTarget, state, nextStack, span, errors);
-							state.set(targetKey, 2);
+							nextAliasTarget = targetTs.aliasTarget;
 						} else if (targetTs.isRecord && !targetTs.isHostClass) {
-							var nextStack = stack.copy();
-							nextStack.push(targetKey);
-							dfsRecordCycle(program, targetKey, targetTs, state, nextStack, errors);
+							nextIsRecord = true;
+						}
+					}
+				}
+				if (nextAliasTarget != null) {
+					var nextStack = stack.copy();
+					nextStack.push(targetKey);
+					state.set(targetKey, 1);
+					visitFieldTypeForCycle(program, nextAliasTarget, state, nextStack, span, errors);
+					state.set(targetKey, 2);
+				} else if (nextIsRecord) {
+					var nextStack = stack.copy();
+					nextStack.push(targetKey);
+					var tm2 = program.modules.get(modName);
+					var targetTs2 = tm2 != null ? tm2.typeSchemes.get(name) : null;
+					if (targetTs2 != null) {
+						var fIdx = 0;
+						var fieldTys:Array<BeepType> = [];
+						while (fIdx < targetTs2.fields.length) {
+							fieldTys.push(targetTs2.fields[fIdx].ty);
+							fIdx = fIdx + 1;
+						}
+						var tSpan = targetTs2.span;
+						var st2 = state.exists(targetKey) ? state.get(targetKey) : 0;
+						if (st2 != 2) {
+							state.set(targetKey, 1);
+							var fi = 0;
+							while (fi < fieldTys.length) {
+								visitFieldTypeForCycle(program, fieldTys[fi], state, nextStack, tSpan, errors);
+								fi = fi + 1;
+							}
+							state.set(targetKey, 2);
 						}
 					}
 				}
@@ -428,6 +459,95 @@ class TyperRecords {
 		}
 	}
 
+	public static function buildParamMap(typeParams:Array<GenericParamInfo>, args:Array<BeepType>):HashMap<Int, BeepType> {
+		var pMap = new HashMap<Int, BeepType>();
+		var i = 0;
+		while (i < typeParams.length && i < args.length) {
+			pMap.set(typeParams[i].id, args[i]);
+			i = i + 1;
+		}
+		return pMap;
+	}
+
+	public static function substituteTypeParams(
+		ty:BeepType,
+		paramMap:HashMap<Int, BeepType>,
+		subst:HashMap<Int, BeepType>
+	):BeepType {
+		var r = Typer.resolve(ty, subst);
+		return switch (r) {
+			case BTTypeParam(id, _):
+				if (paramMap.exists(id)) {
+					var mapped = paramMap.get(id);
+					mapped != null ? mapped : r;
+				} else {
+					r;
+				}
+			case BTNamed(m, n, args):
+				var nextArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					nextArgs.push(substituteTypeParams(args[i], paramMap, subst));
+					i = i + 1;
+				}
+				BTNamed(m, n, nextArgs);
+			case BTTuple(items):
+				var nextItems:Array<BeepType> = [];
+				var i = 0;
+				while (i < items.length) {
+					nextItems.push(substituteTypeParams(items[i], paramMap, subst));
+					i = i + 1;
+				}
+				BTTuple(nextItems);
+			case BTFn(params, ret, isFlow):
+				var nextParams:Array<BeepType> = [];
+				var i = 0;
+				while (i < params.length) {
+					nextParams.push(substituteTypeParams(params[i], paramMap, subst));
+					i = i + 1;
+				}
+				BTFn(nextParams, substituteTypeParams(ret, paramMap, subst), isFlow);
+			case BTInout(inner):
+				BTInout(substituteTypeParams(inner, paramMap, subst));
+			case BTDyn(m, n, args):
+				var nextArgs:Array<BeepType> = [];
+				var i = 0;
+				while (i < args.length) {
+					nextArgs.push(substituteTypeParams(args[i], paramMap, subst));
+					i = i + 1;
+				}
+				BTDyn(m, n, nextArgs);
+			case BTRecord(fields):
+				var nextFields:Array<BeepRecordField> = [];
+				var i = 0;
+				while (i < fields.length) {
+					nextFields.push({
+						name: fields[i].name,
+						ty: substituteTypeParams(fields[i].ty, paramMap, subst),
+						declOrder: fields[i].declOrder
+					});
+					i = i + 1;
+				}
+				BTRecord(canonicalizeFields(nextFields));
+			case BTUnion(members):
+				var nextMembers:Array<BeepType> = [];
+				var i = 0;
+				while (i < members.length) {
+					nextMembers.push(substituteTypeParams(members[i], paramMap, subst));
+					i = i + 1;
+				}
+				BTUnion(nextMembers);
+			default:
+				r;
+		};
+	}
+
+	static function isBuiltinEqContainer(name:String):Bool {
+		return name == "Option" || name == "Result" || name == "Array"
+			|| name == "MutArray" || name == "ReadOnlySlice" || name == "Map"
+			|| name == "Box" || name == "Set";
+	}
+
 	/**
 	 * Check whether a type supports derived structural equality (`==` / `!=`).
 	 * Natural degradation: records containing non-Eq fields remain valid types
@@ -448,7 +568,7 @@ class TyperRecords {
 				BTLitStr(_), BTLitInt(_), BTLitBool(_):
 				true;
 			case BTVar(_):
-				true;
+				false;
 			case BTTypeParam(id, _):
 				if (typeParamBounds != null && typeParamBounds.exists(id)) {
 					var bs = typeParamBounds.get(id);
@@ -485,16 +605,26 @@ class TyperRecords {
 					if (!typeSupportsEq(members[i], program, subst, visited, typeParamBounds)) return false;
 					i = i + 1;
 				}
-				true;
+				members.length > 0;
 			case BTNamed(modName, name, args):
 				if (hasExplicitEqImpl(program, modName, name)) {
 					return true;
 				}
-				var key = modName + "." + name;
+				var keyParts:Array<String> = [];
+				var ki = 0;
+				while (ki < args.length) {
+					keyParts.push(Typer.typeToString(args[ki], subst));
+					ki = ki + 1;
+				}
+				var key = keyParts.length > 0
+					? modName + "." + name + "<" + keyParts.join(",") + ">"
+					: modName + "." + name;
 				if (visited.exists(key)) return true;
 				var tm = program.modules.get(modName);
 				if (tm == null || !tm.typeSchemes.exists(name)) {
-					// Builtin containers (Option/Result/Array/etc.) support Eq iff their type args do.
+					if (!isBuiltinEqContainer(name)) {
+						return false;
+					}
 					var aIdx = 0;
 					while (aIdx < args.length) {
 						if (!typeSupportsEq(args[aIdx], program, subst, visited, typeParamBounds)) return false;
@@ -503,15 +633,29 @@ class TyperRecords {
 					return true;
 				}
 				var ts = tm.typeSchemes.get(name);
-				if (ts == null) return true;
+				if (ts == null) return false;
 				if (ts.isHostClass) return false;
+				if (ts.typeParams.length != args.length) return false;
+				var pMap = buildParamMap(ts.typeParams, args);
+				if (ts.isAlias && ts.aliasTarget != null) {
+					var instAlias = substituteTypeParams(ts.aliasTarget, pMap, subst);
+					visited.set(key, true);
+					var aliasOk = typeSupportsEq(instAlias, program, subst, visited, typeParamBounds);
+					visited.remove(key);
+					return aliasOk;
+				}
 				if (ts.isRecord) {
 					visited.set(key, true);
 					var i = 0;
 					while (i < ts.fields.length) {
-						if (!typeSupportsEq(ts.fields[i].ty, program, subst, visited, typeParamBounds)) return false;
+						var fTy = substituteTypeParams(ts.fields[i].ty, pMap, subst);
+						if (!typeSupportsEq(fTy, program, subst, visited, typeParamBounds)) {
+							visited.remove(key);
+							return false;
+						}
 						i = i + 1;
 					}
+					visited.remove(key);
 					return true;
 				}
 				if (ts.isEnum) {
@@ -524,21 +668,30 @@ class TyperRecords {
 							case BVPTuple(types):
 								var tIdx = 0;
 								while (tIdx < types.length) {
-									if (!typeSupportsEq(types[tIdx], program, subst, visited, typeParamBounds)) return false;
+									var tTy = substituteTypeParams(types[tIdx], pMap, subst);
+									if (!typeSupportsEq(tTy, program, subst, visited, typeParamBounds)) {
+										visited.remove(key);
+										return false;
+									}
 									tIdx = tIdx + 1;
 								}
 							case BVPNamed(fields):
 								var fIdx = 0;
 								while (fIdx < fields.length) {
-									if (!typeSupportsEq(fields[fIdx].ty, program, subst, visited, typeParamBounds)) return false;
+									var nfTy = substituteTypeParams(fields[fIdx].ty, pMap, subst);
+									if (!typeSupportsEq(nfTy, program, subst, visited, typeParamBounds)) {
+										visited.remove(key);
+										return false;
+									}
 									fIdx = fIdx + 1;
 								}
 						}
 						i = i + 1;
 					}
+					visited.remove(key);
 					return true;
 				}
-				true;
+				false;
 		};
 	}
 
@@ -602,6 +755,18 @@ class TyperRecords {
 				checkHostBoundaryType(ret, subst, fnName, span, errors);
 			case BTInout(inner):
 				checkHostBoundaryType(inner, subst, fnName, span, errors);
+			case BTUnion(members):
+				var i = 0;
+				while (i < members.length) {
+					checkHostBoundaryType(members[i], subst, fnName, span, errors);
+					i = i + 1;
+				}
+			case BTDyn(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					checkHostBoundaryType(args[i], subst, fnName, span, errors);
+					i = i + 1;
+				}
 			default:
 		}
 	}
@@ -625,6 +790,124 @@ class TyperRecords {
 		checkHostBoundaryType(ty, subst, fnName, span, errors);
 	}
 
+	static function resolveEnumScheme(
+		ty:Null<BeepType>,
+		program:Null<TypedProgram>,
+		subst:Null<HashMap<Int, BeepType>>
+	):Null<TypeDeclScheme> {
+		if (ty == null) return null;
+		var r = subst != null ? Typer.resolve(ty, subst) : ty;
+		return switch (r) {
+			case BTNamed(modName, name, args):
+				if (program != null) {
+					var tm = program.modules.get(modName);
+					if (tm != null && tm.typeSchemes.exists(name)) {
+						var ts = tm.typeSchemes.get(name);
+						if (ts != null && ts.isEnum) return ts;
+						if (ts != null && ts.isAlias && ts.aliasTarget != null && ts.typeParams.length == args.length) {
+							var pMap = buildParamMap(ts.typeParams, args);
+							var s = subst != null ? subst : new HashMap<Int, BeepType>();
+							var target = substituteTypeParams(ts.aliasTarget, pMap, s);
+							return resolveEnumScheme(target, program, s);
+						}
+					}
+				}
+				null;
+			default:
+				null;
+		};
+	}
+
+	static function lookupEnumVariant(ts:TypeDeclScheme, vName:String):Null<BeepEnumVariant> {
+		var i = 0;
+		while (i < ts.variants.length) {
+			if (ts.variants[i].name == vName) return ts.variants[i];
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function expandExpectedVariantPayload(
+		expectedTy:Null<BeepType>,
+		topTs:Null<TypeDeclScheme>,
+		vName:String,
+		posArity:Int,
+		namedKeys:Array<String>,
+		program:Null<TypedProgram>,
+		subst:Null<HashMap<Int, BeepType>>
+	):Array<Null<BeepType>> {
+		var out:Array<Null<BeepType>> = [];
+		var total = posArity + namedKeys.length;
+		var i = 0;
+		while (i < total) {
+			out.push(null);
+			i = i + 1;
+		}
+		var enumTs = topTs != null ? topTs : resolveEnumScheme(expectedTy, program, subst);
+		if (enumTs == null) return out;
+		var v = lookupEnumVariant(enumTs, vName);
+		if (v == null) return out;
+		var pMap:Null<HashMap<Int, BeepType>> = null;
+		var s = subst != null ? subst : new HashMap<Int, BeepType>();
+		if (expectedTy != null) {
+			var r = subst != null ? Typer.resolve(expectedTy, subst) : expectedTy;
+			switch (r) {
+				case BTNamed(_, _, args) if (enumTs.typeParams.length == args.length && args.length > 0):
+					pMap = buildParamMap(enumTs.typeParams, args);
+				default:
+			}
+		}
+		switch (v.payload) {
+			case BVPUnit:
+			case BVPTuple(types):
+				var ti = 0;
+				while (ti < posArity && ti < types.length) {
+					out[ti] = pMap != null ? substituteTypeParams(types[ti], pMap, s) : types[ti];
+					ti = ti + 1;
+				}
+			case BVPNamed(fields):
+				var ki = 0;
+				while (ki < namedKeys.length) {
+					var key = namedKeys[ki];
+					var fi = 0;
+					while (fi < fields.length) {
+						if (fields[fi].name == key) {
+							out[posArity + ki] = pMap != null ? substituteTypeParams(fields[fi].ty, pMap, s) : fields[fi].ty;
+							break;
+						}
+						fi = fi + 1;
+					}
+					ki = ki + 1;
+				}
+		}
+		return out;
+	}
+
+	static function expandExpectedTupleTypes(
+		expectedTy:Null<BeepType>,
+		arity:Int,
+		subst:Null<HashMap<Int, BeepType>>
+	):Array<Null<BeepType>> {
+		var out:Array<Null<BeepType>> = [];
+		var i = 0;
+		while (i < arity) {
+			out.push(null);
+			i = i + 1;
+		}
+		if (expectedTy == null) return out;
+		var r = subst != null ? Typer.resolve(expectedTy, subst) : expectedTy;
+		switch (r) {
+			case BTTuple(items):
+				var j = 0;
+				while (j < arity && j < items.length) {
+					out[j] = items[j];
+					j = j + 1;
+				}
+			default:
+		}
+		return out;
+	}
+
 	/**
 	 * Exhaustiveness and unknown-variant checking for match expressions on nominal enums.
 	 */
@@ -632,7 +915,10 @@ class TyperRecords {
 		ts:TypeDeclScheme,
 		arms:Array<MatchArm>,
 		span:Span,
-		errors:Array<BeepTypeError>
+		errors:Array<BeepTypeError>,
+		?program:TypedProgram,
+		?typeArgs:Array<BeepType>,
+		?subst:HashMap<Int, BeepType>
 	):Void {
 		if (!ts.isEnum) return;
 		var validVariants = new HashMap<String, Bool>();
@@ -644,15 +930,16 @@ class TyperRecords {
 			topVariantNames.push(vn);
 			vIdx = vIdx + 1;
 		}
+		var topExpectedTy:BeepType = BTNamed(ts.moduleName, ts.name, typeArgs != null ? typeArgs : []);
 		var coveredMatrix:Array<Array<PatCell>> = [];
 		var i = 0;
 		while (i < arms.length) {
 			var arm = arms[i];
 			var isGuarded = arm.guard != null;
-			validatePatternVariants(ts.name, arm.pattern, true, validVariants, errors);
+			validatePatternVariants(ts, topExpectedTy, arm.pattern, true, validVariants, program, subst, errors);
 			var cell = normalizePattern(arm.pattern, true, validVariants);
 			var q:Array<PatCell> = [cell];
-			if (!isPatternUseful(coveredMatrix, q, topVariantNames)) {
+			if (!isPatternUseful(coveredMatrix, q, [topExpectedTy], ts, program, subst)) {
 				errors.push({
 					kind: TEUnreachableMatchArm,
 					message: "unreachable/duplicate match arm on enum '" + ts.name + "'",
@@ -664,8 +951,8 @@ class TyperRecords {
 			i = i + 1;
 		}
 		var wildQuery:Array<PatCell> = [PCWild];
-		if (isPatternUseful(coveredMatrix, wildQuery, topVariantNames)) {
-			var missing = findMissingTopVariants(coveredMatrix, topVariantNames);
+		if (isPatternUseful(coveredMatrix, wildQuery, [topExpectedTy], ts, program, subst)) {
+			var missing = findMissingTopVariants(coveredMatrix, topVariantNames, ts, topExpectedTy, program, subst);
 			if (missing.length > 0) {
 				errors.push({
 					kind: TENonExhaustiveMatch,
@@ -683,42 +970,72 @@ class TyperRecords {
 	}
 
 	static function validatePatternVariants(
-		enumName:String,
+		topTs:Null<TypeDeclScheme>,
+		expectedTy:Null<BeepType>,
 		pat:Pattern,
 		isTopLevel:Bool,
 		validVariants:HashMap<String, Bool>,
+		program:Null<TypedProgram>,
+		subst:Null<HashMap<Int, BeepType>>,
 		errors:Array<BeepTypeError>
 	):Void {
+		var enumTs = isTopLevel ? topTs : resolveEnumScheme(expectedTy, program, subst);
 		switch (pat) {
 			case PVariant(path, args, named, sp):
 				var vName = path.length > 0 ? path[path.length - 1] : "";
-				if (isTopLevel && vName.length > 0 && !validVariants.exists(vName)) {
+				if (vName.length > 0 && enumTs != null) {
+					var v = lookupEnumVariant(enumTs, vName);
+					if (v == null) {
+						errors.push({
+							kind: TEUnknownVariant,
+							message: "unknown variant '" + vName + "' for enum '" + enumTs.name + "'",
+							span: sp
+						});
+					}
+				} else if (isTopLevel && vName.length > 0 && !validVariants.exists(vName)) {
+					var enName = topTs != null ? topTs.name : "";
 					errors.push({
 						kind: TEUnknownVariant,
-						message: "unknown variant '" + vName + "' for enum '" + enumName + "'",
+						message: "unknown variant '" + vName + "' for enum '" + enName + "'",
 						span: sp
 					});
 				}
+				var namedKeys:Array<String> = [];
+				var nki = 0;
+				while (nki < named.length) {
+					namedKeys.push(named[nki].name);
+					nki = nki + 1;
+				}
+				var payloadTys = expandExpectedVariantPayload(
+					expectedTy,
+					isTopLevel ? topTs : null,
+					vName,
+					args.length,
+					namedKeys,
+					program,
+					subst
+				);
 				var ai = 0;
 				while (ai < args.length) {
-					validatePatternVariants(enumName, args[ai], false, validVariants, errors);
+					validatePatternVariants(null, payloadTys[ai], args[ai], false, validVariants, program, subst, errors);
 					ai = ai + 1;
 				}
 				var ni = 0;
 				while (ni < named.length) {
 					var np = named[ni].pat;
 					if (np != null) {
-						validatePatternVariants(enumName, np, false, validVariants, errors);
+						validatePatternVariants(null, payloadTys[args.length + ni], np, false, validVariants, program, subst, errors);
 					}
 					ni = ni + 1;
 				}
 			case POr(left, right, _):
-				validatePatternVariants(enumName, left, isTopLevel, validVariants, errors);
-				validatePatternVariants(enumName, right, isTopLevel, validVariants, errors);
+				validatePatternVariants(topTs, expectedTy, left, isTopLevel, validVariants, program, subst, errors);
+				validatePatternVariants(topTs, expectedTy, right, isTopLevel, validVariants, program, subst, errors);
 			case PTuple(items, _):
+				var itemTys = expandExpectedTupleTypes(expectedTy, items.length, subst);
 				var ti = 0;
 				while (ti < items.length) {
-					validatePatternVariants(enumName, items[ti], false, validVariants, errors);
+					validatePatternVariants(null, itemTys[ti], items[ti], false, validVariants, program, subst, errors);
 					ti = ti + 1;
 				}
 			case PRecord(_, fields, _, _):
@@ -726,7 +1043,7 @@ class TyperRecords {
 				while (fi < fields.length) {
 					var fp = fields[fi].pat;
 					if (fp != null) {
-						validatePatternVariants(enumName, fp, false, validVariants, errors);
+						validatePatternVariants(null, null, fp, false, validVariants, program, subst, errors);
 					}
 					fi = fi + 1;
 				}
@@ -1034,39 +1351,57 @@ class TyperRecords {
 		return out;
 	}
 
-	static function inferCompleteDomain(headKeys:Array<String>, topVariantNames:Null<Array<String>>):Null<Array<String>> {
-		if (topVariantNames != null && topVariantNames.length > 0) {
+	static function inferCompleteDomain(
+		headKeys:Array<String>,
+		expectedTy:Null<BeepType>,
+		topTs:Null<TypeDeclScheme>,
+		program:Null<TypedProgram>,
+		subst:Null<HashMap<Int, BeepType>>
+	):Null<Array<String>> {
+		if (topTs != null && topTs.isEnum && topTs.variants.length > 0) {
 			var dom:Array<String> = [];
 			var i = 0;
-			while (i < topVariantNames.length) {
-				dom.push("v:" + topVariantNames[i]);
+			while (i < topTs.variants.length) {
+				dom.push("v:" + topTs.variants[i].name);
 				i = i + 1;
 			}
 			return dom;
 		}
+		var resolvedEnum = resolveEnumScheme(expectedTy, program, subst);
+		if (resolvedEnum != null && resolvedEnum.variants.length > 0) {
+			var dom:Array<String> = [];
+			var i = 0;
+			while (i < resolvedEnum.variants.length) {
+				dom.push("v:" + resolvedEnum.variants[i].name);
+				i = i + 1;
+			}
+			return dom;
+		}
+		if (expectedTy != null) {
+			var r = subst != null ? Typer.resolve(expectedTy, subst) : expectedTy;
+			switch (r) {
+				case BTBool:
+					return ["$bool:true", "$bool:false"];
+				case BTTuple(items):
+					return ["$tuple:" + items.length];
+				case BTRecord(_):
+					return ["v:$record"];
+				default:
+			}
+		}
 		if (headKeys.length == 0) return null;
 		var hasBool = false;
-		var hasSome = false;
-		var hasNone = false;
-		var hasOk = false;
-		var hasErr = false;
 		var hasTuple = false;
 		var hasRecord = false;
 		var i = 0;
 		while (i < headKeys.length) {
 			var k = headKeys[i];
 			if (k == "$bool:true" || k == "$bool:false") hasBool = true;
-			else if (k == "v:Some") hasSome = true;
-			else if (k == "v:None") hasNone = true;
-			else if (k == "v:Ok") hasOk = true;
-			else if (k == "v:Err") hasErr = true;
 			else if (StringTools.startsWith(k, "$tuple:")) hasTuple = true;
 			else if (k == "v:$record") hasRecord = true;
 			i = i + 1;
 		}
 		if (hasBool && headKeys.length >= 2) return ["$bool:true", "$bool:false"];
-		if (hasSome && hasNone) return ["v:Some", "v:None"];
-		if (hasOk && hasErr) return ["v:Ok", "v:Err"];
 		if (hasTuple && headKeys.length == 1) return [headKeys[0]];
 		if (hasRecord && headKeys.length == 1) return ["v:$record"];
 		return null;
@@ -1075,34 +1410,48 @@ class TyperRecords {
 	static function isPatternUseful(
 		matrix:Array<Array<PatCell>>,
 		q:Array<PatCell>,
-		topVariantNames:Null<Array<String>>
+		colTypes:Array<Null<BeepType>>,
+		topTs:Null<TypeDeclScheme>,
+		program:Null<TypedProgram>,
+		subst:Null<HashMap<Int, BeepType>>
 	):Bool {
 		if (matrix.length == 0) return true;
 		if (q.length == 0) return false;
 		var q0 = q[0];
 		var qRest = sliceFrom(q, 1);
+		var curTy:Null<BeepType> = colTypes.length > 0 ? colTypes[0] : null;
+		var restTys:Array<Null<BeepType>> = [];
+		var rti = 1;
+		while (rti < colTypes.length) {
+			restTys.push(colTypes[rti]);
+			rti = rti + 1;
+		}
 		return switch (q0) {
 			case PCOr(l, r):
-				isPatternUseful(matrix, concatCells([l], qRest), topVariantNames)
-				|| isPatternUseful(matrix, concatCells([r], qRest), topVariantNames);
+				isPatternUseful(matrix, concatCells([l], qRest), colTypes, topTs, program, subst)
+				|| isPatternUseful(matrix, concatCells([r], qRest), colTypes, topTs, program, subst);
 			case PCBool(b):
 				var bk = b ? "$bool:true" : "$bool:false";
-				isPatternUseful(specializeMatrix(matrix, bk, 0, []), qRest, null);
+				isPatternUseful(specializeMatrix(matrix, bk, 0, []), qRest, restTys, null, program, subst);
 			case PCLit(k):
-				isPatternUseful(specializeMatrix(matrix, "$lit:" + k, 0, []), qRest, null);
+				isPatternUseful(specializeMatrix(matrix, "$lit:" + k, 0, []), qRest, restTys, null, program, subst);
 			case PCTuple(items):
 				var tk = "$tuple:" + items.length;
-				isPatternUseful(specializeMatrix(matrix, tk, items.length, []), concatCells(items, qRest), null);
+				var itemTys = expandExpectedTupleTypes(curTy, items.length, subst);
+				var nextTys = concatOptTypes(itemTys, restTys);
+				isPatternUseful(specializeMatrix(matrix, tk, items.length, []), concatCells(items, qRest), nextTys, null, program, subst);
 			case PCVariant(name, args, nk, nv):
 				var shape = collectVariantShape(matrix, q0, name);
 				var spec = specializeMatrix(matrix, "v:" + name, shape.posArity, shape.namedKeys);
 				var payload = expandVariantPayload(args, nk, nv, shape.posArity, shape.namedKeys);
-				isPatternUseful(spec, concatCells(payload, qRest), null);
+				var payloadTys = expandExpectedVariantPayload(curTy, topTs, name, shape.posArity, shape.namedKeys, program, subst);
+				var nextTys = concatOptTypes(payloadTys, restTys);
+				isPatternUseful(spec, concatCells(payload, qRest), nextTys, null, program, subst);
 			case PCWild:
 				var seen = new HashMap<String, Bool>();
 				var headKeys:Array<String> = [];
 				collectHeadNames(matrix, seen, headKeys);
-				var dom = inferCompleteDomain(headKeys, topVariantNames);
+				var dom = inferCompleteDomain(headKeys, curTy, topTs, program, subst);
 				if (dom != null) {
 					var allPresent = true;
 					var di = 0;
@@ -1119,18 +1468,22 @@ class TyperRecords {
 							var hk = dom[k];
 							var posArity = 0;
 							var namedKeys:Array<String> = [];
+							var payloadTys:Array<Null<BeepType>> = [];
 							if (StringTools.startsWith(hk, "v:")) {
 								var vName = hk.substr(2);
 								var shape = collectVariantShape(matrix, null, vName);
 								posArity = shape.posArity;
 								namedKeys = shape.namedKeys;
+								payloadTys = expandExpectedVariantPayload(curTy, topTs, vName, posArity, namedKeys, program, subst);
 							} else if (StringTools.startsWith(hk, "$tuple:")) {
 								var parsed = Std.parseInt(hk.substr(7));
 								posArity = parsed == null ? 0 : parsed;
+								payloadTys = expandExpectedTupleTypes(curTy, posArity, subst);
 							}
 							var spec = specializeMatrix(matrix, hk, posArity, namedKeys);
 							var wildPayload = makeWilds(posArity + namedKeys.length);
-							if (isPatternUseful(spec, concatCells(wildPayload, qRest), null)) {
+							var nextTys = concatOptTypes(payloadTys, restTys);
+							if (isPatternUseful(spec, concatCells(wildPayload, qRest), nextTys, null, program, subst)) {
 								return true;
 							}
 							k = k + 1;
@@ -1138,11 +1491,33 @@ class TyperRecords {
 						return false;
 					}
 				}
-				isPatternUseful(defaultMatrix(matrix), qRest, null);
+				isPatternUseful(defaultMatrix(matrix), qRest, restTys, null, program, subst);
 		};
 	}
 
-	static function findMissingTopVariants(matrix:Array<Array<PatCell>>, topVariantNames:Array<String>):Array<String> {
+	static function concatOptTypes(a:Array<Null<BeepType>>, b:Array<Null<BeepType>>):Array<Null<BeepType>> {
+		var out:Array<Null<BeepType>> = [];
+		var i = 0;
+		while (i < a.length) {
+			out.push(a[i]);
+			i = i + 1;
+		}
+		var j = 0;
+		while (j < b.length) {
+			out.push(b[j]);
+			j = j + 1;
+		}
+		return out;
+	}
+
+	static function findMissingTopVariants(
+		matrix:Array<Array<PatCell>>,
+		topVariantNames:Array<String>,
+		topTs:TypeDeclScheme,
+		topExpectedTy:BeepType,
+		program:Null<TypedProgram>,
+		subst:Null<HashMap<Int, BeepType>>
+	):Array<String> {
 		var missing:Array<String> = [];
 		var i = 0;
 		while (i < topVariantNames.length) {
@@ -1150,7 +1525,8 @@ class TyperRecords {
 			var shape = collectVariantShape(matrix, null, vName);
 			var spec = specializeMatrix(matrix, "v:" + vName, shape.posArity, shape.namedKeys);
 			var wildPayload = makeWilds(shape.posArity + shape.namedKeys.length);
-			if (isPatternUseful(spec, wildPayload, null)) {
+			var payloadTys = expandExpectedVariantPayload(topExpectedTy, topTs, vName, shape.posArity, shape.namedKeys, program, subst);
+			if (isPatternUseful(spec, wildPayload, payloadTys, null, program, subst)) {
 				missing.push(vName);
 			}
 			i = i + 1;

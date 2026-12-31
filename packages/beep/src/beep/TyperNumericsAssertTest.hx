@@ -544,6 +544,56 @@ class TyperNumericsAssertTest {
 		assertTrue(anonOut.length == 1 && anonOut[0].dartAbi == "fixnum.Int64" && anonOut[0].role == "param:r", "recordHostInt64Abis traverses { off: UInt64 }");
 	}
 
+	static function testDeepNestedInt64AndDeferredBTVar():Void {
+		var f = "deep_abi.beep";
+		var deepTy:TypeExpr = tyNamed("Int64", f);
+		var d = 0;
+		while (d < 20) {
+			deepTy = tyGen("Option", [deepTy], f);
+			d = d + 1;
+		}
+		var fnDeep = makeFn(
+			"takeDeep64",
+			[param("opt", deepTy, f)],
+			tyNamed("Unit", f),
+			FExpr(EUnit(sp(f))),
+			[attr("host", f)],
+			f
+		);
+		switch (checkSingleMod([fnDeep], f)) {
+			case Ok(prog):
+				assertTrue(hasHostAbi(prog, "takeDeep64", "param:opt"), "deeply nested Option<...<Int64>...> (depth > 16) pins fixnum.Int64");
+			case Err(errs):
+				assertTrue(false, "deep_abi expected Ok, got " + Typer.formatError(errs[0]));
+		}
+
+		// Verify containsInt64OrUInt64 returns conservative true on depth > 16
+		var deepBt:BeepType = BTInt;
+		var bd = 0;
+		while (bd < 20) {
+			deepBt = BTNamed("std", "Option", [deepBt]);
+			bd = bd + 1;
+		}
+		assertTrue(
+			TyperNumerics.containsInt64OrUInt64(deepBt, new HashMap<Int, BeepType>(), null, new HashMap<String, Bool>(), 0),
+			"containsInt64OrUInt64 returns conservative true when depth > 16"
+		);
+
+		// Verify checkConversionMethod defers unresolved BTVar without emitting TEInvalidOperator
+		var convErrs:Array<BeepTypeError> = [];
+		var convRoles:Array<FloatRoleEntry> = [];
+		var convRet = TyperNumerics.checkConversionMethod(
+			"toF32",
+			BTVar(42),
+			0,
+			new HashMap<Int, BeepType>(),
+			sp(f),
+			convErrs,
+			convRoles
+		);
+		assertTrue(convRet == null && convErrs.length == 0, "checkConversionMethod defers BTVar receiver without premature error");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -558,6 +608,7 @@ class TyperNumericsAssertTest {
 		testImplicitNarrowingRejections();
 		testCanonicalFloatKeysAndHostInt64Abi();
 		testNestedHostInt64Abis();
+		testDeepNestedInt64AndDeferredBTVar();
 
 		Console.log("TyperNumericsAssertTest: " + passed + " passed, " + failures + " failed");
 	}

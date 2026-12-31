@@ -535,6 +535,93 @@ class TyperSymbolsAssertTest {
 		expectErr([mm], SEMissingModule, false, "neg: missing imported module");
 		var ms = mkInput("ms.beep", "pkg", "pkg.ms", [mkImportSyms(["pkg", "t"], ["noSuchSym"], "ms.beep")], []);
 		expectErr([privTarget, ms], SEMissingSymbol, false, "neg: missing imported symbol");
+
+		// 13. Indirect const cycle via SKFn: const A = f(); fn f() -> Int { A }
+		var indFile = "ind_cycle.beep";
+		var indCycle = mkInput(indFile, "pkg", "pkg.ind", [], [
+			mkConst("A", VPublic, ECall(EIdent("f", sp(indFile)), [], [], sp(indFile)), indFile),
+			DFn({
+				vis: VPublic,
+				attrs: [],
+				effect: null,
+				isFlow: false,
+				isExtern: false,
+				name: "f",
+				typeParams: [],
+				params: [],
+				retType: TyNamed(["Int"], [], sp(indFile)),
+				fromParam: null,
+				whereBounds: [],
+				body: FExpr(EIdent("A", sp(indFile))),
+				span: sp(indFile)
+			})
+		]);
+		expectErr([indCycle], SEConstCycle, true, "neg: indirect const cycle const A = f(); fn f() -> Int { A }");
+
+		// 14. std.json.decodeAs<T> requires Codec trait bound
+		var jsonFile = "json_bound.beep";
+		var jsonCaller = mkInput(jsonFile, "app", "app.j", [mkImportSyms(["std", "json"], ["decodeAs"], jsonFile)], []);
+		var tJson = expectOk([jsonCaller], "pos: std.json import synthesizes decodeAs");
+		if (tJson != null) {
+			var jsonMod = tJson.modules.get("std.json");
+			var decSym = jsonMod != null ? jsonMod.symbols.get("decodeAs") : null;
+			var hasCodecBound = false;
+			if (decSym != null) {
+				var fnDecl:Null<beep.Ast.FnDecl> = switch (decSym.decl) {
+					case DFn(fd): fd;
+					case DExtern(ex):
+						switch (ex.inner) {
+							case DFn(fd): fd;
+							default: null;
+						}
+					default: null;
+				};
+				if (fnDecl != null && fnDecl.typeParams.length == 1 && fnDecl.typeParams[0].bounds.length == 1) {
+					switch (fnDecl.typeParams[0].bounds[0]) {
+						case TyNamed(path, _, _) if (path.length == 1 && path[0] == "Codec"):
+							hasCodecBound = true;
+						default:
+					}
+				}
+			}
+			assertTrue(hasCodecBound, "std.json.decodeAs<T> has explicit Codec trait bound");
+		}
+
+		// 15. Visibility preservation on DDomain / DSlot / DAdapter / DPlugin
+		var capFile = "cap_vis.beep";
+		var capMod = mkInput(capFile, "pkg", "pkg.cap", [], [
+			DDomain({name: "PrivDom", members: [], span: sp(capFile)}),
+			DExtern({vis: VPublic, attrs: [], inner: DDomain({name: "PubDom", members: [], span: sp(capFile)}), span: sp(capFile)}),
+			DSlot({name: "PrivSlot", ty: TyNamed(["Int"], [], sp(capFile)), span: sp(capFile)}),
+			DExtern({vis: VPackage, attrs: [], inner: DSlot({name: "PkgSlot", ty: TyNamed(["Int"], [], sp(capFile)), span: sp(capFile)}), span: sp(capFile)}),
+			DAdapter({name: "PrivAdp", contractArgs: [], members: [], span: sp(capFile)}),
+			DExtern({vis: VPublic, attrs: [], inner: DAdapter({name: "PubAdp", contractArgs: [], members: [], span: sp(capFile)}), span: sp(capFile)}),
+			DPlugin({name: "PrivPlg", ty: TyNamed(["Int"], [], sp(capFile)), members: [], span: sp(capFile)}),
+			DExtern({vis: VPackage, attrs: [], inner: DPlugin({name: "PkgPlg", ty: TyNamed(["Int"], [], sp(capFile)), members: [], span: sp(capFile)}), span: sp(capFile)})
+		]);
+		var otherMod = mkInput("other_cap.beep", "other", "other.use", [], []);
+		var tCap = expectOk([capMod, otherMod], "pos: capability decl visibility table build");
+		if (tCap != null) {
+			var cm = tCap.modules.get("pkg.cap");
+			if (cm != null) {
+				var pd = cm.symbols.get("PrivDom");
+				var ud = cm.symbols.get("PubDom");
+				var ps = cm.symbols.get("PrivSlot");
+				var ks = cm.symbols.get("PkgSlot");
+				var pa = cm.symbols.get("PrivAdp");
+				var ua = cm.symbols.get("PubAdp");
+				var pp = cm.symbols.get("PrivPlg");
+				var kp = cm.symbols.get("PkgPlg");
+				assertTrue(pd != null && pd.vis == VPrivate, "standalone DDomain defaults to VPrivate");
+				assertTrue(ud != null && ud.vis == VPublic, "DExtern(VPublic) DDomain preserves VPublic");
+				assertTrue(ps != null && ps.vis == VPrivate, "standalone DSlot defaults to VPrivate");
+				assertTrue(ks != null && ks.vis == VPackage, "DExtern(VPackage) DSlot preserves VPackage");
+				assertTrue(pa != null && pa.vis == VPrivate, "standalone DAdapter defaults to VPrivate");
+				assertTrue(ua != null && ua.vis == VPublic, "DExtern(VPublic) DAdapter preserves VPublic");
+				assertTrue(pp != null && pp.vis == VPrivate, "standalone DPlugin defaults to VPrivate");
+				assertTrue(kp != null && kp.vis == VPackage, "DExtern(VPackage) DPlugin preserves VPackage");
+			}
+		}
 	}
 
 	static function runSuite():Void {

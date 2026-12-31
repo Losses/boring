@@ -196,6 +196,75 @@ class TyperInout {
 		list.push(p);
 	}
 
+	static function extractRootIdent(expr:Expr):Null<String> {
+		var cur = expr;
+		while (true) {
+			switch (cur) {
+				case EIdent(name, _):
+					return name;
+				case EField(obj, _, _):
+					cur = obj;
+				case EIndex(obj, _, _):
+					cur = obj;
+				default:
+					return null;
+			}
+		}
+	}
+
+	static function mergeBindingAliasesInPlace(
+		ctx:InoutCtx,
+		name:String,
+		newDerivedFromInout:Bool,
+		newAliases:Array<InoutPlacePath>
+	):Void {
+		if (!newDerivedFromInout && newAliases.length == 0) {
+			return;
+		}
+		var frameIdx = lookupBindingFrame(ctx, name);
+		if (frameIdx < 0) {
+			return;
+		}
+		var scope = ctx.scopes[frameIdx];
+		var existing = scope.bindings.get(name);
+		if (existing == null) {
+			return;
+		}
+		var mergedAliases:Array<InoutPlacePath> = [];
+		if (existing.aliasOf != null) {
+			appendUniquePath(mergedAliases, existing.aliasOf);
+		}
+		var ex = 0;
+		while (ex < existing.extraAliases.length) {
+			appendUniquePath(mergedAliases, existing.extraAliases[ex]);
+			ex = ex + 1;
+		}
+		var nw = 0;
+		while (nw < newAliases.length) {
+			appendUniquePath(mergedAliases, newAliases[nw]);
+			nw = nw + 1;
+		}
+		var mergedPrimary:Null<InoutPlacePath> = mergedAliases.length > 0 ? mergedAliases[0] : null;
+		var mergedExtras:Array<InoutPlacePath> = [];
+		var m = 1;
+		while (m < mergedAliases.length) {
+			mergedExtras.push(mergedAliases[m]);
+			m = m + 1;
+		}
+		ctx.scopes[frameIdx].bindings.set(name, {
+			name: existing.name,
+			isMut: existing.isMut,
+			isInout: existing.isInout,
+			isDerivedFromInout: existing.isDerivedFromInout || newDerivedFromInout,
+			isHostImmutable: existing.isHostImmutable,
+			isHostType: existing.isHostType,
+			isKnownValue: existing.isKnownValue,
+			aliasOf: mergedPrimary,
+			extraAliases: mergedExtras,
+			span: existing.span
+		});
+	}
+
 	static function updateBindingInPlace(
 		ctx:InoutCtx,
 		name:String,
@@ -1395,7 +1464,17 @@ class TyperInout {
 		};
 	}
 
-	static function bindPatternNames(ctx:InoutCtx, pat:Pattern, isMut:Bool):Void {
+	static function bindPatternNames(
+		ctx:InoutCtx,
+		pat:Pattern,
+		isMut:Bool,
+		isDerived:Bool = false,
+		isHostTy:Bool = false,
+		isKnownVal:Bool = false,
+		primaryAlias:Null<InoutPlacePath> = null,
+		extraAliases:Null<Array<InoutPlacePath>> = null
+	):Void {
+		var extrasCopy:Array<InoutPlacePath> = extraAliases != null ? extraAliases.copy() : [];
 		switch (pat) {
 			case PWildcard(_) | PLit(_, _):
 			case PIdent(name, span):
@@ -1403,42 +1482,42 @@ class TyperInout {
 					name: name,
 					isMut: isMut,
 					isInout: false,
-					isDerivedFromInout: false,
+					isDerivedFromInout: isDerived,
 					isHostImmutable: false,
-					isHostType: false,
-					isKnownValue: false,
-					aliasOf: null,
-					extraAliases: [],
+					isHostType: isHostTy,
+					isKnownValue: isKnownVal,
+					aliasOf: primaryAlias,
+					extraAliases: extrasCopy,
 					span: span
 				});
 			case PTuple(items, _):
 				var i = 0;
 				while (i < items.length) {
-					bindPatternNames(ctx, items[i], isMut);
+					bindPatternNames(ctx, items[i], isMut, isDerived, isHostTy, isKnownVal, primaryAlias, extraAliases);
 					i = i + 1;
 				}
 			case PVariant(_, args, named, _):
 				var i = 0;
 				while (i < args.length) {
-					bindPatternNames(ctx, args[i], isMut);
+					bindPatternNames(ctx, args[i], isMut, isDerived, isHostTy, isKnownVal, primaryAlias, extraAliases);
 					i = i + 1;
 				}
 				var j = 0;
 				while (j < named.length) {
 					var nf = named[j];
 					if (nf.pat != null) {
-						bindPatternNames(ctx, nf.pat, isMut);
+						bindPatternNames(ctx, nf.pat, isMut, isDerived, isHostTy, isKnownVal, primaryAlias, extraAliases);
 					} else {
 						putBinding(ctx, {
 							name: nf.name,
 							isMut: isMut,
 							isInout: false,
-							isDerivedFromInout: false,
+							isDerivedFromInout: isDerived,
 							isHostImmutable: false,
-							isHostType: false,
-							isKnownValue: false,
-							aliasOf: null,
-							extraAliases: [],
+							isHostType: isHostTy,
+							isKnownValue: isKnownVal,
+							aliasOf: primaryAlias,
+							extraAliases: extrasCopy.copy(),
 							span: nf.span
 						});
 					}
@@ -1449,26 +1528,26 @@ class TyperInout {
 				while (i < fields.length) {
 					var rf = fields[i];
 					if (rf.pat != null) {
-						bindPatternNames(ctx, rf.pat, isMut);
+						bindPatternNames(ctx, rf.pat, isMut, isDerived, isHostTy, isKnownVal, primaryAlias, extraAliases);
 					} else {
 						putBinding(ctx, {
 							name: rf.name,
 							isMut: isMut,
 							isInout: false,
-							isDerivedFromInout: false,
+							isDerivedFromInout: isDerived,
 							isHostImmutable: false,
-							isHostType: false,
-							isKnownValue: false,
-							aliasOf: null,
-							extraAliases: [],
+							isHostType: isHostTy,
+							isKnownValue: isKnownVal,
+							aliasOf: primaryAlias,
+							extraAliases: extrasCopy.copy(),
 							span: rf.span
 						});
 					}
 					i = i + 1;
 				}
 			case POr(left, right, _):
-				bindPatternNames(ctx, left, isMut);
-				bindPatternNames(ctx, right, isMut);
+				bindPatternNames(ctx, left, isMut, isDerived, isHostTy, isKnownVal, primaryAlias, extraAliases);
+				bindPatternNames(ctx, right, isMut, isDerived, isHostTy, isKnownVal, primaryAlias, extraAliases);
 		}
 	}
 
@@ -1684,7 +1763,47 @@ class TyperInout {
 							span: pSpan
 						});
 					case _:
-						bindPatternNames(ctx, pat, false);
+						var derived = isDerivedFromInout(ctx, init);
+						var hostTy = isExprHostType(ctx, init, ty);
+						var knownVal = isKnownValueExpr(ctx, init, ty);
+						var aliases = computeAliasPaths(ctx, init, ty, derived, hostTy, knownVal);
+						var primary:Null<InoutPlacePath> = aliases.length > 0 ? aliases[0] : null;
+						var extras:Array<InoutPlacePath> = [];
+						var k = 1;
+						while (k < aliases.length) {
+							extras.push(aliases[k]);
+							k = k + 1;
+						}
+						switch (pat) {
+							case PTuple(pats, _):
+								switch (init) {
+									case ETuple(items, _):
+										var ti = 0;
+										while (ti < pats.length) {
+											if (ti < items.length) {
+												var subDerived = isDerivedFromInout(ctx, items[ti]);
+												var subHostTy = isExprHostType(ctx, items[ti], null);
+												var subKnownVal = isKnownValueExpr(ctx, items[ti], null);
+												var subAliases = computeAliasPaths(ctx, items[ti], null, subDerived, subHostTy, subKnownVal);
+												var subPrimary:Null<InoutPlacePath> = subAliases.length > 0 ? subAliases[0] : null;
+												var subExtras:Array<InoutPlacePath> = [];
+												var sk = 1;
+												while (sk < subAliases.length) {
+													subExtras.push(subAliases[sk]);
+													sk = sk + 1;
+												}
+												bindPatternNames(ctx, pats[ti], false, subDerived, subHostTy, subKnownVal, subPrimary, subExtras);
+											} else {
+												bindPatternNames(ctx, pats[ti], false, false, false, false, null, []);
+											}
+											ti = ti + 1;
+										}
+									default:
+										bindPatternNames(ctx, pat, false, derived, hostTy, knownVal, primary, extras);
+								}
+							default:
+								bindPatternNames(ctx, pat, false, derived, hostTy, knownVal, primary, extras);
+						}
 				}
 			case SVar(name, ty, init, span):
 				checkExpr(ctx, init);
@@ -1726,6 +1845,18 @@ class TyperInout {
 									var aliases = computeAliasPaths(ctx, value, null, derived, hostTy, knownVal);
 									updateBindingInPlace(ctx, name, derived, knownVal, aliases);
 								}
+							case EField(obj, _, _) | EIndex(obj, _, _):
+								var rootName = extractRootIdent(obj);
+								if (rootName != null) {
+									var existing = lookupBinding(ctx, rootName);
+									if (existing != null) {
+										var derived = isDerivedFromInout(ctx, value);
+										var hostTy = isExprHostType(ctx, value, null);
+										var knownVal = !hostTy && isKnownValueExpr(ctx, value, null);
+										var aliases = computeAliasPaths(ctx, value, null, derived, hostTy, knownVal);
+										mergeBindingAliasesInPlace(ctx, rootName, derived, aliases);
+									}
+								}
 							case _:
 						}
 					case _:
@@ -1754,7 +1885,18 @@ class TyperInout {
 			case SFor(pat, iter, body, _):
 				checkExpr(ctx, iter);
 				pushScope(ctx, false, true);
-				bindPatternNames(ctx, pat, false);
+				var iterDerived = isDerivedFromInout(ctx, iter);
+				var iterHostTy = isExprHostType(ctx, iter, null);
+				var iterKnownVal = isKnownValueExpr(ctx, iter, null);
+				var iterAliases = computeAliasPaths(ctx, iter, null, iterDerived, iterHostTy, iterKnownVal);
+				var iterPrimary:Null<InoutPlacePath> = iterAliases.length > 0 ? iterAliases[0] : null;
+				var iterExtras:Array<InoutPlacePath> = [];
+				var ik = 1;
+				while (ik < iterAliases.length) {
+					iterExtras.push(iterAliases[ik]);
+					ik = ik + 1;
+				}
+				bindPatternNames(ctx, pat, false, iterDerived, iterHostTy, iterKnownVal, iterPrimary, iterExtras);
 				checkStmtList(ctx, body);
 				popScope(ctx);
 			case SWhile(cond, body, _):
@@ -1775,7 +1917,23 @@ class TyperInout {
 					));
 				}
 				checkExpr(ctx, label);
-			case SEmit(port, value, _):
+			case SEmit(port, value, span):
+				if (hasActiveInout(ctx)) {
+					ctx.errors.push(makeErr(
+						TEInoutAcrossSuspension,
+						"cannot emit across async port while inout borrow is active",
+						span
+					));
+				} else {
+					var hit = exprMentionsInout(ctx, value);
+					if (hit != null) {
+						ctx.errors.push(makeErr(
+							TEInoutAcrossSuspension,
+							"cannot emit inout binding '" + hit.name + "' across async port",
+							span
+						));
+					}
+				}
 				checkExpr(ctx, port);
 				checkExpr(ctx, value);
 		}

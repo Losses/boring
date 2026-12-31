@@ -397,6 +397,11 @@ class TyperNumerics {
 	):Null<BeepType> {
 		if (!isNumericConversionMethod(name)) return null;
 		var recv = Typer.resolve(recvTy, subst);
+		switch (recv) {
+			case BTVar(_):
+				return null;
+			default:
+		}
 		if (argCount != 0) {
 			errors.push({
 				kind: TEArgArityMismatch,
@@ -570,7 +575,7 @@ class TyperNumerics {
 		visited:HashMap<String, Bool>,
 		depth:Int
 	):Bool {
-		if (depth > 16) return false;
+		if (depth > 16) return true;
 		var resolved = Typer.resolve(ty, subst);
 		return switch (resolved) {
 			case BTInt64, BTUInt64:

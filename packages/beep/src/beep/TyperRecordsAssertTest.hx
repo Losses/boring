@@ -935,13 +935,44 @@ class TyperRecordsAssertTest {
 			ifaceMethods: [],
 			span: s
 		};
+		var stdMod:TypedModule = {
+			moduleName: "std",
+			fns: new HashMap<String, TypedFn>(),
+			fnOrder: [],
+			fnSchemes: new HashMap<String, FnScheme>(),
+			typeSchemes: new HashMap<String, TypeDeclScheme>(),
+			typeOrder: ["Option"],
+			constTypes: new HashMap<String, BeepType>()
+		};
+		stdMod.typeSchemes.set("Option", {
+			moduleName: "std",
+			name: "Option",
+			typeParams: [{ id: 1, name: "T", bounds: [], defaultType: null, span: s }],
+			isRecord: false,
+			isEnum: true,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [
+				{ name: "Some", payload: BVPTuple([BTTypeParam(1, "T")]), declOrder: 0, span: s },
+				{ name: "None", payload: BVPUnit, declOrder: 1, span: s }
+			],
+			ifaceMethods: [],
+			span: s
+		});
+		var testProg:TypedProgram = mkEmptyProgram([stdMod]);
+
 		var errs3ok:Array<BeepTypeError> = [];
 		TyperRecords.checkEnumMatchExhaustiveness(resEnum, [
 			{ pattern: PVariant(["Ok"], [PVariant(["Some"], [PLit(EBool(true, s), s)], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["Ok"], [PVariant(["Some"], [PLit(EBool(false, s), s)], [], s)], [], s), guard: null, body: EInt("2", SNone, s), span: s },
 			{ pattern: PVariant(["Ok"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("3", SNone, s), span: s },
 			{ pattern: PVariant(["Err"], [PWildcard(s)], [], s), guard: null, body: EInt("0", SNone, s), span: s }
-		], s, errs3ok);
+		], s, errs3ok, testProg);
 		assertTrue(errs3ok.length == 0, "RM-11(3a): nested Ok(Some(true/false)) + Ok(None) + Err(_) must pass, got " + errs3ok.length);
 
 		var errs3bad:Array<BeepTypeError> = [];
@@ -949,7 +980,7 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Ok"], [PVariant(["Some"], [PLit(EBool(true, s), s)], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["Ok"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("3", SNone, s), span: s },
 			{ pattern: PVariant(["Err"], [PWildcard(s)], [], s), guard: null, body: EInt("0", SNone, s), span: s }
-		], s, errs3bad);
+		], s, errs3bad, testProg);
 		assertTrue(countErrors(errs3bad, TENonExhaustiveMatch) == 1, "RM-11(3b): nested missing Ok(Some(false)) must report TENonExhaustiveMatch");
 
 		// 4. Guarded arms do NOT count toward coverage
@@ -997,6 +1028,227 @@ class TyperRecordsAssertTest {
 		assertTrue(countErrors(errs5bad, TENonExhaustiveMatch) == 1, "RM-11(5b): named sub-patterns missing a:false must report TENonExhaustiveMatch");
 	}
 
+	static function mkEmptyProgram(mods:Array<TypedModule>):TypedProgram {
+		var modMap = new HashMap<String, TypedModule>();
+		var order:Array<String> = [];
+		var i = 0;
+		while (i < mods.length) {
+			modMap.set(mods[i].moduleName, mods[i]);
+			order.push(mods[i].moduleName);
+			i = i + 1;
+		}
+		return {
+			modules: modMap,
+			moduleOrder: order,
+			impls: [],
+			vtables: new HashMap<String, TyperTraits.VTableLayout>(),
+			vtableOrder: [],
+			originByCanonical: new HashMap<String, RecordOrigin>(),
+			originCanonicalOrder: [],
+			arithSemantics: [],
+			numericPolicy: {
+				mode: "strict",
+				allowFmaContraction: false,
+				defaultMathTier: MTCoreMath,
+				dartInt64Abi: "fixnum",
+				floatKeyPolicyId: "canon-v1"
+			},
+			floatRoles: [],
+			mathCalls: [],
+			canonicalFloatKeys: [],
+			hostInt64Abis: [],
+			ownershipReport: null
+		};
+	}
+
+	static function testV227SoundnessFixes():Void {
+		var f = "v227_fixes.beep";
+		var s = sp(f);
+		var subst = new HashMap<Int, BeepType>();
+
+		// 1. R2-04: typeSupportsEq generic substitution, alias target, visited cleanup, BTVar/unknown rejection
+		var mod:TypedModule = {
+			moduleName: "app",
+			fns: new HashMap<String, TypedFn>(),
+			fnOrder: [],
+			fnSchemes: new HashMap<String, FnScheme>(),
+			typeSchemes: new HashMap<String, TypeDeclScheme>(),
+			typeOrder: ["Wrap", "CbAlias", "IntAlias", "A", "B"],
+			constTypes: new HashMap<String, BeepType>()
+		};
+		mod.typeSchemes.set("Wrap", {
+			moduleName: "app",
+			name: "Wrap",
+			typeParams: [{ id: 1, name: "T", bounds: [], defaultType: null, span: s }],
+			isRecord: true,
+			isEnum: false,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [{ name: "item", ty: BTTypeParam(1, "T"), declOrder: 0 }],
+			fieldVis: [VPublic],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		mod.typeSchemes.set("CbAlias", {
+			moduleName: "app",
+			name: "CbAlias",
+			typeParams: [],
+			isRecord: false,
+			isEnum: false,
+			isInterface: false,
+			isAlias: true,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: BTFn([], BTUnit, false),
+			fields: [],
+			fieldVis: [],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		mod.typeSchemes.set("IntAlias", {
+			moduleName: "app",
+			name: "IntAlias",
+			typeParams: [],
+			isRecord: false,
+			isEnum: false,
+			isInterface: false,
+			isAlias: true,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: BTInt,
+			fields: [],
+			fieldVis: [],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		mod.typeSchemes.set("A", {
+			moduleName: "app",
+			name: "A",
+			typeParams: [],
+			isRecord: false,
+			isEnum: false,
+			isInterface: false,
+			isAlias: true,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: BTNamed("app", "B", []),
+			fields: [],
+			fieldVis: [],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		mod.typeSchemes.set("B", {
+			moduleName: "app",
+			name: "B",
+			typeParams: [],
+			isRecord: false,
+			isEnum: false,
+			isInterface: false,
+			isAlias: true,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: BTNamed("app", "A", []),
+			fields: [],
+			fieldVis: [],
+			variants: [],
+			ifaceMethods: [],
+			span: s
+		});
+		var prog:TypedProgram = mkEmptyProgram([mod]);
+
+		assertTrue(TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTInt]), prog, subst, new HashMap<String, Bool>()), "R2-04 pos: Wrap<Int> supports Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: Wrap<fn()->Unit> rejects Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "CbAlias", []), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: CbAlias rejects Eq");
+		assertTrue(TyperRecords.typeSupportsEq(BTNamed("app", "IntAlias", []), prog, subst, new HashMap<String, Bool>()), "R2-04 pos: IntAlias supports Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTVar(42), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: unbound BTVar rejects Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Mystery", []), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: unknown 0-arg nominal rejects Eq");
+
+		var sharedVisited = new HashMap<String, Bool>();
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, sharedVisited), "R2-04 neg: failing Wrap<fn> returns false");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, sharedVisited), "R2-04 neg: visited cleaned up so second Wrap<fn> still returns false");
+
+		// 2. R2-13: Standalone alias cycle detection
+		var cycErrs:Array<BeepTypeError> = [];
+		TyperRecords.checkRecordCycles(prog, cycErrs);
+		assertTrue(countErrors(cycErrs, TERecursiveRecord) >= 1, "R2-13 neg: standalone alias cycle A <-> B reports TERecursiveRecord");
+
+		// 3. R2-12: @host boundary checks BTUnion and BTDyn
+		var anonRec = BTRecord([{ name: "x", ty: BTInt, declOrder: 0 }]);
+		var unionErrs:Array<BeepTypeError> = [];
+		TyperRecords.checkHostBoundaryType(BTUnion([anonRec, BTString]), subst, "hostFn", s, unionErrs);
+		assertTrue(countErrors(unionErrs, TEHostAnonymousRecord) == 1, "R2-12 neg: anon record inside BTUnion rejected across @host");
+		var dynErrs:Array<BeepTypeError> = [];
+		TyperRecords.checkHostBoundaryType(BTDyn("app", "Iface", [anonRec]), subst, "hostFn", s, dynErrs);
+		assertTrue(countErrors(dynErrs, TEHostAnonymousRecord) == 1, "R2-12 neg: anon record inside BTDyn rejected across @host");
+
+		// 4. R2-05 & R2-23: Nested 3-variant enum (Some/None/Other) only matching two arms is non-exhaustive; bad nested variant name rejected
+		var triEnum:TypeDeclScheme = {
+			moduleName: "app",
+			name: "TriOpt",
+			typeParams: [],
+			isRecord: false,
+			isEnum: true,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [
+				{ name: "Some", payload: BVPTuple([BTInt]), declOrder: 0, span: s },
+				{ name: "None", payload: BVPUnit, declOrder: 1, span: s },
+				{ name: "Other", payload: BVPUnit, declOrder: 2, span: s }
+			],
+			ifaceMethods: [],
+			span: s
+		};
+		var outerEnum:TypeDeclScheme = {
+			moduleName: "app",
+			name: "Outer",
+			typeParams: [],
+			isRecord: false,
+			isEnum: true,
+			isInterface: false,
+			isAlias: false,
+			isHostClass: false,
+			hasCustomImpl: false,
+			aliasTarget: null,
+			fields: [],
+			fieldVis: [],
+			variants: [
+				{ name: "Wrap", payload: BVPTuple([BTNamed("app", "TriOpt", [])]), declOrder: 0, span: s }
+			],
+			ifaceMethods: [],
+			span: s
+		};
+		mod.typeSchemes.set("TriOpt", triEnum);
+		mod.typeOrder.push("TriOpt");
+		mod.typeSchemes.set("Outer", outerEnum);
+		mod.typeOrder.push("Outer");
+
+		var triNonEx:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(outerEnum, [
+			{ pattern: PVariant(["Wrap"], [PVariant(["Some"], [PWildcard(s)], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["Wrap"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("2", SNone, s), span: s }
+		], s, triNonEx, prog);
+		assertTrue(countErrors(triNonEx, TENonExhaustiveMatch) == 1, "R2-05 neg: nested Some/None/Other matching only Some and None must report TENonExhaustiveMatch");
+
+		var triBadVar:Array<BeepTypeError> = [];
+		TyperRecords.checkEnumMatchExhaustiveness(outerEnum, [
+			{ pattern: PVariant(["Wrap"], [PVariant(["Bogus"], [], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
+			{ pattern: PVariant(["Wrap"], [PWildcard(s)], [], s), guard: null, body: EInt("2", SNone, s), span: s }
+		], s, triBadVar, prog);
+		assertTrue(countErrors(triBadVar, TEUnknownVariant) == 1, "R2-23 neg: nested unknown variant Bogus must report TEUnknownVariant");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -1019,6 +1271,7 @@ class TyperRecordsAssertTest {
 		testTypeParamEqBound();
 		testUnreachableMatchArms();
 		testNestedVariantExhaustiveness();
+		testV227SoundnessFixes();
 		Console.log("TyperRecordsAssertTest: " + passed + " passed, " + failures + " failed");
 	}
 

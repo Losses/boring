@@ -245,11 +245,12 @@ class TyperSymbols {
 		d:TopDecl,
 		isExtern:Bool,
 		consts:HashMap<String, ConstNode>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		outerVis:Null<Visibility> = null
 	):Void {
 		switch (d) {
 			case DExtern(ex):
-				registerDecl(mod, ex.inner, true, consts, errors);
+				registerDecl(mod, ex.inner, true, consts, errors, ex.vis);
 			case DFn(x):
 				addSymbol(mod, x.name, SKFn, x.vis, d, x.span, isExtern, errors);
 			case DRecord(x):
@@ -290,13 +291,13 @@ class TyperSymbols {
 			case DBudget(x):
 				addSymbol(mod, x.name, SKBudget, x.vis, d, x.span, isExtern, errors);
 			case DDomain(x):
-				addSymbol(mod, x.name, SKDomain, VPublic, d, x.span, isExtern, errors);
+				addSymbol(mod, x.name, SKDomain, outerVis != null ? outerVis : VPrivate, d, x.span, isExtern, errors);
 			case DSlot(x):
-				addSymbol(mod, x.name, SKSlot, VPublic, d, x.span, isExtern, errors);
+				addSymbol(mod, x.name, SKSlot, outerVis != null ? outerVis : VPrivate, d, x.span, isExtern, errors);
 			case DAdapter(x):
-				addSymbol(mod, x.name, SKAdapter, VPublic, d, x.span, isExtern, errors);
+				addSymbol(mod, x.name, SKAdapter, outerVis != null ? outerVis : VPrivate, d, x.span, isExtern, errors);
 			case DPlugin(x):
-				addSymbol(mod, x.name, SKPlugin, VPublic, d, x.span, isExtern, errors);
+				addSymbol(mod, x.name, SKPlugin, outerVis != null ? outerVis : VPrivate, d, x.span, isExtern, errors);
 			case DImpl(_):
 				return;
 			case DFrom(_):
@@ -533,7 +534,7 @@ class TyperSymbols {
 				{ name: "maxDepth", ty: TyNamed(["Int"], [], sp), isInout: false, isMut: false, isSelf: false, defaultExpr: null, span: sp }
 			], TyNamed(["Result"], [TyNamed(["String"], [], sp), TyNamed(["JsonError"], [], sp)], sp), sp));
 			decls.push(mkBuiltinFnGeneric("decodeAs", [
-				{ name: "T", bounds: [], defaultType: null, span: sp }
+				{ name: "T", bounds: [TyNamed(["Codec"], [], sp)], defaultType: null, span: sp }
 			], [
 				{ name: "doc", ty: TyNamed(["String"], [], sp), isInout: false, isMut: false, isSelf: false, defaultExpr: null, span: sp }
 			], TyNamed(["Result"], [TyNamed(["T"], [], sp), TyNamed(["JsonError"], [], sp)], sp), sp));
@@ -875,6 +876,48 @@ class TyperSymbols {
 		}
 	}
 
+	static function collectFnEntryDeps(
+		targetModName:String,
+		fnName:String,
+		table:SymbolTable,
+		deps:Array<String>,
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
+	):Void {
+		var fnKey = targetModName + "::fn::" + fnName;
+		if (visitedFns.exists(fnKey)) {
+			return;
+		}
+		visitedFns.set(fnKey, true);
+		var targetMod = table.modules.get(targetModName);
+		if (targetMod == null) {
+			return;
+		}
+		var entry = targetMod.symbols.get(fnName);
+		if (entry == null) {
+			return;
+		}
+		var fnDecl:Null<beep.Ast.FnDecl> = switch (entry.decl) {
+			case DFn(x): x;
+			case DExtern(ex):
+				switch (ex.inner) {
+					case DFn(x): x;
+					default: null;
+				}
+			default: null;
+		};
+		if (fnDecl == null || fnDecl.body == null) {
+			return;
+		}
+		var fnScope:Array<String> = [];
+		var i = 0;
+		while (i < fnDecl.params.length) {
+			addShadowName(fnScope, fnDecl.params[i].name);
+			i = i + 1;
+		}
+		collectFnBodyDeps(fnDecl.body, targetMod, table, deps, fnScope, errors, visitedFns);
+	}
+
 	static function collectConstRef(
 		name:String,
 		span:Span,
@@ -882,7 +925,8 @@ class TyperSymbols {
 		table:SymbolTable,
 		deps:Array<String>,
 		shadowed:Array<String>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
 	):Void {
 		if (isShadowed(shadowed, name)) {
 			return;
@@ -901,6 +945,19 @@ class TyperSymbols {
 			addUnique(deps, localKey);
 			return;
 		}
+		if (mod.symbols.exists(name)) {
+			var localEntry = mod.symbols.get(name);
+			if (localEntry != null) {
+				switch (localEntry.kind) {
+					case SKFn:
+						var fnMod = localEntry.moduleName;
+						var fnNm = localEntry.name;
+						collectFnEntryDeps(fnMod, fnNm, table, deps, errors, visitedFns);
+						return;
+					case SKConst, SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
+				}
+			}
+		}
 		if (mod.importedSymbols.exists(name)) {
 			var entry = mod.importedSymbols.get(name);
 			if (entry != null) {
@@ -908,7 +965,11 @@ class TyperSymbols {
 					case SKConst:
 						var targetKey = constKey(entry.moduleName, entry.name);
 						addUnique(deps, targetKey);
-					case SKFn, SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
+					case SKFn:
+						var fnMod = entry.moduleName;
+						var fnNm = entry.name;
+						collectFnEntryDeps(fnMod, fnNm, table, deps, errors, visitedFns);
+					case SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
 						return;
 				}
 			}
@@ -923,13 +984,16 @@ class TyperSymbols {
 		table:SymbolTable,
 		deps:Array<String>,
 		shadowed:Array<String>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
 	):Void {
 		switch (obj) {
 			case EIdent(alias, _):
 				if (isShadowed(shadowed, alias)) {
 					return;
 				}
+				var pendingFnMod:Null<String> = null;
+				var pendingFnNm:Null<String> = null;
 				if (mod.importAliases.exists(alias)) {
 					var targetModName = mod.importAliases.get(alias);
 					if (targetModName != null && table.modules.exists(targetModName)) {
@@ -958,14 +1022,21 @@ class TyperSymbols {
 							switch (entry.kind) {
 								case SKConst:
 									addUnique(deps, constKey(targetModName, field));
-								case SKFn, SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
+									return;
+								case SKFn:
+									pendingFnMod = entry.moduleName;
+									pendingFnNm = entry.name;
+								case SKRecord, SKEnum, SKInterface, SKTypeAlias, SKLet, SKIsland, SKGraph, SKHostClass, SKHost, SKBudget, SKDomain, SKSlot, SKAdapter, SKPlugin:
 									return;
 							}
-							return;
 						}
 					}
 				}
-				collectExprDeps(obj, mod, table, deps, shadowed, errors);
+				if (pendingFnMod != null && pendingFnNm != null) {
+					collectFnEntryDeps(pendingFnMod, pendingFnNm, table, deps, errors, visitedFns);
+					return;
+				}
+				collectExprDeps(obj, mod, table, deps, shadowed, errors, visitedFns);
 			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EBytes(_, _), EInterpString(_, _),
 				EChar(_, _), EUnit(_), ESpecial(_, _), EField(_, _, _), EIndex(_, _, _),
 				ECall(_, _, _, _), EUnary(_, _, _), EBinary(_, _, _, _), ETry(_, _), EAwait(_, _),
@@ -973,7 +1044,7 @@ class TyperSymbols {
 				ERecordInit(_, _, _), EArray(_, _), ETuple(_, _), EMap(_, _), EReturn(_, _),
 				EBreak(_, _), EContinue(_), EAs(_, _, _), EFlowBlock(_, _, _, _), ESpawn(_, _),
 				ECancelFlow(_, _), EJoin(_, _):
-				collectExprDeps(obj, mod, table, deps, shadowed, errors);
+				collectExprDeps(obj, mod, table, deps, shadowed, errors, visitedFns);
 		}
 	}
 
@@ -983,13 +1054,14 @@ class TyperSymbols {
 		table:SymbolTable,
 		deps:Array<String>,
 		shadowed:Array<String>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
 	):Void {
 		switch (body) {
 			case FBlock(stmts):
-				collectStmtsDeps(stmts, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectStmtsDeps(stmts, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 			case FExpr(ex):
-				collectExprDeps(ex, mod, table, deps, shadowed, errors);
+				collectExprDeps(ex, mod, table, deps, shadowed, errors, visitedFns);
 		}
 	}
 
@@ -999,12 +1071,13 @@ class TyperSymbols {
 		table:SymbolTable,
 		deps:Array<String>,
 		shadowed:Array<String>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
 	):Void {
 		var scope = cloneShadowed(shadowed);
 		var i = 0;
 		while (i < stmts.length) {
-			collectStmtDeps(stmts[i], mod, table, deps, scope, errors);
+			collectStmtDeps(stmts[i], mod, table, deps, scope, errors, visitedFns);
 			i = i + 1;
 		}
 	}
@@ -1015,44 +1088,45 @@ class TyperSymbols {
 		table:SymbolTable,
 		deps:Array<String>,
 		shadowed:Array<String>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
 	):Void {
 		switch (s) {
 			case SLet(pat, _, init, elseBlock, _):
-				collectExprDeps(init, mod, table, deps, shadowed, errors);
-				if (elseBlock != null) collectStmtsDeps(elseBlock, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectExprDeps(init, mod, table, deps, shadowed, errors, visitedFns);
+				if (elseBlock != null) collectStmtsDeps(elseBlock, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 				collectPatternBindings(pat, shadowed);
 			case SVar(name, _, init, _):
-				collectExprDeps(init, mod, table, deps, shadowed, errors);
+				collectExprDeps(init, mod, table, deps, shadowed, errors, visitedFns);
 				addShadowName(shadowed, name);
 			case SAssign(target, _, value, _):
-				collectExprDeps(target, mod, table, deps, shadowed, errors);
-				collectExprDeps(value, mod, table, deps, shadowed, errors);
+				collectExprDeps(target, mod, table, deps, shadowed, errors, visitedFns);
+				collectExprDeps(value, mod, table, deps, shadowed, errors, visitedFns);
 			case SExpr(ex, _):
-				collectExprDeps(ex, mod, table, deps, shadowed, errors);
+				collectExprDeps(ex, mod, table, deps, shadowed, errors, visitedFns);
 			case SReturn(value, _):
-				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors, visitedFns);
 			case SBreak(value, _):
-				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors, visitedFns);
 			case SContinue(_):
 				return;
 			case SDefer(inner, _):
-				collectStmtDeps(inner, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectStmtDeps(inner, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 			case SFor(pat, iter, body, _):
-				collectExprDeps(iter, mod, table, deps, shadowed, errors);
+				collectExprDeps(iter, mod, table, deps, shadowed, errors, visitedFns);
 				var loopScope = cloneShadowed(shadowed);
 				collectPatternBindings(pat, loopScope);
-				collectStmtsDeps(body, mod, table, deps, loopScope, errors);
+				collectStmtsDeps(body, mod, table, deps, loopScope, errors, visitedFns);
 			case SWhile(cond, body, _):
-				collectExprDeps(cond, mod, table, deps, shadowed, errors);
-				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectExprDeps(cond, mod, table, deps, shadowed, errors, visitedFns);
+				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 			case SLoop(body, _):
-				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 			case SCheckpoint(label, _):
-				collectExprDeps(label, mod, table, deps, shadowed, errors);
+				collectExprDeps(label, mod, table, deps, shadowed, errors, visitedFns);
 			case SEmit(port, value, _):
-				collectExprDeps(port, mod, table, deps, shadowed, errors);
-				collectExprDeps(value, mod, table, deps, shadowed, errors);
+				collectExprDeps(port, mod, table, deps, shadowed, errors, visitedFns);
+				collectExprDeps(value, mod, table, deps, shadowed, errors, visitedFns);
 		}
 	}
 
@@ -1062,7 +1136,8 @@ class TyperSymbols {
 		table:SymbolTable,
 		deps:Array<String>,
 		shadowed:Array<String>,
-		errors:Array<SymbolError>
+		errors:Array<SymbolError>,
+		visitedFns:HashMap<String, Bool>
 	):Void {
 		switch (e) {
 			case EInt(_, _, _), EFloat(_, _, _), EBool(_, _), EString(_, _, _), EBytes(_, _), EChar(_, _), EUnit(_), EContinue(_):
@@ -1073,12 +1148,12 @@ class TyperSymbols {
 					switch (parts[i]) {
 						case SPLit(_):
 						case SPExpr(ex):
-							collectExprDeps(ex, mod, table, deps, shadowed, errors);
+							collectExprDeps(ex, mod, table, deps, shadowed, errors, visitedFns);
 					}
 					i = i + 1;
 				}
 			case EIdent(name, span):
-				collectConstRef(name, span, mod, table, deps, shadowed, errors);
+				collectConstRef(name, span, mod, table, deps, shadowed, errors, visitedFns);
 			case ESpecial(name, span):
 				if (isNullIdent(name)) {
 					errors.push(makeErr(
@@ -1089,59 +1164,59 @@ class TyperSymbols {
 					));
 				}
 			case EField(obj, field, span):
-				collectFieldConstRef(obj, field, span, mod, table, deps, shadowed, errors);
+				collectFieldConstRef(obj, field, span, mod, table, deps, shadowed, errors, visitedFns);
 			case EIndex(obj, idx, _):
-				collectExprDeps(obj, mod, table, deps, shadowed, errors);
-				collectExprDeps(idx, mod, table, deps, shadowed, errors);
+				collectExprDeps(obj, mod, table, deps, shadowed, errors, visitedFns);
+				collectExprDeps(idx, mod, table, deps, shadowed, errors, visitedFns);
 			case ECall(callee, _, args, _):
-				collectExprDeps(callee, mod, table, deps, shadowed, errors);
+				collectExprDeps(callee, mod, table, deps, shadowed, errors, visitedFns);
 				var i = 0;
 				while (i < args.length) {
 					var a:NamedOrPosArg = args[i];
-					collectExprDeps(a.value, mod, table, deps, shadowed, errors);
+					collectExprDeps(a.value, mod, table, deps, shadowed, errors, visitedFns);
 					i = i + 1;
 				}
 			case EUnary(_, operand, _):
-				collectExprDeps(operand, mod, table, deps, shadowed, errors);
+				collectExprDeps(operand, mod, table, deps, shadowed, errors, visitedFns);
 			case EBinary(_, left, right, _):
-				collectExprDeps(left, mod, table, deps, shadowed, errors);
-				collectExprDeps(right, mod, table, deps, shadowed, errors);
+				collectExprDeps(left, mod, table, deps, shadowed, errors, visitedFns);
+				collectExprDeps(right, mod, table, deps, shadowed, errors, visitedFns);
 			case ETry(operand, _):
-				collectExprDeps(operand, mod, table, deps, shadowed, errors);
+				collectExprDeps(operand, mod, table, deps, shadowed, errors, visitedFns);
 			case EAwait(operand, _):
-				collectExprDeps(operand, mod, table, deps, shadowed, errors);
+				collectExprDeps(operand, mod, table, deps, shadowed, errors, visitedFns);
 			case EBlock(stmts, tail, _):
 				var blockScope = cloneShadowed(shadowed);
 				var i = 0;
 				while (i < stmts.length) {
-					collectStmtDeps(stmts[i], mod, table, deps, blockScope, errors);
+					collectStmtDeps(stmts[i], mod, table, deps, blockScope, errors, visitedFns);
 					i = i + 1;
 				}
-				if (tail != null) collectExprDeps(tail, mod, table, deps, blockScope, errors);
+				if (tail != null) collectExprDeps(tail, mod, table, deps, blockScope, errors, visitedFns);
 			case EIf(cond, thenBranch, elseBranch, _):
-				collectExprDeps(cond, mod, table, deps, shadowed, errors);
-				collectStmtsDeps(thenBranch, mod, table, deps, cloneShadowed(shadowed), errors);
-				if (elseBranch != null) collectExprDeps(elseBranch, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectExprDeps(cond, mod, table, deps, shadowed, errors, visitedFns);
+				collectStmtsDeps(thenBranch, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
+				if (elseBranch != null) collectExprDeps(elseBranch, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 			case EMatch(scrutinee, arms, _):
-				collectExprDeps(scrutinee, mod, table, deps, shadowed, errors);
+				collectExprDeps(scrutinee, mod, table, deps, shadowed, errors, visitedFns);
 				var i = 0;
 				while (i < arms.length) {
 					var arm:MatchArm = arms[i];
 					var armScope = cloneShadowed(shadowed);
 					collectPatternBindings(arm.pattern, armScope);
-					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors);
-					collectExprDeps(arm.body, mod, table, deps, armScope, errors);
+					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors, visitedFns);
+					collectExprDeps(arm.body, mod, table, deps, armScope, errors, visitedFns);
 					i = i + 1;
 				}
 			case ERace(arms, _):
 				var i = 0;
 				while (i < arms.length) {
 					var arm:RaceArm = arms[i];
-					if (arm.awaitExpr != null) collectExprDeps(arm.awaitExpr, mod, table, deps, shadowed, errors);
+					if (arm.awaitExpr != null) collectExprDeps(arm.awaitExpr, mod, table, deps, shadowed, errors, visitedFns);
 					var armScope = cloneShadowed(shadowed);
 					collectPatternBindings(arm.pattern, armScope);
-					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors);
-					collectExprDeps(arm.body, mod, table, deps, armScope, errors);
+					if (arm.guard != null) collectExprDeps(arm.guard, mod, table, deps, armScope, errors, visitedFns);
+					collectExprDeps(arm.body, mod, table, deps, armScope, errors, visitedFns);
 					i = i + 1;
 				}
 			case EClosure(params, _, _, body, _):
@@ -1151,48 +1226,48 @@ class TyperSymbols {
 					addShadowName(fnScope, params[i].name);
 					i = i + 1;
 				}
-				collectFnBodyDeps(body, mod, table, deps, fnScope, errors);
+				collectFnBodyDeps(body, mod, table, deps, fnScope, errors, visitedFns);
 			case ERecordInit(_, fields, _):
 				var i = 0;
 				while (i < fields.length) {
 					var fi:FieldInit = fields[i];
-					collectExprDeps(fi.value, mod, table, deps, shadowed, errors);
+					collectExprDeps(fi.value, mod, table, deps, shadowed, errors, visitedFns);
 					i = i + 1;
 				}
 			case EArray(items, _):
 				var i = 0;
 				while (i < items.length) {
-					collectExprDeps(items[i], mod, table, deps, shadowed, errors);
+					collectExprDeps(items[i], mod, table, deps, shadowed, errors, visitedFns);
 					i = i + 1;
 				}
 			case ETuple(items, _):
 				var i = 0;
 				while (i < items.length) {
-					collectExprDeps(items[i], mod, table, deps, shadowed, errors);
+					collectExprDeps(items[i], mod, table, deps, shadowed, errors, visitedFns);
 					i = i + 1;
 				}
 			case EMap(entries, _):
 				var i = 0;
 				while (i < entries.length) {
 					var entry:MapEntry = entries[i];
-					collectExprDeps(entry.key, mod, table, deps, shadowed, errors);
-					collectExprDeps(entry.value, mod, table, deps, shadowed, errors);
+					collectExprDeps(entry.key, mod, table, deps, shadowed, errors, visitedFns);
+					collectExprDeps(entry.value, mod, table, deps, shadowed, errors, visitedFns);
 					i = i + 1;
 				}
 			case EReturn(value, _):
-				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors, visitedFns);
 			case EBreak(value, _):
-				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors);
+				if (value != null) collectExprDeps(value, mod, table, deps, shadowed, errors, visitedFns);
 			case EAs(inner, _, _):
-				collectExprDeps(inner, mod, table, deps, shadowed, errors);
+				collectExprDeps(inner, mod, table, deps, shadowed, errors, visitedFns);
 			case EFlowBlock(_, _, body, _):
-				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors);
+				collectStmtsDeps(body, mod, table, deps, cloneShadowed(shadowed), errors, visitedFns);
 			case ESpawn(target, _):
-				collectExprDeps(target, mod, table, deps, shadowed, errors);
+				collectExprDeps(target, mod, table, deps, shadowed, errors, visitedFns);
 			case ECancelFlow(_, _):
 				return;
 			case EJoin(handle, _):
-				collectExprDeps(handle, mod, table, deps, shadowed, errors);
+				collectExprDeps(handle, mod, table, deps, shadowed, errors, visitedFns);
 		}
 	}
 
@@ -1377,7 +1452,7 @@ class TyperSymbols {
 						var cNode = table.consts.get(key);
 						if (cNode != null) {
 							var deps:Array<String> = [];
-							collectExprDeps(cNode.decl.value, modTable, table, deps, [], errors);
+							collectExprDeps(cNode.decl.value, modTable, table, deps, [], errors, new HashMap<String, Bool>());
 							sortStrings(deps);
 							cNode.deps = deps;
 							constKeys.push(key);
