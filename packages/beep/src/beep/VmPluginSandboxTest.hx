@@ -14,9 +14,9 @@ import beep.Typer;
 import beep.TyperLowerSync;
 import beep.TyperSymbols;
 import beep.TyperSymbols.ModuleInput;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmHostTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmHostTable;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmMemory;
 import beep.VmPlugin;
 import beep.VmPlugin.VmPluginConfig;
@@ -149,7 +149,7 @@ class VmPluginSandboxTest {
 		}
 		return switch (SipHash24.keyFromBytes(k)) {
 			case Ok(sk): sk;
-			case Err(_): VmExecAgg2.defaultSipKey();
+			case Err(_): VmExecEnumTupleMap.defaultSipKey();
 		};
 	}
 
@@ -834,7 +834,7 @@ class VmPluginSandboxTest {
 				check(false, "arg_param_check load failed: " + e.message);
 				return;
 		};
-		var target = VmExecCtrl.findFunction(inst.flatModule, 0);
+		var target = VmExecCallFrame.findFunction(inst.flatModule, 0);
 		check(target != null && target.paramCount == 1 && target.localCount > target.paramCount, "arg_param_check localCount > paramCount");
 
 		// Too few args (0 != 1)
@@ -1059,9 +1059,9 @@ class VmPluginSandboxTest {
 		badCfg.memConfig.maxCompiledBytes = 1024;
 		switch (VmPlugin.loadFromBbc(smallBbc, badCfg, null, 90)) {
 			case Ok(_):
-				check(false, "RM-33a maxCompiledBytes < 65536 must fail");
+				check(false, "maxCompiledBytes < 65536 must fail");
 			case Err(e):
-				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_CONFIG_INVALID", "RM-33a returns PLUGIN_CONFIG_INVALID");
+				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_CONFIG_INVALID", "maxCompiledBytes < 65536 returns PLUGIN_CONFIG_INVALID");
 		}
 
 		// (b) valid small cap 65536 loading > 64 KiB module returns PLUGIN_LOWER_FAILED
@@ -1077,10 +1077,10 @@ class VmPluginSandboxTest {
 		smallCapCfg.memConfig.maxCompiledBytes = 65536;
 		switch (VmPlugin.loadFromBbc(bigBbc, smallCapCfg, null, 91)) {
 			case Ok(_):
-				check(false, "RM-33b >64 KiB module under 65536 cap must fail");
+				check(false, ">64 KiB module under 65536 cap must fail");
 			case Err(e):
-				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_LOWER_FAILED", "RM-33b returns PLUGIN_LOWER_FAILED");
-				check(e.message.indexOf("maxCompiledBytes") >= 0, "RM-33b error mentions maxCompiledBytes: " + e.message);
+				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_LOWER_FAILED", ">64 KiB module under 65536 cap returns PLUGIN_LOWER_FAILED");
+				check(e.message.indexOf("maxCompiledBytes") >= 0, ">64 KiB module under 65536 cap error mentions maxCompiledBytes: " + e.message);
 		}
 	}
 

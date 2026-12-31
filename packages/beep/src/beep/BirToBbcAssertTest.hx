@@ -34,10 +34,10 @@ import beep.TyperLowerSync;
 import beep.TyperSymbols;
 import beep.VmArena;
 import beep.VmExec;
-import beep.VmExecAgg;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmHostTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecRecordArray;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmHostTable;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmLower;
 import beep.VmMemory;
 import beep.VmMemory.VmL1Slots;
@@ -274,7 +274,7 @@ class BirToBbcAssertTest {
 		}
 		return switch (VmExec.execModuleEx(flatMod, fnIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES)) {
 			case Ok(res):
-				VmExecCtrl.popSaved(res.slots);
+				VmExecCallFrame.popSaved(res.slots);
 			case Err(e):
 				assertTrue(name, false, VmExec.errorCodeName(e.code) + ": " + e.message);
 				null;
@@ -1942,9 +1942,9 @@ pub fn mutate(start: Int) -> Int {
 		}
 		return switch (VmExec.execModuleEx(flatMod, fnIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES)) {
 			case Ok(res):
-				var popped = VmExecCtrl.popSaved(res.slots);
+				var popped = VmExecCallFrame.popSaved(res.slots);
 				if (popped != null) {
-					VmExecCtrl.releaseSlotRaw(popped.tag, popped.lo, new VmExec.VmSliceTable(), heap);
+					VmExecCallFrame.releaseSlotRaw(popped.tag, popped.lo, new VmExec.VmSliceTable(), heap);
 				}
 				{slot: popped, errCode: null, errMsg: "", liveObjects: heap.liveObjects};
 			case Err(e):
@@ -2559,11 +2559,11 @@ pub fn mutate(start: Int) -> Int {
 			case Ok(v): v;
 			case Err(e): return Err("getMeta16: " + e.message);
 		};
-		var entriesBase = count * 4 + VmExecAgg.META_BYTES;
+		var entriesBase = count * 4 + VmExecRecordArray.META_BYTES;
 		var out:Array<Int> = [];
 		var i = 0;
 		while (i < count) {
-			var eBase = entriesBase + i * VmExecAgg.ARR_ENTRY_BYTES;
+			var eBase = entriesBase + i * VmExecRecordArray.ARR_ENTRY_BYTES;
 			var lo = switch (heap.readPayloadI32LE(arrRef, eBase + 4)) {
 				case Ok(v): v;
 				case Err(e): return Err("readPayloadI32LE: " + e.message);
@@ -2581,11 +2581,11 @@ pub fn mutate(start: Int) -> Int {
 			tmp.pushI32(data[i] & 0xFF);
 			i = i + 1;
 		}
-		switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, data.length, tmp, meter, heap, new VmExec.VmSliceTable())) {
+		switch (VmExecRecordArray.execArrayNew(BbcWriter.COLL_MUT_ARRAY, data.length, tmp, meter, heap, new VmExec.VmSliceTable())) {
 			case Err(e): return Err(e.kind + ": " + e.message);
 			case Ok(_):
 		}
-		var slot = VmExecCtrl.popSaved(tmp);
+		var slot = VmExecCallFrame.popSaved(tmp);
 		if (slot == null) return Err("missing allocated byte array slot");
 		return Ok(slot);
 	}
@@ -2612,11 +2612,11 @@ pub fn mutate(start: Int) -> Int {
 				i = i + 1;
 			}
 			tmp.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
-			switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, cur.length + 1, tmp, meter, heapNN, new VmExec.VmSliceTable())) {
+			switch (VmExecRecordArray.execArrayNew(BbcWriter.COLL_MUT_ARRAY, cur.length + 1, tmp, meter, heapNN, new VmExec.VmSliceTable())) {
 				case Err(ae): return Err({ code: VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: ae.message, fnIdx: 0, pc: 0, opcode: 0 });
 				case Ok(_):
 			}
-			var nextSlot = VmExecCtrl.popSaved(tmp);
+			var nextSlot = VmExecCallFrame.popSaved(tmp);
 			if (nextSlot == null) {
 				return Err({ code: VmExec.VmExecErrorCode.VM_EXEC_STACK_UNDERFLOW, message: "MutArray.push missing result", fnIdx: 0, pc: 0, opcode: 0 });
 			}
@@ -2722,9 +2722,9 @@ pub fn mutate(start: Int) -> Int {
 			}
 			fmi = fmi + 1;
 		}
-		var makeClassNewHost = function(arenaTbl:VmArena.VmArenaTable, aId:Int, clsTbl:VmExecAgg.VmClassFieldTable):(Array<VmSavedSlot>, Null<VmSlabHeap>, VmSandboxMeter)->Result<VmSavedSlot, VmExec.VmExecError> {
+		var makeClassNewHost = function(arenaTbl:VmArena.VmArenaTable, aId:Int, clsTbl:VmExecRecordArray.VmClassFieldTable):(Array<VmSavedSlot>, Null<VmSlabHeap>, VmSandboxMeter)->Result<VmSavedSlot, VmExec.VmExecError> {
 			return function(args:Array<VmSavedSlot>, heap:Null<VmSlabHeap>, meter:VmSandboxMeter):Result<VmSavedSlot, VmExec.VmExecError> {
-				var fields:Array<VmExecAgg.VmClassField> = [];
+				var fields:Array<VmExecRecordArray.VmClassField> = [];
 				var ai = 0;
 				while (ai + 1 < args.length) {
 					var fNameId = args[ai].lo;
@@ -2758,7 +2758,7 @@ pub fn mutate(start: Int) -> Int {
 			};
 			var mem = new VmPagedMemory(cfg);
 			var heap = new VmSlabHeap(mem);
-			var clsTbl = new VmExecAgg.VmClassFieldTable();
+			var clsTbl = new VmExecRecordArray.VmClassFieldTable();
 			var arenaTbl = new VmArena.VmArenaTable(VmArena.defaultConfig(), heap);
 			var aId = switch (arenaTbl.createArena(1024)) {
 				case Ok(id): id;
@@ -2783,7 +2783,7 @@ pub fn mutate(start: Int) -> Int {
 						case Err(e):
 							assertTrue("crypto Sha256.make exec", false, e.code + ": " + e.message);
 						case Ok(res):
-							var popped = VmExecCtrl.popSaved(res.slots);
+							var popped = VmExecCallFrame.popSaved(res.slots);
 							if (popped == null) {
 								assertTrue("crypto Sha256.make result non-null", false, "null slot");
 							} else {
@@ -2811,7 +2811,7 @@ pub fn mutate(start: Int) -> Int {
 			};
 			var mem2 = new VmPagedMemory(cfg);
 			var heap2 = new VmSlabHeap(mem2);
-			var clsTbl2 = new VmExecAgg.VmClassFieldTable();
+			var clsTbl2 = new VmExecRecordArray.VmClassFieldTable();
 			var arenaTbl2 = new VmArena.VmArenaTable(VmArena.defaultConfig(), heap2);
 			var aId2 = switch (arenaTbl2.createArena(1024)) {
 				case Ok(id): id;
@@ -2837,7 +2837,7 @@ pub fn mutate(start: Int) -> Int {
 						case Err(e):
 							assertTrue("crypto Crc.crc32 exec", false, e.code + ": " + e.message);
 						case Ok(res):
-							var popped = VmExecCtrl.popSaved(res.slots);
+							var popped = VmExecCallFrame.popSaved(res.slots);
 							if (popped == null) {
 								assertTrue("crypto Crc.crc32 result non-null", false, "null slot");
 							} else {
@@ -3088,7 +3088,7 @@ pub fn mutate(start: Int) -> Int {
 			}
 			switch (VmExec.execModuleEx(lowered, f.fnIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES, null, 0, null)) {
 				case Ok(res):
-					var v = VmExecCtrl.popSaved(res.slots);
+					var v = VmExecCallFrame.popSaved(res.slots);
 					assertTrue(label, v != null && v.tag == VmMemory.TAG_I32 && v.lo == expected, v == null ? "null" : "tag=" + v.tag + " lo=" + v.lo);
 				case Err(e):
 					assertTrue(label, false, e.code + ": " + e.message);
@@ -3112,7 +3112,7 @@ pub fn mutate(start: Int) -> Int {
 			var slicesB = new VmExec.VmSliceTable();
 			switch (VmExec.execModuleEx(lowered, fBytes.fnIdx, cfg, meterB, heapB, null, null, null, slicesB, VmMemory.MAX_FRAME_BYTES, null, 0, null)) {
 				case Ok(res):
-					var sv = VmExecCtrl.popSaved(res.slots);
+					var sv = VmExecCallFrame.popSaved(res.slots);
 					assertTrue("canonical-op sliceBytes returns slice ref", sv != null && sv.tag == VmMemory.TAG_SLICE_VIEW, sv == null ? "null" : "tag=" + sv.tag);
 					if (sv != null) {
 						switch (VmExec.readSliceBytes(sv.lo, slicesB, heapB, null, null)) {
@@ -3151,7 +3151,7 @@ pub fn mutate(start: Int) -> Int {
 			var heap64 = new VmSlabHeap(mem64);
 			switch (VmExec.execModule(lowered, fI64.fnIdx, cfg, meter64, heap64)) {
 				case Ok(res):
-					var v = VmExecCtrl.popSaved(res.slots);
+					var v = VmExecCallFrame.popSaved(res.slots);
 					assertTrue("canonical-op incI64 == 42", v != null && v.tag == VmMemory.TAG_I64 && v.lo == 42 && v.hi == 0, v == null ? "null" : "tag=" + v.tag + " lo=" + v.lo);
 				case Err(e):
 					assertTrue("canonical-op incI64 exec", false, e.code + ": " + e.message);
@@ -3168,7 +3168,7 @@ pub fn mutate(start: Int) -> Int {
 			var heapD = new VmSlabHeap(memD);
 			switch (VmExec.execModule(lowered, fDec.fnIdx, cfg, meterD, heapD)) {
 				case Ok(res):
-					var v = VmExecCtrl.popSaved(res.slots);
+					var v = VmExecCallFrame.popSaved(res.slots);
 					assertTrue("canonical-op decLit exec heap ref", v != null && v.tag == VmMemory.TAG_HEAP_REF, v == null ? "null" : "tag=" + v.tag);
 				case Err(e):
 					assertTrue("canonical-op decLit exec", false, e.code + ": " + e.message);

@@ -12,11 +12,11 @@ import beep.VmDefer.DeferStack;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecStats;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecAgg;
-import beep.VmExecAgg.VmClassFieldTable;
-import beep.VmExecAgg2;
-import beep.VmExecCtrl.VmHostTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecRecordArray;
+import beep.VmExecRecordArray.VmClassFieldTable;
+import beep.VmExecEnumTupleMap;
+import beep.VmExecCallFrame.VmHostTable;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmExecDyn.VmDynVtableTable;
 import beep.VmExecErr;
 import beep.VmLower.FlatModule;
@@ -177,7 +177,7 @@ class VmPluginInstance {
 	}
 
 	public function releaseSlots(slots:VmL1Slots):Void {
-		VmExecCtrl.sweepOperandStack(slots, 0, this.slices, this.heap);
+		VmExecCallFrame.sweepOperandStack(slots, 0, this.slices, this.heap);
 	}
 
 	public function slotAt(slots:VmL1Slots, idx:Int):VmSavedSlot {
@@ -375,10 +375,10 @@ class VmPluginInstance {
 		}
 		var count = fieldNames.length;
 		var metaBase = count * 4;
-		var entriesBase = metaBase + VmExecAgg.META_BYTES;
-		var payloadBytes = entriesBase + count * VmExecAgg.REC_ENTRY_BYTES;
+		var entriesBase = metaBase + VmExecRecordArray.META_BYTES;
+		var payloadBytes = entriesBase + count * VmExecRecordArray.REC_ENTRY_BYTES;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(this.heap, fieldVals);
+		var metrics = VmExecCallFrame.measureSlots(this.heap, fieldVals);
 		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlots(fieldVals);
@@ -416,7 +416,7 @@ class VmPluginInstance {
 				return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(_):
 		}
-		switch (this.heap.writePayloadI32LE(recRef, metaBase + 4, VmExecAgg.AGG_KIND_RECORD)) {
+		switch (this.heap.writePayloadI32LE(recRef, metaBase + 4, VmExecRecordArray.AGG_KIND_RECORD)) {
 			case Err(e):
 				this.heap.free(recRef);
 				this.releaseOwnedSlots(fieldVals);
@@ -433,7 +433,7 @@ class VmPluginInstance {
 					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 				case Ok(_):
 			}
-			var eBase = entriesBase + i * VmExecAgg.REC_ENTRY_BYTES;
+			var eBase = entriesBase + i * VmExecRecordArray.REC_ENTRY_BYTES;
 			var poolIdx = this.findPoolStringIdx(fieldNames[i]);
 			switch (this.heap.writePayloadI32LE(recRef, eBase, poolIdx)) {
 				case Err(e):
@@ -469,11 +469,11 @@ class VmPluginInstance {
 			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(m): m;
 		};
-		var entriesBase = count * 4 + VmExecAgg.META_BYTES;
+		var entriesBase = count * 4 + VmExecRecordArray.META_BYTES;
 		var pool = this.bbcModule.poolStrings;
 		var i = 0;
 		while (i < count) {
-			var eBase = entriesBase + i * VmExecAgg.REC_ENTRY_BYTES;
+			var eBase = entriesBase + i * VmExecRecordArray.REC_ENTRY_BYTES;
 			var fIdx = switch (this.heap.readPayloadI32LE(slot.lo, eBase)) {
 				case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 				case Ok(v): v;
@@ -489,10 +489,10 @@ class VmPluginInstance {
 	public function allocEnumSlot(variantIdx:Int, payload:Array<VmSavedSlot>):Result<VmSavedSlot, VmPluginError> {
 		var argCount = payload.length;
 		var metaBase = argCount * 4;
-		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
-		var payloadBytes = entriesBase + argCount * VmExecAgg2.ENUM_ENTRY_BYTES;
+		var entriesBase = metaBase + VmExecEnumTupleMap.ENUM_META_BYTES;
+		var payloadBytes = entriesBase + argCount * VmExecEnumTupleMap.ENUM_ENTRY_BYTES;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(this.heap, payload);
+		var metrics = VmExecCallFrame.measureSlots(this.heap, payload);
 		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlots(payload);
@@ -547,7 +547,7 @@ class VmPluginInstance {
 					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 				case Ok(_):
 			}
-			switch (this.writeSavedAt(objRef, entriesBase + i * VmExecAgg2.ENUM_ENTRY_BYTES, payload[i])) {
+			switch (this.writeSavedAt(objRef, entriesBase + i * VmExecEnumTupleMap.ENUM_ENTRY_BYTES, payload[i])) {
 				case Err(e):
 					this.heap.free(objRef);
 					this.releaseOwnedSlots(payload);
@@ -563,7 +563,7 @@ class VmPluginInstance {
 		if (slot.tag != VmMemory.TAG_HEAP_REF) {
 			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for enum", "VM_TYPE_ERROR", -1, 0, 0));
 		}
-		return switch (VmExecAgg2.readEnumTag(slot.lo, this.heap)) {
+		return switch (VmExecEnumTupleMap.readEnumTag(slot.lo, this.heap)) {
 			case Err(e): Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_TYPE_ERROR", -1, 0, 0));
 			case Ok(t): Ok(t);
 		};
@@ -573,7 +573,7 @@ class VmPluginInstance {
 		if (slot.tag != VmMemory.TAG_HEAP_REF) {
 			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "expected heap ref for enum", "VM_TYPE_ERROR", -1, 0, 0));
 		}
-		return switch (VmExecAgg2.readEnumPayload(slot.lo, idx, this.heap)) {
+		return switch (VmExecEnumTupleMap.readEnumPayload(slot.lo, idx, this.heap)) {
 			case Err(e): Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_TYPE_ERROR", -1, 0, 0));
 			case Ok(v): Ok(v);
 		};
@@ -600,7 +600,7 @@ class VmPluginInstance {
 			return true;
 		}
 		if (slot.tag == VmMemory.TAG_HEAP_REF) {
-			return switch (VmExecAgg2.readEnumTag(slot.lo, this.heap)) {
+			return switch (VmExecEnumTupleMap.readEnumTag(slot.lo, this.heap)) {
 				case Ok(t): t == VmExecErr.VARIANT_OPTION_NONE;
 				case Err(_): false;
 			};
@@ -617,10 +617,10 @@ class VmPluginInstance {
 
 	public function allocResultSlot(isErr:Bool, inner:VmSavedSlot):Result<VmSavedSlot, VmPluginError> {
 		var metaBase = 4;
-		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
-		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + 4;
+		var entriesBase = metaBase + VmExecEnumTupleMap.ENUM_META_BYTES;
+		var payloadBytes = entriesBase + VmExecEnumTupleMap.ENUM_ENTRY_BYTES + 4;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlot(this.heap, inner);
+		var metrics = VmExecCallFrame.measureSlot(this.heap, inner);
 		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlot(inner);
@@ -680,7 +680,7 @@ class VmPluginInstance {
 				return Err(e);
 			case Ok(_):
 		}
-		switch (this.heap.writePayloadI32LE(objRef, entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES, 0)) {
+		switch (this.heap.writePayloadI32LE(objRef, entriesBase + VmExecEnumTupleMap.ENUM_ENTRY_BYTES, 0)) {
 			case Err(e):
 				this.heap.free(objRef);
 				this.releaseOwnedSlot(inner);
@@ -704,10 +704,10 @@ class VmPluginInstance {
 	public function allocArraySlot(elems:Array<VmSavedSlot>, collKind:Int = 0):Result<VmSavedSlot, VmPluginError> {
 		var count = elems.length;
 		var metaBase = count * 4;
-		var entriesBase = metaBase + VmExecAgg.META_BYTES;
-		var payloadBytes = entriesBase + count * VmExecAgg.ARR_ENTRY_BYTES;
+		var entriesBase = metaBase + VmExecRecordArray.META_BYTES;
+		var payloadBytes = entriesBase + count * VmExecRecordArray.ARR_ENTRY_BYTES;
 		var chargedBytes = this.heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(this.heap, elems);
+		var metrics = VmExecCallFrame.measureSlots(this.heap, elems);
 		switch (this.meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				this.releaseOwnedSlots(elems);
@@ -762,7 +762,7 @@ class VmPluginInstance {
 					return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 				case Ok(_):
 			}
-			switch (this.writeSavedAt(arrRef, entriesBase + i * VmExecAgg.ARR_ENTRY_BYTES, elems[i])) {
+			switch (this.writeSavedAt(arrRef, entriesBase + i * VmExecRecordArray.ARR_ENTRY_BYTES, elems[i])) {
 				case Err(e):
 					this.heap.free(arrRef);
 					this.releaseOwnedSlots(elems);
@@ -799,8 +799,8 @@ class VmPluginInstance {
 		if (idx < 0 || idx >= len) {
 			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "array index out of bounds: " + idx, "VM_INDEX_OOB", -1, 0, 0));
 		}
-		var entriesBase = len * 4 + VmExecAgg.META_BYTES;
-		return this.readSavedAt(slot.lo, entriesBase + idx * VmExecAgg.ARR_ENTRY_BYTES);
+		var entriesBase = len * 4 + VmExecRecordArray.META_BYTES;
+		return this.readSavedAt(slot.lo, entriesBase + idx * VmExecRecordArray.ARR_ENTRY_BYTES);
 	}
 
 	public function shutdown():Int {
@@ -865,7 +865,7 @@ class VmPluginInstance {
 				0
 			));
 		}
-		var target = VmExecCtrl.findFunction(this.flatModule, fnIdx);
+		var target = VmExecCallFrame.findFunction(this.flatModule, fnIdx);
 		if (target == null) {
 			this.releaseOwnedSlots(providedArgs);
 			return Err(VmPlugin.makeError(
@@ -909,9 +909,9 @@ class VmPluginInstance {
 			var li = 0;
 			while (li < target.localCount) {
 				if (li < providedArgs.length) {
-					switch (VmExecCtrl.pushSaved(frameLocals, providedArgs[li])) {
+					switch (VmExecCallFrame.pushSaved(frameLocals, providedArgs[li])) {
 						case Err(me):
-							VmExecCtrl.releaseFrameLocals(frameLocals, li, this.slices, this.heap);
+							VmExecCallFrame.releaseFrameLocals(frameLocals, li, this.slices, this.heap);
 							var ri = li;
 							while (ri < providedArgs.length) {
 								this.releaseOwnedSlot(providedArgs[ri]);
@@ -930,7 +930,7 @@ class VmPluginInstance {
 				} else {
 					switch (frameLocals.pushUnit()) {
 						case Err(me):
-							VmExecCtrl.releaseFrameLocals(frameLocals, li, this.slices, this.heap);
+							VmExecCallFrame.releaseFrameLocals(frameLocals, li, this.slices, this.heap);
 							var ri = li;
 							while (ri < providedArgs.length) {
 								this.releaseOwnedSlot(providedArgs[ri]);
@@ -975,7 +975,7 @@ class VmPluginInstance {
 		);
 
 		if (locals != null) {
-			VmExecCtrl.releaseFrameLocals(locals, target.localCount, this.slices, this.heap);
+			VmExecCallFrame.releaseFrameLocals(locals, target.localCount, this.slices, this.heap);
 		}
 
 		return switch (execRes) {
@@ -996,7 +996,7 @@ class VmPluginInstance {
 				// Always sweep the operand stack on trap so L2 refs left on the
 				// entry frame stack during fuel exhaustion or stack overflow are released.
 				// sweepOperandStack clears slots to UNIT and lowers top, making it idempotent.
-				VmExecCtrl.sweepOperandStack(slots, 0, this.slices, this.heap);
+				VmExecCallFrame.sweepOperandStack(slots, 0, this.slices, this.heap);
 				this.deferStack.clearAll();
 				var _ = this.arena.dropArena(this.arenaId);
 				this.terminated = true;
@@ -1149,7 +1149,7 @@ class VmPlugin {
 			// Unique per-instance seed by default; override cfg.sipKey for deterministic replay.
 			sipKey: nextDefaultSipKey(),
 			maxFrameBytes: VmMemory.MAX_FRAME_BYTES,
-			maxCallDepth: VmExecCtrl.DEFAULT_MAX_CALL_DEPTH,
+			maxCallDepth: VmExecCallFrame.DEFAULT_MAX_CALL_DEPTH,
 			allowHostIds: []
 		};
 	}

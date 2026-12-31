@@ -4,7 +4,7 @@ import haxe.io.FPHelper;
 import std.Result;
 import beep.VmArena.VmArenaHandle;
 import beep.VmArena.VmArenaTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
@@ -67,7 +67,7 @@ class VmClassFieldTable {
  * Zero std.StringBuf, zero Int/String switch, zero default:,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
  */
-class VmExecAgg {
+class VmExecRecordArray {
 	public static inline var REC_ENTRY_BYTES:Int = 24;
 	public static inline var ARR_ENTRY_BYTES:Int = 20;
 	public static inline var META_BYTES:Int = 8;
@@ -319,7 +319,7 @@ class VmExecAgg {
 		var entriesBase = metaBase + META_BYTES;
 		var payloadBytes = entriesBase + fieldCount * REC_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		var metrics = VmExecCallFrame.measureSlots(heap, vals);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
@@ -687,7 +687,7 @@ class VmExecAgg {
 		var entriesBase = metaBase + META_BYTES;
 		var payloadBytes = entriesBase + count * ARR_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		var metrics = VmExecCallFrame.measureSlots(heap, vals);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
@@ -975,7 +975,7 @@ class VmExecAgg {
 		};
 		var payloadBytes = entriesBase + count * ARR_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		var newM = VmExecCtrl.measureSlot(heap, newVal);
+		var newM = VmExecCallFrame.measureSlot(heap, newVal);
 		var recvD = heap.getNestingDepth(recv.lo);
 		var recvN = heap.getNodeCount(recv.lo);
 		var cloneDepth = newM.depth > recvD ? newM.depth : recvD;

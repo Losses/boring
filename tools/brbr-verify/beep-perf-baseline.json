@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "taskId": "RM-53",
+  "taskId": "beep-perf-baseline",
   "capturedAt": "2026-12-28",
   "host": "nixos-x86_64",
   "tolerancePct": 15,

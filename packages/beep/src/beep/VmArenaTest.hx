@@ -608,11 +608,11 @@ class VmArenaTest {
 		}
 		// Now request 2 * 16 KiB (32 KiB) in L2 -> 48 + 32 > 64 KiB must OOM
 		var l2Res = slab.alloc(VmSlabHeap.OBJ_LARGE, 20000, 0, 0);
-		assertTrue(switch (l2Res) { case Err(e): e.code == SLAB_OOM; case Ok(_): false; }, "R6-10 unified L2+L3 quota rejects L2 allocation after L3 fills 75%");
+		assertTrue(switch (l2Res) { case Err(e): e.code == SLAB_OOM; case Ok(_): false; }, "unified L2+L3 quota rejects L2 allocation after L3 fills 75%");
 		// Drop L3 arena -> L2 allocation now succeeds within quota
 		table.dropArena(aId);
 		var l2Ok = slab.alloc(VmSlabHeap.OBJ_LARGE, 20000, 0, 0);
-		assertTrue(switch (l2Ok) { case Ok(_): true; case Err(_): false; }, "R6-10 L2 allocation succeeds after L3 arena dropped");
+		assertTrue(switch (l2Ok) { case Ok(_): true; case Err(_): false; }, "L2 allocation succeeds after L3 arena dropped");
 	}
 
 	static function runSuite():Void {

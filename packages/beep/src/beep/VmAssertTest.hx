@@ -16,10 +16,10 @@ import beep.VmLower.VmLowerError;
 import beep.VmLower.VmLowerErrorCode;
 
 /**
- * Negative and positive regression assertions for VmLower hardening (V2-36):
- * - R3-16: reject out-of-bounds fnIdx (e.g. 0x7FFFFFFF, -1) in lowerModule without OOM
- * - R3-17: reject non-zero OP_CALL.aux for non-host calls; preserve hostId in arg2 for CALL_HOST
- * - R3-24: reject self/backward OP_WHILE_LOOP targets with LOWER_INVALID_JUMP_TARGET
+ * Negative and positive regression assertions for VmLower hardening:
+ * - Reject out-of-bounds fnIdx (e.g. 0x7FFFFFFF, -1) in lowerModule without OOM
+ * - Reject non-zero OP_CALL.aux for non-host calls; preserve hostId in arg2 for CALL_HOST
+ * - Reject self/backward OP_WHILE_LOOP targets with LOWER_INVALID_JUMP_TARGET
  *
  * Zero throw/try/catch/unwrap/expect, zero default:, zero StringBuf, zero EReg.
  */
@@ -133,10 +133,10 @@ class VmAssertTest {
 		var unitCode = buildUnitCode();
 
 		var hugeRes:Result<FlatModule, VmLowerError> = VmLower.lowerModule(makeSingleFnModule(0x7FFFFFFF, unitCode));
-		expectErrCode(hugeRes, LOWER_INVALID_COUNT, "R3-16 reject huge fnIdx 0x7FFFFFFF without OOM");
+		expectErrCode(hugeRes, LOWER_INVALID_COUNT, "reject huge fnIdx 0x7FFFFFFF without OOM");
 
 		var negRes:Result<FlatModule, VmLowerError> = VmLower.lowerModule(makeSingleFnModule(-1, unitCode));
-		expectErrCode(negRes, LOWER_INVALID_COUNT, "R3-16 reject negative fnIdx -1");
+		expectErrCode(negRes, LOWER_INVALID_COUNT, "reject negative fnIdx -1");
 
 		var okRes:Result<FlatModule, VmLowerError> = VmLower.lowerModule(makeSingleFnModule(0, unitCode));
 		switch (okRes) {
@@ -144,17 +144,17 @@ class VmAssertTest {
 				failures++;
 				Console.log("FAIL valid fnIdx 0: " + e.message);
 			case Ok(fm):
-				assertTrue(fm.functions.length == 1, "R3-16 valid module has 1 function");
-				assertTrue(fm.fnByIdx != null && fm.fnByIdx.length == 1 && fm.fnByIdx[0] != null, "R3-16 valid fnByIdx[0] populated");
+				assertTrue(fm.functions.length == 1, "valid module has 1 function");
+				assertTrue(fm.fnByIdx != null && fm.fnByIdx.length == 1 && fm.fnByIdx[0] != null, "valid fnByIdx[0] populated");
 		}
 	}
 
 	static function testCallAux():Void {
 		var directBad:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, buildCallCode(BbcWriter.CALL_DIRECT, 0, 1));
-		expectErrCode(directBad, LOWER_INVALID_COUNT, "R3-17 reject CALL_DIRECT with aux=1");
+		expectErrCode(directBad, LOWER_INVALID_COUNT, "reject CALL_DIRECT with aux=1");
 
 		var indirectBad:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, buildCallCode(BbcWriter.CALL_INDIRECT, 0, 7));
-		expectErrCode(indirectBad, LOWER_INVALID_COUNT, "R3-17 reject CALL_INDIRECT with aux=7");
+		expectErrCode(indirectBad, LOWER_INVALID_COUNT, "reject CALL_INDIRECT with aux=7");
 
 		var directOk:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, buildCallCode(BbcWriter.CALL_DIRECT, 0, 0));
 		switch (directOk) {
@@ -162,7 +162,7 @@ class VmAssertTest {
 				failures++;
 				Console.log("FAIL CALL_DIRECT aux=0: " + e.message);
 			case Ok(ff):
-				assertTrue(ff.arg2 != null && ff.arg2.length == 1 && ff.arg2[0] == 0, "R3-17 CALL_DIRECT aux=0 stored in arg2");
+				assertTrue(ff.arg2 != null && ff.arg2.length == 1 && ff.arg2[0] == 0, "CALL_DIRECT aux=0 stored in arg2");
 		}
 
 		var hostOk:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, buildCallCode(BbcWriter.CALL_HOST, 1, 42));
@@ -171,16 +171,16 @@ class VmAssertTest {
 				failures++;
 				Console.log("FAIL CALL_HOST aux=42: " + e.message);
 			case Ok(ff):
-				assertTrue(ff.arg2 != null && ff.arg2.length == 1 && ff.arg2[0] == 42, "R3-17 CALL_HOST aux=42 preserved in arg2");
+				assertTrue(ff.arg2 != null && ff.arg2.length == 1 && ff.arg2[0] == 42, "CALL_HOST aux=42 preserved in arg2");
 		}
 	}
 
 	static function testWhileLoopTarget():Void {
 		var selfRes:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, buildWhileCode(false, 0));
-		expectErrCode(selfRes, LOWER_INVALID_JUMP_TARGET, "R3-24 reject OP_WHILE_LOOP targeting self");
+		expectErrCode(selfRes, LOWER_INVALID_JUMP_TARGET, "reject OP_WHILE_LOOP targeting self");
 
 		var backRes:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, buildWhileCode(true, 0));
-		expectErrCode(backRes, LOWER_INVALID_JUMP_TARGET, "R3-24 reject OP_WHILE_LOOP targeting backward instruction");
+		expectErrCode(backRes, LOWER_INVALID_JUMP_TARGET, "reject OP_WHILE_LOOP targeting backward instruction");
 
 		var fwdCode = buildWhileCode(false, 5);
 		var fwdRes:Result<FlatFunction, VmLowerError> = VmLower.lowerCode("f", 0, 0, 0, 0, fwdCode);
@@ -189,7 +189,7 @@ class VmAssertTest {
 				failures++;
 				Console.log("FAIL OP_WHILE_LOOP forward target: " + e.message);
 			case Ok(ff):
-				assertTrue(ff.ops.length == 1 && ff.arg0[0] == 1, "R3-24 OP_WHILE_LOOP forward target patched to end");
+				assertTrue(ff.ops.length == 1 && ff.arg0[0] == 1, "OP_WHILE_LOOP forward target patched to end");
 		}
 	}
 

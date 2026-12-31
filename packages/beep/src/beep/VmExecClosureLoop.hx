@@ -6,7 +6,7 @@ import std.Result;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
@@ -40,7 +40,7 @@ typedef VmClosureData = {
  * Zero std.StringBuf, zero Int/String switch, zero default:,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
  */
-class VmExecCtrl2 {
+class VmExecClosureLoop {
 	public static inline var CLOSURE_META_BYTES:Int = 8;
 	public static inline var CLOSURE_SLOT_BYTES:Int = 24;
 
@@ -148,12 +148,12 @@ class VmExecCtrl2 {
 		if (slots.top - curStackBase < captureCount + 1) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "lambda closure requires " + (captureCount + 1) + " stack slots", curFnIdx, pc, op));
 		}
-		var fnSlot = VmExecCtrl.popSaved(slots);
+		var fnSlot = VmExecCallFrame.popSaved(slots);
 		if (fnSlot == null) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "lambda closure missing fnIdx", curFnIdx, pc, op));
 		}
 		if (fnSlot.tag != VmMemory.TAG_I32) {
-			VmExecCtrl.releaseSlotRaw(fnSlot.tag, fnSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(fnSlot.tag, fnSlot.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_TYPE_ERROR, "lambda closure fnIdx must be i32", curFnIdx, pc, op));
 		}
 		var targetFnIdx = fnSlot.lo;
@@ -164,14 +164,14 @@ class VmExecCtrl2 {
 		var captures:Array<VmSavedSlot> = [];
 		var ci = 0;
 		while (ci < captureCount) {
-			captures.push(VmExecCtrl.makeEmptySlot());
+			captures.push(VmExecCallFrame.makeEmptySlot());
 			ci = ci + 1;
 		}
 		var pi = captureCount - 1;
 		while (pi >= 0) {
-			var popped = VmExecCtrl.popSaved(slots);
+			var popped = VmExecCallFrame.popSaved(slots);
 			if (popped == null) {
-				VmExecCtrl.releaseArgs(captures, slices, heap);
+				VmExecCallFrame.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "lambda closure capture underflow", curFnIdx, pc, op));
 			}
 			captures[pi] = popped;
@@ -183,7 +183,7 @@ class VmExecCtrl2 {
 		while (vi < captureCount) {
 			var cap = captures[vi];
 			if (cap.tag == VmMemory.TAG_ARENA_HANDLE) {
-				VmExecCtrl.releaseArgs(captures, slices, heap);
+				VmExecCallFrame.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_ARENA_IN_L2, "cannot capture L3 arena handle in L2 closure env", curFnIdx, pc, op));
 			}
 			var hRef = ownedHeapRef(cap, slices);
@@ -195,22 +195,22 @@ class VmExecCtrl2 {
 
 		var childCount = childRefs.length;
 		if (childCount > VmSlabHeap.MAX_CHILD_REFS_U16) {
-			VmExecCtrl.releaseArgs(captures, slices, heap);
+			VmExecCallFrame.releaseArgs(captures, slices, heap);
 			return Err(makeErr(VM_EXEC_HEAP_ERROR, "closure childRefCount exceeds u16 cap", curFnIdx, pc, op));
 		}
 
 		var payloadBytesF:Float = (childCount : Float) * 4.0 + (CLOSURE_META_BYTES : Float) + (captureCount : Float) * (CLOSURE_SLOT_BYTES : Float);
 		if (payloadBytesF > 2147483647.0) {
-			VmExecCtrl.releaseArgs(captures, slices, heap);
+			VmExecCallFrame.releaseArgs(captures, slices, heap);
 			return Err(makeErr(VM_EXEC_MEMORY_ERROR, "closure payload size overflow", curFnIdx, pc, op));
 		}
 		var payloadBytes = childCount * 4 + CLOSURE_META_BYTES + captureCount * CLOSURE_SLOT_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
 
-		var metrics = VmExecCtrl.measureSlots(heap, captures);
+		var metrics = VmExecCallFrame.measureSlots(heap, captures);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
-				VmExecCtrl.releaseArgs(captures, slices, heap);
+				VmExecCallFrame.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, curFnIdx, pc, op));
 			case Ok(_):
 		}
@@ -219,7 +219,7 @@ class VmExecCtrl2 {
 		var closureRef = switch (heap.alloc(VmSlabHeap.OBJ_CLOSURE, payloadBytes, flags, childCount)) {
 			case Err(he):
 				meter.releaseAlloc(chargedBytes);
-				VmExecCtrl.releaseArgs(captures, slices, heap);
+				VmExecCallFrame.releaseArgs(captures, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, he.message, curFnIdx, pc, op));
 			case Ok(r): r;
 		};
@@ -233,7 +233,7 @@ class VmExecCtrl2 {
 					heap.free(closureRef);
 					heap.onFreeBytes = prevCb;
 					meter.releaseAlloc(chargedBytes);
-					VmExecCtrl.releaseArgs(captures, slices, heap);
+					VmExecCallFrame.releaseArgs(captures, slices, heap);
 					return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, curFnIdx, pc, op));
 				case Ok(_):
 					chargedBytes = actualBytes;
@@ -267,7 +267,7 @@ class VmExecCtrl2 {
 
 		switch (heap.writePayloadBytes(closureRef, 0, buf, 0, payloadBytes)) {
 			case Err(he):
-				VmExecCtrl.releaseArgs(captures, slices, heap);
+				VmExecCallFrame.releaseArgs(captures, slices, heap);
 				heap.decRef(closureRef);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, he.message, curFnIdx, pc, op));
 			case Ok(_):
@@ -348,7 +348,7 @@ class VmExecCtrl2 {
 				if (hRef != VmSlabHeap.NULL_HEAP_REF) {
 					switch (heap.incRef(hRef)) {
 						case Err(he):
-							VmExecCtrl.releaseArgs(captures, slices, heap);
+							VmExecCallFrame.releaseArgs(captures, slices, heap);
 							return Err(makeErr(VM_EXEC_HEAP_ERROR, he.message, curFnIdx, pc, op));
 						case Ok(_):
 					}

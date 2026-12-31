@@ -5,8 +5,8 @@ import std.Result;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSlabHeap;
 
@@ -256,25 +256,25 @@ class VmExecDyn {
 		if (slots.top < 2) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "dyn_box requires value and concreteTypeIdx", fnIdx, pc, op));
 		}
-		var concreteSlot = VmExecCtrl.readSlot(slots, slots.top - 1);
-		var innerSlot = VmExecCtrl.readSlot(slots, slots.top - 2);
+		var concreteSlot = VmExecCallFrame.readSlot(slots, slots.top - 1);
+		var innerSlot = VmExecCallFrame.readSlot(slots, slots.top - 2);
 		slots.top = slots.top - 2;
 
 		if (concreteSlot.tag != VmMemory.TAG_I32 || concreteSlot.lo < 0) {
-			VmExecCtrl.releaseSlotRaw(concreteSlot.tag, concreteSlot.lo, slices, heap);
-			VmExecCtrl.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(concreteSlot.tag, concreteSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_TYPE_ERROR, "dyn_box concreteTypeIdx must be non-negative i32", fnIdx, pc, op));
 		}
 		if (ifaceTypeIdx < 0) {
-			VmExecCtrl.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_TYPE_ERROR, "dyn_box ifaceTypeIdx must be non-negative", fnIdx, pc, op));
 		}
 		if (innerSlot.tag == VmMemory.TAG_ARENA_HANDLE || innerSlot.tag == VmMemory.TAG_SLICE_VIEW) {
-			VmExecCtrl.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_ARENA_IN_L2, "cannot box non-escaping arena handle or slice view inside L2 dyn object", fnIdx, pc, op));
 		}
 		if (heap == null) {
-			VmExecCtrl.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 slab heap required for dyn_box", fnIdx, pc, op));
 		}
 
@@ -285,14 +285,14 @@ class VmExecDyn {
 
 		var objRef = switch (heap.alloc(VmSlabHeap.OBJ_DYN, DYN_PAYLOAD_BYTES, flags, childCount)) {
 			case Err(e):
-				VmExecCtrl.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(r): r;
 		};
 
 		switch (heap.writePayloadI32LE(objRef, DYN_CHILD_OFFSET, childRef)) {
 			case Err(e):
-				VmExecCtrl.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(innerSlot.tag, innerSlot.lo, slices, heap);
 				heap.decRef(objRef);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(_):

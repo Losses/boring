@@ -31,7 +31,7 @@ import std.Test;
  * Zero std.StringBuf, zero Int/String switch, zero default:,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
  */
-class VmExecCtrl2Test {
+class VmExecClosureLoopTest {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
@@ -1364,14 +1364,14 @@ class VmExecCtrl2Test {
 		testPositiveBirToBbcClosureEndToEnd();
 		testNegativeLowerValidation();
 		testNegativeRuntimeTraps();
-		Console.log("VmExecCtrl2Test: passed=" + passed + " failed=" + failed);
+		Console.log("VmExecClosureLoopTest: passed=" + passed + " failed=" + failed);
 	}
 
-	@:test("VmExecCtrl2Test")
+	@:test("VmExecClosureLoopTest")
 	public static function testSuite():Void {
 		runSuite();
-		Test.equals(0, failed, "VmExecCtrl2Test failures");
-		Test.ok(passed > 0, "VmExecCtrl2Test ran checks");
+		Test.equals(0, failed, "VmExecClosureLoopTest failures");
+		Test.ok(passed > 0, "VmExecClosureLoopTest ran checks");
 	}
 
 	public static function main():Void {

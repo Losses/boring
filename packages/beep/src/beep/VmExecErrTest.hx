@@ -15,8 +15,8 @@ import bir.IrTypes;
 import beep.VmArena;
 import beep.VmArena.VmArenaTable;
 import beep.VmExec;
-import beep.VmExecAgg2;
-import beep.VmExecCtrl;
+import beep.VmExecEnumTupleMap;
+import beep.VmExecCallFrame;
 import beep.VmExecErr;
 import beep.VmLower;
 import beep.VmLower.FlatFunction;
@@ -307,7 +307,7 @@ class VmExecErrTest {
 			case Ok(res):
 				check("result_err.isHeapRef", res.slots.top == 1 && res.slots.tags[0] == VmMemory.TAG_HEAP_REF);
 				var objRef = res.slots.lo[0];
-				switch (VmExecAgg2.readEnumTag(objRef, h2)) {
+				switch (VmExecEnumTupleMap.readEnumTag(objRef, h2)) {
 					case Err(e): check("result_err.tag", false, e.message);
 					case Ok(t): check("result_err.tagIs1", t == VmExecErr.VARIANT_RESULT_ERR);
 				}
@@ -801,11 +801,11 @@ class VmExecErrTest {
 				var mapRef = res.slots.lo[0];
 				var k1 = { tag: VmMemory.TAG_I32, lo: 1, hi: 0, f64: 0.0 };
 				var k2 = { tag: VmMemory.TAG_I32, lo: 2, hi: 0, f64: 0.0 };
-				switch (VmExecAgg2.mapLookup(mapRef, k1, VmExecAgg2.defaultSipKey(), heap)) {
+				switch (VmExecEnumTupleMap.mapLookup(mapRef, k1, VmExecEnumTupleMap.defaultSipKey(), heap)) {
 					case Ok(v1): check("opt.mapval.none", v1 != null && v1.tag == VmMemory.TAG_OPTION_NONE);
 					case Err(e): check("opt.mapval.none", false, e.message);
 				}
-				switch (VmExecAgg2.mapLookup(mapRef, k2, VmExecAgg2.defaultSipKey(), heap)) {
+				switch (VmExecEnumTupleMap.mapLookup(mapRef, k2, VmExecEnumTupleMap.defaultSipKey(), heap)) {
 					case Ok(v2): check("opt.mapval.some", v2 != null && v2.tag == VmMemory.TAG_OPTION_SOME && v2.hi == VmMemory.TAG_I32 && v2.lo == 77);
 					case Err(e): check("opt.mapval.some", false, e.message);
 				}
@@ -886,19 +886,19 @@ class VmExecErrTest {
 				var keySome7 = { tag: VmMemory.TAG_OPTION_SOME, lo: 7, hi: VmMemory.TAG_I32, f64: 0.0 };
 				var keySomePos0 = { tag: VmMemory.TAG_OPTION_SOME, lo: 0, hi: VmMemory.TAG_F32, f64: 0.0 };
 				var keySome8 = { tag: VmMemory.TAG_OPTION_SOME, lo: 8, hi: VmMemory.TAG_I32, f64: 0.0 };
-				switch (VmExecAgg2.mapLookup(mapRef, keyNone, VmExecAgg2.defaultSipKey(), heap)) {
+				switch (VmExecEnumTupleMap.mapLookup(mapRef, keyNone, VmExecEnumTupleMap.defaultSipKey(), heap)) {
 					case Ok(v): check("opt.mapkey.none", v != null && v.lo == 10);
 					case Err(e): check("opt.mapkey.none", false, e.message);
 				}
-				switch (VmExecAgg2.mapLookup(mapRef, keySome7, VmExecAgg2.defaultSipKey(), heap)) {
+				switch (VmExecEnumTupleMap.mapLookup(mapRef, keySome7, VmExecEnumTupleMap.defaultSipKey(), heap)) {
 					case Ok(v): check("opt.mapkey.some7", v != null && v.lo == 20);
 					case Err(e): check("opt.mapkey.some7", false, e.message);
 				}
-				switch (VmExecAgg2.mapLookup(mapRef, keySomePos0, VmExecAgg2.defaultSipKey(), heap)) {
+				switch (VmExecEnumTupleMap.mapLookup(mapRef, keySomePos0, VmExecEnumTupleMap.defaultSipKey(), heap)) {
 					case Ok(v): check("opt.mapkey.dedupZero", v != null && v.lo == 31);
 					case Err(e): check("opt.mapkey.dedupZero", false, e.message);
 				}
-				switch (VmExecAgg2.mapLookup(mapRef, keySome8, VmExecAgg2.defaultSipKey(), heap)) {
+				switch (VmExecEnumTupleMap.mapLookup(mapRef, keySome8, VmExecEnumTupleMap.defaultSipKey(), heap)) {
 					case Ok(v): check("opt.mapkey.missing", v == null);
 					case Err(e): check("opt.mapkey.missing", false, e.message);
 				}

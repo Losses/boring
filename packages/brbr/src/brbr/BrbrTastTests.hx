@@ -29,7 +29,7 @@ enum DummyTyExt {
 }
 
 /**
- * Unit tests for Wave 0B Target AST core modules and F-01..F-15 regressions:
+ * Unit tests for Target AST core modules and F-01..F-15 regressions:
  * - CoreAst
  * - SymbolOwnershipTable
  * - EmitPlan & ModulePathResolver

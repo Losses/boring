@@ -8,7 +8,7 @@ import beep.BbcWriter.BbcBodyConst;
 import beep.VmArena.VmArenaHandle;
 import beep.VmArena.VmArenaTable;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecAgg.VmClassFieldTable;
+import beep.VmExecRecordArray.VmClassFieldTable;
 import beep.VmMemory.VmL1Slots;
 import beep.VmMemory.VmPagedMemory;
 import beep.VmSandbox.VmSandboxMeter;
@@ -23,7 +23,7 @@ import std.Test;
  * lowering negatives, end-to-end BbcReader->VmLower->VmExec round-trip,
  * and strict heap.liveObjects == 0 leak checks.
  */
-class VmExecAggTest {
+class VmExecRecordArrayTest {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
@@ -464,7 +464,7 @@ class VmExecAggTest {
 		shSlots.pushI32(0);
 		shSlots.pushI32(88);
 		var shSlices = new VmSliceTable();
-		switch (VmExecAgg.execIndexSet(shSlots, makeMeter(), heap, shSlices)) {
+		switch (VmExecRecordArray.execIndexSet(shSlots, makeMeter(), heap, shSlices)) {
 			case Err(e): check(false, "FLAG_SHARED index_set failed: " + e.message);
 			case Ok(_):
 				var cloned = switch (shSlots.getHeapRef(0)) { case Ok(r): r; case Err(_): 0; };
@@ -524,12 +524,12 @@ class VmExecAggTest {
 		var slots = new VmL1Slots(8, heap.cfg.config.pageSize);
 		slots.pushArenaHandle(h.index, h.gen);
 		var slices = new VmSliceTable();
-		switch (VmExecAgg.execRecordNew(1, [0], slots, makeMeter(), heap, slices)) {
+		switch (VmExecRecordArray.execRecordNew(1, [0], slots, makeMeter(), heap, slices)) {
 			case Ok(_): check(false, "record_new with L3 handle must fail");
 			case Err(e): check(e.kind == "VM_EXEC_ARENA_IN_L2", "record_new rejects L3 handle");
 		}
 		slots.pushArenaHandle(h.index, h.gen);
-		switch (VmExecAgg.execArrayNew(BbcWriter.COLL_ARRAY, 1, slots, makeMeter(), heap, slices)) {
+		switch (VmExecRecordArray.execArrayNew(BbcWriter.COLL_ARRAY, 1, slots, makeMeter(), heap, slices)) {
 			case Ok(_): check(false, "array_new with L3 handle must fail");
 			case Err(e): check(e.kind == "VM_EXEC_ARENA_IN_L2", "array_new rejects L3 handle");
 		}
@@ -730,14 +730,14 @@ class VmExecAggTest {
 		testNestedArrayRecordStringDrop();
 
 		var total = passed + failed;
-		Console.log("VmExecAggTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");
+		Console.log("VmExecRecordArrayTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");
 	}
 
-	@:test("VmExecAggTest")
+	@:test("VmExecRecordArrayTest")
 	public static function testSuite():Void {
 		runSuite();
-		Test.equals(0, failed, "VmExecAggTest failures");
-		Test.ok(passed > 0, "VmExecAggTest ran checks");
+		Test.equals(0, failed, "VmExecRecordArrayTest failures");
+		Test.ok(passed > 0, "VmExecRecordArrayTest ran checks");
 	}
 
 	public static function main():Void {

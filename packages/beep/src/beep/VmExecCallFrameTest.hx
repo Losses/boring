@@ -8,9 +8,9 @@ import std.Console;
 import std.Process;
 import std.Result;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecCtrl.VmHostFn;
-import beep.VmExecCtrl.VmHostTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecCallFrame.VmHostFn;
+import beep.VmExecCallFrame.VmHostTable;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmLower.FlatFunction;
 import beep.VmLower.FlatModule;
 import beep.VmMemory.VmL1Slots;
@@ -24,7 +24,7 @@ import std.Test;
  *   call (direct/indirect/host/tail + inout), block, if_expr, while_loop,
  *   switch_scalar, return_expr.
  */
-class VmExecCtrlTest {
+class VmExecCallFrameTest {
 	static var passed:Int = 0;
 	static var failed:Int = 0;
 
@@ -995,14 +995,14 @@ class VmExecCtrlTest {
 		testTailCallForwardPartialFailNoDoubleFree();
 		testFrameStackBaseIsolationAndLeftoverRelease();
 		testSwitchScalarNonScalarTrapReleasesScrutinee();
-		Console.log("VmExecCtrlTest: " + passed + "/" + (passed + failed));
+		Console.log("VmExecCallFrameTest: " + passed + "/" + (passed + failed));
 	}
 
-	@:test("VmExecCtrlTest")
+	@:test("VmExecCallFrameTest")
 	public static function testSuite():Void {
 		runSuite();
-		Test.equals(0, failed, "VmExecCtrlTest failures");
-		Test.ok(passed > 0, "VmExecCtrlTest ran checks");
+		Test.equals(0, failed, "VmExecCallFrameTest failures");
+		Test.ok(passed > 0, "VmExecCallFrameTest ran checks");
 	}
 
 	public static function main():Void {

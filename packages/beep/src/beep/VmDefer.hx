@@ -5,9 +5,9 @@ import beep.VmArena.VmArenaTable;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmCallFrame;
-import beep.VmExecCtrl.VmInoutBinding;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmCallFrame;
+import beep.VmExecCallFrame.VmInoutBinding;
 import beep.VmLower.FlatFunction;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSlabHeap;
@@ -322,8 +322,8 @@ class VmDefer {
 				var tag = frameLocals.tags[slot];
 				var lo = frameLocals.lo[slot];
 				if (tag != VmMemory.TAG_UNIT) {
-					VmExecCtrl.clearSlot(frameLocals, slot);
-					VmExecCtrl.releaseSlotRaw(tag, lo, slices, heap);
+					VmExecCallFrame.clearSlot(frameLocals, slot);
+					VmExecCallFrame.releaseSlotRaw(tag, lo, slices, heap);
 					released = released + 1;
 				}
 			}
@@ -362,9 +362,9 @@ class VmDefer {
 	):VmTrapUnwindReport {
 		var inCallee = callStack.length > 0;
 		var unwoundFrames = callStack.length + 1;
-		VmExecCtrl.unwindAll(curFn, frameLocals, curBindings, callStack, frameSlices, heap, ownsEntryLocals);
+		VmExecCallFrame.unwindAll(curFn, frameLocals, curBindings, callStack, frameSlices, heap, ownsEntryLocals);
 		if (inCallee || (err.code != VM_EXEC_FUEL_EXHAUSTED && err.code != VM_EXEC_STACK_OVERFLOW)) {
-			VmExecCtrl.sweepOperandStack(slots, entryStackBase, frameSlices, heap);
+			VmExecCallFrame.sweepOperandStack(slots, entryStackBase, frameSlices, heap);
 		}
 		var clearedDefers = 0;
 		if (deferStack != null) {

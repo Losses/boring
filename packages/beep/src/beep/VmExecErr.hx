@@ -5,9 +5,9 @@ import std.Result;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecAgg2;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecEnumTupleMap;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSandbox.VmSandboxMeter;
 import beep.VmSlabHeap;
@@ -29,10 +29,10 @@ typedef VmFaultFrame = {
  *   0x1F match_variant (tag-only mode arg==0, or exact tag+arity check)
  *   0x20 fault_boundary (recoverable faults only; never catches panic)
  *
- * Result OBJ_VARIANT layout inside L2 VmSlabHeap extends VmExecAgg2's layout
+ * Result OBJ_VARIANT layout inside L2 VmSlabHeap extends VmExecEnumTupleMap's layout
  * with a trailing 4-byte originSpanIdx field at:
  *   argCount * 4 + ENUM_META_BYTES + argCount * ENUM_ENTRY_BYTES
- * so VmExecAgg2.readEnumTag and readEnumPayload continue to work unchanged
+ * so VmExecEnumTupleMap.readEnumTag and readEnumPayload continue to work unchanged
  * while Result.Err retains its exact static SourceMapOriginSpan index.
  *
  * Zero std.StringBuf, zero Int/String switch, zero default:,
@@ -166,14 +166,14 @@ class VmExecErr {
 			return Err(makeErr(VM_EXEC_ARENA_IN_L2, "cannot store L3 ArenaHandle inside L2 variant object", fnIdx, pc, op));
 		}
 		var metaBase = 4;
-		var entriesBase = metaBase + VmExecAgg2.ENUM_META_BYTES;
+		var entriesBase = metaBase + VmExecEnumTupleMap.ENUM_META_BYTES;
 		var originBytes = includeOrigin ? RESULT_ORIGIN_BYTES : 0;
-		var payloadBytes = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES + originBytes;
+		var payloadBytes = entriesBase + VmExecEnumTupleMap.ENUM_ENTRY_BYTES + originBytes;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlot(heap, payload);
+		var metrics = VmExecCallFrame.measureSlot(heap, payload);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
-				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, fnIdx, pc, op));
 			case Ok(_):
 		}
@@ -181,7 +181,7 @@ class VmExecErr {
 		var objRef = switch (heap.alloc(VmSlabHeap.OBJ_VARIANT, payloadBytes, flags, 1)) {
 			case Err(e):
 				meter.releaseAlloc(chargedBytes);
-				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(r): r;
 		};
@@ -195,7 +195,7 @@ class VmExecErr {
 					heap.free(objRef);
 					heap.onFreeBytes = prevCb;
 					meter.releaseAlloc(chargedBytes);
-					VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+					VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 					return Err(makeErr(VM_EXEC_MEMORY_ERROR, se.message, fnIdx, pc, op));
 				case Ok(_):
 					chargedBytes = actualBytes;
@@ -204,37 +204,37 @@ class VmExecErr {
 		switch (heap.writePayloadI32LE(objRef, 0, ownedHeapRef(payload, slices))) {
 			case Err(e):
 				heap.free(objRef);
-				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(_):
 		}
 		switch (heap.writePayloadI32LE(objRef, metaBase, 1)) {
 			case Err(e):
 				heap.free(objRef);
-				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(_):
 		}
 		switch (heap.writePayloadI32LE(objRef, metaBase + 4, variantTag)) {
 			case Err(e):
 				heap.free(objRef);
-				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 			case Ok(_):
 		}
 		switch (writeSlotAt(heap, objRef, entriesBase, payload, fnIdx, pc, op)) {
 			case Err(e):
 				heap.free(objRef);
-				VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 				return Err(e);
 			case Ok(_):
 		}
 		if (includeOrigin) {
-			var originOff = entriesBase + VmExecAgg2.ENUM_ENTRY_BYTES;
+			var originOff = entriesBase + VmExecEnumTupleMap.ENUM_ENTRY_BYTES;
 			switch (heap.writePayloadI32LE(objRef, originOff, originSpanIdx)) {
 				case Err(e):
 					heap.free(objRef);
-					VmExecCtrl.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
+					VmExecCallFrame.releaseSlotRaw(payload.tag, payload.lo, slices, heap);
 					return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 				case Ok(_):
 			}
@@ -274,7 +274,7 @@ class VmExecErr {
 		if (slots.top - curStackBase < 1) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "option_some requires 1 payload value on stack", fnIdx, pc, op));
 		}
-		var payload = VmExecCtrl.popSaved(slots);
+		var payload = VmExecCallFrame.popSaved(slots);
 		if (payload == null) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "option_some payload underflow", fnIdx, pc, op));
 		}
@@ -321,7 +321,7 @@ class VmExecErr {
 		if (slots.top - curStackBase < 1) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, BbcWriter.opcodeName(op) + " requires 1 payload value on stack", fnIdx, pc, op));
 		}
-		var payload = VmExecCtrl.popSaved(slots);
+		var payload = VmExecCallFrame.popSaved(slots);
 		if (payload == null) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, BbcWriter.opcodeName(op) + " payload underflow", fnIdx, pc, op));
 		}
@@ -359,7 +359,7 @@ class VmExecErr {
 			case Err(e): return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, BbcWriter.OP_RESULT_ERR));
 			case Ok(m): m;
 		};
-		var originOff = argCount * 4 + VmExecAgg2.ENUM_META_BYTES + argCount * VmExecAgg2.ENUM_ENTRY_BYTES;
+		var originOff = argCount * 4 + VmExecEnumTupleMap.ENUM_META_BYTES + argCount * VmExecEnumTupleMap.ENUM_ENTRY_BYTES;
 		return switch (heap.readPayloadI32LE(objRef, originOff)) {
 			case Err(e): Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, 0, 0, BbcWriter.OP_RESULT_ERR));
 			case Ok(v): Ok(v);
@@ -385,7 +385,7 @@ class VmExecErr {
 		if (heap == null) {
 			return Err(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 slab heap required for match_variant on heap object", fnIdx, pc, op));
 		}
-		var vTag = switch (VmExecAgg2.readEnumTag(subject.lo, heap)) {
+		var vTag = switch (VmExecEnumTupleMap.readEnumTag(subject.lo, heap)) {
 			case Err(e): return Err(makeErr(VM_EXEC_TYPE_ERROR, e.message, fnIdx, pc, op));
 			case Ok(t): t;
 		};
@@ -416,18 +416,18 @@ class VmExecErr {
 		if (slots.top - curStackBase < 1) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "match_variant requires 1 subject value on stack", fnIdx, pc, op));
 		}
-		var subject = VmExecCtrl.popSaved(slots);
+		var subject = VmExecCallFrame.popSaved(slots);
 		if (subject == null) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "match_variant subject underflow", fnIdx, pc, op));
 		}
 		var info = switch (inspectSubject(subject, heap, fnIdx, pc, op)) {
 			case Err(e):
-				VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 				return Err(e);
 			case Ok(i): i;
 		};
 		if (arg == MATCH_MODE_TAG_ONLY) {
-			VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 			return switch (slots.pushI32(info.variantTag)) {
 				case Err(me): Err(makeErr(VM_EXEC_STACK_OVERFLOW, me.message, fnIdx, pc, op));
 				case Ok(_): Ok(true);
@@ -437,11 +437,11 @@ class VmExecErr {
 		var expectedArity = packed & 0xFF;
 		var expectedTag = packed >>> 8;
 		if (info.variantTag != expectedTag) {
-			VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_INVALID_ENUM_TAG, "match_variant tag mismatch: expected " + expectedTag + ", got " + info.variantTag, fnIdx, pc, op));
 		}
 		if (info.arity != expectedArity) {
-			VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_MATCH_ARITY_MISMATCH, "match_variant arity mismatch: expected " + expectedArity + ", got " + info.arity, fnIdx, pc, op));
 		}
 		if (info.isNone) {
@@ -449,44 +449,44 @@ class VmExecErr {
 		}
 		if (info.isInlineSome) {
 			var inner = readOptionInlinePayload(subject);
-			return switch (VmExecCtrl.pushSaved(slots, inner)) {
+			return switch (VmExecCallFrame.pushSaved(slots, inner)) {
 				case Err(me): Err(makeErr(VM_EXEC_STACK_OVERFLOW, me.message, fnIdx, pc, op));
 				case Ok(_): Ok(true);
 			};
 		}
 		if (heap == null) {
-			VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 slab heap required for match_variant payload extraction", fnIdx, pc, op));
 		}
 		var extracted:Array<VmSavedSlot> = [];
 		var ei = 0;
 		while (ei < info.arity) {
-			var pVal = switch (VmExecAgg2.readEnumPayload(subject.lo, ei, heap)) {
+			var pVal = switch (VmExecEnumTupleMap.readEnumPayload(subject.lo, ei, heap)) {
 				case Err(e):
-					VmExecCtrl.releaseArgs(extracted, slices, heap);
-					VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+					VmExecCallFrame.releaseArgs(extracted, slices, heap);
+					VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 					return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 				case Ok(v): v;
 			};
 			var pSaved:VmSavedSlot = { tag: pVal.tag, lo: pVal.lo, hi: pVal.hi, f64: pVal.f64 };
 			switch (retainSlotRaw(pSaved.tag, pSaved.lo, slices, heap)) {
 				case Err(e):
-					VmExecCtrl.releaseArgs(extracted, slices, heap);
-					VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+					VmExecCallFrame.releaseArgs(extracted, slices, heap);
+					VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 					return Err(makeErr(VM_EXEC_HEAP_ERROR, e, fnIdx, pc, op));
 				case Ok(_):
 			}
 			extracted.push(pSaved);
 			ei = ei + 1;
 		}
-		VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+		VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 		var pi = 0;
 		while (pi < extracted.length) {
-			switch (VmExecCtrl.pushSaved(slots, extracted[pi])) {
+			switch (VmExecCallFrame.pushSaved(slots, extracted[pi])) {
 				case Err(me):
 					var ri = pi;
 					while (ri < extracted.length) {
-						VmExecCtrl.releaseSlotRaw(extracted[ri].tag, extracted[ri].lo, slices, heap);
+						VmExecCallFrame.releaseSlotRaw(extracted[ri].tag, extracted[ri].lo, slices, heap);
 						ri = ri + 1;
 					}
 					return Err(makeErr(VM_EXEC_STACK_OVERFLOW, me.message, fnIdx, pc, op));
@@ -517,22 +517,22 @@ class VmExecErr {
 		if (slots.top - curStackBase < 1) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "match_variant requires 1 subject value on stack", fnIdx, pc, op));
 		}
-		var subject = VmExecCtrl.popSaved(slots);
+		var subject = VmExecCallFrame.popSaved(slots);
 		if (subject == null) {
 			return Err(makeErr(VM_EXEC_STACK_UNDERFLOW, "match_variant subject underflow", fnIdx, pc, op));
 		}
 		var info = switch (inspectSubject(subject, heap, fnIdx, pc, op)) {
 			case Err(e):
-				VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+				VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 				return Err(e);
 			case Ok(i): i;
 		};
 		if (info.variantTag != expectedTag) {
-			VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_INVALID_ENUM_TAG, "match_variant tag mismatch: expected " + expectedTag + ", got " + info.variantTag, fnIdx, pc, op));
 		}
 		if (info.arity != bindSlots.length) {
-			VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 			return Err(makeErr(VM_EXEC_MATCH_ARITY_MISMATCH, "match_variant arity mismatch: expected " + bindSlots.length + ", got " + info.arity, fnIdx, pc, op));
 		}
 		var bi = 0;
@@ -540,37 +540,37 @@ class VmExecErr {
 			var targetSlot = bindSlots[bi];
 			if (targetSlot >= 0) {
 				if (targetSlot >= frameLocals.top) {
-					VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+					VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 					return Err(makeErr(VM_EXEC_LOCAL_SLOT_OOB, "match_variant bind slot out of bounds: " + targetSlot, fnIdx, pc, op));
 				}
-				var val:VmSavedSlot = VmExecCtrl.makeEmptySlot();
+				var val:VmSavedSlot = VmExecCallFrame.makeEmptySlot();
 				if (info.isInlineSome) {
 					val = readOptionInlinePayload(subject);
 				} else if (heap != null) {
-					var pVal = switch (VmExecAgg2.readEnumPayload(subject.lo, bi, heap)) {
+					var pVal = switch (VmExecEnumTupleMap.readEnumPayload(subject.lo, bi, heap)) {
 						case Err(e):
-							VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+							VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 							return Err(makeErr(VM_EXEC_HEAP_ERROR, e.message, fnIdx, pc, op));
 						case Ok(v): v;
 					};
 					val = { tag: pVal.tag, lo: pVal.lo, hi: pVal.hi, f64: pVal.f64 };
 					switch (retainSlotRaw(val.tag, val.lo, slices, heap)) {
 						case Err(e):
-							VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+							VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 							return Err(makeErr(VM_EXEC_HEAP_ERROR, e, fnIdx, pc, op));
 						case Ok(_):
 					}
 				} else {
-					VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+					VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 					return Err(makeErr(VM_EXEC_HEAP_REQUIRED, "L2 slab heap required for match_variant bind", fnIdx, pc, op));
 				}
-				var prev = VmExecCtrl.readSlot(frameLocals, targetSlot);
-				VmExecCtrl.releaseSlotRaw(prev.tag, prev.lo, slices, heap);
-				VmExecCtrl.writeSlot(frameLocals, targetSlot, val);
+				var prev = VmExecCallFrame.readSlot(frameLocals, targetSlot);
+				VmExecCallFrame.releaseSlotRaw(prev.tag, prev.lo, slices, heap);
+				VmExecCallFrame.writeSlot(frameLocals, targetSlot, val);
 			}
 			bi = bi + 1;
 		}
-		VmExecCtrl.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
+		VmExecCallFrame.releaseSlotRaw(subject.tag, subject.lo, slices, heap);
 		return Ok(true);
 	}
 

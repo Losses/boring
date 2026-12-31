@@ -467,7 +467,7 @@ class VmSandboxTest {
 		expectErr(genTbl.readByte(maxGenHandle, 0), VM_EXT_BUF_STALE_HANDLE, "retired MAX_GEN handle stays stale after new alloc");
 	}
 
-	static function testRm31AllocAccounting():Void {
+	static function testAllocAccounting():Void {
 		// 1. releaseAlloc(0) is idempotent; over-release returns an error without zeroing
 		var cfg = VmSandboxMeter.defaultConfig();
 		cfg.maxAllocBytes = 1024;
@@ -477,12 +477,12 @@ class VmSandboxTest {
 				failures++;
 				return;
 		};
-		expectOkInt(m.releaseAlloc(0), 0, "RM-31 releaseAlloc(0) idempotent on zero");
-		expectOkInt(m.chargeAlloc(64, 1, 1), 64, "RM-31 chargeAlloc 64 bytes");
-		expectOkInt(m.releaseAlloc(0), 64, "RM-31 releaseAlloc(0) idempotent on non-zero");
-		expectErr(m.releaseAlloc(65), VM_INVALID_CONFIG, "RM-31 over-release rejected");
-		assertTrue(m.allocBytes() == 64, "RM-31 over-release does not zero currentAllocBytes");
-		expectOkInt(m.releaseAlloc(64), 0, "RM-31 exact release brings currentAllocBytes to 0");
+		expectOkInt(m.releaseAlloc(0), 0, "releaseAlloc(0) idempotent on zero");
+		expectOkInt(m.chargeAlloc(64, 1, 1), 64, "chargeAlloc 64 bytes");
+		expectOkInt(m.releaseAlloc(0), 64, "releaseAlloc(0) idempotent on non-zero");
+		expectErr(m.releaseAlloc(65), VM_INVALID_CONFIG, "over-release rejected");
+		assertTrue(m.allocBytes() == 64, "over-release does not zero currentAllocBytes");
+		expectOkInt(m.releaseAlloc(64), 0, "exact release brings currentAllocBytes to 0");
 
 		// 2. 10,000 alloc+free cycles under small maxAllocBytes (1024)
 		var memCfg = VmMemory.defaultConfig();
@@ -525,10 +525,10 @@ class VmSandboxTest {
 			}
 			i = i + 1;
 		}
-		assertTrue(loopOk, "RM-31 10000 alloc+free loop succeeds under small maxAllocBytes");
-		assertTrue(releaseErrs == 0, "RM-31 zero release errors during 10000 alloc+free loop");
-		assertTrue(m.allocBytes() == 0, "RM-31 currentAllocBytes is 0 after 10000 alloc+free loop");
-		assertTrue(heap.liveObjects == 0, "RM-31 liveObjects is 0 after 10000 alloc+free loop");
+		assertTrue(loopOk, "10000 alloc+free loop succeeds under small maxAllocBytes");
+		assertTrue(releaseErrs == 0, "zero release errors during 10000 alloc+free loop");
+		assertTrue(m.allocBytes() == 0, "currentAllocBytes is 0 after 10000 alloc+free loop");
+		assertTrue(heap.liveObjects == 0, "liveObjects is 0 after 10000 alloc+free loop");
 
 		// 3. heap.alloc failure rolls back charged bytes immediately
 		var tightCfg = VmSandboxMeter.defaultConfig();
@@ -564,18 +564,18 @@ class VmSandboxTest {
 			case Err(_):
 				gotErr = true;
 		}
-		assertTrue(gotErr, "RM-31 oversized heap.alloc fails on 1-page heap");
-		assertTrue(tightMeter.allocBytes() == 0, "RM-31 heap.alloc failure rolls back currentAllocBytes to 0");
+		assertTrue(gotErr, "oversized heap.alloc fails on 1-page heap");
+		assertTrue(tightMeter.allocBytes() == 0, "heap.alloc failure rolls back currentAllocBytes to 0");
 	}
 
-	static function testRm32DepthNodesAndFastMeter():Void {
+	static function testDepthNodesAndFastMeter():Void {
 		var mCfg = VmMemory.defaultConfig();
 		mCfg.maxPages = 8;
 		mCfg.maxIslandPages = 8;
 		var validMem = switch (VmMemory.validateConfig(mCfg)) {
 			case Ok(v): v;
 			case Err(e):
-				assertTrue(false, "RM-32 mem cfg: " + e.message);
+				assertTrue(false, "depth/node mem cfg: " + e.message);
 				return;
 		};
 		var mem = new VmPagedMemory(validMem);
@@ -583,15 +583,15 @@ class VmSandboxTest {
 		var leaf = switch (heap.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				assertTrue(false, "RM-32 leaf alloc: " + e.message);
+				assertTrue(false, "depth/node leaf alloc: " + e.message);
 				return;
 		};
 		heap.setGraphMetrics(leaf, 3, 5);
-		assertTrue(heap.getNestingDepth(leaf) == 3, "RM-32 nestingDepth sidecar == 3");
-		assertTrue(heap.getNodeCount(leaf) == 5, "RM-32 nodeCount sidecar == 5");
-		var slot:beep.VmExecCtrl.VmSavedSlot = { tag: VmMemory.TAG_HEAP_REF, lo: leaf, hi: 0, f64: 0.0 };
-		var measured = VmExecCtrl.measureSlot(heap, slot);
-		assertTrue(measured.depth == 4 && measured.nodes == 6, "RM-32 measureSlot computes 1+max(depth) and 1+sum(nodes)");
+		assertTrue(heap.getNestingDepth(leaf) == 3, "nestingDepth sidecar == 3");
+		assertTrue(heap.getNodeCount(leaf) == 5, "nodeCount sidecar == 5");
+		var slot:beep.VmExecCallFrame.VmSavedSlot = { tag: VmMemory.TAG_HEAP_REF, lo: leaf, hi: 0, f64: 0.0 };
+		var measured = VmExecCallFrame.measureSlot(heap, slot);
+		assertTrue(measured.depth == 4 && measured.nodes == 6, "measureSlot computes 1+max(depth) and 1+sum(nodes)");
 
 		var sCfg = VmSandboxMeter.defaultConfig(100);
 		sCfg.maxNestingDepth = 3;
@@ -599,26 +599,26 @@ class VmSandboxTest {
 		var meter = switch (VmSandboxMeter.create(sCfg)) {
 			case Ok(m): m;
 			case Err(e):
-				assertTrue(false, "RM-32 meter create: " + e.message);
+				assertTrue(false, "depth/node meter create: " + e.message);
 				return;
 		};
 		assertTrue(switch (meter.chargeAlloc(16, measured.depth, 1)) {
 			case Err(e): e.code == VM_ALLOC_DEPTH_EXCEEDED;
 			case Ok(_): false;
-		}, "RM-32 chargeAlloc rejects depth > maxNestingDepth");
+		}, "chargeAlloc rejects depth > maxNestingDepth");
 		assertTrue(switch (meter.chargeAlloc(16, 1, measured.nodes)) {
 			case Err(e): e.code == VM_ALLOC_NODE_LIMIT_EXCEEDED;
 			case Ok(_): false;
-		}, "RM-32 chargeAlloc rejects nodes > maxNodeCount");
-		assertTrue(meter.chargeFuelFast(10), "RM-37 chargeFuelFast deducts fuel");
-		assertTrue(meter.remainingFuel() == 90, "RM-37 remainingFuel == 90");
-		assertTrue(!meter.chargeFuelFast(91), "RM-37 chargeFuelFast rejects overflow without mutating fuel");
-		assertTrue(meter.remainingFuel() == 90, "RM-37 remainingFuel unchanged after failed fast charge");
-		assertTrue(meter.checkEpochFast(), "RM-32 checkEpochFast true initially");
+		}, "chargeAlloc rejects nodes > maxNodeCount");
+		assertTrue(meter.chargeFuelFast(10), "chargeFuelFast deducts fuel");
+		assertTrue(meter.remainingFuel() == 90, "remainingFuel == 90");
+		assertTrue(!meter.chargeFuelFast(91), "chargeFuelFast rejects overflow without mutating fuel");
+		assertTrue(meter.remainingFuel() == 90, "remainingFuel unchanged after failed fast charge");
+		assertTrue(meter.checkEpochFast(), "checkEpochFast true initially");
 		meter.advanceEpoch();
-		assertTrue(!meter.checkEpochFast(), "RM-32 checkEpochFast false after bumpEpoch");
+		assertTrue(!meter.checkEpochFast(), "checkEpochFast false after bumpEpoch");
 		heap.decRef(leaf);
-		assertTrue(heap.getNestingDepth(leaf) == 1 && heap.getNodeCount(leaf) == 1, "RM-32 metrics cleaned up on free");
+		assertTrue(heap.getNestingDepth(leaf) == 1 && heap.getNodeCount(leaf) == 1, "metrics cleaned up on free");
 	}
 
 	static function testSipHashMapResultAndEpoch():Void {
@@ -632,16 +632,16 @@ class VmSandboxTest {
 		var k = switch (key) { case Ok(v): v; case Err(_): return; };
 		var m = new VmSipHashMap(k, 8);
 		var ok1 = switch (m.putString("hello", 1)) { case Ok(b): b; case Err(_): false; };
-		assertTrue(ok1, "R6-08 putString returns Ok(true)");
+		assertTrue(ok1, "putString returns Ok(true)");
 		var ok2 = switch (m.putBytes(Bytes.ofString("world"), 2)) { case Ok(b): b; case Err(_): false; };
-		assertTrue(ok2, "R6-08 putBytes returns Ok(true)");
-		assertTrue(m.getString("hello") == 1 && m.getString("world") == 2, "R6-08 inserted entries readable");
+		assertTrue(ok2, "putBytes returns Ok(true)");
+		assertTrue(m.getString("hello") == 1 && m.getString("world") == 2, "inserted entries readable");
 		var mtr = new VmSandboxMeter(VmSandboxMeter.defaultConfig(100));
-		assertTrue(mtr.checkEpochFast(), "R6-15 fresh epoch is not cancelled");
-		assertTrue(mtr.advanceEpoch() == 1, "R6-15 advanceEpoch increments to 1");
-		assertTrue(!mtr.checkEpochFast(), "R6-15 advanced epoch cancels fast check");
+		assertTrue(mtr.checkEpochFast(), "fresh epoch is not cancelled");
+		assertTrue(mtr.advanceEpoch() == 1, "advanceEpoch increments to 1");
+		assertTrue(!mtr.checkEpochFast(), "advanced epoch cancels fast check");
 		mtr.syncEpoch();
-		assertTrue(mtr.checkEpochFast(), "R6-15 syncEpoch clears cancellation");
+		assertTrue(mtr.checkEpochFast(), "syncEpoch clears cancellation");
 	}
 
 	static function runSuite():Void {
@@ -650,8 +650,8 @@ class VmSandboxTest {
 		testSipHashVectors();
 		testSipHashMap();
 		testSandboxMeter();
-		testRm31AllocAccounting();
-		testRm32DepthNodesAndFastMeter();
+		testAllocAccounting();
+		testDepthNodesAndFastMeter();
 		testExternalBufTable();
 		testSipHashMapResultAndEpoch();
 

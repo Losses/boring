@@ -682,8 +682,8 @@ class TypeVmAssertTest {
 		};
 	}
 
-	static function testRm15cAnd15d():Void {
-		var sp:beep.Ast.Span = { file: "rm15.beep", line: 1, col: 1, start: 0, end: 1 };
+	static function testAliasEvaluationAndEmptyOriginVisibility():Void {
+		var sp:beep.Ast.Span = { file: "alias_visibility.beep", line: 1, col: 1, start: 0, end: 1 };
 		var mod:ModuleDecl = {
 			name: ["app"],
 			imports: [],
@@ -722,18 +722,18 @@ class TypeVmAssertTest {
 		switch (TypeVm.evalExpr(ctx, fnExpr, new std.HashMap<String, TypeVal>())) {
 			case Ok(v):
 				var s = TypeVm.valToString(v);
-				assertTrue(s == "(Int, String) -> Bool", "RM-15c: TyFn preserves signature (got " + s + ")");
+				assertTrue(s == "(Int, String) -> Bool", "TyFn preserves signature (got " + s + ")");
 			case Err(e):
-				assertTrue(false, "RM-15c: TyFn failed: " + e.message);
+				assertTrue(false, "TyFn failed: " + e.message);
 		}
 		// 2. evalNamed preserves cross-module generic arguments
 		var genExpr = beep.Ast.TypeExpr.TyNamed(["pkg", "Box"], [beep.Ast.TypeExpr.TyNamed(["Int"], [], sp)], sp);
 		switch (TypeVm.evalExpr(ctx, genExpr, new std.HashMap<String, TypeVal>())) {
 			case Ok(v):
 				var s = TypeVm.valToString(v);
-				assertTrue(s == "pkg.Box<Int>", "RM-15c: evalNamed preserves module + generic args (got " + s + ")");
+				assertTrue(s == "pkg.Box<Int>", "evalNamed preserves module + generic args (got " + s + ")");
 			case Err(e):
-				assertTrue(false, "RM-15c: evalNamed failed: " + e.message);
+				assertTrue(false, "evalNamed failed: " + e.message);
 		}
 		// 3. mapFieldTypes applies real TypeVm alias function
 		var mapExpr = beep.Ast.TypeExpr.TyCall(
@@ -744,24 +744,24 @@ class TypeVmAssertTest {
 		switch (TypeVm.evalExpr(ctx, mapExpr, new std.HashMap<String, TypeVal>())) {
 			case Ok(v):
 				var s = TypeVm.valToString(v);
-				assertTrue(s.indexOf("Option<Int>") >= 0 && s.indexOf("Option<String>") >= 0, "RM-15c: mapFieldTypes applies alias fn (got " + s + ")");
+				assertTrue(s.indexOf("Option<Int>") >= 0 && s.indexOf("Option<String>") >= 0, "mapFieldTypes applies alias fn (got " + s + ")");
 			case Err(e):
-				assertTrue(false, "RM-15c: mapFieldTypes failed: " + e.message);
+				assertTrue(false, "mapFieldTypes failed: " + e.message);
 		}
-		// 4. RM-15d: originModule == "" private field must NOT bypass visibility check
+		// 4. originModule == "" private field must NOT bypass visibility check
 		var emptyOriginRec = TypeVal.TVRecord([
 			{ name: "secret", ty: TypeVal.TVPrim("String"), isPrivate: true, declOrder: 0, originModule: "" }
 		]);
 		switch (TypeVm.prebakeType(emptyOriginRec, "app", ctx)) {
 			case PBRejected(code, _):
-				assertTrue(code == PRIVATE_FIELD_VIOLATION, "RM-15d: empty originModule private field rejected with PRIVATE_FIELD_VIOLATION");
+				assertTrue(code == PRIVATE_FIELD_VIOLATION, "empty originModule private field rejected with PRIVATE_FIELD_VIOLATION");
 			case _:
-				assertTrue(false, "RM-15d: empty originModule private field must be rejected");
+				assertTrue(false, "empty originModule private field must be rejected");
 		}
 	}
 
-	static function testV234Soundness():Void {
-		var sp:beep.Ast.Span = { file: "v234.beep", start: 0, end: 0, line: 1, col: 1 };
+	static function testTypeVmSoundnessRegressions():Void {
+		var sp:beep.Ast.Span = { file: "typevm_soundness.beep", start: 0, end: 0, line: 1, col: 1 };
 		var mod:beep.Ast.ModuleDecl = {
 			name: ["app"],
 			imports: [],
@@ -800,96 +800,96 @@ class TypeVmAssertTest {
 		var ctx = TypeVm.newContext(mod, TypeVm.defaultConfig());
 		var emptyEnv = new std.HashMap<String, TypeVal>();
 
-		// 1. R3-04: Nested meta-table escape inside TVTuple, TVFn, TVDyn must be rejected
+		// 1. Nested meta-table escape inside TVTuple, TVFn, TVDyn must be rejected
 		var ft = TypeVal.TVFieldTable([{ name: "x", ty: TypeVal.TVPrim("Int"), isPrivate: false, declOrder: 0, originModule: "app" }]);
 		var kl = TypeVal.TVKeyList(["x"]);
 		switch (TypeVm.validateNonEscaping(TypeVal.TVTuple([TypeVal.TVPrim("Int"), ft]))) {
-			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "V2-34: TVTuple containing TVFieldTable rejected");
-			case Ok(_): assertTrue(false, "V2-34: TVTuple containing TVFieldTable must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "TVTuple containing TVFieldTable rejected");
+			case Ok(_): assertTrue(false, "TVTuple containing TVFieldTable must fail");
 		}
 		switch (TypeVm.validateNonEscaping(TypeVal.TVFn([kl], TypeVal.TVPrim("Unit"), false))) {
-			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "V2-34: TVFn param containing TVKeyList rejected");
-			case Ok(_): assertTrue(false, "V2-34: TVFn param containing TVKeyList must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "TVFn param containing TVKeyList rejected");
+			case Ok(_): assertTrue(false, "TVFn param containing TVKeyList must fail");
 		}
 		switch (TypeVm.validateNonEscaping(TypeVal.TVDyn(ft))) {
-			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "V2-34: TVDyn containing TVFieldTable rejected");
-			case Ok(_): assertTrue(false, "V2-34: TVDyn containing TVFieldTable must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_FIELD_TABLE_ESCAPE, "TVDyn containing TVFieldTable rejected");
+			case Ok(_): assertTrue(false, "TVDyn containing TVFieldTable must fail");
 		}
 		switch (TypeVm.prebakeType(TypeVal.TVTuple([TypeVal.TVPrim("Int"), ft]), "app", ctx)) {
-			case PBRejected(code, _): assertTrue(code == TYPE_VM_FIELD_TABLE_ESCAPE, "V2-34: preBake TVTuple escape rejected");
-			case PBNative | PBSynthesized(_): assertTrue(false, "V2-34: preBake TVTuple escape must be rejected");
+			case PBRejected(code, _): assertTrue(code == TYPE_VM_FIELD_TABLE_ESCAPE, "preBake TVTuple escape rejected");
+			case PBNative | PBSynthesized(_): assertTrue(false, "preBake TVTuple escape must be rejected");
 		}
 
-		// 2. R3-05: Float literal 1.5 and invalid literal must be rejected (no silent truncation)
+		// 2. Float literal 1.5 and invalid literal must be rejected (no silent truncation)
 		switch (TypeVm.evalExpr(ctx, beep.Ast.TypeExpr.TyLiteral("1.5", sp), emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "V2-34: float literal 1.5 rejected");
-			case Ok(v): assertTrue(false, "V2-34: float literal 1.5 must fail, got " + TypeVm.valToString(v));
+			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "float literal 1.5 rejected");
+			case Ok(v): assertTrue(false, "float literal 1.5 must fail, got " + TypeVm.valToString(v));
 		}
 		switch (TypeVm.evalExpr(ctx, beep.Ast.TypeExpr.TyLiteral("abc", sp), emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "V2-34: bare invalid literal rejected");
-			case Ok(v): assertTrue(false, "V2-34: bare invalid literal must fail, got " + TypeVm.valToString(v));
+			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "bare invalid literal rejected");
+			case Ok(v): assertTrue(false, "bare invalid literal must fail, got " + TypeVm.valToString(v));
 		}
 		switch (TypeVm.evalExpr(ctx, beep.Ast.TypeExpr.TyLiteral("-42", sp), emptyEnv)) {
-			case Ok(TVLitInt(n)): assertTrue(n == -42, "V2-34: signed int literal -42 accepted");
-			case Ok(_) | Err(_): assertTrue(false, "V2-34: signed int literal -42 expected TVLitInt(-42)");
+			case Ok(TVLitInt(n)): assertTrue(n == -42, "signed int literal -42 accepted");
+			case Ok(_) | Err(_): assertTrue(false, "signed int literal -42 expected TVLitInt(-42)");
 		}
 
-		// 3. R3-06: Length-prefixed encoding distinguishes "a,b" vs ["a", "b"] and delimiter collisions
+		// 3. Length-prefixed encoding distinguishes "a,b" vs ["a", "b"] and delimiter collisions
 		var klSingle = TypeVal.TVKeyList(["a,b"]);
 		var klTwo = TypeVal.TVKeyList(["a", "b"]);
-		assertTrue(TypeVm.valToKey(klSingle) != TypeVm.valToKey(klTwo), "V2-34: key list a,b vs a + b distinct");
+		assertTrue(TypeVm.valToKey(klSingle) != TypeVm.valToKey(klTwo), "key list a,b vs a + b distinct");
 		var r1 = TypeVm.canonicalRecordKey([{ name: "a", typeKey: "b,c:d" }]);
 		var r2 = TypeVm.canonicalRecordKey([{ name: "a", typeKey: "b" }, { name: "c", typeKey: "d" }]);
-		assertTrue(r1 != r2, "V2-34: canonicalRecordKey length prefix prevents delimiter collision");
+		assertTrue(r1 != r2, "canonicalRecordKey length prefix prevents delimiter collision");
 
-		// 4. R3-18: preBakeMemo isolates structurally identical records with private fields from different modules
+		// 4. preBakeMemo isolates structurally identical records with private fields from different modules
 		var privApp = TypeVal.TVRecord([{ name: "secret", ty: TypeVal.TVPrim("Int"), isPrivate: true, declOrder: 0, originModule: "app" }]);
 		var privOther = TypeVal.TVRecord([{ name: "secret", ty: TypeVal.TVPrim("Int"), isPrivate: true, declOrder: 0, originModule: "other" }]);
 		switch (TypeVm.prebakeType(privApp, "app", ctx)) {
-			case PBSynthesized(_): assertTrue(true, "V2-34: same-module private record allowed");
-			case PBNative | PBRejected(_, _): assertTrue(false, "V2-34: same-module private record should synthesize");
+			case PBSynthesized(_): assertTrue(true, "same-module private record allowed");
+			case PBNative | PBRejected(_, _): assertTrue(false, "same-module private record should synthesize");
 		}
 		switch (TypeVm.prebakeType(privOther, "app", ctx)) {
-			case PBRejected(code, _): assertTrue(code == PRIVATE_FIELD_VIOLATION, "V2-34: cross-module private record rejected despite same shape");
-			case PBNative | PBSynthesized(_): assertTrue(false, "V2-34: cross-module private record must not hit same-module cache");
+			case PBRejected(code, _): assertTrue(code == PRIVATE_FIELD_VIOLATION, "cross-module private record rejected despite same shape");
+			case PBNative | PBSynthesized(_): assertTrue(false, "cross-module private record must not hit same-module cache");
 		}
 
-		// 5. R3-13: renameKeys rejects invalid style and duplicate converted field names
+		// 5. renameKeys rejects invalid style and duplicate converted field names
 		var badStyleExpr = beep.Ast.TypeExpr.TyCall("renameKeys", [beep.Ast.TypeExpr.TyNamed(["Clash"], [], sp), beep.Ast.TypeExpr.TyLiteral('"SankeCase"', sp)], sp);
 		switch (TypeVm.evalExpr(ctx, badStyleExpr, emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "V2-34: renameKeys invalid style rejected");
-			case Ok(_): assertTrue(false, "V2-34: renameKeys invalid style must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "renameKeys invalid style rejected");
+			case Ok(_): assertTrue(false, "renameKeys invalid style must fail");
 		}
 		var dupKeyExpr = beep.Ast.TypeExpr.TyCall("renameKeys", [beep.Ast.TypeExpr.TyNamed(["Clash"], [], sp), beep.Ast.TypeExpr.TyNamed(["CamelCase"], [], sp)], sp);
 		switch (TypeVm.evalExpr(ctx, dupKeyExpr, emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_DUPLICATE_KEY, "V2-34: renameKeys duplicate field rejected");
-			case Ok(_): assertTrue(false, "V2-34: renameKeys duplicate field must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_DUPLICATE_KEY, "renameKeys duplicate field rejected");
+			case Ok(_): assertTrue(false, "renameKeys duplicate field must fail");
 		}
 
-		// 6. R3-14 & R3-20: recordFromKeys rejects non-string union member; unionOf rejects non-array; unknown .cases rejected
+		// 6. recordFromKeys rejects non-string union member; unionOf rejects non-array; unknown .cases rejected
 		var badRfk = beep.Ast.TypeExpr.TyCall(
 			"recordFromKeys",
 			[beep.Ast.TypeExpr.TyUnion(beep.Ast.TypeExpr.TyLiteral('"a"', sp), beep.Ast.TypeExpr.TyNamed(["Int"], [], sp), sp), beep.Ast.TypeExpr.TyNamed(["String"], [], sp)],
 			sp
 		);
 		switch (TypeVm.evalExpr(ctx, badRfk, emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "V2-34: recordFromKeys non-string union member rejected");
-			case Ok(_): assertTrue(false, "V2-34: recordFromKeys non-string union member must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "recordFromKeys non-string union member rejected");
+			case Ok(_): assertTrue(false, "recordFromKeys non-string union member must fail");
 		}
 		var badUnionOf = beep.Ast.TypeExpr.TyCall("unionOf", [beep.Ast.TypeExpr.TyNamed(["Int"], [], sp)], sp);
 		switch (TypeVm.evalExpr(ctx, badUnionOf, emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "V2-34: unionOf non-array rejected");
-			case Ok(_): assertTrue(false, "V2-34: unionOf non-array must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_INVALID_OP, "unionOf non-array rejected");
+			case Ok(_): assertTrue(false, "unionOf non-array must fail");
 		}
 		switch (TypeVm.evalExpr(ctx, beep.Ast.TypeExpr.TyNamed(["NoSuchEnum", "cases"], [], sp), emptyEnv)) {
-			case Err(e): assertTrue(e.code == TYPE_VM_UNKNOWN_SYMBOL, "V2-34: unknown Enum.cases rejected");
-			case Ok(_): assertTrue(false, "V2-34: unknown Enum.cases must fail");
+			case Err(e): assertTrue(e.code == TYPE_VM_UNKNOWN_SYMBOL, "unknown Enum.cases rejected");
+			case Ok(_): assertTrue(false, "unknown Enum.cases must fail");
 		}
 
-		// 7. R3-21: evalAlias reports PREBAKE_DIRECT_CYCLE for cyclic aliases
+		// 7. evalAlias reports PREBAKE_DIRECT_CYCLE for cyclic aliases
 		switch (TypeVm.evalAlias(ctx, "LoopA", [])) {
-			case Err(e): assertTrue(e.code == PREBAKE_DIRECT_CYCLE, "V2-34: cyclic alias reports PREBAKE_DIRECT_CYCLE");
-			case Ok(_): assertTrue(false, "V2-34: cyclic alias must fail");
+			case Err(e): assertTrue(e.code == PREBAKE_DIRECT_CYCLE, "cyclic alias reports PREBAKE_DIRECT_CYCLE");
+			case Ok(_): assertTrue(false, "cyclic alias must fail");
 		}
 	}
 
@@ -899,8 +899,8 @@ class TypeVmAssertTest {
 		testTrywrite48();
 		testSameModulePrivateAndDagMemoAndHashes();
 		testMemoHitsAndRegisterModuleInvalidation();
-		testRm15cAnd15d();
-		testV234Soundness();
+		testAliasEvaluationAndEmptyOriginVisibility();
+		testTypeVmSoundnessRegressions();
 		testNegatives();
 		Console.log("TypeVmAssertTest: passed=" + passed + " failures=" + failures);
 	}

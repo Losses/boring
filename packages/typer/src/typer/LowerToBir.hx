@@ -94,7 +94,7 @@ private typedef LowerState = {
  * Single deterministic lowering pass from typer.TypedAst.TypedProgram to
  * bir.IrModule.IrProgram.
  *
- * Enforces all three Wave 0.3B / §4.2 lowering redlines:
+ * Enforces all three BIR lowering redlines:
  * 1. Assigns deterministic positive typeIds and preserves distinct nominal
  *    typedef and anonymous struct identities without structural merging.
  * 2. Preserves structured control flow (ERangeFor, EWhile/isDoWhile, EIf,

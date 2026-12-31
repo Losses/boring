@@ -2177,7 +2177,7 @@ class VmExecTest {
 		writeU32LE(buf, hi);
 	}
 
-	static function testRm38I64MulEdgeCases():Void {
+	static function testI64MulEdgeCases():Void {
 		var heap = makeHeap();
 		// Helper to execute a single i64 mul (aLo, aHi) * (bLo, bHi)
 		var runMul = function(aLo:Int, aHi:Int, bLo:Int, bHi:Int):Result<{ lo:Int, hi:Int }, VmExecError> {
@@ -2194,53 +2194,53 @@ class VmExecTest {
 
 		// (0, x) == 0
 		switch (runMul(0, 0, -1, 0x7FFFFFFF)) {
-			case Err(e): check(false, "RM-38 (0, Int64.max) unexpected err: " + e.message);
+			case Err(e): check(false, "i64 mul (0, Int64.max) unexpected err: " + e.message);
 			case Ok(v):
-				checkEqInt(v.lo, 0, "RM-38 (0, Int64.max) lo == 0");
-				checkEqInt(v.hi, 0, "RM-38 (0, Int64.max) hi == 0");
+				checkEqInt(v.lo, 0, "i64 mul (0, Int64.max) lo == 0");
+				checkEqInt(v.hi, 0, "i64 mul (0, Int64.max) hi == 0");
 		}
 		// (Int64.min, 1) == Int64.min
 		switch (runMul(0, 0x80000000, 1, 0)) {
-			case Err(e): check(false, "RM-38 (Int64.min, 1) unexpected err: " + e.message);
+			case Err(e): check(false, "i64 mul (Int64.min, 1) unexpected err: " + e.message);
 			case Ok(v):
-				checkEqInt(v.lo, 0, "RM-38 (Int64.min, 1) lo == 0");
-				checkEqInt(v.hi, 0x80000000, "RM-38 (Int64.min, 1) hi == INT32_MIN");
+				checkEqInt(v.lo, 0, "i64 mul (Int64.min, 1) lo == 0");
+				checkEqInt(v.hi, 0x80000000, "i64 mul (Int64.min, 1) hi == INT32_MIN");
 		}
 		// (Int64.min, -1) => overflow
 		switch (runMul(0, 0x80000000, -1, -1)) {
-			case Ok(_): check(false, "RM-38 (Int64.min, -1) must overflow");
-			case Err(e): check(e.code == VM_EXEC_PANIC, "RM-38 (Int64.min, -1) traps VM_EXEC_PANIC");
+			case Ok(_): check(false, "i64 mul (Int64.min, -1) must overflow");
+			case Err(e): check(e.code == VM_EXEC_PANIC, "i64 mul (Int64.min, -1) traps VM_EXEC_PANIC");
 		}
 		// (-2^32, 2^31) => Ok(Int64.min)
 		switch (runMul(0, -1, 0x80000000, 0)) {
-			case Err(e): check(false, "RM-38 (-2^32, 2^31) unexpected err: " + e.message);
+			case Err(e): check(false, "i64 mul (-2^32, 2^31) unexpected err: " + e.message);
 			case Ok(v):
-				checkEqInt(v.lo, 0, "RM-38 (-2^32, 2^31) lo == 0");
-				checkEqInt(v.hi, 0x80000000, "RM-38 (-2^32, 2^31) hi == INT32_MIN");
+				checkEqInt(v.lo, 0, "i64 mul (-2^32, 2^31) lo == 0");
+				checkEqInt(v.hi, 0x80000000, "i64 mul (-2^32, 2^31) hi == INT32_MIN");
 		}
 		// (Int64.max, 2) => overflow
 		switch (runMul(-1, 0x7FFFFFFF, 2, 0)) {
-			case Ok(_): check(false, "RM-38 (Int64.max, 2) must overflow");
-			case Err(e): check(e.code == VM_EXEC_PANIC, "RM-38 (Int64.max, 2) traps VM_EXEC_PANIC");
+			case Ok(_): check(false, "i64 mul (Int64.max, 2) must overflow");
+			case Err(e): check(e.code == VM_EXEC_PANIC, "i64 mul (Int64.max, 2) traps VM_EXEC_PANIC");
 		}
 	}
 
-	static function testRm39FnByIdxAndFrameZeroing():Void {
-		// 1. Verify fnByIdx is populated by VmLower.lowerModule and used by VmExecCtrl.findFunction
+	static function testFnByIdxAndFrameZeroing():Void {
+		// 1. Verify fnByIdx is populated by VmLower.lowerModule and used by VmExecCallFrame.findFunction
 		var b = new BytesBuffer();
 		b.addByte(BbcWriter.OP_CONST_I32);
 		writeU32LE(b, 42);
-		var bbcBytes = buildBbcWithLocals("rm39_mod", "main", 1, b.getBytes(), []);
+		var bbcBytes = buildBbcWithLocals("fn_idx_mod", "main", 1, b.getBytes(), []);
 		switch (BbcReader.decode(bbcBytes)) {
-			case Err(e): check(false, "RM-39 decode failed: " + e.message);
+			case Err(e): check(false, "fnByIdx decode failed: " + e.message);
 			case Ok(dec):
 				switch (VmLower.lowerModule(dec, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
-					case Err(e): check(false, "RM-39 lowerModule failed: " + e.message);
+					case Err(e): check(false, "fnByIdx lowerModule failed: " + e.message);
 					case Ok(mod):
-						check(mod.fnByIdx != null && mod.fnByIdx.length >= 1, "RM-39 fnByIdx populated");
-						var f0 = VmExecCtrl.findFunction(mod, 0);
-						check(f0 != null && f0.fnIdx == 0, "RM-39 findFunction(0) O(1) hit");
-						check(VmExecCtrl.findFunction(mod, 999) == null, "RM-39 findFunction(999) miss");
+						check(mod.fnByIdx != null && mod.fnByIdx.length >= 1, "fnByIdx populated");
+						var f0 = VmExecCallFrame.findFunction(mod, 0);
+						check(f0 != null && f0.fnIdx == 0, "findFunction(0) O(1) hit");
+						check(VmExecCallFrame.findFunction(mod, 999) == null, "findFunction(999) miss");
 				}
 		}
 
@@ -2250,28 +2250,28 @@ class VmExecTest {
 		var ref = switch (heap.alloc(VmSlabHeap.OBJ_BYTES, 8, 0, 0)) {
 			case Ok(r): r;
 			case Err(e):
-				check(false, "RM-39 heap alloc failed: " + e.message);
+				check(false, "frameZero heap alloc failed: " + e.message);
 				return;
 		};
-		var localsRes = VmExecCtrl.allocFrameLocals(2, heap.cfg.config.pageSize);
+		var localsRes = VmExecCallFrame.allocFrameLocals(2, heap.cfg.config.pageSize);
 		switch (localsRes) {
-			case Err(e): check(false, "RM-39 allocFrameLocals failed: " + e.message);
+			case Err(e): check(false, "frameZero allocFrameLocals failed: " + e.message);
 			case Ok(locals):
 				locals.tags[0] = VmMemory.TAG_HEAP_REF;
 				locals.lo[0] = ref;
 				locals.hi[0] = 7;
 				locals.f64[0] = 3.5;
-				VmExecCtrl.releaseFrameLocals(locals, 2, slices, heap);
-				checkEqInt(locals.top, 0, "RM-39 releaseFrameLocals resets top == 0");
-				checkEqInt(locals.tags[0], VmMemory.TAG_UNIT, "RM-39 tags[0] cleared to TAG_UNIT");
-				checkEqInt(locals.lo[0], 0, "RM-39 lo[0] cleared to 0");
-				checkEqInt(locals.hi[0], 0, "RM-39 hi[0] cleared to 0");
-				check(locals.f64[0] == 0.0, "RM-39 f64[0] cleared to 0.0");
-				checkEqInt(heap.liveObjects, 0, "RM-39 ref released once");
+				VmExecCallFrame.releaseFrameLocals(locals, 2, slices, heap);
+				checkEqInt(locals.top, 0, "releaseFrameLocals resets top == 0");
+				checkEqInt(locals.tags[0], VmMemory.TAG_UNIT, "tags[0] cleared to TAG_UNIT");
+				checkEqInt(locals.lo[0], 0, "lo[0] cleared to 0");
+				checkEqInt(locals.hi[0], 0, "hi[0] cleared to 0");
+				check(locals.f64[0] == 0.0, "f64[0] cleared to 0.0");
+				checkEqInt(heap.liveObjects, 0, "frameZero ref released once");
 
 				// Second release must be a strict no-op (zero double-decRef)
-				VmExecCtrl.releaseFrameLocals(locals, 2, slices, heap);
-				checkEqInt(heap.liveObjects, 0, "RM-39 second releaseFrameLocals is no-op");
+				VmExecCallFrame.releaseFrameLocals(locals, 2, slices, heap);
+				checkEqInt(heap.liveObjects, 0, "second releaseFrameLocals is no-op");
 		}
 	}
 
@@ -2293,8 +2293,8 @@ class VmExecTest {
 		testLocalBindingsAndOwnership();
 		testSliceViewPositiveAndNegative();
 		testWu31BbcReaderRoundTrip();
-		testRm38I64MulEdgeCases();
-		testRm39FnByIdxAndFrameZeroing();
+		testI64MulEdgeCases();
+		testFnByIdxAndFrameZeroing();
 
 		var total = passed + failed;
 		Console.log("VmExecTest: " + Std.string(passed) + "/" + Std.string(total) + " passed, " + Std.string(failed) + " failed");

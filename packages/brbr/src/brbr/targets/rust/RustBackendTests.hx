@@ -3725,9 +3725,9 @@ class RustBackendTests {
 		]);
 		assert(contains(r84bOut, "out.reserve(_g1.len());"), "R84B Vec reserve before SForIter block push loop: " + r84bOut);
 
-		// RM-40a: RowRecord trait impl emitted for Beep struct/record with exact field-name match and no Debug-string splitting;
+		// RowRecord trait impl emitted for Beep struct/record with exact field-name match and no Debug-string splitting;
 		// enum key emits Display; EnumRecord::get_row / fmt_cell / compare_cell use trait bounds (RowRecord / Display / PartialOrd).
-		var rm40EnumDecl:TEnumDecl<RustTyExt> = {
+		var rowRecordEnumDecl:TEnumDecl<RustTyExt> = {
 			fullName: "demo.ColKey",
 			name: "ColKey",
 			visibility: TVPublic,
@@ -3741,7 +3741,7 @@ class RustBackendTests {
 			isIndirect: false,
 			span: null
 		};
-		var rm40StructDecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+		var rowRecordStructDecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
 			fullName: "demo.RowItem",
 			name: "RowItem",
 			visibility: TVPublic,
@@ -3762,65 +3762,65 @@ class RustBackendTests {
 			staticMethods: [],
 			span: null
 		};
-		var rm40File:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+		var rowRecordFile:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
 			moduleName: "demo.RowDemo",
 			outputPath: "src/demo/row_demo.rs",
 			isTest: false,
 			headerComments: [],
 			imports: [],
 			requiredHelpers: [],
-			decls: [DEnum(rm40EnumDecl), DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(rm40StructDecl)))]
+			decls: [DEnum(rowRecordEnumDecl), DExt(RDAttr(RADerive(["Clone", "Debug", "PartialEq"]), DClass(rowRecordStructDecl)))]
 		};
-		var rm40Ctx = RustPrintContext.create();
-		rm40Ctx.emitBeepEnumImpl = true;
-		RustPrinterDecl.computePartialEqTypes(rm40Ctx, [rm40File]);
-		var rm40Printed = RustPrinterDecl.printFile(rm40Ctx, rm40File);
-		assert(contains(rm40Printed, "impl std::fmt::Display for ColKey"), "RM-40a enum key emits Display: " + rm40Printed);
-		assert(contains(rm40Printed, "impl crate::beep_builtins::RowRecord for RowItem"), "RM-40a struct emits RowRecord impl: " + rm40Printed);
-		assert(contains(rm40Printed, "\"id\" => format!(\"{}\", self.id),"), "RM-40a exact int field match: " + rm40Printed);
-		assert(contains(rm40Printed, "\"label\" => format!(\"{}\", self.label),"), "RM-40a exact string field match: " + rm40Printed);
-		assert(contains(rm40Printed, "\"note\" => match &self.note { Option::Some(__v) => format!(\"{}\", __v), Option::None => String::new() },"), "RM-40a nullable Display field match: " + rm40Printed);
-		assert(!contains(rm40Printed, "split(',')"), "RM-40a never splits Debug string: " + rm40Printed);
+		var rowRecordCtx = RustPrintContext.create();
+		rowRecordCtx.emitBeepEnumImpl = true;
+		RustPrinterDecl.computePartialEqTypes(rowRecordCtx, [rowRecordFile]);
+		var rowRecordPrinted = RustPrinterDecl.printFile(rowRecordCtx, rowRecordFile);
+		assert(contains(rowRecordPrinted, "impl std::fmt::Display for ColKey"), "RowRecord enum key emits Display: " + rowRecordPrinted);
+		assert(contains(rowRecordPrinted, "impl crate::beep_builtins::RowRecord for RowItem"), "RowRecord struct emits RowRecord impl: " + rowRecordPrinted);
+		assert(contains(rowRecordPrinted, "\"id\" => format!(\"{}\", self.id),"), "RowRecord exact int field match: " + rowRecordPrinted);
+		assert(contains(rowRecordPrinted, "\"label\" => format!(\"{}\", self.label),"), "RowRecord exact string field match: " + rowRecordPrinted);
+		assert(contains(rowRecordPrinted, "\"note\" => match &self.note { Option::Some(__v) => format!(\"{}\", __v), Option::None => String::new() },"), "RowRecord nullable Display field match: " + rowRecordPrinted);
+		assert(!contains(rowRecordPrinted, "split(',')"), "RowRecord never splits Debug string: " + rowRecordPrinted);
 
-		var rm40IrMod = mkMod("demo.BeepRowMod", [
+		var rowRecordIrMod = mkMod("demo.BeepRowMod", [
 			IDClass(mkClass(940, ["demo"], "RowItem", [
 				mkFieldVar("label", TString),
 				mkFieldVar("count", TInt(32))
 			], []))
 		]);
-		rm40IrMod.filePath = "demo/BeepRowMod.beep";
-		var rm40Sink = emitCrate([rm40IrMod]);
-		var rm40Bb = rm40Sink.get("src/beep_builtins.rs");
-		assert(rm40Bb != null && contains(rm40Bb, "pub trait RowRecord"), "RM-40a crate emits RowRecord trait in beep_builtins.rs");
-		assert(rm40Bb != null && contains(rm40Bb, "pub fn get_row<R: RowRecord, E: std::fmt::Display>"), "RM-40a get_row uses RowRecord + Display bounds");
-		assert(rm40Bb != null && contains(rm40Bb, "pub fn fmt_cell<X: std::fmt::Display>"), "RM-40a fmt_cell uses Display bound");
-		assert(rm40Bb != null && contains(rm40Bb, "pub fn compare_cell<X: PartialOrd>"), "RM-40a compare_cell uses PartialOrd bound");
+		rowRecordIrMod.filePath = "demo/BeepRowMod.beep";
+		var rowRecordSink = emitCrate([rowRecordIrMod]);
+		var rowRecordBuiltins = rowRecordSink.get("src/beep_builtins.rs");
+		assert(rowRecordBuiltins != null && contains(rowRecordBuiltins, "pub trait RowRecord"), "RowRecord crate emits RowRecord trait in beep_builtins.rs");
+		assert(rowRecordBuiltins != null && contains(rowRecordBuiltins, "pub fn get_row<R: RowRecord, E: std::fmt::Display>"), "RowRecord get_row uses RowRecord + Display bounds");
+		assert(rowRecordBuiltins != null && contains(rowRecordBuiltins, "pub fn fmt_cell<X: std::fmt::Display>"), "RowRecord fmt_cell uses Display bound");
+		assert(rowRecordBuiltins != null && contains(rowRecordBuiltins, "pub fn compare_cell<X: PartialOrd>"), "RowRecord compare_cell uses PartialOrd bound");
 
-		// RM-44a (negative test): non-keyable index expressions arr[f()] and arr[g()] MUST NOT collide on "?"
-		var rm44ArrTy = TTyArray(CoreAst.int32Type(), false);
-		var rm44CallF = CoreAst.mkExpr(ECall(TCTFreeFunc("f", null), []), CoreAst.int32Type(), null);
-		var rm44CallG = CoreAst.mkExpr(ECall(TCTFreeFunc("g", null), []), CoreAst.int32Type(), null);
-		var rm44IdxF = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), rm44ArrTy, null), rm44CallF), CoreAst.int32Type(), null);
-		var rm44IdxG = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), rm44ArrTy, null), rm44CallG), CoreAst.int32Type(), null);
-		var rm44MutCall = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("tmp"), CoreAst.int32Type(), null), "push"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null)]), TTyScalar(TSUnit), null), null);
-		var rm44UnrelatedAssign = SAssign(rm44IdxG, null, CoreAst.mkExpr(EIdent("tmp"), CoreAst.int32Type(), null), null);
-		var rm44Fn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+		// IndexKeyCollision (negative test): non-keyable index expressions arr[f()] and arr[g()] MUST NOT collide on "?"
+		var idxCollisionArrTy = TTyArray(CoreAst.int32Type(), false);
+		var idxCollisionCallF = CoreAst.mkExpr(ECall(TCTFreeFunc("f", null), []), CoreAst.int32Type(), null);
+		var idxCollisionCallG = CoreAst.mkExpr(ECall(TCTFreeFunc("g", null), []), CoreAst.int32Type(), null);
+		var idxCollisionIdxF = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), idxCollisionArrTy, null), idxCollisionCallF), CoreAst.int32Type(), null);
+		var idxCollisionIdxG = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), idxCollisionArrTy, null), idxCollisionCallG), CoreAst.int32Type(), null);
+		var idxCollisionMutCall = SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("tmp"), CoreAst.int32Type(), null), "push"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null)]), TTyScalar(TSUnit), null), null);
+		var idxCollisionUnrelatedAssign = SAssign(idxCollisionIdxG, null, CoreAst.mkExpr(EIdent("tmp"), CoreAst.int32Type(), null), null);
+		var idxCollisionFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
 			name: "no_key_collision",
 			visibility: TVPublic,
 			typeParams: [],
-			params: [{name: "arr", label: null, ty: rm44ArrTy, isMutable: true, isOptional: false, isInout: false, span: null}],
+			params: [{name: "arr", label: null, ty: idxCollisionArrTy, isMutable: true, isOptional: false, isInout: false, span: null}],
 			retType: TTyScalar(TSUnit),
 			body: [
-				SLocal("tmp", CoreAst.int32Type(), TMVar, rm44IdxF, null),
-				rm44MutCall,
-				rm44UnrelatedAssign
+				SLocal("tmp", CoreAst.int32Type(), TMVar, idxCollisionIdxF, null),
+				idxCollisionMutCall,
+				idxCollisionUnrelatedAssign
 			],
 			isStatic: false,
 			isAsync: false,
 			isOverride: false,
 			span: null
 		};
-		var rm44Prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+		var idxCollisionProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
 			target: TTRust,
 			files: [{
 				moduleName: "demo.KeyCollision",
@@ -3829,7 +3829,7 @@ class RustBackendTests {
 				headerComments: [],
 				imports: [],
 				requiredHelpers: [],
-				decls: [DFunc(rm44Fn)]
+				decls: [DFunc(idxCollisionFn)]
 			}],
 			entryPoint: null,
 			testEntries: [],
@@ -3837,25 +3837,25 @@ class RustBackendTests {
 			accessGrants: [],
 			externBindings: []
 		};
-		var rm44OutProg = brbr.targets.rust.passes.RustMutInferPass.run(rm44Prog);
-		var rm44OutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rm44OutProg.files[0]);
-		assert(contains(rm44OutSrc, "let __assign_idx = g();") && contains(rm44OutSrc, "arr[__assign_idx] = __assign_val;"), "RM-44a preserves unrelated arr[g()] assignment: " + rm44OutSrc);
+		var idxCollisionOutProg = brbr.targets.rust.passes.RustMutInferPass.run(idxCollisionProg);
+		var idxCollisionOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), idxCollisionOutProg.files[0]);
+		assert(contains(idxCollisionOutSrc, "let __assign_idx = g();") && contains(idxCollisionOutSrc, "arr[__assign_idx] = __assign_val;"), "IndexKeyCollision preserves unrelated arr[g()] assignment: " + idxCollisionOutSrc);
 
-		// RM-44b: RustSharedCapturePass recurses into nested expressions (EBinary, REVecMacro, REIfExpr)
-		var rm44bCountIdent = CoreAst.mkExpr(EIdent("count"), CoreAst.int32Type(), null);
-		var rm44bOne = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null);
-		var rm44bInc = CoreAst.mkExpr(EBinary(TBAdd, rm44bCountIdent, rm44bOne), CoreAst.int32Type(), null);
-		var rm44bVec = CoreAst.mkExpr(EExt(REVecMacro([rm44bInc])), TTyArray(CoreAst.int32Type(), false), null);
-		var rm44bNestedCond = CoreAst.mkExpr(EExt(REIfExpr(CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), null), rm44bCountIdent, rm44bOne)), CoreAst.int32Type(), null);
-		var rm44bClosure = CoreAst.mkExpr(
+		// SharedCaptureNested: RustSharedCapturePass recurses into nested expressions (EBinary, REVecMacro, REIfExpr)
+		var nestedCaptureCountIdent = CoreAst.mkExpr(EIdent("count"), CoreAst.int32Type(), null);
+		var nestedCaptureOne = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null);
+		var nestedCaptureInc = CoreAst.mkExpr(EBinary(TBAdd, nestedCaptureCountIdent, nestedCaptureOne), CoreAst.int32Type(), null);
+		var nestedCaptureVec = CoreAst.mkExpr(EExt(REVecMacro([nestedCaptureInc])), TTyArray(CoreAst.int32Type(), false), null);
+		var nestedCaptureCond = CoreAst.mkExpr(EExt(REIfExpr(CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), null), nestedCaptureCountIdent, nestedCaptureOne)), CoreAst.int32Type(), null);
+		var nestedCaptureClosure = CoreAst.mkExpr(
 			EExt(REMoveClosure([], TTyScalar(TSUnit), [
-				SAssign(rm44bCountIdent, null, rm44bNestedCond, null),
-				SExpr(rm44bVec, null)
+				SAssign(nestedCaptureCountIdent, null, nestedCaptureCond, null),
+				SExpr(nestedCaptureVec, null)
 			])),
 			TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut()", []))),
 			null
 		);
-		var rm44bFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+		var nestedCaptureFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
 			name: "nested_capture",
 			visibility: TVPublic,
 			typeParams: [],
@@ -3863,15 +3863,15 @@ class RustBackendTests {
 			retType: CoreAst.int32Type(),
 			body: [
 				SLocal("count", CoreAst.int32Type(), TMVar, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), null), null),
-				SLocal("cb", TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut()", []))), TMVar, rm44bClosure, null),
-				SReturn(rm44bCountIdent, null)
+				SLocal("cb", TTyExt(RTRcRefCell(TTyNamed("", "dyn FnMut()", []))), TMVar, nestedCaptureClosure, null),
+				SReturn(nestedCaptureCountIdent, null)
 			],
 			isStatic: false,
 			isAsync: false,
 			isOverride: false,
 			span: null
 		};
-		var rm44bProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+		var nestedCaptureProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
 			target: TTRust,
 			files: [{
 				moduleName: "demo.NestedCapture",
@@ -3880,7 +3880,7 @@ class RustBackendTests {
 				headerComments: [],
 				imports: [],
 				requiredHelpers: [],
-				decls: [DFunc(rm44bFn)]
+				decls: [DFunc(nestedCaptureFn)]
 			}],
 			entryPoint: null,
 			testEntries: [],
@@ -3888,12 +3888,12 @@ class RustBackendTests {
 			accessGrants: [],
 			externBindings: []
 		};
-		var rm44bState = new brbr.targets.rust.passes.RustPassState();
-		var rm44bOutProg = brbr.targets.rust.passes.RustSharedCapturePass.run(rm44bProg, rm44bState);
-		var rm44bOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rm44bOutProg.files[0]);
-		assert(rm44bState.lastSharedCapturePromotedCount >= 1, "RM-44b promotes captured count local to Rc<RefCell<i32>>");
-		assert(contains(rm44bOutSrc, "vec![*count.borrow() + 1]") || contains(rm44bOutSrc, "vec![i32::wrapping_add(*count.borrow(), 1)]"), "RM-44b rewrites count inside nested REVecMacro/EBinary: " + rm44bOutSrc);
-		assert(contains(rm44bOutSrc, "if true { *count.borrow() } else { 1 }"), "RM-44b rewrites count inside nested REIfExpr: " + rm44bOutSrc);
+		var nestedCaptureState = new brbr.targets.rust.passes.RustPassState();
+		var nestedCaptureOutProg = brbr.targets.rust.passes.RustSharedCapturePass.run(nestedCaptureProg, nestedCaptureState);
+		var nestedCaptureOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), nestedCaptureOutProg.files[0]);
+		assert(nestedCaptureState.lastSharedCapturePromotedCount >= 1, "SharedCaptureNested promotes captured count local to Rc<RefCell<i32>>");
+		assert(contains(nestedCaptureOutSrc, "vec![*count.borrow() + 1]") || contains(nestedCaptureOutSrc, "vec![i32::wrapping_add(*count.borrow(), 1)]"), "SharedCaptureNested rewrites count inside nested REVecMacro/EBinary: " + nestedCaptureOutSrc);
+		assert(contains(nestedCaptureOutSrc, "if true { *count.borrow() } else { 1 }"), "SharedCaptureNested rewrites count inside nested REIfExpr: " + nestedCaptureOutSrc);
 
 	}
 }

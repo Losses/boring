@@ -17,11 +17,11 @@ import beep.VmExec;
 import beep.VmExec.VmExecError;
 import beep.VmExec.VmExecErrorCode;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecAgg;
-import beep.VmExecAgg2;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmHostTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecRecordArray;
+import beep.VmExecEnumTupleMap;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmHostTable;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmExecDyn.VmDynVtableTable;
 import beep.VmExecErr;
 import beep.VmLower;
@@ -364,11 +364,11 @@ class TypeVmBridge {
 				case Err(e): return Err(mkErr(TYPE_VM_INVALID_OP, e.message));
 				case Ok(c): c;
 			};
-			var entriesBase = count * 4 + VmExecAgg.META_BYTES;
+			var entriesBase = count * 4 + VmExecRecordArray.META_BYTES;
 			var elems:Array<ComptimeLiteral> = [];
 			var i = 0;
 			while (i < count) {
-				var elemSlot = switch (readSavedSlotAt(heap, objRef, entriesBase + i * VmExecAgg.ARR_ENTRY_BYTES)) {
+				var elemSlot = switch (readSavedSlotAt(heap, objRef, entriesBase + i * VmExecRecordArray.ARR_ENTRY_BYTES)) {
 					case Err(e): return Err(e);
 					case Ok(s): s;
 				};
@@ -391,12 +391,12 @@ class TypeVmBridge {
 				case Err(e): return Err(mkErr(TYPE_VM_INVALID_OP, e.message));
 				case Ok(k): k;
 			};
-			var entriesBase = metaBase + VmExecAgg.META_BYTES;
-			if (aggKind == VmExecAgg2.AGG_KIND_TUPLE) {
+			var entriesBase = metaBase + VmExecRecordArray.META_BYTES;
+			if (aggKind == VmExecEnumTupleMap.AGG_KIND_TUPLE) {
 				var tupleElems:Array<ComptimeLiteral> = [];
 				var ti = 0;
 				while (ti < fieldCount) {
-					var tSlot = switch (readSavedSlotAt(heap, objRef, entriesBase + ti * VmExecAgg.REC_ENTRY_BYTES + 4)) {
+					var tSlot = switch (readSavedSlotAt(heap, objRef, entriesBase + ti * VmExecRecordArray.REC_ENTRY_BYTES + 4)) {
 						case Err(e): return Err(e);
 						case Ok(s): s;
 					};
@@ -409,13 +409,13 @@ class TypeVmBridge {
 				}
 				return Ok(CLTuple(tupleElems));
 			}
-			if (aggKind != VmExecAgg.AGG_KIND_RECORD) {
+			if (aggKind != VmExecRecordArray.AGG_KIND_RECORD) {
 				return Err(mkErr(TYPE_VM_INVALID_OP, "invalid aggregate kind in OBJ_RECORD: " + aggKind));
 			}
 			var fields:Array<ComptimeRecordField> = [];
 			var fi = 0;
 			while (fi < fieldCount) {
-				var eBase = entriesBase + fi * VmExecAgg.REC_ENTRY_BYTES;
+				var eBase = entriesBase + fi * VmExecRecordArray.REC_ENTRY_BYTES;
 				var poolIdx = switch (heap.readPayloadI32LE(objRef, eBase)) {
 					case Err(e): return Err(mkErr(TYPE_VM_INVALID_OP, e.message));
 					case Ok(p): p;
@@ -438,7 +438,7 @@ class TypeVmBridge {
 			return Ok(CLRecord(fields));
 		}
 		if (objTag == VmSlabHeap.OBJ_VARIANT) {
-			var vTag = switch (VmExecAgg2.readEnumTag(objRef, heap)) {
+			var vTag = switch (VmExecEnumTupleMap.readEnumTag(objRef, heap)) {
 				case Err(e): return Err(mkErr(TYPE_VM_INVALID_OP, e.message));
 				case Ok(t): t;
 			};
@@ -449,7 +449,7 @@ class TypeVmBridge {
 			var args:Array<ComptimeLiteral> = [];
 			var ai = 0;
 			while (ai < argCount) {
-				var aSlot = switch (VmExecAgg2.readEnumPayload(objRef, ai, heap)) {
+				var aSlot = switch (VmExecEnumTupleMap.readEnumPayload(objRef, ai, heap)) {
 					case Err(e): return Err(mkErr(TYPE_VM_INVALID_OP, e.message));
 					case Ok(s): s;
 				};
@@ -588,9 +588,9 @@ class TypeVmBridge {
 
 	static function releaseAllSlots(slots:VmL1Slots, slices:VmSliceTable, heap:VmSlabHeap):Void {
 		while (slots.top > 0) {
-			var topSlot = VmExecCtrl.readSlot(slots, slots.top - 1);
+			var topSlot = VmExecCallFrame.readSlot(slots, slots.top - 1);
 			slots.top = slots.top - 1;
-			VmExecCtrl.releaseSlotRaw(topSlot.tag, topSlot.lo, slices, heap);
+			VmExecCallFrame.releaseSlotRaw(topSlot.tag, topSlot.lo, slices, heap);
 		}
 	}
 
@@ -608,7 +608,7 @@ class TypeVmBridge {
 			case Err(e): return Err(e);
 			case Ok(c): c;
 		};
-		var targetFn = VmExecCtrl.findFunction(mod, fnIdx);
+		var targetFn = VmExecCallFrame.findFunction(mod, fnIdx);
 		if (targetFn == null) {
 			return Err(mkErr(TYPE_VM_UNKNOWN_SYMBOL, "comptime function index not found: " + fnIdx));
 		}
@@ -661,7 +661,7 @@ class TypeVmBridge {
 		var literal:ComptimeLiteral = CLUnit;
 		var decodeErr:Null<TypeVmError> = null;
 		if (run.slots.top > 0) {
-			var topSlot = VmExecCtrl.readSlot(run.slots, run.slots.top - 1);
+			var topSlot = VmExecCallFrame.readSlot(run.slots, run.slots.top - 1);
 			var budget = [MAX_LITERAL_NODES];
 			switch (decodeSlotToLiteral(topSlot, heap, targetFn.poolStrings, 0, eff.maxRecursionDepth, budget)) {
 				case Err(de): decodeErr = de;

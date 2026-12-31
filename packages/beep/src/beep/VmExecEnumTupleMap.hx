@@ -3,8 +3,8 @@ package beep;
 import haxe.io.Bytes;
 import haxe.io.FPHelper;
 import std.Result;
-import beep.VmExecAgg.VmAggError;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecRecordArray.VmAggError;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmMemory.VmL1Slots;
 import beep.VmSandbox.SipHash24;
 import beep.VmSandbox.SipHashKey;
@@ -22,7 +22,7 @@ import beep.VmSlabHeap;
  * Zero std.StringBuf, zero Int/String switch, zero default:,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
  */
-class VmExecAgg2 {
+class VmExecEnumTupleMap {
 	public static inline var AGG_KIND_TUPLE:Int = 1;
 	public static inline var ENUM_META_BYTES:Int = 8;
 	public static inline var ENUM_ENTRY_BYTES:Int = 20;
@@ -520,7 +520,7 @@ class VmExecAgg2 {
 		var entriesBase = metaBase + ENUM_META_BYTES;
 		var payloadBytes = entriesBase + argCount * ENUM_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		var metrics = VmExecCallFrame.measureSlots(heap, vals);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
@@ -700,7 +700,7 @@ class VmExecAgg2 {
 		var entriesBase = metaBase + TUPLE_META_BYTES;
 		var payloadBytes = entriesBase + elemCount * TUPLE_ENTRY_BYTES;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
-		var metrics = VmExecCtrl.measureSlots(heap, vals);
+		var metrics = VmExecCallFrame.measureSlots(heap, vals);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(vals, slices, heap);
@@ -1019,7 +1019,7 @@ class VmExecAgg2 {
 		var payloadBytes = hashBase + capacity * 4;
 		var chargedBytes = heap.allocBytesForPayload(payloadBytes);
 
-		var metrics = VmExecCtrl.measureSlotPairs(heap, uniqKeys, uniqVals);
+		var metrics = VmExecCallFrame.measureSlotPairs(heap, uniqKeys, uniqVals);
 		switch (meter.chargeAlloc(chargedBytes, metrics.depth, metrics.nodes)) {
 			case Err(se):
 				releaseSavedArray(uniqKeys, slices, heap);

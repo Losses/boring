@@ -501,54 +501,54 @@ class VmMemoryTest {
 		assertTrue(frameA.f64[9] == 0.0, "popped slot f64[9] zeroed");
 	}
 
-	static function testRm34aFreePageReleasesBytes():Void {
+	static function testFreePageReleasesBytes():Void {
 		var cfg = VmMemory.defaultConfig();
 		cfg.maxPages = 4;
 		cfg.maxIslandPages = 4;
 		var vcfg = switch (VmMemory.validateConfig(cfg)) {
 			case Ok(v): v;
 			case Err(e):
-				assertTrue(false, "RM-34a validate cfg: " + e.message);
+				assertTrue(false, "freePage validate cfg: " + e.message);
 				return;
 		};
 		var mem = new VmPagedMemory(vcfg);
 		var p = switch (mem.allocPage()) {
 			case Ok(id): id;
 			case Err(e):
-				assertTrue(false, "RM-34a allocPage: " + e.message);
+				assertTrue(false, "freePage allocPage: " + e.message);
 				return;
 		};
-		assertTrue(mem.pages[p] != null, "RM-34a backing page allocated");
-		assertTrue(switch (mem.freePage(p)) { case Ok(v): v; case Err(_): false; }, "RM-34a freePage succeeds");
-		assertTrue(mem.pages[p] == null, "RM-34a freePage releases backing Bytes slot to null");
+		assertTrue(mem.pages[p] != null, "backing page allocated");
+		assertTrue(switch (mem.freePage(p)) { case Ok(v): v; case Err(_): false; }, "freePage succeeds");
+		assertTrue(mem.pages[p] == null, "freePage releases backing Bytes slot to null");
 		var p2 = switch (mem.allocPage()) {
 			case Ok(id): id;
 			case Err(e):
-				assertTrue(false, "RM-34a realloc page: " + e.message);
+				assertTrue(false, "freePage realloc page: " + e.message);
 				return;
 		};
-		assertTrue(p2 == p, "RM-34a recycled page id reused");
-		assertTrue(mem.pages[p2] != null, "RM-34a backing Bytes reallocated on reuse");
+		assertTrue(p2 == p, "recycled page id reused");
+		assertTrue(mem.pages[p2] != null, "backing Bytes reallocated on reuse");
 	}
 
-	static function testRm36AllocPageSkipsFullZeroLoop():Void {
+	static function testAllocPageSkipsFullZeroLoop():Void {
 		var cfg = VmMemory.defaultConfig();
 		cfg.maxPages = 4;
 		cfg.maxIslandPages = 4;
 		var vcfg = switch (VmMemory.validateConfig(cfg)) {
 			case Ok(v): v;
 			case Err(e):
-				assertTrue(false, "RM-36 validate cfg: " + e.message);
+				assertTrue(false, "allocPage skip-zero validate cfg: " + e.message);
 				return;
 		};
 		var mem = new VmPagedMemory(vcfg);
 		var p = switch (mem.allocPage()) {
 			case Ok(id): id;
 			case Err(e):
-				assertTrue(false, "RM-36 allocPage: " + e.message);
+				assertTrue(false, "allocPage skip-zero allocPage: " + e.message);
 				return;
 		};
-		assertTrue(switch (mem.freePage(p)) { case Ok(v): v; case Err(_): false; }, "RM-36 freePage succeeds");
+		assertTrue(switch (mem.freePage(p)) { case Ok(v): v; case Err(_): false; }, "allocPage skip-zero freePage succeeds");
 		// Simulate a retained non-null backing buffer with sentinel bytes
 		var sentinel = Bytes.alloc(vcfg.config.pageSize);
 		sentinel.set(0, 0x5A);
@@ -558,11 +558,11 @@ class VmMemoryTest {
 			case Ok(id): id;
 			case Err(_): -1;
 		};
-		assertTrue(pRec == p, "RM-36 allocPage reuses freed page id");
+		assertTrue(pRec == p, "allocPage reuses freed page id");
 		var b0 = mem.readU8(pRec, 0);
 		var bEnd = mem.readU8(pRec, vcfg.config.pageSize - 1);
-		assertTrue(switch (b0) { case Ok(v): v == 0x5A; case Err(_): false; }, "RM-36 allocPage does not full-zero retained buffer start");
-		assertTrue(switch (bEnd) { case Ok(v): v == 0x3C; case Err(_): false; }, "RM-36 allocPage does not full-zero retained buffer end");
+		assertTrue(switch (b0) { case Ok(v): v == 0x5A; case Err(_): false; }, "allocPage does not full-zero retained buffer start");
+		assertTrue(switch (bEnd) { case Ok(v): v == 0x3C; case Err(_): false; }, "allocPage does not full-zero retained buffer end");
 	}
 
 	static function testOptionSomeInlineGuard():Void {
@@ -626,8 +626,8 @@ class VmMemoryTest {
 		testHeapRefEncoding();
 		testPagedLinearMemory();
 		testL1UnboxedSlots();
-		testRm34aFreePageReleasesBytes();
-		testRm36AllocPageSkipsFullZeroLoop();
+		testFreePageReleasesBytes();
+		testAllocPageSkipsFullZeroLoop();
 		testOptionSomeInlineGuard();
 
 		Console.log("VmMemoryTest SUMMARY: passed=" + passed + " failures=" + failures);

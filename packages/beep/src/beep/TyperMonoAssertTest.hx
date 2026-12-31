@@ -22,7 +22,7 @@ import beep.TyperTraits.VTableLayout;
 import std.Test;
 
 /**
- * Standalone assertion suite for Beep monomorphization (RM-17a):
+ * Standalone assertion suite for Beep monomorphization:
  * covers generic function instantiation, nested generic records, canonical signature
  * deduplication (`fn$SynSig` / `type$SynSig`), self-recursive generic types,
  * infinite polymorphic recursion / depth-limit negative assertions, arity/unresolved
@@ -428,7 +428,7 @@ class TyperMonoAssertTest {
 	}
 
 	static function testCollectFnBodyAndEnumVariants():Void {
-		var f = "mono_v231.beep";
+		var f = "mono_collect_variants.beep";
 		var built = mkEmptyProgram("app");
 		var tpT = mkParam(1, "T", f);
 
@@ -535,7 +535,7 @@ class TyperMonoAssertTest {
 				assertTrue(hasBoxInt, "collectFromTypedProgram scans enum BVPTuple payload Box<Int>");
 				assertTrue(hasBoxStr, "collectFromTypedProgram scans enum BVPNamed payload Box<String>");
 			case Err(errs):
-				assertTrue(false, "symbol build failed for mono_v231: " + errs[0].message);
+				assertTrue(false, "symbol build failed for mono_collect_variants: " + errs[0].message);
 		}
 	}
 

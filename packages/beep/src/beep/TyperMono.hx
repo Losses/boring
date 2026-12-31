@@ -107,7 +107,7 @@ typedef MonoWorkItem = {
 }
 
 /**
- * Standalone Beep monomorphization pass (RM-17a):
+ * Standalone Beep monomorphization pass:
  * - Collects generic function and type instantiation requests from a `TypedProgram` or explicit seeds.
  * - Deduplicates instances by canonical structural type signature (`fn$SynSig` / `type$SynSig`).
  * - Performs worklist-driven transitive closure instantiation across nested records, enums, aliases,

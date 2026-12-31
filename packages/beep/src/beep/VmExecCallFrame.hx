@@ -65,7 +65,7 @@ class VmHostTable {
  * Zero std.StringBuf, zero Int/String switch, zero default:,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports.
  */
-class VmExecCtrl {
+class VmExecCallFrame {
 	public static inline var DEFAULT_MAX_CALL_DEPTH:Int = 1024;
 
 	public static function findFunctionIn(mod:FlatModule, fnIdx:Int):Null<FlatFunction> {

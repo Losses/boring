@@ -19,9 +19,9 @@ import beep.VmArena.VmArenaTable;
 import beep.VmDefer;
 import beep.VmDefer.DeferStack;
 import beep.VmExec.VmSliceTable;
-import beep.VmExecCtrl;
-import beep.VmExecCtrl.VmHostTable;
-import beep.VmExecCtrl.VmSavedSlot;
+import beep.VmExecCallFrame;
+import beep.VmExecCallFrame.VmHostTable;
+import beep.VmExecCallFrame.VmSavedSlot;
 import beep.VmLower;
 import beep.VmLower.FlatFunction;
 import beep.VmLower.FlatModule;
@@ -339,7 +339,7 @@ class VmExecDeferTest {
 				checkEqInt(ds.depth(), 0, "deferStack cleared on OP_RETURN_EXPR frame exit");
 				checkEqInt(locals.tags[0], VmMemory.TAG_UNIT, "local slot 0 released on frame exit");
 				checkEqInt(heap.liveObjects, 1, "return value still owns 1 ref before stack sweep");
-				VmExecCtrl.sweepOperandStack(slots, 0, slices, heap);
+				VmExecCallFrame.sweepOperandStack(slots, 0, slices, heap);
 				checkEqInt(heap.liveObjects, 0, "liveObjects == 0 after frame exit and return released");
 			case Err(e):
 				check(false, "exec dropPinned failed: " + e.message);
@@ -372,7 +372,7 @@ class VmExecDeferTest {
 				checkEqInt(ds.depth(), 0, "deferStack cleared on OP_RETURN_EXPR");
 				checkEqInt(locals.tags[0], VmMemory.TAG_UNIT, "local slot 0 released on frame exit");
 				checkEqInt(heap.liveObjects, 1, "L2 object still live via return value after frame exit");
-				VmExecCtrl.sweepOperandStack(slots, 0, slices, heap);
+				VmExecCallFrame.sweepOperandStack(slots, 0, slices, heap);
 				checkEqInt(heap.liveObjects, 0, "liveObjects == 0 after return value released");
 			case Err(e):
 				check(false, "exec movePinned failed: " + e.message);
@@ -440,7 +440,7 @@ class VmExecDeferTest {
 				checkEqInt(dsA.depth(), 0, "dsA cleared on panic trap");
 				checkEqInt(arA.table.liveCount(arA.arenaId), 0, "arenaA dropped in O(1) on panic");
 				// Note: localsA is caller-owned (ownsEntryLocals == false), so caller releases its own slot.
-				VmExecCtrl.releaseFrameLocals(localsA, 1, new VmSliceTable(), heapA);
+				VmExecCallFrame.releaseFrameLocals(localsA, 1, new VmSliceTable(), heapA);
 				checkEqInt(heapA.liveObjects, 0, "heapA liveObjects == 0 after panic unwind");
 			case Ok(_):
 				check(false, "panic should have trapped VM A");
@@ -518,9 +518,9 @@ class VmExecDeferTest {
 			opcode: BbcWriter.OP_PANIC
 		};
 		var repKept = VmDefer.unwindTrap(err, fn, locals, [], [], new VmSliceTable(), heap, slots, 0, true, ds, ar.table, ar.arenaId, false);
-		check(!repKept.arenaDropped, "RM-34c dropArenaOnTrap=false preserves arena");
-		checkEqInt(ar.table.liveCount(ar.arenaId), 2, "RM-34c arena still holds 2 entries when preserved");
-		checkEqInt(repKept.clearedDefers, 2, "RM-34c report clearedDefers == 2 when arena preserved");
+		check(!repKept.arenaDropped, "trap unwind dropArenaOnTrap=false preserves arena");
+		checkEqInt(ar.table.liveCount(ar.arenaId), 2, "trap unwind arena still holds 2 entries when preserved");
+		checkEqInt(repKept.clearedDefers, 2, "trap unwind report clearedDefers == 2 when arena preserved");
 		switch (ds.push(0, 1, [])) { case Ok(_): case Err(_): }
 		switch (ds.push(0, 2, [])) { case Ok(_): case Err(_): }
 		var rep = VmDefer.unwindTrap(err, fn, locals, [], [], new VmSliceTable(), heap, slots, 0, true, ds, ar.table, ar.arenaId, true);
@@ -866,7 +866,7 @@ class VmExecDeferTest {
 				case Ok(res):
 					checkEqStr(formatTrace(trace), "[2,1]", "tryErrHelper observable LIFO trace on ? early return");
 					checkEqInt(ds.depth(), 0, "tryErrHelper deferStack empty after exit");
-					VmExecCtrl.sweepOperandStack(res.slots, 0, slices, heap);
+					VmExecCallFrame.sweepOperandStack(res.slots, 0, slices, heap);
 					checkEqInt(heap.getStats().liveObjects, 0, "tryErrHelper zero L2 leaks");
 				case Err(e):
 					check(false, "tryErrHelper exec err: " + e.message);

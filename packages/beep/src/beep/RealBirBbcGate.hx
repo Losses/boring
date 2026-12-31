@@ -8,8 +8,8 @@ import beep.BbcWriter;
 import beep.BirToBbc;
 import beep.VmArena;
 import beep.VmExec;
-import beep.VmExecAgg;
-import beep.VmExecCtrl;
+import beep.VmExecRecordArray;
+import beep.VmExecCallFrame;
 import beep.VmLower;
 import beep.VmMemory;
 import beep.VmSandbox;
@@ -229,11 +229,11 @@ class RealBirBbcGate {
 			case Ok(v): v;
 			case Err(e): return Err("getMeta16: " + e.message);
 		};
-		var entriesBase = count * 4 + VmExecAgg.META_BYTES;
+		var entriesBase = count * 4 + VmExecRecordArray.META_BYTES;
 		var out:Array<Int> = [];
 		var i = 0;
 		while (i < count) {
-			var eBase = entriesBase + i * VmExecAgg.ARR_ENTRY_BYTES;
+			var eBase = entriesBase + i * VmExecRecordArray.ARR_ENTRY_BYTES;
 			var lo = switch (heap.readPayloadI32LE(arrRef, eBase + 4)) {
 				case Ok(v): v;
 				case Err(e): return Err("read element: " + e.message);
@@ -256,11 +256,11 @@ class RealBirBbcGate {
 			tmp.pushI32(data[i] & 0xFF);
 			i = i + 1;
 		}
-		switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, data.length, tmp, meter, heap, new VmExec.VmSliceTable())) {
+		switch (VmExecRecordArray.execArrayNew(BbcWriter.COLL_MUT_ARRAY, data.length, tmp, meter, heap, new VmExec.VmSliceTable())) {
 			case Err(e): return Err(e.kind + ": " + e.message);
 			case Ok(_):
 		}
-		var slot = VmExecCtrl.popSaved(tmp);
+		var slot = VmExecCallFrame.popSaved(tmp);
 		if (slot == null) {
 			return Err("missing allocated byte array slot");
 		}
@@ -308,7 +308,7 @@ class RealBirBbcGate {
 				i = i + 1;
 			}
 			tmp.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
-			switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, cur.length + 1, tmp, meter, heapNN, new VmExec.VmSliceTable())) {
+			switch (VmExecRecordArray.execArrayNew(BbcWriter.COLL_MUT_ARRAY, cur.length + 1, tmp, meter, heapNN, new VmExec.VmSliceTable())) {
 				case Err(ae):
 					return Err({
 						code: VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR,
@@ -319,7 +319,7 @@ class RealBirBbcGate {
 					});
 				case Ok(_):
 			}
-			var nextSlot = VmExecCtrl.popSaved(tmp);
+			var nextSlot = VmExecCallFrame.popSaved(tmp);
 			if (nextSlot == null) {
 				return Err({
 					code: VmExec.VmExecErrorCode.VM_EXEC_STACK_UNDERFLOW,
@@ -471,7 +471,7 @@ class RealBirBbcGate {
 			case Ok(r): r;
 		};
 
-		var popped = VmExecCtrl.popSaved(execRes.slots);
+		var popped = VmExecCallFrame.popSaved(execRes.slots);
 		if (popped == null) {
 			releaseSlots(heap, execRes.slots);
 			releaseSlots(heap, locals);

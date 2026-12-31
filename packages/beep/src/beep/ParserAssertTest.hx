@@ -516,35 +516,35 @@ class ParserAssertTest {
 	}
 
 	static function runV2Tests():Void {
-		// V2-19 / V2-20: TyIf real AST structure
+		// TyIf real AST structure
 		var mTyIf = parseOkModule("v2_tyif", "type T = if flag { Int } else { String }");
 		if (mTyIf != null && mTyIf.decls.length == 1) {
 			switch (mTyIf.decls[0]) {
 				case DTypeAlias(ta):
 					switch (ta.target) {
 						case TyIf(_, _, elseTy, _):
-							assertTrue(elseTy != null, "V2-20 TyIf preserves else branch");
+							assertTrue(elseTy != null, "TyIf preserves else branch");
 						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TySelf(_) | TyUnit(_):
-							assertTrue(false, "V2-20 TyIf must not degrade to TyLiteral");
+							assertTrue(false, "TyIf must not degrade to TyLiteral");
 					}
 				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
-					assertTrue(false, "V2-20 expected DTypeAlias for TyIf");
+					assertTrue(false, "expected DTypeAlias for TyIf");
 			}
 		}
 
-		// V2-20: TyLiteral & TyMinus store decoded values without quotes
+		// TyLiteral & TyMinus store decoded values without quotes
 		var mTyLit = parseOkModule("v2_tylit", 'type S = "hello"');
 		if (mTyLit != null && mTyLit.decls.length == 1) {
 			switch (mTyLit.decls[0]) {
 				case DTypeAlias(ta):
 					switch (ta.target) {
 						case TyLiteral(raw, _):
-							assertTrue(raw == '"hello"', "V2-20 TyLiteral decoded value (got " + raw + ")");
+							assertTrue(raw == '"hello"', "TyLiteral decoded value (got " + raw + ")");
 						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
-							assertTrue(false, "V2-20 expected TyLiteral");
+							assertTrue(false, "expected TyLiteral");
 					}
 				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
-					assertTrue(false, "V2-20 expected DTypeAlias for TyLiteral");
+					assertTrue(false, "expected DTypeAlias for TyLiteral");
 			}
 		}
 		var mTyMinus = parseOkModule("v2_tyminus", 'type R = Base - "secret"');
@@ -553,25 +553,25 @@ class ParserAssertTest {
 				case DTypeAlias(ta):
 					switch (ta.target) {
 						case TyMinus(_, keys, _):
-							assertTrue(keys.length == 1 && keys[0] == "secret", "V2-20 TyMinus decoded key");
+							assertTrue(keys.length == 1 && keys[0] == "secret", "TyMinus decoded key");
 						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyLiteral(_, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
-							assertTrue(false, "V2-20 expected TyMinus");
+							assertTrue(false, "expected TyMinus");
 					}
 				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DPlugin(_) | DLoad(_) | DProject(_) | DLet(_):
-					assertTrue(false, "V2-20 expected DTypeAlias for TyMinus");
+					assertTrue(false, "expected DTypeAlias for TyMinus");
 			}
 		}
 
-		// V2-20 negative: invalid type if / match / TyCall
+		// Negative: invalid type if / match / TyCall
 		assertParseErr("v2_bad_tyif", "type Bad = if { Int }");
 		assertParseErr("v2_bad_tymatch", "type Bad = match X { => }");
 		assertParseErr("v2_bad_tycall", "type Bad = Foo(1 + )");
 
-		// V2-21 negative: invalid graph modifier / non-edge statement
+		// Negative: invalid graph modifier / non-edge statement
 		assertParseErr("v2_bad_graph_mod", "graph Bad invalid_mod_xyz { }");
 		assertParseErr("v2_bad_graph_stmt", "graph Bad { let x = 1 }");
 
-		// V2-21: plugin nested graph and island preserved as IMGraph / IMIsland
+		// plugin nested graph and island preserved as IMGraph / IMIsland
 		var mPlugin = parseOkModule("v2_plugin_nested", "plugin P : MySlot { graph G { A.out -> B.in } island Sub { } }");
 		if (mPlugin != null && mPlugin.decls.length == 1) {
 			switch (mPlugin.decls[0]) {
@@ -588,29 +588,29 @@ class ParserAssertTest {
 						}
 						pi++;
 					}
-					assertTrue(sawGraph, "V2-21 plugin preserves IMGraph");
-					assertTrue(sawIsland, "V2-21 plugin preserves IMIsland");
+					assertTrue(sawGraph, "plugin preserves IMGraph");
+					assertTrue(sawIsland, "plugin preserves IMIsland");
 				case DFn(_) | DRecord(_) | DEnum(_) | DInterface(_) | DImpl(_) | DTypeAlias(_) | DConst(_) | DIsland(_) | DGraph(_) | DExtern(_) | DHostClass(_) | DHost(_) | DFrom(_) | DBudget(_) | DDomain(_) | DSlot(_) | DAdapter(_) | DLoad(_) | DProject(_) | DLet(_):
-					assertTrue(false, "V2-21 expected DPlugin");
+					assertTrue(false, "expected DPlugin");
 			}
 		}
 
-		// V2-22: race preserves awaitExpr and guard
+		// race preserves awaitExpr and guard
 		var mRace = parseOkModule("v2_race_arm", "fn f() { race { r = await fetch() where r > 0 => r } }");
 		if (mRace != null) {
 			var re = firstFnBodyExpr(mRace);
-			assertTrue(re != null, "V2-22 race expr present");
+			assertTrue(re != null, "race expr present");
 			if (re != null) {
 				switch (re) {
 					case ERace(arms, _):
-						assertTrue(arms.length == 1 && arms[0].awaitExpr != null && arms[0].guard != null, "V2-22 race arm preserves awaitExpr and guard");
+						assertTrue(arms.length == 1 && arms[0].awaitExpr != null && arms[0].guard != null, "race arm preserves awaitExpr and guard");
 					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
-						assertTrue(false, "V2-22 expected ERace");
+						assertTrue(false, "expected ERace");
 				}
 			}
 		}
 
-		// V2-22: all call preserves label name
+		// all call preserves label name
 		var mAll = parseOkModule("v2_all_label", "fn f() { all(first: taskA(), second: taskB()) }");
 		if (mAll != null) {
 			var ae = firstFnBodyExpr(mAll);
@@ -618,32 +618,32 @@ class ParserAssertTest {
 				switch (ae) {
 					case ECall(_, _, args, _):
 						var okLabels = args.length == 2 && args[0].name == "first" && args[1].name == "second";
-						assertTrue(okLabels, "V2-22 all preserves branch labels");
+						assertTrue(okLabels, "all preserves branch labels");
 					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EBytes(_, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
-						assertTrue(false, "V2-22 expected ECall for all(...)");
+						assertTrue(false, "expected ECall for all(...)");
 				}
 			} else {
-				assertTrue(false, "V2-22 all expr missing");
+				assertTrue(false, "all expr missing");
 			}
 		}
 
-		// V2-19 / V2-22: b"..." produces EBytes
+		// b"..." produces EBytes
 		var mBytes = parseOkModule("v2_ebytes", 'fn f() = b"abc"');
 		if (mBytes != null) {
 			var be = firstFnBodyExpr(mBytes);
 			if (be != null) {
 				switch (be) {
 					case EBytes(val, _):
-						assertTrue(val == "abc", "V2-19 EBytes value == abc");
+						assertTrue(val == "abc", "EBytes value == abc");
 					case EInt(_, _, _) | EFloat(_, _, _) | EBool(_, _) | EString(_, _, _) | EInterpString(_, _) | EChar(_, _) | EUnit(_) | EIdent(_, _) | ESpecial(_, _) | EField(_, _, _) | EIndex(_, _, _) | ECall(_, _, _, _) | EUnary(_, _, _) | EBinary(_, _, _, _) | ETry(_, _) | EAwait(_, _) | EBlock(_, _, _) | EIf(_, _, _, _) | EMatch(_, _, _) | ERace(_, _) | EClosure(_, _, _, _, _) | ERecordInit(_, _, _) | EArray(_, _) | ETuple(_, _) | EMap(_, _) | EReturn(_, _) | EBreak(_, _) | EContinue(_) | EAs(_, _, _) | EFlowBlock(_, _, _, _) | ESpawn(_, _) | ECancelFlow(_, _) | EJoin(_, _):
-						assertTrue(false, "V2-19 expected EBytes");
+						assertTrue(false, "expected EBytes");
 				}
 			} else {
-				assertTrue(false, "V2-19 EBytes expr missing");
+				assertTrue(false, "EBytes expr missing");
 			}
 		}
 
-		// V2-22: `a + b as Float` precedence -> OpAdd(a, EAs(b, Float))
+		// `a + b as Float` precedence -> OpAdd(a, EAs(b, Float))
 		var mAs = parseOkModule("v2_as_prec", "fn f() = a + b as Float");
 		if (mAs != null) {
 			var eAs = firstFnBodyExpr(mAs);
@@ -665,10 +665,10 @@ class ParserAssertTest {
 						okAs = false;
 				}
 			}
-			assertTrue(okAs, "V2-22 precedence a + (b as Float)");
+			assertTrue(okAs, "precedence a + (b as Float)");
 		}
 
-		// V2-22: `a ?? b ?? c` right-associative -> OpNullCoalesce(a, OpNullCoalesce(b, c))
+		// `a ?? b ?? c` right-associative -> OpNullCoalesce(a, OpNullCoalesce(b, c))
 		var mCoal = parseOkModule("v2_coalesce_assoc", "fn f() = a ?? b ?? c");
 		if (mCoal != null) {
 			var eCoal = firstFnBodyExpr(mCoal);
@@ -695,10 +695,10 @@ class ParserAssertTest {
 						okCoal = false;
 				}
 			}
-			assertTrue(okCoal, "V2-22 right-associative a ?? (b ?? c)");
+			assertTrue(okCoal, "right-associative a ?? (b ?? c)");
 		}
 
-		// V2-22: trailing closure EBlock span covers `{ ... }`
+		// trailing closure EBlock span covers `{ ... }`
 		var mTrail = parseOkModule("v2_trailing_span", "fn f() { each(x) { let y = 1; y } }");
 		if (mTrail != null) {
 			var te = firstFnBodyExpr(mTrail);
@@ -732,10 +732,10 @@ class ParserAssertTest {
 						okSpan = false;
 				}
 			}
-			assertTrue(okSpan, "V2-22 trailing closure EBlock span covers block");
+			assertTrue(okSpan, "trailing closure EBlock span covers block");
 		}
 
-		// V2-23: recursion depth > 256 returns Err without stack overflow
+		// recursion depth > 256 returns Err without stack overflow
 		var deep = "fn f() = ";
 		var di = 0;
 		while (di < 270) {
@@ -750,17 +750,17 @@ class ParserAssertTest {
 		}
 		assertParseErr("v2_deep_parens", deep);
 
-		// V2-23: parseWithDiagnostics collects >= 2 diagnostics
+		// parseWithDiagnostics collects >= 2 diagnostics
 		var multiErr = "fn bad1( { }\nfn bad2( { }\n";
 		switch (Lexer.tokenize("v2_multi_err", multiErr)) {
 			case Err(le):
-				assertTrue(false, "V2-23 multiErr lex failed: " + le.message);
+				assertTrue(false, "multiErr lex failed: " + le.message);
 			case Ok(toks):
 				var pd = Parser.parseWithDiagnostics(toks, "v2_multi_err");
-				assertTrue(pd.diagnostics.length >= 2, "V2-23 parseWithDiagnostics >= 2 (got " + pd.diagnostics.length + ")");
+				assertTrue(pd.diagnostics.length >= 2, "parseWithDiagnostics >= 2 (got " + pd.diagnostics.length + ")");
 		}
 
-		// V2-19: AstPrinter.escapeJson escapes 0x00..0x1F control chars
+		// AstPrinter.escapeJson escapes 0x00..0x1F control chars
 		var allCtrl = "";
 		var cc = 0;
 		while (cc < 32) {
@@ -775,7 +775,7 @@ class ParserAssertTest {
 			if (code != null && code >= 0 && code < 32) hasRawCtrl = true;
 			ei++;
 		}
-		assertTrue(!hasRawCtrl && escOut.indexOf("\\u0000") >= 0 && escOut.indexOf("\\u001f") >= 0, "V2-19 escapeJson escapes 0x00..0x1F");
+		assertTrue(!hasRawCtrl && escOut.indexOf("\\u0000") >= 0 && escOut.indexOf("\\u001f") >= 0, "escapeJson escapes 0x00..0x1F");
 	}
 
 	static function runSuite(dir:String):Void {
@@ -848,7 +848,7 @@ class ParserAssertTest {
 		assertTrue(spawns > 0, "ESpawn > 0 (got " + spawns + ")");
 		assertTrue(joins > 0, "EJoin > 0 (got " + joins + ")");
 
-		// V2-19..V2-23 structural and negative tests
+		// Structural and negative tests
 		runV2Tests();
 
 		// Negative tests

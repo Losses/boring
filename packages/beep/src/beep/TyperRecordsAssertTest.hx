@@ -903,7 +903,7 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Some"], [PLit(EBool(true, s), s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["None"], [], [], s), guard: null, body: EInt("0", SNone, s), span: s }
 		], s, errs1);
-		assertTrue(countErrors(errs1, TENonExhaustiveMatch) == 1, "RM-11(1): Some(true) + None must report TENonExhaustiveMatch");
+		assertTrue(countErrors(errs1, TENonExhaustiveMatch) == 1, "exhaustiveness(1): Some(true) + None must report TENonExhaustiveMatch");
 
 		// 2. Some(true) + Some(false) + None MUST pass with 0 errors and 0 unreachable warnings
 		var errs2:Array<BeepTypeError> = [];
@@ -912,7 +912,7 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Some"], [PLit(EBool(false, s), s)], [], s), guard: null, body: EInt("2", SNone, s), span: s },
 			{ pattern: PVariant(["None"], [], [], s), guard: null, body: EInt("0", SNone, s), span: s }
 		], s, errs2);
-		assertTrue(errs2.length == 0, "RM-11(2): Some(true) + Some(false) + None must pass with 0 errors, got " + errs2.length);
+		assertTrue(errs2.length == 0, "exhaustiveness(2): Some(true) + Some(false) + None must pass with 0 errors, got " + errs2.length);
 
 		// 3. Nested constructors: Ok(Some(true)) + Ok(Some(false)) + Ok(None) + Err(_)
 		var resEnum:TypeDeclScheme = {
@@ -973,7 +973,7 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Ok"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("3", SNone, s), span: s },
 			{ pattern: PVariant(["Err"], [PWildcard(s)], [], s), guard: null, body: EInt("0", SNone, s), span: s }
 		], s, errs3ok, testProg);
-		assertTrue(errs3ok.length == 0, "RM-11(3a): nested Ok(Some(true/false)) + Ok(None) + Err(_) must pass, got " + errs3ok.length);
+		assertTrue(errs3ok.length == 0, "exhaustiveness(3a): nested Ok(Some(true/false)) + Ok(None) + Err(_) must pass, got " + errs3ok.length);
 
 		var errs3bad:Array<BeepTypeError> = [];
 		TyperRecords.checkEnumMatchExhaustiveness(resEnum, [
@@ -981,7 +981,7 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Ok"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("3", SNone, s), span: s },
 			{ pattern: PVariant(["Err"], [PWildcard(s)], [], s), guard: null, body: EInt("0", SNone, s), span: s }
 		], s, errs3bad, testProg);
-		assertTrue(countErrors(errs3bad, TENonExhaustiveMatch) == 1, "RM-11(3b): nested missing Ok(Some(false)) must report TENonExhaustiveMatch");
+		assertTrue(countErrors(errs3bad, TENonExhaustiveMatch) == 1, "exhaustiveness(3b): nested missing Ok(Some(false)) must report TENonExhaustiveMatch");
 
 		// 4. Guarded arms do NOT count toward coverage
 		var errs4:Array<BeepTypeError> = [];
@@ -989,7 +989,7 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Some"], [PWildcard(s)], [], s), guard: EBool(true, s), body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["None"], [], [], s), guard: null, body: EInt("0", SNone, s), span: s }
 		], s, errs4);
-		assertTrue(countErrors(errs4, TENonExhaustiveMatch) == 1, "RM-11(4): guarded Some(_) arm must not count toward coverage");
+		assertTrue(countErrors(errs4, TENonExhaustiveMatch) == 1, "exhaustiveness(4): guarded Some(_) arm must not count toward coverage");
 
 		// 5. Named sub-patterns
 		var pairEnum:TypeDeclScheme = {
@@ -1019,13 +1019,13 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Pair"], [], [{ name: "a", pat: PLit(EBool(true, s), s), span: s }, { name: "b", pat: PWildcard(s), span: s }], s), guard: null, body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["Pair"], [], [{ name: "a", pat: PLit(EBool(false, s), s), span: s }, { name: "b", pat: PWildcard(s), span: s }], s), guard: null, body: EInt("2", SNone, s), span: s }
 		], s, errs5ok);
-		assertTrue(errs5ok.length == 0, "RM-11(5a): named sub-patterns covering bool field must pass, got " + errs5ok.length);
+		assertTrue(errs5ok.length == 0, "exhaustiveness(5a): named sub-patterns covering bool field must pass, got " + errs5ok.length);
 
 		var errs5bad:Array<BeepTypeError> = [];
 		TyperRecords.checkEnumMatchExhaustiveness(pairEnum, [
 			{ pattern: PVariant(["Pair"], [], [{ name: "a", pat: PLit(EBool(true, s), s), span: s }, { name: "b", pat: PWildcard(s), span: s }], s), guard: null, body: EInt("1", SNone, s), span: s }
 		], s, errs5bad);
-		assertTrue(countErrors(errs5bad, TENonExhaustiveMatch) == 1, "RM-11(5b): named sub-patterns missing a:false must report TENonExhaustiveMatch");
+		assertTrue(countErrors(errs5bad, TENonExhaustiveMatch) == 1, "exhaustiveness(5b): named sub-patterns missing a:false must report TENonExhaustiveMatch");
 	}
 
 	static function mkEmptyProgram(mods:Array<TypedModule>):TypedProgram {
@@ -1061,12 +1061,12 @@ class TyperRecordsAssertTest {
 		};
 	}
 
-	static function testV227SoundnessFixes():Void {
-		var f = "v227_fixes.beep";
+	static function testRecordSoundnessRegressions():Void {
+		var f = "record_soundness_regressions.beep";
 		var s = sp(f);
 		var subst = new HashMap<Int, BeepType>();
 
-		// 1. R2-04: typeSupportsEq generic substitution, alias target, visited cleanup, BTVar/unknown rejection
+		// 1. typeSupportsEq generic substitution, alias target, visited cleanup, BTVar/unknown rejection
 		var mod:TypedModule = {
 			moduleName: "app",
 			fns: new HashMap<String, TypedFn>(),
@@ -1163,32 +1163,32 @@ class TyperRecordsAssertTest {
 		});
 		var prog:TypedProgram = mkEmptyProgram([mod]);
 
-		assertTrue(TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTInt]), prog, subst, new HashMap<String, Bool>()), "R2-04 pos: Wrap<Int> supports Eq");
-		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: Wrap<fn()->Unit> rejects Eq");
-		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "CbAlias", []), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: CbAlias rejects Eq");
-		assertTrue(TyperRecords.typeSupportsEq(BTNamed("app", "IntAlias", []), prog, subst, new HashMap<String, Bool>()), "R2-04 pos: IntAlias supports Eq");
-		assertTrue(!TyperRecords.typeSupportsEq(BTVar(42), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: unbound BTVar rejects Eq");
-		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Mystery", []), prog, subst, new HashMap<String, Bool>()), "R2-04 neg: unknown 0-arg nominal rejects Eq");
+		assertTrue(TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTInt]), prog, subst, new HashMap<String, Bool>()), "eq pos: Wrap<Int> supports Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, new HashMap<String, Bool>()), "eq neg: Wrap<fn()->Unit> rejects Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "CbAlias", []), prog, subst, new HashMap<String, Bool>()), "eq neg: CbAlias rejects Eq");
+		assertTrue(TyperRecords.typeSupportsEq(BTNamed("app", "IntAlias", []), prog, subst, new HashMap<String, Bool>()), "eq pos: IntAlias supports Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTVar(42), prog, subst, new HashMap<String, Bool>()), "eq neg: unbound BTVar rejects Eq");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Mystery", []), prog, subst, new HashMap<String, Bool>()), "eq neg: unknown 0-arg nominal rejects Eq");
 
 		var sharedVisited = new HashMap<String, Bool>();
-		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, sharedVisited), "R2-04 neg: failing Wrap<fn> returns false");
-		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, sharedVisited), "R2-04 neg: visited cleaned up so second Wrap<fn> still returns false");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, sharedVisited), "eq neg: failing Wrap<fn> returns false");
+		assertTrue(!TyperRecords.typeSupportsEq(BTNamed("app", "Wrap", [BTFn([], BTUnit, false)]), prog, subst, sharedVisited), "eq neg: visited cleaned up so second Wrap<fn> still returns false");
 
-		// 2. R2-13: Standalone alias cycle detection
+		// 2. Standalone alias cycle detection
 		var cycErrs:Array<BeepTypeError> = [];
 		TyperRecords.checkRecordCycles(prog, cycErrs);
-		assertTrue(countErrors(cycErrs, TERecursiveRecord) >= 1, "R2-13 neg: standalone alias cycle A <-> B reports TERecursiveRecord");
+		assertTrue(countErrors(cycErrs, TERecursiveRecord) >= 1, "alias cycle neg: standalone alias cycle A <-> B reports TERecursiveRecord");
 
-		// 3. R2-12: @host boundary checks BTUnion and BTDyn
+		// 3. @host boundary checks BTUnion and BTDyn
 		var anonRec = BTRecord([{ name: "x", ty: BTInt, declOrder: 0 }]);
 		var unionErrs:Array<BeepTypeError> = [];
 		TyperRecords.checkHostBoundaryType(BTUnion([anonRec, BTString]), subst, "hostFn", s, unionErrs);
-		assertTrue(countErrors(unionErrs, TEHostAnonymousRecord) == 1, "R2-12 neg: anon record inside BTUnion rejected across @host");
+		assertTrue(countErrors(unionErrs, TEHostAnonymousRecord) == 1, "host boundary neg: anon record inside BTUnion rejected across @host");
 		var dynErrs:Array<BeepTypeError> = [];
 		TyperRecords.checkHostBoundaryType(BTDyn("app", "Iface", [anonRec]), subst, "hostFn", s, dynErrs);
-		assertTrue(countErrors(dynErrs, TEHostAnonymousRecord) == 1, "R2-12 neg: anon record inside BTDyn rejected across @host");
+		assertTrue(countErrors(dynErrs, TEHostAnonymousRecord) == 1, "host boundary neg: anon record inside BTDyn rejected across @host");
 
-		// 4. R2-05 & R2-23: Nested 3-variant enum (Some/None/Other) only matching two arms is non-exhaustive; bad nested variant name rejected
+		// 4. Nested 3-variant enum (Some/None/Other) only matching two arms is non-exhaustive; bad nested variant name rejected
 		var triEnum:TypeDeclScheme = {
 			moduleName: "app",
 			name: "TriOpt",
@@ -1239,14 +1239,14 @@ class TyperRecordsAssertTest {
 			{ pattern: PVariant(["Wrap"], [PVariant(["Some"], [PWildcard(s)], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["Wrap"], [PVariant(["None"], [], [], s)], [], s), guard: null, body: EInt("2", SNone, s), span: s }
 		], s, triNonEx, prog);
-		assertTrue(countErrors(triNonEx, TENonExhaustiveMatch) == 1, "R2-05 neg: nested Some/None/Other matching only Some and None must report TENonExhaustiveMatch");
+		assertTrue(countErrors(triNonEx, TENonExhaustiveMatch) == 1, "nested exhaustiveness neg: nested Some/None/Other matching only Some and None must report TENonExhaustiveMatch");
 
 		var triBadVar:Array<BeepTypeError> = [];
 		TyperRecords.checkEnumMatchExhaustiveness(outerEnum, [
 			{ pattern: PVariant(["Wrap"], [PVariant(["Bogus"], [], [], s)], [], s), guard: null, body: EInt("1", SNone, s), span: s },
 			{ pattern: PVariant(["Wrap"], [PWildcard(s)], [], s), guard: null, body: EInt("2", SNone, s), span: s }
 		], s, triBadVar, prog);
-		assertTrue(countErrors(triBadVar, TEUnknownVariant) == 1, "R2-23 neg: nested unknown variant Bogus must report TEUnknownVariant");
+		assertTrue(countErrors(triBadVar, TEUnknownVariant) == 1, "nested variant neg: nested unknown variant Bogus must report TEUnknownVariant");
 	}
 
 	static function runSuite():Void {
@@ -1271,7 +1271,7 @@ class TyperRecordsAssertTest {
 		testTypeParamEqBound();
 		testUnreachableMatchArms();
 		testNestedVariantExhaustiveness();
-		testV227SoundnessFixes();
+		testRecordSoundnessRegressions();
 		Console.log("TyperRecordsAssertTest: " + passed + " passed, " + failures + " failed");
 	}
 

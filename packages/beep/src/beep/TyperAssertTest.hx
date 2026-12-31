@@ -998,14 +998,14 @@ class TyperAssertTest {
 		expectErr([mkInput(f, "p", "p.m", [], [mutA, mutB])], TEInfiniteType,
 			"neg: unreferenced mutually cyclic DTypeAlias rejected with TEInfiniteType");
 
-		// 32. RM-09: bare generic (0 type args) must fail arity check and must NOT unify with applied generic
+		// 32. bare generic (0 type args) must fail arity check and must NOT unify with applied generic
 		var bareArrFn = mkFn("bad_arr", VPublic, [], [
 			param("a", tyNamed("Array", [], f), f)
 		], tyNamed("Array", [tyNamed("Int", [], f)], f), FExpr(
 			EIdent("a", sp(f))
 		), f);
 		expectErr([mkInput(f, "p", "p.m", [], [bareArrFn])], TEGenericArityMismatch,
-			"neg RM-09: bare Array reports TEGenericArityMismatch");
+			"neg bare generic: bare Array reports TEGenericArityMismatch");
 
 		var bareResFn = mkFn("bad_res", VPublic, [], [
 			param("r", tyNamed("Result", [], f), f)
@@ -1013,7 +1013,7 @@ class TyperAssertTest {
 			EIdent("r", sp(f))
 		), f);
 		expectErr([mkInput(f, "p", "p.m", [], [bareResFn])], TEGenericArityMismatch,
-			"neg RM-09: bare Result reports TEGenericArityMismatch");
+			"neg bare generic: bare Result reports TEGenericArityMismatch");
 
 		switch (TyperSymbols.build([mkInput(f, "p", "p.m", [], [])])) {
 			case Ok(syms):
@@ -1068,23 +1068,23 @@ class TyperAssertTest {
 					var bareRes = BTNamed("std", "Result", []);
 					var resIntStr = BTNamed("std", "Result", [BTInt, BTString]);
 					assertTrue(!Typer.unify(uCtx, bareArr, arrInt, sp(f)),
-						"neg RM-09: Typer.unify(Array, Array<Int>) returns false");
+						"neg bare generic: Typer.unify(Array, Array<Int>) returns false");
 					assertTrue(!Typer.unify(uCtx, arrInt, bareArr, sp(f)),
-						"neg RM-09: Typer.unify(Array<Int>, Array) returns false");
+						"neg bare generic: Typer.unify(Array<Int>, Array) returns false");
 					assertTrue(!Typer.unify(uCtx, bareRes, resIntStr, sp(f)),
-						"neg RM-09: Typer.unify(Result, Result<Int, String>) returns false");
+						"neg bare generic: Typer.unify(Result, Result<Int, String>) returns false");
 					assertTrue(!Typer.unify(uCtx, resIntStr, bareRes, sp(f)),
-						"neg RM-09: Typer.unify(Result<Int, String>, Result) returns false");
+						"neg bare generic: Typer.unify(Result<Int, String>, Result) returns false");
 				} else {
-					assertTrue(false, "neg RM-09: dummy module missing for direct Typer.unify test");
+					assertTrue(false, "neg bare generic: dummy module missing for direct Typer.unify test");
 				}
 			case Err(_):
-				assertTrue(false, "neg RM-09: TyperSymbols.build failed for direct Typer.unify test");
+				assertTrue(false, "neg bare generic: TyperSymbols.build failed for direct Typer.unify test");
 		}
 	}
 
-	static function testRm12AliasExpansion():Void {
-		var f = "rm12_alias.beep";
+	static function testAliasExpansion():Void {
+		var f = "alias_expansion.beep";
 		var s = sp(f);
 		var mA = mkMod(["modA"], [], [
 			DTypeAlias({ attrs: [], vis: VPublic, name: "AliasInt", typeParams: [], target: TyNamed(["Int"], [], s), span: s }),
@@ -1196,23 +1196,23 @@ class TyperAssertTest {
 						errors: []
 					};
 
-					assertTrue(Typer.unify(uCtx, BTNamed("modA", "AliasChain", []), BTInt, s), "RM-12: alias->alias unifies with Int");
-					assertTrue(Typer.unify(uCtx, BTNamed("modA", "AliasFn", []), BTFn([BTInt], BTString, false), s), "RM-12: alias->fn unifies with (Int)->String");
-					assertTrue(Typer.unify(uCtx, BTNamed("modA", "Wrap", [BTString]), BTNamed("std", "Array", [BTString]), s), "RM-12: generic alias substitutes type args");
-					assertTrue(Typer.unify(uCtx, BTNamed("modA", "SharedName", []), BTBool, s), "RM-12: cross-module same-name alias does not false-cycle");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "AliasChain", []), BTInt, s), "alias: alias->alias unifies with Int");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "AliasFn", []), BTFn([BTInt], BTString, false), s), "alias: alias->fn unifies with (Int)->String");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "Wrap", [BTString]), BTNamed("std", "Array", [BTString]), s), "alias: generic alias substitutes type args");
+					assertTrue(Typer.unify(uCtx, BTNamed("modA", "SharedName", []), BTBool, s), "alias: cross-module same-name alias does not false-cycle");
 					var errBefore = uCtx.errors.length;
-					assertTrue(!Typer.unify(uCtx, BTNamed("modA", "CycA", []), BTInt, s), "RM-12: cyclic alias returns false");
-					assertTrue(uCtx.errors.length > errBefore, "RM-12: cyclic alias emits TEInfiniteType error");
+					assertTrue(!Typer.unify(uCtx, BTNamed("modA", "CycA", []), BTInt, s), "alias: cyclic alias returns false");
+					assertTrue(uCtx.errors.length > errBefore, "alias: cyclic alias emits TEInfiniteType error");
 				} else {
-					assertTrue(false, "RM-12: modules missing");
+					assertTrue(false, "alias: modules missing");
 				}
 			case Err(_):
-				assertTrue(false, "RM-12: TyperSymbols.build failed");
+				assertTrue(false, "alias: TyperSymbols.build failed");
 		}
 	}
 
-	static function testRm15bUnionAndLiteralTypes():Void {
-		var s:Span = { file: "rm15b.beep", start: 0, end: 0, line: 1, col: 1 };
+	static function testUnionAndLiteralTypes():Void {
+		var s:Span = { file: "union_literals.beep", start: 0, end: 0, line: 1, col: 1 };
 		var subst = new HashMap<Int, BeepType>();
 		var litA = BTLitStr("ok");
 		var litB = BTLitStr("err");
@@ -1223,25 +1223,25 @@ class TyperAssertTest {
 		var uLits = BTUnion([litA, litB]);
 
 		// Positive: string formatting preserves union and literal types
-		assertTrue(Typer.typeToString(uIntStr, subst) == "Int | String", "RM-15b: union typeToString preserves members");
-		assertTrue(Typer.typeToString(litA, subst) == '"ok"', "RM-15b: BTLitStr typeToString preserves literal");
-		assertTrue(Typer.typeToString(lit42, subst) == "42", "RM-15b: BTLitInt typeToString preserves literal");
-		assertTrue(Typer.typeToString(litTrue, subst) == "true", "RM-15b: BTLitBool typeToString preserves literal");
+		assertTrue(Typer.typeToString(uIntStr, subst) == "Int | String", "union_lit: union typeToString preserves members");
+		assertTrue(Typer.typeToString(litA, subst) == '"ok"', "union_lit: BTLitStr typeToString preserves literal");
+		assertTrue(Typer.typeToString(lit42, subst) == "42", "union_lit: BTLitInt typeToString preserves literal");
+		assertTrue(Typer.typeToString(litTrue, subst) == "true", "union_lit: BTLitBool typeToString preserves literal");
 
 		// Positive: order-insensitive union equality
-		assertTrue(Typer.typesEqual(uIntStr, uStrInt, subst), "RM-15b: BTUnion equality is order-insensitive");
-		assertTrue(!Typer.typesEqual(litA, litB, subst), "RM-15b: distinct BTLitStr values are not equal");
-		assertTrue(!Typer.typesEqual(uIntStr, BTNamed("rm15b", "Union", []), subst), "RM-15b: BTUnion is not bare named Union");
+		assertTrue(Typer.typesEqual(uIntStr, uStrInt, subst), "union_lit: BTUnion equality is order-insensitive");
+		assertTrue(!Typer.typesEqual(litA, litB, subst), "union_lit: distinct BTLitStr values are not equal");
+		assertTrue(!Typer.typesEqual(uIntStr, BTNamed("union_lit", "Union", []), subst), "union_lit: BTUnion is not bare named Union");
 
 		// Positive/negative unify
-		var m = mkMod(["rm15b"], [], []);
+		var m = mkMod(["union_lit"], [], []);
 		switch (TyperSymbols.build([m])) {
 			case Ok(syms):
-				var dm = syms.modules.get("rm15b");
+				var dm = syms.modules.get("union_lit");
 				if (dm != null) {
 					var prog15:TypedProgram = {
 						modules: new HashMap<String, TypedModule>(),
-						moduleOrder: ["rm15b"],
+						moduleOrder: ["union_lit"],
 						impls: [],
 						vtables: new HashMap<String, VTableLayout>(),
 						vtableOrder: [],
@@ -1283,24 +1283,24 @@ class TyperAssertTest {
 						vmRegisteredModules: new HashMap<String, ModuleDecl>(),
 						errors: []
 					};
-					assertTrue(Typer.unify(ctx, litA, BTString, s), "RM-15b: BTLitStr widens to BTString");
-					assertTrue(Typer.unify(ctx, lit42, BTInt, s), "RM-15b: BTLitInt widens to BTInt");
-					assertTrue(Typer.unify(ctx, litTrue, BTBool, s), "RM-15b: BTLitBool widens to BTBool");
-					assertTrue(Typer.unify(ctx, BTInt, uIntStr, s), "RM-15b: member Int unifies into Int | String");
-					assertTrue(Typer.unify(ctx, litA, uLits, s), "RM-15b: literal member unifies into literal union");
+					assertTrue(Typer.unify(ctx, litA, BTString, s), "union_lit: BTLitStr widens to BTString");
+					assertTrue(Typer.unify(ctx, lit42, BTInt, s), "union_lit: BTLitInt widens to BTInt");
+					assertTrue(Typer.unify(ctx, litTrue, BTBool, s), "union_lit: BTLitBool widens to BTBool");
+					assertTrue(Typer.unify(ctx, BTInt, uIntStr, s), "union_lit: member Int unifies into Int | String");
+					assertTrue(Typer.unify(ctx, litA, uLits, s), "union_lit: literal member unifies into literal union");
 					var errBefore = ctx.errors.length;
-					assertTrue(!Typer.unify(ctx, BTBool, uIntStr, s), "RM-15b: Bool does not unify into Int | String");
-					assertTrue(ctx.errors.length > errBefore, "RM-15b: invalid union member emits error");
+					assertTrue(!Typer.unify(ctx, BTBool, uIntStr, s), "union_lit: Bool does not unify into Int | String");
+					assertTrue(ctx.errors.length > errBefore, "union_lit: invalid union member emits error");
 				} else {
-					assertTrue(false, "RM-15b: module missing");
+					assertTrue(false, "union_lit: module missing");
 				}
 			case Err(_):
-				assertTrue(false, "RM-15b: TyperSymbols.build failed");
+				assertTrue(false, "union_lit: TyperSymbols.build failed");
 		}
 	}
 
-	static function testV226TyperSoundness():Void {
-		var s:Span = { file: "v226.beep", start: 0, end: 0, line: 1, col: 1 };
+	static function testTyperSoundnessRegressions():Void {
+		var s:Span = { file: "typer_soundness.beep", start: 0, end: 0, line: 1, col: 1 };
 		var mkType = function(modName:String, name:String, isIface:Bool, isSyn:Bool):TypeDeclScheme {
 			return {
 				moduleName: modName,
@@ -1322,61 +1322,61 @@ class TyperAssertTest {
 			};
 		};
 
-		// R2-01: EAs cast checks (positive & negative)
-		var f = "v226.beep";
+		// EAs cast checks (positive & negative)
+		var f = "typer_soundness.beep";
 		var s0 = sp(f);
-		expectErr([mkMod(["v226"], [], [
+		expectErr([mkMod(["typer_soundness"], [], [
 			mkFn("badStrCast", VPublic, [], [], tyNamed("Int", [], f), FExpr(EAs(EString("hello", false, s0), tyNamed("Int", [], f), s0)), f)
-		])], TETypeMismatch, "R2-01 neg: string as Int rejected");
+		])], TETypeMismatch, "cast neg: string as Int rejected");
 
-		expectErr([mkMod(["v226"], [], [
+		expectErr([mkMod(["typer_soundness"], [], [
 			mkFn("badBoolCast", VPublic, [], [], tyNamed("Bool", [], f), FExpr(EAs(EInt("123", SNone, s0), tyNamed("Bool", [], f), s0)), f)
-		])], TETypeMismatch, "R2-01 neg: int as Bool rejected");
+		])], TETypeMismatch, "cast neg: int as Bool rejected");
 
-		expectErr([mkMod(["v226"], [], [
+		expectErr([mkMod(["typer_soundness"], [], [
 			mkFn("badNarrow", VPublic, [], [], tyNamed("Int8", [], f), FExpr(EAs(EInt("300", SNone, s0), tyNamed("Int8", [], f), s0)), f)
-		])], TETypeMismatch, "R2-01 neg: out-of-range literal 300 as Int8 rejected");
+		])], TETypeMismatch, "cast neg: out-of-range literal 300 as Int8 rejected");
 
-		expectOk([mkMod(["v226"], [], [
+		expectOk([mkMod(["typer_soundness"], [], [
 			mkFn("okNarrow", VPublic, [], [], tyNamed("Int8", [], f), FExpr(EAs(EInt("42", SNone, s0), tyNamed("Int8", [], f), s0)), f)
-		])], "R2-01 pos: in-range literal 42 as Int8 accepted");
+		])], "cast pos: in-range literal 42 as Int8 accepted");
 
-		expectOk([mkMod(["v226"], [], [
+		expectOk([mkMod(["typer_soundness"], [], [
 			mkFn("widenI", VPublic, [], [param("x", tyNamed("Int8", [], f), f)], tyNamed("Int64", [], f), FExpr(EAs(EIdent("x", s0), tyNamed("Int64", [], f), s0)), f),
 			mkFn("widenF", VPublic, [], [param("x", tyNamed("Int", [], f), f)], tyNamed("Float", [], f), FExpr(EAs(EIdent("x", s0), tyNamed("Float", [], f), s0)), f)
-		])], "R2-01 pos: lossless numeric widening accepted");
+		])], "cast pos: lossless numeric widening accepted");
 
-		expectErr([mkMod(["v226"], [], [
+		expectErr([mkMod(["typer_soundness"], [], [
 			mkIface("Show", VPublic, [], f),
 			mkRecord("Plain", VPublic, [], [mkField("v", tyNamed("Int", [], f), 0, f)], f),
 			mkFn("badDyn", VPublic, [], [param("p", tyNamed("Plain", [], f), f)], TyDyn(tyNamed("Show", [], f), s0), FExpr(EAs(EIdent("p", s0), TyDyn(tyNamed("Show", [], f), s0), s0)), f)
-		])], TETypeMismatch, "R2-01 neg: Plain as dyn Show without impl rejected");
+		])], TETypeMismatch, "cast neg: Plain as dyn Show without impl rejected");
 
-		expectOk([mkMod(["v226"], [], [
+		expectOk([mkMod(["typer_soundness"], [], [
 			mkIface("Show", VPublic, [], f),
 			mkRecord("Named", VPublic, [], [mkField("v", tyNamed("Int", [], f), 0, f)], f),
 			mkImpl([], tyNamed("Show", [], f), tyNamed("Named", [], f), f),
 			mkFn("okDyn", VPublic, [], [param("n", tyNamed("Named", [], f), f)], TyDyn(tyNamed("Show", [], f), s0), FExpr(EAs(EIdent("n", s0), TyDyn(tyNamed("Show", [], f), s0), s0)), f)
-		])], "R2-01 pos: Named as dyn Show with impl accepted");
+		])], "cast pos: Named as dyn Show with impl accepted");
 
-		// R2-03: BTNever unidirectional bottom type
-		expectOk([mkMod(["v226"], [], [
+		// BTNever unidirectional bottom type
+		expectOk([mkMod(["typer_soundness"], [], [
 			mkFn("diverge", VPublic, [], [], tyNamed("Never", [], f), FExpr(ECall(EIdent("panic", s0), [], [arg(EString("stop", false, s0), f)], s0)), f),
 			mkFn("main", VPublic, [], [], tyNamed("Int", [], f), FExpr(ECall(EIdent("diverge", s0), [], [], s0)), f)
-		])], "R2-03 pos: Never flows into expected Int");
+		])], "never pos: Never flows into expected Int");
 
-		expectErr([mkMod(["v226"], [], [
+		expectErr([mkMod(["typer_soundness"], [], [
 			mkFn("lie", VPublic, [], [], tyNamed("Never", [], f), FExpr(EInt("42", SNone, s0)), f)
-		])], TETypeMismatch, "R2-03 neg: Int cannot return from -> Never");
+		])], TETypeMismatch, "never neg: Int cannot return from -> Never");
 
-		// R2-11: custom method named 'abs' is not shadowed by hardcoded numeric check
-		expectOk([mkMod(["v226"], [], [
+		// custom method named 'abs' is not shadowed by hardcoded numeric check
+		expectOk([mkMod(["typer_soundness"], [], [
 			mkRecord("MyNum", VPublic, [], [mkField("v", tyNamed("Int", [], f), 0, f)], f),
 			mkFn("MyNum_abs", VPublic, [], [param("x", tyNamed("MyNum", [], f), f)], tyNamed("MyNum", [], f), FExpr(EIdent("x", s0)), f),
 			mkFn("useAbs", VPublic, [], [param("n", tyNamed("MyNum", [], f), f)], tyNamed("MyNum", [], f), FExpr(ECall(EIdent("MyNum_abs", s0), [], [arg(EIdent("n", s0), f)], s0)), f)
-		])], "R2-11 pos: custom MyNum_abs helper typechecks");
+		])], "abs pos: custom MyNum_abs helper typechecks");
 
-		// R2-02, R2-09, R2-10, R2-25 via direct Typer context
+		// trait bounds, SynEnum_, generic arity via direct Typer context
 		var mA = mkMod(["modA"], [], []);
 		var mB = mkMod(["modB"], [], []);
 		switch (TyperSymbols.build([mA, mB])) {
@@ -1454,12 +1454,12 @@ class TyperAssertTest {
 						errors: []
 					};
 
-					// R2-02: no bare-name trait bound match
+					// no bare-name trait bound match
 					var widgetBound:TraitBound = { moduleName: "modA", ifaceName: "Widget", args: [], span: s };
-					assertTrue(Typer.satisfiesBound(ctx, BTNamed("modA", "Widget", []), widgetBound, 0), "R2-02 pos: matching module interface satisfies bound");
-					assertTrue(!Typer.satisfiesBound(ctx, BTNamed("modB", "Widget", []), widgetBound, 0), "R2-02 neg: same-name record in other module fails bound");
+					assertTrue(Typer.satisfiesBound(ctx, BTNamed("modA", "Widget", []), widgetBound, 0), "bound pos: matching module interface satisfies bound");
+					assertTrue(!Typer.satisfiesBound(ctx, BTNamed("modB", "Widget", []), widgetBound, 0), "bound neg: same-name record in other module fails bound");
 
-					// R2-25: unbound impl type param with bound must not pass silently
+					// unbound impl type param with bound must not pass silently
 					var unboundTp:GenericParamInfo = { id: 700, name: "U", bounds: [widgetBound], defaultType: null, span: s };
 					prog.impls.push({
 						moduleName: "modA",
@@ -1471,27 +1471,27 @@ class TyperAssertTest {
 						isStructuralDerive: false,
 						span: s
 					});
-					assertTrue(!Typer.satisfiesBound(ctx, BTNamed("modA", "Carrier", []), widgetBound, 0), "R2-25 neg: impl with unbound bounded type param rejected");
+					assertTrue(!Typer.satisfiesBound(ctx, BTNamed("modA", "Carrier", []), widgetBound, 0), "bound neg: impl with unbound bounded type param rejected");
 
-					// R2-09: SynEnum_ prefix sniffing removed
+					// SynEnum_ prefix sniffing removed
 					var e0 = ctx.errors.length;
-					assertTrue(!Typer.unify(ctx, BTNamed("modA", "SynEnum_0123456789abcdef", []), BTString, s), "R2-09 neg: normal 24-char SynEnum_ type does not unify with String");
-					assertTrue(ctx.errors.length > e0, "R2-09 neg: normal SynEnum_ mismatch emits error");
+					assertTrue(!Typer.unify(ctx, BTNamed("modA", "SynEnum_0123456789abcdef", []), BTString, s), "synenum neg: normal 24-char SynEnum_ type does not unify with String");
+					assertTrue(ctx.errors.length > e0, "synenum neg: normal SynEnum_ mismatch emits error");
 					var e1 = ctx.errors.length;
-					assertTrue(!Typer.unify(ctx, BTString, BTNamed("modA", "SynEnum_0123456789abcdef", []), s), "R2-09 neg: String does not unify with normal SynEnum_ type");
-					assertTrue(ctx.errors.length > e1, "R2-09 neg: reverse normal SynEnum_ mismatch emits error");
-					assertTrue(Typer.unify(ctx, BTNamed("modA", "SynEnum_fedcba9876543210", []), BTString, s), "R2-09 pos: isSyntheticEnum=true unifies with String");
-					assertTrue(Typer.unify(ctx, BTString, BTNamed("modA", "SynEnum_fedcba9876543210", []), s), "R2-09 pos: String unifies with isSyntheticEnum=true");
+					assertTrue(!Typer.unify(ctx, BTString, BTNamed("modA", "SynEnum_0123456789abcdef", []), s), "synenum neg: String does not unify with normal SynEnum_ type");
+					assertTrue(ctx.errors.length > e1, "synenum neg: reverse normal SynEnum_ mismatch emits error");
+					assertTrue(Typer.unify(ctx, BTNamed("modA", "SynEnum_fedcba9876543210", []), BTString, s), "synenum pos: isSyntheticEnum=true unifies with String");
+					assertTrue(Typer.unify(ctx, BTString, BTNamed("modA", "SynEnum_fedcba9876543210", []), s), "synenum pos: String unifies with isSyntheticEnum=true");
 
-					// R2-10: generic arity mismatch emits diagnostic
+					// generic arity mismatch emits diagnostic
 					var eArity = ctx.errors.length;
-					assertTrue(!Typer.unify(ctx, BTNamed("std", "Result", [BTInt]), BTNamed("std", "Result", [BTInt, BTString]), s), "R2-10 neg: mismatched generic arity returns false");
-					assertTrue(ctx.errors.length > eArity, "R2-10 neg: mismatched generic arity emits error");
+					assertTrue(!Typer.unify(ctx, BTNamed("std", "Result", [BTInt]), BTNamed("std", "Result", [BTInt, BTString]), s), "arity neg: mismatched generic arity returns false");
+					assertTrue(ctx.errors.length > eArity, "arity neg: mismatched generic arity emits error");
 				} else {
-					assertTrue(false, "V2-26: modA missing");
+					assertTrue(false, "typer_soundness: modA missing");
 				}
 			case Err(_):
-				assertTrue(false, "V2-26: TyperSymbols.build failed");
+				assertTrue(false, "typer_soundness: TyperSymbols.build failed");
 		}
 	}
 
@@ -1500,9 +1500,9 @@ class TyperAssertTest {
 		failures = 0;
 		testPositiveCases();
 		testNegativeCases();
-		testRm12AliasExpansion();
-		testRm15bUnionAndLiteralTypes();
-		testV226TyperSoundness();
+		testAliasExpansion();
+		testUnionAndLiteralTypes();
+		testTyperSoundnessRegressions();
 		Console.log("TyperAssertTest: " + passed + " passed, " + failures + " failed");
 	}
 

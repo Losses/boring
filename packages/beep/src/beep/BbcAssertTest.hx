@@ -18,7 +18,7 @@ import beep.Typer;
 import beep.TyperLowerSync;
 import beep.TyperSymbols;
 import beep.VmExec;
-import beep.VmExecCtrl;
+import beep.VmExecCallFrame;
 import beep.VmLower;
 import beep.VmMemory;
 import beep.VmMemory.VmL1Slots;
@@ -535,7 +535,7 @@ class BbcAssertTest {
 		} else if (op == BbcWriter.OP_CONST_I64 || op == BbcWriter.OP_CONST_F64) {
 			buf.add(Bytes.alloc(8));
 		} else if (op == BbcWriter.OP_FAULT_BOUNDARY) {
-			// Pair FAULT_ENTER with FAULT_EXIT to satisfy R5-06 balance validation.
+			// Pair FAULT_ENTER with FAULT_EXIT to satisfy fault boundary balance validation.
 			buf.addByte(BbcWriter.FAULT_ENTER);
 			buf.addByte(BbcWriter.OP_FAULT_BOUNDARY);
 			buf.addByte(BbcWriter.FAULT_EXIT);
@@ -1152,7 +1152,7 @@ class BbcAssertTest {
 														failures++;
 														Console.log("FAIL VM " + fnName + ": " + e.message);
 													case Ok(res):
-														var top = VmExecCtrl.popSaved(res.slots);
+														var top = VmExecCallFrame.popSaved(res.slots);
 														var gotF:Null<Float> = if (top == null) {
 															null;
 														} else if (top.tag == VmMemory.TAG_F64) {
@@ -1503,67 +1503,67 @@ class BbcAssertTest {
 		assertTrue(wu23PosPassed == 17, "WU-23 positive suite passed 17/17 (got " + wu23PosPassed + ")");
 		assertTrue(wu23NegPassed == 41, "WU-23 negative suite passed 41/41 (got " + wu23NegPassed + ")");
 
-		// RM-28: exact Int64/UInt64, BID128 16B vector, paramCount overflow
+		// Exact Int64/UInt64, BID128 16B vector, paramCount overflow
 		switch (BbcWriter.parseExactInt64Pair("0xFFFFFFFF", true)) {
 			case Ok(p):
-				assertTrue(p.lo == -1 && p.hi == 0, "RM-28 0xFFFFFFFFu64 exact (lo=0xFFFFFFFF, hi=0)");
+				assertTrue(p.lo == -1 && p.hi == 0, "0xFFFFFFFFu64 exact (lo=0xFFFFFFFF, hi=0)");
 			case Err(e):
-				assertTrue(false, "RM-28 0xFFFFFFFFu64 failed: " + e);
+				assertTrue(false, "0xFFFFFFFFu64 failed: " + e);
 		}
 		switch (BbcWriter.parseExactInt64Pair("9223372036854775807", false)) {
 			case Ok(p):
-				assertTrue(p.lo == -1 && p.hi == 0x7FFFFFFF, "RM-28 INT64_MAX exact (lo=0xFFFFFFFF, hi=0x7FFFFFFF)");
+				assertTrue(p.lo == -1 && p.hi == 0x7FFFFFFF, "INT64_MAX exact (lo=0xFFFFFFFF, hi=0x7FFFFFFF)");
 			case Err(e):
-				assertTrue(false, "RM-28 INT64_MAX failed: " + e);
+				assertTrue(false, "INT64_MAX failed: " + e);
 		}
 		switch (BbcWriter.parseExactInt64Pair("-9223372036854775808", false)) {
 			case Ok(p):
-				assertTrue(p.lo == 0 && p.hi == -2147483648, "RM-28 INT64_MIN exact (lo=0, hi=0x80000000)");
+				assertTrue(p.lo == 0 && p.hi == -2147483648, "INT64_MIN exact (lo=0, hi=0x80000000)");
 			case Err(e):
-				assertTrue(false, "RM-28 INT64_MIN failed: " + e);
+				assertTrue(false, "INT64_MIN failed: " + e);
 		}
 		switch (BbcWriter.parseExactInt64Pair("9223372036854775808", false)) {
 			case Ok(_):
-				assertTrue(false, "RM-28 INT64_MAX+1 signed should overflow");
+				assertTrue(false, "INT64_MAX+1 signed should overflow");
 			case Err(_):
-				assertTrue(true, "RM-28 INT64_MAX+1 signed rejected");
+				assertTrue(true, "INT64_MAX+1 signed rejected");
 		}
 		switch (BbcWriter.encodeBid128("1")) {
 			case Ok(b):
-				assertTrue(b.length == 16 && b.get(0) == 0x01 && b.get(14) == 0x40 && b.get(15) == 0x30, "RM-28 BID128(1) matches IEEE 754-2008 16B LE vector");
+				assertTrue(b.length == 16 && b.get(0) == 0x01 && b.get(14) == 0x40 && b.get(15) == 0x30, "BID128(1) matches IEEE 754-2008 16B LE vector");
 			case Err(e):
-				assertTrue(false, "RM-28 BID128(1) failed: " + e);
+				assertTrue(false, "BID128(1) failed: " + e);
 		}
 		switch (BbcWriter.encodeBid128("12.34")) {
 			case Ok(b):
-				assertTrue(b.length == 16 && b.get(0) == 0xD2 && b.get(1) == 0x04 && b.get(14) == 0x3C && b.get(15) == 0x30, "RM-28 BID128(12.34) matches IEEE 754-2008 16B LE vector");
+				assertTrue(b.length == 16 && b.get(0) == 0xD2 && b.get(1) == 0x04 && b.get(14) == 0x3C && b.get(15) == 0x30, "BID128(12.34) matches IEEE 754-2008 16B LE vector");
 			case Err(e):
-				assertTrue(false, "RM-28 BID128(12.34) failed: " + e);
+				assertTrue(false, "BID128(12.34) failed: " + e);
 		}
-		var rm28MetaBuf = new haxe.io.BytesBuffer();
-		var rm28Sem = BbcWriter.computeCompilerSemanticsDigest(BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION);
-		var rm28Cfg = BbcWriter.computeTypeVmConfigDigest(BbcWriter.DEFAULT_TVM_MAX_DEPTH, BbcWriter.DEFAULT_TVM_MAX_FUEL, BbcWriter.DEFAULT_TVM_MAX_CACHE, BbcWriter.DEFAULT_TVM_MAX_KEY_LEN);
-		var rm28Over = BbcWriter.writeMetaTrailer(rm28MetaBuf, rm28Sem, rm28Cfg, [{namePoolIdx: 0, irDigest: rm28Sem, isExported: 1, paramCount: 70000}], []);
-		switch (rm28Over) {
+		var metaBuf = new haxe.io.BytesBuffer();
+		var semDigest = BbcWriter.computeCompilerSemanticsDigest(BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION);
+		var cfgDigest = BbcWriter.computeTypeVmConfigDigest(BbcWriter.DEFAULT_TVM_MAX_DEPTH, BbcWriter.DEFAULT_TVM_MAX_FUEL, BbcWriter.DEFAULT_TVM_MAX_CACHE, BbcWriter.DEFAULT_TVM_MAX_KEY_LEN);
+		var metaOverflowRes = BbcWriter.writeMetaTrailer(metaBuf, semDigest, cfgDigest, [{namePoolIdx: 0, irDigest: semDigest, isExported: 1, paramCount: 70000}], []);
+		switch (metaOverflowRes) {
 			case Ok(_):
-				assertTrue(false, "RM-28 paramCount=70000 should fail");
+				assertTrue(false, "paramCount=70000 should fail");
 			case Err(_):
-				assertTrue(true, "RM-28 paramCount=70000 rejected");
+				assertTrue(true, "paramCount=70000 rejected");
 		}
-		// RM-28: 1f32, 1f64, invalid float string emit checks
-		var rm28Src = "pub fn f32One() -> Float32 { return 1f32 }\npub fn f64One() -> Float { return 1f64 }\n";
-		switch (Lexer.tokenize("rm28.beep", rm28Src)) {
+		// 1f32, 1f64, invalid float string emit checks
+		var floatSrc = "pub fn f32One() -> Float32 { return 1f32 }\npub fn f64One() -> Float { return 1f64 }\n";
+		switch (Lexer.tokenize("float_emit.beep", floatSrc)) {
 			case Err(le):
-				assertTrue(false, "RM-28 1f32/1f64 lex failed: " + le.message);
-			case Ok(rm28Tokens):
-				switch (Parser.parse(rm28Tokens, "rm28.beep")) {
+				assertTrue(false, "1f32/1f64 lex failed: " + le.message);
+			case Ok(floatTokens):
+				switch (Parser.parse(floatTokens, "float_emit.beep")) {
 					case Err(pe):
-						assertTrue(false, "RM-28 1f32/1f64 parse failed: " + pe.message);
-					case Ok(rm28Mod):
-						var rm28Emit = emitModuleViaBir("rm28.beep", rm28Mod, false);
-						assertTrue(rm28Emit != null, "RM-28 1f32/1f64 emit via BIR succeeded");
-						if (rm28Emit != null) {
-							switch (BbcReader.decode(rm28Emit.bytes)) {
+						assertTrue(false, "1f32/1f64 parse failed: " + pe.message);
+					case Ok(floatMod):
+						var floatEmit = emitModuleViaBir("float_emit.beep", floatMod, false);
+						assertTrue(floatEmit != null, "1f32/1f64 emit via BIR succeeded");
+						if (floatEmit != null) {
+							switch (BbcReader.decode(floatEmit.bytes)) {
 								case Ok(dm):
 									var sawF32 = false;
 									var sawF64 = false;
@@ -1575,20 +1575,20 @@ class BbcAssertTest {
 										if (fnNameMatches(fn.name, "f64One") && fn.code.length > off && fn.code.get(off) == BbcWriter.OP_CONST_F64) sawF64 = true;
 										ri = ri + 1;
 									}
-									assertTrue(sawF32, "RM-28 1f32 emits OP_CONST_F32");
-									assertTrue(sawF64, "RM-28 1f64 emits OP_CONST_F64");
+									assertTrue(sawF32, "1f32 emits OP_CONST_F32");
+									assertTrue(sawF64, "1f64 emits OP_CONST_F64");
 								case Err(e):
-									assertTrue(false, "RM-28 1f32/1f64 decode failed: " + e.code + ": " + e.message);
+									assertTrue(false, "1f32/1f64 decode failed: " + e.code + ": " + e.message);
 							}
 						}
-						// RM-28 negative case: invalid float literal string rejected by BIR pipeline
-						var rm28BadDecls = rm28Mod.decls.slice(0, 0);
+						// Negative case: invalid float literal string rejected by BIR pipeline
+						var badFloatDecls = floatMod.decls.slice(0, 0);
 						var di = 0;
-						while (di < rm28Mod.decls.length) {
-							switch (rm28Mod.decls[di]) {
+						while (di < floatMod.decls.length) {
+							switch (floatMod.decls[di]) {
 								case DFn(fd) if (fd.name == "f32One"):
 									var badBody:FnBody = FBlock([SReturn(EFloat("not_a_float", SF32, fd.span), fd.span)]);
-									rm28BadDecls.push(DFn({
+									badFloatDecls.push(DFn({
 										vis: fd.vis,
 										attrs: fd.attrs,
 										effect: fd.effect,
@@ -1607,13 +1607,13 @@ class BbcAssertTest {
 							}
 							di = di + 1;
 						}
-						var rm28BadMod:ModuleDecl = {name: rm28Mod.name, imports: rm28Mod.imports, decls: rm28BadDecls, span: rm28Mod.span};
-						var rm28BadEmit = emitModuleViaBir("rm28_bad.beep", rm28BadMod, false, false);
-						assertTrue(rm28BadEmit == null, "RM-28 invalid f32 float literal rejected by BIR pipeline");
+						var badFloatMod:ModuleDecl = {name: floatMod.name, imports: floatMod.imports, decls: badFloatDecls, span: floatMod.span};
+						var badFloatEmit = emitModuleViaBir("float_emit_bad.beep", badFloatMod, false, false);
+						assertTrue(badFloatEmit == null, "invalid f32 float literal rejected by BIR pipeline");
 				}
 		}
 
-		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 rm25b=" + runRm25bSuite() + "/6 rm29Neg=" + runRm29Suite() + "/7 waveV23=" + runWaveV23Suite() + "/25 failures=" + failures);
+		Console.log("SUMMARY: trywrites=" + trywritePassed + "/48 wu01Pos=" + wu01PosPassed + "/3 wu01Neg=" + wu01NegPassed + "/14 wu20Ops=" + wu20OpsPassed + "/46 wu20Neg=" + wu20NegPassed + "/18 wu23Pos=" + wu23PosPassed + "/17 wu23Neg=" + wu23NegPassed + "/41 castAndFault=" + runCastAndFaultSuite() + "/6 decoderNeg=" + runDecoderNegativeSuite() + "/7 formatValidation=" + runFormatValidationSuite() + "/25 failures=" + failures);
 	}
 
 	@:test("BbcAssertTest")
@@ -1631,7 +1631,7 @@ class BbcAssertTest {
 		}
 	}
 
-	static function buildMinimalRm29Bbc(
+	static function buildMinimalBbc(
 		consts:Array<{kind:Int, data:Bytes}>,
 		fns:Array<{fnIdx:Int, localCount:Int, code:Bytes}>,
 		includeSigFn:Bool,
@@ -1743,7 +1743,7 @@ class BbcAssertTest {
 		return out.getBytes();
 	}
 
-	static function runRm29Suite():Int {
+	static function runDecoderNegativeSuite():Int {
 		var negPassed = 0;
 		// Positive baseline: valid OP_IF_EXPR jumping to instruction boundary + valid OP_CONST_DECIMAL128
 		var goodCode = new BytesBuffer();
@@ -1754,7 +1754,7 @@ class BbcAssertTest {
 		goodCode.addByte(BbcWriter.DEC128_TAG_POOL_STR);
 		BbcWriter.writeU32LE(goodCode, 0);
 		goodCode.addByte(BbcWriter.OP_CONST_UNIT);
-		var goodBbc = buildMinimalRm29Bbc(
+		var goodBbc = buildMinimalBbc(
 			[{kind: BbcWriter.CONST_DECIMAL128, data: Bytes.ofString("123.45e-2")}],
 			[{fnIdx: 0, localCount: 0, code: goodCode.getBytes()}],
 			true,
@@ -1762,10 +1762,10 @@ class BbcAssertTest {
 		);
 		switch (BbcReader.decode(goodBbc)) {
 			case Ok(_):
-				Console.log("RM29 POS OK [valid jump boundary + valid decimal128 literal]");
+				Console.log("DECODER POS OK [valid jump boundary + valid decimal128 literal]");
 			case Err(e):
 				failures++;
-				Console.log("RM29 POS FAIL: " + e.code + " " + e.message);
+				Console.log("DECODER POS FAIL: " + e.code + " " + e.message);
 		}
 
 		// Case 1: jump into operand middle (target = 2 inside OP_IF_EXPR)
@@ -1774,65 +1774,65 @@ class BbcAssertTest {
 		badJump.addByte(BbcWriter.IF_JUMP);
 		BbcWriter.writeU32LE(badJump, 2);
 		badJump.addByte(BbcWriter.OP_CONST_UNIT);
-		var bbc1 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badJump.getBytes()}], true, 0);
-		if (checkDecodeErr(bbc1, "INVALID_JUMP_TARGET", "rm29_01_jump_into_operand_middle")) negPassed = negPassed + 1;
+		var bbc1 = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: badJump.getBytes()}], true, 0);
+		if (checkDecodeErr(bbc1, "INVALID_JUMP_TARGET", "jump_into_operand_middle")) negPassed = negPassed + 1;
 
 		// Case 2: BODY.ConstPool cKind = 99
 		var unitCode = Bytes.alloc(1);
 		unitCode.set(0, BbcWriter.OP_CONST_UNIT);
-		var bbc2 = buildMinimalRm29Bbc(
+		var bbc2 = buildMinimalBbc(
 			[{kind: 99, data: Bytes.ofString("x")}],
 			[{fnIdx: 0, localCount: 0, code: unitCode}],
 			true,
 			0
 		);
-		if (checkDecodeErr(bbc2, "BODY_BAD_CONST_KIND", "rm29_02_bad_const_kind_99")) negPassed = negPassed + 1;
+		if (checkDecodeErr(bbc2, "BODY_BAD_CONST_KIND", "bad_const_kind_99")) negPassed = negPassed + 1;
 
 		// Case 3: duplicate fnIdx
-		var bbc3 = buildMinimalRm29Bbc([], [
+		var bbc3 = buildMinimalBbc([], [
 			{fnIdx: 0, localCount: 0, code: unitCode},
 			{fnIdx: 0, localCount: 0, code: unitCode}
 		], true, 0);
-		if (checkDecodeErr(bbc3, "BODY_DUPLICATE_FN_INDEX", "rm29_03_duplicate_fn_idx")) negPassed = negPassed + 1;
+		if (checkDecodeErr(bbc3, "BODY_DUPLICATE_FN_INDEX", "duplicate_fn_idx")) negPassed = negPassed + 1;
 
 		// Case 4: out-of-bounds OP_LAMBDA fnIdx
 		var badLam = new BytesBuffer();
 		badLam.addByte(BbcWriter.OP_LAMBDA);
 		badLam.addByte(BbcWriter.LAMBDA_CLOSURE);
 		BbcWriter.writeU32LE(badLam, 5);
-		var bbc4 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badLam.getBytes()}], true, 0);
-		if (checkDecodeErr(bbc4, "LAMBDA_FN_INDEX_OOB", "rm29_04_oob_op_lambda")) negPassed = negPassed + 1;
+		var bbc4 = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: badLam.getBytes()}], true, 0);
+		if (checkDecodeErr(bbc4, "LAMBDA_FN_INDEX_OOB", "oob_op_lambda")) negPassed = negPassed + 1;
 
 		// Case 5: out-of-bounds OP_INTERFACE_CALL ifaceIdx
 		var badIc = new BytesBuffer();
 		badIc.addByte(BbcWriter.OP_INTERFACE_CALL);
 		BbcWriter.writeU32LE(badIc, 3);
 		BbcWriter.writeU32LE(badIc, 0);
-		var bbc5 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badIc.getBytes()}], true, 1);
-		if (checkDecodeErr(bbc5, "INTERFACE_CALL_INDEX_OOB", "rm29_05_oob_op_interface_call")) negPassed = negPassed + 1;
+		var bbc5 = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: badIc.getBytes()}], true, 1);
+		if (checkDecodeErr(bbc5, "INTERFACE_CALL_INDEX_OOB", "oob_op_interface_call")) negPassed = negPassed + 1;
 
 		// Case 6: invalid decimal ConstPool literal
 		var badDecCode = new BytesBuffer();
 		badDecCode.addByte(BbcWriter.OP_CONST_DECIMAL128);
 		badDecCode.addByte(BbcWriter.DEC128_TAG_POOL_STR);
 		BbcWriter.writeU32LE(badDecCode, 0);
-		var bbc6 = buildMinimalRm29Bbc(
+		var bbc6 = buildMinimalBbc(
 			[{kind: BbcWriter.CONST_DECIMAL128, data: Bytes.ofString("12.34.56")}],
 			[{fnIdx: 0, localCount: 0, code: badDecCode.getBytes()}],
 			true,
 			0
 		);
-		if (checkDecodeErr(bbc6, "INVALID_DECIMAL_CONST", "rm29_06_invalid_decimal_const")) negPassed = negPassed + 1;
+		if (checkDecodeErr(bbc6, "INVALID_DECIMAL_CONST", "invalid_decimal_const")) negPassed = negPassed + 1;
 
 		// Case 7: missing SIG_FN rejected (no fallback name)
-		var bbc7 = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: unitCode}], false, 0);
-		if (checkDecodeErr(bbc7, "BODY_FN_SIG_MISSING", "rm29_07_missing_sig_fn")) negPassed = negPassed + 1;
+		var bbc7 = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: unitCode}], false, 0);
+		if (checkDecodeErr(bbc7, "BODY_FN_SIG_MISSING", "missing_sig_fn")) negPassed = negPassed + 1;
 
-		assertTrue(negPassed == 7, "RM-29 negative suite passed 7/7 (got " + negPassed + ")");
+		assertTrue(negPassed == 7, "Decoder negative suite passed 7/7 (got " + negPassed + ")");
 		return negPassed;
 	}
 
-	static function runRm25bSuite():Int {
+	static function runCastAndFaultSuite():Int {
 		var ok = 0;
 		// Verify all 64-bit cast kinds decode cleanly and FAULT_THROW is accepted.
 		var castKinds = [
@@ -1848,12 +1848,12 @@ class BbcAssertTest {
 			BbcWriter.writeU32LE(codeBuf, 42);
 			codeBuf.addByte(BbcWriter.OP_CAST_NUMERIC);
 			codeBuf.addByte(castKinds[ci]);
-			var bbc = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: codeBuf.getBytes()}], true, 0);
+			var bbc = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: codeBuf.getBytes()}], true, 0);
 			switch (BbcReader.decode(bbc)) {
 				case Ok(_):
 					ok = ok + 1;
 				case Err(e):
-					assertTrue(false, "rm25b castKind " + castKinds[ci] + " decode failed: " + e.message);
+					assertTrue(false, "castKind " + castKinds[ci] + " decode failed: " + e.message);
 			}
 			ci = ci + 1;
 		}
@@ -1861,26 +1861,26 @@ class BbcAssertTest {
 		var badCastBuf = new BytesBuffer();
 		badCastBuf.addByte(BbcWriter.OP_CAST_NUMERIC);
 		badCastBuf.addByte(BbcWriter.CAST_MAX + 1);
-		var badBbc = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: badCastBuf.getBytes()}], true, 0);
-		if (checkDecodeErr(badBbc, "INVALID_CAST_KIND", "rm25b_cast_max_plus_1")) ok = ok + 1;
+		var badBbc = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: badCastBuf.getBytes()}], true, 0);
+		if (checkDecodeErr(badBbc, "INVALID_CAST_KIND", "cast_max_plus_1")) ok = ok + 1;
 		// Accept FAULT_THROW in OP_FAULT_BOUNDARY
 		var throwBuf = new BytesBuffer();
 		throwBuf.addByte(BbcWriter.OP_CONST_I32);
 		BbcWriter.writeU32LE(throwBuf, 7);
 		throwBuf.addByte(BbcWriter.OP_FAULT_BOUNDARY);
 		throwBuf.addByte(BbcWriter.FAULT_THROW);
-		var throwBbc = buildMinimalRm29Bbc([], [{fnIdx: 0, localCount: 0, code: throwBuf.getBytes()}], true, 0);
+		var throwBbc = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: throwBuf.getBytes()}], true, 0);
 		switch (BbcReader.decode(throwBbc)) {
 			case Ok(_):
 				ok = ok + 1;
 			case Err(e):
-				assertTrue(false, "rm25e FAULT_THROW decode failed: " + e.message);
+				assertTrue(false, "FAULT_THROW decode failed: " + e.message);
 		}
-		assertTrue(ok == 6, "RM-25b/25e suite passed 6/6 (got " + ok + ")");
+		assertTrue(ok == 6, "Cast and fault suite passed 6/6 (got " + ok + ")");
 		return ok;
 	}
 
-	static function buildV23Bbc(
+	static function buildSectionBbc(
 		headerFlags:Int,
 		poolStrings:Array<String>,
 		poolSigs:Array<{kind:Int, nameIdx:Int, detailIdx:Int}>,
@@ -2043,21 +2043,21 @@ class BbcAssertTest {
 				return true;
 			case Err(e):
 				failures++;
-				Console.log("V23 POS FAIL " + label + " -> " + e.code + ": " + e.message);
+				Console.log("FORMAT POS FAIL " + label + " -> " + e.code + ": " + e.message);
 				return false;
 		}
 	}
 
-	static function runWaveV23Suite():Int {
+	static function runFormatValidationSuite():Int {
 		var ok = 0;
 		var unitBuf = new BytesBuffer();
 		unitBuf.addByte(BbcWriter.OP_CONST_UNIT);
 		var unitCode = unitBuf.getBytes();
-		var baseStrings = ["v23_mod", "main", "0", "tbl"];
+		var baseStrings = ["format_mod", "main", "0", "tbl"];
 		var baseSigs = [{kind: BbcWriter.SIG_FN, nameIdx: 1, detailIdx: 2}];
 		var baseFns = [{fnIdx: 0, localCount: 0, code: unitCode}];
 
-		// R5-02: DATA duplicate table, digest mismatch, missing table, valid digest
+		// DATA duplicate table, digest mismatch, missing table, valid digest
 		var p1 = Bytes.ofString("hello");
 		var p1Digest = BbcWriter.sha256Prefix16Bytes([p1]);
 		var goodData = buildDataSection([{name: "tbl", kind: 4, declOrder: 0, payload: p1}]);
@@ -2066,95 +2066,95 @@ class BbcAssertTest {
 			{name: "tbl", kind: 4, declOrder: 1, payload: p1}
 		]);
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [dupData]),
-			"DATA_DUPLICATE_TABLE", "v23_r502_dup_table"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [dupData]),
+			"DATA_DUPLICATE_TABLE", "data_dup_table"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: Bytes.alloc(BbcWriter.DIGEST_BYTES)}], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [goodData]),
-			"DATA_DIGEST_MISMATCH", "v23_r502_digest_mismatch"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: Bytes.alloc(BbcWriter.DIGEST_BYTES)}], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [goodData]),
+			"DATA_DIGEST_MISMATCH", "data_digest_mismatch"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: p1Digest}], baseFns, [], [], []),
-			"DATA_DIGEST_MISSING_TABLE", "v23_r502_missing_table"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: p1Digest}], baseFns, [], [], []),
+			"DATA_DIGEST_MISSING_TABLE", "data_missing_table"
 		)) ok = ok + 1;
 		if (checkDecodeOk(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: p1Digest}], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [goodData]),
-			"v23_r502_valid_digest"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [{namePoolIdx: 3, digest: p1Digest}], baseFns, [BbcWriter.SEC_DATA], [BbcWriter.SEC_FLAG_OPTIONAL], [goodData]),
+			"data_valid_digest"
 		)) ok = ok + 1;
 
-		// R5-03: FLAG_HAS_DEBUG_SMAP vs SEC_SMAP consistency
+		// FLAG_HAS_DEBUG_SMAP vs SEC_SMAP consistency
 		var goodSmap = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_DECL, itemIdx: 0, line: 1, col: 1}]);
 		if (checkDecodeErr(
-			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [], [], []),
-			"SMAP_FLAG_MISMATCH", "v23_r503_flag_without_smap"
+			buildSectionBbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [], [], []),
+			"SMAP_FLAG_MISMATCH", "smap_flag_without_smap"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [goodSmap]),
-			"SMAP_FLAG_MISMATCH", "v23_r503_smap_without_flag"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [goodSmap]),
+			"SMAP_FLAG_MISMATCH", "smap_without_flag"
 		)) ok = ok + 1;
 		if (checkDecodeOk(
-			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [goodSmap]),
-			"v23_r503_valid_smap"
+			buildSectionBbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [goodSmap]),
+			"smap_valid_smap"
 		)) ok = ok + 1;
 
-		// R5-04: SMAP 13-byte entry validation
+		// SMAP 13-byte entry validation
 		var badSmapKind = buildSmapSection("m.beep", [{kind: 9, itemIdx: 0, line: 1, col: 1}]);
 		var badSmapItem = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_STMT, itemIdx: 0x80000000, line: 1, col: 1}]);
 		var badSmapLine = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_DECL, itemIdx: 0, line: 0, col: 1}]);
 		var badSmapCol = buildSmapSection("m.beep", [{kind: BbcWriter.SMAP_DECL, itemIdx: 0, line: 1, col: 0}]);
 		if (checkDecodeErr(
-			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapKind]),
-			"SMAP_INVALID_ENTRY", "v23_r504_bad_kind"
+			buildSectionBbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapKind]),
+			"SMAP_INVALID_ENTRY", "smap_bad_kind"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapItem]),
-			"SMAP_INVALID_ENTRY", "v23_r504_bad_item_bit31"
+			buildSectionBbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapItem]),
+			"SMAP_INVALID_ENTRY", "smap_bad_item_bit31"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapLine]),
-			"SMAP_INVALID_ENTRY", "v23_r504_bad_line"
+			buildSectionBbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapLine]),
+			"SMAP_INVALID_ENTRY", "smap_bad_line"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapCol]),
-			"SMAP_INVALID_ENTRY", "v23_r504_bad_col"
+			buildSectionBbc(BbcWriter.FLAG_HAS_DEBUG_SMAP, baseStrings, baseSigs, [], [], baseFns, [BbcWriter.SEC_SMAP], [BbcWriter.SEC_FLAG_OPTIONAL], [badSmapCol]),
+			"SMAP_INVALID_ENTRY", "smap_bad_col"
 		)) ok = ok + 1;
 
-		// R5-05: POOL.sigDescs.kind & META.decls kind/capFlags/isPub
+		// POOL.sigDescs.kind & META.decls kind/capFlags/isPub
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, [{kind: 0, nameIdx: 1, detailIdx: 2}], [], [], baseFns, [], [], []),
-			"POOL_INVALID_SIG_KIND", "v23_r505_bad_sig_kind"
+			buildSectionBbc(0, baseStrings, [{kind: 0, nameIdx: 1, detailIdx: 2}], [], [], baseFns, [], [], []),
+			"POOL_INVALID_SIG_KIND", "meta_bad_sig_kind"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: 22, namePoolIdx: 1, capFlags: 0, isPub: 1}], [], baseFns, [], [], []),
-			"META_INVALID_DECL_KIND", "v23_r505_bad_decl_kind"
+			buildSectionBbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: 22, namePoolIdx: 1, capFlags: 0, isPub: 1}], [], baseFns, [], [], []),
+			"META_INVALID_DECL_KIND", "meta_bad_decl_kind"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: 0x0040, isPub: 1}], [], baseFns, [], [], []),
-			"META_RESERVED_CAP_FLAG", "v23_r505_bad_cap_flag"
+			buildSectionBbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: 0x0040, isPub: 1}], [], baseFns, [], [], []),
+			"META_RESERVED_CAP_FLAG", "meta_bad_cap_flag"
 		)) ok = ok + 1;
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: 0, isPub: 2}], [], baseFns, [], [], []),
-			"META_INVALID_IS_PUB", "v23_r505_bad_is_pub"
+			buildSectionBbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: 0, isPub: 2}], [], baseFns, [], [], []),
+			"META_INVALID_IS_PUB", "meta_bad_is_pub"
 		)) ok = ok + 1;
 		if (checkDecodeOk(
-			buildV23Bbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: BbcWriter.CAP_ASYNC, isPub: 1}], [], baseFns, [], [], []),
-			"v23_r505_cap_async_valid"
+			buildSectionBbc(0, baseStrings, baseSigs, [{declOrder: 0, declKind: BbcWriter.DK_FN, namePoolIdx: 1, capFlags: BbcWriter.CAP_ASYNC, isPub: 1}], [], baseFns, [], [], []),
+			"meta_cap_async_valid"
 		)) ok = ok + 1;
 
-		// R5-06: OP_FAULT_BOUNDARY balance
+		// OP_FAULT_BOUNDARY balance
 		var fExit = new BytesBuffer();
 		fExit.addByte(BbcWriter.OP_FAULT_BOUNDARY);
 		fExit.addByte(BbcWriter.FAULT_EXIT);
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fExit.getBytes()}], [], [], []),
-			"UNBALANCED_FAULT_BOUNDARY", "v23_r506_extra_exit"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fExit.getBytes()}], [], [], []),
+			"UNBALANCED_FAULT_BOUNDARY", "fault_extra_exit"
 		)) ok = ok + 1;
 		var fEnter = new BytesBuffer();
 		fEnter.addByte(BbcWriter.OP_FAULT_BOUNDARY);
 		fEnter.addByte(BbcWriter.FAULT_ENTER);
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fEnter.getBytes()}], [], [], []),
-			"UNBALANCED_FAULT_BOUNDARY", "v23_r506_unclosed_enter"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fEnter.getBytes()}], [], [], []),
+			"UNBALANCED_FAULT_BOUNDARY", "fault_unclosed_enter"
 		)) ok = ok + 1;
 		var fBal = new BytesBuffer();
 		fBal.addByte(BbcWriter.OP_FAULT_BOUNDARY);
@@ -2162,21 +2162,21 @@ class BbcAssertTest {
 		fBal.addByte(BbcWriter.OP_FAULT_BOUNDARY);
 		fBal.addByte(BbcWriter.FAULT_EXIT);
 		if (checkDecodeOk(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fBal.getBytes()}], [], [], []),
-			"v23_r506_balanced"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: fBal.getBytes()}], [], [], []),
+			"fault_balanced"
 		)) ok = ok + 1;
 
-		// R5-09: unknown sectionId in reserved range < 0x0100 vs >= 0x0100
+		// Unknown sectionId in reserved range < 0x0100 vs >= 0x0100
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [0x00FF], [BbcWriter.SEC_FLAG_OPTIONAL], [Bytes.alloc(4)]),
-			"UNKNOWN_RESERVED_SECTION_ID", "v23_r509_reserved_sec_id"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], baseFns, [0x00FF], [BbcWriter.SEC_FLAG_OPTIONAL], [Bytes.alloc(4)]),
+			"UNKNOWN_RESERVED_SECTION_ID", "sec_id_reserved"
 		)) ok = ok + 1;
 		if (checkDecodeOk(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], baseFns, [0x0100], [BbcWriter.SEC_FLAG_OPTIONAL], [Bytes.alloc(4)]),
-			"v23_r509_custom_optional_sec_id"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], baseFns, [0x0100], [BbcWriter.SEC_FLAG_OPTIONAL], [Bytes.alloc(4)]),
+			"sec_id_custom_optional"
 		)) ok = ok + 1;
 
-		// R5-10: BID128 biasedExp >= 12288 rejected
+		// BID128 biasedExp >= 12288 rejected
 		var badBid = Bytes.alloc(16);
 		badBid.set(14, 0x00);
 		badBid.set(15, 0x60); // biasedExp = 0x60 << 7 = 12288
@@ -2185,19 +2185,19 @@ class BbcAssertTest {
 		bidCode.addByte(BbcWriter.DEC128_TAG_BID128);
 		bidCode.add(badBid);
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: bidCode.getBytes()}], [], [], []),
-			"INVALID_DECIMAL_CONST", "v23_r510_bid128_exp_12288"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: bidCode.getBytes()}], [], [], []),
+			"INVALID_DECIMAL_CONST", "bid128_exp_12288"
 		)) ok = ok + 1;
 
-		// R5-11: OP_CALL CALL_DIRECT / CALL_TAIL out-of-range fnIdx
+		// OP_CALL CALL_DIRECT / CALL_TAIL out-of-range fnIdx
 		var badCall = new BytesBuffer();
 		badCall.addByte(BbcWriter.OP_CALL);
 		badCall.addByte(BbcWriter.CALL_DIRECT);
 		BbcWriter.writeU32LE(badCall, 1);
 		BbcWriter.writeU32LE(badCall, 0);
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badCall.getBytes()}], [], [], []),
-			"CALL_FN_INDEX_OUT_OF_RANGE", "v23_r511_call_direct_oob"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badCall.getBytes()}], [], [], []),
+			"CALL_FN_INDEX_OUT_OF_RANGE", "call_direct_oob"
 		)) ok = ok + 1;
 		var badTail = new BytesBuffer();
 		badTail.addByte(BbcWriter.OP_CALL);
@@ -2205,22 +2205,22 @@ class BbcAssertTest {
 		BbcWriter.writeU32LE(badTail, 5);
 		BbcWriter.writeU32LE(badTail, 0);
 		if (checkDecodeErr(
-			buildV23Bbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badTail.getBytes()}], [], [], []),
-			"CALL_FN_INDEX_OUT_OF_RANGE", "v23_r511_call_tail_oob"
+			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badTail.getBytes()}], [], [], []),
+			"CALL_FN_INDEX_OUT_OF_RANGE", "call_tail_oob"
 		)) ok = ok + 1;
 
-		// V2-14: BbcWriter.writeMetaTrailer rejects bad digest length
+		// BbcWriter.writeMetaTrailer rejects bad digest length
 		var mtBuf = new BytesBuffer();
 		var mtRes = BbcWriter.writeMetaTrailer(mtBuf, Bytes.alloc(15), Bytes.alloc(16), [], []);
 		switch (mtRes) {
 			case Err(msg):
 				if (msg.indexOf("META_DIGEST_LENGTH_MISMATCH") >= 0) ok = ok + 1;
-				else assertTrue(false, "v214 unexpected err: " + msg);
+				else assertTrue(false, "writeMetaTrailer unexpected err: " + msg);
 			case Ok(_):
-				assertTrue(false, "v214 writeMetaTrailer accepted 15-byte digest");
+				assertTrue(false, "writeMetaTrailer accepted 15-byte digest");
 		}
 
-		assertTrue(ok == 25, "Wave V2-3 suite passed 25/25 (got " + ok + ")");
+		assertTrue(ok == 25, "Format validation suite passed 25/25 (got " + ok + ")");
 		return ok;
 	}
 }

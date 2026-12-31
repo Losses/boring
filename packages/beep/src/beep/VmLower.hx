@@ -789,7 +789,7 @@ class VmLower {
 				var packed = readI32LE(code, pc);
 				var variantIdx = packed & 0xFFFF;
 				var argCount = (packed >>> 16) & 0xFFFF;
-				if (variantIdx > VmExecAgg2.MAX_VALID_ENUM_TAG) {
+				if (variantIdx > VmExecEnumTupleMap.MAX_VALID_ENUM_TAG) {
 					return Err(makeErr(
 						LOWER_INVALID_ENUM_TAG,
 						"enum_new invalid variant tag: " + variantIdx,
@@ -798,7 +798,7 @@ class VmLower {
 						op
 					));
 				}
-				if (argCount > VmExecAgg2.MAX_ENUM_ARGS) {
+				if (argCount > VmExecEnumTupleMap.MAX_ENUM_ARGS) {
 					return Err(makeErr(
 						LOWER_INVALID_COUNT,
 						"enum_new argCount out of bounds: " + argCount,

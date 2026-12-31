@@ -108,8 +108,7 @@ jobs:
             echo "Haxe --no-output summary: pass=$pass fail=$fail"
             test "$fail" -eq 0
           '
-      # R10-01 (tracked in remediation-plan-v2): keep continue-on-error until
-      # 23-enum-dropdown Rust/Dart root causes are fixed; remove in V2-65.
+      # Keep continue-on-error until 23-enum-dropdown Rust/Dart root causes are fixed.
       - name: Beep trywrites batch verification (batch1 and batch2)
         continue-on-error: true
         run: nix develop -c bash -c 'bash tools/brbr-verify/verify-beep-trywrites-batch1.sh && bash tools/brbr-verify/verify-beep-trywrites-batch2.sh'
@@ -1039,7 +1038,7 @@ jobs:
           env -u ANDROID_SDK_ROOT nix develop --override-input boring "path:$GITHUB_WORKSPACE" -c bash "$RUNNER_TEMP/consumer-compile.sh"
 
   real-bir-bbc-gate:
-    name: real BIR -> BBC -> BeepVM gate (RM-52)
+    name: real BIR -> BBC -> BeepVM gate
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
