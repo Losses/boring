@@ -208,7 +208,7 @@ class KotlinPrinterDecl {
 		};
 	}
 
-	static function printStructDecl(w:SourceWriter, s:TStructDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, isDataClass:Bool):Void {
+	static function printStructDecl(w:SourceWriter, s:TStructDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, isDataClass:Bool, ?overrideOrdinal:Null<Int>):Void {
 		var vis = s.visibility == TVPrivate ? "internal" : printVisibility(s.visibility);
 		var mods:Array<String> = [];
 		if (vis.length > 0) {
@@ -246,14 +246,14 @@ class KotlinPrinterDecl {
 							var dStr = formatDefaultExpr(p.defaultExpr, fTyStr);
 							if (dStr != null) {
 								" = " + dStr;
-							} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
+							} else if (isNullableTopLevelType(fTyStr)) {
 								" = null";
 							} else if (p.isOptional) {
 								defaultInitForNonNull(fTyStr);
 							} else {
 								"";
 							}
-						} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
+						} else if (isNullableTopLevelType(fTyStr)) {
 							" = null";
 						} else if (p.isOptional) {
 							defaultInitForNonNull(fTyStr);
@@ -275,7 +275,7 @@ class KotlinPrinterDecl {
 					var fTyStr = KotlinPrinterType.printType(f.ty);
 					var fInit = if (f.init != null) {
 						" = " + printFieldInit(fTyStr, f.init);
-					} else if (fTyStr.length > 0 && fTyStr.charCodeAt(fTyStr.length - 1) == 63) {
+					} else if (isNullableTopLevelType(fTyStr)) {
 						" = null";
 					} else {
 						"";
@@ -353,12 +353,17 @@ class KotlinPrinterDecl {
 		}
 		var effectiveCtorBody = filteredCtorBody != null ? filteredCtorBody : (s.ctor != null ? s.ctor.body : null);
 		var hasCtorBody = effectiveCtorBody != null && effectiveCtorBody.length > 0;
-		var hasBody = bodyFields.length > 0 || hasCtorBody || s.methods.length > 0 || s.statics.length > 0 || s.staticMethods.length > 0;
+		var hasBody = overrideOrdinal != null || bodyFields.length > 0 || hasCtorBody || s.methods.length > 0 || s.statics.length > 0 || s.staticMethods.length > 0;
 		if (!hasBody) {
 			w.writeln(header);
 			return;
 		}
 		w.writeln(header + " {");
+		if (overrideOrdinal != null) {
+			w.withIndent(function() {
+				w.writeln("override val ordinal: Int get() = " + Std.string(overrideOrdinal));
+			});
+		}
 		var renameCauseField = false;
 		if (s.superType != null) {
 			var stName = KotlinPrinterType.printType(s.superType);
@@ -1174,6 +1179,26 @@ class KotlinPrinterDecl {
 		w.writeln("}");
 	}
 
+	static function isNullableTopLevelType(tyStr:String):Bool {
+		if (tyStr.length == 0 || tyStr.charCodeAt(tyStr.length - 1) != 63) {
+			return false;
+		}
+		var depth = 0;
+		var i = 0;
+		while (i < tyStr.length - 1) {
+			var ch = tyStr.charCodeAt(i);
+			if (ch == 40 || ch == 60) {
+				depth = depth + 1;
+			} else if (ch == 41 || ch == 62) {
+				depth = depth - 1;
+			} else if (depth == 0 && ch == 45 && i + 1 < tyStr.length && tyStr.charCodeAt(i + 1) == 62) {
+				return false;
+			}
+			i = i + 1;
+		}
+		return true;
+	}
+
 	static function defaultInitForNonNull(tyStr:String):String {
 		return switch (tyStr) {
 			case "Int": " = 0";
@@ -1404,22 +1429,31 @@ class KotlinPrinterDecl {
 							case _:
 						}
 					}
+					var usePerVariantOrdinal = variantEntries.length >= 16;
+					var variantOrdinalMap:Map<String, Int> = new Map();
+					if (usePerVariantOrdinal) {
+						for (ve in variantEntries) {
+							variantOrdinalMap.set(ve.vName, ve.index);
+						}
+					}
 					if (variantEntries.length > 0) {
 						w.writeln("val ordinal: Int");
-						w.withIndent(function() {
-							w.writeln("get() = when (this) {");
+						if (!usePerVariantOrdinal) {
 							w.withIndent(function() {
-								for (ve in variantEntries) {
-									if (ve.isObject) {
-										w.writeln(ve.vName + " -> " + Std.string(ve.index));
-									} else {
-										var tpStar = ve.typeParamCount > 0 ? "<" + repeatStar(ve.typeParamCount) + ">" : "";
-										w.writeln("is " + ve.vName + tpStar + " -> " + Std.string(ve.index));
+								w.writeln("get() = when (this) {");
+								w.withIndent(function() {
+									for (ve in variantEntries) {
+										if (ve.isObject) {
+											w.writeln(ve.vName + " -> " + Std.string(ve.index));
+										} else {
+											var tpStar = ve.typeParamCount > 0 ? "<" + repeatStar(ve.typeParamCount) + ">" : "";
+											w.writeln("is " + ve.vName + tpStar + " -> " + Std.string(ve.index));
+										}
 									}
-								}
+								});
+								w.writeln("}");
 							});
-							w.writeln("}");
-						});
+						}
 					}
 					for (m in members) {
 						switch (m) {
@@ -1451,7 +1485,13 @@ class KotlinPrinterDecl {
 									supers.push(printed);
 								}
 								var superStr = supers.length > 0 ? " : " + supers.join(", ") : "";
-								w.writeln("data object " + s.name + superStr);
+								if (usePerVariantOrdinal && variantOrdinalMap.exists(s.name)) {
+									w.writeln("data object " + s.name + superStr + " { override val ordinal: Int get() = " + Std.string(variantOrdinalMap.get(s.name)) + " }");
+								} else {
+									w.writeln("data object " + s.name + superStr);
+								}
+							case DClass(s) if (usePerVariantOrdinal && variantOrdinalMap.exists(s.name)):
+								printStructDecl(w, s, s.isDataClass, variantOrdinalMap.get(s.name));
 							case _:
 								printDecl(w, m);
 						}

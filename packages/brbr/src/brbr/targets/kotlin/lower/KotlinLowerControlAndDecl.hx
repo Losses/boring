@@ -934,6 +934,28 @@ class KotlinLowerControlAndDecl {
 		ctx:KotlinLowerCtx
 	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var loweredCond = ctx.lowerExpr(cond);
+		var condIsNullableBool = switch (loweredCond.ty) {
+			case TTyNullable(TTyScalar(TSBool)): true;
+			case _:
+				switch (cond.kind) {
+					case EField(recv, fname, _):
+						var fields = KotlinLowerExpr.resolveAnonFieldsForIrType(recv.ty, ctx.view);
+						var opt = false;
+						if (fields != null) {
+							for (fld in fields) {
+								if (fld.name == fname && (fld.isOptional || isNullableIrType(fld.ty))) {
+									opt = true;
+									break;
+								}
+							}
+						}
+						opt;
+					case _: false;
+				}
+		};
+		if (condIsNullableBool) {
+			loweredCond = CoreAst.mkExpr(EBinary(TBEq, loweredCond, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), cond.span)), CoreAst.boolType(), cond.span);
+		}
 		var thenStmts = lowerBlockStmts(thenBranch, ctx);
 		var elseStmts:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = elseBranch != null
 			? lowerBlockStmts(elseBranch, ctx)
@@ -957,7 +979,7 @@ class KotlinLowerControlAndDecl {
 				switch (cond.kind) {
 					case ECall(callee, args) if (args.length == 0):
 						switch (callee.kind) {
-							case EField(iterableExpr, "iterator", false):
+							case EField(iterableExpr, fieldName, false) if (fieldName == "iterator" || fieldName == "keys" || fieldName == "values"):
 								switch (body.kind) {
 									case EBlock(stmts) if (stmts.length >= 1):
 										switch (stmts[0].kind) {
@@ -973,9 +995,12 @@ class KotlinLowerControlAndDecl {
 													}
 													si = si + 1;
 												}
+												var iterTarget = (fieldName == "iterator")
+													? ctx.lowerExpr(iterableExpr)
+													: ctx.lowerExpr(cond);
 												return SForIter(
 													KotlinNameEscape.escape(iterVar.name),
-													ctx.lowerExpr(iterableExpr),
+													iterTarget,
 													loopBody,
 													span
 												);
@@ -1092,20 +1117,84 @@ class KotlinLowerControlAndDecl {
 			: null;
 		var isSealed = isSealedEnumSubject(subject.ty, ctx);
 		var enumLocalName = extractEnumLocalName(subject.ty);
+		var subjectIsNullable = isNullableIrType(subject.ty);
+		var enumInner = KotlinLowerExpr.unwrapEnumIndexInner(subject);
+		var enumFull = enumInner != null ? KotlinLowerExpr.extractEnumFullNameFromIr(enumInner.ty) : null;
+		var enumDecl = (enumFull != null && ctx.view != null) ? ctx.view.getEnum(enumFull) : null;
 		var arms = new Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		var ci = 0;
 		while (ci < cases.length) {
 			var c = cases[ci];
-			var pat = if (isSealed) {
-				lowerSealedSwitchPatterns(enumLocalName, c.values, ctx);
-			} else {
-				lowerCoreSwitchPatterns(c.values, ctx);
-			};
-			arms.push({
-				pattern: pat,
-				guard: null,
-				body: lowerBlockStmts(c.body, ctx)
-			});
+			var hasWildcardNull = false;
+			var nonWildcardValues = new Array<IrExpr>();
+			var vi = 0;
+			while (vi < c.values.length) {
+				var v = c.values[vi];
+				var isWildcardNull = switch (v.kind) {
+					case EConst(ICNull): !subjectIsNullable;
+					case _: false;
+				};
+				if (isWildcardNull) {
+					hasWildcardNull = true;
+				} else {
+					nonWildcardValues.push(v);
+				}
+				vi = vi + 1;
+			}
+			var vals = hasWildcardNull ? nonWildcardValues : c.values;
+			if (hasWildcardNull && loweredDefault == null) {
+				loweredDefault = lowerBlockStmts(c.body, ctx);
+			}
+			if (vals.length > 0 || !hasWildcardNull) {
+				var splitDone = false;
+				if (vals.length > 1 && enumDecl != null) {
+					var caseCtorNames = new Array<String>();
+					var cvi = 0;
+					while (cvi < vals.length) {
+						var cIdx = KotlinLowerExpr.extractEnumIndexInt(vals[cvi]);
+						var cCtor = cIdx != null ? KotlinLowerExpr.findEnumCtorByIndex(enumDecl, cIdx) : null;
+						if (cCtor != null) {
+							caseCtorNames.push(cCtor.name);
+						}
+						cvi = cvi + 1;
+					}
+					if (caseCtorNames.length > 1 && KotlinLowerExpr.exprUsesEnumParamCtors(c.body, enumDecl.fullName, caseCtorNames)) {
+						var svi = 0;
+						while (svi < vals.length) {
+							var sv = vals[svi];
+							var sIdx = KotlinLowerExpr.extractEnumIndexInt(sv);
+							var sCtor = sIdx != null ? KotlinLowerExpr.findEnumCtorByIndex(enumDecl, sIdx) : null;
+							var armBody = (sCtor != null && sCtor.args.length > 0)
+								? KotlinLowerExpr.rewriteEnumParamCtorInExpr(c.body, enumDecl.fullName, caseCtorNames, sCtor.name, enumDecl)
+								: c.body;
+							var sPat = if (isSealed) {
+								lowerSealedSwitchPatterns(enumLocalName, [sv], ctx);
+							} else {
+								lowerCoreSwitchPatterns([sv], ctx);
+							};
+							arms.push({
+								pattern: sPat,
+								guard: null,
+								body: lowerBlockStmts(armBody, ctx)
+							});
+							svi = svi + 1;
+						}
+						splitDone = true;
+					}
+				}
+				if (!splitDone) {
+					var pat = if (isSealed) {
+						lowerSealedSwitchPatterns(enumLocalName, vals, ctx);
+					} else {
+						lowerCoreSwitchPatterns(vals, ctx);
+					};
+					arms.push({
+						pattern: pat,
+						guard: null,
+						body: lowerBlockStmts(c.body, ctx)
+					});
+				}
+			}
 			ci = ci + 1;
 		}
 		return SSwitch(loweredSubject, arms, loweredDefault, span);
@@ -1529,7 +1618,7 @@ class KotlinLowerControlAndDecl {
 		KotlinLowerExpr.setInoutLocals(nextInout);
 		KotlinLowerExpr.setInoutIds(nextInoutIds);
 		KotlinLowerExpr.setShadowedInoutNames([]);
-		var params = lowerParamsWithNullChecks(func.args, func.body, ctx);
+		var params = lowerParamsWithNullChecks(func.args, func.body, isNullableIrType(func.retTy), ctx);
 		var bodyStmts = func.body != null ? lowerBlockStmts(func.body, ctx) : null;
 		if (bodyStmts != null) {
 			bodyStmts = ensureTailReturn(bodyStmts, func.retTy, retTy);
@@ -1564,6 +1653,7 @@ class KotlinLowerControlAndDecl {
 	static function lowerParamsWithNullChecks(
 		args:Array<IrVar>,
 		body:Null<IrExpr>,
+		retIsNullable:Bool,
 		ctx:KotlinLowerCtx
 	):Array<TParam<KotlinTyExt>> {
 		var out = new Array<TParam<KotlinTyExt>>();
@@ -1575,7 +1665,7 @@ class KotlinLowerControlAndDecl {
 			var isOpt = isNullable || a.isOptional == true;
 			if (a.isInout) {
 				ty = KotlinLowerExpr.inoutSlotType(ty);
-			} else if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name) && !exprPassesVarToNonNullCtorArg(body, a.id, a.name, ctx.view)) {
+			} else if (!isNullable && body != null && !isInterfaceIrType(a.ty, ctx.view) && exprNullChecksVar(body, a.id, a.name) && !exprPassesVarToNonNullCtorArg(body, a.id, a.name, ctx.view) && (retIsNullable || !exprReturnsVarDirectly(body, a.id, a.name))) {
 				ty = CoreAst.nullableType(ty);
 				isOpt = true;
 			}
@@ -2525,6 +2615,37 @@ class KotlinLowerControlAndDecl {
 				false;
 			case EMeta(_, inner):
 				exprNullChecksVar(inner, varId, varName);
+			case _:
+				false;
+		};
+	}
+
+	static function exprReturnsVarDirectly(expr:IrExpr, varId:Int, varName:String):Bool {
+		return switch (expr.kind) {
+			case EReturn(val):
+				val != null && isLocalMatching(val, varId, varName);
+			case EBlock(stmts):
+				var i = 0;
+				while (i < stmts.length) {
+					if (exprReturnsVarDirectly(stmts[i], varId, varName)) return true;
+					i = i + 1;
+				}
+				false;
+			case EIf(_, thenB, elseB):
+				exprReturnsVarDirectly(thenB, varId, varName) || (elseB != null && exprReturnsVarDirectly(elseB, varId, varName));
+			case EWhile(_, body, _):
+				exprReturnsVarDirectly(body, varId, varName);
+			case ERangeFor(_, _, _, body):
+				exprReturnsVarDirectly(body, varId, varName);
+			case ESwitch(_, cases, def, _):
+				var ci = 0;
+				while (ci < cases.length) {
+					if (exprReturnsVarDirectly(cases[ci].body, varId, varName)) return true;
+					ci = ci + 1;
+				}
+				def != null && exprReturnsVarDirectly(def, varId, varName);
+			case EMeta(_, inner):
+				exprReturnsVarDirectly(inner, varId, varName);
 			case _:
 				false;
 		};

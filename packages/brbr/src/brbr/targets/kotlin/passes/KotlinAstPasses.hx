@@ -64,7 +64,341 @@ class KotlinAstPasses {
 
 		var nextId = [0];
 		var rewriteScopes:Array<Array<LocalBinding>> = [[]];
-		return rewriteValStmts(stmts, rewriteScopes, assigned, nextId);
+		var out = rewriteValStmts(stmts, rewriteScopes, assigned, nextId);
+		return rewriteRecursiveLocalLambdas(out, []);
+	}
+
+	static function rewriteRecursiveLocalLambdas(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		outerRefs:Array<{name:String, fnTy:TType<KotlinTyExt>}>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		var activeSelfRefs = outerRefs.copy();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, ty, _, init, span) if (init != null):
+					var isSelfRec = switch (init.kind) {
+						case ELambda(params, _, body):
+							var shadowed = false;
+							for (p in params) {
+								if (p.name == name) shadowed = true;
+							}
+							!shadowed && lambdaBodyMentionsName(body, name);
+						case _:
+							false;
+					};
+					var baseInit = rewriteSelfRefsInExpr(init, activeSelfRefs);
+					if (isSelfRec) {
+						var fnTy = ty != null ? ty : baseInit.ty;
+						var nullableTy:TType<KotlinTyExt> = TTyNullable(fnTy);
+						var selfPair = [{name: name, fnTy: fnTy}];
+						var rewrittenInit = rewriteSelfRefsInExpr(baseInit, selfPair);
+						if (activeSelfRefs.length > 0) {
+							var merged = new Array<{name:String, fnTy:TType<KotlinTyExt>}>();
+							for (a in activeSelfRefs) {
+								if (a.name != name) merged.push(a);
+							}
+							merged.push({name: name, fnTy: fnTy});
+							rewrittenInit = rewriteSelfRefsInExpr(baseInit, merged);
+						}
+						out.push(SLocal(name, nullableTy, TMVar, CoreAst.mkExpr(ELit(TLNull), nullableTy, span), span));
+						out.push(SAssign(CoreAst.mkExpr(EIdent(name), nullableTy, span), null, rewrittenInit, span));
+						var nextActive = new Array<{name:String, fnTy:TType<KotlinTyExt>}>();
+						for (a in activeSelfRefs) {
+							if (a.name != name) nextActive.push(a);
+						}
+						nextActive.push({name: name, fnTy: fnTy});
+						activeSelfRefs = nextActive;
+					} else {
+						var nextActive2 = new Array<{name:String, fnTy:TType<KotlinTyExt>}>();
+						for (a in activeSelfRefs) {
+							if (a.name != name) nextActive2.push(a);
+						}
+						activeSelfRefs = nextActive2;
+						out.push(rewriteRecursiveInStmt(s, activeSelfRefs, baseInit));
+					}
+				case _:
+					out.push(rewriteRecursiveInStmt(s, activeSelfRefs, null));
+			}
+		}
+		return out;
+	}
+
+	static function rewriteRecursiveInStmt(
+		s:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		refs:Array<{name:String, fnTy:TType<KotlinTyExt>}>,
+		overrideLocalInit:Null<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		inline function rwE(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+			return rewriteSelfRefsInExpr(e, refs);
+		}
+		return switch (s) {
+			case SLocal(name, ty, mut, init, span):
+				var nextInit = overrideLocalInit != null ? overrideLocalInit : (init != null ? rwE(init) : null);
+				SLocal(name, ty, mut, nextInit, span);
+			case SAssign(target, op, value, span):
+				SAssign(rwE(target), op, rwE(value), span);
+			case SExpr(expr, span):
+				SExpr(rwE(expr), span);
+			case SIf(cond, thenB, elseB, span):
+				SIf(rwE(cond), rewriteRecursiveLocalLambdas(thenB, refs), elseB != null ? rewriteRecursiveLocalLambdas(elseB, refs) : null, span);
+			case SWhile(cond, body, span):
+				SWhile(rwE(cond), rewriteRecursiveLocalLambdas(body, refs), span);
+			case SDoWhile(body, cond, span):
+				SDoWhile(rewriteRecursiveLocalLambdas(body, refs), rwE(cond), span);
+			case SForIter(itemName, iter, body, span):
+				SForIter(itemName, rwE(iter), rewriteRecursiveLocalLambdas(body, refs), span);
+			case SForRange(itemName, start, end, inclusive, body, span):
+				SForRange(itemName, rwE(start), rwE(end), inclusive, rewriteRecursiveLocalLambdas(body, refs), span);
+			case SSwitch(subject, arms, defaultArm, span):
+				var nextArms = new Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+				for (a in arms) {
+					nextArms.push({
+						pattern: a.pattern,
+						guard: a.guard != null ? rwE(a.guard) : null,
+						body: rewriteRecursiveLocalLambdas(a.body, refs)
+					});
+				}
+				SSwitch(rwE(subject), nextArms, defaultArm != null ? rewriteRecursiveLocalLambdas(defaultArm, refs) : null, span);
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
+				STryCatch(
+					rewriteRecursiveLocalLambdas(tryBody, refs),
+					errName,
+					catchType,
+					rewriteRecursiveLocalLambdas(catchBody, refs),
+					finallyBody != null ? rewriteRecursiveLocalLambdas(finallyBody, refs) : null,
+					span
+				);
+			case SReturn(value, span):
+				SReturn(value != null ? rwE(value) : null, span);
+			case SThrow(value, span):
+				SThrow(rwE(value), span);
+			case SBlock(stmts, span):
+				SBlock(rewriteRecursiveLocalLambdas(stmts, refs), span);
+			case SExt(KSSmartCastGuard(localName, targetType, body)):
+				SExt(KSSmartCastGuard(localName, targetType, rewriteRecursiveLocalLambdas(body, refs)));
+			case _:
+				s;
+		};
+	}
+
+	static function lambdaBodyMentionsName(
+		body:TLambdaBody<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		name:String
+	):Bool {
+		return switch (body) {
+			case TLBExpr(e): exprMentionsName(e, name);
+			case TLBBlock(stmts): stmtsMentionName(stmts, name);
+		};
+	}
+
+	static function stmtsMentionName(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			if (stmtMentionsName(s, name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtMentionsName(
+		s:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		name:String
+	):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprMentionsName(init, name);
+			case SAssign(t, _, v, _): exprMentionsName(t, name) || exprMentionsName(v, name);
+			case SExpr(e, _): exprMentionsName(e, name);
+			case SIf(c, t, e, _): exprMentionsName(c, name) || stmtsMentionName(t, name) || (e != null && stmtsMentionName(e, name));
+			case SWhile(c, b, _): exprMentionsName(c, name) || stmtsMentionName(b, name);
+			case SDoWhile(b, c, _): stmtsMentionName(b, name) || exprMentionsName(c, name);
+			case SForIter(_, it, b, _): exprMentionsName(it, name) || stmtsMentionName(b, name);
+			case SForRange(_, st, en, _, b, _): exprMentionsName(st, name) || exprMentionsName(en, name) || stmtsMentionName(b, name);
+			case SSwitch(subj, arms, def, _):
+				if (exprMentionsName(subj, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMentionsName(a.guard, name)) return true;
+					if (stmtsMentionName(a.body, name)) return true;
+				}
+				def != null && stmtsMentionName(def, name);
+			case STryCatch(tb, _, _, cb, fb, _):
+				stmtsMentionName(tb, name) || stmtsMentionName(cb, name) || (fb != null && stmtsMentionName(fb, name));
+			case SReturn(v, _): v != null && exprMentionsName(v, name);
+			case SThrow(v, _): exprMentionsName(v, name);
+			case SBlock(ss, _): stmtsMentionName(ss, name);
+			case SExt(KSSmartCastGuard(_, _, b)): stmtsMentionName(b, name);
+			case _: false;
+		};
+	}
+
+	static function exprMentionsName(
+		e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		name:String
+	):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case EIdent(n): n == name;
+			case EField(r, _): exprMentionsName(r, name);
+			case EIndex(r, i): exprMentionsName(r, name) || exprMentionsName(i, name);
+			case ECall(target, args):
+				var tHit = switch (target) {
+					case TCTFreeFunc(n, _): n == name;
+					case TCTMethod(r, _): exprMentionsName(r, name);
+					case TCTStaticMethod(_, _) | TCTNew(_, _): false;
+					case TCTClosure(te): exprMentionsName(te, name);
+				};
+				if (tHit) return true;
+				for (a in args) {
+					if (exprMentionsName(a, name)) return true;
+				}
+				false;
+			case EBinary(_, l, r): exprMentionsName(l, name) || exprMentionsName(r, name);
+			case EUnary(_, inner): exprMentionsName(inner, name);
+			case ECond(c, t, el): exprMentionsName(c, name) || exprMentionsName(t, name) || exprMentionsName(el, name);
+			case ECast(inner, _, _): exprMentionsName(inner, name);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) {
+					if (exprMentionsName(el, name)) return true;
+				}
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) {
+					if (exprMentionsName(f.value, name)) return true;
+				}
+				false;
+			case ELambda(params, _, body):
+				for (p in params) {
+					if (p.name == name) return false;
+				}
+				lambdaBodyMentionsName(body, name);
+			case EBlockExpr(stmts, tail):
+				stmtsMentionName(stmts, name) || exprMentionsName(tail, name);
+			case EExt(ext):
+				switch (ext) {
+					case KESafeCall(r, _): exprMentionsName(r, name);
+					case KEElvis(l, r): exprMentionsName(l, name) || exprMentionsName(r, name);
+					case KENotNull(inner): exprMentionsName(inner, name);
+					case KEIsCheck(inner, _, _): exprMentionsName(inner, name);
+					case KEArrayGet(r, i): exprMentionsName(r, name) || exprMentionsName(i, name);
+					case KEWhenExpr(subj, branches, el):
+						if (subj != null && exprMentionsName(subj, name)) return true;
+						for (b in branches) {
+							if (exprMentionsName(b.value, name)) return true;
+						}
+						el != null && exprMentionsName(el, name);
+					case KELabeledCall(r, _, args):
+						if (r != null && exprMentionsName(r, name)) return true;
+						for (a in args) {
+							if (exprMentionsName(a.value, name)) return true;
+						}
+						false;
+					case KEClassRef(_): false;
+				}
+			case _: false;
+		};
+	}
+
+	static function lookupSelfRef(
+		refs:Array<{name:String, fnTy:TType<KotlinTyExt>}>,
+		name:String
+	):Null<TType<KotlinTyExt>> {
+		for (r in refs) {
+			if (r.name == name) return r.fnTy;
+		}
+		return null;
+	}
+
+	static function rewriteSelfRefsInExpr(
+		e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		refs:Array<{name:String, fnTy:TType<KotlinTyExt>}>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		if (e == null) return e;
+		inline function rw(x:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+			return rewriteSelfRefsInExpr(x, refs);
+		}
+		return switch (e.kind) {
+			case EIdent(n):
+				var fnTy = lookupSelfRef(refs, n);
+				if (fnTy != null) {
+					var nullableTy:TType<KotlinTyExt> = TTyNullable(fnTy);
+					CoreAst.mkExpr(EExt(KENotNull(CoreAst.mkExpr(EIdent(n), nullableTy, e.span))), fnTy, e.span);
+				} else {
+					e;
+				}
+			case EField(r, f):
+				CoreAst.mkExpr(EField(rw(r), f), e.ty, e.span);
+			case EIndex(r, i):
+				CoreAst.mkExpr(EIndex(rw(r), rw(i)), e.ty, e.span);
+			case ECall(target, args):
+				var nextArgs = [for (a in args) rw(a)];
+				var nextTarget:TCallTarget<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = switch (target) {
+					case TCTFreeFunc(n, _):
+						var fnTy = lookupSelfRef(refs, n);
+						if (fnTy != null) {
+							var nullableTy:TType<KotlinTyExt> = TTyNullable(fnTy);
+							TCTClosure(CoreAst.mkExpr(EExt(KENotNull(CoreAst.mkExpr(EIdent(n), nullableTy, e.span))), fnTy, e.span));
+						} else {
+							target;
+						}
+					case TCTMethod(r, m): TCTMethod(rw(r), m);
+					case TCTStaticMethod(_, _) | TCTNew(_, _): target;
+					case TCTClosure(te): TCTClosure(rw(te));
+				};
+				CoreAst.mkExpr(ECall(nextTarget, nextArgs), e.ty, e.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, rw(l), rw(r)), e.ty, e.span);
+			case EUnary(op, inner):
+				CoreAst.mkExpr(EUnary(op, rw(inner)), e.ty, e.span);
+			case ECond(c, t, el):
+				CoreAst.mkExpr(ECond(rw(c), rw(t), rw(el)), e.ty, e.span);
+			case ECast(inner, t, k):
+				CoreAst.mkExpr(ECast(rw(inner), t, k), e.ty, e.span);
+			case EArrayLit(elems):
+				CoreAst.mkExpr(EArrayLit([for (el in elems) rw(el)]), e.ty, e.span);
+			case ETupleLit(elems):
+				CoreAst.mkExpr(ETupleLit([for (el in elems) rw(el)]), e.ty, e.span);
+			case ERecordLit(tn, fields):
+				CoreAst.mkExpr(ERecordLit(tn, [for (f in fields) {name: f.name, value: rw(f.value)}]), e.ty, e.span);
+			case ELambda(params, retTy, body):
+				var filtered = new Array<{name:String, fnTy:TType<KotlinTyExt>}>();
+				for (r in refs) {
+					var shadowed = false;
+					for (p in params) {
+						if (p.name == r.name) shadowed = true;
+					}
+					if (!shadowed) filtered.push(r);
+				}
+				var nextBody = switch (body) {
+					case TLBExpr(be): TLBExpr(rewriteSelfRefsInExpr(be, filtered));
+					case TLBBlock(bs):
+						TLBBlock(rewriteRecursiveLocalLambdas(bs, filtered));
+				};
+				CoreAst.mkExpr(ELambda(params, retTy, nextBody), e.ty, e.span);
+			case EBlockExpr(stmts, tail):
+				CoreAst.mkExpr(EBlockExpr(rewriteRecursiveLocalLambdas(stmts, refs), rw(tail)), e.ty, e.span);
+			case EExt(ext):
+				var nextExt = switch (ext) {
+					case KESafeCall(r, m): KESafeCall(rw(r), m);
+					case KEElvis(l, r): KEElvis(rw(l), rw(r));
+					case KENotNull(inner): KENotNull(rw(inner));
+					case KEIsCheck(inner, t, neg): KEIsCheck(rw(inner), t, neg);
+					case KEArrayGet(r, i): KEArrayGet(rw(r), rw(i));
+					case KEWhenExpr(subj, branches, el):
+						var nSubj = subj != null ? rw(subj) : null;
+						var nBr = [for (b in branches) {cond: b.cond, value: rw(b.value)}];
+						var nEl = el != null ? rw(el) : null;
+						KEWhenExpr(nSubj, nBr, nEl);
+					case KELabeledCall(r, n, args):
+						var nR = r != null ? rw(r) : null;
+						var nArgs = [for (a in args) {label: a.label, value: rw(a.value)}];
+						KELabeledCall(nR, n, nArgs);
+					case KEClassRef(_): ext;
+				};
+				CoreAst.mkExpr(EExt(nextExt), e.ty, e.span);
+			case _:
+				e;
+		};
 	}
 
 	private static function optimizeDecl(
@@ -974,12 +1308,29 @@ class KotlinAstPasses {
 
 	// ---- Pass 2: Redundant KENotNull deduplication ----
 
+	private static function isDoubleFloorOrCeilExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
+	):Bool {
+		return switch (expr.kind) {
+			case ECall(TCTStaticMethod("kotlin.math", "floor" | "ceil"), _): true;
+			case ECond(_, t, e): isDoubleFloorOrCeilExpr(t) && isDoubleFloorOrCeilExpr(e);
+			case _: false;
+		};
+	}
+
 	private static function collapseStmt(
 		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
 	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		return switch (stmt) {
 			case SLocal(name, ty, mutability, init, span):
-				SLocal(name, ty, mutability, init == null ? null : optimizeExpr(init), span);
+				var nextInit = init == null ? null : optimizeExpr(init);
+				var nextTy = switch (ty) {
+					case TTyScalar(TSInt32) if (nextInit != null && isDoubleFloorOrCeilExpr(nextInit)):
+						CoreAst.floatType(64, FRValue);
+					case _:
+						ty;
+				};
+				SLocal(name, nextTy, mutability, nextInit, span);
 			case SAssign(target, op, value, span):
 				SAssign(optimizeExpr(target), op, optimizeExpr(value), span);
 			case SExpr(expr, span):
@@ -1204,11 +1555,17 @@ class KotlinAstPasses {
 			var next = switch (s) {
 				case SLocal(name, ty, mutability, init, span):
 					var nextInit = init == null ? null : stripRedundantNullOps(init, nonNullVars, finalVars, okSmartCast);
+					var nextTy = switch (ty) {
+						case TTyScalar(TSInt32) if (nextInit != null && isDoubleFloorOrCeilExpr(nextInit)):
+							CoreAst.floatType(64, FRValue);
+						case _:
+							ty;
+					};
 					var isFinal = mutability == TMFinal || mutability == TMLet || mutability == TMConst;
 					var initNonNull = nextInit != null && isNonNullableLocalType(nextInit.ty);
 					if (isFinal) finalVars.set(name, true) else finalVars.remove(name);
-					if (isFinal && (isNonNullableLocalType(ty) || initNonNull)) nonNullVars.set(name, true) else nonNullVars.remove(name);
-					SLocal(name, ty, mutability, nextInit, span);
+					if (isFinal && (isNonNullableLocalType(nextTy) || initNonNull)) nonNullVars.set(name, true) else nonNullVars.remove(name);
+					SLocal(name, nextTy, mutability, nextInit, span);
 				case SAssign(target, op, value, span):
 					var nextVal = stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast);
 					SAssign(stripRedundantNullOps(target, nonNullVars, finalVars, okSmartCast), op, nextVal, span);

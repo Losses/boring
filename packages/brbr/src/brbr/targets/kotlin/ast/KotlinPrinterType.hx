@@ -57,6 +57,7 @@ class KotlinPrinterType {
 				}
 			case TTyFn(params, ret):
 				var paramParts:Array<String> = [];
+				var usedParamNames:Array<String> = [];
 				for (p in params) {
 					var pTy = printFnParamType(p.ty);
 					if (p.isOptional) {
@@ -67,7 +68,16 @@ class KotlinPrinterType {
 						};
 					}
 					if (p.name != null && p.name.length > 0) {
-						paramParts.push(KotlinNameEscape.escape(p.name) + ": " + pTy);
+						var escName = KotlinNameEscape.escape(p.name);
+						if (usedParamNames.indexOf(escName) >= 0) {
+							var suffix = 2;
+							while (usedParamNames.indexOf(escName + suffix) >= 0) {
+								suffix = suffix + 1;
+							}
+							escName = escName + suffix;
+						}
+						usedParamNames.push(escName);
+						paramParts.push(escName + ": " + pTy);
 					} else {
 						paramParts.push(pTy);
 					}

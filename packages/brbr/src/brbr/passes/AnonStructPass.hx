@@ -38,7 +38,8 @@ typedef AnonStructCacheEntry = {
 	shapeKey:String,
 	typeId:Int,
 	fullName:String,
-	decl:IrTypedefDecl
+	decl:IrTypedefDecl,
+	isTest:Bool
 }
 
 typedef ModuleOrderEntry = {
@@ -97,6 +98,7 @@ class AnonStructPass {
 	final existingNames:Array<String>;
 	final cache:Array<AnonStructCacheEntry>;
 	final moduleOrders:Array<ModuleOrderEntry>;
+	final testModules:Array<String>;
 	var nextTypeId:Int;
 	var nextNameIndex:Int;
 	var synthesizedCount:Int;
@@ -109,6 +111,7 @@ class AnonStructPass {
 		this.existingNames = [];
 		this.cache = [];
 		this.moduleOrders = [];
+		this.testModules = computeTestModules(program);
 		this.nextTypeId = 1;
 		this.nextNameIndex = 1;
 		this.synthesizedCount = 0;
@@ -119,10 +122,50 @@ class AnonStructPass {
 		seedNamedTypedefs();
 	}
 
+	static function computeTestModules(program:IrProgram):Array<String> {
+		var testRoots:Array<String> = [];
+		var mi = 0;
+		while (mi < program.modules.length) {
+			var mod = program.modules[mi];
+			var isRoot = StringTools.endsWith(mod.name, "TestSupport");
+			if (!isRoot) {
+				var di = 0;
+				while (di < mod.decls.length && !isRoot) {
+					switch (mod.decls[di]) {
+						case IDClass(cls):
+							var si = 0;
+							while (si < cls.statics.length) {
+								if (IrView.hasMeta(cls.statics[si].meta, ":test")) {
+									isRoot = true;
+									break;
+								}
+								si = si + 1;
+							}
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			if (isRoot && testRoots.indexOf(mod.name) < 0) {
+				testRoots.push(mod.name);
+			}
+			mi = mi + 1;
+		}
+		if (testRoots.length == 0) {
+			return [];
+		}
+		return UnitClosure.computeTestUnitModules(program.modules, testRoots, []);
+	}
+
+	function isTestModule(moduleName:String):Bool {
+		return testModules.indexOf(moduleName) >= 0;
+	}
+
 	function seedNamedTypedefs():Void {
 		var mi = 0;
 		while (mi < program.modules.length) {
 			var mod = program.modules[mi];
+			var modIsTest = isTestModule(mod.name);
 			var di = 0;
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
@@ -132,12 +175,13 @@ class AnonStructPass {
 								case TAnon(_, fields):
 									var sorted = sortAnonFields(fields);
 									var key = buildShapeKey(sorted);
-									if (!hasCacheKey(key)) {
+									if (!hasCacheKey(key, modIsTest)) {
 										cache.push({
 											shapeKey: key,
 											typeId: d.typeId,
 											fullName: d.fullName,
-											decl: d
+											decl: d,
+											isTest: modIsTest
 										});
 									}
 								case _:
@@ -151,10 +195,10 @@ class AnonStructPass {
 		}
 	}
 
-	function hasCacheKey(key:String):Bool {
+	function hasCacheKey(key:String, isTest:Bool):Bool {
 		var i = 0;
 		while (i < cache.length) {
-			if (cache[i].shapeKey == key) {
+			if (cache[i].shapeKey == key && cache[i].isTest == isTest) {
 				return true;
 			}
 			i = i + 1;
@@ -197,9 +241,18 @@ class AnonStructPass {
 	}
 
 	function execute():Void {
+		executePass(false);
+		executePass(true);
+	}
+
+	function executePass(wantTest:Bool):Void {
 		var mi = 0;
 		while (mi < program.modules.length) {
 			var mod = program.modules[mi];
+			if (isTestModule(mod.name) != wantTest) {
+				mi = mi + 1;
+				continue;
+			}
 			currentModuleIndex = mi;
 			currentSpan = mod.span;
 			var origLen = mod.decls.length;
@@ -538,16 +591,27 @@ class AnonStructPass {
 		var freeParams:Array<IrTypeParamInfo> = [];
 		for (f in sorted) collectFreeTypeParams(f.ty, freeParams);
 		var key = buildShapeKey(sorted);
+		var curIsTest = isTestModule(program.modules[currentModuleIndex].name);
 		var i = 0;
 		while (i < cache.length) {
-			if (cache[i].shapeKey == key) {
+			if (cache[i].shapeKey == key && !cache[i].isTest) {
 				return cache[i];
 			}
 			i = i + 1;
 		}
+		if (curIsTest) {
+			i = 0;
+			while (i < cache.length) {
+				if (cache[i].shapeKey == key && cache[i].isTest) {
+					return cache[i];
+				}
+				i = i + 1;
+			}
+		}
 
-		var targetModIdx = pickTargetModuleIndex();
+		var targetModIdx = pickTargetModuleIndex(curIsTest);
 		var mod = program.modules[targetModIdx];
+		var targetIsTest = isTestModule(mod.name);
 		var pack = modulePack(mod);
 		var shortName = allocateUniqueName(pack);
 		var fullName = pack.length > 0 ? pack.join(".") + "." + shortName : shortName;
@@ -575,19 +639,22 @@ class AnonStructPass {
 			shapeKey: key,
 			typeId: tid,
 			fullName: fullName,
-			decl: decl
+			decl: decl,
+			isTest: targetIsTest
 		};
 		cache.push(entry);
 		return entry;
 	}
 
-	function pickTargetModuleIndex():Int {
-		if (program.modules[currentModuleIndex].name != "__extern__") {
+	function pickTargetModuleIndex(allowTest:Bool):Int {
+		var curName = program.modules[currentModuleIndex].name;
+		if (curName != "__extern__" && (allowTest || !isTestModule(curName))) {
 			return currentModuleIndex;
 		}
 		var i = 0;
 		while (i < program.modules.length) {
-			if (program.modules[i].name != "__extern__") {
+			var name = program.modules[i].name;
+			if (name != "__extern__" && (allowTest || !isTestModule(name))) {
 				return i;
 			}
 			i = i + 1;

@@ -29,24 +29,18 @@ class KotlinRuntime {
 	}
 
 	public static final BYTES_BUFFER_SOURCE = "class BytesBuffer {
-    private val buffer = mutableListOf<Byte>()
+    private val buffer = java.io.ByteArrayOutputStream()
 
     fun addByte(byte: Int) {
-        buffer.add((byte and 0xFF).toByte())
+        buffer.write(byte and 0xFF)
     }
 
     fun add(bytes: ByteArray) {
-        for (byte in bytes) {
-            buffer.add(byte)
-        }
+        buffer.write(bytes, 0, bytes.size)
     }
 
     fun getBytes(): ByteArray {
-        val bytes = ByteArray(buffer.size)
-        for (i in 0 until buffer.size) {
-            bytes[i] = buffer[i]
-        }
-        return bytes
+        return buffer.toByteArray()
     }
 }
 ";
@@ -715,7 +709,16 @@ object Fs {
         }
         fun encode(s: String): String {
             val digest = make(s.encodeToByteArray())
-            return digest.joinToString(\"\") { \"%02x\".format(it) }
+            val hex = \"0123456789abcdef\"
+            val chars = CharArray(digest.size * 2)
+            var i = 0
+            while (i < digest.size) {
+                val b = digest[i].toInt() and 0xFF
+                chars[i * 2] = hex[b ushr 4]
+                chars[i * 2 + 1] = hex[b and 0x0F]
+                i += 1
+            }
+            return String(chars)
         }
     }
 }

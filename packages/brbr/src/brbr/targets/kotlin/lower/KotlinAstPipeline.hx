@@ -213,7 +213,7 @@ class KotlinAstPipeline {
 		while (i < symbols.length) {
 			var sym = symbols[i];
 			var impLine = "import " + runtimePackage + "." + sym;
-			if (source.indexOf(impLine + "\n") < 0 && hasIdentToken(source, sym)) {
+			if (source.indexOf(impLine + "\n") < 0 && hasIdentToken(source, sym) && source.indexOf("fun " + sym + "(") < 0) {
 				extra.push(impLine);
 			}
 			i = i + 1;
@@ -465,6 +465,9 @@ class KotlinAstPipeline {
 				return;
 			}
 			var fullKey = pkg + "." + symbol;
+			if (view != null && view.getModule(fullKey) != null && view.getClass(fullKey) == null && view.getEnum(fullKey) == null && view.getTypedef(fullKey) == null) {
+				return;
+			}
 			if (importPaths.indexOf(fullKey) < 0) {
 				importPaths.push(fullKey);
 				importSymbols.push(symbol);

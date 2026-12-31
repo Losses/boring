@@ -536,8 +536,13 @@ class KotlinPrinterExpr {
 		var header = "";
 		if (params.length > 0) {
 			var pParts:Array<String> = [];
+			var usedNames:Map<String, Int> = new Map();
 			for (p in params) {
-				pParts.push(p.name + ": " + KotlinPrinterType.printFnParamType(p.ty));
+				var baseName = p.name;
+				var count = usedNames.exists(baseName) ? usedNames.get(baseName) : 0;
+				usedNames.set(baseName, count + 1);
+				var emitName = count == 0 ? baseName : (baseName + Std.string(count + 1));
+				pParts.push(emitName + ": " + KotlinPrinterType.printFnParamType(p.ty));
 			}
 			header = pParts.join(", ") + " -> ";
 		}

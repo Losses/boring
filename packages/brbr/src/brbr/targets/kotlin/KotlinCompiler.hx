@@ -811,7 +811,7 @@ class KotlinCompiler {
 				}
 				if (ktHasVmPlugin) {
 					var ktAdapters = brbr.BeepSessionAdapters.collectAdapters(view != null ? view.program : null);
-					bbKt.push("class BeepVm() { fun loadBbc(raw: ByteArray, meta: Any?, pool: Any?, body: Any?): " + resFqn + "<CompiledModule, VmError> { val cfg = beep.VmPlugin.defaultConfig(true, 100000, 16); return when (val r = beep.VmPlugin.loadFromBbc(raw, cfg)) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(CompiledModule(raw, r.value)); is " + resFqn + ".Err -> " + resFqn + ".Err(VmError(r.error.detailCode + \": \" + r.error.message)) } }; fun <T> instantiateSession(mod: CompiledModule, fuel: VmFuel): " + resFqn + "<T, VmError> { if (fuel.limit <= 0L || fuel.limit > Int.MAX_VALUE.toLong()) return " + resFqn + ".Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")); val cfg = beep.VmPlugin.defaultConfig(true, fuel.limit.toInt(), 16); return when (val r = beep.VmPlugin.loadFromBbc(mod.raw, cfg)) { is " + resFqn + ".Ok -> " + resFqn + ".Err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\")); is " + resFqn + ".Err -> " + resFqn + ".Err(VmError(r.error.detailCode + \": \" + r.error.message)) } } }");
+					bbKt.push("class BeepVm() { fun loadBbc(raw: ByteArray, meta: Any?, pool: Any?, body: Any?): " + resFqn + "<CompiledModule, VmError> { val cfg = beep.VmPlugin.defaultConfig(true, 100000, 16); return when (val r = beep.VmPlugin.loadFromBbc(raw, cfg)) { is " + resFqn + ".Ok<*> -> " + resFqn + ".Ok(CompiledModule(raw, r.value)); is " + resFqn + ".Err<*> -> { val err = r.error as beep.VmPluginError; " + resFqn + ".Err(VmError(err.detailCode + \": \" + err.message)) } } }; fun <T> instantiateSession(mod: CompiledModule, fuel: VmFuel): " + resFqn + "<T, VmError> { if (fuel.limit <= 0L || fuel.limit > Int.MAX_VALUE.toLong()) return " + resFqn + ".Err(VmError(\"INVALID_LIMIT: fuel limit must be > 0\")); val cfg = beep.VmPlugin.defaultConfig(true, fuel.limit.toInt(), 16); return when (val r = beep.VmPlugin.loadFromBbc(mod.raw, cfg)) { is " + resFqn + ".Ok<*> -> " + resFqn + ".Err(VmError(\"PLUGIN_SESSION_ADAPTER_REQUIRED: BeepVm instantiated plugin module without typed session adapter\")); is " + resFqn + ".Err<*> -> { val err = r.error as beep.VmPluginError; " + resFqn + ".Err(VmError(err.detailCode + \": \" + err.message)) } } } }");
 					if (ktAdapters.length > 0) {
 						var ktExt = [HEADER, "", "import beep.builtins.*", ""];
 						for (al in brbr.BeepSessionAdapters.emitKotlinAdapterClasses(ktAdapters)) ktExt.push(al);
@@ -1741,6 +1741,9 @@ class KotlinCompiler {
 	}
 
 	static function moduleHasMainOnly(mod:IrModule):Bool {
+		if (mod.name == "beep.VmPlugin" || mod.name == "VmPlugin") {
+			return true;
+		}
 		var i = 0;
 		while (i < mod.decls.length) {
 			var has = switch (mod.decls[i]) {

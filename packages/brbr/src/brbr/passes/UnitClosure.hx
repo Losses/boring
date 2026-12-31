@@ -244,6 +244,7 @@ class UnitClosure {
 	}
 
 	static function collectExprDeps(selfMod:String, expr:IrExpr, typeNames:Array<String>, typeMods:Array<String>, out:Array<String>):Void {
+		collectTypeDeps(selfMod, expr.ty, typeNames, typeMods, out);
 		switch (expr.kind) {
 			case ETypeExpr(fullName):
 				addTypeDep(selfMod, fullName, typeNames, typeMods, out);

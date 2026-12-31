@@ -191,9 +191,10 @@ class KotlinSmartCast {
 
 	static function invalidateRoot(guarded:Map<String, Bool>, root:String):Void {
 		var prefix = root + ".";
+		var localKey = "#local:" + root;
 		var toRemove:Array<String> = [];
 		for (k in guarded.keys()) {
-			if (StringTools.startsWith(k, prefix)) {
+			if (StringTools.startsWith(k, prefix) || k == localKey) {
 				toRemove.push(k);
 			}
 		}
@@ -413,6 +414,76 @@ class KotlinSmartCast {
 		}
 	}
 
+	static function collectLocalNullChecks(
+		cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		wantNotEq:Bool,
+		out:Array<String>
+	):Void {
+		var single = extractLocalNullCheck(cond, wantNotEq);
+		if (single != null) {
+			out.push(single);
+			return;
+		}
+		switch (cond.kind) {
+			case EBinary(TBBoolAnd, l, r) if (wantNotEq):
+				collectLocalNullChecks(l, true, out);
+				collectLocalNullChecks(r, true, out);
+			case EBinary(TBBoolOr, l, r) if (!wantNotEq):
+				collectLocalNullChecks(l, false, out);
+				collectLocalNullChecks(r, false, out);
+			case _:
+		}
+	}
+
+	static function extractLocalNullCheck(
+		cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		wantNotEq:Bool
+	):Null<String> {
+		var wantOp:TBinOp = wantNotEq ? TBNotEq : TBEq;
+		return switch (cond.kind) {
+			case EBinary(op, left, right) if (op == wantOp):
+				var targetExpr = switch (right.kind) {
+					case ELit(TLNull): left;
+					case _:
+						switch (left.kind) {
+							case ELit(TLNull): right;
+							case _: null;
+						}
+				};
+				if (targetExpr == null) {
+					null;
+				} else {
+					switch (targetExpr.kind) {
+						case EIdent(name): name;
+						case _: null;
+					}
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function collectFieldNullChecks(
+		cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		wantNotEq:Bool,
+		out:Array<{root:String, field:String}>
+	):Void {
+		var single = extractFieldNullCheck(cond, wantNotEq);
+		if (single != null) {
+			out.push(single);
+			return;
+		}
+		switch (cond.kind) {
+			case EBinary(TBBoolAnd, l, r) if (wantNotEq):
+				collectFieldNullChecks(l, true, out);
+				collectFieldNullChecks(r, true, out);
+			case EBinary(TBBoolOr, l, r) if (!wantNotEq):
+				collectFieldNullChecks(l, false, out);
+				collectFieldNullChecks(r, false, out);
+			case _:
+		}
+	}
+
 	static function extractFieldNullCheck(
 		cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		wantNotEq:Bool
@@ -433,6 +504,8 @@ class KotlinSmartCast {
 				} else {
 					switch (fieldExpr.kind) {
 						case EField({kind: EIdent(root)}, field):
+							{root: root, field: field};
+						case EField({kind: EExt(KENotNull({kind: EIdent(root)}))}, field):
 							{root: root, field: field};
 						case _:
 							null;
@@ -499,7 +572,12 @@ class KotlinSmartCast {
 					invalidateRoot(curGuarded, name);
 					out.push(SLocal(name, ty, mut, nextInit, span));
 				case SAssign(target, op, value, span):
-					var nextTarget = rewriteExpr(target, curGuarded, localTypes, closureWritten, env);
+					var nextTarget = switch (target.kind) {
+						case EField(recv, name):
+							CoreAst.mkExpr(EField(rewriteExpr(recv, curGuarded, localTypes, closureWritten, env), name), target.ty, target.span);
+						case _:
+							rewriteExpr(target, curGuarded, localTypes, closureWritten, env);
+					};
 					var nextValue = rewriteExpr(value, curGuarded, localTypes, closureWritten, env);
 					if (env.dropClause != "rebind") {
 						switch (target.kind) {
@@ -512,23 +590,41 @@ class KotlinSmartCast {
 					out.push(SExpr(rewriteExpr(expr, curGuarded, localTypes, closureWritten, env), span));
 				case SIf(cond, thenB, elseB, span):
 					var nextCond = rewriteExpr(cond, curGuarded, localTypes, closureWritten, env);
+					var condForIf = switch (nextCond.ty) {
+						case TTyNullable(TTyScalar(TSBool)):
+							CoreAst.mkExpr(EBinary(TBEq, nextCond, CoreAst.mkExpr(ELit(TLBool(true)), TTyScalar(TSBool), nextCond.span)), TTyScalar(TSBool), nextCond.span);
+						case _:
+							nextCond;
+					};
 					var thenGuarded = copyMap(curGuarded);
-					var nnCheck = extractFieldNullCheck(nextCond, true);
-					if (nnCheck != null) {
-						thenGuarded.set(nnCheck.root + "." + nnCheck.field, true);
+					var nnChecks:Array<{root:String, field:String}> = [];
+					collectFieldNullChecks(nextCond, true, nnChecks);
+					for (chk in nnChecks) {
+						thenGuarded.set(chk.root + "." + chk.field, true);
+					}
+					var nnLocals:Array<String> = [];
+					collectLocalNullChecks(nextCond, true, nnLocals);
+					for (ln in nnLocals) {
+						thenGuarded.set("#local:" + ln, true);
 					}
 					var nextThen = rewriteStmts(thenB, thenGuarded, copyMap(localTypes), closureWritten, env);
 					var nextElse = if (elseB == null) {
 						null;
 					} else {
 						var elseGuarded = copyMap(curGuarded);
-						var eqCheck = extractFieldNullCheck(nextCond, false);
-						if (eqCheck != null) {
-							elseGuarded.set(eqCheck.root + "." + eqCheck.field, true);
+						var eqChecks:Array<{root:String, field:String}> = [];
+						collectFieldNullChecks(nextCond, false, eqChecks);
+						for (chk in eqChecks) {
+							elseGuarded.set(chk.root + "." + chk.field, true);
+						}
+						var eqLocals:Array<String> = [];
+						collectLocalNullChecks(nextCond, false, eqLocals);
+						for (ln in eqLocals) {
+							elseGuarded.set("#local:" + ln, true);
 						}
 						rewriteStmts(elseB, elseGuarded, copyMap(localTypes), closureWritten, env);
 					};
-					out.push(SIf(nextCond, nextThen, nextElse, span));
+					out.push(SIf(condForIf, nextThen, nextElse, span));
 					if (env.dropClause != "rebind") {
 						var assigned:Array<String> = [];
 						collectAssignedLocals(thenB, assigned);
@@ -536,9 +632,15 @@ class KotlinSmartCast {
 						for (a in assigned) invalidateRoot(curGuarded, a);
 					}
 					if (elseB == null && stmtsDefinitelyExit(thenB)) {
-						var exitCheck = extractFieldNullCheck(nextCond, false);
-						if (exitCheck != null) {
-							curGuarded.set(exitCheck.root + "." + exitCheck.field, true);
+						var exitChecks:Array<{root:String, field:String}> = [];
+						collectFieldNullChecks(nextCond, false, exitChecks);
+						for (chk in exitChecks) {
+							curGuarded.set(chk.root + "." + chk.field, true);
+						}
+						var exitLocals:Array<String> = [];
+						collectLocalNullChecks(nextCond, false, exitLocals);
+						for (ln in exitLocals) {
+							curGuarded.set("#local:" + ln, true);
 						}
 					}
 				case SWhile(cond, body, span):
@@ -609,7 +711,19 @@ class KotlinSmartCast {
 					}
 					out.push(STryCatch(nextTry, errName, catchTy, nextCatch, nextFin, span));
 				case SReturn(val, span):
-					out.push(SReturn(val == null ? null : rewriteExpr(val, curGuarded, localTypes, closureWritten, env), span));
+					var nextVal = val == null ? null : rewriteExpr(val, curGuarded, localTypes, closureWritten, env);
+					if (nextVal != null) {
+						switch (nextVal.kind) {
+							case EIdent(name) if (curGuarded.exists("#local:" + name) && !closureWritten.exists(name)):
+								switch (nextVal.ty) {
+									case TTyNullable(inner):
+										nextVal = CoreAst.mkExpr(nextVal.kind, inner, nextVal.span);
+									case _:
+								}
+							case _:
+						}
+					}
+					out.push(SReturn(nextVal, span));
 				case SThrow(val, span):
 					out.push(SThrow(rewriteExpr(val, curGuarded, localTypes, closureWritten, env), span));
 				case SBlock(inner, span):
@@ -672,7 +786,22 @@ class KotlinSmartCast {
 				var nextArgs = [for (a in args) {label: a.label, value: rewriteExpr(a.value, guarded, localTypes, closureWritten, env)}];
 				CoreAst.mkExpr(EExt(KELabeledCall(nextRecv, name, nextArgs)), expr.ty, expr.span);
 			case EField(recv, name):
-				CoreAst.mkExpr(EField(rewriteExpr(recv, guarded, localTypes, closureWritten, env), name), expr.ty, expr.span);
+				var nextRecv = rewriteExpr(recv, guarded, localTypes, closureWritten, env);
+				var rebuilt = CoreAst.mkExpr(EField(nextRecv, name), expr.ty, expr.span);
+				var rootName:Null<String> = switch (nextRecv.kind) {
+					case EIdent(r): r;
+					case EExt(KENotNull({kind: EIdent(r)})): r;
+					case _: null;
+				};
+				if (rootName != null && guarded.exists(rootName + "." + name) && !isSmartCastable(rootName, name, guarded, localTypes, closureWritten, env)) {
+					var nonNullTy = switch (expr.ty) {
+						case TTyNullable(inner): inner;
+						case _: expr.ty;
+					};
+					CoreAst.mkExpr(EExt(KENotNull(rebuilt)), nonNullTy, expr.span);
+				} else {
+					rebuilt;
+				}
 			case EIndex(recv, idx):
 				CoreAst.mkExpr(EIndex(rewriteExpr(recv, guarded, localTypes, closureWritten, env), rewriteExpr(idx, guarded, localTypes, closureWritten, env)), expr.ty, expr.span);
 			case ECall(target, args):
@@ -686,13 +815,38 @@ class KotlinSmartCast {
 			case EUnary(op, operand):
 				CoreAst.mkExpr(EUnary(op, rewriteExpr(operand, guarded, localTypes, closureWritten, env)), expr.ty, expr.span);
 			case EBinary(op, l, r):
+				if ((op == TBEq || op == TBNotEq)) {
+					var isNullCmp = switch (l.kind) {
+						case ELit(TLNull): true;
+						case _:
+							switch (r.kind) {
+								case ELit(TLNull): true;
+								case _: false;
+							}
+					};
+					if (isNullCmp) {
+						return CoreAst.mkExpr(EBinary(op, l, r), expr.ty, expr.span);
+					}
+				}
 				var nextL = rewriteExpr(l, guarded, localTypes, closureWritten, env);
 				var nextGuarded = guarded;
 				if (op == TBBoolAnd) {
-					var chk = extractFieldNullCheck(nextL, true);
-					if (chk != null) {
+					var chks:Array<{root:String, field:String}> = [];
+					collectFieldNullChecks(nextL, true, chks);
+					if (chks.length > 0) {
 						nextGuarded = copyMap(guarded);
-						nextGuarded.set(chk.root + "." + chk.field, true);
+						for (chk in chks) {
+							nextGuarded.set(chk.root + "." + chk.field, true);
+						}
+					}
+				} else if (op == TBBoolOr) {
+					var chks:Array<{root:String, field:String}> = [];
+					collectFieldNullChecks(nextL, false, chks);
+					if (chks.length > 0) {
+						nextGuarded = copyMap(guarded);
+						for (chk in chks) {
+							nextGuarded.set(chk.root + "." + chk.field, true);
+						}
 					}
 				}
 				var nextR = rewriteExpr(r, nextGuarded, localTypes, closureWritten, env);
@@ -701,11 +855,19 @@ class KotlinSmartCast {
 				var nextC = rewriteExpr(c, guarded, localTypes, closureWritten, env);
 				var tGuarded = copyMap(guarded);
 				var eGuarded = copyMap(guarded);
-				var nn = extractFieldNullCheck(nextC, true);
-				if (nn != null) tGuarded.set(nn.root + "." + nn.field, true);
-				var eq = extractFieldNullCheck(nextC, false);
-				if (eq != null) eGuarded.set(eq.root + "." + eq.field, true);
-				CoreAst.mkExpr(ECond(nextC, rewriteExpr(t, tGuarded, localTypes, closureWritten, env), rewriteExpr(e, eGuarded, localTypes, closureWritten, env)), expr.ty, expr.span);
+				var nns:Array<{root:String, field:String}> = [];
+				collectFieldNullChecks(nextC, true, nns);
+				for (chk in nns) tGuarded.set(chk.root + "." + chk.field, true);
+				var eqs:Array<{root:String, field:String}> = [];
+				collectFieldNullChecks(nextC, false, eqs);
+				for (chk in eqs) eGuarded.set(chk.root + "." + chk.field, true);
+				var condExpr = switch (nextC.ty) {
+					case TTyNullable(TTyScalar(TSBool)):
+						CoreAst.mkExpr(EBinary(TBEq, nextC, CoreAst.mkExpr(ELit(TLBool(true)), TTyScalar(TSBool), nextC.span)), TTyScalar(TSBool), nextC.span);
+					case _:
+						nextC;
+				};
+				CoreAst.mkExpr(ECond(condExpr, rewriteExpr(t, tGuarded, localTypes, closureWritten, env), rewriteExpr(e, eGuarded, localTypes, closureWritten, env)), expr.ty, expr.span);
 			case ECast(inner, targetTy, kind):
 				CoreAst.mkExpr(ECast(rewriteExpr(inner, guarded, localTypes, closureWritten, env), targetTy, kind), expr.ty, expr.span);
 			case EArrayLit(elems):

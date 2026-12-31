@@ -112,7 +112,7 @@ class Plan {
             final libraryJar = build + "/library.jar";
             final testsJar = build + "/tests.jar";
             addStep(steps, "build library jar", "kotlinc", ["-J-Xmx4g"].concat(genFiles).concat(bundle.build.args).concat(["-include-runtime", "-d", libraryJar]), project.root, bundle.build.env);
-            addStep(steps, "build tests jar", "kotlinc", ["-J-Xmx4g", "-cp", libraryJar].concat(testFiles).concat(bundle.build.args).concat(["-d", testsJar]), project.root, bundle.build.env);
+            addStep(steps, "build tests jar", "kotlinc", ["-J-Xmx4g", "-cp", libraryJar, "-Xfriend-paths=" + libraryJar].concat(testFiles).concat(bundle.build.args).concat(["-d", testsJar]), project.root, bundle.build.env);
             addStep(steps, "run", "java", ["-cp", libraryJar + ":" + testsJar + ":" + generatedDir + "/resources"].concat(bundle.run.args).concat(["TestMainKt"]), project.root, runEnv);
         } else if (bundle.target == "rust") {
             var buildCargoArgs = bundle.build.args.copy();
