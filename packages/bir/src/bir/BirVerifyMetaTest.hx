@@ -18,7 +18,7 @@ import bir.IrTypes.ReprRole;
 import bir.IrTypes.UseMode;
 
 /**
- * Targeted RM-18 verification tests for `BirMeta`, `match_variant` /
+ * Targeted verification tests for `BirMeta`, `match_variant` /
  * `match_variant_param` schemas, `panic_arith`, `move_local` flow-frame
  * protection, and `if/else` branch-cloned `drop_local`.
  */
@@ -225,6 +225,109 @@ class BirVerifyMetaTest {
 		switch (BirVerify.verifyProgram(mkProgramWithFn("matchBad", fnMatchBad, en))) {
 			case Ok(_): check("match_variant_schema_rejects_short_params", false, "expected error");
 			case Err(msg): check("match_variant_schema_rejects_short_params", msg.indexOf("RB02") >= 0, msg);
+		}
+
+		// 5. Cross-loop iteration UAM: moving outer local in EWhile body must fail on pass 2.
+		var loopVar = mkVar(20, "item", i32);
+		var loopCond = mkVar(21, "keep", TBool);
+		var bodyWhileUam = mkExpr(EBlock([
+			mkExpr(EVar(loopVar, mkExpr(EConst(ICInt(1)), i32)), TVoid),
+			mkExpr(EWhile(
+				mkExpr(ELocal(loopCond), TBool),
+				mkExpr(EMeta({ name: BirMeta.MOVE_LOCAL, params: [] }, mkExpr(ELocal(loopVar), i32)), TVoid),
+				false
+			), TVoid)
+		]), TVoid);
+		var fnWhileUam:IrFunc = {
+			args: [loopCond],
+			retTy: TVoid,
+			body: bodyWhileUam,
+			span: mkSpan(1)
+		};
+		switch (BirVerify.verifyProgram(mkProgramWithFn("whileUam", fnWhileUam))) {
+			case Ok(_): check("loop_cross_iter_uam_while", false, "expected error");
+			case Err(msg): check("loop_cross_iter_uam_while", msg.indexOf("LIFECYCLE_USE_AFTER_MOVE") >= 0, msg);
+		}
+
+		// 6. Undeclared ELocal ID must be rejected.
+		var ghostVar = mkVar(99, "ghost", i32);
+		var fnUndeclared:IrFunc = {
+			args: [],
+			retTy: i32,
+			body: mkExpr(ELocal(ghostVar), i32),
+			span: mkSpan(1)
+		};
+		switch (BirVerify.verifyProgram(mkProgramWithFn("undeclaredLocal", fnUndeclared))) {
+			case Ok(_): check("undeclared_local_rejected", false, "expected error");
+			case Err(msg): check("undeclared_local_rejected", msg.indexOf("undeclared local var") >= 0, msg);
+		}
+
+		// 7. Dangling TTypedef must be rejected.
+		var danglingTypedef = TTypedef(77, "MissingAlias", [], i32);
+		var fnDanglingTd:IrFunc = {
+			args: [],
+			retTy: danglingTypedef,
+			body: mkExpr(EConst(ICInt(0)), i32),
+			span: mkSpan(1)
+		};
+		switch (BirVerify.verifyProgram(mkProgramWithFn("danglingTypedef", fnDanglingTd))) {
+			case Ok(_): check("dangling_typedef_rejected", false, "expected error");
+			case Err(msg): check("dangling_typedef_rejected", msg.indexOf("unresolved typedef reference") >= 0, msg);
+		}
+
+		// 8. DROP_LOCAL / MOVE_LOCAL with invalid inner ELocal must be rejected.
+		var badDropVar = mkVar(-5, "badDrop", i32);
+		var fnBadDropMeta:IrFunc = {
+			args: [],
+			retTy: TVoid,
+			body: mkExpr(EMeta({ name: BirMeta.DROP_LOCAL, params: [] }, mkExpr(ELocal(badDropVar), i32)), TVoid),
+			span: mkSpan(1)
+		};
+		switch (BirVerify.verifyProgram(mkProgramWithFn("badDropMeta", fnBadDropMeta))) {
+			case Ok(_): check("drop_local_invalid_inner_rejected", false, "expected error");
+			case Err(msg): check("drop_local_invalid_inner_rejected", msg.indexOf("negative local id") >= 0, msg);
+		}
+
+		var badMoveVar = mkVar(30, "badMove", TClass("MissingClass", []));
+		var fnBadMoveMeta:IrFunc = {
+			args: [],
+			retTy: TVoid,
+			body: mkExpr(EBlock([
+				mkExpr(EVar(badMoveVar, mkExpr(EConst(ICNull), TClass("MissingClass", []))), TVoid),
+				mkExpr(EMeta({ name: BirMeta.MOVE_LOCAL, params: [] }, mkExpr(ELocal(badMoveVar), TClass("MissingClass", []))), TVoid)
+			]), TVoid),
+			span: mkSpan(1)
+		};
+		switch (BirVerify.verifyProgram(mkProgramWithFn("badMoveMeta", fnBadMoveMeta))) {
+			case Ok(_): check("move_local_invalid_inner_rejected", false, "expected error");
+			case Err(msg): check("move_local_invalid_inner_rejected", msg.indexOf("unresolved class reference") >= 0, msg);
+		}
+
+		// 9. EWhile with isDoWhile=true respects body-before-cond order.
+		var dwVar = mkVar(40, "dw", i32);
+		var dwCond:IrExpr = {
+			kind: ELocal(dwVar),
+			ty: i32,
+			span: mkSpan(2),
+			floatRole: FRNone,
+			useMode: UMNone
+		};
+		var fnDoWhileUam:IrFunc = {
+			args: [],
+			retTy: TVoid,
+			body: mkExpr(EBlock([
+				mkExpr(EVar(dwVar, mkExpr(EConst(ICInt(1)), i32)), TVoid),
+				mkExpr(EWhile(
+					dwCond,
+					mkExpr(EMeta({ name: BirMeta.MOVE_LOCAL, params: [] }, mkExpr(ELocal(dwVar), i32)), TVoid),
+					true
+				), TVoid)
+			]), TVoid),
+			span: mkSpan(1)
+		};
+		switch (BirVerify.verifyProgram(mkProgramWithFn("doWhileUam", fnDoWhileUam))) {
+			case Ok(_): check("dowhile_body_before_cond_uam", false, "expected error");
+			case Err(msg): check("dowhile_body_before_cond_uam", msg.indexOf("LIFECYCLE_USE_AFTER_MOVE") >= 0, msg);
 		}
 
 		std.Console.log("BirVerifyMetaTest: passed=" + Std.string(passed) + " failed=" + Std.string(failed));

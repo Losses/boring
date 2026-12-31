@@ -2476,6 +2476,9 @@ class BirCodec {
 				}
 				return Ok(out.join(""));
 			}
+			if (c != null && c < 0x20) {
+				return Err("unescaped control character in string at offset " + Std.string(cur));
+			}
 			if (c == 92) {
 				hasEscape = true;
 				if (cur > runStart) {
@@ -2504,7 +2507,26 @@ class BirCodec {
 					if (cp < 0) {
 						return Err("invalid \\u escape: " + hex);
 					}
-					out.push(String.fromCharCode(cp));
+					if (cp >= 0xD800 && cp <= 0xDBFF) {
+						if (pos[0] + 6 > s.length || s.charCodeAt(pos[0]) != 92 || s.charCodeAt(pos[0] + 1) != 117) {
+							return Err("unpaired high surrogate: \\u" + hex);
+						}
+						var lowHex = s.substr(pos[0] + 2, 4);
+						var low = parseHex4(lowHex);
+						if (low < 0) {
+							return Err("invalid \\u escape: " + lowHex);
+						}
+						if (low < 0xDC00 || low > 0xDFFF) {
+							return Err("expected low surrogate after \\u" + hex + ", got \\u" + lowHex);
+						}
+						pos[0] = pos[0] + 6;
+						var scalar = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+						out.push(String.fromCharCode(scalar));
+					} else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+						return Err("unpaired low surrogate: \\u" + hex);
+					} else {
+						out.push(String.fromCharCode(cp));
+					}
 				} else {
 					return Err("invalid escape sequence at offset " + Std.string(pos[0]));
 				}

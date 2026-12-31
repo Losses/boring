@@ -741,13 +741,13 @@ pub fn mix(x: Float32, y: Float) -> Float {
 			floatRole: FRNone,
 			useMode: UMRead
 		};
-		// 4. RM-25e: ETry lowers via OP_FAULT_BOUNDARY
+		// 4. ETry lowers via OP_FAULT_BOUNDARY
 		switch (BirToBbc.emit(makeMinimalProg(tryExpr), {skipVerify: true})) {
-			case Ok(_): assertTrue("rm25e ETry emitted", true, "");
-			case Err(e): assertTrue("rm25e ETry emitted", false, "got " + e.code + ": " + e.message);
+			case Ok(_): assertTrue("try-throw ETry emitted", true, "");
+			case Err(e): assertTrue("try-throw ETry emitted", false, "got " + e.code + ": " + e.message);
 		}
 
-		// 5. RM-25e: EThrow lowers via OP_FAULT_BOUNDARY(FAULT_THROW)
+		// 5. EThrow lowers via OP_FAULT_BOUNDARY(FAULT_THROW)
 		var throwExpr:IrExpr = {
 			kind: EThrow(intExpr),
 			ty: bir.IrTypes.IrType.TInt(32),
@@ -756,14 +756,14 @@ pub fn mix(x: Float32, y: Float) -> Float {
 			useMode: UMRead
 		};
 		switch (BirToBbc.emit(makeMinimalProg(throwExpr), {skipVerify: true})) {
-			case Ok(_): assertTrue("rm25e EThrow emitted", true, "");
-			case Err(e): assertTrue("rm25e EThrow emitted", false, "got " + e.code + ": " + e.message);
+			case Ok(_): assertTrue("try-throw EThrow emitted", true, "");
+			case Err(e): assertTrue("try-throw EThrow emitted", false, "got " + e.code + ": " + e.message);
 		}
 
-		// 6. RM-25f: Valid FlowFrame emits cleanly; invalid FlowFrame rejected
+		// 6. Valid FlowFrame emits cleanly; invalid FlowFrame rejected
 		switch (BirToBbc.emit(makeMinimalProg(intExpr, null, null, true), {skipVerify: true})) {
-			case Ok(_): assertTrue("rm25f minimal flowFrame emitted", true, "");
-			case Err(e): assertTrue("rm25f minimal flowFrame emitted", false, "got " + e.code + ": " + e.message);
+			case Ok(_): assertTrue("flow-frame minimal flowFrame emitted", true, "");
+			case Err(e): assertTrue("flow-frame minimal flowFrame emitted", false, "got " + e.code + ": " + e.message);
 		}
 
 		// 7. Untrusted plugin carrying CAP_PURE_HOST rejected by BbcReader.decode
@@ -785,7 +785,7 @@ pub fn mix(x: Float32, y: Float) -> Float {
 			case Err(e): assertTrue("neg break outside loop", e.code == "BREAK_OUTSIDE_LOOP", "got " + e.code);
 		}
 
-		// 9. EEnumIndex lowers to OP_MATCH_VARIANT (RM-24)
+		// 9. EEnumIndex lowers to OP_MATCH_VARIANT
 		var enumIdxExpr:IrExpr = {kind: EEnumIndex(intExpr), ty: bir.IrTypes.IrType.TInt(32), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
 		switch (BirToBbc.emit(makeMinimalProg(enumIdxExpr), {skipVerify: true})) {
 			case Ok(res):
@@ -1265,10 +1265,10 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
-	static function testRm22ThisAndReceiverCalls():Void {
+	static function testThisAndReceiverCalls():Void {
 		var sp = zeroSpan();
 		var i32 = bir.IrTypes.IrType.TInt(32);
-		var clsTy = bir.IrTypes.IrType.TClass("test.Rm22Counter", []);
+		var clsTy = bir.IrTypes.IrType.TClass("test.ReceiverCounter", []);
 		var mkThis = function():IrExpr {
 			return {kind: EConst(ICThis), ty: clsTy, span: sp, floatRole: FRNone, useMode: UMRead};
 		};
@@ -1373,9 +1373,9 @@ pub fn mutate(start: Int) -> Int {
 		};
 		var cls:IrClassDecl = {
 			typeId: 2,
-			fullName: "test.Rm22Counter",
+			fullName: "test.ReceiverCounter",
 			pack: ["test"],
-			name: "Rm22Counter",
+			name: "ReceiverCounter",
 			meta: [],
 			metaFlags: DeclMetaFlags.NONE,
 			reprRole: RRDataClass,
@@ -1402,7 +1402,7 @@ pub fn mutate(start: Int) -> Int {
 		var mod:IrModule = {
 			name: "test",
 			fileIdx: 0,
-			filePath: "rm22.beep",
+			filePath: "receiver_calls.beep",
 			imports: [],
 			decls: [bir.IrAst.IrTypeDecl.IDClass(cls)],
 			dataTables: [],
@@ -1412,35 +1412,35 @@ pub fn mutate(start: Int) -> Int {
 			formatVersion: 1,
 			modules: [mod],
 			mainModule: "test",
-			mainType: "test.Rm22Counter"
+			mainType: "test.ReceiverCounter"
 		};
 
 		switch (BirToBbc.emit(prog, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm22 emit", false, e.code + ": " + e.message);
+				assertTrue("receiver emit", false, e.code + ": " + e.message);
 			case Ok(r):
 				switch (BbcReader.decode(r.bytes)) {
 					case Err(e):
-						assertTrue("rm22 decode", false, e.code + ": " + e.message);
+						assertTrue("receiver decode", false, e.code + ": " + e.message);
 					case Ok(dm):
-						assertTrue("rm22 decoded functions >= 6", dm.functions.length >= 6, "len=" + dm.functions.length);
+						assertTrue("receiver decoded functions >= 6", dm.functions.length >= 6, "len=" + dm.functions.length);
 						var foundChain = false;
 						var foundCallAdd = false;
 						var fi = 0;
 						while (fi < dm.functions.length) {
 							var f = dm.functions[fi];
-							if (f.name == "test.Rm22Counter.chain") {
+							if (f.name == "test.ReceiverCounter.chain") {
 								foundChain = true;
-								assertTrue("rm22 chain code non-empty", f.code.length > 0, "empty code");
+								assertTrue("receiver chain code non-empty", f.code.length > 0, "empty code");
 							}
-							if (f.name == "test.Rm22Counter.callAdd") {
+							if (f.name == "test.ReceiverCounter.callAdd") {
 								foundCallAdd = true;
-								assertTrue("rm22 callAdd code non-empty", f.code.length > 0, "empty code");
+								assertTrue("receiver callAdd code non-empty", f.code.length > 0, "empty code");
 							}
 							fi = fi + 1;
 						}
-						assertTrue("rm22 chain function emitted", foundChain, "missing test.Rm22Counter.chain");
-						assertTrue("rm22 callAdd function emitted", foundCallAdd, "missing test.Rm22Counter.callAdd");
+						assertTrue("receiver chain function emitted", foundChain, "missing test.ReceiverCounter.chain");
+						assertTrue("receiver callAdd function emitted", foundCallAdd, "missing test.ReceiverCounter.callAdd");
 				}
 		}
 	}
@@ -1464,7 +1464,7 @@ pub fn mutate(start: Int) -> Int {
 		};
 	}
 
-	static function testRm23IncDecAssignSpread():Void {
+	static function testIncDecAssignSpread():Void {
 		var sp = zeroSpan();
 		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
 		var f64:bir.IrTypes.IrType = bir.IrTypes.IrType.TFloat(FloatRole.FRNone);
@@ -1522,7 +1522,7 @@ pub fn mutate(start: Int) -> Int {
 		]), i32);
 
 		var cls:IrClassDecl = {
-			typeId: 20, fullName: "test.Rm23", pack: ["test"], name: "Rm23",
+			typeId: 20, fullName: "test.IncDecSpread", pack: ["test"], name: "IncDecSpread",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1537,24 +1537,24 @@ pub fn mutate(start: Int) -> Int {
 		};
 		var prog:IrProgram = {
 			formatVersion: 1,
-			modules: [{name: "test", fileIdx: 0, filePath: "rm23.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}],
+			modules: [{name: "test", fileIdx: 0, filePath: "inc_dec_spread.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}],
 			mainModule: "test",
-			mainType: "test.Rm23"
+			mainType: "test.IncDecSpread"
 		};
 		switch (BirToBbc.emit(prog, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm23 emit", false, e.code + ": " + e.message);
+				assertTrue("incdec emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				assertVmI32("rm23 x++ then ++x == 1012", r.bytes, "test.Rm23.incDec", [], 1012);
-				assertVmF64("rm23 f+=1.5; f++ == 2.5", r.bytes, "test.Rm23.fInc", [], 2.5);
-				assertVmI32("rm23 static spread [1,...[2,3],4][2] == 3", r.bytes, "test.Rm23.spreadStatic", [], 3);
+				assertVmI32("incdec x++ then ++x == 1012", r.bytes, "test.IncDecSpread.incDec", [], 1012);
+				assertVmF64("incdec f+=1.5; f++ == 2.5", r.bytes, "test.IncDecSpread.fInc", [], 2.5);
+				assertVmI32("incdec static spread [1,...[2,3],4][2] == 3", r.bytes, "test.IncDecSpread.spreadStatic", [], 3);
 				switch (BbcReader.decode(r.bytes)) {
 					case Ok(dm):
 						var foundIndexSet = false;
 						var foundFieldSetAfter = false;
 						var fi = 0;
 						while (fi < dm.functions.length) {
-							if (dm.functions[fi].name == "test.Rm23.objArrAssign") {
+							if (dm.functions[fi].name == "test.IncDecSpread.objArrAssign") {
 								var code = dm.functions[fi].code;
 								var bi = 0;
 								while (bi < code.length) {
@@ -1566,15 +1566,15 @@ pub fn mutate(start: Int) -> Int {
 							}
 							fi = fi + 1;
 						}
-						assertTrue("rm23 obj.arr[0]=99 emits OP_INDEX_SET then OP_FIELD_SET", foundIndexSet && foundFieldSetAfter, "indexSet=" + foundIndexSet + " fieldSetAfter=" + foundFieldSetAfter);
+						assertTrue("incdec obj.arr[0]=99 emits OP_INDEX_SET then OP_FIELD_SET", foundIndexSet && foundFieldSetAfter, "indexSet=" + foundIndexSet + " fieldSetAfter=" + foundFieldSetAfter);
 					case Err(e):
-						assertTrue("rm23 decode objArrAssign", false, e.message);
+						assertTrue("incdec decode objArrAssign", false, e.message);
 				}
 		}
 
 		// Negative: standalone UOSpread must emit UNSUPPORTED_UNOP
 		var badSpreadCls:IrClassDecl = {
-			typeId: 21, fullName: "test.Rm23BadSpread", pack: ["test"], name: "Rm23BadSpread",
+			typeId: 21, fullName: "test.BadSpread", pack: ["test"], name: "BadSpread",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1582,16 +1582,16 @@ pub fn mutate(start: Int) -> Int {
 			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EUnOp(bir.IrAst.IrUnOp.UOSpread, false, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)), i32), i32, 0)],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm23b.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badSpreadCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm23BadSpread"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "bad_spread.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badSpreadCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.BadSpread"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm23 standalone spread rejected", e.code == "UNSUPPORTED_UNOP", "code=" + e.code);
+				assertTrue("incdec standalone spread rejected", e.code == "UNSUPPORTED_UNOP", "code=" + e.code);
 			case Ok(_):
-				assertTrue("rm23 standalone spread rejected", false, "expected error");
+				assertTrue("incdec standalone spread rejected", false, "expected error");
 		}
 
 		// Negative: illegal assignment target must emit UNSUPPORTED_ASSIGN_TARGET
 		var badAssignCls:IrClassDecl = {
-			typeId: 22, fullName: "test.Rm23BadAssign", pack: ["test"], name: "Rm23BadAssign",
+			typeId: 22, fullName: "test.BadAssign", pack: ["test"], name: "BadAssign",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1599,15 +1599,15 @@ pub fn mutate(start: Int) -> Int {
 			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EBinOp(bir.IrAst.IrBinOp.BOAssign, mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32), mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(2)), i32)), i32), i32, 0)],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm23c.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badAssignCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm23BadAssign"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "bad_assign.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badAssignCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.BadAssign"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm23 illegal assign target rejected", e.code == "UNSUPPORTED_ASSIGN_TARGET", "code=" + e.code);
+				assertTrue("incdec illegal assign target rejected", e.code == "UNSUPPORTED_ASSIGN_TARGET", "code=" + e.code);
 			case Ok(_):
-				assertTrue("rm23 illegal assign target rejected", false, "expected error");
+				assertTrue("incdec illegal assign target rejected", false, "expected error");
 		}
 	}
 
-	static function testRm24EnumAndNewCtor():Void {
+	static function testEnumAndNewCtor():Void {
 		var sp = zeroSpan();
 		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
 		var enumTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TEnum("test.BoxEnum", []);
@@ -1664,7 +1664,7 @@ pub fn mutate(start: Int) -> Int {
 			statics: [], declOrder: 2, span: sp
 		};
 		var driverCls:IrClassDecl = {
-			typeId: 33, fullName: "test.Rm24", pack: ["test"], name: "Rm24",
+			typeId: 33, fullName: "test.EnumCtor", pack: ["test"], name: "EnumCtor",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1677,15 +1677,15 @@ pub fn mutate(start: Int) -> Int {
 		};
 		var prog:IrProgram = {
 			formatVersion: 1,
-			modules: [{name: "test", fileIdx: 0, filePath: "rm24.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDEnum(enDecl), bir.IrAst.IrTypeDecl.IDClass(baseCls), bir.IrAst.IrTypeDecl.IDClass(subCls), bir.IrAst.IrTypeDecl.IDClass(driverCls)], dataTables: [], span: sp}],
-			mainModule: "test", mainType: "test.Rm24"
+			modules: [{name: "test", fileIdx: 0, filePath: "enum_ctor.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDEnum(enDecl), bir.IrAst.IrTypeDecl.IDClass(baseCls), bir.IrAst.IrTypeDecl.IDClass(subCls), bir.IrAst.IrTypeDecl.IDClass(driverCls)], dataTables: [], span: sp}],
+			mainModule: "test", mainType: "test.EnumCtor"
 		};
 		switch (BirToBbc.emit(prog, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm24 emit", false, e.code + ": " + e.message);
+				assertTrue("enum-ctor emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				assertVmI32("rm24 enum tag(1)+payload(42)==43", r.bytes, "test.Rm24.enumRead", [], 43);
-				assertVmI32("rm24 inherited ctor + default field v==7", r.bytes, "test.Rm24.makeSub", [], 7);
+				assertVmI32("enum-ctor enum tag(1)+payload(42)==43", r.bytes, "test.EnumCtor.enumRead", [], 43);
+				assertVmI32("enum-ctor inherited ctor + default field v==7", r.bytes, "test.EnumCtor.makeSub", [], 7);
 		}
 
 		// Negative: class with NO constructor must fail with UNRESOLVED_CONSTRUCTOR (no fake OP_RECORD_NEW)
@@ -1698,7 +1698,7 @@ pub fn mutate(start: Int) -> Int {
 			statics: [], declOrder: 0, span: sp
 		};
 		var badNewDriver:IrClassDecl = {
-			typeId: 35, fullName: "test.Rm24Bad", pack: ["test"], name: "Rm24Bad",
+			typeId: 35, fullName: "test.MissingCtor", pack: ["test"], name: "MissingCtor",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1706,15 +1706,15 @@ pub fn mutate(start: Int) -> Int {
 			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.ENew("test.NoCtor", [], [mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), i32)]), bir.IrTypes.IrType.TClass("test.NoCtor", [])), bir.IrTypes.IrType.TClass("test.NoCtor", []), 0)],
 			declOrder: 1, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm24b.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(noCtorCls), bir.IrAst.IrTypeDecl.IDClass(badNewDriver)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm24Bad"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "missing_ctor.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(noCtorCls), bir.IrAst.IrTypeDecl.IDClass(badNewDriver)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.MissingCtor"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm24 missing ctor rejected", e.code == "UNRESOLVED_CONSTRUCTOR", "code=" + e.code);
+				assertTrue("enum-ctor missing ctor rejected", e.code == "UNRESOLVED_CONSTRUCTOR", "code=" + e.code);
 			case Ok(_):
-				assertTrue("rm24 missing ctor rejected", false, "expected error");
+				assertTrue("enum-ctor missing ctor rejected", false, "expected error");
 		}
 	}
 
-	static function testRm25aFloatAndDecimal128():Void {
+	static function testFloatAndDecimal128():Void {
 		var sp = zeroSpan();
 		var f64:bir.IrTypes.IrType = bir.IrTypes.IrType.TFloat(FloatRole.FRNone);
 		var decTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TClass("std.Decimal128", []);
@@ -1724,7 +1724,7 @@ pub fn mutate(start: Int) -> Int {
 
 		// Invalid float literal must error (never silently emit 0.0)
 		var badFloatCls:IrClassDecl = {
-			typeId: 40, fullName: "test.Rm25aBad", pack: ["test"], name: "Rm25aBad",
+			typeId: 40, fullName: "test.BadFloat", pack: ["test"], name: "BadFloat",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1732,17 +1732,17 @@ pub fn mutate(start: Int) -> Int {
 			statics: [mkRmTestField("bad", mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("not_a_float")), f64), f64, 0)],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25ab.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badFloatCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25aBad"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "bad_float.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badFloatCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.BadFloat"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25a invalid float rejected", e.code == "INVALID_FLOAT_LITERAL", "code=" + e.code);
+				assertTrue("float-dec invalid float rejected", e.code == "INVALID_FLOAT_LITERAL", "code=" + e.code);
 			case Ok(_):
-				assertTrue("rm25a invalid float rejected", false, "expected error");
+				assertTrue("float-dec invalid float rejected", false, "expected error");
 		}
 
 		// Valid Decimal128 roundtrip
 		var rawDec = "123.456789012345678901234567890";
 		var decCls:IrClassDecl = {
-			typeId: 41, fullName: "test.Rm25aDec", pack: ["test"], name: "Rm25aDec",
+			typeId: 41, fullName: "test.DecimalLit", pack: ["test"], name: "DecimalLit",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1750,18 +1750,18 @@ pub fn mutate(start: Int) -> Int {
 			statics: [mkRmTestField("dec", mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat(rawDec)), decTy), decTy, 0)],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25ad.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(decCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25aDec"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "decimal_lit.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(decCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.DecimalLit"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25a Decimal128 emit", false, e.code + ": " + e.message);
+				assertTrue("float-dec Decimal128 emit", false, e.code + ": " + e.message);
 			case Ok(r):
 				switch (BbcReader.decode(r.bytes)) {
 					case Err(e):
-						assertTrue("rm25a Decimal128 decode", false, e.message);
+						assertTrue("float-dec Decimal128 decode", false, e.message);
 					case Ok(dm):
 						var expBid = switch (BbcWriter.encodeBid128(rawDec)) {
 							case Ok(b): b;
 							case Err(msg):
-								assertTrue("rm25a Decimal128 encodeBid128", false, msg);
+								assertTrue("float-dec Decimal128 encodeBid128", false, msg);
 								null;
 						};
 						var foundBid128 = false;
@@ -1790,13 +1790,13 @@ pub fn mutate(start: Int) -> Int {
 								fi = fi + 1;
 							}
 						}
-						assertTrue("rm25a Decimal128 BID128 roundtrip", foundBid128, "missing BID128 bytes for " + rawDec);
+						assertTrue("float-dec Decimal128 BID128 roundtrip", foundBid128, "missing BID128 bytes for " + rawDec);
 				}
 		}
 
-		// RM-25b: Int64 cast is now supported and emits CAST_TO_I64_CHECKED
+		// Int64 cast is now supported and emits CAST_TO_I64_CHECKED
 		var i64CastCls:IrClassDecl = {
-			typeId: 42, fullName: "test.Rm25aI64Cast", pack: ["test"], name: "Rm25aI64Cast",
+			typeId: 42, fullName: "test.I64Cast", pack: ["test"], name: "I64Cast",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1804,15 +1804,15 @@ pub fn mutate(start: Int) -> Int {
 			statics: [mkRmTestField("ok", mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICInt(1)), bir.IrTypes.IrType.TInt(32)), bir.IrTypes.IrType.TInt(64), bir.IrTypes.CastKind.CKNumericConvert), bir.IrTypes.IrType.TInt(64)), bir.IrTypes.IrType.TInt(64), 0)],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25ac.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(i64CastCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25aI64Cast"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "i64_cast.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(i64CastCls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.I64Cast"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25a Int64 cast emitted", false, e.code + ": " + e.message);
+				assertTrue("float-dec Int64 cast emitted", false, e.code + ": " + e.message);
 			case Ok(_):
-				assertTrue("rm25a Int64 cast emitted", true, "");
+				assertTrue("float-dec Int64 cast emitted", true, "");
 		}
 	}
 
-	static function testRm25cArrayNewAndTypedArray():Void {
+	static function testArrayNewAndTypedArray():Void {
 		var sp = zeroSpan();
 		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
 		var f32:bir.IrTypes.IrType = bir.IrTypes.IrType.TFloat(FloatRole.FRValue);
@@ -1847,7 +1847,7 @@ pub fn mutate(start: Int) -> Int {
 			[mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("1.5")), f32)]
 		), f32ArrTy);
 		var cls:IrClassDecl = {
-			typeId: 50, fullName: "test.Rm25c", pack: ["test"], name: "Rm25c",
+			typeId: 50, fullName: "test.ArrInit", pack: ["test"], name: "ArrInit",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1860,14 +1860,14 @@ pub fn mutate(start: Int) -> Int {
 			],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25c.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25c"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "arr_init.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.ArrInit"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25c emit", false, e.code + ": " + e.message);
+				assertTrue("arr-init emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				assertVmI32("rm25c Array.new([10,20])[1] == 20", r.bytes, "test.Rm25c.initArr", [], 20);
+				assertVmI32("arr-init Array.new([10,20])[1] == 20", r.bytes, "test.ArrInit.initArr", [], 20);
 				switch (BbcReader.decode(r.bytes)) {
 					case Err(e):
-						assertTrue("rm25c decode", false, e.message);
+						assertTrue("arr-init decode", false, e.message);
 					case Ok(dm):
 						var hasMutCapHost = false;
 						var hasI32TypedOf = false;
@@ -1880,9 +1880,9 @@ pub fn mutate(start: Int) -> Int {
 							if (ps == "std.typed.Float32Array.of") hasF32TypedOf = true;
 							pi = pi + 1;
 						}
-						assertTrue("rm25c MutArray.new(16) preserves host call", hasMutCapHost, "missing MutArray.new");
-						assertTrue("rm25c Int32Array.of uses typed host call", hasI32TypedOf, "missing std.typed.Int32Array.of");
-						assertTrue("rm25c Float32Array.of uses typed host call", hasF32TypedOf, "missing std.typed.Float32Array.of");
+						assertTrue("arr-init MutArray.new(16) preserves host call", hasMutCapHost, "missing MutArray.new");
+						assertTrue("arr-init Int32Array.of uses typed host call", hasI32TypedOf, "missing std.typed.Int32Array.of");
+						assertTrue("arr-init Float32Array.of uses typed host call", hasF32TypedOf, "missing std.typed.Float32Array.of");
 				}
 		}
 	}
@@ -1952,7 +1952,7 @@ pub fn mutate(start: Int) -> Int {
 		};
 	}
 
-	static function testRm25bNumericCasts():Void {
+	static function testNumericCasts():Void {
 		var sp = zeroSpan();
 		var i32 = bir.IrTypes.IrType.TInt(32);
 		var i64 = bir.IrTypes.IrType.TInt(64);
@@ -1974,7 +1974,7 @@ pub fn mutate(start: Int) -> Int {
 		var f64ToI64Neg = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("-9223372036854775808.0")), f64), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
 		var f64ToI64Ovf = mk(bir.IrAst.IrExprKind.ECast(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICFloat("9223372036854775808.0")), f64), i64, bir.IrTypes.CastKind.CKNumericConvert), i64);
 		var cls:IrClassDecl = {
-			typeId: 51, fullName: "test.Rm25b", pack: ["test"], name: "Rm25b",
+			typeId: 51, fullName: "test.NumCast", pack: ["test"], name: "NumCast",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -1989,26 +1989,26 @@ pub fn mutate(start: Int) -> Int {
 			],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25b.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25b"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "num_cast.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.NumCast"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25b emit", false, e.code + ": " + e.message);
+				assertTrue("num-cast emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				var s1 = execVmWithHeap("rm25b i32(-42) -> i64", r.bytes, "test.Rm25b.i32ToI64Neg", []);
-				assertTrue("rm25b i32(-42) -> i64", s1.errCode == null && s1.slot != null && s1.slot.tag == VmMemory.TAG_I64 && s1.slot.lo == -42 && s1.slot.hi == -1, "unexpected result");
-				var s2 = execVmWithHeap("rm25b i64(12345) -> u64", r.bytes, "test.Rm25b.i64ToU64Pos", []);
-				assertTrue("rm25b i64(12345) -> u64", s2.errCode == null && s2.slot != null && s2.slot.tag == VmMemory.TAG_U64 && s2.slot.lo == 12345 && s2.slot.hi == 0, "unexpected result");
-				var s3 = execVmWithHeap("rm25b i64(-1) -> u64 checked trap", r.bytes, "test.Rm25b.i64ToU64Neg", []);
-				assertTrue("rm25b i64(-1) -> u64 checked trap", s3.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC, "expected VM_EXEC_PANIC");
-				var s4 = execVmWithHeap("rm25b f64(2^32+1.75) -> i64", r.bytes, "test.Rm25b.f64ToI64Pos", []);
-				assertTrue("rm25b f64(2^32+1.75) -> i64", s4.errCode == null && s4.slot != null && s4.slot.tag == VmMemory.TAG_I64 && s4.slot.lo == 1 && s4.slot.hi == 1, "unexpected result");
-				var s5 = execVmWithHeap("rm25b f64(-2^63) -> i64", r.bytes, "test.Rm25b.f64ToI64Neg", []);
-				assertTrue("rm25b f64(-2^63) -> i64", s5.errCode == null && s5.slot != null && s5.slot.tag == VmMemory.TAG_I64 && s5.slot.lo == 0 && s5.slot.hi == -2147483648, "unexpected result");
-				var s6 = execVmWithHeap("rm25b f64(2^63) -> i64 checked trap", r.bytes, "test.Rm25b.f64ToI64Ovf", []);
-				assertTrue("rm25b f64(2^63) -> i64 checked trap", s6.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC, "expected VM_EXEC_PANIC");
+				var s1 = execVmWithHeap("num-cast i32(-42) -> i64", r.bytes, "test.NumCast.i32ToI64Neg", []);
+				assertTrue("num-cast i32(-42) -> i64", s1.errCode == null && s1.slot != null && s1.slot.tag == VmMemory.TAG_I64 && s1.slot.lo == -42 && s1.slot.hi == -1, "unexpected result");
+				var s2 = execVmWithHeap("num-cast i64(12345) -> u64", r.bytes, "test.NumCast.i64ToU64Pos", []);
+				assertTrue("num-cast i64(12345) -> u64", s2.errCode == null && s2.slot != null && s2.slot.tag == VmMemory.TAG_U64 && s2.slot.lo == 12345 && s2.slot.hi == 0, "unexpected result");
+				var s3 = execVmWithHeap("num-cast i64(-1) -> u64 checked trap", r.bytes, "test.NumCast.i64ToU64Neg", []);
+				assertTrue("num-cast i64(-1) -> u64 checked trap", s3.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC, "expected VM_EXEC_PANIC");
+				var s4 = execVmWithHeap("num-cast f64(2^32+1.75) -> i64", r.bytes, "test.NumCast.f64ToI64Pos", []);
+				assertTrue("num-cast f64(2^32+1.75) -> i64", s4.errCode == null && s4.slot != null && s4.slot.tag == VmMemory.TAG_I64 && s4.slot.lo == 1 && s4.slot.hi == 1, "unexpected result");
+				var s5 = execVmWithHeap("num-cast f64(-2^63) -> i64", r.bytes, "test.NumCast.f64ToI64Neg", []);
+				assertTrue("num-cast f64(-2^63) -> i64", s5.errCode == null && s5.slot != null && s5.slot.tag == VmMemory.TAG_I64 && s5.slot.lo == 0 && s5.slot.hi == -2147483648, "unexpected result");
+				var s6 = execVmWithHeap("num-cast f64(2^63) -> i64 checked trap", r.bytes, "test.NumCast.f64ToI64Ovf", []);
+				assertTrue("num-cast f64(2^63) -> i64 checked trap", s6.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC, "expected VM_EXEC_PANIC");
 		}
 	}
 
-	static function testRm25eTryThrow():Void {
+	static function testTryThrow():Void {
 		var sp = zeroSpan();
 		var i32 = bir.IrTypes.IrType.TInt(32);
 		var strTy = bir.IrTypes.IrType.TString;
@@ -2059,7 +2059,7 @@ pub fn mutate(start: Int) -> Int {
 		var uncaughtThrow = mk(bir.IrAst.IrExprKind.EThrow(mk(bir.IrAst.IrExprKind.EConst(IrConst.ICString("boom-uncaught")), strTy)), i32);
 
 		var cls:IrClassDecl = {
-			typeId: 52, fullName: "test.Rm25e", pack: ["test"], name: "Rm25e",
+			typeId: 52, fullName: "test.TryThrow", pack: ["test"], name: "TryThrow",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -2073,20 +2073,20 @@ pub fn mutate(start: Int) -> Int {
 			],
 			declOrder: 0, span: sp
 		};
-		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "rm25e.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.Rm25e"}, {skipVerify: true})) {
+		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "test", fileIdx: 0, filePath: "try_throw.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}], mainModule: "test", mainType: "test.TryThrow"}, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25e emit", false, e.code + ": " + e.message);
+				assertTrue("try-throw emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				var r1 = execVmWithHeap("rm25e normalTry", r.bytes, "test.Rm25e.normalTry", []);
-				assertTrue("rm25e normalTry == 77 & liveObjects == 0", r1.errCode == null && r1.slot != null && r1.slot.tag == VmMemory.TAG_I32 && r1.slot.lo == 77 && r1.liveObjects == 0, "live=" + r1.liveObjects);
-				var r2 = execVmWithHeap("rm25e caughtTry", r.bytes, "test.Rm25e.caughtTry", []);
-				assertTrue("rm25e caughtTry == 43 & liveObjects == 0", r2.errCode == null && r2.slot != null && r2.slot.tag == VmMemory.TAG_I32 && r2.slot.lo == 43 && r2.liveObjects == 0, "live=" + r2.liveObjects);
-				var r3 = execVmWithHeap("rm25e nestedInnerCatch", r.bytes, "test.Rm25e.nestedInnerCatch", []);
-				assertTrue("rm25e nestedInnerCatch == 30 & liveObjects == 0", r3.errCode == null && r3.slot != null && r3.slot.tag == VmMemory.TAG_I32 && r3.slot.lo == 30 && r3.liveObjects == 0, "live=" + r3.liveObjects);
-				var r4 = execVmWithHeap("rm25e nestedRethrow", r.bytes, "test.Rm25e.nestedRethrow", []);
-				assertTrue("rm25e nestedRethrow == 15 & liveObjects == 0", r4.errCode == null && r4.slot != null && r4.slot.tag == VmMemory.TAG_I32 && r4.slot.lo == 15 && r4.liveObjects == 0, "live=" + r4.liveObjects);
-				var r5 = execVmWithHeap("rm25e uncaughtThrow", r.bytes, "test.Rm25e.uncaughtThrow", []);
-				assertTrue("rm25e uncaughtThrow traps & liveObjects == 0", r5.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC && r5.errMsg == "boom-uncaught" && r5.liveObjects == 0, "err=" + r5.errMsg + " live=" + r5.liveObjects);
+				var r1 = execVmWithHeap("try-throw normalTry", r.bytes, "test.TryThrow.normalTry", []);
+				assertTrue("try-throw normalTry == 77 & liveObjects == 0", r1.errCode == null && r1.slot != null && r1.slot.tag == VmMemory.TAG_I32 && r1.slot.lo == 77 && r1.liveObjects == 0, "live=" + r1.liveObjects);
+				var r2 = execVmWithHeap("try-throw caughtTry", r.bytes, "test.TryThrow.caughtTry", []);
+				assertTrue("try-throw caughtTry == 43 & liveObjects == 0", r2.errCode == null && r2.slot != null && r2.slot.tag == VmMemory.TAG_I32 && r2.slot.lo == 43 && r2.liveObjects == 0, "live=" + r2.liveObjects);
+				var r3 = execVmWithHeap("try-throw nestedInnerCatch", r.bytes, "test.TryThrow.nestedInnerCatch", []);
+				assertTrue("try-throw nestedInnerCatch == 30 & liveObjects == 0", r3.errCode == null && r3.slot != null && r3.slot.tag == VmMemory.TAG_I32 && r3.slot.lo == 30 && r3.liveObjects == 0, "live=" + r3.liveObjects);
+				var r4 = execVmWithHeap("try-throw nestedRethrow", r.bytes, "test.TryThrow.nestedRethrow", []);
+				assertTrue("try-throw nestedRethrow == 15 & liveObjects == 0", r4.errCode == null && r4.slot != null && r4.slot.tag == VmMemory.TAG_I32 && r4.slot.lo == 15 && r4.liveObjects == 0, "live=" + r4.liveObjects);
+				var r5 = execVmWithHeap("try-throw uncaughtThrow", r.bytes, "test.TryThrow.uncaughtThrow", []);
+				assertTrue("try-throw uncaughtThrow traps & liveObjects == 0", r5.errCode == VmExec.VmExecErrorCode.VM_EXEC_PANIC && r5.errMsg == "boom-uncaught" && r5.liveObjects == 0, "err=" + r5.errMsg + " live=" + r5.liveObjects);
 		}
 	}
 
@@ -2161,7 +2161,7 @@ pub fn mutate(start: Int) -> Int {
 		}
 	}
 
-	static function testRm20PerceusDropAndMove():Void {
+	static function testPerceusDropAndMove():Void {
 		var sp = zeroSpan();
 		var src = [
 			"module perceus_test",
@@ -2193,40 +2193,40 @@ pub fn mutate(start: Int) -> Int {
 			"}"
 		].join("\n");
 		var prog = compileSourceToBir(src, "perceus_test");
-		assertTrue("rm20 compile perceus_test", prog != null, "compileSourceToBir returned null");
+		assertTrue("perceus compile perceus_test", prog != null, "compileSourceToBir returned null");
 		if (prog == null) return;
 
 		var verifyRes = bir.BirVerify.verifyProgram(prog);
 		switch (verifyRes) {
 			case Err(e):
-				assertTrue("rm20 BirVerify.verify", false, e);
+				assertTrue("perceus BirVerify.verify", false, e);
 				return;
 			case Ok(_):
-				assertTrue("rm20 BirVerify.verify", true, "ok");
+				assertTrue("perceus BirVerify.verify", true, "ok");
 		}
 
 		switch (BirToBbc.emit(prog, {skipVerify: false})) {
 			case Err(e):
-				assertTrue("rm20 BirToBbc.emit", false, e.code + ": " + e.message);
+				assertTrue("perceus BirToBbc.emit", false, e.code + ": " + e.message);
 			case Ok(r):
 				var dropCount = countOpcodeInBbc(r.bytes, BbcWriter.OP_DROP_LOCAL);
 				var moveCount = countOpcodeInBbc(r.bytes, BbcWriter.OP_MOVE_LOCAL);
-				assertTrue("rm20 emits non-zero OP_DROP_LOCAL", dropCount > 0, "drops=" + dropCount);
-				assertTrue("rm20 emits non-zero OP_MOVE_LOCAL", moveCount > 0, "moves=" + moveCount);
+				assertTrue("perceus emits non-zero OP_DROP_LOCAL", dropCount > 0, "drops=" + dropCount);
+				assertTrue("perceus emits non-zero OP_MOVE_LOCAL", moveCount > 0, "moves=" + moveCount);
 
-				var rT = execVmWithHeap("rm20 branchDrop(true)", r.bytes, "perceus_test.Perceus_test.branchDrop", [{tag: VmMemory.TAG_BOOL, lo: 1, hi: 0, f64: 0.0}]);
-				assertTrue("rm20 branchDrop(true) == 16 & live==0", rT.errCode == null && rT.slot != null && rT.slot.tag == VmMemory.TAG_I32 && rT.slot.lo == 16 && rT.liveObjects == 0, "live=" + rT.liveObjects + " err=" + rT.errMsg);
+				var rT = execVmWithHeap("perceus branchDrop(true)", r.bytes, "perceus_test.Perceus_test.branchDrop", [{tag: VmMemory.TAG_BOOL, lo: 1, hi: 0, f64: 0.0}]);
+				assertTrue("perceus branchDrop(true) == 16 & live==0", rT.errCode == null && rT.slot != null && rT.slot.tag == VmMemory.TAG_I32 && rT.slot.lo == 16 && rT.liveObjects == 0, "live=" + rT.liveObjects + " err=" + rT.errMsg);
 
-				var rF = execVmWithHeap("rm20 branchDrop(false)", r.bytes, "perceus_test.Perceus_test.branchDrop", [{tag: VmMemory.TAG_BOOL, lo: 0, hi: 0, f64: 0.0}]);
-				assertTrue("rm20 branchDrop(false) == 3 & live==0", rF.errCode == null && rF.slot != null && rF.slot.tag == VmMemory.TAG_I32 && rF.slot.lo == 3 && rF.liveObjects == 0, "live=" + rF.liveObjects + " err=" + rF.errMsg);
+				var rF = execVmWithHeap("perceus branchDrop(false)", r.bytes, "perceus_test.Perceus_test.branchDrop", [{tag: VmMemory.TAG_BOOL, lo: 0, hi: 0, f64: 0.0}]);
+				assertTrue("perceus branchDrop(false) == 3 & live==0", rF.errCode == null && rF.slot != null && rF.slot.tag == VmMemory.TAG_I32 && rF.slot.lo == 3 && rF.liveObjects == 0, "live=" + rF.liveObjects + " err=" + rF.errMsg);
 
-				var rL = execVmWithHeap("rm20 loopKeepAlive()", r.bytes, "perceus_test.Perceus_test.loopKeepAlive", []);
-				assertTrue("rm20 loopKeepAlive() == 14 & live==0", rL.errCode == null && rL.slot != null && rL.slot.tag == VmMemory.TAG_I32 && rL.slot.lo == 14 && rL.liveObjects == 0, "live=" + rL.liveObjects + " err=" + rL.errMsg);
+				var rL = execVmWithHeap("perceus loopKeepAlive()", r.bytes, "perceus_test.Perceus_test.loopKeepAlive", []);
+				assertTrue("perceus loopKeepAlive() == 14 & live==0", rL.errCode == null && rL.slot != null && rL.slot.tag == VmMemory.TAG_I32 && rL.slot.lo == 14 && rL.liveObjects == 0, "live=" + rL.liveObjects + " err=" + rL.errMsg);
 		}
 		var _spUnused = sp;
 	}
 
-	static function testRm25dStaticQualifiedAndInheritance():Void {
+	static function testStaticQualifiedAndInheritance():Void {
 		var sp = zeroSpan();
 		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
 		function mk(kind:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
@@ -2339,12 +2339,12 @@ pub fn mutate(start: Int) -> Int {
 		};
 		switch (BirToBbc.emit(prog, {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25d cross-module/inherit emit", false, e.code + ": " + e.message);
+				assertTrue("static-inherit cross-module/inherit emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				var rs = execVmWithHeap("rm25d callStatic", r.bytes, "app.Caller.callStatic", []);
-				assertTrue("rm25d cross-module Helper.add(10,20) == 30", rs.errCode == null && rs.slot != null && rs.slot.tag == VmMemory.TAG_I32 && rs.slot.lo == 30, "err=" + rs.errMsg);
-				var ri = execVmWithHeap("rm25d callInherited", r.bytes, "app.Caller.callInherited", []);
-				assertTrue("rm25d inherited Child.baseVal() == 41", ri.errCode == null && ri.slot != null && ri.slot.tag == VmMemory.TAG_I32 && ri.slot.lo == 41, "err=" + ri.errMsg);
+				var rs = execVmWithHeap("static-inherit callStatic", r.bytes, "app.Caller.callStatic", []);
+				assertTrue("static-inherit cross-module Helper.add(10,20) == 30", rs.errCode == null && rs.slot != null && rs.slot.tag == VmMemory.TAG_I32 && rs.slot.lo == 30, "err=" + rs.errMsg);
+				var ri = execVmWithHeap("static-inherit callInherited", r.bytes, "app.Caller.callInherited", []);
+				assertTrue("static-inherit inherited Child.baseVal() == 41", ri.errCode == null && ri.slot != null && ri.slot.tag == VmMemory.TAG_I32 && ri.slot.lo == 41, "err=" + ri.errMsg);
 		}
 
 		// 3. Unknown ETypeExpr must fail with UNRESOLVED_CALLEE (not OP_CONST_STRING)
@@ -2359,9 +2359,9 @@ pub fn mutate(start: Int) -> Int {
 		};
 		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "app", fileIdx: 0, filePath: "bad.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badTypeExprCls)], dataTables: [], span: sp}], mainModule: "app", mainType: "app.BadTy"}, {skipVerify: true})) {
 			case Ok(_):
-				assertTrue("rm25d unknown ETypeExpr rejected", false, "expected UNRESOLVED_CALLEE");
+				assertTrue("static-inherit unknown ETypeExpr rejected", false, "expected UNRESOLVED_CALLEE");
 			case Err(e):
-				assertTrue("rm25d unknown ETypeExpr rejected", e.code == "UNRESOLVED_CALLEE", e.code + ": " + e.message);
+				assertTrue("static-inherit unknown ETypeExpr rejected", e.code == "UNRESOLVED_CALLEE", e.code + ": " + e.message);
 		}
 
 		// 4. Unknown static field Foo.BAR must fail with UNRESOLVED_CALLEE (not OP_CONST_STRING)
@@ -2376,13 +2376,13 @@ pub fn mutate(start: Int) -> Int {
 		};
 		switch (BirToBbc.emit({formatVersion: 1, modules: [{name: "app", fileIdx: 0, filePath: "bad_static.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(badStaticCls)], dataTables: [], span: sp}], mainModule: "app", mainType: "app.BadStatic"}, {skipVerify: true})) {
 			case Ok(_):
-				assertTrue("rm25d unknown Foo.BAR rejected", false, "expected UNRESOLVED_CALLEE");
+				assertTrue("static-inherit unknown Foo.BAR rejected", false, "expected UNRESOLVED_CALLEE");
 			case Err(e):
-				assertTrue("rm25d unknown Foo.BAR rejected", e.code == "UNRESOLVED_CALLEE", e.code + ": " + e.message);
+				assertTrue("static-inherit unknown Foo.BAR rejected", e.code == "UNRESOLVED_CALLEE", e.code + ": " + e.message);
 		}
 	}
 
-	static function testRm25fFlowFrame():Void {
+	static function testFlowFrame():Void {
 		var sp = zeroSpan();
 		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
 		var strTy:bir.IrTypes.IrType = bir.IrTypes.IrType.TString;
@@ -2458,12 +2458,12 @@ pub fn mutate(start: Int) -> Int {
 		};
 		switch (BirToBbc.emit(mkFlowProg("singleSuspend", fnSingle), {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25f singleSuspend emit", false, e.code + ": " + e.message);
+				assertTrue("flow-frame singleSuspend emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				var res = execVmWithHeap("rm25f singleSuspend", r.bytes, "flowtest.Mod.singleSuspend", []);
+				var res = execVmWithHeap("flow-frame singleSuspend", r.bytes, "flowtest.Mod.singleSuspend", []);
 				// 10 (count) + 5 (res) + 10 ("hello-flow".length) + 7 (arr[1]) = 32
 				assertTrue(
-					"rm25f singleSuspend == 32 & live==0",
+					"flow-frame singleSuspend == 32 & live==0",
 					res.errCode == null && res.slot != null && res.slot.tag == VmMemory.TAG_I32 && res.slot.lo == 32 && res.liveObjects == 0,
 					"got=" + (res.slot != null ? Std.string(res.slot.lo) : "null") + " live=" + res.liveObjects + " err=" + res.errMsg
 				);
@@ -2508,12 +2508,12 @@ pub fn mutate(start: Int) -> Int {
 		};
 		switch (BirToBbc.emit(mkFlowProg("multiSuspend", fnMulti), {skipVerify: true})) {
 			case Err(e):
-				assertTrue("rm25f multiSuspend emit", false, e.code + ": " + e.message);
+				assertTrue("flow-frame multiSuspend emit", false, e.code + ": " + e.message);
 			case Ok(r):
-				var res = execVmWithHeap("rm25f multiSuspend", r.bytes, "flowtest.Mod.multiSuspend", []);
+				var res = execVmWithHeap("flow-frame multiSuspend", r.bytes, "flowtest.Mod.multiSuspend", []);
 				// 4 + 6 + 9 + 3 ("abc") + 5 ("defgh") = 27
 				assertTrue(
-					"rm25f multiSuspend == 27 & live==0",
+					"flow-frame multiSuspend == 27 & live==0",
 					res.errCode == null && res.slot != null && res.slot.tag == VmMemory.TAG_I32 && res.slot.lo == 27 && res.liveObjects == 0,
 					"got=" + (res.slot != null ? Std.string(res.slot.lo) : "null") + " live=" + res.liveObjects + " err=" + res.errMsg
 				);
@@ -2525,8 +2525,8 @@ pub fn mutate(start: Int) -> Int {
 			flowFrame: {stateCount: 2, liveVarIdsByState: [[]], suspendSpanLines: [1, 2]}
 		};
 		switch (BirToBbc.emit(mkFlowProg("badDesc", fnBadDesc), {skipVerify: true})) {
-			case Ok(_): assertTrue("rm25f invalid FlowFrame rejected", false, "expected INVALID_FLOW_FRAME");
-			case Err(e): assertTrue("rm25f invalid FlowFrame rejected", e.code == "INVALID_FLOW_FRAME", "got " + e.code);
+			case Ok(_): assertTrue("flow-frame invalid FlowFrame rejected", false, "expected INVALID_FLOW_FRAME");
+			case Err(e): assertTrue("flow-frame invalid FlowFrame rejected", e.code == "INVALID_FLOW_FRAME", "got " + e.code);
 		}
 
 		// 4. Out-of-range suspend state index rejected with INVALID_FLOW_FRAME
@@ -2537,12 +2537,12 @@ pub fn mutate(start: Int) -> Int {
 			flowFrame: {stateCount: 1, liveVarIdsByState: [[]], suspendSpanLines: [1]}
 		};
 		switch (BirToBbc.emit(mkFlowProg("badState", fnBadState), {skipVerify: true})) {
-			case Ok(_): assertTrue("rm25f out-of-range suspend rejected", false, "expected INVALID_FLOW_FRAME");
-			case Err(e): assertTrue("rm25f out-of-range suspend rejected", e.code == "INVALID_FLOW_FRAME", "got " + e.code);
+			case Ok(_): assertTrue("flow-frame out-of-range suspend rejected", false, "expected INVALID_FLOW_FRAME");
+			case Err(e): assertTrue("flow-frame out-of-range suspend rejected", e.code == "INVALID_FLOW_FRAME", "got " + e.code);
 		}
 	}
 
-	static function rm26BytesToHex(bytes:Array<Int>):String {
+	static function cryptoBytesToHex(bytes:Array<Int>):String {
 		var hex = "0123456789abcdef";
 		var out = "";
 		var i = 0;
@@ -2554,7 +2554,7 @@ pub fn mutate(start: Int) -> Int {
 		return out;
 	}
 
-	static function rm26ReadSlabArray(heap:VmSlabHeap, arrRef:Int):Result<Array<Int>, String> {
+	static function cryptoReadSlabArray(heap:VmSlabHeap, arrRef:Int):Result<Array<Int>, String> {
 		var count = switch (heap.getMeta16(arrRef)) {
 			case Ok(v): v;
 			case Err(e): return Err("getMeta16: " + e.message);
@@ -2574,7 +2574,7 @@ pub fn mutate(start: Int) -> Int {
 		return Ok(out);
 	}
 
-	static function rm26AllocByteArray(heap:VmSlabHeap, meter:VmSandboxMeter, pageSize:Int, data:Array<Int>):Result<VmSavedSlot, String> {
+	static function cryptoAllocByteArray(heap:VmSlabHeap, meter:VmSandboxMeter, pageSize:Int, data:Array<Int>):Result<VmSavedSlot, String> {
 		var tmp = new VmL1Slots(data.length + 2, pageSize);
 		var i = 0;
 		while (i < data.length) {
@@ -2590,7 +2590,7 @@ pub fn mutate(start: Int) -> Int {
 		return Ok(slot);
 	}
 
-	static function rm26MakePushHost(pageSize:Int):(Array<VmSavedSlot>, Null<VmSlabHeap>, VmSandboxMeter)->Result<VmSavedSlot, VmExec.VmExecError> {
+	static function cryptoMakePushHost(pageSize:Int):(Array<VmSavedSlot>, Null<VmSlabHeap>, VmSandboxMeter)->Result<VmSavedSlot, VmExec.VmExecError> {
 		return function(args:Array<VmSavedSlot>, heap:Null<VmSlabHeap>, meter:VmSandboxMeter):Result<VmSavedSlot, VmExec.VmExecError> {
 			if (heap == null) {
 				return Err({ code: VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: "MutArray.push requires heap", fnIdx: 0, pc: 0, opcode: 0 });
@@ -2601,7 +2601,7 @@ pub fn mutate(start: Int) -> Int {
 			}
 			var arrSlot = args[0];
 			var valSlot = args[1];
-			var cur = switch (rm26ReadSlabArray(heapNN, arrSlot.lo)) {
+			var cur = switch (cryptoReadSlabArray(heapNN, arrSlot.lo)) {
 				case Ok(v): v;
 				case Err(msg): return Err({ code: VmExec.VmExecErrorCode.VM_EXEC_HEAP_ERROR, message: msg, fnIdx: 0, pc: 0, opcode: 0 });
 			};
@@ -2624,7 +2624,7 @@ pub fn mutate(start: Int) -> Int {
 		};
 	}
 
-	static function resolveRm26CryptoBirPath():String {
+	static function resolveCryptoBirPath():String {
 		var args = Process.args();
 		var i = 0;
 		while (i < args.length) {
@@ -2640,18 +2640,18 @@ pub fn mutate(start: Int) -> Int {
 		return "/tmp/w6e_run/crypto.bir.jsonl";
 	}
 
-	static function testRm26CryptoVectors():Void {
-		var birPath = resolveRm26CryptoBirPath();
+	static function testCryptoVectors():Void {
+		var birPath = resolveCryptoBirPath();
 		var jsonl = switch (Fs.readText(birPath)) {
 			case Ok(s): s;
 			case Err(e):
-				assertTrue("rm26 read crypto.bir.jsonl", false, Std.string(e));
+				assertTrue("crypto read crypto.bir.jsonl", false, Std.string(e));
 				return;
 		};
 		var fullProg = switch (BirCodec.decodeProgram(jsonl)) {
 			case Ok(p): p;
 			case Err(e):
-				assertTrue("rm26 decode crypto.bir.jsonl", false, e);
+				assertTrue("crypto decode crypto.bir.jsonl", false, e);
 				return;
 		};
 		var keepMods:Array<IrModule> = [];
@@ -2672,29 +2672,29 @@ pub fn mutate(start: Int) -> Int {
 		var bbcRes = switch (BirToBbc.emit(prog, { skipVerify: true, extraHostFns: ["__beep_class_new"] })) {
 			case Ok(b): b;
 			case Err(e):
-				assertTrue("rm26 BirToBbc.emit(Sha256+Crc)", false, e.code + ": " + e.message);
+				assertTrue("crypto BirToBbc.emit(Sha256+Crc)", false, e.code + ": " + e.message);
 				return;
 		};
-		assertTrue("rm26 BirToBbc.emit(Sha256+Crc) ok", bbcRes.bytes.length > 0, "empty bbc");
+		assertTrue("crypto BirToBbc.emit(Sha256+Crc) ok", bbcRes.bytes.length > 0, "empty bbc");
 		var dm = switch (BbcReader.decode(bbcRes.bytes)) {
 			case Ok(d): d;
 			case Err(e):
-				assertTrue("rm26 BbcReader.decode", false, e.message);
+				assertTrue("crypto BbcReader.decode", false, e.message);
 				return;
 		};
 		var flatMod = switch (VmLower.lowerModule(dm, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
 			case Ok(fm): fm;
 			case Err(e):
-				assertTrue("rm26 VmLower.lowerModule", false, e.message);
+				assertTrue("crypto VmLower.lowerModule", false, e.message);
 				return;
 		};
 		var cfg = switch (VmMemory.validateConfig(VmMemory.defaultConfig())) {
 			case Ok(c): c;
 			case Err(e):
-				assertTrue("rm26 VmMemory.validateConfig", false, e.message);
+				assertTrue("crypto VmMemory.validateConfig", false, e.message);
 				return;
 		};
-		var pushFn = rm26MakePushHost(cfg.config.pageSize);
+		var pushFn = cryptoMakePushHost(cfg.config.pageSize);
 		var shaIdx = -1;
 		var crcIdx = -1;
 		var pushIds:Array<Int> = [];
@@ -2745,15 +2745,15 @@ pub fn mutate(start: Int) -> Int {
 				};
 			};
 		};
-		assertTrue("rm26 found Sha256.make", shaIdx >= 0, "fnCount=" + dm.functions.length);
-		assertTrue("rm26 found Crc.crc32", crcIdx >= 0, "fnCount=" + dm.functions.length);
+		assertTrue("crypto found Sha256.make", shaIdx >= 0, "fnCount=" + dm.functions.length);
+		assertTrue("crypto found Crc.crc32", crcIdx >= 0, "fnCount=" + dm.functions.length);
 
 		// 1. SHA-256("abc") == ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 		if (shaIdx >= 0) {
 			var meter = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(2000000))) {
 				case Ok(m): m;
 				case Err(e):
-					assertTrue("rm26 sha meter", false, e.message);
+					assertTrue("crypto sha meter", false, e.message);
 					return;
 			};
 			var mem = new VmPagedMemory(cfg);
@@ -2763,7 +2763,7 @@ pub fn mutate(start: Int) -> Int {
 			var aId = switch (arenaTbl.createArena(1024)) {
 				case Ok(id): id;
 				case Err(e):
-					assertTrue("rm26 sha arena", false, e.message);
+					assertTrue("crypto sha arena", false, e.message);
 					return;
 			};
 			var hostTable = new VmHostTable();
@@ -2773,28 +2773,28 @@ pub fn mutate(start: Int) -> Int {
 			var cii = 0;
 			while (cii < classNewIds.length) { hostTable.register(classNewIds[cii], classNewFn); cii = cii + 1; }
 			var locals = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-			var abcBytes = rm26AllocByteArray(heap, meter, cfg.config.pageSize, [97, 98, 99]);
+			var abcBytes = cryptoAllocByteArray(heap, meter, cfg.config.pageSize, [97, 98, 99]);
 			switch (abcBytes) {
 				case Err(msg):
-					assertTrue("rm26 alloc abc bytes", false, msg);
+					assertTrue("crypto alloc abc bytes", false, msg);
 				case Ok(slot):
 					locals.pushRaw(slot.tag, slot.lo, slot.hi, slot.f64);
 					switch (VmExec.execModuleEx(flatMod, shaIdx, cfg, meter, heap, locals, null, null, null, VmMemory.MAX_FRAME_BYTES, arenaTbl, aId, clsTbl, null, hostTable)) {
 						case Err(e):
-							assertTrue("rm26 Sha256.make exec", false, e.code + ": " + e.message);
+							assertTrue("crypto Sha256.make exec", false, e.code + ": " + e.message);
 						case Ok(res):
 							var popped = VmExecCtrl.popSaved(res.slots);
 							if (popped == null) {
-								assertTrue("rm26 Sha256.make result non-null", false, "null slot");
+								assertTrue("crypto Sha256.make result non-null", false, "null slot");
 							} else {
-								switch (rm26ReadSlabArray(heap, popped.lo)) {
+								switch (cryptoReadSlabArray(heap, popped.lo)) {
 									case Err(msg):
-										assertTrue("rm26 read sha256 output", false, msg);
+										assertTrue("crypto read sha256 output", false, msg);
 									case Ok(outBytes):
-										var gotHex = rm26BytesToHex(outBytes);
+										var gotHex = cryptoBytesToHex(outBytes);
 										var expHex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-										Console.log("RM26 SHA-256('abc') = " + gotHex);
-										assertTrue("rm26 SHA-256('abc') == FIPS 180-4", gotHex == expHex, "got " + gotHex);
+										Console.log("crypto vectors SHA-256('abc') = " + gotHex);
+										assertTrue("crypto SHA-256('abc') == FIPS 180-4", gotHex == expHex, "got " + gotHex);
 								}
 							}
 					}
@@ -2806,7 +2806,7 @@ pub fn mutate(start: Int) -> Int {
 			var meter2 = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(2000000))) {
 				case Ok(m): m;
 				case Err(e):
-					assertTrue("rm26 crc meter", false, e.message);
+					assertTrue("crypto crc meter", false, e.message);
 					return;
 			};
 			var mem2 = new VmPagedMemory(cfg);
@@ -2816,7 +2816,7 @@ pub fn mutate(start: Int) -> Int {
 			var aId2 = switch (arenaTbl2.createArena(1024)) {
 				case Ok(id): id;
 				case Err(e):
-					assertTrue("rm26 crc arena", false, e.message);
+					assertTrue("crypto crc arena", false, e.message);
 					return;
 			};
 			var hostTable2 = new VmHostTable();
@@ -2826,25 +2826,25 @@ pub fn mutate(start: Int) -> Int {
 			var cii2 = 0;
 			while (cii2 < classNewIds.length) { hostTable2.register(classNewIds[cii2], classNewFn2); cii2 = cii2 + 1; }
 			var locals2 = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);
-			var digitsBytes = rm26AllocByteArray(heap2, meter2, cfg.config.pageSize, [49, 50, 51, 52, 53, 54, 55, 56, 57]);
+			var digitsBytes = cryptoAllocByteArray(heap2, meter2, cfg.config.pageSize, [49, 50, 51, 52, 53, 54, 55, 56, 57]);
 			switch (digitsBytes) {
 				case Err(msg):
-					assertTrue("rm26 alloc 123456789 bytes", false, msg);
+					assertTrue("crypto alloc 123456789 bytes", false, msg);
 				case Ok(slot):
 					locals2.pushRaw(slot.tag, slot.lo, slot.hi, slot.f64);
 					locals2.pushI32(0);
 					switch (VmExec.execModuleEx(flatMod, crcIdx, cfg, meter2, heap2, locals2, null, null, null, VmMemory.MAX_FRAME_BYTES, arenaTbl2, aId2, clsTbl2, null, hostTable2)) {
 						case Err(e):
-							assertTrue("rm26 Crc.crc32 exec", false, e.code + ": " + e.message);
+							assertTrue("crypto Crc.crc32 exec", false, e.code + ": " + e.message);
 						case Ok(res):
 							var popped = VmExecCtrl.popSaved(res.slots);
 							if (popped == null) {
-								assertTrue("rm26 Crc.crc32 result non-null", false, "null slot");
+								assertTrue("crypto Crc.crc32 result non-null", false, "null slot");
 							} else {
 								var got = popped.lo;
 								var exp = 0xcbf43926;
-								Console.log("RM26 CRC-32('123456789') = 0x" + StringTools.hex(got, 8).toLowerCase());
-								assertTrue("rm26 CRC-32('123456789') == 0xcbf43926", got == exp, "got " + got);
+								Console.log("crypto vectors CRC-32('123456789') = 0x" + StringTools.hex(got, 8).toLowerCase());
+								assertTrue("crypto CRC-32('123456789') == 0xcbf43926", got == exp, "got " + got);
 							}
 					}
 			}
@@ -2860,7 +2860,7 @@ pub fn mutate(start: Int) -> Int {
 		return false;
 	}
 
-	static function testRm27CanonicalOpcodes():Void {
+	static function testCanonicalOpcodes():Void {
 		var sp = zeroSpan();
 		var i32:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(32);
 		var i64:bir.IrTypes.IrType = bir.IrTypes.IrType.TInt(64);
@@ -2992,7 +2992,7 @@ pub fn mutate(start: Int) -> Int {
 		), vd);
 
 		var cls:IrClassDecl = {
-			typeId: 80, fullName: "test.Rm27Ops", pack: ["test"], name: "Rm27Ops",
+			typeId: 80, fullName: "test.CanonicalOps", pack: ["test"], name: "CanonicalOps",
 			meta: [], metaFlags: 0, reprRole: bir.IrTypes.ReprRole.RRTopLevel,
 			capFlags: CapFlags.NONE, classKind: IrClassKind.CKTopLevel,
 			typeParams: [], superClass: null, interfaces: [], ctor: null,
@@ -3010,31 +3010,31 @@ pub fn mutate(start: Int) -> Int {
 		};
 		var emitted = switch (BirToBbc.emit({
 			formatVersion: 1,
-			modules: [{name: "test", fileIdx: 0, filePath: "rm27.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(mapCls), bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}],
+			modules: [{name: "test", fileIdx: 0, filePath: "canonical_ops.beep", imports: [], decls: [bir.IrAst.IrTypeDecl.IDClass(mapCls), bir.IrAst.IrTypeDecl.IDClass(cls)], dataTables: [], span: sp}],
 			mainModule: "test",
-			mainType: "test.Rm27Ops"
+			mainType: "test.CanonicalOps"
 		}, {skipVerify: true})) {
 			case Ok(r): r;
 			case Err(e):
-				assertTrue("rm27 emit", false, e.code + ": " + e.message);
+				assertTrue("canonical-op emit", false, e.code + ": " + e.message);
 				return;
 		};
 		var decoded = switch (BbcReader.decode(emitted.bytes)) {
 			case Ok(m): m;
 			case Err(e):
-				assertTrue("rm27 decode", false, e.code + ": " + e.message);
+				assertTrue("canonical-op decode", false, e.code + ": " + e.message);
 				return;
 		};
 		var lowered = switch (VmLower.lowerModule(decoded, VmLower.DEFAULT_MAX_COMPILED_BYTES)) {
 			case Ok(m): m;
 			case Err(e):
-				assertTrue("rm27 lower", false, e.code + ": " + e.message);
+				assertTrue("canonical-op lower", false, e.code + ": " + e.message);
 				return;
 		};
 		var cfg = switch (VmMemory.validateConfig(VmMemory.defaultConfig())) {
 			case Ok(c): c;
 			case Err(e):
-				assertTrue("rm27 validateConfig", false, e.message);
+				assertTrue("canonical-op validateConfig", false, e.message);
 				return;
 		};
 
@@ -3049,23 +3049,23 @@ pub fn mutate(start: Int) -> Int {
 		};
 
 		var fWhile = findFn("loopSum");
-		assertTrue("rm27 loopSum emits OP_WHILE_LOOP", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_WHILE_LOOP), "missing OP_WHILE_LOOP");
-		assertTrue("rm27 loopSum emits OP_BREAK", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_BREAK), "missing OP_BREAK");
-		assertTrue("rm27 loopSum emits OP_CONTINUE", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_CONTINUE), "missing OP_CONTINUE");
+		assertTrue("canonical-op loopSum emits OP_WHILE_LOOP", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_WHILE_LOOP), "missing OP_WHILE_LOOP");
+		assertTrue("canonical-op loopSum emits OP_BREAK", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_BREAK), "missing OP_BREAK");
+		assertTrue("canonical-op loopSum emits OP_CONTINUE", fWhile != null && hasOp(fWhile.ops, BbcWriter.OP_CONTINUE), "missing OP_CONTINUE");
 		var fSw = findFn("swScalar");
-		assertTrue("rm27 swScalar emits OP_SWITCH_SCALAR", fSw != null && hasOp(fSw.ops, BbcWriter.OP_SWITCH_SCALAR), "missing OP_SWITCH_SCALAR");
+		assertTrue("canonical-op swScalar emits OP_SWITCH_SCALAR", fSw != null && hasOp(fSw.ops, BbcWriter.OP_SWITCH_SCALAR), "missing OP_SWITCH_SCALAR");
 		var fTup = findFn("tupSum");
-		assertTrue("rm27 tupSum emits OP_TUPLE_NEW", fTup != null && hasOp(fTup.ops, BbcWriter.OP_TUPLE_NEW), "missing OP_TUPLE_NEW");
+		assertTrue("canonical-op tupSum emits OP_TUPLE_NEW", fTup != null && hasOp(fTup.ops, BbcWriter.OP_TUPLE_NEW), "missing OP_TUPLE_NEW");
 		var fBytes = findFn("sliceBytes");
-		assertTrue("rm27 sliceBytes emits OP_CONST_BYTES", fBytes != null && hasOp(fBytes.ops, BbcWriter.OP_CONST_BYTES), "missing OP_CONST_BYTES");
-		assertTrue("rm27 sliceBytes emits OP_SLICE_VIEW", fBytes != null && hasOp(fBytes.ops, BbcWriter.OP_SLICE_VIEW), "missing OP_SLICE_VIEW");
+		assertTrue("canonical-op sliceBytes emits OP_CONST_BYTES", fBytes != null && hasOp(fBytes.ops, BbcWriter.OP_CONST_BYTES), "missing OP_CONST_BYTES");
+		assertTrue("canonical-op sliceBytes emits OP_SLICE_VIEW", fBytes != null && hasOp(fBytes.ops, BbcWriter.OP_SLICE_VIEW), "missing OP_SLICE_VIEW");
 		var fMap = findFn("mkMap");
-		assertTrue("rm27 mkMap emits OP_MAP_NEW", fMap != null && hasOp(fMap.ops, BbcWriter.OP_MAP_NEW), "missing OP_MAP_NEW");
+		assertTrue("canonical-op mkMap emits OP_MAP_NEW", fMap != null && hasOp(fMap.ops, BbcWriter.OP_MAP_NEW), "missing OP_MAP_NEW");
 		var fI64 = findFn("incI64");
-		assertTrue("rm27 incI64 emits OP_CONST_I64", fI64 != null && hasOp(fI64.ops, BbcWriter.OP_CONST_I64), "missing OP_CONST_I64");
+		assertTrue("canonical-op incI64 emits OP_CONST_I64", fI64 != null && hasOp(fI64.ops, BbcWriter.OP_CONST_I64), "missing OP_CONST_I64");
 		var fDec = findFn("decLit");
-		assertTrue("rm27 decLit emits OP_CONST_DECIMAL128", fDec != null && hasOp(fDec.ops, BbcWriter.OP_CONST_DECIMAL128), "missing OP_CONST_DECIMAL128");
-		assertTrue("rm27 decLit uses BID128 decPool", fDec != null && fDec.decPool.length > 0, "empty decPool");
+		assertTrue("canonical-op decLit emits OP_CONST_DECIMAL128", fDec != null && hasOp(fDec.ops, BbcWriter.OP_CONST_DECIMAL128), "missing OP_CONST_DECIMAL128");
+		assertTrue("canonical-op decLit uses BID128 decPool", fDec != null && fDec.decPool.length > 0, "empty decPool");
 
 		var runI32 = function(label:String, f:Null<VmLower.FlatFunction>, args:Array<Int>, expected:Int):Void {
 			if (f == null) {
@@ -3095,16 +3095,16 @@ pub fn mutate(start: Int) -> Int {
 			}
 		};
 
-		runI32("rm27 loopSum == 6", fWhile, [], 6);
-		runI32("rm27 swScalar(2) == 20", fSw, [2], 20);
-		runI32("rm27 swScalar(5) == 99", fSw, [5], 99);
-		runI32("rm27 tupSum == 42", fTup, [], 42);
+		runI32("canonical-op loopSum == 6", fWhile, [], 6);
+		runI32("canonical-op swScalar(2) == 20", fSw, [2], 20);
+		runI32("canonical-op swScalar(5) == 99", fSw, [5], 99);
+		runI32("canonical-op tupSum == 42", fTup, [], 42);
 
 		if (fBytes != null) {
 			var meterB = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
 				case Ok(m): m;
 				case Err(e):
-					assertTrue("rm27 sliceBytes meter", false, e.message);
+					assertTrue("canonical-op sliceBytes meter", false, e.message);
 					return;
 			};
 			var memB = new VmPagedMemory(cfg);
@@ -3113,38 +3113,38 @@ pub fn mutate(start: Int) -> Int {
 			switch (VmExec.execModuleEx(lowered, fBytes.fnIdx, cfg, meterB, heapB, null, null, null, slicesB, VmMemory.MAX_FRAME_BYTES, null, 0, null)) {
 				case Ok(res):
 					var sv = VmExecCtrl.popSaved(res.slots);
-					assertTrue("rm27 sliceBytes returns slice ref", sv != null && sv.tag == VmMemory.TAG_SLICE_VIEW, sv == null ? "null" : "tag=" + sv.tag);
+					assertTrue("canonical-op sliceBytes returns slice ref", sv != null && sv.tag == VmMemory.TAG_SLICE_VIEW, sv == null ? "null" : "tag=" + sv.tag);
 					if (sv != null) {
 						switch (VmExec.readSliceBytes(sv.lo, slicesB, heapB, null, null)) {
 							case Ok(sb):
-								assertTrue("rm27 sliceBytes == 'world'", sb.getString(0, sb.length) == "world", "got " + sb.getString(0, sb.length));
+								assertTrue("canonical-op sliceBytes == 'world'", sb.getString(0, sb.length) == "world", "got " + sb.getString(0, sb.length));
 							case Err(e):
-								assertTrue("rm27 readSliceBytes", false, e.code + ": " + e.message);
+								assertTrue("canonical-op readSliceBytes", false, e.code + ": " + e.message);
 						}
 					}
 				case Err(e):
-					assertTrue("rm27 sliceBytes exec", false, e.code + ": " + e.message);
+					assertTrue("canonical-op sliceBytes exec", false, e.code + ": " + e.message);
 			}
 		}
 		if (fMap != null) {
 			var meterM = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
 				case Ok(m): m;
 				case Err(e):
-					assertTrue("rm27 mkMap meter", false, e.message);
+					assertTrue("canonical-op mkMap meter", false, e.message);
 					return;
 			};
 			var memM = new VmPagedMemory(cfg);
 			var heapM = new VmSlabHeap(memM);
 			switch (VmExec.execModule(lowered, fMap.fnIdx, cfg, meterM, heapM)) {
-				case Ok(_): assertTrue("rm27 mkMap exec ok", true, "");
-				case Err(e): assertTrue("rm27 mkMap exec", false, e.code + ": " + e.message);
+				case Ok(_): assertTrue("canonical-op mkMap exec ok", true, "");
+				case Err(e): assertTrue("canonical-op mkMap exec", false, e.code + ": " + e.message);
 			}
 		}
 		if (fI64 != null) {
 			var meter64 = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
 				case Ok(m): m;
 				case Err(e):
-					assertTrue("rm27 incI64 meter", false, e.message);
+					assertTrue("canonical-op incI64 meter", false, e.message);
 					return;
 			};
 			var mem64 = new VmPagedMemory(cfg);
@@ -3152,16 +3152,16 @@ pub fn mutate(start: Int) -> Int {
 			switch (VmExec.execModule(lowered, fI64.fnIdx, cfg, meter64, heap64)) {
 				case Ok(res):
 					var v = VmExecCtrl.popSaved(res.slots);
-					assertTrue("rm27 incI64 == 42", v != null && v.tag == VmMemory.TAG_I64 && v.lo == 42 && v.hi == 0, v == null ? "null" : "tag=" + v.tag + " lo=" + v.lo);
+					assertTrue("canonical-op incI64 == 42", v != null && v.tag == VmMemory.TAG_I64 && v.lo == 42 && v.hi == 0, v == null ? "null" : "tag=" + v.tag + " lo=" + v.lo);
 				case Err(e):
-					assertTrue("rm27 incI64 exec", false, e.code + ": " + e.message);
+					assertTrue("canonical-op incI64 exec", false, e.code + ": " + e.message);
 			}
 		}
 		if (fDec != null) {
 			var meterD = switch (VmSandboxMeter.create(VmSandboxMeter.defaultConfig(100000))) {
 				case Ok(m): m;
 				case Err(e):
-					assertTrue("rm27 decLit meter", false, e.message);
+					assertTrue("canonical-op decLit meter", false, e.message);
 					return;
 			};
 			var memD = new VmPagedMemory(cfg);
@@ -3169,19 +3169,19 @@ pub fn mutate(start: Int) -> Int {
 			switch (VmExec.execModule(lowered, fDec.fnIdx, cfg, meterD, heapD)) {
 				case Ok(res):
 					var v = VmExecCtrl.popSaved(res.slots);
-					assertTrue("rm27 decLit exec heap ref", v != null && v.tag == VmMemory.TAG_HEAP_REF, v == null ? "null" : "tag=" + v.tag);
+					assertTrue("canonical-op decLit exec heap ref", v != null && v.tag == VmMemory.TAG_HEAP_REF, v == null ? "null" : "tag=" + v.tag);
 				case Err(e):
-					assertTrue("rm27 decLit exec", false, e.code + ": " + e.message);
+					assertTrue("canonical-op decLit exec", false, e.code + ": " + e.message);
 			}
 		}
 	}
 
-	static function testV215Regressions():Void {
-		// R5-07: Canonical quiet NaN bit patterns for f32 and f64
+	static function testBytecodeLoweringRegressions():Void {
+		// Canonical quiet NaN bit patterns for f32 and f64
 		var f32Buf = {bytes: ([] : Array<Int>)};
 		BirToBbc.cbF32LE(f32Buf, Math.NaN);
 		assertTrue(
-			"v215 cbF32LE canonical quiet NaN",
+			"lowering cbF32LE canonical quiet NaN",
 			f32Buf.bytes.length == 4
 				&& f32Buf.bytes[0] == 0x00
 				&& f32Buf.bytes[1] == 0x00
@@ -3193,7 +3193,7 @@ pub fn mutate(start: Int) -> Int {
 		var f64Buf = {bytes: ([] : Array<Int>)};
 		BirToBbc.cbF64LE(f64Buf, Math.NaN);
 		assertTrue(
-			"v215 cbF64LE canonical quiet NaN",
+			"lowering cbF64LE canonical quiet NaN",
 			f64Buf.bytes.length == 8
 				&& f64Buf.bytes[0] == 0x00
 				&& f64Buf.bytes[1] == 0x00
@@ -3209,65 +3209,309 @@ pub fn mutate(start: Int) -> Int {
 		var f32OneBuf = {bytes: ([] : Array<Int>)};
 		BirToBbc.cbF32LE(f32OneBuf, 1.0);
 		assertTrue(
-			"v215 cbF32LE 1.0 untouched",
+			"lowering cbF32LE 1.0 untouched",
 			f32OneBuf.bytes.length == 4 && f32OneBuf.bytes[2] == 0x80 && f32OneBuf.bytes[3] == 0x3F,
 			"got " + Std.string(f32OneBuf.bytes)
 		);
 
-		// R5-13: internBodyBytes FNV-1a bucketed deduplication + exact equality check
+		// internBodyBytes FNV-1a bucketed deduplication + exact equality check
 		var emitter = new BirToBbc(true, false, "test", 64, 1000, 128, 256, [], []);
-		var b1 = Bytes.ofString("hello-v215");
-		var b2 = Bytes.ofString("hello-v215");
-		var b3 = Bytes.ofString("hello-v216");
-		var b4 = Bytes.ofString("hello-v215-extra");
+		var b1 = Bytes.ofString("hello-bytes");
+		var b2 = Bytes.ofString("hello-bytes");
+		var b3 = Bytes.ofString("hello-bytex");
+		var b4 = Bytes.ofString("hello-bytes-extra");
 		var i1 = emitter.internBodyBytes(b1);
 		var i2 = emitter.internBodyBytes(b2);
 		var i3 = emitter.internBodyBytes(b3);
 		var i4 = emitter.internBodyBytes(b4);
-		assertTrue("v215 internBodyBytes dedups equal bytes", i1 == i2, "i1=" + i1 + " i2=" + i2);
-		assertTrue("v215 internBodyBytes separates same-len diff bytes", i3 != i1, "i3=" + i3 + " i1=" + i1);
-		assertTrue("v215 internBodyBytes separates diff-len bytes", i4 != i1 && i4 != i3, "i4=" + i4);
-		assertTrue("v215 internBodyBytes count == 3", emitter.bodyConsts.length == 3, "len=" + emitter.bodyConsts.length);
-		assertTrue("v215 hashBytesFnv1a empty", BirToBbc.hashBytesFnv1a(Bytes.ofString("")) == -2128831035, "bad empty hash");
-		assertTrue("v215 hashBytesFnv1a 'a'", BirToBbc.hashBytesFnv1a(Bytes.ofString("a")) == -468965076, "bad 'a' hash");
+		assertTrue("lowering internBodyBytes dedups equal bytes", i1 == i2, "i1=" + i1 + " i2=" + i2);
+		assertTrue("lowering internBodyBytes separates same-len diff bytes", i3 != i1, "i3=" + i3 + " i1=" + i1);
+		assertTrue("lowering internBodyBytes separates diff-len bytes", i4 != i1 && i4 != i3, "i4=" + i4);
+		assertTrue("lowering internBodyBytes count == 3", emitter.bodyConsts.length == 3, "len=" + emitter.bodyConsts.length);
+		assertTrue("lowering hashBytesFnv1a empty", BirToBbc.hashBytesFnv1a(Bytes.ofString("")) == -2128831035, "bad empty hash");
+		assertTrue("lowering hashBytesFnv1a 'a'", BirToBbc.hashBytesFnv1a(Bytes.ofString("a")) == -468965076, "bad 'a' hash");
 
-		// R5-12: recordSmap skips null/invalid spans and does not fabricate 1:1
+		// recordSmap skips null/invalid spans and does not fabricate 1:1
 		emitter.recordSmap(BbcWriter.SMAP_STMT, 0, null);
 		emitter.recordSmap(BbcWriter.SMAP_STMT, 1, {fileIdx: 0, start: 0, end: 0, line: 0, col: 1});
 		emitter.recordSmap(BbcWriter.SMAP_STMT, 2, {fileIdx: 0, start: 0, end: 0, line: 1, col: 0});
 		emitter.recordSmap(BbcWriter.SMAP_STMT, 3, {fileIdx: 0, start: 0, end: 0, line: -1, col: 5});
-		assertTrue("v215 recordSmap skips invalid spans", emitter.smapEntries.length == 0, "len=" + emitter.smapEntries.length);
+		assertTrue("lowering recordSmap skips invalid spans", emitter.smapEntries.length == 0, "len=" + emitter.smapEntries.length);
 
 		// Empty SMAP section omitted even when includeSmap is true
 		switch (emitter.assembleContainer(emitter.internPool("empty_smap"), "")) {
 			case Ok(res):
-				assertTrue("v215 empty smap hasSmap=false", !res.hasSmap, "expected hasSmap=false");
+				assertTrue("lowering empty smap hasSmap=false", !res.hasSmap, "expected hasSmap=false");
 				switch (BbcReader.decode(res.bytes)) {
 					case Ok(dm):
-						assertTrue("v215 empty smap decoded hasSmap=false", !dm.hasSmap, "expected decoded hasSmap=false");
+						assertTrue("lowering empty smap decoded hasSmap=false", !dm.hasSmap, "expected decoded hasSmap=false");
 					case Err(e):
-						assertTrue("v215 empty smap decode", false, e.code + ": " + e.message);
+						assertTrue("lowering empty smap decode", false, e.code + ": " + e.message);
 				}
 			case Err(e):
-				assertTrue("v215 empty smap assemble", false, e.code + ": " + e.message);
+				assertTrue("lowering empty smap assemble", false, e.code + ": " + e.message);
 		}
 
 		emitter.recordSmap(BbcWriter.SMAP_STMT, 4, {fileIdx: 0, start: 0, end: 0, line: 7, col: 3});
 		assertTrue(
-			"v215 recordSmap keeps valid span",
+			"lowering recordSmap keeps valid span",
 			emitter.smapEntries.length == 1 && emitter.smapEntries[0].line == 7 && emitter.smapEntries[0].col == 3,
 			"len=" + emitter.smapEntries.length
 		);
 
-		// R5-01[caller]: writeMetaTrailer Err aborts emit with META_TRAILER_FAILED
+		// writeMetaTrailer Err aborts emit with META_TRAILER_FAILED
 		var baseExpr:IrExpr = {kind: EConst(ICInt(1)), ty: bir.IrTypes.IrType.TInt(32), span: zeroSpan(), floatRole: FRNone, useMode: UMRead};
 		var badTypeFns = [{name: "overflow_tf", paramCount: 0x10000, irCanonical: "() -> Void", isExported: true}];
 		switch (BirToBbc.emit(makeMinimalProg(baseExpr), {typeFns: badTypeFns})) {
 			case Ok(_):
-				assertTrue("v215 meta trailer error propagated", false, "expected Err");
+				assertTrue("lowering meta trailer error propagated", false, "expected Err");
 			case Err(e):
-				assertTrue("v215 meta trailer error code", e.code == "META_TRAILER_FAILED", "got " + e.code + ": " + e.message);
+				assertTrue("lowering meta trailer error code", e.code == "META_TRAILER_FAILED", "got " + e.code + ": " + e.message);
 		}
+	}
+
+	static function testBirToBbcSoundnessRegressions():Void {
+		var sp = zeroSpan();
+		var i32 = bir.IrTypes.IrType.TInt(32);
+		var strTy = bir.IrTypes.IrType.TString;
+		var voidTy = bir.IrTypes.IrType.TVoid;
+		var mk = function(k:bir.IrAst.IrExprKind, ty:bir.IrTypes.IrType):IrExpr {
+			return {kind: k, ty: ty, span: sp, floatRole: FRNone, useMode: UMRead};
+		};
+		var mkVar = function(id:Int, name:String, ty:bir.IrTypes.IrType):IrVar {
+			return {id: id, name: name, ty: ty, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp};
+		};
+
+		// 1. Multi-catch emits BINOP_IS dispatch for catches[0..n-1] + fallback FAULT_THROW
+		var cInt = mkVar(7001, "ei", i32);
+		var cStr = mkVar(7002, "es", strTy);
+		var multiCatchTry = mk(ETry(
+			mk(EThrow(mk(EConst(ICString("boom")), strTy)), i32),
+			[
+				{local: cInt, body: mk(EConst(ICInt(10)), i32), span: sp},
+				{local: cStr, body: mk(EConst(ICInt(20)), i32), span: sp}
+			]
+		), i32);
+		switch (BirToBbc.emit(makeMinimalProg(multiCatchTry))) {
+			case Ok(r):
+				var hasBinopIs = false;
+				switch (BbcReader.decode(r.bytes)) {
+					case Ok(dm):
+						var bi = 0;
+						while (bi < dm.functions.length) {
+							var code = dm.functions[bi].code;
+							var ci = 0;
+							while (ci + 1 < code.length) {
+								if (code.get(ci) == BbcWriter.OP_BINOP && code.get(ci + 1) == BbcWriter.BINOP_IS) {
+									hasBinopIs = true;
+								}
+								ci = ci + 1;
+							}
+							bi = bi + 1;
+						}
+						assertTrue("soundness multi-catch emits BINOP_IS dispatch", hasBinopIs, "missing BINOP_IS");
+						assertTrue("soundness multi-catch balanced FAULT_THROW", countOpcodeInBbc(r.bytes, BbcWriter.OP_FAULT_BOUNDARY) >= 4, "expected enter+throw+exit+rethrow");
+					case Err(e):
+						assertTrue("soundness multi-catch decode", false, e.code + ": " + e.message);
+				}
+			case Err(e):
+				assertTrue("soundness multi-catch emit", false, e.code + ": " + e.message);
+		}
+
+		// 2. Non-local return inside try uses balanced FAULT_EXIT trampoline
+		var cRet = mkVar(7003, "er", i32);
+		var retInTry = mk(ETry(
+			mk(EReturn(mk(EConst(ICInt(7)), i32)), voidTy),
+			[{local: cRet, body: mk(EConst(ICInt(8)), i32), span: sp}]
+		), i32);
+		switch (BirToBbc.emit(makeMinimalProg(retInTry))) {
+			case Ok(r):
+				switch (BbcReader.decode(r.bytes)) {
+					case Ok(dm):
+						assertTrue("soundness return in try decodes cleanly", dm.functions.length > 0, "no fn bodies");
+						var vmRes = execVmWithHeap("soundness return in try exec", r.bytes, "test.Mod.run", []);
+						assertTrue("soundness return in try returns 7", vmRes != null && vmRes.slot != null && vmRes.slot.tag == VmMemory.TAG_I32 && vmRes.slot.lo == 7, "unexpected result");
+					case Err(e):
+						assertTrue("soundness return in try decode", false, e.code + ": " + e.message);
+				}
+			case Err(e):
+				assertTrue("soundness return in try emit", false, e.code + ": " + e.message);
+		}
+
+		// 3. Void try body skips tryResultSlot store
+		var cVoid = mkVar(7004, "ev", i32);
+		var vLocal = mkVar(7005, "x", i32);
+		var voidTry = mk(ETry(
+			mk(EVar(vLocal, mk(EConst(ICInt(1)), i32)), voidTy),
+			[{local: cVoid, body: mk(EConst(ICInt(0)), i32), span: sp}]
+		), i32);
+		switch (BirToBbc.emit(makeMinimalProg(voidTry))) {
+			case Ok(r):
+				switch (BbcReader.decode(r.bytes)) {
+					case Ok(_): assertTrue("soundness void try decodes cleanly", true, "");
+					case Err(e): assertTrue("soundness void try decode", false, e.code + ": " + e.message);
+				}
+			case Err(e):
+				assertTrue("soundness void try emit", false, e.code + ": " + e.message);
+		}
+
+		// 4. break inside closure nested in loop must fail with BREAK_OUTSIDE_LOOP
+		var loopIter = mkVar(7010, "i", i32);
+		var closureFn:bir.IrAst.IrFunc = {
+			args: [],
+			retTy: voidTy,
+			body: mk(EBreak, voidTy),
+			span: sp
+		};
+		var loopWithClosureBreak = mk(ERangeFor(
+			loopIter,
+			mk(EConst(ICInt(0)), i32),
+			mk(EConst(ICInt(3)), i32),
+			mk(EFunction(closureFn), bir.IrTypes.IrType.TFn([], voidTy))
+		), voidTy);
+		switch (BirToBbc.emit(makeMinimalProg(loopWithClosureBreak))) {
+			case Ok(_):
+				assertTrue("soundness break in closure rejected", false, "expected BREAK_OUTSIDE_LOOP");
+			case Err(e):
+				assertTrue("soundness break in closure code", e.code == "BREAK_OUTSIDE_LOOP", "got " + e.code + ": " + e.message);
+		}
+
+		// 5. lastExprPushedValue accurately tracks real stack effects for custom calls and non-pushing statements
+		var emitter = new BirToBbc(true, false, BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION, 64, 10000, 1024, 512, [], []);
+		var objVar = mkVar(7020, "o", i32);
+		var varStmt = mk(EVar(mkVar(7021, "z", i32), mk(EConst(ICInt(1)), i32)), voidTy);
+		emitter.lowerExpr(varStmt, {bytes: []}, function(id:Int):Int { return id; }, 0);
+		assertTrue("soundness lastExprPushedValue var decl == false", !emitter.lastExprPushedValue, "expected false");
+		var customCall = mk(ECall(
+			mk(EField(mk(ELocal(objVar), i32), "customOp", false), bir.IrTypes.IrType.TFn([], i32)),
+			[]
+		), i32);
+		var customFnEmitter = new BirToBbc(true, false, BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION, 64, 10000, 1024, 512, [], []);
+		customFnEmitter.fnIndexByName.set("test.CustomBox.customOp", 0);
+		customFnEmitter.fnIndexKeys.push("test.CustomBox.customOp");
+		var boxVar = mkVar(7022, "b", bir.IrTypes.IrType.TClass("test.CustomBox", []));
+		var customBoxCall = mk(ECall(
+			mk(EField(mk(ELocal(boxVar), boxVar.ty), "customOp", false), bir.IrTypes.IrType.TFn([], i32)),
+			[]
+		), i32);
+		customFnEmitter.lowerExpr(customBoxCall, {bytes: []}, function(id:Int):Int { return id; }, 0);
+		assertTrue("soundness lastExprPushedValue custom non-whitelist call == true", customFnEmitter.lastExprPushedValue, "expected true");
+		var customBlock = mk(EBlock([customBoxCall, mk(EConst(ICInt(42)), i32)]), i32);
+		var blockBuf = {bytes: []};
+		customFnEmitter.lowerExpr(customBlock, blockBuf, function(id:Int):Int { return id; }, 0);
+		var hasLocalLetDrop = false;
+		var bi = 0;
+		while (bi < blockBuf.bytes.length) {
+			if (blockBuf.bytes[bi] == BbcWriter.OP_LOCAL_LET) {
+				hasLocalLetDrop = true;
+				break;
+			}
+			bi = bi + 1;
+		}
+		assertTrue("soundness EBlock discards custom non-whitelist call result", hasLocalLetDrop, "expected OP_LOCAL_LET discard");
+		assertTrue("soundness customCall local ref non-null", customCall != null, "unreachable");
+
+		// 6. for (i in 0...bound) { bound = bound + 1; count = count + 1; } evaluates bound once before loop header
+		var boundVar = mkVar(7030, "bound", i32);
+		var countVar = mkVar(7032, "count", i32);
+		var forIter = mkVar(7031, "i", i32);
+		var rangeForBound = mk(EBlock([
+			mk(EVar(boundVar, mk(EConst(ICInt(2)), i32)), voidTy),
+			mk(EVar(countVar, mk(EConst(ICInt(0)), i32)), voidTy),
+			mk(ERangeFor(forIter, mk(EConst(ICInt(0)), i32), mk(ELocal(boundVar), i32), mk(EBlock([
+				mk(EBinOp(BOAssign, mk(ELocal(boundVar), i32), mk(EBinOp(BOAdd, mk(ELocal(boundVar), i32), mk(EConst(ICInt(1)), i32)), i32)), voidTy),
+				mk(EBinOp(BOAssign, mk(ELocal(countVar), i32), mk(EBinOp(BOAdd, mk(ELocal(countVar), i32), mk(EConst(ICInt(1)), i32)), i32)), voidTy)
+			]), voidTy)), voidTy),
+			mk(ELocal(countVar), i32)
+		]), i32);
+		switch (BirToBbc.emit(makeMinimalProg(rangeForBound))) {
+			case Ok(r):
+				var vmFor = execVmWithHeap("soundness range for bound eval once", r.bytes, "test.Mod.run", []);
+				assertTrue("soundness range for bound evaluated once (count==2)", vmFor != null && vmFor.slot != null && vmFor.slot.tag == VmMemory.TAG_I32 && vmFor.slot.lo == 2, "expected 2, got " + (vmFor != null && vmFor.slot != null ? Std.string(vmFor.slot.lo) : vmFor.errMsg));
+			case Err(e):
+				assertTrue("soundness range for emit", false, e.code + ": " + e.message);
+		}
+
+		// 7. canMoveOnReturn excludes borrowed/inout/defer-captured vars
+		var vOwned = mkVar(7040, "owned", i32);
+		var vBorrowed:IrVar = {id: 7041, name: "brw", ty: i32, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, ownership: bir.IrTypes.OwnershipKind.OKBorrowed, span: sp};
+		var vInout:IrVar = {id: 7042, name: "io", ty: i32, isMutable: true, isInout: true, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: sp};
+		var vDefer = mkVar(7043, "defv", i32);
+		emitter.currentDeferCapturedVarIds.set(7043, true);
+		assertTrue("soundness canMoveOnReturn owned local", emitter.canMoveOnReturn(vOwned), "expected true");
+		assertTrue("soundness canMoveOnReturn borrowed excluded", !emitter.canMoveOnReturn(vBorrowed), "expected false");
+		assertTrue("soundness canMoveOnReturn inout excluded", !emitter.canMoveOnReturn(vInout), "expected false");
+		assertTrue("soundness canMoveOnReturn defer-captured excluded", !emitter.canMoveOnReturn(vDefer), "expected false");
+
+		// 8. resolveSwitchEnumTag preserves canonical Option/Result ABI tags and resolves declared custom enums
+		emitter.enumCtorTagByName.set("test.CustomOrder.First", 0);
+		emitter.enumCtorTagByName.set("test.CustomOrder.Second", 1);
+		assertTrue(
+			"enum-tag custom enum First == 0",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("test.CustomOrder", []), mk(EConst(ICString("First")), strTy)) == 0,
+			"expected 0"
+		);
+		assertTrue(
+			"enum-tag custom enum Second == 1",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("test.CustomOrder", []), mk(EConst(ICString("Second")), strTy)) == 1,
+			"expected 1"
+		);
+		assertTrue(
+			"enum-tag canonical Option.None == 0",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("Option", []), mk(EConst(ICString("None")), strTy)) == 0,
+			"expected 0"
+		);
+		assertTrue(
+			"enum-tag canonical Option.Some == 1",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("Option", []), mk(EConst(ICString("Some")), strTy)) == 1,
+			"expected 1"
+		);
+		assertTrue(
+			"enum-tag undeclared Result.Ok fallback == 0",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("Result", []), mk(EConst(ICString("Ok")), strTy)) == 0,
+			"expected 0"
+		);
+		assertTrue(
+			"enum-tag undeclared Result.Err fallback == 1",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("Result", []), mk(EConst(ICString("Err")), strTy)) == 1,
+			"expected 1"
+		);
+		emitter.enumCtorTagByName.set("test.Option.Some", 0);
+		emitter.enumCtorTagByName.set("test.Option.None", 1);
+		assertTrue(
+			"enum-tag user reversed test.Option.Some == 0",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("test.Option", []), mk(EConst(ICString("Some")), strTy)) == 0,
+			"expected 0"
+		);
+		assertTrue(
+			"enum-tag user reversed test.Option.None == 1",
+			emitter.resolveSwitchEnumTag(bir.IrTypes.IrType.TEnum("test.Option", []), mk(EConst(ICString("None")), strTy)) == 1,
+			"expected 1"
+		);
+
+		// 9. eTagNN overflow checks at both EField (unit) and ECall (payload) sites
+		var bigEnumTy = bir.IrTypes.IrType.TEnum("test.BigEnum", []);
+		var tagUnitEmitter = new BirToBbc(true, false, BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION, 64, 10000, 1024, 512, [], []);
+		tagUnitEmitter.enumCtorTagByName.set("test.BigEnum.UnitTooBig", 0x10000);
+		var bigUnitExpr = mk(EField(mk(ETypeExpr("test.BigEnum"), bigEnumTy), "UnitTooBig", false), bigEnumTy);
+		tagUnitEmitter.lowerExpr(bigUnitExpr, {bytes: []}, function(id:Int):Int { return id; }, 0);
+		assertTrue(
+			"enum-tag unit enum tag overflow code",
+			tagUnitEmitter.emitErr != null && tagUnitEmitter.emitErr.code == "ENUM_TAG_OVERFLOW",
+			"got " + (tagUnitEmitter.emitErr != null ? tagUnitEmitter.emitErr.code + ": " + tagUnitEmitter.emitErr.message : "Ok")
+		);
+		var tagArgEmitter = new BirToBbc(true, false, BbcWriter.DEFAULT_COMPILER_SEMANTICS_VERSION, 64, 10000, 1024, 512, [], []);
+		tagArgEmitter.enumCtorTagByName.set("test.BigEnum.ArgTooBig", 0x10001);
+		var bigArgExpr = mk(ECall(
+			mk(EField(mk(ETypeExpr("test.BigEnum"), bigEnumTy), "ArgTooBig", false), bir.IrTypes.IrType.TFn([{name: "v", ty: i32, isOptional: false}], bigEnumTy)),
+			[mk(EConst(ICInt(1)), i32)]
+		), bigEnumTy);
+		tagArgEmitter.lowerExpr(bigArgExpr, {bytes: []}, function(id:Int):Int { return id; }, 0);
+		assertTrue(
+			"enum-tag payload enum tag overflow code",
+			tagArgEmitter.emitErr != null && tagArgEmitter.emitErr.code == "ENUM_TAG_OVERFLOW",
+			"got " + (tagArgEmitter.emitErr != null ? tagArgEmitter.emitErr.code + ": " + tagArgEmitter.emitErr.message : "Ok")
+		);
 	}
 
 	static function runSuite():Void {
@@ -3275,21 +3519,22 @@ pub fn mutate(start: Int) -> Int {
 		failed = 0;
 		testPositiveCases();
 		testVmExecution();
-		testRm22ThisAndReceiverCalls();
-		testRm23IncDecAssignSpread();
-		testRm24EnumAndNewCtor();
-		testRm25aFloatAndDecimal128();
-		testRm25bNumericCasts();
-		testRm25cArrayNewAndTypedArray();
-		testRm25dStaticQualifiedAndInheritance();
-		testRm25eTryThrow();
-		testRm25fFlowFrame();
-		testRm27CanonicalOpcodes();
-		testRm20PerceusDropAndMove();
-		testRm26CryptoVectors();
+		testThisAndReceiverCalls();
+		testIncDecAssignSpread();
+		testEnumAndNewCtor();
+		testFloatAndDecimal128();
+		testNumericCasts();
+		testArrayNewAndTypedArray();
+		testStaticQualifiedAndInheritance();
+		testTryThrow();
+		testFlowFrame();
+		testCanonicalOpcodes();
+		testPerceusDropAndMove();
+		testCryptoVectors();
 		testNegativeCases();
 		testWu22IsolationAndDigests();
-		testV215Regressions();
+		testBytecodeLoweringRegressions();
+		testBirToBbcSoundnessRegressions();
 		Console.log("BirToBbcAssertTest: " + passed + " passed, " + failed + " failed");
 	}
 

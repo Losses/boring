@@ -244,15 +244,64 @@ class LivenessMove {
 		};
 	}
 
-	public static function isReadOnlyRootMethod(name:String):Bool {
-		return name == "length" || name == "len" || name == "get" || name == "has"
-			|| name == "size" || name == "keyAt" || name == "valueAt"
-			|| name == "charCodeAt" || name == "indexOf" || name == "lastIndexOf"
-			|| name == "iterator" || name == "keyValueIterator" || name == "contains"
-			|| name == "startsWith" || name == "endsWith" || name == "toString"
-			|| name == "charAt" || name == "substr" || name == "substring"
+	static function isReadOnlyStringMethod(name:String):Bool {
+		return name == "length" || name == "len" || name == "charCodeAt" || name == "charAt"
+			|| name == "indexOf" || name == "lastIndexOf" || name == "substr" || name == "substring"
 			|| name == "split" || name == "toLowerCase" || name == "toUpperCase"
-			|| name == "trim";
+			|| name == "trim" || name == "startsWith" || name == "endsWith"
+			|| name == "contains" || name == "toString";
+	}
+
+	static function isReadOnlyArrayMethod(name:String):Bool {
+		return name == "length" || name == "len" || name == "get"
+			|| name == "indexOf" || name == "lastIndexOf" || name == "contains"
+			|| name == "iterator" || name == "keyValueIterator" || name == "toString";
+	}
+
+	static function isReadOnlyMapMethod(name:String):Bool {
+		return name == "get" || name == "has" || name == "exists"
+			|| name == "size" || name == "len" || name == "keyAt" || name == "valueAt"
+			|| name == "iterator" || name == "keyValueIterator" || name == "toString";
+	}
+
+	static function isReadOnlyBuiltinReceiverMethod(
+		name:String,
+		symtab:Null<IrSymtab>,
+		receiverType:Null<IrType>
+	):Bool {
+		if (receiverType == null) {
+			return false;
+		}
+		final resolved = symtab != null ? IrQueries.follow(receiverType, symtab) : receiverType;
+		return switch (resolved) {
+			case TString:
+				isReadOnlyStringMethod(name);
+			case TClass(fullName, _) | TAbstract(fullName, _, _):
+				if (fullName == "String" || fullName == "std.String") {
+					isReadOnlyStringMethod(name);
+				} else if (fullName == "Array" || fullName == "std.Array"
+					|| fullName == "Vector" || fullName == "haxe.ds.Vector") {
+					isReadOnlyArrayMethod(name);
+				} else if (fullName == "Map" || fullName == "std.Map"
+					|| fullName == "haxe.ds.StringMap" || fullName == "haxe.ds.IntMap"
+					|| fullName == "haxe.ds.ObjectMap" || fullName == "haxe.ds.EnumValueMap") {
+					isReadOnlyMapMethod(name);
+				} else {
+					false;
+				}
+			case TInterface(fullName, _):
+				fullName == "haxe.IMap" && isReadOnlyMapMethod(name);
+			case _:
+				false;
+		};
+	}
+
+	public static function isReadOnlyRootMethod(
+		name:String,
+		?symtab:IrSymtab,
+		?receiverType:IrType
+	):Bool {
+		return isReadOnlyBuiltinReceiverMethod(name, symtab, receiverType);
 	}
 
 	public static function mutatesRootInRest(host:LivenessMovePredicates, stmts:Array<IrExpr>, rootId:Int):Bool {
@@ -288,7 +337,7 @@ class LivenessMove {
 					return;
 				case ECall({kind: EField(subj, fieldName, _)}, args):
 					if (placeRootLocalId(host, subj) == rootId) {
-						if (!isPurePlaceChain(host, subj) || !isReadOnlyRootMethod(fieldName)) {
+						if (!isPurePlaceChain(host, subj) || !isReadOnlyRootMethod(fieldName, host.symtab, subj.ty)) {
 							found = true;
 							return;
 						}
@@ -451,12 +500,12 @@ class LivenessMove {
 		return seen;
 	}
 
-	public static function isReadOnlyElemMethod(name:String):Bool {
-		return name == "len" || name == "toString" || name == "charAt" || name == "charCodeAt"
-			|| name == "substr" || name == "substring" || name == "indexOf" || name == "lastIndexOf"
-			|| name == "split" || name == "toLowerCase" || name == "toUpperCase"
-			|| name == "startsWith" || name == "endsWith" || name == "trim"
-			|| name == "get" || name == "has" || name == "contains" || name == "size";
+	public static function isReadOnlyElemMethod(
+		name:String,
+		?symtab:IrSymtab,
+		?receiverType:IrType
+	):Bool {
+		return isReadOnlyBuiltinReceiverMethod(name, symtab, receiverType);
 	}
 
 	public static function isReadOnlyBorrowedElemExpr(host:LivenessMovePredicates, node:IrExpr, aliasId:Int):Bool {
@@ -488,7 +537,7 @@ class LivenessMove {
 					return;
 				case ECall({kind: EField(subj, fieldName, _)}, args):
 					if (placeRootLocalId(host, subj) == aliasId) {
-						if (!isPurePlaceChain(host, subj) || !isReadOnlyElemMethod(fieldName)) {
+						if (!isPurePlaceChain(host, subj) || !isReadOnlyElemMethod(fieldName, host.symtab, subj.ty)) {
 							ok = false;
 							return;
 						}
@@ -996,7 +1045,8 @@ class LivenessMove {
 		?priorMovedIds:Array<Int>,
 		?precomputedLastMention:Array<IntIntEntry>,
 		?precomputedLastMentionMap:IntMap<Int>,
-		?inLoopBody:Bool
+		?inLoopBody:Bool,
+		?precomputedLoopCarried:IntMap<Bool>
 	):LivenessLifecycleResult {
 		final result:LivenessLifecycleResult = {
 			lastUseMoveIds: [],
@@ -1056,7 +1106,9 @@ class LivenessMove {
 			case EWhile(_, _, _) | ERangeFor(_, _, _, _) | EFunction(_): true;
 			case _: false;
 		};
-		final loopCarried = collectLoopCarriedIds(stmts, stripWrap);
+		final loopCarried = precomputedLoopCarried != null
+			? precomputedLoopCarried
+			: collectLoopCarriedIds(stmts, stripWrap);
 
 		final counts = new IntMap<Int>();
 		final unsafe = new IntMap<Bool>();
@@ -1209,8 +1261,7 @@ class LivenessMove {
 			};
 		}
 		function walkWith(node:IrExpr, curMoved:Array<Int>):Void {
-			final unwrapped = stripWrap(node);
-			switch (unwrapped.kind) {
+			switch (node.kind) {
 				case EMeta(meta, inner) if (meta.name == "move_local"):
 					switch (stripWrap(inner).kind) {
 						case ELocal(v):
@@ -1224,6 +1275,10 @@ class LivenessMove {
 							return;
 						case _:
 					}
+				case _:
+			}
+			final unwrapped = stripWrap(node);
+			switch (unwrapped.kind) {
 				case EBinOp(BOAssign, lhs, rhs):
 					walkWith(rhs, curMoved);
 					switch (stripWrap(lhs).kind) {
