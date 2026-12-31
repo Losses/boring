@@ -16,7 +16,7 @@ if [ ! -x "$TSC" ]; then
   TSC="tsc"
 fi
 
-echo "=== [1/5] Building Stage-0 typer + BrbrCli ==="
+echo "=== [1/11] Building Stage-0 typer + BrbrCli ==="
 mkdir -p "$TMPDIR/typer" "$TMPDIR/brbr"
 haxe -cp packages/typer/src -cp packages/bir/src -cp samples -main typer.Main -js "$TMPDIR/typer/typer-cli.js"
 cp packages/typer/run_cli.ts "$TMPDIR/typer/run_cli.ts"
@@ -24,7 +24,7 @@ haxe -cp packages/bir/src -cp packages/brbr/src -main brbr.BrbrCli -js "$TMPDIR/
 echo "Stage-0 typer built: $TMPDIR/typer/typer-cli.js"
 echo "Stage-0 BrbrCli built: $TMPDIR/brbr/brbr.js"
 
-echo "=== [2/5] Haxe 4.3.7 mandatory --no-output typecheck (beep.Main, beep.BirToBbc, all *Test.hx) ==="
+echo "=== [2/11] Haxe 4.3.7 mandatory --no-output typecheck (beep.Main, beep.BirToBbc, all *Test.hx) ==="
 HAXE_NOOUT_FAIL=0
 HAXE_NOOUT_PASS=0
 mapfile -t BEEP_TEST_MODS < <(find packages/beep/src/beep -maxdepth 1 -name '*Test.hx' | sort | sed 's|packages/beep/src/||; s|/|.|g; s|\.hx$||')
@@ -47,7 +47,7 @@ if [ "$HAXE_NOOUT_FAIL" -ne 0 ]; then
   exit 1
 fi
 
-echo "=== [3/5] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
+echo "=== [3/11] Verifying typer (bir + typer -> TS -> tsc --strict -> TyperTests) ==="
 bun "$TMPDIR/typer/run_cli.ts" \
   --cp packages/bir/src \
   --cp packages/typer/src \
@@ -82,7 +82,7 @@ TYPER_OUT="$(bun "$TMPDIR/run_typer_tests.ts")"
 echo "$TYPER_OUT"
 echo "$TYPER_OUT" | grep -q "[1-9][0-9]* passed, 0 failed"
 
-echo "=== [4/5] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
+echo "=== [4/11] Verifying beep (beep -> TS -> tsc --strict -> AssertTests + trywrites) ==="
 bun "$TMPDIR/typer/run_cli.ts" \
   --cp packages/bir/src \
   --cp packages/beep/src \
@@ -166,17 +166,75 @@ if bun "$TMPDIR/run_beep_MainParseOnly.ts" "$TMPDIR/does-not-exist" >/dev/null 2
 fi
 echo "PASS Main negative test: exited non-zero on missing dir"
 
-echo "=== [4/5] Verifying Beep -> TS lowering gate ==="
+echo "=== [5/11] Verifying Beep -> TS lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-ts.sh"
 
-echo "=== [5/6] Verifying Beep -> Kotlin/JVM lowering gate ==="
+echo "=== [6/11] Verifying Beep -> Kotlin/JVM lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-kotlin.sh"
 
-echo "=== [6/7] Verifying Beep -> Rust lowering gate ==="
+echo "=== [7/11] Verifying Beep -> Rust lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-rust.sh"
 
-echo "=== [7/7] Verifying Beep -> Swift lowering gate ==="
+echo "=== [8/11] Verifying Beep -> Swift lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-swift.sh"
+
+echo "=== [9/11] Verifying Beep -> Dart lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-dart.sh"
+
+echo "=== [10/11] Running 5-target official driver.js gen/test (packages/beep/boring.json) ==="
+if [ ! -f "$REPO_ROOT/out/driver/driver.js" ]; then
+  mkdir -p "$REPO_ROOT/out/driver"
+  haxe packages/driver/driver.hxml
+fi
+START_TS=$(date +%s)
+TARGETS=(ts kotlin rust swift dart)
+for target in "${TARGETS[@]}"; do
+  echo "--- driver.js gen + test: $target ---"
+  bun "$REPO_ROOT/out/driver/driver.js" gen "$target" --project "$REPO_ROOT/packages/beep/boring.json"
+  bun "$REPO_ROOT/out/driver/driver.js" test "$target" --project "$REPO_ROOT/packages/beep/boring.json"
+done
+
+echo "=== [11/11] Mechanical fresh-mtime assertion on out/beep/test-results/*.jsonl ==="
+python3 - "$REPO_ROOT/out/beep/test-results" "$START_TS" "${TARGETS[@]}" << 'PY'
+import json
+import os
+import sys
+
+results_dir = sys.argv[1]
+start_ts = int(sys.argv[2])
+targets = sys.argv[3:]
+failed_any = False
+
+for target in targets:
+    path = os.path.join(results_dir, f"{target}.jsonl")
+    if not os.path.isfile(path):
+        print(f"FAIL {target}: missing {path}", file=sys.stderr)
+        failed_any = True
+        continue
+    mtime = int(os.path.getmtime(path))
+    passed = failed = skipped = total = 0
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            total += 1
+            rec = json.loads(line)
+            verdict = rec.get("verdict")
+            if verdict == "pass":
+                passed += 1
+            elif verdict in ("skip", "skipped"):
+                skipped += 1
+            else:
+                failed += 1
+    ok = (mtime >= start_ts) and (passed > 0) and (failed == 0) and (skipped == 0)
+    status = "PASS" if ok else "FAIL"
+    print(f"{status} {target}: total={total} passed={passed} failed={failed} skipped={skipped} mtime={mtime} delta=+{mtime - start_ts}s")
+    if not ok:
+        failed_any = True
+
+if failed_any:
+    sys.exit(1)
+PY
 
 echo "=== VERIFY SELFHOST OK ==="
