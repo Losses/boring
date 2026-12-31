@@ -57,6 +57,7 @@ typedef FlatFunction = {
 	ops:Array<Int>,
 	arg0:Array<Int>,
 	arg1:Array<Int>,
+	?arg2:Array<Int>,
 	fuelCost:Array<Int>,
 	pcMap:Array<Int>,
 	bodyConsts:Array<BbcBodyConst>,
@@ -76,6 +77,8 @@ typedef FlatModule = {
 
 /**
  * Deterministic .bbc -> flat integer VM bytecode lowering pass.
+ * Legacy vm0 responsibilities are consolidated into VmLower.hx and VmExec*.hx;
+ * there is no separate Vm0*.hx module.
  * Enforces maxCompiledBytes (default 16 MiB), records exact pcMap for jump
  * resolution, validates BODY.ConstPool and operator/cast tags, and rejects
  * invalid/truncated/unsupported opcodes without stubs.
@@ -242,6 +245,7 @@ class VmLower {
 		var pcMap:Array<Int> = [];
 		var compiledBytes = 0;
 
+		var callAuxEntries:Array<{ insnIdx:Int, aux:Int }> = [];
 		var pc = 0;
 		var len = code.length;
 		while (pc < len) {
@@ -976,6 +980,18 @@ class VmLower {
 						op
 					));
 				}
+				if (callKind != BbcWriter.CALL_HOST && aux != 0) {
+					return Err(makeErr(
+						LOWER_INVALID_COUNT,
+						"call aux operand must be 0 for callKind " + callKind + ": " + aux,
+						fnIdx,
+						pc + 5,
+						op
+					));
+				}
+				if (aux != 0) {
+					callAuxEntries.push({ insnIdx: ops.length, aux: aux });
+				}
 				ops.push(op);
 				arg0.push(callKind);
 				arg1.push(argCount);
@@ -1334,6 +1350,19 @@ class VmLower {
 			}
 		}
 
+		var arg2:Array<Int> = [];
+		var a2i = 0;
+		while (a2i < ops.length) {
+			arg2.push(0);
+			a2i = a2i + 1;
+		}
+		var caei = 0;
+		while (caei < callAuxEntries.length) {
+			var entry = callAuxEntries[caei];
+			arg2[entry.insnIdx] = entry.aux;
+			caei = caei + 1;
+		}
+
 		var flatFn:FlatFunction = {
 			name: name,
 			fnIdx: fnIdx,
@@ -1343,6 +1372,7 @@ class VmLower {
 			ops: ops,
 			arg0: arg0,
 			arg1: arg1,
+			arg2: arg2,
 			fuelCost: fuelCost,
 			pcMap: pcMap,
 			bodyConsts: resolvedConsts,
@@ -1384,14 +1414,21 @@ class VmLower {
 						curOp
 					));
 				}
-				arg0[insnIdx] = patchedWhile;
-				if (patchedWhile > insnIdx) {
-					loops.push({
-						condPc: insnIdx,
-						continuePc: insnIdx,
-						endPc: patchedWhile
-					});
+				if (patchedWhile <= insnIdx) {
+					return Err(makeErr(
+						LOWER_INVALID_JUMP_TARGET,
+						"while_loop jump target must move forward past current instruction: " + rawWhileTarget,
+						fnIdx,
+						pcMap[insnIdx],
+						curOp
+					));
 				}
+				arg0[insnIdx] = patchedWhile;
+				loops.push({
+					condPc: insnIdx,
+					continuePc: insnIdx,
+					endPc: patchedWhile
+				});
 			} else if (curOp == BbcWriter.OP_SWITCH_SCALAR) {
 				var rawSwTarget = arg0[insnIdx];
 				var patchedSw = rawSwTarget == len ? insnCount : resolveJumpTarget(flatFn, rawSwTarget);
@@ -1516,6 +1553,7 @@ class VmLower {
 			ops: ops,
 			arg0: arg0,
 			arg1: arg1,
+			arg2: arg2,
 			fuelCost: fuelCost,
 			pcMap: pcMap,
 			bodyConsts: resolvedConsts,
@@ -1564,28 +1602,36 @@ class VmLower {
 		var totalBytes = 0;
 		var i = 0;
 		while (i < mod.functions.length) {
+			var curFn = mod.functions[i];
+			if (curFn.fnIdx < 0 || curFn.fnIdx >= mod.functions.length) {
+				return Err(makeErr(
+					LOWER_INVALID_COUNT,
+					"function index out of bounds: " + curFn.fnIdx + " (module function count: " + mod.functions.length + ")",
+					curFn.fnIdx,
+					0,
+					0
+				));
+			}
 			var remaining = maxCompiledBytes - totalBytes;
 			if (remaining <= 0) {
 				return Err(makeErr(
 					LOWER_COMPILED_BYTES_EXCEEDED,
 					"module bytecode exceeded maxCompiledBytes " + maxCompiledBytes,
-					mod.functions[i].fnIdx,
+					curFn.fnIdx,
 					0,
 					0
 				));
 			}
-			var res = lowerFunction(mod.functions[i], remaining, mod.bodyConsts, mod.poolStrings);
+			var res = lowerFunction(curFn, remaining, mod.bodyConsts, mod.poolStrings);
 			switch (res) {
 				case Err(e):
 					return Err(e);
 				case Ok(flat):
 					outFns.push(flat);
-					if (flat.fnIdx >= 0) {
-						while (fnByIdx.length <= flat.fnIdx) {
-							fnByIdx.push(null);
-						}
-						fnByIdx[flat.fnIdx] = flat;
+					while (fnByIdx.length <= flat.fnIdx) {
+						fnByIdx.push(null);
 					}
+					fnByIdx[flat.fnIdx] = flat;
 					totalBytes = totalBytes + flat.compiledBytes;
 			}
 			i = i + 1;

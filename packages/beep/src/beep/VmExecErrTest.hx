@@ -482,7 +482,7 @@ class VmExecErrTest {
 		emitU8(callerCode, BbcWriter.OP_CALL);
 		emitU8(callerCode, BbcWriter.CALL_DIRECT);
 		emitI32LE(callerCode, 0);
-		emitI32LE(callerCode, 1);
+		emitI32LE(callerCode, 0);
 		emitFaultBoundary(callerCode, BbcWriter.FAULT_EXIT);
 
 		var consts = [makeStrConst("callee-local-str")];
@@ -921,8 +921,8 @@ class VmExecErrTest {
 		emitU8(bc, BbcWriter.OP_BREAK);
 		emitI32LE(bc, 0);
 		emitFaultBoundary(bc, BbcWriter.FAULT_EXIT);
-		emitConstBool(bc, true);
-		emitU8(bc, BbcWriter.OP_WHILE_LOOP);
+		emitU8(bc, BbcWriter.OP_IF_EXPR);
+		emitU8(bc, BbcWriter.IF_JUMP);
 		emitI32LE(bc, bLoopStart);
 		var bAfterLoop = bc.length;
 		patchI32LE(bc, bExitPos, bAfterLoop);
@@ -994,7 +994,7 @@ class VmExecErrTest {
 		emitU8(callerTailErr, BbcWriter.OP_CALL);
 		emitU8(callerTailErr, BbcWriter.CALL_TAIL);
 		emitI32LE(callerTailErr, 0);
-		emitI32LE(callerTailErr, 1);
+		emitI32LE(callerTailErr, 0);
 		emitFaultBoundary(callerTailErr, BbcWriter.FAULT_EXIT);
 
 		var calleeDivZero:Array<Int> = [];
@@ -1029,7 +1029,7 @@ class VmExecErrTest {
 		emitU8(callerTailOk, BbcWriter.OP_CALL);
 		emitU8(callerTailOk, BbcWriter.CALL_TAIL);
 		emitI32LE(callerTailOk, 0);
-		emitI32LE(callerTailOk, 1);
+		emitI32LE(callerTailOk, 0);
 		emitFaultBoundary(callerTailOk, BbcWriter.FAULT_EXIT);
 
 		var calleeOk:Array<Int> = [];

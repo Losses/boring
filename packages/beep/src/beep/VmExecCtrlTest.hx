@@ -259,8 +259,8 @@ class VmExecCtrlTest {
 		emitLocalGet(loopBuf, 0);         // 20 (5B)
 		emitConstI32(loopBuf, 5);         // 25 (5B)
 		emitBinop(loopBuf, BbcWriter.BINOP_LE); // 30 (2B)
-		var exitOff = 32 + 5 + 5 + 5 + 2 + 5 + 5 + 5 + 2 + 5 + 2 + 5; // 78
-		emitWhileLoop(loopBuf, exitOff);  // 32 (5B) -> 78
+		var exitOff = 32 + 5 + 5 + 5 + 2 + 5 + 5 + 5 + 2 + 5 + 6; // 77
+		emitWhileLoop(loopBuf, exitOff);  // 32 (5B) -> 77
 		emitLocalGet(loopBuf, 1);         // 37 (5B)
 		emitLocalGet(loopBuf, 0);         // 42 (5B)
 		emitBinop(loopBuf, BbcWriter.BINOP_ADD); // 47 (2B)
@@ -269,11 +269,10 @@ class VmExecCtrlTest {
 		emitConstI32(loopBuf, 1);         // 59 (5B)
 		emitBinop(loopBuf, BbcWriter.BINOP_ADD); // 64 (2B)
 		emitLocalSet(loopBuf, 0);         // 66 (5B)
-		emitConstBool(loopBuf, true);     // 71 (2B)
-		emitWhileLoop(loopBuf, hdrOff);   // 73 (5B) -> 20 (back-edge: extra fuel!)
+		emitIfExpr(loopBuf, BbcWriter.IF_JUMP, hdrOff); // 71 (6B) -> 20 (back-edge: extra fuel!)
 		var afterOff = exitOff;
 		checkEqInt(afterOff, exitOff, "while exitOff matches");
-		emitLocalGet(loopBuf, 1);         // 78 (5B)
+		emitLocalGet(loopBuf, 1);         // 77 (5B)
 		loopBuf.addByte(BbcWriter.OP_RETURN_EXPR);
 
 		var fn = lowerFnOrFail("while_sum", 0, 0, 2, 0, loopBuf.getBytes(), "while_sum");
@@ -502,8 +501,9 @@ class VmExecCtrlTest {
 
 		// 2. Infinite while_loop -> VM_EXEC_FUEL_EXHAUSTED
 		var wb = new BytesBuffer();
-		emitConstBool(wb, true);
-		emitWhileLoop(wb, 0);
+		emitConstBool(wb, true);                  // 0 (2B)
+		emitWhileLoop(wb, 13);                    // 2 (5B) -> 13 (exit)
+		emitIfExpr(wb, BbcWriter.IF_JUMP, 0);     // 7 (6B) -> 0 (back-edge)
 		var wfn = lowerFnOrFail("inf_while", 0, 0, 0, 0, wb.getBytes(), "inf_while");
 		if (wfn != null) {
 			var res = VmExec.execModuleEx(wrapModule("m_infw", [wfn]), 0, makeValidatedCfg(), makeMeter(50), null, null, null, null, null, VmMemory.MAX_FRAME_BYTES);

@@ -13,6 +13,7 @@ import bir.BirMeta;
 import bir.BirVerify;
 import bir.analysis.LivenessMove;
 import bir.IrAst.IrBinOp;
+import bir.IrAst.IrCatch;
 import bir.IrAst.IrClassDecl;
 import bir.IrAst.IrClassKind;
 import bir.IrAst.IrConst;
@@ -243,6 +244,10 @@ class TyperLowerSync {
 			|| fullName == "std.Bytes"
 			|| fullName == "std.Decimal128"
 			|| fullName == "std.IntOps"
+			|| fullName == "UInt8"
+			|| fullName == "UInt16"
+			|| fullName == "UInt32"
+			|| fullName == "UInt64"
 			|| fullName == "std.Int64Ops"
 			|| fullName == "std.EnumRecord"
 			|| fullName == "std.crypto.BeepCrypto"
@@ -661,7 +666,8 @@ class TyperLowerSync {
 							var fi = 0;
 							while (fi < rec.fields.length) {
 								var f = rec.fields[fi];
-								var fTy = (ts != null && fi < ts.fields.length) ? lowerBeepType(ts.fields[fi].ty) : lowerTypeExpr(f.ty);
+								var useTypedField = ts != null && fi < ts.fields.length && !(ts.typeParams.length > 0 && beepTypeHasVar(ts.fields[fi].ty));
+								var fTy = useTypedField ? lowerBeepType(ts.fields[fi].ty) : lowerTypeExpr(f.ty);
 								if (!fmap.exists(f.name)) fkeys.push(f.name);
 								fmap.set(f.name, fTy);
 								fi = fi + 1;
@@ -988,6 +994,32 @@ class TyperLowerSync {
 				seenBuiltins.set(bFull, true);
 				var bPack = packOfModule(bFull);
 				var bName = shortNameOfModule(bFull);
+				if (bFull == "UInt8" || bFull == "UInt16" || bFull == "UInt32" || bFull == "UInt64") {
+					var bitW = bFull == "UInt8" ? 8 : (bFull == "UInt16" ? 16 : (bFull == "UInt64" ? 64 : 32));
+					bDecls.push(IDAbstract({
+						typeId: nextTypeId,
+						fullName: bFull,
+						implFullName: bFull,
+						pack: bPack,
+						name: bName,
+						meta: [{ name: "extern", params: [] }],
+						metaFlags: DeclMetaFlags.EXTERN,
+						reprRole: RRAbstract,
+						capFlags: CapFlags.CAP_EXTERN,
+						typeParams: [],
+						underlying: TInt(bitW),
+						fromTypes: [],
+						toTypes: [],
+						fields: [],
+						statics: [],
+						declOrder: bOrder,
+						span: toIrSpan(zeroSpan())
+					}));
+					nextTypeId = nextTypeId + 1;
+					bOrder = bOrder + 1;
+					bi = bi + 1;
+					continue;
+				}
 				bDecls.push(IDClass({
 					typeId: nextTypeId,
 					fullName: bFull,
@@ -1937,7 +1969,7 @@ class TyperLowerSync {
 		while (fi < rec.fields.length) {
 			var f = rec.fields[fi];
 			var fTy:IrType = lowerTypeExpr(f.ty);
-			if (ts != null && fi < ts.fields.length) {
+			if (ts != null && fi < ts.fields.length && !(ts.typeParams.length > 0 && beepTypeHasVar(ts.fields[fi].ty))) {
 				fTy = lowerBeepType(ts.fields[fi].ty);
 			}
 			var initExpr:Null<IrExpr> = null;
@@ -3299,19 +3331,7 @@ class TyperLowerSync {
 				case BTNever: lowerBeepType(typedFn.scheme.retType);
 				case _: lowerBeepType(typedFn.inferredRet);
 			};
-			var isExpandedAnon = switch (retTy) {
-				case TAnon(_, _): true;
-				case TClass("Array", [TAnon(_, _)]): true;
-				case _: false;
-			};
-			var isAnnotNominal = switch (annotRetTy) {
-				case TClass("Array", [TClass(_, _)]): true;
-				case TClass(_, _): true;
-				case _: false;
-			};
-			if (isExpandedAnon && isAnnotNominal) {
-				retTy = annotRetTy;
-			}
+			retTy = restoreNominalReturnType(retTy, annotRetTy);
 		}
 		currentFnRetTy = retTy;
 
@@ -3323,15 +3343,12 @@ class TyperLowerSync {
 					var endsWithReturn = false;
 					var si = 0;
 					while (si < stmts.length) {
-						if (si == stmts.length - 1) {
-							switch (stmts[si]) {
-								case SReturn(_, _): endsWithReturn = true;
-								default:
-							}
-						}
 						var loweredSt = lowerStmt(stmts[si]);
 						var hoistedSt = hoistPropagateExpr(loweredSt, out);
 						out.push(hoistedSt);
+						if (si == stmts.length - 1) {
+							endsWithReturn = isAlwaysTerminatingIrExpr(hoistedSt);
+						}
 						si = si + 1;
 					}
 					var deferCleanup = popScopeDefers();
@@ -3350,7 +3367,7 @@ class TyperLowerSync {
 					var le = lowerExpr(e);
 					var deferCleanup = popScopeDefers();
 					if (deferCleanup.length > 0) {
-						var tmp = allocVar("__ret", le.ty, false, false, fn.span);
+						var tmp = allocVar("__ret_" + Std.string(nextVarId), le.ty, false, false, fn.span);
 						var seq:Array<IrExpr> = [];
 						seq.push(makeExpr(EVar(tmp, le), TVoid, fn.span));
 						var di = 0;
@@ -3437,9 +3454,76 @@ class TyperLowerSync {
 		return false;
 	}
 
+	static function restoreNominalReturnType(inferred:IrType, annotated:IrType):IrType {
+		return switch (annotated) {
+			case TClass(aName, aArgs):
+				switch (inferred) {
+					case TAnon(_, _):
+						annotated;
+					case TClass(iName, iArgs) if (iName == aName && iArgs.length == aArgs.length):
+						var nextArgs:Array<IrType> = [];
+						var i = 0;
+						while (i < iArgs.length) {
+							nextArgs.push(restoreNominalReturnType(iArgs[i], aArgs[i]));
+							i = i + 1;
+						}
+						TClass(iName, nextArgs);
+					case _:
+						inferred;
+				}
+			case TEnum(aName, aArgs):
+				switch (inferred) {
+					case TEnum(iName, iArgs) if (iName == aName && iArgs.length == aArgs.length):
+						var nextArgs:Array<IrType> = [];
+						var i = 0;
+						while (i < iArgs.length) {
+							nextArgs.push(restoreNominalReturnType(iArgs[i], aArgs[i]));
+							i = i + 1;
+						}
+						TEnum(iName, nextArgs);
+					case _:
+						inferred;
+				}
+			case TInterface(aName, aArgs):
+				switch (inferred) {
+					case TInterface(iName, iArgs) if (iName == aName && iArgs.length == aArgs.length):
+						var nextArgs:Array<IrType> = [];
+						var i = 0;
+						while (i < iArgs.length) {
+							nextArgs.push(restoreNominalReturnType(iArgs[i], aArgs[i]));
+							i = i + 1;
+						}
+						TInterface(iName, nextArgs);
+					case _:
+						inferred;
+				}
+			case TNull(aInner):
+				switch (inferred) {
+					case TNull(iInner): TNull(restoreNominalReturnType(iInner, aInner));
+					case _: inferred;
+				}
+			case TAbstract(aName, aArgs, aUnder):
+				switch (inferred) {
+					case TAbstract(iName, iArgs, iUnder) if (iName == aName && iArgs.length == aArgs.length):
+						var nextArgs:Array<IrType> = [];
+						var i = 0;
+						while (i < iArgs.length) {
+							nextArgs.push(restoreNominalReturnType(iArgs[i], aArgs[i]));
+							i = i + 1;
+						}
+						TAbstract(iName, nextArgs, restoreNominalReturnType(iUnder, aUnder));
+					case _:
+						inferred;
+				}
+			case _:
+				inferred;
+		};
+	}
+
 	static function isCopyIrType(ty:IrType):Bool {
 		return switch (ty) {
 			case TVoid | TBool | TInt(_) | TFloat(_) | TParam(_) | TTypeRef(_) | TFn(_, _): true;
+			case TAbstract(_, _, underlying): isCopyIrType(underlying);
 			case _: false;
 		};
 	}
@@ -3569,6 +3653,45 @@ class TyperLowerSync {
 						case ERangeFor(v, startE, endE, body):
 							var nb = insertPerceusInExpr(body, [], deferCapturedIds, true, stripWrap);
 							{ kind: ERangeFor(v, startE, endE, nb), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
+						case ESwitch(subject, cases, defaultBody, isExhaustive):
+							var newCases:Array<IrSwitchCase> = [];
+							var ci = 0;
+							while (ci < cases.length) {
+								var c = cases[ci];
+								newCases.push({
+									values: c.values,
+									body: insertPerceusInExpr(c.body, [], deferCapturedIds, inLoopBody, stripWrap),
+									span: c.span
+								});
+								ci = ci + 1;
+							}
+							var newDefault = defaultBody != null ? insertPerceusInExpr(defaultBody, [], deferCapturedIds, inLoopBody, stripWrap) : null;
+							{ kind: ESwitch(subject, newCases, newDefault, isExhaustive), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
+						case EFunction(fn):
+							var newBody = fn.body != null ? insertPerceusInExpr(fn.body, [], [], false, stripWrap) : null;
+							var nextFn:IrFunc = {
+								args: fn.args,
+								retTy: fn.retTy,
+								body: newBody,
+								span: fn.span,
+								resultEscape: fn.resultEscape,
+								deferStack: fn.deferStack
+							};
+							{ kind: EFunction(nextFn), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
+						case ETry(body, catches):
+							var newBody = insertPerceusInExpr(body, [], deferCapturedIds, inLoopBody, stripWrap);
+							var newCatches:Array<IrCatch> = [];
+							var cti = 0;
+							while (cti < catches.length) {
+								var ct = catches[cti];
+								newCatches.push({
+									local: ct.local,
+									body: insertPerceusInExpr(ct.body, [], deferCapturedIds, inLoopBody, stripWrap),
+									span: ct.span
+								});
+								cti = cti + 1;
+							}
+							{ kind: ETry(newBody, newCatches), ty: expr.ty, span: expr.span, floatRole: expr.floatRole, useMode: expr.useMode };
 						case _:
 							expr;
 					}
@@ -3680,6 +3803,67 @@ class TyperLowerSync {
 						stmt = { kind: ERangeFor(v, startE, endE, newBody), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
 					case EBlock(inner):
 						stmt = { kind: EBlock(insertPerceusInBlock(inner, [], deferCapturedIds, inLoopBody, stripWrap)), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
+					case ESwitch(subject, cases, defaultBody, isExhaustive):
+						var swBranchOwned:Array<IrVar> = [];
+						var sbi = 0;
+						while (sbi < blockLocals.length) {
+							var sbv = blockLocals[sbi];
+							var sbLastIdx = lastMention.exists(sbv.id) ? lastMention.get(sbv.id) : -1;
+							if (sbLastIdx == i
+								&& hasInt(declaredBefore, sbv.id)
+								&& !hasInt(movedIds, sbv.id)
+								&& !hasInt(droppedIds, sbv.id)
+								&& !hasInt(deferCapturedIds, sbv.id)
+								&& !hasInt(closureCapturedIds, sbv.id)
+								&& !LivenessMove.exprMentionsLocalId(subject, sbv.id)) {
+								swBranchOwned.push(sbv);
+								branchHandledIds.push(sbv.id);
+								droppedIds.push(sbv.id);
+							}
+							sbi = sbi + 1;
+						}
+						var newCases:Array<IrSwitchCase> = [];
+						var sci = 0;
+						while (sci < cases.length) {
+							var sc = cases[sci];
+							newCases.push({
+								values: sc.values,
+								body: insertPerceusInExpr(sc.body, swBranchOwned, deferCapturedIds, false, stripWrap),
+								span: sc.span
+							});
+							sci = sci + 1;
+						}
+						var newDefault = defaultBody != null
+							? insertPerceusInExpr(defaultBody, swBranchOwned, deferCapturedIds, false, stripWrap)
+							: (!isExhaustive && swBranchOwned.length > 0
+								? { kind: EBlock([for (bv in swBranchOwned) makeDropLocalMeta(bv, stmt.span)]), ty: TVoid, span: stmt.span, floatRole: FRNone, useMode: UMRead }
+								: null);
+						stmt = { kind: ESwitch(subject, newCases, newDefault, isExhaustive), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
+					case EFunction(fn):
+						var newBody = fn.body != null ? insertPerceusInExpr(fn.body, [], [], false, stripWrap) : null;
+						var nextFn:IrFunc = {
+							args: fn.args,
+							retTy: fn.retTy,
+							body: newBody,
+							span: fn.span,
+							resultEscape: fn.resultEscape,
+							deferStack: fn.deferStack
+						};
+						stmt = { kind: EFunction(nextFn), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
+					case ETry(body, catches):
+						var newBody = insertPerceusInExpr(body, [], deferCapturedIds, false, stripWrap);
+						var newCatches:Array<IrCatch> = [];
+						var cti = 0;
+						while (cti < catches.length) {
+							var ct = catches[cti];
+							newCatches.push({
+								local: ct.local,
+								body: insertPerceusInExpr(ct.body, [], deferCapturedIds, false, stripWrap),
+								span: ct.span
+							});
+							cti = cti + 1;
+						}
+						stmt = { kind: ETry(newBody, newCatches), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
 					case _:
 				}
 			} else {
@@ -3694,6 +3878,45 @@ class TyperLowerSync {
 						stmt = { kind: EIf(cond, newThen, newElse), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
 					case EBlock(inner):
 						stmt = { kind: EBlock(insertPerceusInBlock(inner, [], deferCapturedIds, true, stripWrap)), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
+					case ESwitch(subject, cases, defaultBody, isExhaustive):
+						var newCases:Array<IrSwitchCase> = [];
+						var sci = 0;
+						while (sci < cases.length) {
+							var sc = cases[sci];
+							newCases.push({
+								values: sc.values,
+								body: insertPerceusInExpr(sc.body, [], deferCapturedIds, true, stripWrap),
+								span: sc.span
+							});
+							sci = sci + 1;
+						}
+						var newDefault = defaultBody != null ? insertPerceusInExpr(defaultBody, [], deferCapturedIds, true, stripWrap) : null;
+						stmt = { kind: ESwitch(subject, newCases, newDefault, isExhaustive), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
+					case EFunction(fn):
+						var newBody = fn.body != null ? insertPerceusInExpr(fn.body, [], [], false, stripWrap) : null;
+						var nextFn:IrFunc = {
+							args: fn.args,
+							retTy: fn.retTy,
+							body: newBody,
+							span: fn.span,
+							resultEscape: fn.resultEscape,
+							deferStack: fn.deferStack
+						};
+						stmt = { kind: EFunction(nextFn), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
+					case ETry(body, catches):
+						var newBody = insertPerceusInExpr(body, [], deferCapturedIds, true, stripWrap);
+						var newCatches:Array<IrCatch> = [];
+						var cti = 0;
+						while (cti < catches.length) {
+							var ct = catches[cti];
+							newCatches.push({
+								local: ct.local,
+								body: insertPerceusInExpr(ct.body, [], deferCapturedIds, true, stripWrap),
+								span: ct.span
+							});
+							cti = cti + 1;
+						}
+						stmt = { kind: ETry(newBody, newCatches), ty: stmt.ty, span: stmt.span, floatRole: stmt.floatRole, useMode: stmt.useMode };
 					case _:
 				}
 			}
@@ -4074,8 +4297,12 @@ class TyperLowerSync {
 		return false;
 	}
 
-	static function isSynthesizedEnumName(name:String):Bool {
-		return name.length > 8 && name.substr(0, 8) == "SynEnum_";
+	function isSyntheticEnumType(modName:String, name:String):Bool {
+		var lookupMod = modName.length > 0 ? modName : currentModName;
+		var tm = typed.modules.get(lookupMod);
+		if (tm == null) return false;
+		var ts = tm.typeSchemes.get(name);
+		return ts != null && ts.isSyntheticEnum == true;
 	}
 
 	function resolveEnumCtorArity(enumFull:String, ctorName:String):Int {
@@ -4472,6 +4699,10 @@ class TyperLowerSync {
 					ci = ci + 1;
 				}
 				TVoid;
+			case TAbstract(fullName, _, underlying):
+				var amt = knownFnTypes.get(fullName + "." + fieldName);
+				if (amt != null) return amt;
+				resolveFieldType(underlying, fieldName);
 			case _:
 				TVoid;
 		};
@@ -5272,7 +5503,7 @@ class TyperLowerSync {
 		return switch (ty) {
 			case TyNamed(path, _, _):
 				var base = path.length > 0 ? path[path.length - 1] : "";
-				base == "UInt8" || base == "UInt16" || base == "UInt32" || base == "UInt64";
+				base == "UInt" || base == "UInt8" || base == "UInt16" || base == "UInt32" || base == "UInt64";
 			case _: false;
 		};
 	}
@@ -5509,7 +5740,7 @@ class TyperLowerSync {
 						} else if (name == "Int64" || name == "UInt64") {
 							recordBuiltinIfNeeded("std.Int64Ops");
 							makeExpr(ETypeExpr("std.Int64Ops"), TClass("std.Int64Ops", []), span);
-						} else if (name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "UInt8" || name == "UInt16" || name == "UInt32") {
+						} else if (name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "UInt" || name == "UInt8" || name == "UInt16" || name == "UInt32") {
 							recordBuiltinIfNeeded("std.IntOps");
 							makeExpr(ETypeExpr("std.IntOps"), TClass("std.IntOps", []), span);
 						} else if (name == "Html") {
@@ -7126,6 +7357,170 @@ class TyperLowerSync {
 		}
 	}
 
+	function collectRecordFieldEntries(ty:IrType, out:Array<{name:String, ty:IrType}>, seen:HashMap<String, Bool>):Void {
+		switch (ty) {
+			case TAnon(_, fields):
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					if (!seen.exists(f.name)) {
+						seen.set(f.name, true);
+						out.push({ name: f.name, ty: f.ty });
+					}
+					i = i + 1;
+				}
+			case TClass(fullName, _):
+				var fmap = knownRecordFields.get(fullName);
+				var fkeys = knownRecordFieldKeys.get(fullName);
+				if (fmap != null && fkeys != null) {
+					for (k in fkeys) {
+						if (!seen.exists(k)) {
+							var ft = fmap.get(k);
+							seen.set(k, true);
+							out.push({ name: k, ty: ft != null ? ft : TVoid });
+						}
+					}
+				}
+			default:
+		}
+	}
+
+	function irTypeCanonicalKey(ty:IrType):String {
+		return switch (ty) {
+			case TVoid: "V";
+			case TBool: "B";
+			case TInt(w): "I" + Std.string(w);
+			case TFloat(FRValue): "F32";
+			case TFloat(_): "F64";
+			case TString: "S";
+			case TNull(inner): "?" + irTypeCanonicalKey(inner);
+			case TClass(name, params):
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeCanonicalKey(p));
+				"C:" + name + "<" + ps.join(",") + ">";
+			case TInterface(name, params):
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeCanonicalKey(p));
+				"IF:" + name + "<" + ps.join(",") + ">";
+			case TEnum(name, params):
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeCanonicalKey(p));
+				"E:" + name + "<" + ps.join(",") + ">";
+			case TAbstract(name, params, underlying):
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeCanonicalKey(p));
+				"A:" + name + "<" + ps.join(",") + ">=" + irTypeCanonicalKey(underlying);
+			case TTypedef(_, name, params, _):
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeCanonicalKey(p));
+				"TD:" + name + "<" + ps.join(",") + ">";
+			case TAnon(_, fields):
+				var sorted = fields.copy();
+				var i = 1;
+				while (i < sorted.length) {
+					var cur = sorted[i];
+					var j = i - 1;
+					while (j >= 0 && sorted[j].name > cur.name) {
+						sorted[j + 1] = sorted[j];
+						j = j - 1;
+					}
+					sorted[j + 1] = cur;
+					i = i + 1;
+				}
+				var fs:Array<String> = [];
+				for (f in sorted) fs.push(f.name + ":" + irTypeCanonicalKey(f.ty));
+				"R{" + fs.join(",") + "}";
+			case TFn(args, ret):
+				var ps:Array<String> = [];
+				for (a in args) ps.push(irTypeCanonicalKey(a.ty));
+				"FN(" + ps.join(",") + ")->" + irTypeCanonicalKey(ret);
+			case TParam(info):
+				"TP:" + info.name + "#" + Std.string(info.ownerId);
+			case TTypeRef(target):
+				"TR:" + irTypeCanonicalKey(target);
+			case TError:
+				"ERR";
+		};
+	}
+
+	function irTypeToTypeVmKey(ty:IrType):String {
+		return switch (ty) {
+			case TVoid: "P:Unit";
+			case TBool: "P:Bool";
+			case TInt(8): "P:Int8";
+			case TInt(16): "P:Int16";
+			case TInt(64): "P:Int64";
+			case TInt(_): "P:Int";
+			case TFloat(FRValue): "P:Float32";
+			case TFloat(_): "P:Float";
+			case TString: "P:String";
+			case TAbstract(name, _, _) if (name == "UInt8" || name == "UInt16" || name == "UInt32" || name == "UInt64"):
+				"P:" + name;
+			case TClass("Union", params):
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeToTypeVmKey(p));
+				"U" + Std.string(ps.length) + "(" + ps.join("|") + ")";
+			case TClass(name, params) if (params.length == 0):
+				var short = name;
+				var dot = name.lastIndexOf(".");
+				if (dot >= 0) short = name.substr(dot + 1);
+				"N:" + short;
+			case TClass(name, params):
+				var short = name;
+				var dot = name.lastIndexOf(".");
+				if (dot >= 0) short = name.substr(dot + 1);
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeToTypeVmKey(p));
+				"N:" + short + "<" + ps.join(",") + ">";
+			case TEnum(name, params) if (params.length == 0):
+				var short = name;
+				var dot = name.lastIndexOf(".");
+				if (dot >= 0) short = name.substr(dot + 1);
+				"N:" + short;
+			case TEnum(name, params):
+				var short = name;
+				var dot = name.lastIndexOf(".");
+				if (dot >= 0) short = name.substr(dot + 1);
+				var ps:Array<String> = [];
+				for (p in params) ps.push(irTypeToTypeVmKey(p));
+				"N:" + short + "<" + ps.join(",") + ">";
+			case _:
+				TypeVm.valToKey(TVNamed(irTypeCanonicalKey(ty)));
+		};
+	}
+
+	function collectUnionMembers(ty:IrType, out:Array<IrType>, seen:HashMap<String, Bool>):Void {
+		if (isVoidType(ty)) return;
+		switch (ty) {
+			case TClass("Union", members):
+				var i = 0;
+				while (i < members.length) {
+					collectUnionMembers(members[i], out, seen);
+					i = i + 1;
+				}
+			case _:
+				var k = irTypeCanonicalKey(ty);
+				if (!seen.exists(k)) {
+					seen.set(k, true);
+					out.push(ty);
+				}
+		}
+	}
+
+	function buildUnionIrType(members:Array<IrType>):IrType {
+		var flat:Array<IrType> = [];
+		var seen = new HashMap<String, Bool>();
+		var i = 0;
+		while (i < members.length) {
+			collectUnionMembers(members[i], flat, seen);
+			i = i + 1;
+		}
+		if (flat.length == 0) return TVoid;
+		if (flat.length == 1) return flat[0];
+		recordBuiltinIfNeeded("Union");
+		return TClass("Union", flat);
+	}
+
 	function ensureTypeVmCtx():Null<TypeVmContext> {
 		if (typeVmCtx != null) {
 			if (currentModName.length > 0) {
@@ -7161,10 +7556,14 @@ class TyperLowerSync {
 		return switch (val) {
 			case TVPrim(name):
 				if (name == "Bool") TBool
-				else if (name == "Int" || name == "Char" || name == "UInt32") TInt(32)
-				else if (name == "Int8" || name == "UInt8") TInt(8)
-				else if (name == "Int16" || name == "UInt16") TInt(16)
-				else if (name == "Int64" || name == "UInt64") TInt(64)
+				else if (name == "Int" || name == "Int32" || name == "Char") TInt(32)
+				else if (name == "Int8") TInt(8)
+				else if (name == "Int16") TInt(16)
+				else if (name == "Int64") TInt(64)
+				else if (name == "UInt" || name == "UInt32") { recordBuiltinIfNeeded("UInt32"); TAbstract("UInt32", [], TInt(32)); }
+				else if (name == "UInt8") { recordBuiltinIfNeeded("UInt8"); TAbstract("UInt8", [], TInt(8)); }
+				else if (name == "UInt16") { recordBuiltinIfNeeded("UInt16"); TAbstract("UInt16", [], TInt(16)); }
+				else if (name == "UInt64") { recordBuiltinIfNeeded("UInt64"); TAbstract("UInt64", [], TInt(64)); }
 				else if (name == "Float32") TFloat(FRValue)
 				else if (name == "Float") TFloat(FRAccumulator)
 				else if (name == "Decimal") {
@@ -7208,19 +7607,41 @@ class TyperLowerSync {
 				addError(LSLoweringError, "TypeVm field table cannot escape to a runtime type", sp);
 				TVoid;
 			case TVUnion(members):
-				if (members.length == 0) {
-					TVoid;
-				} else if (members.length == 1) {
-					lowerTypeValToIr(members[0], sp);
-				} else {
-					var la:Array<IrType> = [];
-					var i = 0;
-					while (i < members.length) {
-						la.push(lowerTypeValToIr(members[i], sp));
-						i = i + 1;
-					}
-					recordBuiltinIfNeeded("Union");
-					TClass("Union", la);
+				var la:Array<IrType> = [];
+				var i = 0;
+				while (i < members.length) {
+					la.push(lowerTypeValToIr(members[i], sp));
+					i = i + 1;
+				}
+				buildUnionIrType(la);
+			case TVTuple(items):
+				var la:Array<IrType> = [];
+				var i = 0;
+				while (i < items.length) {
+					la.push(lowerTypeValToIr(items[i], sp));
+					i = i + 1;
+				}
+				recordBuiltinIfNeeded("std.Tuple");
+				TClass("std.Tuple", la);
+			case TVFn(params, ret, _):
+				var fa:Array<IrFnArg> = [];
+				var i = 0;
+				while (i < params.length) {
+					fa.push({
+						name: "_" + Std.string(i),
+						ty: lowerTypeValToIr(params[i], sp),
+						isOptional: false
+					});
+					i = i + 1;
+				}
+				TFn(fa, lowerTypeValToIr(ret, sp));
+			case TVDyn(iface):
+				switch (lowerTypeValToIr(iface, sp)) {
+					case TInterface(n, ps): TInterface(n, ps);
+					case TClass(n, ps): TInterface(n, ps);
+					case _:
+						addError(LSLoweringError, "TypeVm dyn target must resolve to an interface", sp);
+						TVoid;
 				}
 			case TVNamed(name):
 				var resolved = knownTypeNames.get(name);
@@ -7300,18 +7721,28 @@ class TyperLowerSync {
 		};
 	}
 
-	function resolveCanonicalSynRecord(fieldNames:Array<String>):Null<String> {
-		var sorted = fieldNames.copy();
+	function resolveCanonicalSynRecord(entries:Array<{name:String, ty:IrType}>):Null<String> {
+		var sorted = entries.copy();
 		var i = 1;
 		while (i < sorted.length) {
 			var cur = sorted[i];
 			var j = i - 1;
-			while (j >= 0 && sorted[j] > cur) {
+			while (j >= 0 && sorted[j].name > cur.name) {
 				sorted[j + 1] = sorted[j];
 				j = j - 1;
 			}
 			sorted[j + 1] = cur;
 			i = i + 1;
+		}
+		var vmEntries:Array<{name:String, typeKey:String}> = [];
+		var vi = 0;
+		while (vi < sorted.length) {
+			vmEntries.push({ name: sorted[vi].name, typeKey: irTypeToTypeVmKey(sorted[vi].ty) });
+			vi = vi + 1;
+		}
+		var directCanon = TypeVm.canonicalSynRecordName(vmEntries, false, "");
+		if (typed.originByCanonical.exists(directCanon)) {
+			return directCanon;
 		}
 		var oi = 0;
 		while (oi < typed.originCanonicalOrder.length) {
@@ -7336,7 +7767,12 @@ class TyperLowerSync {
 						var same = true;
 						var ci = 0;
 						while (ci < sorted.length) {
-							if (cFields[ci] != sorted[ci]) {
+							if (cFields[ci] != sorted[ci].name) {
+								same = false;
+								break;
+							}
+							var candTy = fmap.get(cFields[ci]);
+							if (candTy == null || irTypeCanonicalKey(candTy) != irTypeCanonicalKey(sorted[ci].ty)) {
 								same = false;
 								break;
 							}
@@ -7368,7 +7804,10 @@ class TyperLowerSync {
 				lowerTypeExpr(p.ty);
 			} else if (expectedParamTypes != null && i < expectedParamTypes.length) {
 				expectedParamTypes[i];
+			} else if (p.name == "_") {
+				TVoid;
 			} else {
+				addError(LSLoweringError, "Closure parameter '" + p.name + "' requires an explicit or inferred type", p.span);
 				TVoid;
 			};
 			var v = allocVar(p.name, pt, p.isMut || p.isInout, p.isInout, p.span);
@@ -7384,15 +7823,50 @@ class TyperLowerSync {
 		var bodyExpr:IrExpr = switch (body) {
 			case FBlock(stmts):
 				var out:Array<IrExpr> = [];
+				var endsWithReturn = false;
 				var si = 0;
 				while (si < stmts.length) {
-					out.push(lowerStmt(stmts[si]));
+					var loweredSt = lowerStmt(stmts[si]);
+					var hoistedSt = hoistPropagateExpr(loweredSt, out);
+					out.push(hoistedSt);
+					if (si == stmts.length - 1) {
+						endsWithReturn = isAlwaysTerminatingIrExpr(hoistedSt);
+					}
 					si = si + 1;
 				}
 				if (isVoidType(rTy) && out.length > 0) {
 					rTy = out[out.length - 1].ty;
 				}
-				if (!isVoidType(rTy) && out.length > 0) {
+				var deferCleanup = popScopeDefers();
+				if (!endsWithReturn && deferCleanup.length > 0) {
+					if (!isVoidType(rTy) && out.length > 0) {
+						var lastIdx = out.length - 1;
+						var lastE = out[lastIdx];
+						switch (lastE.kind) {
+							case EReturn(_) | EThrow(_) | EVar(_, _):
+								var di = 0;
+								while (di < deferCleanup.length) {
+									out.push(deferCleanup[di]);
+									di = di + 1;
+								}
+							case _:
+								var tmp = allocVar("__ret_" + Std.string(nextVarId), lastE.ty, false, false, span);
+								out[lastIdx] = makeExpr(EVar(tmp, lastE), TVoid, span);
+								var di = 0;
+								while (di < deferCleanup.length) {
+									out.push(deferCleanup[di]);
+									di = di + 1;
+								}
+								out.push(makeExpr(EReturn(makeExpr(ELocal(tmp), lastE.ty, span)), TVoid, span));
+						}
+					} else {
+						var di = 0;
+						while (di < deferCleanup.length) {
+							out.push(deferCleanup[di]);
+							di = di + 1;
+						}
+					}
+				} else if (!isVoidType(rTy) && out.length > 0) {
 					var lastIdx = out.length - 1;
 					var lastE = out[lastIdx];
 					switch (lastE.kind) {
@@ -7407,7 +7881,23 @@ class TyperLowerSync {
 				if (isVoidType(rTy)) {
 					rTy = le.ty;
 				}
-				if (!isVoidType(rTy)) {
+				var deferCleanup = popScopeDefers();
+				if (deferCleanup.length > 0) {
+					var seq:Array<IrExpr> = [];
+					var tmp = allocVar("__ret_" + Std.string(nextVarId), le.ty, false, false, span);
+					seq.push(makeExpr(EVar(tmp, le), TVoid, span));
+					var di = 0;
+					while (di < deferCleanup.length) {
+						seq.push(deferCleanup[di]);
+						di = di + 1;
+					}
+					if (!isVoidType(rTy)) {
+						seq.push(makeExpr(EReturn(makeExpr(ELocal(tmp), le.ty, span)), TVoid, span));
+					} else {
+						seq.push(makeExpr(ELocal(tmp), le.ty, span));
+					}
+					makeExpr(EBlock(seq), rTy, span);
+				} else if (!isVoidType(rTy)) {
 					switch (le.kind) {
 						case EReturn(_) | EThrow(_): le;
 						case _: makeExpr(EReturn(le), TVoid, span);
@@ -7416,6 +7906,26 @@ class TyperLowerSync {
 					le;
 				}
 		};
+		var stripWrap = function(e:IrExpr):IrExpr {
+			return switch (e.kind) {
+				case EMeta(m, inner) if (m.name != BirMeta.MOVE_LOCAL): inner;
+				default: e;
+			};
+		};
+		var deferCapturedIds:Array<Int> = [];
+		var cdi = 0;
+		while (cdi < allDeferEntries.length) {
+			var ent = allDeferEntries[cdi];
+			var ci = 0;
+			while (ci < ent.capturedVarIds.length) {
+				if (deferCapturedIds.indexOf(ent.capturedVarIds[ci]) < 0) {
+					deferCapturedIds.push(ent.capturedVarIds[ci]);
+				}
+				ci = ci + 1;
+			}
+			cdi = cdi + 1;
+		}
+		bodyExpr = insertPerceusInExpr(bodyExpr, [], deferCapturedIds, false, stripWrap);
 		var hasClosureDefers = allDeferEntries.length > 0;
 		var closureEntries = allDeferEntries;
 		popScope();
@@ -7520,14 +8030,24 @@ class TyperLowerSync {
 				}
 				BTDyn(sp.modName, sp.typeName, bArgs);
 			case TAbstract(fullName, targs, _):
-				var sp = splitQualifiedName(fullName);
-				var bArgs:Array<BeepType> = [];
-				var i = 0;
-				while (i < targs.length) {
-					bArgs.push(irTypeToBeepType(targs[i]));
-					i = i + 1;
+				if (fullName == "UInt8") {
+					BTUInt8;
+				} else if (fullName == "UInt16") {
+					BTUInt16;
+				} else if (fullName == "UInt" || fullName == "UInt32") {
+					BTUInt32;
+				} else if (fullName == "UInt64") {
+					BTUInt64;
+				} else {
+					var sp = splitQualifiedName(fullName);
+					var bArgs:Array<BeepType> = [];
+					var i = 0;
+					while (i < targs.length) {
+						bArgs.push(irTypeToBeepType(targs[i]));
+						i = i + 1;
+					}
+					BTNamed(sp.modName, sp.typeName, bArgs);
 				}
-				BTNamed(sp.modName, sp.typeName, bArgs);
 			case TFn(fnArgs, ret):
 				var params:Array<BeepType> = [];
 				var i = 0;
@@ -7581,7 +8101,14 @@ class TyperLowerSync {
 							var instMap = new HashMap<String, IrType>();
 							var ii = 0;
 							while (ii < inst.fields.length) {
-								instMap.set(inst.fields[ii].name, lowerBeepType(inst.fields[ii].ty));
+								var fnName = inst.fields[ii].name;
+								var fnTy = inst.fields[ii].ty;
+								var fallback = direct.get(fnName);
+								if (beepTypeHasVar(fnTy) && fallback != null) {
+									instMap.set(fnName, fallback);
+								} else {
+									instMap.set(fnName, lowerBeepType(fnTy));
+								}
 								ii = ii + 1;
 							}
 							return instMap;
@@ -7621,7 +8148,12 @@ class TyperLowerSync {
 								var ft = direct.get(k);
 								if (schemeFieldTy != null) {
 									switch (TyperMono.substituteType(schemeFieldTy, tScheme.typeParams, bArgs, tScheme.span)) {
-										case Ok(st): substMap.set(k, lowerBeepType(st));
+										case Ok(st):
+											if (tScheme.typeParams.length > 0 && beepTypeHasVar(st) && ft != null) {
+												substMap.set(k, ft);
+											} else {
+												substMap.set(k, lowerBeepType(st));
+											}
 										case Err(_): if (ft != null) substMap.set(k, ft);
 									}
 								} else if (ft != null) {
@@ -7651,29 +8183,57 @@ class TyperLowerSync {
 					recordBuiltinIfNeeded("std.EnumRecord");
 					recordBuiltinIfNeeded("Union");
 					var siblingOptTy:Null<IrType> = null;
-					var si = 0;
-					while (si < fields.length) {
-						switch (fields[si].expr.ty) {
-							case TEnum("Option", [innerTy]) if (!isVoidType(innerTy)):
-								siblingOptTy = TEnum("Option", [innerTy]);
-								break;
-							case _:
-						}
-						switch (fields[si].expr.kind) {
-							case ECall(callee, callArgs) if (callArgs.length == 1 && !isVoidType(callArgs[0].ty)):
-								switch (callee.kind) {
-									case EField(t, "Some", true):
-										switch (t.ty) {
-											case TEnum("Option", _):
-												siblingOptTy = TEnum("Option", [callArgs[0].ty]);
-												break;
+					switch (targetTy) {
+						case TClass(_, tArgs) if (tArgs.length >= 2):
+							switch (tArgs[1]) {
+								case TEnum("Option", [innerTy]) if (!isVoidType(innerTy)):
+									siblingOptTy = TEnum("Option", [innerTy]);
+								case _:
+							}
+						case _:
+					}
+					if (siblingOptTy == null) {
+						var ambiguousOpt = false;
+						var siblingKey:Null<String> = null;
+						var si = 0;
+						while (si < fields.length) {
+							var foundOpt:Null<IrType> = null;
+							switch (fields[si].expr.ty) {
+								case TEnum("Option", [innerTy]) if (!isVoidType(innerTy)):
+									foundOpt = TEnum("Option", [innerTy]);
+								case _:
+							}
+							if (foundOpt == null) {
+								switch (fields[si].expr.kind) {
+									case ECall(callee, callArgs) if (callArgs.length == 1 && !isVoidType(callArgs[0].ty)):
+										switch (callee.kind) {
+											case EField(t, "Some", true):
+												switch (t.ty) {
+													case TEnum("Option", _):
+														foundOpt = TEnum("Option", [callArgs[0].ty]);
+													case _:
+												}
 											case _:
 										}
 									case _:
 								}
-							case _:
+							}
+							if (foundOpt != null) {
+								var fk = irTypeCanonicalKey(foundOpt);
+								if (siblingKey == null) {
+									siblingKey = fk;
+									siblingOptTy = foundOpt;
+								} else if (siblingKey != fk) {
+									ambiguousOpt = true;
+									siblingOptTy = null;
+									break;
+								}
+							}
+							si = si + 1;
 						}
-						si = si + 1;
+						if (ambiguousOpt) {
+							siblingOptTy = null;
+						}
 					}
 					var entries:Array<IrExpr> = [];
 					var i = 0;
@@ -7746,10 +8306,10 @@ class TyperLowerSync {
 					case "Int8": TInt(8);
 					case "Int16": TInt(16);
 					case "Int64": TInt(64);
-					case "UInt8": TInt(8);
-					case "UInt16": TInt(16);
-					case "UInt32": TInt(32);
-					case "UInt64": TInt(64);
+					case "UInt", "UInt32": recordBuiltinIfNeeded("UInt32"); TAbstract("UInt32", [], TInt(32));
+					case "UInt8": recordBuiltinIfNeeded("UInt8"); TAbstract("UInt8", [], TInt(8));
+					case "UInt16": recordBuiltinIfNeeded("UInt16"); TAbstract("UInt16", [], TInt(16));
+					case "UInt64": recordBuiltinIfNeeded("UInt64"); TAbstract("UInt64", [], TInt(64));
 					case "Float32", "F32": TFloat(FRValue);
 					case "Float", "Float64", "F64": TFloat(FRAccumulator);
 					case "String", "keys", "CamelCase", "SnakeCase", "PascalCase", "CaseStyle": TString;
@@ -7757,6 +8317,9 @@ class TyperLowerSync {
 					default:
 						if (path.length == 2 && path[1] == "cases" && args.length == 0) {
 							return TClass("Array", [TString]);
+						}
+						if (path.length == 1 && path[0] == "__index" && args.length == 1) {
+							return TVoid;
 						}
 						if (path.length == 1 && args.length == 0) {
 							var tpOverride = activeTypeParamOverrides.get(path[0]);
@@ -7863,25 +8426,43 @@ class TyperLowerSync {
 					TBool;
 				} else if (raw.length > 0 && raw.charAt(0) == "\"") {
 					TString;
-				} else if (raw.length > 0 && raw.charAt(0) == "'") {
-					TInt(32);
+				} else if (raw.length >= 2 && raw.charAt(0) == "'" && raw.charAt(raw.length - 1) == "'") {
+					if (raw.length == 3 || (raw.length == 4 && raw.charAt(1) == "\\")) {
+						TInt(32);
+					} else {
+						TString;
+					}
 				} else {
 					var isNum = raw.length > 0;
 					var hasDot = false;
+					var hasExp = false;
+					var expDigits = 0;
 					var ni = 0;
 					while (ni < raw.length) {
 						var cc = raw.charCodeAt(ni);
 						if (cc == 45 && ni == 0 && raw.length > 1) {
 							// leading minus
-						} else if (cc == 46 && !hasDot && raw.length > 1) {
+						} else if (cc == 46 && !hasDot && !hasExp && raw.length > 1) {
 							hasDot = true;
+						} else if ((cc == 101 || cc == 69) && !hasExp && ni > 0 && ni < raw.length - 1) {
+							hasExp = true;
+							var nextCc = raw.charCodeAt(ni + 1);
+							if (nextCc == 43 || nextCc == 45) {
+								ni = ni + 1;
+							}
 						} else if (cc == null || cc < 48 || cc > 57) {
 							isNum = false;
 							break;
+						} else if (hasExp) {
+							expDigits = expDigits + 1;
 						}
 						ni = ni + 1;
 					}
-					if (isNum) hasDot ? TFloat(FRAccumulator) : TInt(32) else TString;
+					if (isNum && (!hasExp || expDigits > 0)) {
+						(hasDot || hasExp) ? TFloat(FRAccumulator) : TInt(32);
+					} else {
+						TString;
+					}
 				}
 			case TyArrayLit(items, _):
 				var elemTy:IrType = TVoid;
@@ -7893,9 +8474,7 @@ class TyperLowerSync {
 				recordBuiltinIfNeeded("Array");
 				TClass("Array", !isVoidType(elemTy) ? [elemTy] : []);
 			case TyUnion(left, right, _):
-				var lt = lowerTypeExpr(left);
-				var rt = lowerTypeExpr(right);
-				if (isVoidType(rt)) lt else if (isVoidType(lt)) rt else lt;
+				buildUnionIrType([lowerTypeExpr(left), lowerTypeExpr(right)]);
 			case TyPlus(left, right, sp):
 				var lIr = lowerTypeExpr(left);
 				var rIr = lowerTypeExpr(right);
@@ -7933,17 +8512,20 @@ class TyperLowerSync {
 					nextAnonId = nextAnonId + 1;
 					TAnon(tid, merged);
 				} else if (hasGenericParam) {
-					!isVoidType(lIr) ? lIr : rIr;
+					addError(LSLoweringError, "Unresolved generic TyPlus must be monomorphized before lowering", sp);
+					TVoid;
 				} else {
-					var plusNames:Array<String> = [];
+					var plusEntries:Array<{name:String, ty:IrType}> = [];
 					var plusSeen = new HashMap<String, Bool>();
-					collectRecordFieldNames(lIr, plusNames, plusSeen);
-					collectRecordFieldNames(rIr, plusNames, plusSeen);
-					var synPlus = plusNames.length > 0 ? resolveCanonicalSynRecord(plusNames) : null;
+					collectRecordFieldEntries(lIr, plusEntries, plusSeen);
+					collectRecordFieldEntries(rIr, plusEntries, plusSeen);
+					var synPlus = plusEntries.length > 0 ? resolveCanonicalSynRecord(plusEntries) : null;
 					if (synPlus != null) {
 						recordBuiltinIfNeeded(synPlus);
 						TClass(synPlus, []);
 					} else {
+						var plusNames:Array<String> = [];
+						for (pe in plusEntries) plusNames.push(pe.name);
 						addError(LSLoweringError, "Missing canonical SynRecord for TyPlus: [" + plusNames.join(", ") + "]", sp);
 						TVoid;
 					}
@@ -7952,33 +8534,36 @@ class TyperLowerSync {
 				var lIr = lowerTypeExpr(left);
 				var lHasGenericParam = typeExprHasActiveParam(left) || (switch (lIr) { case TParam(_): true; default: false; });
 				if (lHasGenericParam) {
-					lIr;
+					addError(LSLoweringError, "Unresolved generic TyMinus must be monomorphized before lowering", sp);
+					TVoid;
 				} else {
-					var minusSrc:Array<String> = [];
+					var minusSrc:Array<{name:String, ty:IrType}> = [];
 					var minusSeen = new HashMap<String, Bool>();
-					collectRecordFieldNames(lIr, minusSrc, minusSeen);
+					collectRecordFieldEntries(lIr, minusSrc, minusSeen);
 					var keySet = new HashMap<String, Bool>();
 					var ki = 0;
 					while (ki < keys.length) {
 						keySet.set(keys[ki], true);
 						ki = ki + 1;
 					}
-					var remNames:Array<String> = [];
+					var remEntries:Array<{name:String, ty:IrType}> = [];
 					var mi = 0;
 					while (mi < minusSrc.length) {
-						if (!keySet.exists(minusSrc[mi])) {
-							remNames.push(minusSrc[mi]);
+						if (!keySet.exists(minusSrc[mi].name)) {
+							remEntries.push(minusSrc[mi]);
 						}
 						mi = mi + 1;
 					}
-					if (remNames.length == 0) {
+					if (remEntries.length == 0) {
 						TVoid;
 					} else {
-						var synMinus = resolveCanonicalSynRecord(remNames);
+						var synMinus = resolveCanonicalSynRecord(remEntries);
 						if (synMinus != null) {
 							recordBuiltinIfNeeded(synMinus);
 							TClass(synMinus, []);
 						} else {
+							var remNames:Array<String> = [];
+							for (re in remEntries) remNames.push(re.name);
 							addError(LSLoweringError, "Missing canonical SynRecord for TyMinus: [" + remNames.join(", ") + "]", sp);
 							TVoid;
 						}
@@ -8024,13 +8609,8 @@ class TyperLowerSync {
 				elseTy != null ? joinIrTypes(thenIr, lowerTypeExpr(elseTy)) : thenIr;
 			case TyMatch(_, arms, sp):
 				if (typeExprHasActiveParam(ty)) {
-					var resTy:IrType = TVoid;
-					var ai = 0;
-					while (ai < arms.length) {
-						resTy = joinIrTypes(resTy, lowerTypeExpr(arms[ai].body));
-						ai = ai + 1;
-					}
-					resTy;
+					addError(LSLoweringError, "Unresolved generic TyMatch must be monomorphized before lowering", sp);
+					TVoid;
 				} else {
 					var vmCtx = ensureTypeVmCtx();
 					if (vmCtx == null) {
@@ -8049,14 +8629,67 @@ class TyperLowerSync {
 		};
 	}
 
+	static function beepTypeHasVar(ty:BeepType):Bool {
+		return switch (ty) {
+			case BTVar(_): true;
+			case BTUnit, BTBool, BTInt, BTInt8, BTInt16, BTInt64,
+				BTUInt8, BTUInt16, BTUInt32, BTUInt64,
+				BTFloat, BTFloat32, BTDecimal, BTString, BTChar, BTBytes,
+				BTNever, BTTypeParam(_, _), BTLitStr(_), BTLitInt(_), BTLitBool(_):
+				false;
+			case BTNamed(_, _, args) | BTDyn(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (beepTypeHasVar(args[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case BTFn(params, ret, _):
+				var i = 0;
+				while (i < params.length) {
+					if (beepTypeHasVar(params[i])) return true;
+					i = i + 1;
+				}
+				beepTypeHasVar(ret);
+			case BTTuple(items) | BTUnion(items):
+				var i = 0;
+				while (i < items.length) {
+					if (beepTypeHasVar(items[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case BTInout(inner):
+				beepTypeHasVar(inner);
+			case BTRecord(fields):
+				var i = 0;
+				while (i < fields.length) {
+					if (beepTypeHasVar(fields[i].ty)) return true;
+					i = i + 1;
+				}
+				false;
+		};
+	}
+
 	function lowerBeepType(ty:BeepType):IrType {
 		return switch (ty) {
 			case BTUnit, BTNever: TVoid;
 			case BTBool: TBool;
-			case BTInt, BTChar, BTUInt32: TInt(32);
-			case BTInt8, BTUInt8: TInt(8);
-			case BTInt16, BTUInt16: TInt(16);
-			case BTInt64, BTUInt64: TInt(64);
+			case BTInt, BTChar: TInt(32);
+			case BTInt8: TInt(8);
+			case BTInt16: TInt(16);
+			case BTInt64: TInt(64);
+			case BTUInt8:
+				recordBuiltinIfNeeded("UInt8");
+				TAbstract("UInt8", [], TInt(8));
+			case BTUInt16:
+				recordBuiltinIfNeeded("UInt16");
+				TAbstract("UInt16", [], TInt(16));
+			case BTUInt32:
+				recordBuiltinIfNeeded("UInt32");
+				TAbstract("UInt32", [], TInt(32));
+			case BTUInt64:
+				recordBuiltinIfNeeded("UInt64");
+				TAbstract("UInt64", [], TInt(64));
 			case BTFloat32: TFloat(FRValue);
 			case BTFloat: TFloat(FRAccumulator);
 			case BTDecimal:
@@ -8069,7 +8702,9 @@ class TyperLowerSync {
 			case BTTypeParam(id, name):
 				var active = activeTypeParams.get(name);
 				active != null ? TParam(active) : TParam({ name: name, ownerId: id, constraints: [] });
-			case BTVar(_): TTypeRef(TVoid);
+			case BTVar(id):
+				addError(LSLoweringError, "Unresolved type variable BTVar(" + Std.string(id) + ") cannot be lowered", zeroSpan());
+				TVoid;
 			case BTNamed(modName, name, args):
 				var la:Array<IrType> = [];
 				var i = 0;
@@ -8081,7 +8716,7 @@ class TyperLowerSync {
 				if (full == "MutMap" || full == "std.MutMap") {
 					full = "Map";
 				}
-				if (isSynthesizedEnumName(name)) {
+				if (isSyntheticEnumType(modName, name)) {
 					if (knownEnumNames.exists(full)) {
 						recordBuiltinIfNeeded(full);
 						return TEnum(full, la);
@@ -8170,18 +8805,13 @@ class TyperLowerSync {
 				nextAnonId = nextAnonId + 1;
 				TAnon(tid, af);
 			case BTUnion(members):
-				if (members.length == 1) {
-					lowerBeepType(members[0]);
-				} else {
-					var la:Array<IrType> = [];
-					var i = 0;
-					while (i < members.length) {
-						la.push(lowerBeepType(members[i]));
-						i = i + 1;
-					}
-					recordBuiltinIfNeeded("Union");
-					TClass("Union", la);
+				var la:Array<IrType> = [];
+				var i = 0;
+				while (i < members.length) {
+					la.push(lowerBeepType(members[i]));
+					i = i + 1;
 				}
+				buildUnionIrType(la);
 			case BTLitStr(_): TString;
 			case BTLitInt(_): TInt(32);
 			case BTLitBool(_): TBool;

@@ -390,8 +390,7 @@ class ParserTypes {
 		}
 		if (Parser.extractStringVal(t) != null) {
 			var tok = pr.advance();
-			var strVal = Parser.extractStringVal(tok);
-			return Ok(TyLiteral(strVal != null ? strVal : tok.lexeme, tok.span));
+			return Ok(TyLiteral(tok.lexeme, tok.span));
 		}
 		if (Parser.kindEq(t.kind, KFlow) && Parser.kindEq(pr.peekAt(1).kind, KFn)) {
 			pr.advance();

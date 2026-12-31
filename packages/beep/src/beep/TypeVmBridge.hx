@@ -482,7 +482,73 @@ class TypeVmBridge {
 			case CLUnit: Ok(TVPrim("Unit"));
 			case CLBool(b): Ok(TVLitBool(b));
 			case CLInt(n): Ok(TVLitInt(n));
+			case CLInt64(_, _): Ok(TVPrim("Int64"));
+			case CLUInt64(_, _): Ok(TVPrim("UInt64"));
+			case CLFloat32(_): Ok(TVPrim("Float32"));
+			case CLFloat64(_): Ok(TVPrim("Float64"));
 			case CLString(s): Ok(TVLitStr(s));
+			case CLBytes(_): Ok(TVPrim("Bytes"));
+			case CLOptionNone: Ok(TVNamed("Option<Never>"));
+			case CLOptionSome(inner):
+				var innerTy = switch (literalToTypeVal(inner)) {
+					case Err(e): return Err(e);
+					case Ok(v): v;
+				};
+				Ok(TVNamed("Option<" + TypeVm.valToString(innerTy) + ">"));
+			case CLArray(elems):
+				if (elems.length == 0) {
+					return Ok(TVNamed("Array<Never>"));
+				}
+				var unique:Array<TypeVal> = [];
+				var i = 0;
+				while (i < elems.length) {
+					var ev = switch (literalToTypeVal(elems[i])) {
+						case Err(e): return Err(e);
+						case Ok(v): v;
+					};
+					var seen = false;
+					var j = 0;
+					while (j < unique.length) {
+						if (TypeVm.valsEqual(unique[j], ev)) {
+							seen = true;
+							break;
+						}
+						j = j + 1;
+					}
+					if (!seen) {
+						unique.push(ev);
+					}
+					i = i + 1;
+				}
+				var elemTy = unique.length == 1 ? unique[0] : TVUnion(unique);
+				Ok(TVNamed("Array<" + TypeVm.valToString(elemTy) + ">"));
+			case CLTuple(elems):
+				var tElems:Array<TypeVal> = [];
+				var ti = 0;
+				while (ti < elems.length) {
+					var tv = switch (literalToTypeVal(elems[ti])) {
+						case Err(e): return Err(e);
+						case Ok(v): v;
+					};
+					tElems.push(tv);
+					ti = ti + 1;
+				}
+				Ok(TVTuple(tElems));
+			case CLVariant(tag, args):
+				if (args.length == 0) {
+					return Ok(TVNamed("Variant#" + tag));
+				}
+				var argStrs:Array<String> = [];
+				var ai = 0;
+				while (ai < args.length) {
+					var av = switch (literalToTypeVal(args[ai])) {
+						case Err(e): return Err(e);
+						case Ok(v): v;
+					};
+					argStrs.push(TypeVm.valToString(av));
+					ai = ai + 1;
+				}
+				Ok(TVNamed("Variant#" + tag + "(" + argStrs.join(", ") + ")"));
 			case CLRecord(fields):
 				var tFields:Array<TypeFieldInfo> = [];
 				var i = 0;
@@ -502,18 +568,22 @@ class TypeVmBridge {
 					i = i + 1;
 				}
 				Ok(TVRecord(tFields));
-			case CLInt64(_, _)
-				| CLUInt64(_, _)
-				| CLFloat32(_)
-				| CLFloat64(_)
-				| CLBytes(_)
-				| CLOptionNone
-				| CLOptionSome(_)
-				| CLArray(_)
-				| CLTuple(_)
-				| CLVariant(_, _):
-				Err(mkErr(TYPE_VM_INVALID_OP, "comptime literal kind has no direct TypeVal representation"));
 		};
+	}
+
+	/**
+	 * Formats a VM trap error while preserving the original mapped error code
+	 * and message even when L2 objects remain live at the trap point.
+	 */
+	public static function formatTrapError(ve:VmExecError, leakOnErr:Int):TypeVmError {
+		var mapped = mapExecError(ve);
+		if (leakOnErr != 0) {
+			return mkErr(
+				mapped.code,
+				mapped.message + " [leaked " + leakOnErr + " L2 objects on trap]"
+			);
+		}
+		return mapped;
 	}
 
 	static function releaseAllSlots(slots:VmL1Slots, slices:VmSliceTable, heap:VmSlabHeap):Void {
@@ -584,11 +654,7 @@ class TypeVmBridge {
 
 		var run = switch (execRes) {
 			case Err(ve):
-				var leakOnErr = heap.getStats().liveObjects;
-				if (leakOnErr != 0) {
-					return Err(mkErr(TYPE_VM_INVALID_OP, "comptime sandbox leaked " + leakOnErr + " L2 objects on trap: " + ve.message));
-				}
-				return Err(mapExecError(ve));
+				return Err(formatTrapError(ve, heap.getStats().liveObjects));
 			case Ok(r): r;
 		};
 
@@ -601,6 +667,9 @@ class TypeVmBridge {
 				case Err(de): decodeErr = de;
 				case Ok(lit): literal = lit;
 			}
+		} else {
+			// Normal return with an empty L1 result stack represents Unit (void return).
+			literal = CLUnit;
 		}
 
 		releaseAllSlots(run.slots, slices, heap);

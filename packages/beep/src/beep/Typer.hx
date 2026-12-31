@@ -1671,7 +1671,7 @@ class Typer {
 			case "Int64": BTInt64;
 			case "UInt8": BTUInt8;
 			case "UInt16": BTUInt16;
-			case "UInt32": BTUInt32;
+			case "UInt32", "UInt": BTUInt32;
 			case "UInt64": BTUInt64;
 			case "Float", "Float64": BTFloat;
 			case "Float32": BTFloat32;
@@ -2214,6 +2214,31 @@ class Typer {
 							pushErr(ctx, mapTypeVmErrKind(code), TypeVm.errorCodeName(code) + ": " + msg, span);
 							freshTypeVar(ctx, span);
 						}
+				}
+			case TVTuple(items):
+				var tItems:Array<BeepType> = [];
+				var ti = 0;
+				while (ti < items.length) {
+					tItems.push(typeValToBeepType(ctx, vmCtx, items[ti], span));
+					ti = ti + 1;
+				}
+				BTTuple(tItems);
+			case TVFn(params, ret, isFlow):
+				var pTypes:Array<BeepType> = [];
+				var pi = 0;
+				while (pi < params.length) {
+					pTypes.push(typeValToBeepType(ctx, vmCtx, params[pi], span));
+					pi = pi + 1;
+				}
+				BTFn(pTypes, typeValToBeepType(ctx, vmCtx, ret, span), isFlow);
+			case TVDyn(iface):
+				var inner = typeValToBeepType(ctx, vmCtx, iface, span);
+				switch (inner) {
+					case BTNamed(modName, ifaceName, args):
+						BTDyn(modName, ifaceName, args);
+					default:
+						pushErr(ctx, TEInvalidAnnotation, "dyn type requires named interface, got " + TypeVm.valToString(iface), span);
+						freshTypeVar(ctx, span);
 				}
 			case TVFieldTable(_) | TVKeyList(_):
 				pushErr(ctx, TEInvalidAnnotation, "compile-time fields(R) table cannot escape to runtime value", span);

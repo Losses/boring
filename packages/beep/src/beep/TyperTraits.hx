@@ -737,7 +737,7 @@ class TyperTraits {
 		};
 	}
 
-	static function typeSatisfiesStructuralTrait(
+	public static function typeSatisfiesStructuralTrait(
 		ty:BeepType,
 		traitName:String,
 		callerModule:String,

@@ -64,6 +64,7 @@
         "beep.TypeVmAssertTest",
         "beep.TypeVmBridgeTest",
         "beep.VmArenaTest",
+        "beep.VmAssertTest",
         "beep.VmExecAgg2Test",
         "beep.VmExecAggTest",
         "beep.VmExecCtrl2Test",

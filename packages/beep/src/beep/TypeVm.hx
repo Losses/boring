@@ -44,6 +44,9 @@ enum TypeVal {
 	TVUnion(members:Array<TypeVal>);
 	TVKeyList(keys:Array<String>);
 	TVFieldTable(fields:Array<TypeFieldInfo>);
+	TVTuple(items:Array<TypeVal>);
+	TVFn(params:Array<TypeVal>, ret:TypeVal, isFlow:Bool);
+	TVDyn(iface:TypeVal);
 }
 
 enum TypeVmErrorCode {
@@ -104,7 +107,8 @@ typedef TypeVmContext = {
 	preBakeMemoCount:Int,
 	preBakeHits:Int,
 	fuelLeft:Int,
-	depth:Int
+	depth:Int,
+	visitingAliases:HashMap<String, Bool>
 }
 
 /**
@@ -114,6 +118,10 @@ typedef TypeVmContext = {
  */
 class TypeVm {
 	static function noop():Void {}
+
+	static function lp(s:String):String {
+		return s.length + ":" + s;
+	}
 
 	static function errOf<T>(r:Result<T, TypeVmError>):Null<TypeVmError> {
 		return switch (r) {
@@ -132,49 +140,49 @@ class TypeVm {
 	static function asRecordFields(v:TypeVal):Null<Array<TypeFieldInfo>> {
 		return switch (v) {
 			case TVRecord(fs): fs;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVUnion(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function asUnionMembers(v:TypeVal):Null<Array<TypeVal>> {
 		return switch (v) {
 			case TVUnion(ms): ms;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVKeyList(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function asLitStr(v:TypeVal):Null<String> {
 		return switch (v) {
 			case TVLitStr(s): s;
-			case TVPrim(_) | TVNamed(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function asLitInt(v:TypeVal):Null<Int> {
 		return switch (v) {
 			case TVLitInt(n): n;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function asLitBool(v:TypeVal):Null<Bool> {
 		return switch (v) {
 			case TVLitBool(b): b;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function asKeyList(v:TypeVal):Null<Array<String>> {
 		return switch (v) {
 			case TVKeyList(ks): ks;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function isNever(v:TypeVal):Bool {
 		return switch (v) {
 			case TVNever: true;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): false;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): false;
 		};
 	}
 
@@ -269,11 +277,11 @@ class TypeVm {
 		var parts:Array<String> = [];
 		var k = 0;
 		while (k < sorted.length) {
-			parts.push(sorted[k].name + ":" + sorted[k].typeKey);
+			parts.push(lp(sorted[k].name) + ":" + lp(sorted[k].typeKey));
 			k = k + 1;
 		}
-		var key = "R{" + parts.join(",") + "}";
-		return isPrivate ? (key + "|vis=" + visTag) : key;
+		var key = "R" + sorted.length + "{" + parts.join(",") + "}";
+		return isPrivate ? (key + "|vis=" + lp(visTag)) : key;
 	}
 
 	/**
@@ -360,7 +368,8 @@ class TypeVm {
 			preBakeMemoCount: 0,
 			preBakeHits: 0,
 			fuelLeft: eff.maxFuel,
-			depth: 0
+			depth: 0,
+			visitingAliases: new HashMap<String, Bool>()
 		};
 		registerModule(ctx, mod, modName);
 		return ctx;
@@ -439,7 +448,7 @@ class TypeVm {
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
-			parts.push(f.name + ":" + valToKey(f.ty));
+			parts.push(lp(f.name) + ":" + lp(valToKey(f.ty)));
 			i = i + 1;
 		}
 		return parts.join(",");
@@ -449,10 +458,62 @@ class TypeVm {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < members.length) {
-			parts.push(valToKey(members[i]));
+			parts.push(lp(valToKey(members[i])));
 			i = i + 1;
 		}
-		return parts.join("|");
+		return parts.join(",");
+	}
+
+	static function keysToKey(keys:Array<String>):String {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < keys.length) {
+			parts.push(lp(keys[i]));
+			i = i + 1;
+		}
+		return parts.join(",");
+	}
+
+	static function valPrivacyKey(v:TypeVal):String {
+		return switch (v) {
+			case TVRecord(fields) | TVFieldTable(fields):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					parts.push((f.isPrivate ? "P" : "p") + ":" + lp(f.name) + ":" + lp(f.originModule) + ":" + lp(valPrivacyKey(f.ty)));
+					i = i + 1;
+				}
+				"R" + fields.length + "{" + parts.join(",") + "}";
+			case TVUnion(members):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < members.length) {
+					parts.push(lp(valPrivacyKey(members[i])));
+					i = i + 1;
+				}
+				"U" + members.length + "(" + parts.join(",") + ")";
+			case TVTuple(items):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < items.length) {
+					parts.push(lp(valPrivacyKey(items[i])));
+					i = i + 1;
+				}
+				"T" + items.length + "(" + parts.join(",") + ")";
+			case TVFn(params, ret, _):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < params.length) {
+					parts.push(lp(valPrivacyKey(params[i])));
+					i = i + 1;
+				}
+				"F" + params.length + "(" + parts.join(",") + ")->" + lp(valPrivacyKey(ret));
+			case TVDyn(iface):
+				"D(" + lp(valPrivacyKey(iface)) + ")";
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVKeyList(_):
+				"";
+		};
 	}
 
 	static function fieldsToString(fields:Array<TypeFieldInfo>):String {
@@ -476,18 +537,31 @@ class TypeVm {
 		return parts.join(" | ");
 	}
 
+	static function valsToStringList(items:Array<TypeVal>):Array<String> {
+		var parts:Array<String> = [];
+		var i = 0;
+		while (i < items.length) {
+			parts.push(valToString(items[i]));
+			i = i + 1;
+		}
+		return parts;
+	}
+
 	public static function valToKey(v:TypeVal):String {
 		return switch (v) {
-			case TVPrim(name): "P:" + name;
-			case TVNamed(name): "N:" + name;
-			case TVLitStr(s): 'S:"' + s + '"';
+			case TVPrim(name): "P:" + lp(name);
+			case TVNamed(name): "N:" + lp(name);
+			case TVLitStr(s): "S:" + lp(s);
 			case TVLitInt(n): "I:" + n;
-			case TVLitBool(b): b ? "B:true" : "B:false";
+			case TVLitBool(b): b ? "B:1" : "B:0";
 			case TVNever: "NEVER";
-			case TVRecord(fields): "R{" + fieldsToKey(fields) + "}";
-			case TVUnion(members): "U(" + unionToKey(members) + ")";
-			case TVKeyList(keys): "K[" + keys.join(",") + "]";
-			case TVFieldTable(fields): "FT{" + fieldsToKey(fields) + "}";
+			case TVRecord(fields): "R" + fields.length + "{" + fieldsToKey(fields) + "}";
+			case TVUnion(members): "U" + members.length + "(" + unionToKey(members) + ")";
+			case TVKeyList(keys): "K" + keys.length + "[" + keysToKey(keys) + "]";
+			case TVFieldTable(fields): "FT" + fields.length + "{" + fieldsToKey(fields) + "}";
+			case TVTuple(items): "T" + items.length + "(" + unionToKey(items) + ")";
+			case TVFn(params, ret, isFlow): "FN" + (isFlow ? "F" : "P") + params.length + "(" + unionToKey(params) + ")->" + valToKey(ret);
+			case TVDyn(iface): "DYN(" + valToKey(iface) + ")";
 		};
 	}
 
@@ -503,6 +577,9 @@ class TypeVm {
 			case TVUnion(members): unionToString(members);
 			case TVKeyList(keys): "[" + keys.join(", ") + "]";
 			case TVFieldTable(fields): "fields{ " + fieldsToString(fields) + " }";
+			case TVTuple(items): "(" + valsToStringList(items).join(", ") + ")";
+			case TVFn(params, ret, isFlow): (isFlow ? "flow " : "") + "(" + valsToStringList(params).join(", ") + ") -> " + valToString(ret);
+			case TVDyn(iface): "dyn " + valToString(iface);
 		};
 	}
 
@@ -515,7 +592,37 @@ class TypeVm {
 			var first = raw.charCodeAt(0);
 			var last = raw.charCodeAt(raw.length - 1);
 			if ((first == 34 && last == 34) || (first == 39 && last == 39)) {
-				return raw.substr(1, raw.length - 2);
+				var inner = raw.substr(1, raw.length - 2);
+				var out = "";
+				var i = 0;
+				while (i < inner.length) {
+					var c = inner.charCodeAt(i);
+					if (c == 92 && i + 1 < inner.length) {
+						var nxt = inner.charCodeAt(i + 1);
+						if (nxt == 110) {
+							out = out + "\n";
+						} else if (nxt == 114) {
+							out = out + "\r";
+						} else if (nxt == 116) {
+							out = out + "\t";
+						} else if (nxt == 34) {
+							out = out + "\"";
+						} else if (nxt == 39) {
+							out = out + "'";
+						} else if (nxt == 92) {
+							out = out + "\\";
+						} else if (nxt == 48) {
+							out = out + String.fromCharCode(0);
+						} else {
+							out = out + inner.charAt(i + 1);
+						}
+						i = i + 2;
+					} else {
+						out = out + inner.charAt(i);
+						i = i + 1;
+					}
+				}
+				return out;
 			}
 		}
 		return raw;
@@ -566,7 +673,7 @@ class TypeVm {
 					noop();
 				case TVUnion(inner):
 					pushUniqueUnion(out, seen, inner);
-				case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVRecord(_) | TVKeyList(_) | TVFieldTable(_):
+				case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVRecord(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_):
 					pushUniqueVal(out, seen, it);
 			}
 			i = i + 1;
@@ -747,6 +854,26 @@ class TypeVm {
 					j = j + 1;
 				}
 				noop();
+			case TVTuple(items):
+				var ti = 0;
+				while (ti < items.length && err == null) {
+					err = errOf(validateNonEscaping(items[ti]));
+					ti = ti + 1;
+				}
+				noop();
+			case TVFn(params, ret, _):
+				var pi = 0;
+				while (pi < params.length && err == null) {
+					err = errOf(validateNonEscaping(params[pi]));
+					pi = pi + 1;
+				}
+				if (err == null) {
+					err = errOf(validateNonEscaping(ret));
+				}
+				noop();
+			case TVDyn(iface):
+				err = errOf(validateNonEscaping(iface));
+				noop();
 			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever:
 				noop();
 		}
@@ -884,10 +1011,14 @@ class TypeVm {
 
 	public static function evalRecordDecl(ctx:TypeVmContext, r:RecordDecl):Result<TypeVal, TypeVmError> {
 		if (!consumeFuel(ctx, 1)) return mkErr(TYPE_VM_FUEL_EXCEEDED, "fuel exceeded evaluating record " + r.name);
+		if (ctx.depth >= ctx.cfg.maxRecursionDepth) {
+			return mkErr(TYPE_VM_DEPTH_EXCEEDED, "max recursion depth exceeded evaluating record " + r.name);
+		}
 		var recMod = ctx.recordModule.exists(r.name) ? ctx.recordModule.get(r.name) : ctx.currentModule;
 		var origin = recMod == null ? ctx.currentModule : recMod;
 		var env = new HashMap<String, TypeVal>();
 		var fields:Array<TypeFieldInfo> = [];
+		ctx.depth = ctx.depth + 1;
 		var i = 0;
 		while (i < r.fields.length) {
 			var f:FieldDecl = r.fields[i];
@@ -900,7 +1031,10 @@ class TypeVm {
 				case Err(e):
 					err = e;
 			}
-			if (err != null) return Err(err);
+			if (err != null) {
+				ctx.depth = ctx.depth - 1;
+				return Err(err);
+			}
 			var isPriv = false;
 			switch (f.vis) {
 				case VPrivate:
@@ -917,6 +1051,7 @@ class TypeVm {
 			});
 			i = i + 1;
 		}
+		ctx.depth = ctx.depth - 1;
 		return Ok(TVRecord(fields));
 	}
 
@@ -950,6 +1085,11 @@ class TypeVm {
 				return Ok(cached);
 			}
 		}
+		var aliasMod = ctx.aliasModule.exists(name) ? ctx.aliasModule.get(name) : null;
+		var visitKey = lp(aliasMod != null ? aliasMod : ctx.currentModule) + "." + lp(name);
+		if (ctx.visitingAliases.exists(visitKey)) {
+			return mkErr(PREBAKE_DIRECT_CYCLE, "cyclic type alias detected: " + name);
+		}
 		var decl = ctx.aliases.get(name);
 		if (decl == null) return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown type alias: " + name);
 		var tp:Array<GenericParam> = decl.typeParams;
@@ -962,10 +1102,10 @@ class TypeVm {
 			localEnv.set(tp[pi].name, args[pi]);
 			pi = pi + 1;
 		}
+		ctx.visitingAliases.set(visitKey, true);
 		ctx.depth = ctx.depth + 1;
 		var prevMod = ctx.currentModule;
 		var prevVis = ctx.visibilityContext;
-		var aliasMod = ctx.aliasModule.exists(name) ? ctx.aliasModule.get(name) : null;
 		// Switch name-resolution module to the alias's defining module while
 		// keeping caller visibilityContext unchanged so cross-module callers
 		// cannot elevate privileges via an alias.
@@ -976,6 +1116,7 @@ class TypeVm {
 		ctx.depth = ctx.depth - 1;
 		ctx.currentModule = prevMod;
 		ctx.visibilityContext = prevVis;
+		ctx.visitingAliases.remove(visitKey);
 		var outErr = errOf(outRes);
 		if (outErr != null) return Err(outErr);
 		var outVal = okOf(outRes, TVNever);
@@ -1057,34 +1198,56 @@ class TypeVm {
 	}
 
 	static function evalTupleExpr(ctx:TypeVmContext, items:Array<TypeExpr>, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
-		var parts:Array<String> = [];
+		var vals:Array<TypeVal> = [];
 		var i = 0;
 		while (i < items.length) {
 			var ir = evalExpr(ctx, items[i], env);
 			var ie = errOf(ir);
 			if (ie != null) return Err(ie);
-			parts.push(valToString(okOf(ir, TVNever)));
+			vals.push(okOf(ir, TVNever));
 			i = i + 1;
 		}
-		return Ok(TVNamed("(" + parts.join(", ") + ")"));
+		return Ok(TVTuple(vals));
 	}
 
 	static function evalDynExpr(ctx:TypeVmContext, iface:TypeExpr, env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
 		var ir = evalExpr(ctx, iface, env);
 		var ie = errOf(ir);
 		if (ie != null) return Err(ie);
-		return Ok(TVNamed("dyn " + valToString(okOf(ir, TVNever))));
+		return Ok(TVDyn(okOf(ir, TVNever)));
+	}
+
+	static function isStrictIntLiteral(raw:String):Bool {
+		if (raw.length == 0) return false;
+		var i = 0;
+		var first = raw.charCodeAt(0);
+		if (first == 43 || first == 45) {
+			if (raw.length == 1) return false;
+			i = 1;
+		}
+		while (i < raw.length) {
+			var c = raw.charCodeAt(i);
+			if (c == null || c < 48 || c > 57) return false;
+			i = i + 1;
+		}
+		return true;
 	}
 
 	static function evalLiteralExpr(raw:String):Result<TypeVal, TypeVmError> {
 		if (raw == "true") return Ok(TVLitBool(true));
 		if (raw == "false") return Ok(TVLitBool(false));
-		if (raw.length > 0 && (raw.charCodeAt(0) == 34 || raw.charCodeAt(0) == 39)) {
-			return Ok(TVLitStr(unquote(raw)));
+		if (raw.length >= 2) {
+			var first = raw.charCodeAt(0);
+			var last = raw.charCodeAt(raw.length - 1);
+			if ((first == 34 && last == 34) || (first == 39 && last == 39)) {
+				return Ok(TVLitStr(unquote(raw)));
+			}
 		}
-		var parsedInt = Std.parseInt(raw);
-		if (parsedInt != null) return Ok(TVLitInt(parsedInt));
-		return Ok(TVLitStr(raw));
+		if (isStrictIntLiteral(raw)) {
+			var parsedInt = Std.parseInt(raw);
+			if (parsedInt != null) return Ok(TVLitInt(parsedInt));
+		}
+		return mkErr(TYPE_VM_INVALID_OP, "invalid literal in TypeVm: " + raw);
 	}
 
 	static function evalSelfExpr(env:HashMap<String, TypeVal>):Result<TypeVal, TypeVmError> {
@@ -1432,21 +1595,20 @@ class TypeVm {
 			case TyMatch(scrutinee, arms, _): evalMatchExpr(ctx, scrutinee, arms, env);
 			case TyIf(cond, thenTy, elseTy, _): evalIfExpr(ctx, cond, thenTy, elseTy, env);
 			case TyFn(params, ret, isFlow, _):
-				var pStrs:Array<String> = [];
+				var pVals:Array<TypeVal> = [];
 				var pi = 0;
 				while (pi < params.length) {
 					var pr = evalExpr(ctx, params[pi], env);
 					var pe = errOf(pr);
 					if (pe != null) return Err(pe);
-					pStrs.push(valToString(okOf(pr, TVNever)));
+					pVals.push(okOf(pr, TVNever));
 					pi = pi + 1;
 				}
 				var rr = evalExpr(ctx, ret, env);
 				var re = errOf(rr);
 				if (re != null) return Err(re);
 				var rv = okOf(rr, TVNever);
-				var prefix = isFlow ? "flow " : "";
-				Ok(TVNamed(prefix + "(" + pStrs.join(", ") + ") -> " + valToString(rv)));
+				Ok(TVFn(pVals, rv, isFlow));
 			case TyTuple(items, _): evalTupleExpr(ctx, items, env);
 			case TyDyn(iface, _): evalDynExpr(ctx, iface, env);
 			case TyInout(inner, _): evalExpr(ctx, inner, env);
@@ -1473,6 +1635,7 @@ class TypeVm {
 					var cs = ctx.enumCases.get(enumName);
 					if (cs != null) return Ok(TVKeyList(cs));
 				}
+				return mkErr(TYPE_VM_UNKNOWN_SYMBOL, "unknown enum for .cases: " + enumName);
 			}
 			var bound = lookupEnv(env, name);
 			if (bound != null) return Ok(bound);
@@ -1644,14 +1807,14 @@ class TypeVm {
 	static function asNamed(v:TypeVal):Null<String> {
 		return switch (v) {
 			case TVNamed(nm): nm;
-			case TVPrim(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_): null;
+			case TVPrim(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
 	static function asFieldTable(v:TypeVal):Null<Array<TypeFieldInfo>> {
 		return switch (v) {
 			case TVFieldTable(fs): fs;
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_): null;
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVRecord(_) | TVUnion(_) | TVKeyList(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): null;
 		};
 	}
 
@@ -1681,7 +1844,7 @@ class TypeVm {
 		if (name == "unionOf") {
 			if (args.length != 1) return mkErr(TYPE_VM_ARITY_MISMATCH, "unionOf expects 1 argument");
 			var items = asArrayLitItems(args[0]);
-			if (items == null) return evalExpr(ctx, args[0], env);
+			if (items == null) return mkErr(TYPE_VM_INVALID_OP, "unionOf expects an array literal");
 			var vals:Array<TypeVal> = [];
 			var i = 0;
 			while (i < items.length) {
@@ -1868,7 +2031,7 @@ class TypeVm {
 			var se = errOf(sRes);
 			if (se != null) return Err(se);
 			var sv = okOf(sRes, TVNever);
-			var style = "CamelCase";
+			var style:Null<String> = null;
 			var nm = asNamed(sv);
 			var ls = asLitStr(sv);
 			if (nm != null) {
@@ -1876,15 +2039,23 @@ class TypeVm {
 			} else if (ls != null) {
 				style = ls;
 			}
+			if (style == null || (style != "CamelCase" && style != "SnakeCase" && style != "PascalCase")) {
+				return mkErr(TYPE_VM_INVALID_OP, "renameKeys expects style CamelCase, SnakeCase, or PascalCase, got " + valToString(sv));
+			}
 			var fs = asRecordFields(rVal);
 			if (fs == null) return mkErr(TYPE_VM_INVALID_OP, "renameKeys expects a record");
 			if (hasExternalPrivateFields(ctx, fs)) {
 				return mkErr(PRIVATE_FIELD_VIOLATION, "cannot renameKeys on external record with private fields");
 			}
+			var seenNames = new HashMap<String, Bool>();
 			var out:Array<TypeFieldInfo> = [];
 			var i = 0;
 			while (i < fs.length) {
 				var newName = convertCase(fs[i].name, style);
+				if (seenNames.exists(newName)) {
+					return mkErr(TYPE_VM_DUPLICATE_KEY, "renameKeys produced duplicate field name: " + newName);
+				}
+				seenNames.set(newName, true);
 				out.push({name: newName, ty: fs[i].ty, isPrivate: fs[i].isPrivate, declOrder: fs[i].declOrder, originModule: fs[i].originModule});
 				i = i + 1;
 			}
@@ -1944,7 +2115,10 @@ class TypeVm {
 				var mi = 0;
 				while (mi < ums.length) {
 					var s = asLitStr(ums[mi]);
-					if (s != null) keys.push(s);
+					if (s == null) {
+						return mkErr(TYPE_VM_INVALID_OP, "recordFromKeys union member must be a string literal, got " + valToString(ums[mi]));
+					}
+					keys.push(s);
 					mi = mi + 1;
 				}
 			} else if (kstr != null) {
@@ -2165,7 +2339,7 @@ class TypeVm {
 		return switch (v) {
 			case TVUnion(ms): ms;
 			case TVNever: [];
-			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVRecord(_) | TVKeyList(_) | TVFieldTable(_): [v];
+			case TVPrim(_) | TVNamed(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVRecord(_) | TVKeyList(_) | TVFieldTable(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_): [v];
 		};
 	}
 
@@ -2258,7 +2432,7 @@ class TypeVm {
 					noop();
 				case TVFieldTable(_) | TVKeyList(_):
 					return PBRejected(TYPE_VM_FIELD_TABLE_ESCAPE, "compile-time fields(R) or key list cannot escape into union");
-				case TVPrim(_) | TVNamed(_) | TVNever | TVRecord(_) | TVUnion(_):
+				case TVPrim(_) | TVNamed(_) | TVNever | TVRecord(_) | TVUnion(_) | TVTuple(_) | TVFn(_, _, _) | TVDyn(_):
 					allLit = false;
 					var mTier = preBake(members[i], modName, ctx);
 					switch (mTier) {
@@ -2297,7 +2471,7 @@ class TypeVm {
 			if (ctx.depth >= ctx.cfg.maxRecursionDepth) {
 				return PBRejected(TYPE_VM_DEPTH_EXCEEDED, "type VM recursion depth exceeded in preBake");
 			}
-			memoKey = modName + "|" + ctx.visibilityContext + "|" + valToKey(val);
+			memoKey = lp(modName) + "|" + lp(ctx.visibilityContext) + "|" + lp(valToKey(val)) + "|" + lp(valPrivacyKey(val));
 			var keyErr = checkKeyLength(ctx, memoKey);
 			if (keyErr != null) {
 				return PBRejected(keyErr.code, keyErr.message);
@@ -2321,6 +2495,51 @@ class TypeVm {
 				noop();
 			case TVUnion(members):
 				out = preBakeUnion(val, members, modName, ctx);
+				noop();
+			case TVTuple(items):
+				var ti = 0;
+				while (ti < items.length) {
+					var tTier = preBake(items[ti], modName, ctx);
+					switch (tTier) {
+						case PBRejected(code, msg):
+							out = PBRejected(code, msg);
+							ti = items.length;
+						case PBNative | PBSynthesized(_):
+							ti = ti + 1;
+					}
+				}
+				noop();
+			case TVFn(params, ret, _):
+				var rejected = false;
+				var pi = 0;
+				while (pi < params.length && !rejected) {
+					var pTier = preBake(params[pi], modName, ctx);
+					switch (pTier) {
+						case PBRejected(code, msg):
+							out = PBRejected(code, msg);
+							rejected = true;
+						case PBNative | PBSynthesized(_):
+							pi = pi + 1;
+					}
+				}
+				if (!rejected) {
+					var rTier = preBake(ret, modName, ctx);
+					switch (rTier) {
+						case PBRejected(code, msg):
+							out = PBRejected(code, msg);
+						case PBNative | PBSynthesized(_):
+							noop();
+					}
+				}
+				noop();
+			case TVDyn(iface):
+				var dTier = preBake(iface, modName, ctx);
+				switch (dTier) {
+					case PBRejected(code, msg):
+						out = PBRejected(code, msg);
+					case PBNative | PBSynthesized(_):
+						noop();
+				}
 				noop();
 			case TVKeyList(_) | TVFieldTable(_):
 				out = PBRejected(TYPE_VM_FIELD_TABLE_ESCAPE, "compile-time fields(R) or key list cannot be pre-baked or escape to runtime");
@@ -2405,12 +2624,15 @@ class TypeVm {
 		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
 		ctx:Null<TypeVmContext>,
 		out:Array<String>
-	):Void {
+	):Result<Bool, TypeVmError> {
 		var i = 0;
 		while (i < fields.length) {
-			collectDirectRecordRefs(curMod, fields[i].ty, byName, ctx, out);
+			var r = collectDirectRecordRefs(curMod, fields[i].ty, byName, ctx, out);
+			var re = errOf(r);
+			if (re != null) return Err(re);
 			i = i + 1;
 		}
+		return Ok(true);
 	}
 
 	static function collectDirectRecordExprs(
@@ -2419,12 +2641,15 @@ class TypeVm {
 		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
 		ctx:Null<TypeVmContext>,
 		out:Array<String>
-	):Void {
+	):Result<Bool, TypeVmError> {
 		var i = 0;
 		while (i < items.length) {
-			collectDirectRecordRefs(curMod, items[i], byName, ctx, out);
+			var r = collectDirectRecordRefs(curMod, items[i], byName, ctx, out);
+			var re = errOf(r);
+			if (re != null) return Err(re);
 			i = i + 1;
 		}
+		return Ok(true);
 	}
 
 	static function collectDirectRecordRefsFromVal(
@@ -2452,6 +2677,24 @@ class TypeVm {
 					i = i + 1;
 				}
 				noop();
+			case TVTuple(items):
+				var i = 0;
+				while (i < items.length) {
+					collectDirectRecordRefsFromVal(curMod, items[i], byName, out);
+					i = i + 1;
+				}
+				noop();
+			case TVFn(params, ret, _):
+				var i = 0;
+				while (i < params.length) {
+					collectDirectRecordRefsFromVal(curMod, params[i], byName, out);
+					i = i + 1;
+				}
+				collectDirectRecordRefsFromVal(curMod, ret, byName, out);
+				noop();
+			case TVDyn(iface):
+				collectDirectRecordRefsFromVal(curMod, iface, byName, out);
+				noop();
 			case TVPrim(_) | TVLitStr(_) | TVLitInt(_) | TVLitBool(_) | TVNever | TVKeyList(_) | TVFieldTable(_):
 				noop();
 		}
@@ -2463,7 +2706,7 @@ class TypeVm {
 		byName:HashMap<String, {mod:String, decl:RecordDecl}>,
 		ctx:Null<TypeVmContext>,
 		out:Array<String>
-	):Void {
+	):Result<Bool, TypeVmError> {
 		switch (ty) {
 			case TyNamed(path, args, _):
 				var nm = path.join(".");
@@ -2473,31 +2716,34 @@ class TypeVm {
 				// break direct value-type cycles. Do not short-circuit on !byName.exists(nm)
 				// so generic aliases wrapping a cycle are still scanned.
 				if (!isIndirectContainer(nm)) {
-					collectDirectRecordExprs(curMod, args, byName, ctx, out);
+					return collectDirectRecordExprs(curMod, args, byName, ctx, out);
 				}
-				noop();
+				return Ok(true);
 			case TyRecord(fields, _):
-				collectDirectRecordFields(curMod, fields, byName, ctx, out);
-				noop();
+				return collectDirectRecordFields(curMod, fields, byName, ctx, out);
 			case TyUnion(l, r, _):
-				collectDirectRecordRefs(curMod, l, byName, ctx, out);
-				collectDirectRecordRefs(curMod, r, byName, ctx, out);
-				noop();
+				var lr = collectDirectRecordRefs(curMod, l, byName, ctx, out);
+				var le = errOf(lr);
+				if (le != null) return Err(le);
+				return collectDirectRecordRefs(curMod, r, byName, ctx, out);
 			case TyPlus(l, r, _):
-				collectDirectRecordRefs(curMod, l, byName, ctx, out);
-				collectDirectRecordRefs(curMod, r, byName, ctx, out);
-				noop();
+				var lr = collectDirectRecordRefs(curMod, l, byName, ctx, out);
+				var le = errOf(lr);
+				if (le != null) return Err(le);
+				return collectDirectRecordRefs(curMod, r, byName, ctx, out);
 			case TyMinus(l, removed, _):
 				switch (l) {
 					case TyRecord(fields, _):
 						var fi = 0;
 						while (fi < fields.length) {
 							if (!isNameRemoved(fields[fi].name, removed)) {
-								collectDirectRecordRefs(curMod, fields[fi].ty, byName, ctx, out);
+								var fr = collectDirectRecordRefs(curMod, fields[fi].ty, byName, ctx, out);
+								var fe = errOf(fr);
+								if (fe != null) return Err(fe);
 							}
 							fi = fi + 1;
 						}
-						noop();
+						return Ok(true);
 					case TyNamed(path, _, _):
 						var targetKey = resolveCycleTarget(curMod, path.join("."), byName);
 						if (byName.exists(targetKey)) {
@@ -2507,48 +2753,63 @@ class TypeVm {
 								while (fi < entry.decl.fields.length) {
 									var f = entry.decl.fields[fi];
 									if (!isNameRemoved(f.name, removed)) {
-										collectDirectRecordRefs(entry.mod, f.ty, byName, ctx, out);
+										var fr = collectDirectRecordRefs(entry.mod, f.ty, byName, ctx, out);
+										var fe = errOf(fr);
+										if (fe != null) return Err(fe);
 									}
 									fi = fi + 1;
 								}
 							}
+							return Ok(true);
 						} else {
-							collectDirectRecordRefs(curMod, l, byName, ctx, out);
+							return collectDirectRecordRefs(curMod, l, byName, ctx, out);
 						}
-						noop();
 					case TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyTuple(_, _) | TyArrayLit(_, _) | TyInout(_, _) | TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyCall(_, _, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
-						collectDirectRecordRefs(curMod, l, byName, ctx, out);
-						noop();
+						return collectDirectRecordRefs(curMod, l, byName, ctx, out);
 				}
-				noop();
 			case TyTuple(items, _):
-				collectDirectRecordExprs(curMod, items, byName, ctx, out);
-				noop();
+				return collectDirectRecordExprs(curMod, items, byName, ctx, out);
 			case TyArrayLit(items, _):
-				collectDirectRecordExprs(curMod, items, byName, ctx, out);
-				noop();
+				return collectDirectRecordExprs(curMod, items, byName, ctx, out);
 			case TyInout(inner, _):
-				collectDirectRecordRefs(curMod, inner, byName, ctx, out);
-				noop();
+				return collectDirectRecordRefs(curMod, inner, byName, ctx, out);
 			case TyCall(_, args, _):
-				var evaluated = false;
 				if (ctx != null) {
 					var evalRes = evalExpr(ctx, ty, new HashMap<String, TypeVal>());
 					switch (evalRes) {
 						case Ok(v):
 							collectDirectRecordRefsFromVal(curMod, v, byName, out);
-							evaluated = true;
-							noop();
-						case Err(_):
-							noop();
+							return Ok(true);
+						case Err(e):
+							if (e.code == TYPE_VM_DEPTH_EXCEEDED) {
+								return collectDirectRecordExprs(curMod, args, byName, ctx, out);
+							}
+							return Err(e);
 					}
 				}
-				if (!evaluated) {
-					collectDirectRecordExprs(curMod, args, byName, ctx, out);
+				return collectDirectRecordExprs(curMod, args, byName, ctx, out);
+			case TyMatch(scrutinee, arms, _):
+				var sr = collectDirectRecordRefs(curMod, scrutinee, byName, ctx, out);
+				var se = errOf(sr);
+				if (se != null) return Err(se);
+				var ai = 0;
+				while (ai < arms.length) {
+					var ar = collectDirectRecordRefs(curMod, arms[ai].body, byName, ctx, out);
+					var ae = errOf(ar);
+					if (ae != null) return Err(ae);
+					ai = ai + 1;
 				}
-				noop();
-			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
-				noop();
+				return Ok(true);
+			case TyIf(_, thenTy, elseTy, _):
+				var tr = collectDirectRecordRefs(curMod, thenTy, byName, ctx, out);
+				var te = errOf(tr);
+				if (te != null) return Err(te);
+				if (elseTy != null) {
+					return collectDirectRecordRefs(curMod, elseTy, byName, ctx, out);
+				}
+				return Ok(true);
+			case TyFn(_, _, _, _) | TyDyn(_, _) | TyLiteral(_, _) | TySelf(_) | TyUnit(_):
+				return Ok(true);
 		}
 	}
 
@@ -2570,7 +2831,9 @@ class TypeVm {
 			var i = 0;
 			while (i < entry.decl.fields.length) {
 				var refs:Array<String> = [];
-				collectDirectRecordRefs(entry.mod, entry.decl.fields[i].ty, byName, ctx, refs);
+				var cr = collectDirectRecordRefs(entry.mod, entry.decl.fields[i].ty, byName, ctx, refs);
+				var ce = errOf(cr);
+				if (ce != null) return Err(ce);
 				var ri = 0;
 				while (ri < refs.length) {
 					var target = refs[ri];

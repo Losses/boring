@@ -108,28 +108,32 @@ class TyperRecords {
 		return 0;
 	}
 
+	static function lp(s:String):String {
+		return s.length + ":" + s;
+	}
+
 	/**
 	 * Canonical type encoding matching TypeVm.valToKey for structural record hashing.
 	 */
 	public static function beepTypeToCanonicalKey(ty:BeepType, subst:HashMap<Int, BeepType>):String {
 		var r = Typer.resolve(ty, subst);
 		return switch (r) {
-			case BTUnit: "P:Unit";
-			case BTBool: "P:Bool";
-			case BTInt: "P:Int";
-			case BTInt8: "P:Int8";
-			case BTInt16: "P:Int16";
-			case BTInt64: "P:Int64";
-			case BTUInt8: "P:UInt8";
-			case BTUInt16: "P:UInt16";
-			case BTUInt32: "P:UInt32";
-			case BTUInt64: "P:UInt64";
-			case BTFloat: "P:Float";
-			case BTFloat32: "P:Float32";
-			case BTDecimal: "P:Decimal";
-			case BTString: "P:String";
-			case BTChar: "P:Char";
-			case BTBytes: "P:Bytes";
+			case BTUnit: "P:" + lp("Unit");
+			case BTBool: "P:" + lp("Bool");
+			case BTInt: "P:" + lp("Int");
+			case BTInt8: "P:" + lp("Int8");
+			case BTInt16: "P:" + lp("Int16");
+			case BTInt64: "P:" + lp("Int64");
+			case BTUInt8: "P:" + lp("UInt8");
+			case BTUInt16: "P:" + lp("UInt16");
+			case BTUInt32: "P:" + lp("UInt32");
+			case BTUInt64: "P:" + lp("UInt64");
+			case BTFloat: "P:" + lp("Float");
+			case BTFloat32: "P:" + lp("Float32");
+			case BTDecimal: "P:" + lp("Decimal");
+			case BTString: "P:" + lp("String");
+			case BTChar: "P:" + lp("Char");
+			case BTBytes: "P:" + lp("Bytes");
 			case BTNever: "NEVER";
 			case BTRecord(fields):
 				var entries:Array<{name:String, typeKey:String}> = [];
@@ -141,7 +145,7 @@ class TyperRecords {
 				TypeVm.canonicalRecordKey(entries, false, "");
 			case BTNamed(_, name, args):
 				if (args.length == 0) {
-					"N:" + name;
+					"N:" + lp(name);
 				} else {
 					var aParts:Array<String> = [];
 					var i = 0;
@@ -149,24 +153,53 @@ class TyperRecords {
 						aParts.push(beepTypeToCanonicalKey(args[i], subst));
 						i = i + 1;
 					}
-					"N:" + name + "<" + aParts.join(",") + ">";
+					"N:" + lp(name + "<" + aParts.join(",") + ">");
 				}
-			case BTTypeParam(_, _) | BTVar(_) | BTFn(_, _, _) | BTTuple(_) | BTInout(_) | BTDyn(_, _, _):
+			case BTTuple(items):
+				var tParts:Array<String> = [];
+				var ti = 0;
+				while (ti < items.length) {
+					tParts.push(lp(beepTypeToCanonicalKey(items[ti], subst)));
+					ti = ti + 1;
+				}
+				"T" + items.length + "(" + tParts.join(",") + ")";
+			case BTFn(params, ret, isFlow):
+				var pParts:Array<String> = [];
+				var pi = 0;
+				while (pi < params.length) {
+					pParts.push(lp(beepTypeToCanonicalKey(params[pi], subst)));
+					pi = pi + 1;
+				}
+				"FN" + (isFlow ? "F" : "P") + params.length + "(" + pParts.join(",") + ")->" + beepTypeToCanonicalKey(ret, subst);
+			case BTDyn(_, ifaceName, args):
+				var dInner = if (args.length == 0) {
+					"N:" + lp(ifaceName);
+				} else {
+					var aParts:Array<String> = [];
+					var ai = 0;
+					while (ai < args.length) {
+						aParts.push(beepTypeToCanonicalKey(args[ai], subst));
+						ai = ai + 1;
+					}
+					"N:" + lp(ifaceName + "<" + aParts.join(",") + ">");
+				};
+				"DYN(" + dInner + ")";
+			case BTTypeParam(_, _) | BTVar(_) | BTInout(_):
 				Typer.typeToString(r, subst);
 			case BTUnion(members):
 				var parts:Array<String> = [];
 				var i = 0;
 				while (i < members.length) {
-					parts.push(beepTypeToCanonicalKey(members[i], subst));
+					parts.push(lp(beepTypeToCanonicalKey(members[i], subst)));
 					i = i + 1;
 				}
-				"U:" + parts.join("|");
+				"U" + members.length + "(" + parts.join(",") + ")";
 			case BTLitStr(s):
-				"LS:" + s;
+				"S:" + lp(s);
 			case BTLitInt(n):
-				"LI:" + Std.string(n);
+				"I:" + n;
 			case BTLitBool(b):
-				"LB:" + (b ? "1" : "0");
+				b ? "B:1" : "B:0";
 		};
 	}
 

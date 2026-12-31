@@ -263,6 +263,14 @@ class TyperLowerSyncAssertTest {
 				val != null && exprContainsMeta(val, metaName);
 			case EIf(c, t, e):
 				exprContainsMeta(c, metaName) || exprContainsMeta(t, metaName) || (e != null && exprContainsMeta(e, metaName));
+			case ESwitch(subj, cases, def, _):
+				if (exprContainsMeta(subj, metaName)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					if (exprContainsMeta(cases[ci].body, metaName)) return true;
+					ci = ci + 1;
+				}
+				def != null && exprContainsMeta(def, metaName);
 			default:
 				false;
 		};
@@ -1346,6 +1354,178 @@ class TyperLowerSyncAssertTest {
 		}
 	}
 
+	static function testWaveV26Regressions():Void {
+		// R3-02: TyUnion preserves both branches as TClass("Union", [Int, String])
+		var unionSrc = [
+			"pub fn take_union(x: Int | String) -> Int { return 0 }"
+		].join("\n");
+		var unionRes = checkAndLower(unionSrc, "v26_union");
+		if (unionRes != null) {
+			switch (unionRes) {
+				case Ok(prog):
+					var f = findTopFn(prog, "take_union");
+					var okUnion = false;
+					if (f != null && f.args.length == 1) {
+						switch (f.args[0].ty) {
+							case TClass("Union", [TInt(32), TString]): okUnion = true;
+							case _:
+						}
+					}
+					assertTrue("r3_02_tyunion_preserves_right_branch", okUnion, "expected Union<Int32, String>");
+				case Err(errs):
+					assertTrue("r3_02_tyunion_preserves_right_branch", false, TyperLowerSync.formatError(errs[0]));
+			}
+		}
+
+		// R3-10: UInt / UInt8 / UInt16 / UInt32 / UInt64 preserve signedness as TAbstract
+		var uintSrc = [
+			"pub fn u_types(a: UInt, b: UInt8, c: UInt16, d: UInt32, e: UInt64, s: Int) -> UInt { return a }"
+		].join("\n");
+		var uintRes = checkAndLower(uintSrc, "v26_uint");
+		if (uintRes != null) {
+			switch (uintRes) {
+				case Ok(prog):
+					var f = findTopFn(prog, "u_types");
+					var okU = false;
+					if (f != null && f.args.length == 6) {
+						var a0 = switch (f.args[0].ty) { case TAbstract("UInt32", [], TInt(32)): true; case _: false; };
+						var a1 = switch (f.args[1].ty) { case TAbstract("UInt8", [], TInt(8)): true; case _: false; };
+						var a2 = switch (f.args[2].ty) { case TAbstract("UInt16", [], TInt(16)): true; case _: false; };
+						var a3 = switch (f.args[3].ty) { case TAbstract("UInt32", [], TInt(32)): true; case _: false; };
+						var a4 = switch (f.args[4].ty) { case TAbstract("UInt64", [], TInt(64)): true; case _: false; };
+						var a5 = switch (f.args[5].ty) { case TInt(32): true; case _: false; };
+						var rt = switch (f.retTy) { case TAbstract("UInt32", [], TInt(32)): true; case _: false; };
+						okU = a0 && a1 && a2 && a3 && a4 && a5 && rt;
+					}
+					assertTrue("r3_10_uint_signedness_preserved", okU, "expected TAbstract UInt* and TInt(32) for Int");
+				case Err(errs):
+					assertTrue("r3_10_uint_signedness_preserved", false, TyperLowerSync.formatError(errs[0]));
+			}
+		}
+
+		// R3-11: Unresolved generic TyPlus / TyMinus must be rejected (Typer TEInvalidAnnotation or LowerSync LSLoweringError)
+		var genPlusSrc = [
+			"record Extra { b: Int }",
+			"pub fn bad_plus<T>(x: T + Extra) -> Int { return 0 }"
+		].join("\n");
+		var gpMod = parseMod(genPlusSrc, "v26_gen_plus.beep");
+		if (gpMod != null) {
+			var gpSym = TyperSymbols.build([{ file: "v26_gen_plus.beep", packageName: "v26_gen_plus", moduleName: "v26_gen_plus", ast: gpMod }]);
+			switch (gpSym) {
+				case Err(e):
+					assertTrue("r3_11_generic_typlus_rejected", false, "unexpected symbols err: " + (e.length > 0 ? e[0].message : ""));
+				case Ok(syms):
+					switch (Typer.typeCheck(syms)) {
+						case Err(errs):
+							assertTrue("r3_11_generic_typlus_rejected", errs.length > 0 && errs[0].kind == TEInvalidAnnotation, "unexpected typer err: " + Typer.formatError(errs[0]));
+						case Ok(typed):
+							switch (TyperLowerSync.lowerProgram(syms, typed, null)) {
+								case Ok(_): assertTrue("r3_11_generic_typlus_rejected", false, "expected error for generic TyPlus");
+								case Err(errs): assertTrue("r3_11_generic_typlus_rejected", errs.length > 0 && errs[0].code == LSLoweringError, "unexpected error: " + TyperLowerSync.formatError(errs[0]));
+							}
+					}
+			}
+		}
+
+		var genMinusSrc = [
+			"pub fn bad_minus<T>(x: T - { a }) -> Int { return 0 }"
+		].join("\n");
+		var gmMod = parseMod(genMinusSrc, "v26_gen_minus.beep");
+		if (gmMod != null) {
+			var gmSym = TyperSymbols.build([{ file: "v26_gen_minus.beep", packageName: "v26_gen_minus", moduleName: "v26_gen_minus", ast: gmMod }]);
+			switch (gmSym) {
+				case Err(e):
+					assertTrue("r3_11_generic_tyminus_rejected", false, "unexpected symbols err: " + (e.length > 0 ? e[0].message : ""));
+				case Ok(syms):
+					switch (Typer.typeCheck(syms)) {
+						case Err(errs):
+							assertTrue("r3_11_generic_tyminus_rejected", errs.length > 0 && errs[0].kind == TEInvalidAnnotation, "unexpected typer err: " + Typer.formatError(errs[0]));
+						case Ok(typed):
+							switch (TyperLowerSync.lowerProgram(syms, typed, null)) {
+								case Ok(_): assertTrue("r3_11_generic_tyminus_rejected", false, "expected error for generic TyMinus");
+								case Err(errs): assertTrue("r3_11_generic_tyminus_rejected", errs.length > 0 && errs[0].code == LSLoweringError, "unexpected error: " + TyperLowerSync.formatError(errs[0]));
+							}
+					}
+			}
+		}
+
+		// R3-08: Perceus recurses into match/switch arms for non-copy locals
+		var matchDropSrc = [
+			"record Box { label: String }",
+			"pub fn drop_in_match(flag: Int, b: Box) -> Int {",
+			"  match flag {",
+			"    0 => {",
+			"      let localBox = Box { label: b.label }",
+			"      return 1",
+			"    }",
+			"    _ => { return 2 }",
+			"  }",
+			"}"
+		].join("\n");
+		var matchDropRes = checkAndLower(matchDropSrc, "v26_match_drop");
+		if (matchDropRes != null) {
+			switch (matchDropRes) {
+				case Ok(prog):
+					var f = findTopFn(prog, "drop_in_match");
+					assertTrue("r3_08_match_perceus_lowers_ok", f != null && f.body != null, "expected lowered drop_in_match");
+					if (f != null && f.body != null) {
+						assertTrue("r3_08_match_perceus_has_drop_local", exprContainsMeta(f.body, BirMeta.DROP_LOCAL), "expected drop_local inside match arm");
+					}
+				case Err(errs):
+					assertTrue("r3_08_match_perceus_lowers_ok", false, TyperLowerSync.formatError(errs[0]));
+			}
+		}
+
+		// R3-09: Closure with defer runs defer on normal exit
+		var closDeferSrc = [
+			"pub fn run_cleanup() -> Int { return 0 }",
+			"pub fn make_clos() -> Int {",
+			"  let f = fn(x: Int) -> Int {",
+			"    defer run_cleanup()",
+			"    let y = x + 1",
+			"    y",
+			"  }",
+			"  return f(41)",
+			"}"
+		].join("\n");
+		var closDeferRes = checkAndLower(closDeferSrc, "v26_clos_defer");
+		if (closDeferRes != null) {
+			switch (closDeferRes) {
+				case Ok(prog):
+					var f = findTopFn(prog, "make_clos");
+					assertTrue("r3_09_closure_defer_lowers_ok", f != null && f.body != null, "expected lowered make_clos");
+				case Err(errs):
+					assertTrue("r3_09_closure_defer_lowers_ok", false, TyperLowerSync.formatError(errs[0]));
+			}
+		}
+
+		// R3-15: Nominal return type preserved inside Option<T> and Result<T, E>
+		var nomRetSrc = [
+			"record User { name: String }",
+			"pub fn find_user(u: User) -> Option<User> {",
+			"  return Some(u)",
+			"}"
+		].join("\n");
+		var nomRetRes = checkAndLower(nomRetSrc, "v26_nom_ret");
+		if (nomRetRes != null) {
+			switch (nomRetRes) {
+				case Ok(prog):
+					var f = findTopFn(prog, "find_user");
+					var okNom = false;
+					if (f != null) {
+						switch (f.retTy) {
+							case TEnum("Option", [TClass(cn, [])]) if (cn == "User" || StringTools.endsWith(cn, ".User")):
+								okNom = true;
+							case _:
+						}
+					}
+					assertTrue("r3_15_nominal_ret_option_user", okNom, "expected Option<User> nominal return type");
+				case Err(errs):
+					assertTrue("r3_15_nominal_ret_option_user", false, TyperLowerSync.formatError(errs[0]));
+			}
+		}
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failed = 0;
@@ -1364,6 +1544,7 @@ class TyperLowerSyncAssertTest {
 		testCharMapAndIntLiterals();
 		testQcRound2Regressions();
 		testRm16aTypeExprLowering();
+		testWaveV26Regressions();
 		testRealSyncTrywrites();
 		Console.log("TyperLowerSyncAssertTest: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 	}

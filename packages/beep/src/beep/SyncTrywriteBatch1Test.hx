@@ -254,7 +254,13 @@ class SyncTrywriteBatch1Test {
 		var brF32Id = findPoolIdx(pool, "std.bytes.ByteReader.f32le");
 		var brF64Id = findPoolIdx(pool, "std.bytes.ByteReader.f64le");
 		var brUtf8Id = findPoolIdx(pool, "std.bytes.ByteReader.utf8");
-		var toI32CheckedId = findPoolIdx(pool, "toI32Checked");
+		var toI32CheckedIds = [
+			findPoolIdx(pool, "toI32Checked"),
+			findPoolIdx(pool, "UInt32.toI32Checked"),
+			findPoolIdx(pool, "Int32.toI32Checked"),
+			findPoolIdx(pool, "Int.toI32Checked"),
+			findPoolIdx(pool, "Int64.toI32Checked")
+		];
 		var utf8ByteLenId = findPoolIdx(pool, "utf8ByteLength");
 		var freezeId = findPoolIdx(pool, "freeze");
 		var arrPushId = findPoolIdx(pool, "MutArray.push");
@@ -375,13 +381,15 @@ class SyncTrywriteBatch1Test {
 			}
 			return Ok(mkI32Slot(0));
 		});
-		if (toI32CheckedId >= 0) hosts.register(toI32CheckedId, function(args, h, _m) {
-			if (args.length > 0) {
-				retainSlot(args[0], h);
-				return Ok(mkResOk(args[0]));
-			}
-			return Ok(mkResErr(mkI32Slot(0)));
-		});
+		for (tid in toI32CheckedIds) {
+			if (tid >= 0) hosts.register(tid, function(args, h, _m) {
+				if (args.length > 0) {
+					retainSlot(args[0], h);
+					return Ok(mkResOk(args[0]));
+				}
+				return Ok(mkResErr(mkI32Slot(0)));
+			});
+		}
 		if (cpTryFromId >= 0) hosts.register(cpTryFromId, function(args, _h, _m) {
 			var raw = args.length > 0 ? args[args.length - 1].lo : 0;
 			var s = new VmL1Slots(cfg.config.maxStackDepth, cfg.config.pageSize);

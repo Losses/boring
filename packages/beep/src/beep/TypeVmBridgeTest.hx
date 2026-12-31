@@ -1026,6 +1026,84 @@ class TypeVmBridgeTest {
 		}
 	}
 
+	static function testTrapErrorPreservationAndLiteralToTypeVal():Void {
+		// 37. Trap error preservation when leakOnErr != 0
+		var panicErr = TypeVmBridge.formatTrapError({ code: VM_EXEC_PANIC, message: "boom", fnIdx: 0, pc: 1, opcode: BbcWriter.OP_PANIC }, 2);
+		check(panicErr.code == COMPILE_ERROR, "trap leak preserves COMPILE_ERROR code");
+		check(panicErr.message.indexOf("VM_EXEC_PANIC") != -1, "trap leak preserves original error code name");
+		check(panicErr.message.indexOf("boom") != -1, "trap leak preserves original panic message");
+		check(panicErr.message.indexOf("leaked 2 L2 objects") != -1, "trap leak appends leak count");
+
+		var fuelErr = TypeVmBridge.formatTrapError({ code: VM_EXEC_FUEL_EXHAUSTED, message: "out of fuel", fnIdx: 0, pc: 2, opcode: BbcWriter.OP_BINOP }, 1);
+		check(fuelErr.code == TYPE_VM_FUEL_EXCEEDED, "trap leak preserves TYPE_VM_FUEL_EXCEEDED code");
+		check(fuelErr.message.indexOf("out of fuel") != -1, "trap leak preserves fuel message");
+		check(fuelErr.message.indexOf("leaked 1 L2 objects") != -1, "trap leak appends 1 leak count");
+
+		var cleanErr = TypeVmBridge.formatTrapError({ code: VM_EXEC_HOST_UNMAPPED, message: "denied", fnIdx: 0, pc: 1, opcode: BbcWriter.OP_CALL }, 0);
+		check(cleanErr.code == TYPE_VM_FORBIDDEN_CAP, "clean trap preserves TYPE_VM_FORBIDDEN_CAP code");
+		check(cleanErr.message.indexOf("denied") != -1, "clean trap preserves message");
+		check(cleanErr.message.indexOf("leaked") == -1, "clean trap omits leak suffix");
+
+		// 38. literalToTypeVal covers numeric and composite comptime literals
+		switch (TypeVmBridge.literalToTypeVal(CLInt64(1, 0))) {
+			case Ok(TVPrim(n)): checkEqStr(n, "Int64", "CLInt64 -> TVPrim(Int64)");
+			case Ok(_) | Err(_): check(false, "CLInt64 expected TVPrim(Int64)");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLUInt64(1, 0))) {
+			case Ok(TVPrim(n)): checkEqStr(n, "UInt64", "CLUInt64 -> TVPrim(UInt64)");
+			case Ok(_) | Err(_): check(false, "CLUInt64 expected TVPrim(UInt64)");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLFloat32(0))) {
+			case Ok(TVPrim(n)): checkEqStr(n, "Float32", "CLFloat32 -> TVPrim(Float32)");
+			case Ok(_) | Err(_): check(false, "CLFloat32 expected TVPrim(Float32)");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLFloat64(1.5))) {
+			case Ok(TVPrim(n)): checkEqStr(n, "Float64", "CLFloat64 -> TVPrim(Float64)");
+			case Ok(_) | Err(_): check(false, "CLFloat64 expected TVPrim(Float64)");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLBytes(Bytes.alloc(2)))) {
+			case Ok(TVPrim(n)): checkEqStr(n, "Bytes", "CLBytes -> TVPrim(Bytes)");
+			case Ok(_) | Err(_): check(false, "CLBytes expected TVPrim(Bytes)");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLOptionNone)) {
+			case Ok(TVNamed(n)): checkEqStr(n, "Option<Never>", "CLOptionNone -> Option<Never>");
+			case Ok(_) | Err(_): check(false, "CLOptionNone expected TVNamed");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLOptionSome(CLInt(7)))) {
+			case Ok(TVNamed(n)): checkEqStr(n, "Option<7>", "CLOptionSome(7) -> Option<7>");
+			case Ok(_) | Err(_): check(false, "CLOptionSome expected TVNamed");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLArray([]))) {
+			case Ok(TVNamed(n)): checkEqStr(n, "Array<Never>", "empty CLArray -> Array<Never>");
+			case Ok(_) | Err(_): check(false, "empty CLArray expected TVNamed");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLArray([CLInt(1), CLInt(1)]))) {
+			case Ok(TVNamed(n)): checkEqStr(n, "Array<1>", "homogeneous CLArray -> Array<1>");
+			case Ok(_) | Err(_): check(false, "homogeneous CLArray expected TVNamed");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLArray([CLInt(1), CLBool(true)]))) {
+			case Ok(TVNamed(n)): checkEqStr(n, "Array<1 | true>", "heterogeneous CLArray -> Array<1 | true>");
+			case Ok(_) | Err(_): check(false, "heterogeneous CLArray expected TVNamed");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLTuple([CLInt(9), CLString("ok")]))) {
+			case Ok(TVTuple(items)):
+				checkEqInt(items.length, 2, "CLTuple -> TVTuple len 2");
+				switch (items[0]) {
+					case TVLitInt(n): checkEqInt(n, 9, "CLTuple elem 0");
+					case _: check(false, "CLTuple elem 0 expected TVLitInt");
+				}
+				switch (items[1]) {
+					case TVLitStr(s): checkEqStr(s, "ok", "CLTuple elem 1");
+					case _: check(false, "CLTuple elem 1 expected TVLitStr");
+				}
+			case Ok(_) | Err(_): check(false, "CLTuple expected TVTuple");
+		}
+		switch (TypeVmBridge.literalToTypeVal(CLVariant(3, [CLInt(5)]))) {
+			case Ok(TVNamed(n)): checkEqStr(n, "Variant#3(5)", "CLVariant(3, [5]) -> Variant#3(5)");
+			case Ok(_) | Err(_): check(false, "CLVariant expected TVNamed");
+		}
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failed = 0;
@@ -1036,6 +1114,7 @@ class TypeVmBridgeTest {
 		testScalarPrecisionAndUtf8();
 		testBoxedOptionAndDecodeLimits();
 		testConfigCacheErrorsAndCapWhitelist();
+		testTrapErrorPreservationAndLiteralToTypeVal();
 		Console.log("TypeVmBridgeTest: " + passed + "/" + (passed + failed) + " passed (" + failed + " failed)");
 	}
 

@@ -539,7 +539,7 @@ class ParserAssertTest {
 				case DTypeAlias(ta):
 					switch (ta.target) {
 						case TyLiteral(raw, _):
-							assertTrue(raw == "hello", "V2-20 TyLiteral decoded value (got " + raw + ")");
+							assertTrue(raw == '"hello"', "V2-20 TyLiteral decoded value (got " + raw + ")");
 						case TyNamed(_, _, _) | TyFn(_, _, _, _) | TyTuple(_, _) | TyDyn(_, _) | TyRecord(_, _) | TyUnion(_, _, _) | TyPlus(_, _, _) | TyMinus(_, _, _) | TyInout(_, _) | TyCall(_, _, _) | TyArrayLit(_, _) | TyMatch(_, _, _) | TyIf(_, _, _, _) | TySelf(_) | TyUnit(_):
 							assertTrue(false, "V2-20 expected TyLiteral");
 					}
