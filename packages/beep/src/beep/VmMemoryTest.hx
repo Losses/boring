@@ -565,6 +565,60 @@ class VmMemoryTest {
 		assertTrue(switch (bEnd) { case Ok(v): v == 0x3C; case Err(_): false; }, "RM-36 allocPage does not full-zero retained buffer end");
 	}
 
+	static function testOptionSomeInlineGuard():Void {
+		var cfg = VmMemory.defaultConfig();
+		var vcfg = mustValidate(cfg, "option_some guard cfg");
+		if (vcfg == null) {
+			return;
+		}
+		var slots = new VmL1Slots(vcfg.config.maxStackDepth, vcfg.config.pageSize);
+
+		// Inline tags allowed by TAG_OPTION_SOME (hi word holds payloadTag).
+		assertTrue(VmMemory.isInlineOptionPayloadTag(VmMemory.TAG_UNIT), "TAG_UNIT is inline option payload");
+		assertTrue(VmMemory.isInlineOptionPayloadTag(VmMemory.TAG_BOOL), "TAG_BOOL is inline option payload");
+		assertTrue(VmMemory.isInlineOptionPayloadTag(VmMemory.TAG_I32), "TAG_I32 is inline option payload");
+		assertTrue(VmMemory.isInlineOptionPayloadTag(VmMemory.TAG_F32), "TAG_F32 is inline option payload");
+
+		assertTrue(slots.pushOptionSomeFast(VmMemory.TAG_UNIT, 0, 0.0), "pushOptionSomeFast(UNIT) succeeds");
+		assertTrue(slots.pushOptionSomeFast(VmMemory.TAG_BOOL, 1, 0.0), "pushOptionSomeFast(BOOL) succeeds");
+		assertTrue(slots.pushOptionSomeFast(VmMemory.TAG_I32, 42, 0.0), "pushOptionSomeFast(I32) succeeds");
+		var f32Bits = FPHelper.floatToI32(1.5);
+		assertTrue(slots.pushOptionSomeFast(VmMemory.TAG_F32, f32Bits, 0.0), "pushOptionSomeFast(F32) succeeds");
+		assertTrue(slots.top == 4, "4 inline pushOptionSomeFast calls advance top to 4");
+		assertTrue(slots.tags[2] == VmMemory.TAG_OPTION_SOME && slots.hi[2] == VmMemory.TAG_I32 && slots.lo[2] == 42, "I32 Option.Some preserves tag/lo");
+		assertTrue(slots.tags[3] == VmMemory.TAG_OPTION_SOME && slots.hi[3] == VmMemory.TAG_F32 && slots.lo[3] == f32Bits, "F32 Option.Some preserves tag/lo");
+
+		var okI32 = switch (slots.pushOptionSome(VmMemory.TAG_I32, 99, 0.0)) {
+			case Ok(v): v;
+			case Err(_): false;
+		};
+		assertTrue(okI32, "pushOptionSome(I32) succeeds");
+		assertTrue(slots.top == 5, "pushOptionSome(I32) advances top to 5");
+
+		// Non-inline tags must be rejected so hi payload cannot be truncated.
+		var rejectedTags = [
+			VmMemory.TAG_I64,
+			VmMemory.TAG_U64,
+			VmMemory.TAG_F64,
+			VmMemory.TAG_HEAP_REF,
+			VmMemory.TAG_ARENA_HANDLE,
+			VmMemory.TAG_SLICE_VIEW,
+			VmMemory.TAG_EXTERNAL_BUF,
+			VmMemory.TAG_OPTION_NONE,
+			VmMemory.TAG_OPTION_SOME
+		];
+		for (t in rejectedTags) {
+			assertTrue(!VmMemory.isInlineOptionPayloadTag(t), "tag " + t + " is not inline option payload");
+			assertTrue(!slots.pushOptionSomeFast(t, 7, 1.25), "pushOptionSomeFast rejects tag " + t);
+			var errOk = switch (slots.pushOptionSome(t, 7, 1.25)) {
+				case Ok(_): false;
+				case Err(e): e.code == VM_MEM_TYPE_MISMATCH;
+			};
+			assertTrue(errOk, "pushOptionSome rejects tag " + t + " with VM_MEM_TYPE_MISMATCH");
+		}
+		assertTrue(slots.top == 5, "rejected option_some pushes leave top unchanged");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -574,6 +628,7 @@ class VmMemoryTest {
 		testL1UnboxedSlots();
 		testRm34aFreePageReleasesBytes();
 		testRm36AllocPageSkipsFullZeroLoop();
+		testOptionSomeInlineGuard();
 
 		Console.log("VmMemoryTest SUMMARY: passed=" + passed + " failures=" + failures);
 	}

@@ -283,6 +283,12 @@ class VmArenaTable {
 		this.liveArenas = 0;
 		this.retiredArenas = 0;
 		this.currentMemoryBytes = 0.0;
+		if (slab != null) {
+			var selfTable = this;
+			slab.extraLiveBytes = function():Float {
+				return selfTable.currentMemoryBytes;
+			};
+		}
 	}
 
 	public static function create(config:VmArenaConfig, ?slab:VmSlabHeap):Result<VmArenaTable, ArenaError> {
@@ -721,7 +727,8 @@ class VmArenaTable {
 	 * Test helper to simulate slot generation reaching MAX_GEN without
 	 * allocating/freeing 2^31-1 times.
 	 */
-	public function setSlotGenForTest(handle:VmArenaHandle, newGen:Int):Result<Bool, ArenaError> {
+	@:allow(beep.VmArenaTest)
+	function setSlotGenForTest(handle:VmArenaHandle, newGen:Int):Result<Bool, ArenaError> {
 		if (newGen <= 0) {
 			return Err(VmArena.makeError(ARENA_INVALID_HANDLE, "newGen must be >= 1", handle.arenaId, handle.index, newGen));
 		}
@@ -740,7 +747,8 @@ class VmArenaTable {
 	 * Test helper to simulate arenaGen reaching MAX_GEN without
 	 * creating/dropping 2^31-1 arenas.
 	 */
-	public function setArenaGenForTest(arenaId:Int, newGen:Int):Result<Bool, ArenaError> {
+	@:allow(beep.VmArenaTest)
+	function setArenaGenForTest(arenaId:Int, newGen:Int):Result<Bool, ArenaError> {
 		if (newGen <= 0) {
 			return Err(VmArena.makeError(ARENA_INVALID_HANDLE, "newGen must be >= 1", arenaId, -1, newGen));
 		}

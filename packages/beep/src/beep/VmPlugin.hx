@@ -355,7 +355,10 @@ class VmPluginInstance {
 			case Err(e): return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, e.message, "VM_HEAP_ERROR", -1, 0, 0));
 			case Ok(n): n;
 		};
-		if (byteLen <= 0) {
+		if (byteLen < 0) {
+			return Err(VmPlugin.makeError(PLUGIN_EXEC_TRAP, "negative string byte length: " + byteLen, "VM_HEAP_ERROR", -1, 0, 0));
+		}
+		if (byteLen == 0) {
 			return Ok("");
 		}
 		var raw = switch (this.heap.readPayloadBytes(slot.lo, 4, byteLen)) {
@@ -805,8 +808,18 @@ class VmPluginInstance {
 		var reclaimed = 0;
 		switch (this.arena.dropArena(this.arenaId)) {
 			case Ok(n): reclaimed = n;
-			case Err(_): reclaimed = 0;
+			case Err(e):
+				reclaimed = 0;
+				this.terminationReason = VmPlugin.makeError(
+					PLUGIN_EXEC_TRAP,
+					"shutdown dropArena failed: " + e.message,
+					"VM_ARENA_ERROR",
+					-1,
+					0,
+					0
+				);
 		}
+		this.dataTables = [];
 		this.terminated = true;
 		return reclaimed;
 	}
@@ -823,6 +836,9 @@ class VmPluginInstance {
 			}
 			i = i + 1;
 		}
+		if (argSlots != null) {
+			this.releaseOwnedSlots(argSlots);
+		}
 		return Err(VmPlugin.makeError(
 			PLUGIN_FN_NOT_FOUND,
 			"PLUGIN_FN_NOT_FOUND: " + fnName,
@@ -837,7 +853,9 @@ class VmPluginInstance {
 		fnIdx:Int,
 		?argSlots:Array<VmSavedSlot>
 	):Result<VmPluginCallResult, VmPluginError> {
+		var providedArgs = argSlots != null ? argSlots : [];
 		if (this.terminated) {
+			this.releaseOwnedSlots(providedArgs);
 			return Err(VmPlugin.makeError(
 				PLUGIN_INSTANCE_TERMINATED,
 				"plugin instance " + this.id + " is terminated",
@@ -849,6 +867,7 @@ class VmPluginInstance {
 		}
 		var target = VmExecCtrl.findFunction(this.flatModule, fnIdx);
 		if (target == null) {
+			this.releaseOwnedSlots(providedArgs);
 			return Err(VmPlugin.makeError(
 				PLUGIN_FN_NOT_FOUND,
 				"plugin entry function not found: " + fnIdx,
@@ -859,8 +878,8 @@ class VmPluginInstance {
 			));
 		}
 
-		var providedArgs = argSlots != null ? argSlots : [];
 		if (providedArgs.length != target.paramCount) {
+			this.releaseOwnedSlots(providedArgs);
 			return Err(VmPlugin.makeError(
 				PLUGIN_ARG_MISMATCH,
 				"argument count " + providedArgs.length + " does not match paramCount " + target.paramCount,
@@ -873,6 +892,7 @@ class VmPluginInstance {
 
 		var maxLocalSlots = Std.int(this.maxFrameBytes / VmMemory.LOCAL_SLOT_BYTES);
 		if (target.localCount < 0 || target.localCount > maxLocalSlots) {
+			this.releaseOwnedSlots(providedArgs);
 			return Err(VmPlugin.makeError(
 				PLUGIN_EXEC_TRAP,
 				"frame localCount exceeds maxFrameBytes",
@@ -892,6 +912,11 @@ class VmPluginInstance {
 					switch (VmExecCtrl.pushSaved(frameLocals, providedArgs[li])) {
 						case Err(me):
 							VmExecCtrl.releaseFrameLocals(frameLocals, li, this.slices, this.heap);
+							var ri = li;
+							while (ri < providedArgs.length) {
+								this.releaseOwnedSlot(providedArgs[ri]);
+								ri = ri + 1;
+							}
 							return Err(VmPlugin.makeError(
 								PLUGIN_EXEC_TRAP,
 								me.message,
@@ -906,6 +931,11 @@ class VmPluginInstance {
 					switch (frameLocals.pushUnit()) {
 						case Err(me):
 							VmExecCtrl.releaseFrameLocals(frameLocals, li, this.slices, this.heap);
+							var ri = li;
+							while (ri < providedArgs.length) {
+								this.releaseOwnedSlot(providedArgs[ri]);
+								ri = ri + 1;
+							}
 							return Err(VmPlugin.makeError(
 								PLUGIN_EXEC_TRAP,
 								me.message,
@@ -1014,18 +1044,51 @@ class VmPlugin {
 	}
 
 	/**
-	 * Generates a distinct 128-bit SipHash-2-4 seed per plugin instance.
+	 * Generates an explicit deterministic 128-bit SipHash-2-4 key for replay or tests.
+	 */
+	public static function deterministicSipKey(seed:Int):SipHashKey {
+		var s0 = seed ^ 0x243F6A88;
+		var k0Lo = mixWord(s0, 0x13198A2E);
+		var k0Hi = mixWord(k0Lo ^ seed, 0x03707344);
+		var k1Lo = mixWord(k0Hi ^ seed, 0x299F31D0);
+		var k1Hi = mixWord(k1Lo ^ seed, 0x082EFA98);
+		return {
+			k0Lo: k0Lo,
+			k0Hi: k0Hi,
+			k1Lo: k1Lo,
+			k1Hi: k1Hi
+		};
+	}
+
+	/**
+	 * Generates a distinct, non-sequential 128-bit SipHash-2-4 seed per plugin instance
+	 * by mixing a monotonic instance sequence counter through golden-ratio word mixing.
+	 * On sys targets it prefers /dev/urandom when available.
 	 * Callers that need deterministic replay can override `cfg.sipKey` explicitly.
 	 */
 	public static function nextDefaultSipKey():SipHashKey {
 		// Split read from write to satisfy Rust P-1a static compound-op check.
 		var seq = readSipSeedSeq();
 		nextSipSeedSeq = seq + 1;
-		var s0 = seq ^ 0x243F6A88;
-		var k0Lo = mixWord(s0, 0x13198A2E);
-		var k0Hi = mixWord(k0Lo ^ seq, 0x03707344);
-		var k1Lo = mixWord(k0Hi ^ seq, 0x299F31D0);
-		var k1Hi = mixWord(k1Lo ^ seq, 0x082EFA98);
+		#if sys
+		if (sys.FileSystem.exists("/dev/urandom")) {
+			var inp = sys.io.File.read("/dev/urandom", true);
+			var keyBytes = inp.read(16);
+			inp.close();
+			if (keyBytes.length == 16) {
+				switch (beep.VmSandbox.SipHash24.keyFromBytes(keyBytes)) {
+					case Ok(k): return k;
+					case Err(_):
+				}
+			}
+		}
+		#end
+		var s0 = mixWord(seq ^ 0x243F6A88, 0x9E3779B1);
+		var s1 = mixWord((seq + 1) ^ 0x85A308D3, 0x85EBCA6B);
+		var k0Lo = mixWord(s0 ^ seq, 0x13198A2E);
+		var k0Hi = mixWord(s1 ^ k0Lo, 0x03707344);
+		var k1Lo = mixWord(s0 ^ seq ^ k0Hi, 0x299F31D0);
+		var k1Hi = mixWord(s1 ^ k1Lo, 0x082EFA98);
 		return {
 			k0Lo: k0Lo,
 			k0Hi: k0Hi,
@@ -1266,7 +1329,7 @@ class VmPlugin {
 			cfg.sipKey,
 			cfg.maxFrameBytes,
 			cfg.maxCallDepth,
-			dataTables != null ? dataTables : []
+			dataTables != null ? dataTables.copy() : []
 		);
 		return Ok(inst);
 	}

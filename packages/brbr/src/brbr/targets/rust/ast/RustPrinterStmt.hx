@@ -1297,7 +1297,25 @@ class RustPrinterStmt {
 						w.writeln(lhsStr + " = " + wty + "::" + wfn + "(" + lhsStr + ", " + valStr + ");");
 					}
 				} else if (lhsStr.indexOf(".borrow_mut()") >= 0 && (valStr.indexOf(".borrow") >= 0 || valStr.indexOf("(") >= 0)) {
-					w.writeln("{ let __rhs = " + valStr + "; " + lhsStr + " " + opStr + " __rhs; }");
+					var rhsAnn = "";
+					if (opStr == "=" && target.ty != null) {
+						var cellInnerTy = switch (target.ty) {
+							case TTyExt(RTRcRefCell(inner)): inner;
+							case other: other;
+						};
+						var isFnOpt = switch (cellInnerTy) {
+							case TTyNullable(TTyFn(_, _)) | TTyNamed(_, "Option", [TTyFn(_, _)]): true;
+							case TTyNullable(TTyExt(RTRcRefCell(TTyNamed(_, n, _))))
+								| TTyNamed(_, "Option", [TTyExt(RTRcRefCell(TTyNamed(_, n, _)))])
+								| TTyNullable(TTyNamed(_, n, _))
+								| TTyNamed(_, "Option", [TTyNamed(_, n, _)]): StringTools.startsWith(n, "dyn Fn");
+							case _: false;
+						};
+						if (isFnOpt) {
+							rhsAnn = ": " + RustPrinterType.printType(cellInnerTy);
+						}
+					}
+					w.writeln("{ let __rhs" + rhsAnn + " = " + valStr + "; " + lhsStr + " " + opStr + " __rhs; }");
 				} else {
 					w.writeln(lhsStr + " " + opStr + " " + valStr + ";");
 				}

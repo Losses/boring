@@ -852,11 +852,38 @@ class SyncTrywriteBatch2Test {
 			}
 			return true;
 		} else if (fname == "42-tiqian-zero-copy-capability.beep") {
+			var hosts42 = new VmHostTable();
+			var registerTypedArrayOf = function(name:String):Void {
+				var tid = findPoolIdx(pool, name);
+				if (tid >= 0) {
+					hosts42.register(tid, function(args:Array<VmSavedSlot>, h:Null<VmSlabHeap>, mtr:VmSandboxMeter):Result<VmSavedSlot, VmExec.VmExecError> {
+						var hs = h != null ? h : heap;
+						var elemCount = args.length > 0 ? args.length - 1 : 0;
+						var tmpSlots = new VmL1Slots(elemCount + 2, cfg.config.pageSize);
+						var ei = 1;
+						while (ei < args.length) {
+							var ev = args[ei];
+							tmpSlots.pushRaw(ev.tag, ev.lo, ev.hi, ev.f64);
+							ei = ei + 1;
+						}
+						var tmpSlices = new VmSliceTable();
+						return switch (beep.VmExecAgg.execArrayNew(BbcWriter.COLL_ARRAY, elemCount, tmpSlots, mtr, hs, tmpSlices)) {
+							case Err(ae):
+								Err({ code: VM_EXEC_PANIC, message: ae.kind + ": " + ae.message, fnIdx: 0, pc: 0, opcode: 0 });
+							case Ok(_):
+								var arrSlot = beep.VmExecCtrl.popSaved(tmpSlots);
+								arrSlot != null ? Ok(arrSlot) : Err({ code: VM_EXEC_STACK_UNDERFLOW, message: name + " missing array result", fnIdx: 0, pc: 0, opcode: 0 });
+						};
+					});
+				}
+			};
+			registerTypedArrayOf("std.typed.Int32Array.of");
+			registerTypedArrayOf("std.typed.Float32Array.of");
 			// Test lookupBreakClass on positive, negative, and mandatory break classes
-			var r1 = callVmFn(flatMod, "lookupBreakClass", [mkI32(1)], cfg, heap);
-			var r2 = callVmFn(flatMod, "lookupBreakClass", [mkI32(-1)], cfg, heap);
-			var r3 = callVmFn(flatMod, "lookupBreakClass", [mkI32(0)], cfg, heap);
-			var r4 = callVmFn(flatMod, "lookupBreakClass", [mkI32(3)], cfg, heap);
+			var r1 = callVmFn(flatMod, "lookupBreakClass", [mkI32(1)], cfg, heap, hosts42);
+			var r2 = callVmFn(flatMod, "lookupBreakClass", [mkI32(-1)], cfg, heap, hosts42);
+			var r3 = callVmFn(flatMod, "lookupBreakClass", [mkI32(0)], cfg, heap, hosts42);
+			var r4 = callVmFn(flatMod, "lookupBreakClass", [mkI32(3)], cfg, heap, hosts42);
 			var ok = true;
 			var s1 = switch (r1) { case Ok(s) if (s.tag == VmMemory.TAG_I32): Std.string(s.lo); case Ok(s): "<tag:" + s.tag + ">"; case Err(e): ok = false; "<ERR:" + e + ">"; };
 			var s2 = switch (r2) { case Ok(s) if (s.tag == VmMemory.TAG_I32): Std.string(s.lo); case Ok(s): "<tag:" + s.tag + ">"; case Err(e): ok = false; "<ERR:" + e + ">"; };
@@ -872,7 +899,7 @@ class SyncTrywriteBatch2Test {
 				case Err(_): -1;
 			};
 			var emptyRes = if (emptyArrRef >= 0) {
-				callVmFn(flatMod, "layoutParagraph", [mkRef(emptyArrRef), mkRef(emptyArrRef), mkRef(emptyArrRef), mkRef(emptyArrRef), mkI32(10), mkI32(0)], cfg, heap);
+				callVmFn(flatMod, "layoutParagraph", [mkRef(emptyArrRef), mkRef(emptyArrRef), mkRef(emptyArrRef), mkRef(emptyArrRef), mkI32(10), mkI32(0)], cfg, heap, hosts42);
 			} else {
 				Err("failed to alloc empty arrays");
 			};
@@ -895,7 +922,7 @@ class SyncTrywriteBatch2Test {
 				case Err(_): -1;
 			};
 			var xferLen = if (xferRef >= 0) {
-				switch (callVmFn(flatMod, "buildTransferBuffer", [mkRef(xferRef), mkI32(10)], cfg, heap)) {
+				switch (callVmFn(flatMod, "buildTransferBuffer", [mkRef(xferRef), mkI32(10)], cfg, heap, hosts42)) {
 					case Ok(s) if (s.tag == VmMemory.TAG_HEAP_REF):
 						switch (heap.readPayloadI32LE(s.lo, 0)) { case Ok(n): n; case Err(_): -1; };
 					case Ok(s): ok = false; -(s.tag + 100);

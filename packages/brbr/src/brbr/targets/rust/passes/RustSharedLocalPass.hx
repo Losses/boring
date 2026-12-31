@@ -1126,6 +1126,28 @@ class RustSharedLocalPass {
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var changed = false;
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var pendingIndexWbs:Array<{
+			arrExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+			idxExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+			localName:String,
+			elemTy:TType<RustTyExt>,
+			lastMutIdx:Int
+		}> = [];
+		function flushPendingIndexWbs(upToIdx:Int):Void {
+			if (pendingIndexWbs.length == 0) return;
+			var nextPending = [];
+			for (pw in pendingIndexWbs) {
+				if (pw.lastMutIdx <= upToIdx) {
+					var targetLhs = CoreAst.mkExpr(EIndex(makeBorrowMutExpr(pw.arrExpr), cloneSimpleExpr(pw.idxExpr)), pw.elemTy, null);
+					var wbVal = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent(pw.localName), pw.elemTy, null))), pw.elemTy, null);
+					out.push(SAssign(targetLhs, null, wbVal, null));
+					changed = true;
+				} else {
+					nextPending.push(pw);
+				}
+			}
+			pendingIndexWbs = nextPending;
+		}
 		var i = 0;
 		while (i < stmts.length) {
 			var s = stmts[i];
@@ -1168,12 +1190,15 @@ class RustSharedLocalPass {
 					}
 					if (nextMatch != null && matchedIdx >= i + 1) {
 						out.push(s);
+						flushPendingIndexWbs(i);
 						var mid = i + 1;
 						while (mid < matchedIdx) {
 							out.push(stmts[mid]);
+							flushPendingIndexWbs(mid);
 							mid = mid + 1;
 						}
 						out.push(nextMatch);
+						flushPendingIndexWbs(matchedIdx);
 						changed = true;
 						i = matchedIdx + 1;
 						continue;
@@ -1186,9 +1211,12 @@ class RustSharedLocalPass {
 						};
 						var guardStmt = keyIdentName != null ? cloneKeyInMapInsertStmt(stmts[i + 1], keyIdentName) : stmts[i + 1];
 						out.push(s);
+						flushPendingIndexWbs(i);
 						out.push(guardStmt);
+						flushPendingIndexWbs(i + 1);
 						out.push(stmts[i + 2]);
 						out.push(makeOptionMapWritebackStmt(mg));
+						flushPendingIndexWbs(i + 2);
 						changed = true;
 						i = i + 3;
 						continue;
@@ -1249,9 +1277,11 @@ class RustSharedLocalPass {
 					} else {
 						out.push(s);
 					}
+					flushPendingIndexWbs(i);
 					var k = i + 1;
 					while (k < endIdx) {
 						out.push(stmts[k]);
+						flushPendingIndexWbs(k);
 						k = k + 1;
 					}
 					var targetLhs = CoreAst.mkExpr(EIndex(makeBorrowMutExpr(ic.arrExpr), cloneSimpleExpr(idxForWb)), ic.elemTy, null);
@@ -1267,8 +1297,59 @@ class RustSharedLocalPass {
 						case _:
 					}
 					changed = true;
+					flushPendingIndexWbs(endIdx - 1);
 					i = endIdx;
 					continue;
+				} else {
+					var arrName:Null<String> = switch (ic.arrExpr.kind) {
+						case EIdent(an): an;
+						case _: null;
+					};
+					if (arrName != null && isSimpleIdxExpr(ic.idxExpr)) {
+						var idxIdents:Array<String> = [];
+						var idxHasUnknown = false;
+						switch (ic.idxExpr.kind) {
+							case ELit(_):
+							case _:
+								idxHasUnknown = !collectIdxRootIdents(ic.idxExpr, idxIdents);
+						}
+						var lastMutIdx = -1;
+						var safe = !idxHasUnknown;
+						var j = i + 1;
+						while (safe && j < stmts.length) {
+							if (idxIdents.length > 0 && stmtMayChangeAnyIdent(stmts[j], idxIdents)) {
+								safe = false;
+								break;
+							}
+							if (stmtReassignsIdent(stmts[j], ic.localName) || stmtMayMoveIdent(stmts[j], ic.localName)) {
+								break;
+							}
+							if (stmtReassignsIdent(stmts[j], arrName)) {
+								safe = false;
+								break;
+							}
+							if (isFieldMutationOf(stmts[j], ic.localName) && !stmtMutatesIdentItself(stmts[j], ic.localName)) {
+								lastMutIdx = j;
+							} else if (stmtMutatesLocalOrPassesMut(stmts[j], ic.localName) || stmtMutatesContainerOrField(stmts[j], arrName)) {
+								break;
+							}
+							j = j + 1;
+						}
+						if (safe && lastMutIdx >= i + 1) {
+							pendingIndexWbs.push({
+								arrExpr: ic.arrExpr,
+								idxExpr: ic.idxExpr,
+								localName: ic.localName,
+								elemTy: ic.elemTy,
+								lastMutIdx: lastMutIdx
+							});
+							if (!markBindingMutableInStmts(out, arrName)) {
+								if (wbMutArrs.indexOf(arrName) < 0) {
+									wbMutArrs.push(arrName);
+								}
+							}
+						}
+					}
 				}
 			}
 
@@ -1288,11 +1369,13 @@ class RustSharedLocalPass {
 				}
 				if (lastMutIdx >= i + 1) {
 					out.push(s);
+					flushPendingIndexWbs(i);
 					var mid = stmts.slice(i + 1, lastMutIdx + 1);
 					var rMid = rewriteAliasWritebacks(mid);
 					for (ms in rMid) {
 						out.push(ms);
 					}
+					flushPendingIndexWbs(lastMutIdx);
 					var wbCall = CoreAst.mkExpr(
 						ECall(
 							TCTMethod(mi.mapExpr, "insert"),
@@ -1344,6 +1427,7 @@ class RustSharedLocalPass {
 						if (we.lastMutIdx > maxLastMut) maxLastMut = we.lastMutIdx;
 					}
 					out.push(s);
+					flushPendingIndexWbs(i);
 					if (!markBindingMutableInStmts(out, wbEntries[0].arrName)) {
 						if (wbMutArrs.indexOf(wbEntries[0].arrName) < 0) {
 							wbMutArrs.push(wbEntries[0].arrName);
@@ -1362,6 +1446,7 @@ class RustSharedLocalPass {
 								out.push(SAssign(fldLhs, null, wbVal, null));
 							}
 						}
+						flushPendingIndexWbs(k);
 						k = k + 1;
 					}
 					changed = true;
@@ -1371,8 +1456,10 @@ class RustSharedLocalPass {
 			}
 
 			out.push(s);
+			flushPendingIndexWbs(i);
 			i = i + 1;
 		}
+		flushPendingIndexWbs(stmts.length);
 
 		// Pattern D: let mut v = self.<vec_field>.clone(); ... v.push/assign ... self.<method>(...)
 		var selfAliases = collectSelfVecFieldAliases(out);
@@ -2237,12 +2324,76 @@ class RustSharedLocalPass {
 
 	function isSimpleIdxExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
-			case EIdent(_): true;
+			case EIdent(_) | ELit(_): true;
 			case EExt(REClone(inner)): isSimpleIdxExpr(inner);
 			case EField(recv, _): isSimplePlaceExpr(recv);
 			case ECast(inner, _, _): isSimpleIdxExpr(inner);
 			case _: false;
 		};
+	}
+
+	function collectIdxRootIdents(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, out:Array<String>):Bool {
+		return switch (e.kind) {
+			case ELit(_): true;
+			case EIdent(n):
+				if (out.indexOf(n) < 0) out.push(n);
+				true;
+			case EExt(REClone(inner)): collectIdxRootIdents(inner, out);
+			case EField(recv, _): collectIdxRootIdents(recv, out);
+			case ECast(inner, _, _): collectIdxRootIdents(inner, out);
+			case _: false;
+		};
+	}
+
+	function stmtReassignsIdentRecursive(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		if (stmtReassignsIdent(s, name)) return true;
+		return switch (s) {
+			case SIf(_, tb, eb, _):
+				for (bs in tb) if (stmtReassignsIdentRecursive(bs, name)) return true;
+				if (eb != null) for (bs in eb) if (stmtReassignsIdentRecursive(bs, name)) return true;
+				false;
+			case SWhile(_, b, _):
+				for (bs in b) if (stmtReassignsIdentRecursive(bs, name)) return true;
+				false;
+			case SForRange(_, _, _, _, b, _):
+				for (bs in b) if (stmtReassignsIdentRecursive(bs, name)) return true;
+				false;
+			case SForIter(_, _, b, _):
+				for (bs in b) if (stmtReassignsIdentRecursive(bs, name)) return true;
+				false;
+			case SBlock(bs, _):
+				for (x in bs) if (stmtReassignsIdentRecursive(x, name)) return true;
+				false;
+			case SExt(RSLoop(bs)):
+				for (x in bs) if (stmtReassignsIdentRecursive(x, name)) return true;
+				false;
+			case SExt(RSMatchArmBlock(_, _, bs)):
+				for (x in bs) if (stmtReassignsIdentRecursive(x, name)) return true;
+				false;
+			case SSwitch(_, arms, defArm, _):
+				for (a in arms) {
+					for (x in a.body) if (stmtReassignsIdentRecursive(x, name)) return true;
+				}
+				if (defArm != null) {
+					for (x in defArm) if (stmtReassignsIdentRecursive(x, name)) return true;
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	function stmtMayChangeAnyIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, names:Array<String>):Bool {
+		for (n in names) {
+			if (
+				stmtReassignsIdentRecursive(s, n)
+				|| stmtMutatesLocalOrPassesMut(s, n)
+				|| stmtMayMoveIdent(s, n)
+				|| (n == "self" && stmtCallsSelfMethod(s))
+			) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	function cloneSimpleExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {

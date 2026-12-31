@@ -807,7 +807,7 @@ path = "' + tmRel + '.rs"
 				rsBb.push("    pub fn load_bbc<M, P, B>(&self, raw: impl AsRef<[u8]>, _meta: M, _pool: P, _body: B) -> Result<CompiledModule, VmError> {");
 				rsBb.push("        let raw_bytes = raw.as_ref();");
 				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, 100000, 16);");
-				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(raw_bytes, &cfg, &None, 1, None) {");
+				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(raw_bytes, &cfg, &None, 1, &None) {");
 				rsBb.push("            Ok(_inst) => Ok(CompiledModule { raw: raw_bytes.to_vec() }),");
 				rsBb.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 				rsBb.push("        }");
@@ -817,7 +817,7 @@ path = "' + tmRel + '.rs"
 				rsBb.push("            return Err(VmError::new(\"INVALID_LIMIT: fuel limit must be > 0\"));");
 				rsBb.push("        }");
 				rsBb.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, fuel.limit as i32, 16);");
-				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, None) {");
+				rsBb.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, &None) {");
 				rsBb.push("            Ok(_inst) => Err(VmError::new(\"PLUGIN_SESSION_ADAPTER_REQUIRED: VmPluginInstance loaded, host trait adapter required\")),");
 				rsBb.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 				rsBb.push("        }");

@@ -126,7 +126,7 @@ typedef VmExecResult = {
  * Flat integer dispatch loop for BeepVM writing directly into unboxed L1
  * parallel-array frame slots (tags, lo, hi, f64) and L2 Slab heap with zero
  * per-instruction closure allocation and strict vmFuel metering.
- * Zero std.StringBuf, zero Int/String switch, zero default:,
+ * Zero std.StringBuf, zero Int/String switch, explicit invalid-opcode trap fallback,
  * zero throw/try/catch/unwrap/expect, zero EReg, zero TypeVm imports,
  * zero OP_NOP, zero OP_FMA.
  */
@@ -615,9 +615,7 @@ class VmExec {
 					heap.onFreeBytes = null;
 					heap.free(heapRef);
 					heap.onFreeBytes = prevCb;
-					if (prevCb != null) {
-						meter.releaseAlloc(chargedBytes);
-					}
+					meter.releaseAlloc(chargedBytes);
 					return Err(mapFuelErr(se, fnIdx, pc, op));
 				case Ok(_):
 					chargedBytes = actualBytes;
@@ -1320,6 +1318,11 @@ class VmExec {
 							case Ok(ba):
 								switch (rBytesAdd) {
 									case Ok(bb):
+										if (llAdd > INT32_MAX - rlAdd) {
+											heap.decRef(lLo);
+											heap.decRef(rLo);
+											return Err(makeErr(VM_EXEC_HEAP_ERROR, "concat length overflow", fnIdx, pc, op));
+										}
 										var outStrBytes = Bytes.alloc(llAdd + rlAdd);
 										if (llAdd > 0) outStrBytes.blit(0, ba, 0, llAdd);
 										if (rlAdd > 0) outStrBytes.blit(llAdd, bb, 0, rlAdd);
@@ -1377,14 +1380,24 @@ class VmExec {
 			}
 			if (bKind == BbcWriter.BINOP_EQ || bKind == BbcWriter.BINOP_NE) {
 				var eq = lLo == rLo;
+				var cmpErr:Null<VmExecError> = null;
 				if (!eq && heap != null) {
 					var lt = switch (heap.getObjTag(lLo)) { case Ok(t): t; case Err(_): -1; };
 					var rt = switch (heap.getObjTag(rLo)) { case Ok(t): t; case Err(_): -1; };
-					if ((lt == VmSlabHeap.OBJ_BYTES || lt == VmSlabHeap.OBJ_STRING)
-						&& (rt == VmSlabHeap.OBJ_BYTES || rt == VmSlabHeap.OBJ_STRING)) {
-						var ll = switch (heap.readPayloadI32LE(lLo, 0)) { case Ok(n): n; case Err(_): -1; };
-						var rl = switch (heap.readPayloadI32LE(rLo, 0)) { case Ok(n): n; case Err(_): -1; };
-						if (ll >= 0 && ll == rl) {
+					if (lt == rt && (lt == VmSlabHeap.OBJ_BYTES || lt == VmSlabHeap.OBJ_STRING)) {
+						var ll = switch (heap.readPayloadI32LE(lLo, 0)) {
+							case Ok(n): n;
+							case Err(he):
+								cmpErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
+								-1;
+						};
+						var rl = cmpErr == null ? switch (heap.readPayloadI32LE(rLo, 0)) {
+							case Ok(n): n;
+							case Err(he):
+								cmpErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
+								-1;
+						} : -1;
+						if (cmpErr == null && ll >= 0 && ll == rl) {
 							var lb = heap.readPayloadBytes(lLo, 4, ll);
 							var rb = heap.readPayloadBytes(rLo, 4, rl);
 							switch (lb) {
@@ -1400,12 +1413,39 @@ class VmExec {
 												}
 												bi = bi + 1;
 											}
-										case Err(_):
+										case Err(he):
+											cmpErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
 									}
-								case Err(_):
+								case Err(he):
+									cmpErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
 							}
 						}
 					}
+				}
+				if (heap != null) {
+					var decErr:Null<VmExecError> = null;
+					switch (heap.decRef(lLo)) {
+						case Err(he): decErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
+						case Ok(_):
+					}
+					switch (heap.decRef(rLo)) {
+						case Err(he):
+							if (decErr == null) {
+								decErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
+							}
+						case Ok(_):
+					}
+					if (cmpErr != null) {
+						var ceNN:VmExecError = cmpErr;
+						return Err(ceNN);
+					}
+					if (decErr != null) {
+						var deNN:VmExecError = decErr;
+						return Err(deNN);
+					}
+				} else if (cmpErr != null) {
+					var ceNN2:VmExecError = cmpErr;
+					return Err(ceNN2);
 				}
 				slots.tags[lIdx] = VmMemory.TAG_BOOL;
 				slots.lo[lIdx] = (bKind == BbcWriter.BINOP_EQ ? eq : !eq) ? 1 : 0;
@@ -3148,6 +3188,12 @@ class VmExec {
 						var hHandled = false;
 						if (hostFn != null) {
 							hHandled = true;
+							switch (meter.checkEpoch()) {
+								case Err(se):
+									VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
+									return unwindAndFail(mapFuelErr(se, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+								case Ok(_):
+							}
 							switch (meter.chargeHostCall()) {
 								case Err(se):
 									VmExecCtrl.releaseArgs(rawArgs, frameSlices, heap);
@@ -3157,93 +3203,6 @@ class VmExec {
 							switch (hostFn(rawArgs, heap, meter)) {
 								case Err(he): hErr = he;
 								case Ok(rv): hVal = rv;
-							}
-						} else {
-							var hostName:Null<String> = (curFn.poolStrings != null && calleeSlot.lo >= 0 && calleeSlot.lo < curFn.poolStrings.length)
-								? curFn.poolStrings[calleeSlot.lo]
-								: null;
-							if (hostName == "std.typed.Int32Array.of" || hostName == "std.typed.Float32Array.of") {
-								hHandled = true;
-								var elemCount = rawArgs.length > 0 ? rawArgs.length - 1 : 0;
-								var tmpSlots = new VmL1Slots(elemCount + 2, slots.pageSize);
-								var ei = 1;
-								while (ei < rawArgs.length) {
-									var ev = rawArgs[ei];
-									tmpSlots.pushRaw(ev.tag, ev.lo, ev.hi, ev.f64);
-									ei = ei + 1;
-								}
-								switch (VmExecAgg.execArrayNew(BbcWriter.COLL_ARRAY, elemCount, tmpSlots, meter, heap, frameSlices)) {
-									case Err(ae):
-										hErr = makeErr(VM_EXEC_PANIC, ae.kind + ": " + ae.message, curFn.fnIdx, pc, op);
-									case Ok(_):
-										var arrSlot = VmExecCtrl.popSaved(tmpSlots);
-										if (arrSlot != null) {
-											hVal = arrSlot;
-										} else {
-											hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, hostName + " missing array result", curFn.fnIdx, pc, op);
-										}
-								}
-							} else if (hostName == "MutArray.push") {
-								hHandled = true;
-								if (heap == null) {
-									hErr = makeErr(VM_EXEC_HEAP_ERROR, "MutArray.push requires heap", curFn.fnIdx, pc, op);
-								} else if (rawArgs.length < 2) {
-									hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, "MutArray.push requires 2 args", curFn.fnIdx, pc, op);
-								} else {
-									var arrSlot = rawArgs[0];
-									var valSlot = rawArgs[1];
-									var hNN:VmSlabHeap = heap;
-									if (arrSlot.tag != VmMemory.TAG_HEAP_REF) {
-										hErr = makeErr(VM_EXEC_TYPE_ERROR, "MutArray.push requires HeapRef array", curFn.fnIdx, pc, op);
-									} else {
-										switch (hNN.getMeta16(arrSlot.lo)) {
-											case Err(he):
-												hErr = makeErr(VM_EXEC_HEAP_ERROR, he.message, curFn.fnIdx, pc, op);
-											case Ok(curLen):
-												var outSlots = new VmL1Slots(curLen + 4, slots.pageSize);
-												var ei = 0;
-												while (ei < curLen && hErr == null) {
-													var getSlots = new VmL1Slots(4, slots.pageSize);
-													switch (hNN.incRef(arrSlot.lo)) {
-														case Ok(_):
-														case Err(_):
-													}
-													getSlots.pushRaw(arrSlot.tag, arrSlot.lo, arrSlot.hi, arrSlot.f64);
-													getSlots.pushI32(ei);
-													switch (VmExecAgg.execIndexGet(getSlots, hNN, frameSlices)) {
-														case Err(ae):
-															hErr = makeErr(VM_EXEC_HEAP_ERROR, ae.message, curFn.fnIdx, pc, op);
-														case Ok(_):
-															var elem = VmExecCtrl.popSaved(getSlots);
-															if (elem != null) {
-																outSlots.pushRaw(elem.tag, elem.lo, elem.hi, elem.f64);
-															}
-													}
-													ei = ei + 1;
-												}
-												if (hErr == null) {
-													if (valSlot.tag == VmMemory.TAG_HEAP_REF) {
-														switch (hNN.incRef(valSlot.lo)) {
-															case Ok(_):
-															case Err(_):
-														}
-													}
-													outSlots.pushRaw(valSlot.tag, valSlot.lo, valSlot.hi, valSlot.f64);
-													switch (VmExecAgg.execArrayNew(BbcWriter.COLL_MUT_ARRAY, curLen + 1, outSlots, meter, hNN, frameSlices)) {
-														case Err(ae):
-															hErr = makeErr(VM_EXEC_HEAP_ERROR, ae.message, curFn.fnIdx, pc, op);
-														case Ok(_):
-															var nextArr = VmExecCtrl.popSaved(outSlots);
-															if (nextArr != null) {
-																hVal = nextArr;
-															} else {
-																hErr = makeErr(VM_EXEC_STACK_UNDERFLOW, "MutArray.push missing array result", curFn.fnIdx, pc, op);
-															}
-													}
-												}
-										}
-									}
-								}
 							}
 						}
 						if (!hHandled) {

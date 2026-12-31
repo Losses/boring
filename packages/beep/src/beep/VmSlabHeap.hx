@@ -52,6 +52,12 @@ typedef SlabPageMeta = {
 	largeSpanPageIds:Array<Int>
 }
 
+typedef SlabHandleEntry = {
+	rawAddr:Int,
+	gen:Int,
+	live:Bool
+}
+
 typedef SlabStats = {
 	liveObjects:Int,
 	liveSlabPages:Int,
@@ -90,6 +96,9 @@ typedef SlabStats = {
 class VmSlabHeap {
 	public static inline var NULL_HEAP_REF:Int = 0;
 	public static inline var HEADER_SIZE:Int = 8;
+	public static inline var HANDLE_IDX_BITS:Int = 20;
+	public static inline var HANDLE_IDX_MASK:Int = 0xFFFFF;
+	public static inline var MAX_HANDLE_GEN:Int = 0x7FF;
 
 	// Object tags (u8 at header byte 4)
 	public static inline var OBJ_STRING:Int = 1;
@@ -181,7 +190,10 @@ class VmSlabHeap {
 	var decRollbackRcs:Array<Int>;
 	var objDepth:Map<Int, Int>;
 	var objNodes:Map<Int, Int>;
+	var handleTable:Array<SlabHandleEntry>;
+	var freeHandleIds:Array<Int>;
 
+	public var retiredHandles:Int;
 	public var liveObjects:Int;
 	public var liveSlabPages:Int;
 	public var emptySlabPages:Int;
@@ -190,6 +202,7 @@ class VmSlabHeap {
 	public var consecutiveShrinkTicks:Int;
 	public var totalRotations:Int;
 	public var onFreeBytes:Null<Int->Void>;
+	public var extraLiveBytes:Null<Void->Float>;
 	public var lastAllocBytes:Int;
 
 	public function new(mem:VmPagedMemory) {
@@ -210,6 +223,10 @@ class VmSlabHeap {
 		this.decRollbackRcs = [];
 		this.objDepth = new Map<Int, Int>();
 		this.objNodes = new Map<Int, Int>();
+		// Reserve handle index 0 so NULL_HEAP_REF (0) is never issued.
+		this.handleTable = [{ rawAddr: -1, gen: 0, live: false }];
+		this.freeHandleIds = [];
+		this.retiredHandles = 0;
 		this.liveObjects = 0;
 		this.liveSlabPages = 0;
 		this.emptySlabPages = 0;
@@ -218,12 +235,29 @@ class VmSlabHeap {
 		this.consecutiveShrinkTicks = 0;
 		this.totalRotations = 0;
 		this.onFreeBytes = null;
+		this.extraLiveBytes = null;
 		this.lastAllocBytes = 0;
+	}
+
+	function totalQuotaBytes():Float {
+		var cb = this.extraLiveBytes;
+		if (cb != null) {
+			return this.mem.currentBytes() + cb();
+		}
+		return this.mem.currentBytes();
+	}
+
+	function nextPageIsZero():Bool {
+		if (this.mem.freePages.length > 0) {
+			return this.mem.freePages[this.mem.freePages.length - 1] == 0;
+		}
+		return this.mem.allocatedPageCount == 0;
 	}
 
 	/**
 	 * Exact byte footprint charged by the heap for a payload of payloadBytes:
-	 * slab allocations charge slotSize; large allocations charge spanPages * pageSize.
+	 * slab allocations charge slotSize; large allocations charge spanPages * pageSize
+	 * including the page-0 HEADER_SIZE reservation when the head page is page 0.
 	 */
 	public function allocBytesForPayload(payloadBytes:Int):Int {
 		if (payloadBytes < 0) {
@@ -231,17 +265,138 @@ class VmSlabHeap {
 		}
 		var totalBytesF:Float = (HEADER_SIZE * 1.0) + (payloadBytes * 1.0);
 		var pageSize = this.cfg.config.pageSize;
+		var largeReserve:Float = this.nextPageIsZero() ? (HEADER_SIZE * 1.0) : 0.0;
 		if (payloadBytes > this.maxSlabSlotSize - HEADER_SIZE) {
-			var spanPages = Std.int(Math.ceil(totalBytesF / (pageSize * 1.0)));
+			var spanPages = Std.int(Math.ceil((totalBytesF + largeReserve) / (pageSize * 1.0)));
 			return spanPages * pageSize;
 		}
 		var totalBytes = HEADER_SIZE + payloadBytes;
 		var classIdx = this.selectSizeClass(totalBytes);
 		if (classIdx < 0) {
-			var spanPages = Std.int(Math.ceil(totalBytesF / (pageSize * 1.0)));
+			var spanPages = Std.int(Math.ceil((totalBytesF + largeReserve) / (pageSize * 1.0)));
 			return spanPages * pageSize;
 		}
 		return this.sizeClasses[classIdx];
+	}
+
+	function allocHandle(rawAddr:Int):Result<Int, SlabError> {
+		var hIdx = -1;
+		if (this.freeHandleIds.length > 0) {
+			var popped = this.freeHandleIds.pop();
+			if (popped != null) {
+				hIdx = popped;
+			}
+		}
+		if (hIdx == -1) {
+			if (this.handleTable.length > HANDLE_IDX_MASK) {
+				return Err(makeError(
+					SLAB_OOM,
+					"L2 handle table exhausted",
+					NULL_HEAP_REF,
+					0.0,
+					this.mem.currentBytes(),
+					this.cfg.effectiveMaxBytes
+				));
+			}
+			hIdx = this.handleTable.length;
+			this.handleTable.push({ rawAddr: rawAddr, gen: 1, live: true });
+			return Ok((1 << HANDLE_IDX_BITS) | hIdx);
+		}
+		var entry = this.handleTable[hIdx];
+		entry.rawAddr = rawAddr;
+		entry.live = true;
+		this.handleTable[hIdx] = entry;
+		return Ok((entry.gen << HANDLE_IDX_BITS) | hIdx);
+	}
+
+	function freeHandle(heapRef:Int):Void {
+		var hIdx = heapRef & HANDLE_IDX_MASK;
+		var gen = heapRef >>> HANDLE_IDX_BITS;
+		if (hIdx <= 0 || hIdx >= this.handleTable.length) {
+			return;
+		}
+		var entry = this.handleTable[hIdx];
+		if (!entry.live || entry.gen != gen) {
+			return;
+		}
+		entry.live = false;
+		entry.rawAddr = -1;
+		if (entry.gen >= MAX_HANDLE_GEN) {
+			// Tombstone permanently to prevent generation wraparound ABA.
+			this.handleTable[hIdx] = entry;
+			this.retiredHandles = this.retiredHandles + 1;
+			return;
+		}
+		entry.gen = entry.gen + 1;
+		this.handleTable[hIdx] = entry;
+		this.freeHandleIds.push(hIdx);
+	}
+
+	function resolveHandleToRaw(heapRef:Int, allowZeroRc:Bool):Result<Int, SlabError> {
+		if (heapRef <= NULL_HEAP_REF) {
+			return Err(makeError(
+				SLAB_INVALID_REF,
+				"null or negative HeapRef",
+				heapRef,
+				0.0,
+				this.mem.currentBytes(),
+				this.cfg.effectiveMaxBytes
+			));
+		}
+		var hIdx = heapRef & HANDLE_IDX_MASK;
+		var gen = heapRef >>> HANDLE_IDX_BITS;
+		if (hIdx <= 0 || hIdx >= this.handleTable.length || gen <= 0) {
+			return Err(makeError(
+				SLAB_INVALID_REF,
+				"HeapRef handle index or generation invalid",
+				heapRef,
+				0.0,
+				this.mem.currentBytes(),
+				this.cfg.effectiveMaxBytes
+			));
+		}
+		var entry = this.handleTable[hIdx];
+		if (!entry.live || entry.gen != gen) {
+			return Err(makeError(
+				SLAB_DOUBLE_FREE,
+				"stale or freed HeapRef handle (generation mismatch)",
+				heapRef,
+				0.0,
+				this.mem.currentBytes(),
+				this.cfg.effectiveMaxBytes
+			));
+		}
+		return Ok(entry.rawAddr);
+	}
+
+	public function getRawAddr(heapRef:Int):Result<Int, SlabError> {
+		return this.resolveHandleToRaw(heapRef, false);
+	}
+
+	public function getHandleGen(heapRef:Int):Result<Int, SlabError> {
+		return switch (this.resolveHandleToRaw(heapRef, false)) {
+			case Ok(_): Ok(heapRef >>> HANDLE_IDX_BITS);
+			case Err(e): Err(e);
+		};
+	}
+
+	public function getHandleIndex(heapRef:Int):Int {
+		return heapRef & HANDLE_IDX_MASK;
+	}
+
+	@:allow(beep.VmSlabHeapTest)
+	function setHandleGenForTest(heapRef:Int, newGen:Int):Result<Int, SlabError> {
+		var hIdx = heapRef & HANDLE_IDX_MASK;
+		if (hIdx <= 0 || hIdx >= this.handleTable.length) {
+			return Err(makeError(SLAB_INVALID_REF, "handle index out of range", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+		}
+		if (newGen < 1 || newGen > MAX_HANDLE_GEN) {
+			return Err(makeError(SLAB_INVALID_REF, "generation out of range", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
+		}
+		var entry = this.handleTable[hIdx];
+		entry.gen = newGen;
+		this.handleTable[hIdx] = entry;
+		return Ok((newGen << HANDLE_IDX_BITS) | hIdx);
 	}
 
 	function ensurePageMetaCapacity(pageIdx:Int):Void {
@@ -670,6 +825,18 @@ class VmSlabHeap {
 			pages = this.partialPages[classIdx];
 		}
 		if (chosenPageIdx == -1) {
+			var pageBytesF:Float = this.cfg.config.pageSize * 1.0;
+			var quotaBytes = this.totalQuotaBytes();
+			if (quotaBytes + pageBytesF > this.cfg.effectiveMaxBytes) {
+				return Err(makeError(
+					SLAB_OOM,
+					"slab page allocation exceeds unified effectiveMaxBytes quota",
+					NULL_HEAP_REF,
+					pageBytesF,
+					quotaBytes,
+					this.cfg.effectiveMaxBytes
+				));
+			}
 			var newPageRes = this.mem.allocPage();
 			var newPageIdx = switch (newPageRes) {
 				case Ok(id): id;
@@ -712,6 +879,20 @@ class VmSlabHeap {
 			z = z + 1;
 		}
 		this.writeHeaderBytes(pageBytes, slotOffset, 1, objTag, flags & (~FLAG_LARGE), meta16);
+		var rawAddr = switch (VmMemory.encodeHeapRef32(this.cfg, chosenPageIdx, slotOffset)) {
+			case Ok(r): r;
+			case Err(e): return Err(this.mapMemErr(e, NULL_HEAP_REF, totalBytesF));
+		};
+		var handleRef = switch (this.allocHandle(rawAddr)) {
+			case Ok(h): h;
+			case Err(e):
+				this.writeI32ToBytes(pageBytes, slotOffset, 0);
+				this.writeI32ToBytes(pageBytes, slotOffset + HEADER_SIZE, chosenMeta.localFreeHead);
+				this.mem.pages[chosenPageIdx] = pageBytes;
+				chosenMeta.localFreeHead = chosenSlot;
+				this.pageMeta[chosenPageIdx] = chosenMeta;
+				return Err(e);
+		};
 		this.mem.pages[chosenPageIdx] = pageBytes;
 		this.setSlotOccupied(chosenPageIdx, chosenSlot, true);
 		chosenMeta = this.pageMeta[chosenPageIdx];
@@ -728,10 +909,7 @@ class VmSlabHeap {
 		this.liveObjects = this.liveObjects + 1;
 
 		this.lastAllocBytes = chosenMeta.slotSize;
-		return switch (VmMemory.encodeHeapRef32(this.cfg, chosenPageIdx, slotOffset)) {
-			case Ok(r): Ok(r);
-			case Err(e): Err(this.mapMemErr(e, NULL_HEAP_REF, totalBytesF));
-		};
+		return Ok(handleRef);
 	}
 
 	function rollbackSpanPages(spanIds:Array<Int>):Void {
@@ -780,6 +958,18 @@ class VmSlabHeap {
 				this.cfg.effectiveMaxBytes
 			));
 		}
+		var quotaBytesBefore = this.totalQuotaBytes();
+		var spanBytesF:Float = (spanPages * 1.0) * (pageSize * 1.0);
+		if (quotaBytesBefore + spanBytesF > this.cfg.effectiveMaxBytes) {
+			return Err(makeError(
+				SLAB_OOM,
+				"large allocation exceeds unified effectiveMaxBytes quota",
+				NULL_HEAP_REF,
+				spanBytesF,
+				quotaBytesBefore,
+				this.cfg.effectiveMaxBytes
+			));
+		}
 
 		var spanIds:Array<Int> = [];
 		var p = 0;
@@ -811,6 +1001,18 @@ class VmSlabHeap {
 			));
 		}
 		var neededSpanPages = Std.int(Math.ceil(totalSpanBytesF / (pageSize * 1.0)));
+		var neededSpanBytesF:Float = (neededSpanPages * 1.0) * (pageSize * 1.0);
+		if (quotaBytesBefore + neededSpanBytesF > this.cfg.effectiveMaxBytes) {
+			this.rollbackSpanPages(spanIds);
+			return Err(makeError(
+				SLAB_OOM,
+				"large allocation with page-0 reservation exceeds unified effectiveMaxBytes quota",
+				NULL_HEAP_REF,
+				neededSpanBytesF,
+				quotaBytesBefore,
+				this.cfg.effectiveMaxBytes
+			));
+		}
 		while (spanIds.length < neededSpanPages) {
 			if (this.mem.livePageCount >= this.cfg.effectiveMaxPages) {
 				this.rollbackSpanPages(spanIds);
@@ -833,11 +1035,17 @@ class VmSlabHeap {
 			};
 		}
 
-		var heapRef = switch (VmMemory.encodeHeapRef32(this.cfg, headPage, largeBaseOffset)) {
+		var rawAddr = switch (VmMemory.encodeHeapRef32(this.cfg, headPage, largeBaseOffset)) {
 			case Ok(r): r;
 			case Err(e):
 				this.rollbackSpanPages(spanIds);
 				return Err(this.mapMemErr(e, NULL_HEAP_REF, totalBytesF));
+		};
+		var heapRef = switch (this.allocHandle(rawAddr)) {
+			case Ok(h): h;
+			case Err(e):
+				this.rollbackSpanPages(spanIds);
+				return Err(e);
 		};
 
 		var totalBytes = HEADER_SIZE + payloadBytes;
@@ -931,18 +1139,12 @@ class VmSlabHeap {
 	}
 
 	function resolveLiveObject(heapRef:Int):Result<{ meta:SlabPageMeta, slotIdx:Int, baseOffset:Int, buf:Null<Bytes>, payloadLen:Int }, SlabError> {
-		if (heapRef == NULL_HEAP_REF) {
-			return Err(makeError(
-				SLAB_INVALID_REF,
-				"null HeapRef (0)",
-				heapRef,
-				0.0,
-				this.mem.currentBytes(),
-				this.cfg.effectiveMaxBytes
-			));
-		}
-		var pageIdx = VmMemory.decodeHeapRef32Page(this.cfg, heapRef);
-		var offset = VmMemory.decodeHeapRef32Offset(this.cfg, heapRef);
+		var rawAddr = switch (this.resolveHandleToRaw(heapRef, false)) {
+			case Ok(r): r;
+			case Err(e): return Err(e);
+		};
+		var pageIdx = VmMemory.decodeHeapRef32Page(this.cfg, rawAddr);
+		var offset = VmMemory.decodeHeapRef32Offset(this.cfg, rawAddr);
 		if (pageIdx < 0 || pageIdx >= this.pageMeta.length) {
 			return Err(makeError(
 				SLAB_FREED_PAGE,
@@ -1103,7 +1305,8 @@ class VmSlabHeap {
 		};
 	}
 
-	public function setRefCountForTest(heapRef:Int, rc:Int):Result<Bool, SlabError> {
+	@:allow(beep.VmSlabHeapTest)
+	function setRefCountForTest(heapRef:Int, rc:Int):Result<Bool, SlabError> {
 		return switch (this.resolveLiveObject(heapRef)) {
 			case Ok(obj):
 				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, rc);
@@ -1134,7 +1337,8 @@ class VmSlabHeap {
 		};
 	}
 
-	public function setMeta16ForTest(heapRef:Int, meta16:Int):Result<Bool, SlabError> {
+	@:allow(beep.VmSlabHeapTest)
+	function setMeta16ForTest(heapRef:Int, meta16:Int):Result<Bool, SlabError> {
 		return switch (this.resolveLiveObject(heapRef)) {
 			case Ok(obj):
 				this.writeObjByte(obj.meta, obj.baseOffset, obj.buf, 6, meta16 & 0xFF);
@@ -1218,6 +1422,7 @@ class VmSlabHeap {
 	function freeResolvedImmediate(heapRef:Int, meta:SlabPageMeta, slotIdx:Int, baseOffset:Int, buf:Null<Bytes>):Void {
 		this.objDepth.remove(heapRef);
 		this.objNodes.remove(heapRef);
+		this.freeHandle(heapRef);
 		switch (meta.kind) {
 			case PK_SLAB:
 				if (buf != null) {
@@ -1308,11 +1513,12 @@ class VmSlabHeap {
 	}
 
 	function resolveObjectAllowZeroRc(heapRef:Int):Result<{ meta:SlabPageMeta, slotIdx:Int, baseOffset:Int, buf:Null<Bytes>, payloadLen:Int }, SlabError> {
-		if (heapRef == NULL_HEAP_REF) {
-			return Err(makeError(SLAB_INVALID_REF, "null HeapRef (0)", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
-		}
-		var pageIdx = VmMemory.decodeHeapRef32Page(this.cfg, heapRef);
-		var offset = VmMemory.decodeHeapRef32Offset(this.cfg, heapRef);
+		var rawAddr = switch (this.resolveHandleToRaw(heapRef, true)) {
+			case Ok(r): r;
+			case Err(e): return Err(e);
+		};
+		var pageIdx = VmMemory.decodeHeapRef32Page(this.cfg, rawAddr);
+		var offset = VmMemory.decodeHeapRef32Offset(this.cfg, rawAddr);
 		if (pageIdx < 0 || pageIdx >= this.pageMeta.length) {
 			return Err(makeError(SLAB_INVALID_REF, "HeapRef page index out of range", heapRef, 0.0, this.mem.currentBytes(), this.cfg.effectiveMaxBytes));
 		}

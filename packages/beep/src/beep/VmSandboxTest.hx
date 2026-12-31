@@ -621,6 +621,29 @@ class VmSandboxTest {
 		assertTrue(heap.getNestingDepth(leaf) == 1 && heap.getNodeCount(leaf) == 1, "RM-32 metrics cleaned up on free");
 	}
 
+	static function testSipHashMapResultAndEpoch():Void {
+		var keyBytes = Bytes.alloc(16);
+		var ki = 0;
+		while (ki < 16) {
+			keyBytes.set(ki, ki);
+			ki = ki + 1;
+		}
+		var key = SipHash24.keyFromBytes(keyBytes);
+		var k = switch (key) { case Ok(v): v; case Err(_): return; };
+		var m = new VmSipHashMap(k, 8);
+		var ok1 = switch (m.putString("hello", 1)) { case Ok(b): b; case Err(_): false; };
+		assertTrue(ok1, "R6-08 putString returns Ok(true)");
+		var ok2 = switch (m.putBytes(Bytes.ofString("world"), 2)) { case Ok(b): b; case Err(_): false; };
+		assertTrue(ok2, "R6-08 putBytes returns Ok(true)");
+		assertTrue(m.getString("hello") == 1 && m.getString("world") == 2, "R6-08 inserted entries readable");
+		var mtr = new VmSandboxMeter(VmSandboxMeter.defaultConfig(100));
+		assertTrue(mtr.checkEpochFast(), "R6-15 fresh epoch is not cancelled");
+		assertTrue(mtr.advanceEpoch() == 1, "R6-15 advanceEpoch increments to 1");
+		assertTrue(!mtr.checkEpochFast(), "R6-15 advanced epoch cancels fast check");
+		mtr.syncEpoch();
+		assertTrue(mtr.checkEpochFast(), "R6-15 syncEpoch clears cancellation");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -630,6 +653,7 @@ class VmSandboxTest {
 		testRm31AllocAccounting();
 		testRm32DepthNodesAndFastMeter();
 		testExternalBufTable();
+		testSipHashMapResultAndEpoch();
 
 		Console.log("VmSandboxTest: passed=" + Std.string(passed) + " failures=" + Std.string(failures));
 	}

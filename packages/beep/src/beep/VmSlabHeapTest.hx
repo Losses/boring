@@ -146,7 +146,9 @@ class VmSlabHeapTest {
 		var rotBefore = heap.totalRotations;
 		var reused1 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 8, "reuse1");
 		assertTrue(heap.totalRotations > rotBefore, "free/local_free rotation triggered on alloc");
-		assertTrue(reused1 == refs[99], "LIFO reuse returns most recently freed slot");
+		assertTrue(reused1 != refs[99], "anti-ABA: reused handle has new generation");
+		assertTrue(heap.getHandleIndex(reused1) == heap.getHandleIndex(refs[99]), "LIFO reuse reuses handle slot index");
+		expectErr(heap.getRefCount(refs[99]), SLAB_DOUBLE_FREE, "anti-ABA: stale HeapRef rejected after reuse");
 
 		// Re-allocate remaining 99 and confirm zero new page growth
 		var pagesBefore = heap.liveSlabPages;
@@ -243,7 +245,8 @@ class VmSlabHeapTest {
 		if (heap0 == null) return;
 		var firstLarge = mustAlloc(heap0, VmSlabHeap.OBJ_LARGE, 100 * 1024, "first-alloc large");
 		assertTrue(firstLarge != VmSlabHeap.NULL_HEAP_REF, "first-alloc LargePage never returns NULL_HEAP_REF (0)");
-		assertTrue(firstLarge == VmSlabHeap.HEADER_SIZE, "first-alloc LargePage on page 0 uses offset 8");
+		var firstRaw = switch (heap0.getRawAddr(firstLarge)) { case Ok(r): r; case Err(_): -1; };
+		assertTrue(firstRaw == VmSlabHeap.HEADER_SIZE, "first-alloc LargePage on page 0 uses offset 8");
 		assertTrue(switch (heap0.writePayloadI32LE(firstLarge, 0, 0x2468ACE0)) { case Ok(b): b; case Err(_): false; }, "first-alloc LargePage write succeeds");
 		assertTrue(switch (heap0.readPayloadI32LE(firstLarge, 0)) { case Ok(v): v == 0x2468ACE0; case Err(_): false; }, "first-alloc LargePage read succeeds");
 		assertTrue(switch (heap0.decRef(firstLarge)) { case Ok(f): f == 1; case Err(_): false; }, "first-alloc LargePage decRef frees cleanly");
@@ -253,7 +256,10 @@ class VmSlabHeapTest {
 		var cfgEdge = VmMemory.defaultConfig();
 		var heapEdge = makeHeap(cfgEdge);
 		if (heapEdge == null) return;
+		var predictedPage0 = heapEdge.allocBytesForPayload(65536 - 8);
+		assertTrue(predictedPage0 == 2 * 65536, "R6-09 allocBytesForPayload includes page-0 reservation (2 pages)");
 		var edgeRef = mustAlloc(heapEdge, VmSlabHeap.OBJ_LARGE, 65536 - 8, "page0 reservation bump");
+		assertTrue(heapEdge.lastAllocBytes == predictedPage0, "R6-09 allocBytesForPayload matches lastAllocBytes on page 0");
 		assertTrue(edgeRef != VmSlabHeap.NULL_HEAP_REF, "edge LargePage ref != 0");
 		assertTrue(heapEdge.liveLargePages == 2, "page-0 +8B reservation allocates extra span page (2 pages)");
 		assertTrue(switch (heapEdge.writePayloadI32LE(edgeRef, 65536 - 12, 0x13579BDF)) { case Ok(b): b; case Err(_): false; }, "edge LargePage write tail i32");
@@ -387,13 +393,13 @@ class VmSlabHeapTest {
 		expectErr(heap.free(r), SLAB_DOUBLE_FREE, "double free rejected");
 		expectErr(heap.getRefCount(r), SLAB_DOUBLE_FREE, "access after free rejected");
 
-		// Unaligned offset rejection
+		// Forged / invalid handle rejection
 		var r2 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 16, "align target");
-		expectErr(heap.getRefCount(r2 + 4), SLAB_UNALIGNED_OFFSET, "unaligned offset rejected");
+		expectErr(heap.getRefCount(r2 + 4), SLAB_INVALID_REF, "unaligned offset rejected");
 
 		// Unallocated / freed page access
 		var badPageRef = (99 << heap.cfg.pageShift);
-		expectErr(heap.getRefCount(badPageRef), SLAB_FREED_PAGE, "unallocated page rejected");
+		expectErr(heap.getRefCount(badPageRef), SLAB_INVALID_REF, "unallocated page rejected");
 
 		// P1-2: childCount bounds validation in alloc() and iterative decRef()
 		expectErr(heap.alloc(VmSlabHeap.OBJ_RECORD, 8, VmSlabHeap.FLAG_HAS_CHILD_REFS, 3), SLAB_OOB_ACCESS, "alloc rejects meta16*4 > payloadBytes");
@@ -469,7 +475,7 @@ class VmSlabHeapTest {
 		};
 		h.writePayloadI32LE(badRoot, 8, badRef);
 		var beforeLive = h.liveObjects;
-		expectErr(h.decRef(badRoot), SLAB_FREED_PAGE, "RM-34b decRef fails on malformed child");
+		expectErr(h.decRef(badRoot), SLAB_INVALID_REF, "RM-34b decRef fails on malformed child");
 		assertTrue(h.liveObjects == beforeLive, "RM-34b zero partial free on error");
 		assertTrue(switch (h.getRefCount(badRoot)) { case Ok(rc): rc == 1; case Err(_): false; }, "RM-34b badRoot rc rolled back to 1");
 		assertTrue(switch (h.getRefCount(liveChild)) { case Ok(rc): rc == 2; case Err(_): false; }, "RM-34b shared liveChild rc rolled back to 2");
@@ -630,12 +636,16 @@ class VmSlabHeapTest {
 			d = d + 1;
 		}
 		assertTrue(switch (heap.writePayloadBytes(r1, 0, dirty, 0, payloadLen)) { case Ok(b): b; case Err(_): false; }, "rm36 write dirty payload");
+		var r1Raw = switch (heap.getRawAddr(r1)) { case Ok(r): r; case Err(_): -1; };
 		assertTrue(switch (heap.free(r1)) { case Ok(b): b; case Err(_): false; }, "rm36 free slot1");
 		assertTrue(heap.emptySlabPages == 1, "rm36 emptySlabPages == 1 after freeing only slot");
 		assertTrue(heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 invariant after free");
 
 		var r2 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, payloadLen, "rm36 slot1 reuse");
-		assertTrue(r2 == r1, "rm36 reuses exact same slot on same live page");
+		var r2Raw = switch (heap.getRawAddr(r2)) { case Ok(r): r; case Err(_): -2; };
+		assertTrue(r2 != r1, "rm36 anti-ABA: reused handle has new generation");
+		assertTrue(r2Raw == r1Raw, "rm36 reuses exact same backing slot on same live page");
+		expectErr(heap.getRefCount(r1), SLAB_DOUBLE_FREE, "rm36 anti-ABA: stale handle rejected after slot reuse");
 		assertTrue(heap.emptySlabPages == 0, "rm36 emptySlabPages == 0 after reusing empty page");
 		assertTrue(heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 invariant after reuse");
 
@@ -689,6 +699,26 @@ class VmSlabHeapTest {
 		assertTrue(heap.emptySlabPages == 1 && heap.emptySlabPages == scanEmptySlabPagesRef(heap), "rm36 final free brings emptySlabPages to 1");
 	}
 
+	static function testHandleGenerationTombstone():Void {
+		var cfg = VmMemory.defaultConfig();
+		var heap = makeHeap(cfg);
+		if (heap == null) return;
+		var r1 = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 16, "tombstone target");
+		var rMax = switch (heap.setHandleGenForTest(r1, VmSlabHeap.MAX_HANDLE_GEN)) {
+			case Ok(h): h;
+			case Err(e):
+				assertTrue(false, "setHandleGenForTest failed: " + e.message);
+				return;
+		};
+		assertTrue(switch (heap.getHandleGen(rMax)) { case Ok(g): g == VmSlabHeap.MAX_HANDLE_GEN; case Err(_): false; }, "handle gen set to MAX_HANDLE_GEN");
+		var retiredBefore = heap.retiredHandles;
+		assertTrue(switch (heap.free(rMax)) { case Ok(b): b; case Err(_): false; }, "free at MAX_HANDLE_GEN succeeds");
+		assertTrue(heap.retiredHandles == retiredBefore + 1, "handle permanently tombstoned at MAX_HANDLE_GEN");
+		expectErr(heap.getRefCount(rMax), SLAB_DOUBLE_FREE, "tombstoned handle remains permanently rejected");
+		var rNext = mustAlloc(heap, VmSlabHeap.OBJ_BYTES, 16, "after tombstone");
+		assertTrue(heap.getHandleIndex(rNext) != heap.getHandleIndex(rMax), "tombstoned handle index is never reused");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -702,6 +732,7 @@ class VmSlabHeapTest {
 		testRm34bAndRm34d();
 		testRm35PartialListSwapRemoveAndThroughput();
 		testRm36LiveSlotZeroingAndEmptyPageInvariants();
+		testHandleGenerationTombstone();
 
 		Console.log("VmSlabHeapTest: passed=" + passed + " failures=" + failures);
 	}

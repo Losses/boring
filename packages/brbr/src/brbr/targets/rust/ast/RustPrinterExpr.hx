@@ -1729,8 +1729,13 @@ class RustPrinterExpr {
 							case EIdent(id) if (StringTools.startsWith(id, "__fn_guard")): true;
 							case _: false;
 						};
-						if (isOptRcFn) {
-							"if let Some(__cb) = (" + cStr + ").as_ref() { (__cb.borrow_mut())(" + closureJoined + "); }";
+						if (isOptRcFn && !isAlreadyGuard) {
+							var isUnitCall = expr.ty == null || switch (expr.ty) {
+								case TTyScalar(TSUnit): true;
+								case _: false;
+							};
+							var callSemi = isUnitCall ? ";" : "";
+							"if let Some(__cb) = (" + cStr + ").as_ref() { (__cb.borrow_mut())(" + closureJoined + ")" + callSemi + " }";
 						} else if (isRcFn && !isAlreadyGuard) {
 							"(" + cStr + ").borrow_mut()(" + closureJoined + ")";
 						} else {

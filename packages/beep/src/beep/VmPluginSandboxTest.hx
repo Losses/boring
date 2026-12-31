@@ -942,7 +942,7 @@ class VmPluginSandboxTest {
 			case Err(e):
 				checkEqStr(VmPlugin.errorCodeName(e.code), "PLUGIN_EXEC_TRAP", "oom_plugin_a returns PLUGIN_EXEC_TRAP");
 				checkEqStr(e.detailCode, "VM_EXEC_HEAP_ERROR", "oom_plugin_a detailCode VM_EXEC_HEAP_ERROR");
-				check(e.message.indexOf("page allocation exceeds vmMemoryLimit") >= 0, "oom_plugin_a hits maxPages OOM");
+				check(e.message.indexOf("effectiveMaxBytes quota") >= 0 || e.message.indexOf("page allocation exceeds vmMemoryLimit") >= 0, "oom_plugin_a hits maxPages OOM");
 		}
 		check(instA.terminated, "oom_plugin_a terminated == true");
 		checkEqInt(instA.liveObjects(), 0, "oom_plugin_a zero liveObjects after OOM unwind");

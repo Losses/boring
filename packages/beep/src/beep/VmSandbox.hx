@@ -140,33 +140,87 @@ class SipHash24 {
 	}
 
 	static function sipRound(state:Array<U64Pair>):Void {
-		var v0 = state[0];
-		var v1 = state[1];
-		var v2 = state[2];
-		var v3 = state[3];
+		var s0 = state[0];
+		var s1 = state[1];
+		var s2 = state[2];
+		var s3 = state[3];
+		var v0l = s0.lo;
+		var v0h = s0.hi;
+		var v1l = s1.lo;
+		var v1h = s1.hi;
+		var v2l = s2.lo;
+		var v2h = s2.hi;
+		var v3l = s3.lo;
+		var v3h = s3.hi;
 
-		v0 = u64Add(v0, v1);
-		v1 = u64Rotl(v1, 13);
-		v1 = u64Xor(v1, v0);
-		v0 = u64Rotl(v0, 32);
+		// v0 += v1
+		var l0 = (v0l & 0xFFFF) + (v1l & 0xFFFF);
+		var l1 = (v0l >>> 16) + (v1l >>> 16) + (l0 >>> 16);
+		v0l = (l0 & 0xFFFF) | ((l1 & 0xFFFF) << 16);
+		var h0 = (v0h & 0xFFFF) + (v1h & 0xFFFF) + (l1 >>> 16);
+		var h1 = (v0h >>> 16) + (v1h >>> 16) + (h0 >>> 16);
+		v0h = (h0 & 0xFFFF) | ((h1 & 0xFFFF) << 16);
+		// v1 = rotl(v1, 13) ^ v0
+		var tl = (v1l << 13) | (v1h >>> 19);
+		var th = (v1h << 13) | (v1l >>> 19);
+		v1l = tl ^ v0l;
+		v1h = th ^ v0h;
+		// v0 = rotl(v0, 32)
+		var swap = v0l;
+		v0l = v0h;
+		v0h = swap;
 
-		v2 = u64Add(v2, v3);
-		v3 = u64Rotl(v3, 16);
-		v3 = u64Xor(v3, v2);
+		// v2 += v3
+		l0 = (v2l & 0xFFFF) + (v3l & 0xFFFF);
+		l1 = (v2l >>> 16) + (v3l >>> 16) + (l0 >>> 16);
+		v2l = (l0 & 0xFFFF) | ((l1 & 0xFFFF) << 16);
+		h0 = (v2h & 0xFFFF) + (v3h & 0xFFFF) + (l1 >>> 16);
+		h1 = (v2h >>> 16) + (v3h >>> 16) + (h0 >>> 16);
+		v2h = (h0 & 0xFFFF) | ((h1 & 0xFFFF) << 16);
+		// v3 = rotl(v3, 16) ^ v2
+		tl = (v3l << 16) | (v3h >>> 16);
+		th = (v3h << 16) | (v3l >>> 16);
+		v3l = tl ^ v2l;
+		v3h = th ^ v2h;
 
-		v0 = u64Add(v0, v3);
-		v3 = u64Rotl(v3, 21);
-		v3 = u64Xor(v3, v0);
+		// v0 += v3
+		l0 = (v0l & 0xFFFF) + (v3l & 0xFFFF);
+		l1 = (v0l >>> 16) + (v3l >>> 16) + (l0 >>> 16);
+		v0l = (l0 & 0xFFFF) | ((l1 & 0xFFFF) << 16);
+		h0 = (v0h & 0xFFFF) + (v3h & 0xFFFF) + (l1 >>> 16);
+		h1 = (v0h >>> 16) + (v3h >>> 16) + (h0 >>> 16);
+		v0h = (h0 & 0xFFFF) | ((h1 & 0xFFFF) << 16);
+		// v3 = rotl(v3, 21) ^ v0
+		tl = (v3l << 21) | (v3h >>> 11);
+		th = (v3h << 21) | (v3l >>> 11);
+		v3l = tl ^ v0l;
+		v3h = th ^ v0h;
 
-		v2 = u64Add(v2, v1);
-		v1 = u64Rotl(v1, 17);
-		v1 = u64Xor(v1, v2);
-		v2 = u64Rotl(v2, 32);
+		// v2 += v1
+		l0 = (v2l & 0xFFFF) + (v1l & 0xFFFF);
+		l1 = (v2l >>> 16) + (v1l >>> 16) + (l0 >>> 16);
+		v2l = (l0 & 0xFFFF) | ((l1 & 0xFFFF) << 16);
+		h0 = (v2h & 0xFFFF) + (v1h & 0xFFFF) + (l1 >>> 16);
+		h1 = (v2h >>> 16) + (v1h >>> 16) + (h0 >>> 16);
+		v2h = (h0 & 0xFFFF) | ((h1 & 0xFFFF) << 16);
+		// v1 = rotl(v1, 17) ^ v2
+		tl = (v1l << 17) | (v1h >>> 15);
+		th = (v1h << 17) | (v1l >>> 15);
+		v1l = tl ^ v2l;
+		v1h = th ^ v2h;
+		// v2 = rotl(v2, 32)
+		swap = v2l;
+		v2l = v2h;
+		v2h = swap;
 
-		state[0] = v0;
-		state[1] = v1;
-		state[2] = v2;
-		state[3] = v3;
+		s0.lo = v0l;
+		s0.hi = v0h;
+		s1.lo = v1l;
+		s1.hi = v1h;
+		s2.lo = v2l;
+		s2.hi = v2h;
+		s3.lo = v3l;
+		s3.hi = v3h;
 	}
 
 	public static function keyFromBytes(bytes:Bytes):Result<SipHashKey, SandboxError> {
@@ -333,6 +387,10 @@ class VmSipHashMap {
 		};
 	}
 
+	static inline function needsGrow(count:Int, capacity:Int):Bool {
+		return (count + 1) >= (capacity >>> 2) * 3;
+	}
+
 	static function bytesEqual(a:Bytes, b:Bytes):Bool {
 		if (a.length != b.length) {
 			return false;
@@ -359,10 +417,10 @@ class VmSipHashMap {
 		return this.key;
 	}
 
-	function grow():Void {
+	function grow():Bool {
 		var oldEntries = this.entries;
 		if (oldEntries.length >= MAX_CAPACITY) {
-			return;
+			return false;
 		}
 		var newCap = oldEntries.length << 1;
 		var newEntries:Array<SipMapEntry> = [];
@@ -382,11 +440,13 @@ class VmSipHashMap {
 			}
 			j = j + 1;
 		}
+		return true;
 	}
 
-	function insertPrehashed(hLo:Int, hHi:Int, k:Bytes, v:Int):Void {
+	function insertPrehashed(hLo:Int, hHi:Int, k:Bytes, v:Int):Bool {
 		var idx = hLo & this.mask;
-		while (true) {
+		var scanned = 0;
+		while (scanned < this.entries.length) {
 			var cur = this.entries[idx];
 			if (!cur.occupied) {
 				this.entries[idx] = {
@@ -397,23 +457,45 @@ class VmSipHashMap {
 					value: v
 				};
 				this.count = this.count + 1;
-				return;
+				return true;
 			}
 			if (cur.hashLo == hLo && cur.hashHi == hHi && bytesEqual(cur.key, k)) {
 				cur.value = v;
 				this.entries[idx] = cur;
-				return;
+				return true;
 			}
 			idx = (idx + 1) & this.mask;
+			scanned = scanned + 1;
 		}
+		return false;
 	}
 
-	public function putBytes(k:Bytes, v:Int):Void {
-		if ((this.count + 1) * 4 >= this.entries.length * 3) {
-			grow();
+	public function putBytes(k:Bytes, v:Int):Result<Bool, SandboxError> {
+		if (needsGrow(this.count, this.entries.length)) {
+			if (!grow() && this.count >= this.entries.length) {
+				var hExisting = SipHash24.hashBytes(this.key, k);
+				var updated = insertPrehashed(hExisting.lo, hExisting.hi, k, v);
+				if (!updated) {
+					return Err({
+						code: VM_ALLOC_LIMIT_EXCEEDED,
+						message: "VmSipHashMap reached MAX_CAPACITY",
+						value: this.count,
+						limit: MAX_CAPACITY
+					});
+				}
+				return Ok(true);
+			}
 		}
 		var h = SipHash24.hashBytes(this.key, k);
-		insertPrehashed(h.lo, h.hi, k, v);
+		if (!insertPrehashed(h.lo, h.hi, k, v)) {
+			return Err({
+				code: VM_ALLOC_LIMIT_EXCEEDED,
+				message: "VmSipHashMap table full at capacity",
+				value: this.count,
+				limit: this.entries.length
+			});
+		}
+		return Ok(true);
 	}
 
 	public function getBytes(k:Bytes):Null<Int> {
@@ -472,8 +554,8 @@ class VmSipHashMap {
 		return false;
 	}
 
-	public function putString(k:String, v:Int):Void {
-		putBytes(Bytes.ofString(k), v);
+	public function putString(k:String, v:Int):Result<Bool, SandboxError> {
+		return putBytes(Bytes.ofString(k), v);
 	}
 
 	public function getString(k:String):Null<Int> {
@@ -510,6 +592,7 @@ class VmSandboxMeter {
 	var maxNodeCount:Int;
 	var nativeEpoch:Int;
 	var observedEpoch:Int;
+	var epochSaturated:Bool;
 
 	public function new(cfg:VmSandboxConfig) {
 		this.initialFuel = cfg.initialFuel;
@@ -522,6 +605,7 @@ class VmSandboxMeter {
 		this.maxNodeCount = cfg.maxNodeCount;
 		this.nativeEpoch = 0;
 		this.observedEpoch = 0;
+		this.epochSaturated = false;
 	}
 
 	public static function defaultConfig(fuel:Int = 100000):VmSandboxConfig {
@@ -595,7 +679,7 @@ class VmSandboxMeter {
 	}
 
 	public inline function checkEpochFast():Bool {
-		return this.nativeEpoch == this.observedEpoch;
+		return !this.epochSaturated && this.nativeEpoch == this.observedEpoch;
 	}
 
 	public function chargeFuel(units:Int):Result<Int, SandboxError> {
@@ -642,16 +726,22 @@ class VmSandboxMeter {
 	}
 
 	public function advanceEpoch():Int {
-		this.nativeEpoch = (this.nativeEpoch + 1) | 0;
+		if (this.nativeEpoch >= 0x7FFFFFFF) {
+			this.epochSaturated = true;
+			return this.nativeEpoch;
+		}
+		this.nativeEpoch = this.nativeEpoch + 1;
 		return this.nativeEpoch;
 	}
 
 	public function syncEpoch():Void {
-		this.observedEpoch = this.nativeEpoch;
+		if (!this.epochSaturated) {
+			this.observedEpoch = this.nativeEpoch;
+		}
 	}
 
 	public function checkEpoch():Result<Int, SandboxError> {
-		if (this.nativeEpoch != this.observedEpoch) {
+		if (this.epochSaturated || this.nativeEpoch != this.observedEpoch) {
 			return Err(makeErr(VM_NATIVE_EPOCH_CANCELLED, "host callback cancelled by nativeEpoch", this.nativeEpoch, this.observedEpoch));
 		}
 		return Ok(this.nativeEpoch);
@@ -735,7 +825,8 @@ class ExternalBufTable {
 		return this.liveSlots;
 	}
 
-	public function setSlotGenForTest(index:Int, gen:Int):Result<Bool, SandboxError> {
+	@:allow(beep.VmSandboxTest)
+	function setSlotGenForTest(index:Int, gen:Int):Result<Bool, SandboxError> {
 		if (index < 0 || index >= this.slots.length) {
 			return Err(makeErr(VM_EXT_BUF_INVALID_HANDLE, "external buffer index out of bounds", index, this.slots.length));
 		}

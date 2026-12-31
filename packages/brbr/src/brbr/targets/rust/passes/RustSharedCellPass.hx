@@ -302,16 +302,8 @@ class RustSharedCellPass {
 						case TTyNullable(_) | TTyNamed(_, "Option", _): true;
 						case _: false;
 					};
-					var isNullableFn = switch (f.ty) {
-						case TTyNullable(TTyExt(RTRcRefCell(TTyNamed(_, n, _))))
-							| TTyNamed(_, "Option", [TTyExt(RTRcRefCell(TTyNamed(_, n, _)))])
-							| TTyNullable(TTyNamed(_, n, _))
-							| TTyNamed(_, "Option", [TTyNamed(_, n, _)]): StringTools.startsWith(n, "dyn Fn");
-						case TTyNullable(TTyFn(_, _)) | TTyNamed(_, "Option", [TTyFn(_, _)]): true;
-						case _: false;
-					};
 					var wantOptScalar = isOptAliased && !isNullable && isScalarFieldType(f.ty) && mutatedMapFields.exists(key);
-					var wantAliasedNullable = isAliased && isNullable && !isNullableFn && f.mutability == TMVar && mutatedMapFields.exists(key);
+					var wantAliasedNullable = isAliased && isNullable && f.mutability == TMVar && mutatedMapFields.exists(key);
 					if ((wantMapOrVec || wantOptScalar || wantAliasedNullable) && !hasCell(candidates, c.name, f.name)) {
 						candidates.push({className: c.name, fieldName: f.name});
 					}

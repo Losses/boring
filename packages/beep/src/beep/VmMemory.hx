@@ -115,6 +115,18 @@ class VmMemory {
 	public static inline var TAG_OPTION_NONE:Int = 11;
 	public static inline var TAG_OPTION_SOME:Int = 12;
 
+	/**
+	 * Checks whether a value tag fits inline in a TAG_OPTION_SOME slot.
+	 * Only tags whose hi word is unused are safe because TAG_OPTION_SOME
+	 * stores payloadTag in hi.
+	 */
+	public static inline function isInlineOptionPayloadTag(tag:Int):Bool {
+		return tag == TAG_UNIT
+			|| tag == TAG_BOOL
+			|| tag == TAG_I32
+			|| tag == TAG_F32;
+	}
+
 	public static function errorCodeName(code:VmMemoryErrorCode):String {
 		return switch (code) {
 			case VM_MEM_INVALID_CONFIG: "VM_MEM_INVALID_CONFIG";
@@ -798,6 +810,11 @@ class VmL1Slots {
 	}
 
 	public function pushOptionSomeFast(payloadTag:Int, payloadLo:Int, payloadF64:Float):Bool {
+		// TAG_OPTION_SOME stores payloadTag in hi, so non-inline tags that carry
+		// payload data in hi (I64, U64, handles, nested options) would be truncated.
+		if (!VmMemory.isInlineOptionPayloadTag(payloadTag)) {
+			return false;
+		}
 		return this.pushRawFast(VmMemory.TAG_OPTION_SOME, payloadLo, payloadTag, payloadF64);
 	}
 
@@ -879,6 +896,17 @@ class VmL1Slots {
 	}
 
 	public function pushOptionSome(payloadTag:Int, payloadLo:Int, payloadF64:Float):Result<Bool, VmMemoryLimitError> {
+		if (!VmMemory.isInlineOptionPayloadTag(payloadTag)) {
+			return Err(VmMemory.makeError(
+				VM_MEM_TYPE_MISMATCH,
+				"non-inline payload tag cannot be stored in TAG_OPTION_SOME slot",
+				payloadTag * 1.0,
+				0.0,
+				0.0,
+				this.pageSize,
+				REGION_L1_STACK
+			));
+		}
 		return this.pushRaw(VmMemory.TAG_OPTION_SOME, payloadLo, payloadTag, payloadF64);
 	}
 

@@ -570,6 +570,51 @@ class VmArenaTest {
 		expectErr(t1.dropArena(a0), ARENA_STALE_HANDLE, "double dropArena rejected");
 	}
 
+	static function testUnifiedL2L3Quota():Void {
+		var memCfg = VmMemory.defaultConfig();
+		memCfg.pageSize = 16384;
+		memCfg.maxPages = 8;
+		memCfg.maxIslandPages = 8;
+		memCfg.maxMemoryBytesLo = 16384 * 4; // 64 KiB total VM quota
+		memCfg.maxMemoryBytesHi = 0;
+		var slab = switch (VmMemory.validateConfig(memCfg)) {
+			case Ok(vc): new VmSlabHeap(new VmPagedMemory(vc));
+			case Err(e):
+				assertTrue(false, "unified quota validateConfig: " + e.message);
+				return;
+		};
+		var aCfg = VmArena.defaultConfig();
+		aCfg.maxSlotsPerArena = 16;
+		aCfg.slotBytes = 16384;
+		aCfg.maxMemoryBytes = 16384.0 * 4.0;
+		var table = switch (VmArenaTable.create(aCfg, slab)) {
+			case Ok(t): t;
+			case Err(e):
+				assertTrue(false, "unified quota create arena table: " + e.message);
+				return;
+		};
+		var aId = switch (table.createArena()) {
+			case Ok(id): id;
+			case Err(e):
+				assertTrue(false, "unified quota createArena: " + e.message);
+				return;
+		};
+		// Occupy 3 * 16 KiB = 48 KiB (75%) in L3 arena first
+		var k = 0;
+		while (k < 3) {
+			var res = table.allocSlot(aId, VmMemory.TAG_I32, k, 0);
+			assertTrue(switch (res) { case Ok(_): true; case Err(_): false; }, "unified quota L3 slot " + k);
+			k = k + 1;
+		}
+		// Now request 2 * 16 KiB (32 KiB) in L2 -> 48 + 32 > 64 KiB must OOM
+		var l2Res = slab.alloc(VmSlabHeap.OBJ_LARGE, 20000, 0, 0);
+		assertTrue(switch (l2Res) { case Err(e): e.code == SLAB_OOM; case Ok(_): false; }, "R6-10 unified L2+L3 quota rejects L2 allocation after L3 fills 75%");
+		// Drop L3 arena -> L2 allocation now succeeds within quota
+		table.dropArena(aId);
+		var l2Ok = slab.alloc(VmSlabHeap.OBJ_LARGE, 20000, 0, 0);
+		assertTrue(switch (l2Ok) { case Ok(_): true; case Err(_): false; }, "R6-10 L2 allocation succeeds after L3 arena dropped");
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failures = 0;
@@ -578,6 +623,7 @@ class VmArenaTest {
 		testGenerationWraparoundTombstone();
 		testL2InL3OwnershipAndNoL3InL2();
 		testQuotasAndNegativeValidation();
+		testUnifiedL2L3Quota();
 
 		Console.log("VmArenaTest: passed=" + passed + " failures=" + failures);
 	}

@@ -40,17 +40,68 @@ class VmExecAgg2 {
 		return { kind: kind, message: message };
 	}
 
+	static var cachedDefaultSipKey:Null<SipHashKey> = null;
+	static var defaultSipFallbackSeq:Int = 0;
+
+	static function readCachedDefaultSipKey():Null<SipHashKey> {
+		return cachedDefaultSipKey;
+	}
+
+	static function readDefaultSipFallbackSeq():Int {
+		return defaultSipFallbackSeq;
+	}
+
+	static inline function readI32LE(b:Bytes, off:Int):Int {
+		return b.get(off) | (b.get(off + 1) << 8) | (b.get(off + 2) << 16) | (b.get(off + 3) << 24);
+	}
+
 	/**
-	 * Deterministic 128-bit SipHash-2-4 seed used when a VM instance is created
-	 * without an explicit CSPRNG seed (e.g., deterministic replay tests).
+	 * Generates a fresh 128-bit SipHash-2-4 seed from the host CSPRNG when
+	 * available, or falls back to a SHA-256 mix of a monotonic sequence counter
+	 * and golden-ratio state mixing so keys remain portable across all targets.
+	 */
+	public static function randomSipKey():SipHashKey {
+		#if sys
+		if (sys.FileSystem.exists("/dev/urandom")) {
+			var inp = sys.io.File.read("/dev/urandom", true);
+			var keyBytes = inp.read(16);
+			inp.close();
+			if (keyBytes.length == 16) {
+				switch (SipHash24.keyFromBytes(keyBytes)) {
+					case Ok(k): return k;
+					case Err(_):
+				}
+			}
+		}
+		#end
+		// Split read from write to satisfy Rust P-1a static compound-op check.
+		var seq = readDefaultSipFallbackSeq() + 1;
+		defaultSipFallbackSeq = seq;
+		var s0 = (seq * 0x9E3779B1) ^ 0x243F6A88;
+		var s1 = ((seq + 1) * 0x85EBCA6B) ^ 0x85A308D3;
+		var seedStr = "beep-sip:" + Std.string(seq) + ":" + Std.string(s0) + ":" + Std.string(s1);
+		var digest = haxe.crypto.Sha256.make(Bytes.ofString(seedStr));
+		return {
+			k0Lo: readI32LE(digest, 0),
+			k0Hi: readI32LE(digest, 4),
+			k1Lo: readI32LE(digest, 8),
+			k1Hi: readI32LE(digest, 12)
+		};
+	}
+
+	/**
+	 * Process-scoped default 128-bit SipHash-2-4 seed sourced from
+	 * `randomSipKey()` on first access so maps created without an explicit
+	 * key stay randomized across runs while sharing one default per process.
 	 */
 	public static function defaultSipKey():SipHashKey {
-		return {
-			k0Lo: 0x03020100,
-			k0Hi: 0x07060504,
-			k1Lo: 0x0B0A0908,
-			k1Hi: 0x0F0E0D0C
-		};
+		var existing = readCachedDefaultSipKey();
+		if (existing != null) {
+			return existing;
+		}
+		var generated = randomSipKey();
+		cachedDefaultSipKey = generated;
+		return generated;
 	}
 
 	static function popSlot(slots:VmL1Slots):Result<VmSavedSlot, VmAggError> {

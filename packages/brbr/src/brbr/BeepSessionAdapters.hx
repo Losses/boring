@@ -1211,7 +1211,7 @@ class BeepSessionAdapters {
 			lines.push("    pub fn " + toSnakeCase(spec.factoryName) + "(&self, compiled: impl std::borrow::Borrow<CompiledModule>, fuel: VmFuel) -> Result<" + retTy + ", VmError> {");
 			lines.push("        if fuel.limit <= 0 || fuel.limit > (i32::MAX as i64) { return Err(VmError::new(\"INVALID_LIMIT: fuel limit must be > 0\")); }");
 			lines.push("        let cfg = crate::beep::vm_plugin::VmPlugin::default_config(true, fuel.limit as i32, 16);");
-			lines.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, None) {");
+			lines.push("        match crate::beep::vm_plugin::VmPlugin::load_from_bbc(&compiled.borrow().raw, &cfg, &None, 1, &None) {");
 			lines.push("            Ok(__inst) => Ok(std::rc::Rc::new(std::cell::RefCell::new(" + spec.adapterName + " { inst: std::cell::RefCell::new(__inst) }))),");
 			lines.push("            Err(e) => Err(VmError::new(format!(\"{}: {}\", e.detail_code, e.message))),");
 			lines.push("        }");
