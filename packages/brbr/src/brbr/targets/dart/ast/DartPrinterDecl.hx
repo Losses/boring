@@ -312,6 +312,7 @@ class DartPrinterDecl {
 			for (fn in dataClassEqFields) {
 				getterArms.push("'" + fn + "' => " + fn);
 			}
+			w.writeln("@override");
 			w.writeln("Object? boringGetField(String name) => switch (name) { " + joinStrings(getterArms, ", ") + ", _ => null };");
 		}
 		w.dedent();

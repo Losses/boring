@@ -328,8 +328,8 @@ class KotlinBeepLowerTests {
 		// 8. stripVmECalls(v: Int) -> Int (strips ECall drop_local / move_local)
 		var sV = mkVar(30, "v", intTy);
 		methods.push(mkStaticMethod("stripVmECalls", [sV], intTy, mkExpr(EBlock([
-			mkExpr(ECall(mkExpr(ELocal(mkVar(90, "drop_local", TVoid)), TVoid), [mkExpr(ELocal(sV), intTy)]), TVoid),
-			mkExpr(ECall(mkExpr(ELocal(mkVar(91, "move_local", TVoid)), TVoid), [mkExpr(ELocal(sV), intTy)]), TVoid),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("beep.Core"), TTypeRef(TClass("beep.Core", []))), "drop_local", true), TVoid), [mkExpr(ELocal(sV), intTy)]), TVoid),
+			mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("beep.Core"), TTypeRef(TClass("beep.Core", []))), "move_local", true), TVoid), [mkExpr(ELocal(sV), intTy)]), TVoid),
 			mkExpr(ELocal(sV), intTy)
 		]), intTy)));
 
@@ -344,7 +344,7 @@ class KotlinBeepLowerTests {
 		// 10. triggerPanic(msg: String) -> Void
 		var pMsg = mkVar(50, "msg", strTy);
 		methods.push(mkStaticMethod("triggerPanic", [pMsg], TVoid, mkExpr(EBlock([
-			mkExpr(ECall(mkExpr(ELocal(mkVar(92, "panic", TVoid)), TVoid), [mkExpr(ELocal(pMsg), strTy)]), TVoid)
+			mkExpr(EThrow(mkExpr(ELocal(pMsg), strTy)), TVoid)
 		]), TVoid)));
 
 		// 11. callInheritedInout(init: Int, delta: Int) -> Int (relies on resolveInoutMask walking superClass)

@@ -426,7 +426,7 @@ class KotlinCompiler {
 										}
 										if (allUnit) {
 											var ktRef = en.fullName.indexOf(".") >= 0 ? en.fullName : en.name;
-											ktEnumRegs.push('    EnumRecord.registerEnum("' + en.name + '", ' + ktRef + '.values().toList())');
+											ktEnumRegs.push('    EnumRecord.registerEnum("' + ktRef + '", ' + ktRef + '.values().toList())');
 										}
 									case _:
 								}
@@ -766,27 +766,28 @@ class KotlinCompiler {
 				"    companion object {",
 				"        val enumRegistry = LinkedHashMap<String, List<Any?>>()",
 				"        val decoderRegistry = LinkedHashMap<String, (String) -> Any?>()",
+				"        private val fieldRegistry = LinkedHashMap<Class<*>, (Any, String) -> Any?>()",
 				"        fun registerEnum(typeName: String, casesList: List<Any?>) { enumRegistry[typeName] = casesList.toList() }",
 				"        fun registerDecoder(typeName: String, decoder: (String) -> Any?) { decoderRegistry[typeName] = decoder }",
+				"        fun registerFields(cls: Class<*>, getter: (Any, String) -> Any?) { fieldRegistry[cls] = getter }",
 				"        private fun keyOf(k: Any?): String = when (k) { is String -> k; null -> \"\"; else -> k.toString() }",
-				"        @Suppress(\"UNCHECKED_CAST\") fun <E> cases(typeName: String? = null): MutableList<E> { val src = if (typeName != null) (enumRegistry[typeName] ?: emptyList()) else enumRegistry.values.flatten(); return src.map { it as E }.toMutableList() }",
-				"        fun keys(rec: Any?): MutableList<String> = when (rec) { is EnumRecord<*, *> -> rec.data.keys.toMutableList(); is Map<*, *> -> rec.keys.map { keyOf(it) }.toMutableList(); null -> mutableListOf(); else -> rec.javaClass.declaredFields.map { it.name }.toMutableList() }",
+				"        private fun lookupEnum(typeName: String?): List<Any?> { if (typeName == null) return enumRegistry.values.flatten(); enumRegistry[typeName]?.let { return it }; val suffix = \".\" + typeName; return enumRegistry.entries.firstOrNull { it.key.endsWith(suffix) }?.value ?: emptyList() }",
+				"        @Suppress(\"UNCHECKED_CAST\") fun <E> cases(typeName: String? = null): MutableList<E> = lookupEnum(typeName).map { it as E }.toMutableList()",
+				"        fun keys(rec: Any?): MutableList<String> = when (rec) { is EnumRecord<*, *> -> rec.data.keys.toMutableList(); is Map<*, *> -> rec.keys.map { keyOf(it) }.toMutableList(); else -> mutableListOf() }",
 				"        fun name(e: Any?): String = keyOf(e)",
-				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); if (rec is EnumRecord<*, *>) { val m = rec.data; return (m[k] ?: m[k.replaceFirstChar { it.lowercase() }] ?: m[k.lowercase()]) as V }; if (rec is Map<*, *>) { return (rec[k] ?: rec[k.replaceFirstChar { it.lowercase() }] ?: rec[k.lowercase()]) as V }; if (rec != null) { val cls = rec.javaClass; val low = k.replaceFirstChar { it.lowercase() }; for (fn in listOf(k, low)) { val f = cls.declaredFields.firstOrNull { it.name == fn }; if (f != null) { f.isAccessible = true; return f.get(rec) as V } } }; return null as V }",
+				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); val lowFirst = k.replaceFirstChar { it.lowercase() }; val low = k.lowercase(); if (rec is EnumRecord<*, *>) { val m = rec.data; val v = m[k] ?: m[lowFirst] ?: m[low]; if (v != null || m.containsKey(k) || m.containsKey(lowFirst) || m.containsKey(low)) return v as V }; if (rec is Map<*, *>) { val v = rec[k] ?: rec[lowFirst] ?: rec[low]; if (v != null || rec.containsKey(k) || rec.containsKey(lowFirst) || rec.containsKey(low)) return v as V }; if (rec != null) { val getter = fieldRegistry[rec.javaClass]; if (getter != null) { val v = getter(rec, k) ?: getter(rec, lowFirst) ?: getter(rec, low); if (v != null) return v as V } }; throw NoSuchElementException(\"EnumRecord key not found: $k\") }",
 				"        fun fmtCell(x: Any?): String = when (x) { null -> \"\"; is Boolean -> if (x) \"Yes\" else \"No\"; is Option.None -> \"\"; is Option.Some<*> -> fmtCell(x.value); else -> x.toString() }",
 				"        fun compareCell(a: Any?, b: Any?): Int { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is Number && b is Number) return a.toDouble().compareTo(b.toDouble()); if (a is Boolean && b is Boolean) return a.compareTo(b); return a.toString().compareTo(b.toString()) }",
-				(!hasRootJsonError && state.isShimUsed("std.Result")) ? "        fun parseJsonStrict(raw: String, maxDepth: Int): " + resFqn + "<String, JsonError> = " + resFqn + ".Ok(raw)" : "",
-				(!hasRootJsonError && state.isShimUsed("std.Result")) ? "        @Suppress(\"UNCHECKED_CAST\") fun <T> decodeAs(doc: String): " + resFqn + "<T, JsonError> = " + resFqn + ".Err(JsonError.InvalidJson(doc))" : "",
-				hasRootOption ? "" : "        @Suppress(\"UNCHECKED_CAST\") fun <E> fromName(name: String, typeName: String? = null): Option<E> { val pool = if (typeName != null) (enumRegistry[typeName] ?: emptyList()) else enumRegistry.values.flatten(); val low = name.lowercase(); for (c in pool) { val k = keyOf(c); if (k == name || k.lowercase() == low) return Option.Some(c as E) }; return Option.None }",
+				hasRootOption ? "" : "        @Suppress(\"UNCHECKED_CAST\") fun <E> fromName(name: String, typeName: String? = null): Option<E> { val pool = lookupEnum(typeName); val low = name.lowercase(); for (c in pool) { val k = keyOf(c); if (k == name || k.lowercase() == low) return Option.Some(c as E) }; return Option.None }",
 				"        fun <K, V> fromKeys(keys: List<K>, f: (K) -> V): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (k in keys) { val ks = keyOf(k); m[ks.replaceFirstChar { it.lowercase() }] = f(k) }; return EnumRecord(m) }",
 				"        @Suppress(\"UNCHECKED_CAST\") fun <K, V> fromEntries(entries: List<List<Any?>>): EnumRecord<K, V> { val m = LinkedHashMap<String, V>(); for (e in entries) { if (e.size >= 2) { val ks = keyOf(e[0]); m[ks.replaceFirstChar { it.lowercase() }] = e[1] as V } }; return EnumRecord(m) }",
 				"    }",
 				"}",
-				(!hasRootJsonError && state.isShimUsed("std.Result")) ? buildParseJsonStrictKt("JsonError.InvalidJson", resFqn) : "",
-				(!hasRootJsonError && state.isShimUsed("std.Result")) ? "@Suppress(\"UNCHECKED_CAST\") fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }" : "",
+				(!hasRootJsonError && state.isShimUsed("std.Result")) ? buildParseJsonStrictKt("beep.builtins.JsonError.InvalidJson", resFqn, "beep.builtins.JsonError") : "",
+				(!hasRootJsonError && state.isShimUsed("std.Result")) ? buildDecodeAsKt(resFqn, "beep.builtins.JsonError") : "",
 				"interface Record",
 				"typealias Union = Any?",
-				"class Html(val raw: String = \"\") { override fun toString(): String = raw; companion object { fun option(v: String, l: String): Html = Html(\"<option value=\\\"$v\\\">$l</option>\"); fun select(c: Any?, vararg args: Any?): Html { val hasPh = args.size >= 2 && args[0] is String && args[1] is List<*>; val ph = if (hasPh) \" placeholder=\\\"${args[0]}\\\"\" else \"\"; val opts = if (hasPh) args[1] as List<*> else args.firstOrNull { it is List<*> } as? List<*>; val inner = opts?.joinToString(\"\") { (it as? Html)?.raw ?: it?.toString() ?: \"\" } ?: \"\"; return Html(\"<select value=\\\"${c ?: \"\"}\\\"$ph>$inner</select>\") } } }",
+				"class Html(val raw: String = \"\") { override fun toString(): String = raw; companion object { private fun esc(s: String): String = s.replace(\"&\", \"&amp;\").replace(\"<\", \"&lt;\").replace(\">\", \"&gt;\").replace(\"\\\"\", \"&quot;\").replace(\"'\", \"&#39;\"); fun option(v: String, l: String): Html = Html(\"<option value=\\\"${esc(v)}\\\">${esc(l)}</option>\"); fun select(c: Any?, vararg args: Any?): Html { val hasPh = args.size >= 2 && args[0] is String && args[1] is List<*>; val ph = if (hasPh) \" placeholder=\\\"${esc(args[0] as String)}\\\"\" else \"\"; val opts = if (hasPh) args[1] as List<*> else args.firstOrNull { it is List<*> } as? List<*>; val inner = opts?.joinToString(\"\") { (it as? Html)?.raw ?: esc(it?.toString() ?: \"\") } ?: \"\"; return Html(\"<select value=\\\"${esc(c?.toString() ?: \"\")}\\\"$ph>$inner</select>\") } } }",
 				"open class FsError(val message: String = \"\") { override fun toString(): String = message }",
 				"open class VmError(val message: String = \"\") { override fun toString(): String = message }",
 				"class CompiledModule(val raw: ByteArray = ByteArray(0), val instance: Any? = null)",
@@ -820,33 +821,17 @@ class KotlinCompiler {
 					}
 				}
 				if (state.isShimUsed("std.Fs")) {
-					bbKt.push("fun " + resPkg + ".Fs.read(path: Path): " + resFqn + "<Bytes, FsError> { val f = java.io.File(path.raw); return if (f.exists() && f.isFile) " + resFqn + ".Ok(f.readBytes()) else " + resFqn + ".Err(FsError(\"not found: ${path.raw}\")) }");
+					bbKt.push("fun " + resPkg + ".Fs.read(path: Path): " + resFqn + "<Bytes, FsError> = try { val f = java.io.File(path.raw); if (f.exists() && f.isFile) " + resFqn + ".Ok(f.readBytes()) else " + resFqn + ".Err(FsError(\"not found: ${path.raw}\")) } catch (e: Exception) { " + resFqn + ".Err(FsError(e.message ?: \"io error: ${path.raw}\")) }");
 				}
-				bbKt.push("fun Long.toI32Checked(): " + resFqn + "<Int, String> = if (this >= 0L && this <= Int.MAX_VALUE.toLong()) " + resFqn + ".Ok(this.toInt()) else " + resFqn + ".Err(\"overflow\")");
+				bbKt.push("fun Long.toI32Checked(): " + resFqn + "<Int, String> = if (this >= Int.MIN_VALUE.toLong() && this <= Int.MAX_VALUE.toLong()) " + resFqn + ".Ok(this.toInt()) else " + resFqn + ".Err(\"overflow\")");
 				if (!hasRootArithErr) {
 					bbKt.push("fun Long.checkedAdd(other: Long): " + resFqn + "<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
 					bbKt.push("fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
 				}
-				bbKt.push("class ByteReader(private val data: BytesView, private var pos: Int = 0) {");
-				bbKt.push("    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v); fun fromBytes(b: Bytes): ByteReader = ByteReader(b) }");
-				bbKt.push("    fun bytes(n: Int): " + resFqn + "<Bytes, ReadError> { if (pos + n > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return " + resFqn + ".Ok(out) }");
-				bbKt.push("    fun u8(): " + resFqn + "<Byte, ReadError> { if (pos + 1 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 1)); val v = data[pos]; pos += 1; return " + resFqn + ".Ok(v) }");
-				bbKt.push("    fun u16le(): " + resFqn + "<Short, ReadError> { if (pos + 2 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toShort(); pos += 2; return " + resFqn + ".Ok(v) }");
-				bbKt.push("    fun u32le(): " + resFqn + "<Int, ReadError> { if (pos + 4 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24); pos += 4; return " + resFqn + ".Ok(v) }");
-				bbKt.push("    fun f32le(): " + resFqn + "<Double, ReadError> = when (val r = u32le()) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(java.lang.Float.intBitsToFloat(r.value).toDouble()); is " + resFqn + ".Err -> r }");
-				bbKt.push("    fun f64le(): " + resFqn + "<Double, ReadError> { if (pos + 8 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFF) or ((data[pos + 1].toLong() and 0xFF) shl 8) or ((data[pos + 2].toLong() and 0xFF) shl 16) or ((data[pos + 3].toLong() and 0xFF) shl 24); val hi = (data[pos + 4].toLong() and 0xFF) or ((data[pos + 5].toLong() and 0xFF) shl 8) or ((data[pos + 6].toLong() and 0xFF) shl 16) or ((data[pos + 7].toLong() and 0xFF) shl 24); pos += 8; return " + resFqn + ".Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }");
-				bbKt.push("    fun utf8(n: Int): " + resFqn + "<String, ReadError> { if (pos + n > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val s = String(data, pos, n, Charsets.UTF_8); pos += n; return " + resFqn + ".Ok(s) }");
-				bbKt.push("}");
-				bbKt.push("fun ByteArray.u32leAt(at: Int): " + resFqn + "<Int, ReadError> { if (at < 0 || at + 4 > this.size) return " + resFqn + ".Err(ReadError.Truncated(at, 4)); return " + resFqn + ".Ok((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)) }");
-				bbKt.push("fun Int.toI32Checked(): " + resFqn + "<Int, String> = if (this >= 0) " + resFqn + ".Ok(this) else " + resFqn + ".Err(\"overflow\")");
+				for (brLine in buildByteReaderKt(resFqn)) bbKt.push(brLine);
+				bbKt.push("fun Int.toI32Checked(): " + resFqn + "<Int, String> = " + resFqn + ".Ok(this)");
 				if (!hasRootArithErr) {
-					bbKt.push("fun Int.checkedAdd(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() + other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }");
-					bbKt.push("fun Int.checkedSub(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() - other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }");
-					bbKt.push("fun Int.checkedMul(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() * other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }");
-					bbKt.push("fun Int.checkedDiv(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else if (this == Int.MIN_VALUE && other == -1) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(this / other)");
-					bbKt.push("fun Int.checkedMod(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else " + resFqn + ".Ok(this % other)");
-					bbKt.push("fun Int.checkedRem(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else " + resFqn + ".Ok(this % other)");
-					bbKt.push("fun Int.checkedNeg(): " + resFqn + "<Int, ArithErr> = if (this == Int.MIN_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(-this)");
+					for (al in buildIntCheckedArithKt(resFqn)) bbKt.push(al);
 				}
 				bbKt.push("fun <T : Any, E> T?.okOr(err: E): " + resFqn + "<T, E> = if (this != null) " + resFqn + ".Ok(this) else " + resFqn + ".Err(err)");
 				bbKt.push("fun <T, E> Option<T>.okOr(err: E): " + resFqn + "<T, E> = when (this) { is Option.Some -> " + resFqn + ".Ok(this.value); is Option.None -> " + resFqn + ".Err(err) }");
@@ -854,24 +839,14 @@ class KotlinCompiler {
 			}
 			sink.write("BeepBuiltins.kt", bbKt.join("\n") + "\n");
 			if (hasRootArithErr && state.isShimUsed("std.Result")) {
-				sink.write("BeepArithExt.kt", [
-					HEADER,
-					"",
-					"import beep.builtins.*",
-					"",
-					"fun Int.checkedAdd(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() + other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }",
-					"fun Int.checkedSub(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() - other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }",
-					"fun Int.checkedMul(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() * other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }",
-					"fun Int.checkedDiv(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else if (this == Int.MIN_VALUE && other == -1) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(this / other)",
-					"fun Int.checkedMod(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else " + resFqn + ".Ok(this % other)",
-					"fun Int.checkedRem(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else " + resFqn + ".Ok(this % other)",
-					"fun Int.checkedNeg(): " + resFqn + "<Int, ArithErr> = if (this == Int.MIN_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(-this)",
-					"fun Long.checkedAdd(other: Long): " + resFqn + "<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }",
-					"fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }",
-					"fun Decimal128.checkedAdd(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = plus(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }",
-					"fun Decimal128.checkedSub(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = minus(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }",
-					"fun Decimal128.checkedMul(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = times(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }"
-				].join("\n") + "\n");
+				var arithExt:Array<String> = [HEADER, "", "import beep.builtins.*", ""];
+				for (al in buildIntCheckedArithKt(resFqn)) arithExt.push(al);
+				arithExt.push("fun Long.checkedAdd(other: Long): " + resFqn + "<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
+				arithExt.push("fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
+				arithExt.push("fun Decimal128.checkedAdd(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = plus(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
+				arithExt.push("fun Decimal128.checkedSub(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = minus(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
+				arithExt.push("fun Decimal128.checkedMul(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = times(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
+				sink.write("BeepArithExt.kt", arithExt.join("\n") + "\n");
 			}
 			if (hasRootOption) {
 				sink.write("BeepOptionExt.kt", [
@@ -880,27 +855,13 @@ class KotlinCompiler {
 					"import beep.builtins.*",
 					"",
 					"@Suppress(\"UNCHECKED_CAST\")",
-					"fun <E> EnumRecord.Companion.fromName(name: String, typeName: String? = null): Option<E> { val pool = if (typeName != null) (enumRegistry[typeName] ?: emptyList()) else enumRegistry.values.flatten(); val low = name.lowercase(); for (c in pool) { val k = c?.toString() ?: \"\"; if (k == name || k.lowercase() == low) return Option.Some(c as E) }; return Option.None }"
+					"fun <E> EnumRecord.Companion.fromName(name: String, typeName: String? = null): Option<E> { val pool = if (typeName != null) (enumRegistry[typeName] ?: enumRegistry.entries.firstOrNull { it.key.endsWith(\".\" + typeName) }?.value ?: emptyList()) else enumRegistry.values.flatten(); val low = name.lowercase(); for (c in pool) { val k = c?.toString() ?: \"\"; if (k == name || k.lowercase() == low) return Option.Some(c as E) }; return Option.None }"
 				].join("\n") + "\n");
 			}
 			if (hasRootReadError && state.isShimUsed("std.Result")) {
-				sink.write("BeepReadExt.kt", [
-					HEADER,
-					"",
-					"import beep.builtins.*",
-					"",
-					"class ByteReader(private val data: BytesView, private var pos: Int = 0) {",
-					"    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v); fun fromBytes(b: Bytes): ByteReader = ByteReader(b) }",
-					"    fun bytes(n: Int): " + resFqn + "<Bytes, ReadError> { if (pos + n > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return " + resFqn + ".Ok(out) }",
-					"    fun u8(): " + resFqn + "<Byte, ReadError> { if (pos + 1 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 1)); val v = data[pos]; pos += 1; return " + resFqn + ".Ok(v) }",
-					"    fun u16le(): " + resFqn + "<Short, ReadError> { if (pos + 2 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toShort(); pos += 2; return " + resFqn + ".Ok(v) }",
-					"    fun u32le(): " + resFqn + "<Int, ReadError> { if (pos + 4 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24); pos += 4; return " + resFqn + ".Ok(v) }",
-					"    fun f32le(): " + resFqn + "<Double, ReadError> = when (val r = u32le()) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(java.lang.Float.intBitsToFloat(r.value).toDouble()); is " + resFqn + ".Err -> r }",
-					"    fun f64le(): " + resFqn + "<Double, ReadError> { if (pos + 8 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFF) or ((data[pos + 1].toLong() and 0xFF) shl 8) or ((data[pos + 2].toLong() and 0xFF) shl 16) or ((data[pos + 3].toLong() and 0xFF) shl 24); val hi = (data[pos + 4].toLong() and 0xFF) or ((data[pos + 5].toLong() and 0xFF) shl 8) or ((data[pos + 6].toLong() and 0xFF) shl 16) or ((data[pos + 7].toLong() and 0xFF) shl 24); pos += 8; return " + resFqn + ".Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }",
-					"    fun utf8(n: Int): " + resFqn + "<String, ReadError> { if (pos + n > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val s = String(data, pos, n, Charsets.UTF_8); pos += n; return " + resFqn + ".Ok(s) }",
-					"}",
-					"fun ByteArray.u32leAt(at: Int): " + resFqn + "<Int, ReadError> { if (at < 0 || at + 4 > this.size) return " + resFqn + ".Err(ReadError.Truncated(at, 4)); return " + resFqn + ".Ok((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)) }"
-				].join("\n") + "\n");
+				var readExt:Array<String> = [HEADER, "", "import beep.builtins.*", ""];
+				for (brLine in buildByteReaderKt(resFqn)) readExt.push(brLine);
+				sink.write("BeepReadExt.kt", readExt.join("\n") + "\n");
 			}
 			if (hasRootJsonError && state.isShimUsed("std.Result")) {
 				var msgBranches:Array<String> = [];
@@ -916,17 +877,6 @@ class KotlinCompiler {
 				var msgWhen = msgBranches.length > 0
 					? msgBranches.join("; ")
 					: "is JsonError.InvalidJson -> this.message; is JsonError.TypeMismatch -> this.message; is JsonError.DepthExceeded -> \"depth exceeded\"";
-				sink.write("BeepJsonExt.kt", [
-					HEADER,
-					"",
-					"import beep.builtins.*",
-					"",
-					buildParseJsonStrictKt("JsonError.InvalidJson", resFqn),
-					"@Suppress(\"UNCHECKED_CAST\")",
-					"fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }",
-					"val JsonError.message: String get() = when (this) { " + msgWhen + " }",
-					"fun JsonError.message(): String = this.message"
-				].join("\n") + "\n");
 				var hasPackagedJsonCaller = false;
 				for (sf in sink.files) {
 					if (sf.content != null && StringTools.endsWith(sf.path, ".kt") && sf.path.indexOf("/") >= 0 && sf.content.indexOf("EnumRecord.parseJsonStrict") >= 0) {
@@ -940,9 +890,27 @@ class KotlinCompiler {
 						"",
 						"package beep.builtins",
 						"",
-						buildParseJsonStrictKt("JsonError.InvalidJson", resFqn),
-						"@Suppress(\"UNCHECKED_CAST\")",
-						"fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, JsonError> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, JsonError> }; return " + resFqn + ".Err(JsonError.TypeMismatch(\"schema decoder not registered\")) }"
+						buildParseJsonStrictKt("beep.builtins.JsonError.InvalidJson", resFqn, "beep.builtins.JsonError"),
+						buildDecodeAsKt(resFqn, "beep.builtins.JsonError")
+					].join("\n") + "\n");
+					sink.write("BeepJsonExt.kt", [
+						HEADER,
+						"",
+						"import beep.builtins.*",
+						"",
+						"val JsonError.message: String get() = when (this) { " + msgWhen + " }",
+						"fun JsonError.message(): String = this.message"
+					].join("\n") + "\n");
+				} else {
+					sink.write("BeepJsonExt.kt", [
+						HEADER,
+						"",
+						"import beep.builtins.*",
+						"",
+						buildParseJsonStrictKt("beep.builtins.JsonError.InvalidJson", resFqn, "beep.builtins.JsonError"),
+						buildDecodeAsKt(resFqn, "beep.builtins.JsonError"),
+						"val JsonError.message: String get() = when (this) { " + msgWhen + " }",
+						"fun JsonError.message(): String = this.message"
 					].join("\n") + "\n");
 				}
 			}
@@ -1991,9 +1959,40 @@ class KotlinCompiler {
 			a = a + 1;
 		}
 	}
-	static function buildParseJsonStrictKt(errCtor:String, resFqn:String):String {
-		var body = StringTools.replace("fun EnumRecord.Companion.parseJsonStrict(raw: String, maxDepth: Int): boring.runtime.BoringResult<String, JsonError> { val n = raw.length; var i = 0; fun ws() { while (i < n && (raw[i] == ' ' || raw[i] == '\\t' || raw[i] == '\\n' || raw[i] == '\\r')) { i++ } }; fun isHex(c: Char): Boolean { return c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' }; fun parseStr(): String? { if (i >= n || raw[i] != '\"') return \"expected quote\"; i++; while (i < n) { val c = raw[i++]; if (c == '\"') return null; if (c.code < 32) return \"unescaped control character\"; if (c == '\\\\') { if (i >= n) return \"unterminated escape\"; val e = raw[i++]; if (e == '\"' || e == '\\\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') continue; if (e == 'u') { if (i + 4 > n) return \"incomplete unicode escape\"; for (k in 0 until 4) { if (!isHex(raw[i + k])) return \"invalid unicode escape\" }; i += 4; continue }; return \"invalid escape\" } }; return \"unterminated string\" }; fun parseNum(): String? { if (i < n && raw[i] == '-') i++; if (i >= n) return \"invalid number\"; if (raw[i] == '0') { i++ } else if (raw[i] in '1'..'9') { while (i < n && raw[i] in '0'..'9') i++ } else return \"invalid number\"; if (i < n && raw[i] == '.') { i++; if (i >= n || raw[i] !in '0'..'9') return \"invalid fraction\"; while (i < n && raw[i] in '0'..'9') i++ }; if (i < n && (raw[i] == 'e' || raw[i] == 'E')) { i++; if (i < n && (raw[i] == '+' || raw[i] == '-')) i++; if (i >= n || raw[i] !in '0'..'9') return \"invalid exponent\"; while (i < n && raw[i] in '0'..'9') i++ }; return null }; fun parseVal(depth: Int): JsonError? { ws(); if (i >= n) return JsonError.InvalidJson(\"unexpected end of input\"); val ch = raw[i]; if (ch == '{') { if (depth >= maxDepth) return JsonError.DepthExceeded; i++; ws(); if (i < n && raw[i] == '}') { i++; return null }; while (true) { ws(); val ke = parseStr(); if (ke != null) return JsonError.InvalidJson(ke); ws(); if (i >= n || raw[i] != ':') return JsonError.InvalidJson(\"expected colon\"); i++; val ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return JsonError.InvalidJson(\"unterminated object\"); val sep = raw[i]; if (sep == ',') { i++; continue }; if (sep == '}') { i++; return null }; return JsonError.InvalidJson(\"expected ',' or '}'\") } }; if (ch == '[') { if (depth >= maxDepth) return JsonError.DepthExceeded; i++; ws(); if (i < n && raw[i] == ']') { i++; return null }; while (true) { val ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return JsonError.InvalidJson(\"unterminated array\"); val sep = raw[i]; if (sep == ',') { i++; continue }; if (sep == ']') { i++; return null }; return JsonError.InvalidJson(\"expected ',' or ']'\") } }; if (ch == '\"') { val se = parseStr(); return if (se == null) null else JsonError.InvalidJson(se) }; if (ch == '-' || ch in '0'..'9') { val ne = parseNum(); return if (ne == null) null else JsonError.InvalidJson(ne) }; if (raw.startsWith(\"true\", i)) { i += 4; return null }; if (raw.startsWith(\"false\", i)) { i += 5; return null }; if (raw.startsWith(\"null\", i)) { i += 4; return null }; return JsonError.InvalidJson(\"unexpected token\") }; val err = parseVal(0); if (err != null) return boring.runtime.BoringResult.Err(err); ws(); if (i != n) return boring.runtime.BoringResult.Err(JsonError.InvalidJson(\"trailing characters\")); return boring.runtime.BoringResult.Ok(raw) }", "JsonError.InvalidJson", errCtor);
-		return StringTools.replace(body, "boring.runtime.BoringResult", resFqn);
+	static function buildByteReaderKt(resFqn:String):Array<String> {
+		return [
+			"class ByteReader(private val data: BytesView, private var pos: Int = 0) {",
+			"    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v); fun fromBytes(b: Bytes): ByteReader = ByteReader(b) }",
+			"    fun bytes(n: Int): " + resFqn + "<Bytes, ReadError> { if (n < 0 || n > data.size - pos) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return " + resFqn + ".Ok(out) }",
+			"    fun u8(): " + resFqn + "<Int, ReadError> { if (pos + 1 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 1)); val v = data[pos].toInt() and 0xFF; pos += 1; return " + resFqn + ".Ok(v) }",
+			"    fun u16le(): " + resFqn + "<Int, ReadError> { if (pos + 2 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 2)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8); pos += 2; return " + resFqn + ".Ok(v) }",
+			"    fun u32le(): " + resFqn + "<Long, ReadError> { if (pos + 4 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toLong() and 0xFFL) or ((data[pos + 1].toLong() and 0xFFL) shl 8) or ((data[pos + 2].toLong() and 0xFFL) shl 16) or ((data[pos + 3].toLong() and 0xFFL) shl 24); pos += 4; return " + resFqn + ".Ok(v) }",
+			"    fun f32le(): " + resFqn + "<Double, ReadError> = when (val r = u32le()) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(java.lang.Float.intBitsToFloat(r.value.toInt()).toDouble()); is " + resFqn + ".Err -> r }",
+			"    fun f64le(): " + resFqn + "<Double, ReadError> { if (pos + 8 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFFL) or ((data[pos + 1].toLong() and 0xFFL) shl 8) or ((data[pos + 2].toLong() and 0xFFL) shl 16) or ((data[pos + 3].toLong() and 0xFFL) shl 24); val hi = (data[pos + 4].toLong() and 0xFFL) or ((data[pos + 5].toLong() and 0xFFL) shl 8) or ((data[pos + 6].toLong() and 0xFFL) shl 16) or ((data[pos + 7].toLong() and 0xFFL) shl 24); pos += 8; return " + resFqn + ".Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }",
+			"    fun utf8(n: Int): " + resFqn + "<String, ReadError> { if (n < 0 || n > data.size - pos) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT); val s = try { decoder.decode(java.nio.ByteBuffer.wrap(data, pos, n)).toString() } catch (_: java.nio.charset.CharacterCodingException) { return " + resFqn + ".Err(ReadError.BadUtf8(pos)) }; pos += n; return " + resFqn + ".Ok(s) }",
+			"}",
+			"fun ByteArray.u32leAt(at: Int): " + resFqn + "<Long, ReadError> { if (at < 0 || at > this.size - 4) return " + resFqn + ".Err(ReadError.Truncated(at, 4)); return " + resFqn + ".Ok((this[at].toLong() and 0xFFL) or ((this[at + 1].toLong() and 0xFFL) shl 8) or ((this[at + 2].toLong() and 0xFFL) shl 16) or ((this[at + 3].toLong() and 0xFFL) shl 24)) }"
+		];
+	}
+
+	static function buildIntCheckedArithKt(resFqn:String):Array<String> {
+		return [
+			"fun Int.checkedAdd(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() + other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }",
+			"fun Int.checkedSub(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() - other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }",
+			"fun Int.checkedMul(other: Int): " + resFqn + "<Int, ArithErr> { val r = this.toLong() * other.toLong(); return if (r < Int.MIN_VALUE || r > Int.MAX_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r.toInt()) }",
+			"fun Int.checkedDiv(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else if (this == Int.MIN_VALUE && other == -1) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(this / other)",
+			"fun Int.checkedMod(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else " + resFqn + ".Ok(Math.floorMod(this, other))",
+			"fun Int.checkedRem(other: Int): " + resFqn + "<Int, ArithErr> = if (other == 0) " + resFqn + ".Err(ArithErr.DivByZero) else " + resFqn + ".Ok(this % other)",
+			"fun Int.checkedNeg(): " + resFqn + "<Int, ArithErr> = if (this == Int.MIN_VALUE) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(-this)"
+		];
+	}
+
+	static function buildDecodeAsKt(resFqn:String, jsonErrType:String):String {
+		return "@Suppress(\"UNCHECKED_CAST\") fun <T> EnumRecord.Companion.decodeAs(doc: String, typeName: String? = null): " + resFqn + "<T, " + jsonErrType + "> { val p = parseJsonStrict(doc, 64); if (p is " + resFqn + ".Err) return " + resFqn + ".Err(p.error); val dec = if (typeName != null) decoderRegistry[typeName] else null; if (dec != null) { return dec(doc) as " + resFqn + "<T, " + jsonErrType + "> }; return " + resFqn + ".Err(" + jsonErrType + ".TypeMismatch(\"schema decoder not registered\")) }";
+	}
+
+	static function buildParseJsonStrictKt(errCtor:String, resFqn:String, jsonErrType:String):String {
+		return "fun EnumRecord.Companion.parseJsonStrict(raw: String, maxDepth: Int): " + resFqn + "<String, " + jsonErrType + "> { val n = raw.length; var i = 0; fun ws() { while (i < n && (raw[i] == ' ' || raw[i] == '\\t' || raw[i] == '\\n' || raw[i] == '\\r')) { i++ } }; fun isHex(c: Char): Boolean { return c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' }; fun parseStr(): String? { if (i >= n || raw[i] != '\"') return \"expected quote\"; i++; while (i < n) { val c = raw[i++]; if (c == '\"') return null; if (c.code < 32) return \"unescaped control character\"; if (c == '\\\\') { if (i >= n) return \"unterminated escape\"; val e = raw[i++]; if (e == '\"' || e == '\\\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') continue; if (e == 'u') { if (i + 4 > n) return \"incomplete unicode escape\"; for (k in 0 until 4) { if (!isHex(raw[i + k])) return \"invalid unicode escape\" }; i += 4; continue }; return \"invalid escape\" } }; return \"unterminated string\" }; fun parseNum(): String? { if (i < n && raw[i] == '-') i++; if (i >= n) return \"invalid number\"; if (raw[i] == '0') { i++ } else if (raw[i] in '1'..'9') { while (i < n && raw[i] in '0'..'9') i++ } else return \"invalid number\"; if (i < n && raw[i] == '.') { i++; if (i >= n || raw[i] !in '0'..'9') return \"invalid fraction\"; while (i < n && raw[i] in '0'..'9') i++ }; if (i < n && (raw[i] == 'e' || raw[i] == 'E')) { i++; if (i < n && (raw[i] == '+' || raw[i] == '-')) i++; if (i >= n || raw[i] !in '0'..'9') return \"invalid exponent\"; while (i < n && raw[i] in '0'..'9') i++ }; return null }; fun parseVal(depth: Int): " + jsonErrType + "? { ws(); if (i >= n) return " + errCtor + "(\"unexpected end of input\"); val ch = raw[i]; if (ch == '{') { if (depth >= maxDepth) return " + jsonErrType + ".DepthExceeded; i++; ws(); if (i < n && raw[i] == '}') { i++; return null }; while (true) { ws(); val ke = parseStr(); if (ke != null) return " + errCtor + "(ke); ws(); if (i >= n || raw[i] != ':') return " + errCtor + "(\"expected colon\"); i++; val ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return " + errCtor + "(\"unterminated object\"); val sep = raw[i]; if (sep == ',') { i++; continue }; if (sep == '}') { i++; return null }; return " + errCtor + "(\"expected ',' or '}'\") } }; if (ch == '[') { if (depth >= maxDepth) return " + jsonErrType + ".DepthExceeded; i++; ws(); if (i < n && raw[i] == ']') { i++; return null }; while (true) { val ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return " + errCtor + "(\"unterminated array\"); val sep = raw[i]; if (sep == ',') { i++; continue }; if (sep == ']') { i++; return null }; return " + errCtor + "(\"expected ',' or ']'\") } }; if (ch == '\"') { val se = parseStr(); return if (se == null) null else " + errCtor + "(se) }; if (ch == '-' || ch in '0'..'9') { val ne = parseNum(); return if (ne == null) null else " + errCtor + "(ne) }; if (raw.startsWith(\"true\", i)) { i += 4; return null }; if (raw.startsWith(\"false\", i)) { i += 5; return null }; if (raw.startsWith(\"null\", i)) { i += 4; return null }; return " + errCtor + "(\"unexpected token\") }; val err = parseVal(0); if (err != null) return " + resFqn + ".Err(err); ws(); if (i != n) return " + resFqn + ".Err(" + errCtor + "(\"trailing characters\")); return " + resFqn + ".Ok(raw) }";
 	}
 
 }

@@ -3713,6 +3713,79 @@ class KotlinLowerControlAndDecl {
 		return {kind: nextKind, ty: expr.ty, span: expr.span};
 	}
 
+	static function extractNominalTargetName(ty:TType<KotlinTyExt>):Null<String> {
+		var base = unwrapNullableValueType(ty);
+		return switch (base) {
+			case TTyNamed(_, shortName, args) if (args.length == 0
+				&& shortName.length > 0
+				&& !StringTools.startsWith(shortName, "AnonStruct_")
+				&& shortName != "String"
+				&& shortName != "Any"
+				&& shortName != "Object"
+				&& shortName != "Dynamic"
+				&& shortName != "Int"
+				&& shortName != "Long"
+				&& shortName != "Float"
+				&& shortName != "Double"
+				&& shortName != "Boolean"
+				&& shortName != "Byte"
+				&& shortName != "Short"
+				&& shortName != "Char"
+				&& shortName != "Unit"
+				&& shortName != "Void"
+			): shortName;
+			case _: null;
+		};
+	}
+
+	static function rewriteAnonStructToTarget(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetName:String
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (expr.kind) {
+			case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
+				CoreAst.mkExpr(ERecordLit(targetName, rfields), expr.ty, expr.span);
+			case ECond(c, t, e):
+				var nt = rewriteAnonStructToTarget(t, targetName);
+				var ne = rewriteAnonStructToTarget(e, targetName);
+				(nt != t || ne != e) ? CoreAst.mkExpr(ECond(c, nt, ne), expr.ty, expr.span) : expr;
+			case _:
+				expr;
+		};
+	}
+
+	static function rewriteAnonStructForTargetType(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetTy:TType<KotlinTyExt>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var base = unwrapNullableValueType(targetTy);
+		switch (base) {
+			case TTyNamed(_, sn, args) if ((sn == "BoringResult" || sn == "Result") && args.length == 2):
+				switch (expr.kind) {
+					case ECall(target, callArgs) if (callArgs.length == 1):
+						var ctorKind:Null<String> = switch (target) {
+							case TCTStaticMethod(tn, m) if ((tn == "BoringResult" || tn == "Result") && (m == "Ok" || m == "Err")): m;
+							case TCTFreeFunc(fn, _) if (fn == "BoringResult.Ok" || fn == "Ok"): "Ok";
+							case TCTFreeFunc(fn, _) if (fn == "BoringResult.Err" || fn == "Err"): "Err";
+							case _: null;
+						};
+						var branchTy = ctorKind == "Ok" ? args[0] : (ctorKind == "Err" ? args[1] : null);
+						var branchTarget = branchTy != null ? extractNominalTargetName(branchTy) : null;
+						if (branchTarget != null) {
+							var nextArg = rewriteAnonStructToTarget(callArgs[0], branchTarget);
+							if (nextArg != callArgs[0]) {
+								return CoreAst.mkExpr(ECall(target, [nextArg]), expr.ty, expr.span);
+							}
+						}
+					case _:
+				}
+				return expr;
+			case _:
+				var targetName = extractNominalTargetName(base);
+				return targetName != null ? rewriteAnonStructToTarget(expr, targetName) : expr;
+		}
+	}
+
 	static function rewriteValueClassStmt(
 		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		retTy:Null<TType<KotlinTyExt>>,
@@ -3727,13 +3800,20 @@ class KotlinLowerControlAndDecl {
 			case SReturn(val, sp):
 				if (val == null) stmt else {
 					var rv = rewriteValueClassExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
-					if (retTy != null) rv = wrapIfValueClassMismatch(rv, retTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					if (retTy != null) {
+						rv = rewriteAnonStructForTargetType(rv, retTy);
+						rv = wrapIfValueClassMismatch(rv, retTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					}
 					SReturn(rv, sp);
 				}
 			case SLocal(name, ty, mut, init, sp):
 				var nextInit = if (init == null) null else {
 					var ri = rewriteValueClassExpr(init, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
-					if (ty != null) ri = wrapIfValueClassMismatch(ri, ty, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					if (ty != null) {
+						var targetName = extractNominalTargetName(ty);
+						if (targetName != null) ri = rewriteAnonStructToTarget(ri, targetName);
+						ri = wrapIfValueClassMismatch(ri, ty, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+					}
 					ri;
 				};
 				if (ty != null) varTypes.set(name, ty);
@@ -3742,7 +3822,13 @@ class KotlinLowerControlAndDecl {
 				var rl = rewriteValueClassExpr(lhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
 				var rr = rewriteValueClassExpr(rhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
 				var lhsTy = exprActualType(rl, varTypes, staticFieldTypes, callRetTypes);
-				if (lhsTy != null) rr = wrapIfValueClassMismatch(rr, lhsTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+				if (lhsTy != null) {
+					if (op == null) {
+						var targetName = extractNominalTargetName(lhsTy);
+						if (targetName != null) rr = rewriteAnonStructToTarget(rr, targetName);
+					}
+					rr = wrapIfValueClassMismatch(rr, lhsTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+				}
 				SAssign(rl, op, rr, sp);
 			case SExpr(e, sp):
 				SExpr(rewriteValueClassExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), sp);

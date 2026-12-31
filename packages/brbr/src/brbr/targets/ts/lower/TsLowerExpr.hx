@@ -224,6 +224,13 @@ class TsLowerExpr {
 						case _:
 					}
 				}
+				if (isStatic && view != null) {
+					switch (target.kind) {
+						case ETypeExpr(modName) if (view.getModuleDataTable(modName, fieldName) != null):
+							return CoreAst.mkExpr(EIdent(fieldName), lowerType(expr.ty), expr.span);
+						case _:
+					}
+				}
 				lowerField(target, fieldName, isStatic, expr.ty, expr.span, lowerExpr, lowerType, ownership, view);
 			case EArray(target, index):
 				lowerArray(target, index, expr.ty, expr.span, lowerExpr, lowerType);

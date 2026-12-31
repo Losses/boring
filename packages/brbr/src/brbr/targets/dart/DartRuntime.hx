@@ -987,6 +987,7 @@ class Test {
 
 abstract interface class BoringComparable {
   int boringCompareTo(Object? other);
+  Object? boringGetField(String name);
 }
 
 int boringValueCompare(Object? a, Object? b) {

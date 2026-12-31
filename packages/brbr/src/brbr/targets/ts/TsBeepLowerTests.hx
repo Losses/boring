@@ -493,8 +493,8 @@ class TsBeepLowerTests {
 			[mkVar(111, "n", TInt(32))],
 			TInt(32),
 			mkExpr(EBlock([
-				mkExpr(EVar(mvVar, mkExpr(ECall(mkExpr(ELocal(mkVar(112, "move_local", TVoid)), TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32))), [mkExpr(ELocal(mkVar(111, "n", TInt(32))), TInt(32))]), TInt(32))), TVoid),
-				mkExpr(ECall(mkExpr(ELocal(mkVar(113, "drop_local", TVoid)), TFn([{name: "x", ty: TInt(32), isOptional: false}], TVoid)), [mkExpr(ELocal(mvVar), TInt(32))]), TVoid),
+				mkExpr(EVar(mvVar, mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("beep.Core"), TTypeRef(TClass("beep.Core", []))), "move_local", true), TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32))), [mkExpr(ELocal(mkVar(111, "n", TInt(32))), TInt(32))]), TInt(32))), TVoid),
+				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("beep.Core"), TTypeRef(TClass("beep.Core", []))), "drop_local", true), TFn([{name: "x", ty: TInt(32), isOptional: false}], TVoid)), [mkExpr(ELocal(mvVar), TInt(32))]), TVoid),
 				mkExpr(EReturn(mkExpr(ELocal(mvVar), TInt(32))), TVoid)
 			]), TVoid)
 		);
@@ -780,6 +780,6 @@ class TsBeepLowerTests {
 	}
 
 	static function EIdent_workaround_dataTable(name:String):IrExprKind {
-		return ELocal(mkVar(900, name, TClass("Array", [TInt(32)])));
+		return EField(mkExpr(ETypeExpr("beep.Core"), TTypeRef(TClass("beep.Core", []))), name, true);
 	}
 }

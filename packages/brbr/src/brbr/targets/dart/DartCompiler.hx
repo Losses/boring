@@ -370,7 +370,7 @@ class DartCompiler {
 					"}",
 					"typedef Bytes = List<int>;",
 					"typedef BytesView = List<int>;",
-					"class Buffer { final List<int> data; const Buffer([this.data = const <int>[]]); int get length => data.length; static ByteWriter writer([int cap = 64]) => ByteWriter(); static Bytes fromUtf8(String s) => s.codeUnits.map((c) => c & 0xFF).toList(); }",
+					"class Buffer { final List<int> data; const Buffer([this.data = const <int>[]]); int get length => data.length; static ByteWriter writer([int cap = 64]) => ByteWriter(); static Bytes fromUtf8(String s) => utf8.encode(s); }",
 					"class ByteWriter {",
 					"  final List<int> _buf = <int>[];",
 					"  void bytes(Bytes b) => _buf.addAll(b);",
@@ -379,41 +379,54 @@ class DartCompiler {
 					"  void u32le(int v) { _buf.add(v & 0xFF); _buf.add((v >> 8) & 0xFF); _buf.add((v >> 16) & 0xFF); _buf.add((v >> 24) & 0xFF); }",
 					"  void f32le(double v) { final bd = ByteData(4)..setFloat32(0, v, Endian.little); for (var i = 0; i < 4; i++) { _buf.add(bd.getUint8(i)); } }",
 					"  void f64le(double v) { final bd = ByteData(8)..setFloat64(0, v, Endian.little); for (var i = 0; i < 8; i++) { _buf.add(bd.getUint8(i)); } }",
-					"  void utf8(String s) => _buf.addAll(s.codeUnits.map((c) => c & 0xFF));",
+					"  void utf8(String s) => _buf.addAll(utf8.encode(s));",
 					"  BytesView writtenView() => List<int>.from(_buf);",
 					"  Buffer finish() => Buffer(List<int>.from(_buf));",
 					"}",
-					"extension BeepIntExt on int { runtime.BoringResult<int, String> toI32Checked() => this >= 0 && this <= 0x7FFFFFFF ? runtime.BoringOk(this) : runtime.BoringErr('overflow'); }",
-					"extension BeepStringBytesExt on String { int utf8ByteLength() => codeUnits.length; int utf16ToCodePointOffset(Utf16Offset at) => at.value.clamp(0, runes.length); CodePoint? codePointAtOrNull(int cpOffset) { final rs = runes.toList(); return cpOffset >= 0 && cpOffset < rs.length ? CodePoint(rs[cpOffset]) : null; } }",
+					"extension BeepIntExt on int { runtime.BoringResult<int, String> toI32Checked() => this >= -2147483648 && this <= 2147483647 ? runtime.BoringOk(this) : runtime.BoringErr('overflow'); }",
+					"extension BeepStringBytesExt on String { int utf8ByteLength() => utf8.encode(this).length; int utf16ToCodePointOffset(Utf16Offset at) => substring(0, at.value.clamp(0, length)).runes.length; CodePoint? codePointAtOrNull(int cpOffset) { if (cpOffset < 0) return null; var idx = 0; for (final r in runes) { if (idx == cpOffset) return CodePoint(r); idx++; } return null; } }",
 					"class CodePoint { final int value; const CodePoint(this.value); static CodePoint? tryFrom(int raw) => raw >= 0 && raw <= 0x10FFFF ? CodePoint(raw) : null; @override bool operator ==(Object other) => other is CodePoint && other.value == value; @override int get hashCode => value.hashCode; }",
 					"class Utf16Offset { final int value; const Utf16Offset(this.value); @override bool operator ==(Object other) => other is Utf16Offset && other.value == value; @override int get hashCode => value.hashCode; }",
 					"typedef BeepEnum = Object;",
 					buildEnumRecordDart(body.indexOf("sealed class JsonError") >= 0),
 					"class Record {}",
 					"typedef Union = Object?;",
-					"class Html { final String raw; const Html([this.raw = '']); static Html option(String v, String l) => Html('<option value=\"$v\">$l</option>'); static Html select(Object? c, [Object? a, Object? b, Object? d]) { final hasPh = a is String && b is List; final ph = hasPh ? ' placeholder=\"$a\"' : ''; final List<dynamic> opts = hasPh ? b : (a is List ? a : const <dynamic>[]); final inner = opts.map((o) => o is Html ? o.raw : o.toString()).join(''); return Html('<select value=\"${c ?? ''}\"$ph>$inner</select>'); } @override String toString() => raw; }",
+					"class Html { final String raw; const Html([this.raw = '']); static String _esc(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\"', '&quot;').replaceAll(\"'\", '&#39;'); static Html option(String v, String l) => Html('<option value=\"${_esc(v)}\">${_esc(l)}</option>'); static Html select(Object? c, [Object? a, Object? b, Object? d]) { final hasPh = a is String && b is List; final ph = hasPh ? ' placeholder=\"${_esc(a)}\"' : ''; final opts = hasPh ? b : (a is List ? a : const <Object?>[]); final inner = opts.map((o) => o is Html ? o.raw : _esc(o?.toString() ?? '')).join(''); return Html('<select value=\"${_esc(c?.toString() ?? '')}\"$ph>$inner</select>'); } @override String toString() => raw; }",
 					"class IntOps { static int from(Object? v) => v is int ? v : 0; static int? tryFrom(Object? v) => v is int && v >= 0 ? v : null; static int? parse(String s) => int.tryParse(s); }",
 					"class Int64Ops { static fixnum.Int64 from(Object? v) => v is fixnum.Int64 ? v : (v is int ? fixnum.Int64(v) : fixnum.Int64.ZERO); static fixnum.Int64? tryFrom(Object? v) { final x = from(v); return x >= fixnum.Int64.ZERO ? x : null; } static fixnum.Int64? parse(String s) { final p = int.tryParse(s); return p == null ? null : fixnum.Int64(p); } }",
 					"extension BeepOptionExt<T extends Object> on T? { runtime.BoringResult<T, E> okOr<E>(E err) => this != null ? runtime.BoringOk(this as T) : runtime.BoringErr(err); }",
 					"extension BeepResultExt<T, E> on runtime.BoringResult<T, E> { runtime.BoringResult<T, F> mapErr<F>(F Function(E) f) => switch (this) { runtime.BoringOk<T, E>(:final value) => runtime.BoringOk<T, F>(value), runtime.BoringErr<T, E>(:final error) => runtime.BoringErr<T, F>(f(error)) }; }",
-					"extension BeepStringExt on String { String toLowerAscii() => toLowerCase(); }",
+					"extension BeepStringExt on String { String toLowerAscii() { StringBuffer? buf; for (var i = 0; i < length; i++) { final c = codeUnitAt(i); if (c >= 0x41 && c <= 0x5A) { buf ??= StringBuffer(substring(0, i)); buf.writeCharCode(c + 32); } else if (buf != null) { buf.writeCharCode(c); } } return buf != null ? buf.toString() : this; } }",
 					"extension BeepSetExt<T> on Set<T> { Set<T> insert(T value) { add(value); return this; } }",
 					"extension BeepMapExt<K, V> on Map<K, V> { Map<K, V> insert(K key, V value) { this[key] = value; return this; } }",
-					"extension BeepDoubleExt on double { double toF64() => this; double toF32() => this; }",
+					"extension BeepDoubleExt on double { double toF64() => this; double toF32() => runtime.narrowF32(this); }",
 					"typedef Int32Array = List<int>;",
 					"typedef Float32Array = List<double>;",
 					"class Instant { final int ns; const Instant([this.ns = 0]); @override bool operator ==(Object other) => other is Instant && other.ns == ns; @override int get hashCode => ns.hashCode; }",
 					"class Duration { final int ns; const Duration({this.ns = 0}); @override bool operator ==(Object other) => other is Duration && other.ns == ns; @override int get hashCode => ns.hashCode; }",
 					"typedef Iso<T> = T;",
 					"extension BeepInt64CheckedExt on fixnum.Int64 {",
-					"  static final BigInt _i64Min = BigInt.parse('-9223372036854775808');",
-					"  static final BigInt _i64Max = BigInt.parse('9223372036854775807');",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) + BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(this + o); }"
-						: "  runtime.BoringResult<fixnum.Int64, Object> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) + BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr('Overflow') : runtime.BoringOk(this + o); }",
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = this + o; final ov = (o > fixnum.Int64.ZERO && r < this) || (o < fixnum.Int64.ZERO && r > this); return ov ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(r); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedAdd(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = this + o; final ov = (o > fixnum.Int64.ZERO && r < this) || (o < fixnum.Int64.ZERO && r > this); return ov ? runtime.BoringErr('Overflow') : runtime.BoringOk(r); }",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) * BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(this * o); }"
-						: "  runtime.BoringResult<fixnum.Int64, Object> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = BigInt.parse(toString()) * BigInt.parse(o.toString()); return (r < _i64Min || r > _i64Max) ? runtime.BoringErr('Overflow') : runtime.BoringOk(this * o); }",
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedSub(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = this - o; final ov = (o > fixnum.Int64.ZERO && r > this) || (o < fixnum.Int64.ZERO && r < this); return ov ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(r); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedSub(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = this - o; final ov = (o > fixnum.Int64.ZERO && r > this) || (o < fixnum.Int64.ZERO && r < this); return ov ? runtime.BoringErr('Overflow') : runtime.BoringOk(r); }",
+					body.indexOf("enum ArithErr") >= 0
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = this * o; final ov = (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) || (o == fixnum.Int64.MIN_VALUE && this == -fixnum.Int64.ONE) || (o != fixnum.Int64.ZERO && (r ~/ o) != this); return ov ? runtime.BoringErr(ArithErr.Overflow) : runtime.BoringOk(r); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedMul(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); final r = this * o; final ov = (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) || (o == fixnum.Int64.MIN_VALUE && this == -fixnum.Int64.ONE) || (o != fixnum.Int64.ZERO && (r ~/ o) != this); return ov ? runtime.BoringErr('Overflow') : runtime.BoringOk(r); }",
+					body.indexOf("enum ArithErr") >= 0
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedDiv(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); if (o == fixnum.Int64.ZERO) return runtime.BoringErr(ArithErr.DivByZero); if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringErr(ArithErr.Overflow); return runtime.BoringOk(this ~/ o); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedDiv(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); if (o == fixnum.Int64.ZERO) return runtime.BoringErr('DivByZero'); if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringErr('Overflow'); return runtime.BoringOk(this ~/ o); }",
+					body.indexOf("enum ArithErr") >= 0
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedMod(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); if (o == fixnum.Int64.ZERO) return runtime.BoringErr(ArithErr.DivByZero); if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringOk(fixnum.Int64.ZERO); final rem = remainder(o); return runtime.BoringOk(rem < fixnum.Int64.ZERO ? rem + o.abs() : rem); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedMod(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); if (o == fixnum.Int64.ZERO) return runtime.BoringErr('DivByZero'); if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringOk(fixnum.Int64.ZERO); final rem = remainder(o); return runtime.BoringOk(rem < fixnum.Int64.ZERO ? rem + o.abs() : rem); }",
+					body.indexOf("enum ArithErr") >= 0
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedRem(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); if (o == fixnum.Int64.ZERO) return runtime.BoringErr(ArithErr.DivByZero); if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringOk(fixnum.Int64.ZERO); return runtime.BoringOk(remainder(o)); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedRem(Object other) { final o = other is fixnum.Int64 ? other : fixnum.Int64(other as int); if (o == fixnum.Int64.ZERO) return runtime.BoringErr('DivByZero'); if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringOk(fixnum.Int64.ZERO); return runtime.BoringOk(remainder(o)); }",
+					body.indexOf("enum ArithErr") >= 0
+						? "  runtime.BoringResult<fixnum.Int64, ArithErr> checkedNeg() { if (this == fixnum.Int64.MIN_VALUE) return runtime.BoringErr(ArithErr.Overflow); return runtime.BoringOk(-this); }"
+						: "  runtime.BoringResult<fixnum.Int64, Object> checkedNeg() { if (this == fixnum.Int64.MIN_VALUE) return runtime.BoringErr('Overflow'); return runtime.BoringOk(-this); }",
 					"  runtime.BoringResult<int, String> toI32Checked() { final n = toInt(); return (n < -2147483648 || n > 2147483647) ? runtime.BoringErr('overflow') : runtime.BoringOk(n); }",
 					"}",
 					"extension BeepIntCheckedExt on int {",
@@ -433,8 +446,8 @@ class DartCompiler {
 						? "  runtime.BoringResult<int, ArithErr> checkedMod(int other) { if (other == 0) return runtime.BoringErr(ArithErr.DivByZero); return runtime.BoringOk(this % other); }"
 						: "  runtime.BoringResult<int, Object> checkedMod(int other) { if (other == 0) return runtime.BoringErr('DivByZero'); return runtime.BoringOk(this % other); }",
 					body.indexOf("enum ArithErr") >= 0
-						? "  runtime.BoringResult<int, ArithErr> checkedRem(int other) { if (other == 0) return runtime.BoringErr(ArithErr.DivByZero); return runtime.BoringOk(this % other); }"
-						: "  runtime.BoringResult<int, Object> checkedRem(int other) { if (other == 0) return runtime.BoringErr('DivByZero'); return runtime.BoringOk(this % other); }",
+						? "  runtime.BoringResult<int, ArithErr> checkedRem(int other) { if (other == 0) return runtime.BoringErr(ArithErr.DivByZero); return runtime.BoringOk(this.remainder(other)); }"
+						: "  runtime.BoringResult<int, Object> checkedRem(int other) { if (other == 0) return runtime.BoringErr('DivByZero'); return runtime.BoringOk(this.remainder(other)); }",
 					body.indexOf("enum ArithErr") >= 0
 						? "  runtime.BoringResult<int, ArithErr> checkedNeg() { if (this == -2147483648) return runtime.BoringErr(ArithErr.Overflow); return runtime.BoringOk(-this); }"
 						: "  runtime.BoringResult<int, Object> checkedNeg() { if (this == -2147483648) return runtime.BoringErr('Overflow'); return runtime.BoringOk(-this); }",
@@ -461,7 +474,7 @@ class DartCompiler {
 					for (fl in brbr.BeepSessionAdapters.emitDartFactoryMethods(dartAdapters)) bbExtra.push(fl);
 				}
 				if (body.indexOf("class BeepCrypto") < 0) {
-					bbExtra.push("class BeepCrypto { static List<int> sha256First16(List<int> a) => _sha256First16([a]); static List<int> sha256First16Pair(List<int> a, List<int> b) => _sha256First16([a, b]); static List<int> sha256First16Triple(List<int> a, List<int> b, List<int> c) => _sha256First16([a, b, c]); static List<int> _sha256First16(List<List<int>> parts) { final total = <int>[]; for (final p in parts) { total.addAll(p); } return runtime.Sha256.make(Uint8List.fromList(total)).sublist(0, 16); } }");
+					bbExtra.push("class BeepCrypto { static List<int> sha256First16(List<int> a) => _sha256First16([a]); static List<int> sha256First16Pair(List<int> a, List<int> b) => _sha256First16([a, b]); static List<int> sha256First16Triple(List<int> a, List<int> b, List<int> c) => _sha256First16([a, b, c]); static List<int> _sha256First16(List<List<int>> parts) { var totalLen = 0; for (final p in parts) { totalLen += p.length; } final buf = Uint8List(totalLen); var off = 0; for (final p in parts) { buf.setRange(off, off + p.length, p); off += p.length; } return runtime.Sha256.make(buf).sublist(0, 16); } }");
 				}
 				if (body.indexOf("class Clock") < 0) {
 					bbExtra.push("class Clock { static final Stopwatch _sw = Stopwatch()..start(); const Clock(); Instant monotonic() => Instant(_sw.elapsedMicroseconds * 1000); Instant now() => Instant(DateTime.now().microsecondsSinceEpoch * 1000); }");
@@ -478,18 +491,18 @@ class DartCompiler {
 					bbExtra.push("  ByteReader(this._data);");
 					bbExtra.push("  static ByteReader fromView(BytesView v) => ByteReader(v);");
 					bbExtra.push("  static ByteReader fromBytes(Bytes b) => ByteReader(b);");
-					bbExtra.push("  runtime.BoringResult<Bytes, ReadError> bytes(int n) { if (_pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n)); final out = _data.sublist(_pos, _pos + n); _pos += n; return runtime.BoringOk(out); }");
+					bbExtra.push("  runtime.BoringResult<Bytes, ReadError> bytes(int n) { if (n < 0 || _pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n < 0 ? 0 : n)); final out = _data.sublist(_pos, _pos + n); _pos += n; return runtime.BoringOk(out); }");
 					bbExtra.push("  runtime.BoringResult<int, ReadError> u8() { if (_pos + 1 > _data.length) return runtime.BoringErr(Truncated(_pos, 1)); final v = _data[_pos] & 0xFF; _pos += 1; return runtime.BoringOk(v); }");
 					bbExtra.push("  runtime.BoringResult<int, ReadError> u16le() { if (_pos + 2 > _data.length) return runtime.BoringErr(Truncated(_pos, 2)); final v = (_data[_pos] & 0xFF) | ((_data[_pos + 1] & 0xFF) << 8); _pos += 2; return runtime.BoringOk(v); }");
-					bbExtra.push("  runtime.BoringResult<int, ReadError> u32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final v = (_data[_pos] & 0xFF) | ((_data[_pos + 1] & 0xFF) << 8) | ((_data[_pos + 2] & 0xFF) << 16) | ((_data[_pos + 3] & 0xFF) << 24); _pos += 4; return runtime.BoringOk((v & 0xFFFFFFFF).toSigned(32)); }");
+					bbExtra.push("  runtime.BoringResult<int, ReadError> u32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final v = (_data[_pos] & 0xFF) | ((_data[_pos + 1] & 0xFF) << 8) | ((_data[_pos + 2] & 0xFF) << 16) | ((_data[_pos + 3] & 0xFF) << 24); _pos += 4; return runtime.BoringOk(v & 0xFFFFFFFF); }");
 					bbExtra.push("  runtime.BoringResult<double, ReadError> f32le() { if (_pos + 4 > _data.length) return runtime.BoringErr(Truncated(_pos, 4)); final bd = ByteData(4); for (var i = 0; i < 4; i++) { bd.setUint8(i, _data[_pos + i]); } _pos += 4; return runtime.BoringOk(bd.getFloat32(0, Endian.little)); }");
 					bbExtra.push("  runtime.BoringResult<double, ReadError> f64le() { if (_pos + 8 > _data.length) return runtime.BoringErr(Truncated(_pos, 8)); final bd = ByteData(8); for (var i = 0; i < 8; i++) { bd.setUint8(i, _data[_pos + i]); } _pos += 8; return runtime.BoringOk(bd.getFloat64(0, Endian.little)); }");
-					bbExtra.push("  runtime.BoringResult<String, ReadError> utf8(int n) { if (_pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n)); final start = _pos; final end = _pos + n; final cps = <int>[]; var i = start; while (i < end) { final b0 = _data[i] & 0xFF; if (b0 < 0x80) { cps.add(b0); i += 1; } else if ((b0 & 0xE0) == 0xC0) { if (i + 1 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; if ((b1 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F); if (cp < 0x80) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 2; } else if ((b0 & 0xF0) == 0xE0) { if (i + 2 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; final b2 = _data[i + 2] & 0xFF; if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F); if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 3; } else if ((b0 & 0xF8) == 0xF0) { if (i + 3 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; final b2 = _data[i + 2] & 0xFF; final b3 = _data[i + 3] & 0xFF; if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F); if (cp < 0x10000 || cp > 0x10FFFF) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 4; } else { return runtime.BoringErr(BadUtf8(i)); } } _pos = end; return runtime.BoringOk(String.fromCharCodes(cps)); }");
+					bbExtra.push("  runtime.BoringResult<String, ReadError> utf8(int n) { if (n < 0 || _pos + n > _data.length) return runtime.BoringErr(Truncated(_pos, n < 0 ? 0 : n)); final start = _pos; final end = _pos + n; final cps = <int>[]; var i = start; while (i < end) { final b0 = _data[i] & 0xFF; if (b0 < 0x80) { cps.add(b0); i += 1; } else if ((b0 & 0xE0) == 0xC0) { if (i + 1 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; if ((b1 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F); if (cp < 0x80) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 2; } else if ((b0 & 0xF0) == 0xE0) { if (i + 2 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; final b2 = _data[i + 2] & 0xFF; if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F); if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 3; } else if ((b0 & 0xF8) == 0xF0) { if (i + 3 >= end) return runtime.BoringErr(BadUtf8(i)); final b1 = _data[i + 1] & 0xFF; final b2 = _data[i + 2] & 0xFF; final b3 = _data[i + 3] & 0xFF; if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return runtime.BoringErr(BadUtf8(i)); final cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F); if (cp < 0x10000 || cp > 0x10FFFF) return runtime.BoringErr(BadUtf8(i)); cps.add(cp); i += 4; } else { return runtime.BoringErr(BadUtf8(i)); } } _pos = end; return runtime.BoringOk(String.fromCharCodes(cps)); }");
 					bbExtra.push("}");
-					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int len) => sublist(start, (start + len).clamp(0, length)); List<int> sliceCopy(int start, int len) => sublist(start, (start + len).clamp(0, length)); runtime.BoringResult<int, ReadError> u32leAt(int at) { if (at < 0 || at + 4 > length) return runtime.BoringErr(Truncated(at, 4)); final v = (this[at] & 0xFF) | ((this[at + 1] & 0xFF) << 8) | ((this[at + 2] & 0xFF) << 16) | ((this[at + 3] & 0xFF) << 24); return runtime.BoringOk((v & 0xFFFFFFFF).toSigned(32)); } }");
+					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int len) { final s = start < 0 ? 0 : (start > length ? length : start); final e = (start + len).clamp(s, length); return this is Uint8List ? Uint8List.sublistView(this as Uint8List, s, e) : sublist(s, e); } List<int> sliceCopy(int start, int len) => sublist(start, (start + len).clamp(0, length)); runtime.BoringResult<int, ReadError> u32leAt(int at) { if (at < 0 || at + 4 > length) return runtime.BoringErr(Truncated(at, 4)); final v = (this[at] & 0xFF) | ((this[at + 1] & 0xFF) << 8) | ((this[at + 2] & 0xFF) << 16) | ((this[at + 3] & 0xFF) << 24); return runtime.BoringOk(v & 0xFFFFFFFF); } }");
 					bbExtra.push("extension BeepReadErrorExt on ReadError { int get index => this is Truncated ? 0 : 1; int get arg0 => switch (this) { Truncated(:final at) => at, BadUtf8(:final at) => at }; int get arg1 => switch (this) { Truncated(:final need) => need, BadUtf8() => 0 }; int get at => switch (this) { Truncated(:final at) => at, BadUtf8(:final at) => at }; int get need => switch (this) { Truncated(:final need) => need, BadUtf8() => 0 }; }");
 				} else {
-					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int len) => sublist(start, (start + len).clamp(0, length)); List<int> sliceCopy(int start, int len) => sublist(start, (start + len).clamp(0, length)); }");
+					bbExtra.push("extension BeepBytesExt on List<int> { BytesView sliceView(int start, int len) { final s = start < 0 ? 0 : (start > length ? length : start); final e = (start + len).clamp(s, length); return this is Uint8List ? Uint8List.sublistView(this as Uint8List, s, e) : sublist(s, e); } List<int> sliceCopy(int start, int len) => sublist(start, (start + len).clamp(0, length)); }");
 				}
 				if (body.indexOf("sealed class Option") >= 0) {
 					bbExtra.push("extension BeepStringOptionExt on String { Option<CodePoint> codePointAt(int cpOffset) { final cp = codePointAtOrNull(cpOffset); return cp != null ? Some<CodePoint>(cp) : None<CodePoint>(); } }");
@@ -627,27 +640,57 @@ class DartCompiler {
 				}
 			}
 			if ((hasBeepBuiltinsMod || hasVmPluginMod || hasBeepSourceMod) && mod.name != "__beep_builtins__") {
+				var mainSigIdx = body.indexOf("static void main() {");
 				var dartEnumRegs:Array<String> = [];
-				for (ed in mod.decls) {
-					switch (ed) {
-						case IDEnum(en) if (en.typeParams.length == 0 && en.ctors.length > 0 && !brbr.BeepSessionAdapters.isBuiltinRuntimeEnum(en.name)):
-							var allUnit = true;
-							for (ct in en.ctors) {
-								if (ct.args.length > 0) {
-									allUnit = false;
-									break;
-								}
-							}
-							if (allUnit) {
-								dartEnumRegs.push("    EnumRecord.registerEnum('" + en.name + "', " + en.name + ".values);");
-							}
-						case _:
-					}
-				}
-				var mainSigIdx = dartEnumRegs.length > 0 ? body.indexOf("static void main() {") : -1;
 				if (mainSigIdx >= 0) {
-					var insertAt = mainSigIdx + "static void main() {".length;
-					body = body.substr(0, insertAt) + "\n" + dartEnumRegs.join("\n") + body.substr(insertAt);
+					var regMods:Array<IrModule> = (view != null && view.program != null && view.program.modules != null)
+						? view.program.modules
+						: [mod];
+					for (em in regMods) {
+						if (em == null || em.decls == null || em.name == "__beep_builtins__") continue;
+						if (em.name != mod.name && emittedModNames.indexOf(em.name) < 0) continue;
+						var emRoute = em.name != mod.name ? EmitPlanBuilder.routeFor(plan, em.name) : route;
+						if (emRoute == null || (!route.isTest && emRoute.isTest)) continue;
+						var emPrefix = "";
+						var emNeedsImport = false;
+						for (ed in em.decls) {
+							switch (ed) {
+								case IDEnum(en) if (en.typeParams.length == 0 && en.ctors.length > 0 && !brbr.BeepSessionAdapters.isBuiltinRuntimeEnum(en.name)):
+									var allUnit = true;
+									for (ct in en.ctors) {
+										if (ct.args.length > 0) {
+											allUnit = false;
+											break;
+										}
+									}
+									if (allUnit) {
+										var fqKey = en.fullName.indexOf(".") >= 0 ? en.fullName : (em.name + "." + en.name);
+										var refExpr = en.name + ".values";
+										if (em.name != mod.name) {
+											emPrefix = DartImports.importPrefixOf(em.name);
+											refExpr = emPrefix + "." + en.name + ".values";
+											emNeedsImport = true;
+										}
+										dartEnumRegs.push("    EnumRecord.registerEnum('" + fqKey + "', " + refExpr + ");");
+									}
+								case _:
+							}
+						}
+						if (emNeedsImport) {
+							var emTargetPath = emRoute.isTest
+								? (effectiveTestOutput + "/" + DartImports.libraryPathOf(em.name))
+								: (dartOutput + "/lib/" + DartImports.libraryPathOf(em.name));
+							var emSpec = importSpecifier(filePath, emTargetPath);
+							var emPrefLine = "import '" + emSpec + "' as " + emPrefix + ";";
+							if (moduleImportLines.indexOf(emPrefLine) < 0) {
+								moduleImportLines.push(emPrefLine);
+							}
+						}
+					}
+					if (dartEnumRegs.length > 0) {
+						var insertAt = mainSigIdx + "static void main() {".length;
+						body = body.substr(0, insertAt) + "\n" + dartEnumRegs.join("\n") + body.substr(insertAt);
+					}
 				}
 				var needsBb = mainSigIdx >= 0
 					|| containsWord(body, "Decimal128")
@@ -1516,16 +1559,16 @@ class DartCompiler {
 		}
 	}
 	static function buildEnumRecordDart(hasJsonError:Bool):String {
-		var errTy = hasJsonError ? "JsonError" : "dynamic";
-		var optErrTy = hasJsonError ? "JsonError?" : "dynamic";
+		var errTy = hasJsonError ? "JsonError" : "Object";
+		var optErrTy = hasJsonError ? "JsonError?" : "Object?";
 		var depthExpr = hasJsonError ? "DepthExceeded()" : "'DEPTH_EXCEEDED'";
 		var wrapErr = function(expr:String):String {
 			return hasJsonError ? "InvalidJson(" + expr + ")" : expr;
 		};
 		var noDecExpr = hasJsonError ? "TypeMismatch('schema decoder not registered')" : "'schema decoder not registered'";
 		var parseFn = "static runtime.BoringResult<String, " + errTy + "> parseJsonStrict(String raw, int maxDepth) { final n = raw.length; var i = 0; void ws() { while (i < n) { final c = raw.codeUnitAt(i); if (c == 32 || c == 9 || c == 10 || c == 13) { i++; } else { break; } } } bool isHex(int c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); String? parseStr() { if (i >= n || raw.codeUnitAt(i) != 34) return 'expected quote'; i++; while (i < n) { final c = raw.codeUnitAt(i++); if (c == 34) return null; if (c < 32) return 'unescaped control character'; if (c == 92) { if (i >= n) return 'unterminated escape'; final e = raw.codeUnitAt(i++); if (e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116) continue; if (e == 117) { if (i + 4 > n) return 'incomplete unicode escape'; for (var k = 0; k < 4; k++) { if (!isHex(raw.codeUnitAt(i + k))) return 'invalid unicode escape'; } i += 4; continue; } return 'invalid escape'; } } return 'unterminated string'; } String? parseNum() { if (i < n && raw.codeUnitAt(i) == 45) i++; if (i >= n) return 'invalid number'; final c0 = raw.codeUnitAt(i); if (c0 == 48) { i++; } else if (c0 >= 49 && c0 <= 57) { while (i < n && raw.codeUnitAt(i) >= 48 && raw.codeUnitAt(i) <= 57) { i++; } } else { return 'invalid number'; } if (i < n && raw.codeUnitAt(i) == 46) { i++; if (i >= n || raw.codeUnitAt(i) < 48 || raw.codeUnitAt(i) > 57) return 'invalid fraction'; while (i < n && raw.codeUnitAt(i) >= 48 && raw.codeUnitAt(i) <= 57) { i++; } } if (i < n && (raw.codeUnitAt(i) == 101 || raw.codeUnitAt(i) == 69)) { i++; if (i < n && (raw.codeUnitAt(i) == 43 || raw.codeUnitAt(i) == 45)) i++; if (i >= n || raw.codeUnitAt(i) < 48 || raw.codeUnitAt(i) > 57) return 'invalid exponent'; while (i < n && raw.codeUnitAt(i) >= 48 && raw.codeUnitAt(i) <= 57) { i++; } } return null; } " + optErrTy + " parseVal(int depth) { ws(); if (i >= n) return " + wrapErr("'unexpected end of input'") + "; final ch = raw.codeUnitAt(i); if (ch == 123) { if (depth >= maxDepth) return " + depthExpr + "; i++; ws(); if (i < n && raw.codeUnitAt(i) == 125) { i++; return null; } while (true) { ws(); final ke = parseStr(); if (ke != null) return " + wrapErr("ke") + "; ws(); if (i >= n || raw.codeUnitAt(i) != 58) return " + wrapErr("'expected colon'") + "; i++; final ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return " + wrapErr("'unterminated object'") + "; final sep = raw.codeUnitAt(i); if (sep == 44) { i++; continue; } if (sep == 125) { i++; return null; } return " + wrapErr("'expected comma or closing brace'") + "; } } if (ch == 91) { if (depth >= maxDepth) return " + depthExpr + "; i++; ws(); if (i < n && raw.codeUnitAt(i) == 93) { i++; return null; } while (true) { final ve = parseVal(depth + 1); if (ve != null) return ve; ws(); if (i >= n) return " + wrapErr("'unterminated array'") + "; final sep = raw.codeUnitAt(i); if (sep == 44) { i++; continue; } if (sep == 93) { i++; return null; } return " + wrapErr("'expected comma or closing bracket'") + "; } } if (ch == 34) { final se = parseStr(); return se == null ? null : " + wrapErr("se") + "; } if (ch == 45 || (ch >= 48 && ch <= 57)) { final ne = parseNum(); return ne == null ? null : " + wrapErr("ne") + "; } if (raw.startsWith('true', i)) { i += 4; return null; } if (raw.startsWith('false', i)) { i += 5; return null; } if (raw.startsWith('null', i)) { i += 4; return null; } return " + wrapErr("'unexpected token'") + "; } final err = parseVal(0); if (err != null) return runtime.BoringErr<String, " + errTy + ">(err); ws(); if (i != n) return runtime.BoringErr<String, " + errTy + ">(" + wrapErr("'trailing characters'") + "); return runtime.BoringOk<String, " + errTy + ">(raw); }";
-		var decodeFn = "static runtime.BoringResult<T, " + errTy + "> decodeAs<T>(String doc, [String? typeName]) { final p = parseJsonStrict(doc, 64); if (p is runtime.BoringErr<String, " + errTy + ">) return runtime.BoringErr<T, " + errTy + ">(p.error); final dec = _decoderRegistry[typeName ?? T.toString()]; if (dec != null) return dec(doc) as runtime.BoringResult<T, " + errTy + ">; return runtime.BoringErr<T, " + errTy + ">(" + noDecExpr + "); }";
-		return "class EnumRecord<K, V> { final Map<String, V> data; const EnumRecord([this.data = const {}]); static final Map<String, List<dynamic>> _enumRegistry = <String, List<dynamic>>{}; static final Map<String, dynamic Function(String)> _decoderRegistry = <String, dynamic Function(String)>{}; static void registerEnum(String typeName, List<dynamic> casesList) { _enumRegistry[typeName] = List<dynamic>.from(casesList); } static void registerDecoder(String typeName, dynamic Function(String) decoder) { _decoderRegistry[typeName] = decoder; } static String _keyOf(Object? k) => k is String ? k : (k?.toString() ?? ''); static String _low(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1); static List<E> cases<E>([String? typeName]) { final src = typeName != null ? (_enumRegistry[typeName] ?? const <dynamic>[]) : _enumRegistry.values.expand((e) => e); return src.cast<E>().toList(); } static List<String> keys(Object? rec) { if (rec is EnumRecord) return rec.data.keys.toList(); if (rec is Map) return rec.keys.map((e) => e.toString()).toList(); return <String>[]; } static String name(Object? e) => _keyOf(e); static dynamic fromName(String name, [String? typeName]) { final pool = typeName != null ? (_enumRegistry[typeName] ?? const <dynamic>[]) : _enumRegistry.values.expand((e) => e); final low = name.toLowerCase(); for (final c in pool) { final k = _keyOf(c); if (k == name || k.toLowerCase() == low) return c; } return null; } static EnumRecord<K, V> fromKeys<K, V>(List<dynamic> keys, V Function(K) f) { final m = <String, V>{}; for (final k in keys) { m[_low(_keyOf(k))] = f(k as K); } return EnumRecord<K, V>(m); } static EnumRecord<K, V> fromEntries<K, V>(List<List<dynamic>> entries) { final m = <String, V>{}; for (final e in entries) { if (e.length >= 2) { m[_low(_keyOf(e[0]))] = e[1] as V; } } return EnumRecord<K, V>(m); } static dynamic get(Object? rec, Object? key) { final k = _keyOf(key); final l = _low(k); if (rec is EnumRecord) { final m = rec.data; if (m.containsKey(k)) return m[k]; if (m.containsKey(l)) return m[l]; return m[k.toLowerCase()]; } if (rec is Map) { if (rec.containsKey(k)) return rec[k]; if (rec.containsKey(l)) return rec[l]; return rec[k.toLowerCase()]; } if (rec is runtime.BoringComparable) { final d = rec as dynamic; final v1 = d.boringGetField(k); if (v1 != null) return v1; final v2 = d.boringGetField(l); if (v2 != null) return v2; return d.boringGetField(k.toLowerCase()); } return null; } static String fmtCell(Object? x) { if (x == null) return ''; if (x is bool) return x ? 'Yes' : 'No'; return x.toString(); } static int compareCell(Object? a, Object? b) { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is num && b is num) return a.compareTo(b); if (a is bool && b is bool) return a == b ? 0 : (!a ? -1 : 1); return a.toString().compareTo(b.toString()); } " + parseFn + " " + decodeFn + " }";
+		var decodeFn = "static runtime.BoringResult<T, " + errTy + "> decodeAs<T>(String doc, [String? typeName]) { final p = parseJsonStrict(doc, 64); if (p is runtime.BoringErr<String, " + errTy + ">) return runtime.BoringErr<T, " + errTy + ">(p.error); final dec = _resolveDecoder(typeName ?? T.toString()); if (dec != null) { final res = dec(doc); if (res is runtime.BoringResult<T, " + errTy + ">) return res; } return runtime.BoringErr<T, " + errTy + ">(" + noDecExpr + "); }";
+		return "class EnumRecord<K, V> { final Map<String, V> data; const EnumRecord([this.data = const {}]); static final Map<String, List<Object>> _enumRegistry = <String, List<Object>>{}; static final Map<String, Object? Function(String)> _decoderRegistry = <String, Object? Function(String)>{}; static void registerEnum(String typeName, List<Object> casesList) { _enumRegistry[typeName] = List<Object>.from(casesList); } static void registerDecoder(String typeName, Object? Function(String) decoder) { _decoderRegistry[typeName] = decoder; } static List<Object> _resolvePool(String? typeName) { if (typeName == null) return _enumRegistry.values.expand((e) => e).toList(); final exact = _enumRegistry[typeName]; if (exact != null) return exact; final suffix = '.$typeName'; List<Object>? hit; for (final entry in _enumRegistry.entries) { if (entry.key.endsWith(suffix)) { if (hit != null) return const <Object>[]; hit = entry.value; } } return hit ?? const <Object>[]; } static Object? Function(String)? _resolveDecoder(String typeName) { final exact = _decoderRegistry[typeName]; if (exact != null) return exact; final suffix = '.$typeName'; Object? Function(String)? hit; for (final entry in _decoderRegistry.entries) { if (entry.key.endsWith(suffix)) { if (hit != null) return null; hit = entry.value; } } return hit; } static String _keyOf(Object? k) => k is String ? k : (k?.toString() ?? ''); static String _low(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1); static List<E> cases<E>([String? typeName]) => _resolvePool(typeName).cast<E>().toList(); static List<String> keys(Object? rec) { if (rec is EnumRecord) return rec.data.keys.toList(); if (rec is Map) return rec.keys.map((e) => e.toString()).toList(); return <String>[]; } static String name(Object? e) => _keyOf(e); static Object? fromName(String name, [String? typeName]) { final pool = _resolvePool(typeName); final low = name.toLowerCase(); for (final c in pool) { final k = _keyOf(c); if (k == name || k.toLowerCase() == low) return c; } return null; } static EnumRecord<K, V> fromKeys<K, V>(List<K> keys, V Function(K) f) { final m = <String, V>{}; for (final k in keys) { m[_low(_keyOf(k))] = f(k); } return EnumRecord<K, V>(m); } static EnumRecord<K, V> fromEntries<K, V>(List<List<Object?>> entries) { final m = <String, V>{}; for (final e in entries) { if (e.length >= 2) { m[_low(_keyOf(e[0]))] = e[1] as V; } } return EnumRecord<K, V>(m); } static Object? get(Object? rec, Object? key) { final k = _keyOf(key); final l = _low(k); if (rec is EnumRecord) { final m = rec.data; if (m.containsKey(k)) return m[k]; if (m.containsKey(l)) return m[l]; return m[k.toLowerCase()]; } if (rec is Map) { if (rec.containsKey(k)) return rec[k]; if (rec.containsKey(l)) return rec[l]; return rec[k.toLowerCase()]; } if (rec is runtime.BoringComparable) { final v1 = rec.boringGetField(k); if (v1 != null) return v1; final v2 = rec.boringGetField(l); if (v2 != null) return v2; return rec.boringGetField(k.toLowerCase()); } return null; } static String fmtCell(Object? x) { if (x == null) return ''; if (x is bool) return x ? 'Yes' : 'No'; return x.toString(); } static int compareCell(Object? a, Object? b) { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is num && b is num) return a.compareTo(b); if (a is bool && b is bool) return a == b ? 0 : (!a ? -1 : 1); return a.toString().compareTo(b.toString()); } " + parseFn + " " + decodeFn + " }";
 	}
 
 
