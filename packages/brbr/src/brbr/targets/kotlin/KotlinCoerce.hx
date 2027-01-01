@@ -88,10 +88,10 @@ class KotlinCoerce {
 				} else {
 					switch (value.presence) {
 						case MaybeAbsent:
-							out = out + "?.";
+							out = (isAtomicAppendTarget(out) ? out : "(" + out + ")") + "?.";
 							record(value.span, role, presence, dest.admitsAbsence, "?.");
 						case Present:
-							out = out + ".";
+							out = (isAtomicAppendTarget(out) ? out : "(" + out + ")") + ".";
 							record(value.span, role, presence, dest.admitsAbsence, ".");
 						case _:
 					}

@@ -31,9 +31,9 @@ enum DartCoerceAblate {
  * Dart-side single conversion entry.
  *
  * Dart's null assertion is the postfix "!", so the per-role conversion
- * parenthesizes a non-bare value before appending "!" for Argument, Receiver,
- * ArithmeticOperand and StringConcatArgument; Assignment appends "!" directly
- * and guards against double-unwrapping via endsWith("!").
+ * parenthesizes a non-bare value before appending "!" for Argument,
+ * Assignment, Receiver, ArithmeticOperand and StringConcatArgument,
+ * guarding against double-unwrapping via endsWith("!").
  */
 class DartCoerce {
 	public final events:Array<DartCoerceEvent>;
@@ -76,7 +76,7 @@ class DartCoerce {
 			case Assignment(_):
 				switch (value.presence) {
 					case MaybeAbsent if (!dest.admitsAbsence && !StringTools.endsWith(out, "!")):
-						out = out + "!";
+						out = isBareLocal(out) ? (out + "!") : ("(" + out + ")!");
 						recordCoerce(value.span, role, presence, dest.admitsAbsence, "!");
 					case _:
 				}

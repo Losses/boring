@@ -341,7 +341,19 @@ double boringParseFloat(String s) {
 String boringStdString(Object? value) {
   if (value is double) return formatFloat(value);
   if (value == null) return 'null';
-  if (value is Map) return '{}';
+  if (value is Map) {
+    final buf = StringBuffer('{');
+    var first = true;
+    for (final entry in value.entries) {
+      if (!first) buf.write(', ');
+      first = false;
+      buf.write(boringStdString(entry.key));
+      buf.write(' => ');
+      buf.write(boringStdString(entry.value));
+    }
+    buf.write('}');
+    return buf.toString();
+  }
   return value.toString();
 }
 
@@ -551,7 +563,10 @@ class EReg {
   }
 
   List<String> split(String s) {
-    return _global ? s.split(_re) : <String>[s];
+    if (_global) return s.split(_re);
+    final m = _re.firstMatch(s);
+    if (m == null) return <String>[s];
+    return <String>[s.substring(0, m.start), s.substring(m.end)];
   }
 }
 

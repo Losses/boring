@@ -1074,39 +1074,97 @@ class RustStaticStrPass {
 		// Analyze local static String & Vec<String> variables inside this function.
 		var localStrCands = new Map<String, Bool>();
 		var localVecCands = new Map<String, Bool>();
-		collectLocalCandidates(body, params, localStrCands, localVecCands);
+		var seenAny = new Map<String, Int>();
+		collectLocalCandidates(body, params, localStrCands, localVecCands, seenAny);
+		var vecRefAliases = new Map<String, String>();
+		collectVecRefAliases(body, seenAny, localVecCands, vecRefAliases);
 		// Disqualify locals that receive dynamic values or escape to owned String/Vec<String> sinks.
 		if (localStrCands.keys().hasNext() || localVecCands.keys().hasNext()) {
 			var maxIters = 0;
 			for (_ in localStrCands.keys()) maxIters++;
 			for (_ in localVecCands.keys()) maxIters++;
+			for (_ in vecRefAliases.keys()) maxIters++;
 			var iter = 0;
 			while (iter <= maxIters) {
 				var before = 0;
 				for (_ in localStrCands.keys()) before++;
 				for (_ in localVecCands.keys()) before++;
-				disqualifyLocalsInStmts(body, localStrCands, localVecCands);
+				for (_ in vecRefAliases.keys()) before++;
+				disqualifyLocalsInStmts(body, localStrCands, localVecCands, vecRefAliases);
+				var deadAliases:Array<String> = [];
+				for (a in vecRefAliases.keys()) {
+					var tgt = vecRefAliases.get(a);
+					if (tgt == null || !localVecCands.exists(tgt)) deadAliases.push(a);
+				}
+				for (a in deadAliases) vecRefAliases.remove(a);
 				var after = 0;
 				for (_ in localStrCands.keys()) after++;
 				for (_ in localVecCands.keys()) after++;
+				for (_ in vecRefAliases.keys()) after++;
 				if (after == before || after == 0) break;
 				iter++;
 			}
 		}
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (st in body) {
-			out.push(rewriteStmt(st, localStrCands, localVecCands, curStruct, inCtor));
+			out.push(rewriteStmt(st, localStrCands, localVecCands, vecRefAliases, curStruct, inCtor));
 		}
 		return out;
+	}
+
+	static function isRefVecStringTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(false, _, inner)): isVecStringTy(inner);
+			case _: false;
+		};
+	}
+
+	function collectVecRefAliases(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		seenAny:Map<String, Int>,
+		vecCands:Map<String, Bool>,
+		vecRefAliases:Map<String, String>
+	):Void {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(name, ty, mut, init, _):
+					var isImm = (mut == TMLet || mut == TMConst || mut == TMFinal);
+					if (isImm && init != null && isRefVecStringTy(ty) && !vecCands.exists(name)) {
+						switch (init.kind) {
+							case EExt(RERef(false, {kind: EIdent(tgt)})) if (vecCands.exists(tgt)):
+								vecRefAliases.set(name, tgt);
+							case _:
+						}
+					}
+				case SIf(_, tb, eb, _):
+					collectVecRefAliases(tb, seenAny, vecCands, vecRefAliases);
+					if (eb != null) collectVecRefAliases(eb, seenAny, vecCands, vecRefAliases);
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _) | SExt(RSLoop(b)):
+					collectVecRefAliases(b, seenAny, vecCands, vecRefAliases);
+				case SSwitch(_, arms, defArm, _):
+					for (a in arms) collectVecRefAliases(a.body, seenAny, vecCands, vecRefAliases);
+					if (defArm != null) collectVecRefAliases(defArm, seenAny, vecCands, vecRefAliases);
+				case STryCatch(tb, _, _, cb, fb, _):
+					collectVecRefAliases(tb, seenAny, vecCands, vecRefAliases);
+					collectVecRefAliases(cb, seenAny, vecCands, vecRefAliases);
+					if (fb != null) collectVecRefAliases(fb, seenAny, vecCands, vecRefAliases);
+				case SExt(RSLetElse(_, _, eb)):
+					collectVecRefAliases(eb, seenAny, vecCands, vecRefAliases);
+				case SExt(RSMatchArmBlock(_, _, b)):
+					collectVecRefAliases(b, seenAny, vecCands, vecRefAliases);
+				case _:
+			}
+		}
 	}
 
 	function collectLocalCandidates(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		params:Array<TParam<RustTyExt>>,
 		strCands:Map<String, Bool>,
-		vecCands:Map<String, Bool>
+		vecCands:Map<String, Bool>,
+		seenAny:Map<String, Int>
 	):Void {
-		var seenAny = new Map<String, Int>();
 		if (params != null) {
 			for (p in params) bumpSeen(seenAny, p.name);
 		}
@@ -1339,100 +1397,121 @@ class RustStaticStrPass {
 		};
 	}
 
+	static function dropVecAlias(id:String, vecCands:Map<String, Bool>, vecRefAliases:Map<String, String>):Void {
+		if (vecRefAliases.exists(id)) {
+			var tgt = vecRefAliases.get(id);
+			if (tgt != null) vecCands.remove(tgt);
+			vecRefAliases.remove(id);
+		}
+	}
+
 	function disqualifyLocalsInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		strCands:Map<String, Bool>,
-		vecCands:Map<String, Bool>
+		vecCands:Map<String, Bool>,
+		vecRefAliases:Map<String, String>
 	):Void {
 		for (st in stmts) {
 			switch (st) {
-				case SLocal(_, ty, _, init, _):
+				case SLocal(name, ty, _, init, _):
 					if (init != null) {
-						switch (init.kind) {
-							case EExt(RERef(false, {kind: EIdent(id)})) if (vecCands.exists(id)):
-								vecCands.remove(id);
-							case _:
+						var isTrackedAlias = vecRefAliases.exists(name) && (switch (init.kind) {
+							case EExt(RERef(false, {kind: EIdent(id)})): vecRefAliases.get(name) == id && vecCands.exists(id);
+							case _: false;
+						});
+						if (!isTrackedAlias) {
+							switch (init.kind) {
+								case EExt(RERef(false, {kind: EIdent(id)})) if (vecCands.exists(id)):
+									vecCands.remove(id);
+								case _:
+							}
+							disqualifyLocalsInExpr(init, strCands, vecCands, vecRefAliases, true);
 						}
-						disqualifyLocalsInExpr(init, strCands, vecCands, true);
 					}
 				case SExpr(e, _):
-					disqualifyLocalsInExpr(e, strCands, vecCands, false);
+					disqualifyLocalsInExpr(e, strCands, vecCands, vecRefAliases, false);
 				case SReturn(e, _):
-					if (e != null) disqualifyLocalsInExpr(e, strCands, vecCands, true);
+					if (e != null) disqualifyLocalsInExpr(e, strCands, vecCands, vecRefAliases, true);
 				case SAssign(t, op, v, _):
 					switch (t.kind) {
 						case EIdent(id) if (strCands.exists(id)):
 							if (op != null || !isStaticPlainStrExpr(v, strCands)) strCands.remove(id);
-							else disqualifyLocalsInExpr(v, strCands, vecCands, false);
+							else disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, false);
 						case EIdent(id) if (vecCands.exists(id)):
 							vecCands.remove(id);
-							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+							disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
+						case EIdent(id) if (vecRefAliases.exists(id)):
+							dropVecAlias(id, vecCands, vecRefAliases);
+							disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
 						case _:
-							disqualifyLocalsInExpr(t, strCands, vecCands, false);
-							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+							disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, false);
+							disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
 					}
 				case SExt(RSMutAssign(t, v)):
 					switch (t.kind) {
 						case EIdent(id) if (strCands.exists(id)):
 							if (!isStaticPlainStrExpr(v, strCands)) strCands.remove(id);
-							else disqualifyLocalsInExpr(v, strCands, vecCands, false);
+							else disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, false);
 						case EIdent(id) if (vecCands.exists(id)):
 							vecCands.remove(id);
-							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+							disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
+						case EIdent(id) if (vecRefAliases.exists(id)):
+							dropVecAlias(id, vecCands, vecRefAliases);
+							disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
 						case _:
-							disqualifyLocalsInExpr(t, strCands, vecCands, false);
-							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+							disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, false);
+							disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
 					}
 				case SIf(c, tb, eb, _):
-					disqualifyLocalsInExpr(c, strCands, vecCands, false);
-					disqualifyLocalsInStmts(tb, strCands, vecCands);
-					if (eb != null) disqualifyLocalsInStmts(eb, strCands, vecCands);
+					disqualifyLocalsInExpr(c, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInStmts(tb, strCands, vecCands, vecRefAliases);
+					if (eb != null) disqualifyLocalsInStmts(eb, strCands, vecCands, vecRefAliases);
 				case SWhile(c, b, _):
-					disqualifyLocalsInExpr(c, strCands, vecCands, false);
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInExpr(c, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case SDoWhile(b, c, _):
-					disqualifyLocalsInStmts(b, strCands, vecCands);
-					disqualifyLocalsInExpr(c, strCands, vecCands, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
+					disqualifyLocalsInExpr(c, strCands, vecCands, vecRefAliases, false);
 				case STryCatch(tb, _, _, cb, fb, _):
-					disqualifyLocalsInStmts(tb, strCands, vecCands);
-					disqualifyLocalsInStmts(cb, strCands, vecCands);
-					if (fb != null) disqualifyLocalsInStmts(fb, strCands, vecCands);
+					disqualifyLocalsInStmts(tb, strCands, vecCands, vecRefAliases);
+					disqualifyLocalsInStmts(cb, strCands, vecCands, vecRefAliases);
+					if (fb != null) disqualifyLocalsInStmts(fb, strCands, vecCands, vecRefAliases);
 				case SForIter(_, it, b, _):
-					disqualifyLocalsInExpr(it, strCands, vecCands, false);
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInExpr(it, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case SForRange(_, start, end, _, b, _):
-					disqualifyLocalsInExpr(start, strCands, vecCands, false);
-					disqualifyLocalsInExpr(end, strCands, vecCands, false);
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInExpr(start, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInExpr(end, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case SBlock(b, _):
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case SSwitch(subj, arms, defArm, _):
-					disqualifyLocalsInExpr(subj, strCands, vecCands, false);
+					disqualifyLocalsInExpr(subj, strCands, vecCands, vecRefAliases, false);
 					for (a in arms) {
-						if (a.guard != null) disqualifyLocalsInExpr(a.guard, strCands, vecCands, false);
-						disqualifyLocalsInStmts(a.body, strCands, vecCands);
+						if (a.guard != null) disqualifyLocalsInExpr(a.guard, strCands, vecCands, vecRefAliases, false);
+						disqualifyLocalsInStmts(a.body, strCands, vecCands, vecRefAliases);
 					}
-					if (defArm != null) disqualifyLocalsInStmts(defArm, strCands, vecCands);
+					if (defArm != null) disqualifyLocalsInStmts(defArm, strCands, vecCands, vecRefAliases);
 				case SExt(RSLetElse(_, init, eb)):
-					disqualifyLocalsInExpr(init, strCands, vecCands, false);
-					disqualifyLocalsInStmts(eb, strCands, vecCands);
+					disqualifyLocalsInExpr(init, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInStmts(eb, strCands, vecCands, vecRefAliases);
 				case SExt(RSMatchArmBlock(_, g, b)):
-					if (g != null) disqualifyLocalsInExpr(g, strCands, vecCands, false);
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					if (g != null) disqualifyLocalsInExpr(g, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case SExt(RSLoop(b)):
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case SExt(RSExprTail(e)):
-					disqualifyLocalsInExpr(e, strCands, vecCands, true);
+					disqualifyLocalsInExpr(e, strCands, vecCands, vecRefAliases, true);
 				case SExt(RSThrowPanic(v)):
-					disqualifyLocalsInExpr(v, strCands, vecCands, true);
+					disqualifyLocalsInExpr(v, strCands, vecCands, vecRefAliases, true);
 				case SExt(RSTryCatchPanic(tb, _, _, cb)):
-					disqualifyLocalsInStmts(tb, strCands, vecCands);
-					disqualifyLocalsInStmts(cb, strCands, vecCands);
+					disqualifyLocalsInStmts(tb, strCands, vecCands, vecRefAliases);
+					disqualifyLocalsInStmts(cb, strCands, vecCands, vecRefAliases);
 				case SExt(RSTryCatchMultiPanic(tb, cs)):
-					disqualifyLocalsInStmts(tb, strCands, vecCands);
-					for (c in cs) disqualifyLocalsInStmts(c.body, strCands, vecCands);
+					disqualifyLocalsInStmts(tb, strCands, vecCands, vecRefAliases);
+					for (c in cs) disqualifyLocalsInStmts(c.body, strCands, vecCands, vecRefAliases);
 				case SExt(RSRecFn(_, _, _, b)):
-					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 				case _:
 			}
 		}
@@ -1442,6 +1521,7 @@ class RustStaticStrPass {
 		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		strCands:Map<String, Bool>,
 		vecCands:Map<String, Bool>,
+		vecRefAliases:Map<String, String>,
 		inOwnedSink:Bool
 	):Void {
 		if (inOwnedSink) {
@@ -1449,9 +1529,11 @@ class RustStaticStrPass {
 				case EIdent(id):
 					strCands.remove(id);
 					vecCands.remove(id);
+					dropVecAlias(id, vecCands, vecRefAliases);
 				case EExt(REClone({kind: EIdent(id)})):
 					strCands.remove(id);
 					vecCands.remove(id);
+					dropVecAlias(id, vecCands, vecRefAliases);
 				case _:
 			}
 		}
@@ -1465,22 +1547,28 @@ class RustStaticStrPass {
 						switch (r.kind) {
 							case EIdent(id) if (vecCands.exists(id)):
 								if (mName == "push" && args.length == 1 && isStaticPlainStrExpr(args[0], strCands)) {
-									disqualifyLocalsInExpr(args[0], strCands, vecCands, false);
+									disqualifyLocalsInExpr(args[0], strCands, vecCands, vecRefAliases, false);
 									return;
 								} else if (mName == "len" || mName == "is_empty" || mName == "iter") {
 									return;
 								} else {
 									vecCands.remove(id);
 								}
+							case EIdent(id) if (vecRefAliases.exists(id)):
+								if (mName == "len" || mName == "is_empty" || mName == "iter") {
+									return;
+								} else {
+									dropVecAlias(id, vecCands, vecRefAliases);
+								}
 							case EIdent(id) if (strCands.exists(id)):
 								if (strMutatingMethods.exists(mName) || (!readOnlyStrMethods.exists(mName) && mName != "clone")) {
 									strCands.remove(id);
 								}
 							case _:
-								disqualifyLocalsInExpr(r, strCands, vecCands, false);
+								disqualifyLocalsInExpr(r, strCands, vecCands, vecRefAliases, false);
 						}
 					case TCTClosure(c):
-						disqualifyLocalsInExpr(c, strCands, vecCands, false);
+						disqualifyLocalsInExpr(c, strCands, vecCands, vecRefAliases, false);
 					case _:
 				}
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
@@ -1493,10 +1581,10 @@ class RustStaticStrPass {
 						}
 					}
 					for (i in 0...args.length) {
-						disqualifyLocalsInExpr(args[i], strCands, vecCands, !staticParamIdx.exists(i));
+						disqualifyLocalsInExpr(args[i], strCands, vecCands, vecRefAliases, !staticParamIdx.exists(i));
 					}
 				} else {
-					for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, true);
+					for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, vecRefAliases, true);
 				}
 			case EExt(REPathCall(segs, args)):
 				var ctorCls:Null<String> = null;
@@ -1513,67 +1601,68 @@ class RustStaticStrPass {
 						}
 					}
 					for (i in 0...args.length) {
-						disqualifyLocalsInExpr(args[i], strCands, vecCands, !staticParamIdx.exists(i));
+						disqualifyLocalsInExpr(args[i], strCands, vecCands, vecRefAliases, !staticParamIdx.exists(i));
 					}
 				} else {
-					for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, true);
+					for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, vecRefAliases, true);
 				}
 			case EBinary(op, l, r):
 				var isCmp = (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq);
-				disqualifyLocalsInExpr(l, strCands, vecCands, !isCmp);
-				disqualifyLocalsInExpr(r, strCands, vecCands, !isCmp);
+				disqualifyLocalsInExpr(l, strCands, vecCands, vecRefAliases, !isCmp);
+				disqualifyLocalsInExpr(r, strCands, vecCands, vecRefAliases, !isCmp);
 			case EExt(RERef(true, {kind: EIdent(id)})):
 				strCands.remove(id);
 				vecCands.remove(id);
+				dropVecAlias(id, vecCands, vecRefAliases);
 			case EExt(RERef(false, inner)):
-				disqualifyLocalsInExpr(inner, strCands, vecCands, false);
+				disqualifyLocalsInExpr(inner, strCands, vecCands, vecRefAliases, false);
 			case EExt(REClone(inner)):
-				disqualifyLocalsInExpr(inner, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(inner, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case EExt(REFormatMacro(_, args)):
-				for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, false);
+				for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, vecRefAliases, false);
 			case EExt(REIfExpr(c, t, el)):
-				disqualifyLocalsInExpr(c, strCands, vecCands, false);
-				disqualifyLocalsInExpr(t, strCands, vecCands, inOwnedSink);
-				disqualifyLocalsInExpr(el, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(c, strCands, vecCands, vecRefAliases, false);
+				disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, inOwnedSink);
+				disqualifyLocalsInExpr(el, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case EExt(REMatchArm(subj, arms)):
-				disqualifyLocalsInExpr(subj, strCands, vecCands, false);
+				disqualifyLocalsInExpr(subj, strCands, vecCands, vecRefAliases, false);
 				for (a in arms) {
-					if (a.guard != null) disqualifyLocalsInExpr(a.guard, strCands, vecCands, false);
-					disqualifyLocalsInExpr(a.value, strCands, vecCands, inOwnedSink);
+					if (a.guard != null) disqualifyLocalsInExpr(a.guard, strCands, vecCands, vecRefAliases, false);
+					disqualifyLocalsInExpr(a.value, strCands, vecCands, vecRefAliases, inOwnedSink);
 				}
 			case EExt(REStructEnumMatch(subj, arms)):
-				disqualifyLocalsInExpr(subj, strCands, vecCands, false);
-				for (a in arms) disqualifyLocalsInExpr(a.value, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(subj, strCands, vecCands, vecRefAliases, false);
+				for (a in arms) disqualifyLocalsInExpr(a.value, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case EIndex(t, idx):
 				// Reading from a candidate Vec<String> is fine (produces &'static str / &str)
-				disqualifyLocalsInExpr(t, strCands, vecCands, false);
-				disqualifyLocalsInExpr(idx, strCands, vecCands, false);
+				disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, false);
+				disqualifyLocalsInExpr(idx, strCands, vecCands, vecRefAliases, false);
 			case EBlockExpr(stmts, tail):
-				disqualifyLocalsInStmts(stmts, strCands, vecCands);
-				if (tail != null) disqualifyLocalsInExpr(tail, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInStmts(stmts, strCands, vecCands, vecRefAliases);
+				if (tail != null) disqualifyLocalsInExpr(tail, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)) | ELambda(_, _, TLBBlock(b)):
-				disqualifyLocalsInStmts(b, strCands, vecCands);
+				disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 			case ELambda(_, _, TLBExpr(bodyExpr)):
-				disqualifyLocalsInExpr(bodyExpr, strCands, vecCands, false);
+				disqualifyLocalsInExpr(bodyExpr, strCands, vecCands, vecRefAliases, false);
 			case ECond(c, t, el):
-				disqualifyLocalsInExpr(c, strCands, vecCands, false);
-				disqualifyLocalsInExpr(t, strCands, vecCands, inOwnedSink);
-				disqualifyLocalsInExpr(el, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(c, strCands, vecCands, vecRefAliases, false);
+				disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, inOwnedSink);
+				disqualifyLocalsInExpr(el, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case ERecordLit(_, fields):
-				for (f in fields) disqualifyLocalsInExpr(f.value, strCands, vecCands, true);
+				for (f in fields) disqualifyLocalsInExpr(f.value, strCands, vecCands, vecRefAliases, true);
 			case EExt(REUnsafe(b) | REBlockUnit(b)):
-				disqualifyLocalsInStmts(b, strCands, vecCands);
+				disqualifyLocalsInStmts(b, strCands, vecCands, vecRefAliases);
 			case EExt(REStructLit(_, fields, spread)):
-				for (f in fields) disqualifyLocalsInExpr(f.value, strCands, vecCands, true);
-				if (spread != null) disqualifyLocalsInExpr(spread, strCands, vecCands, false);
+				for (f in fields) disqualifyLocalsInExpr(f.value, strCands, vecCands, vecRefAliases, true);
+				if (spread != null) disqualifyLocalsInExpr(spread, strCands, vecCands, vecRefAliases, false);
 			case ETupleLit(es) | EArrayLit(es) | EExt(REVecMacro(es) | RESliceLit(es)):
-				for (x in es) disqualifyLocalsInExpr(x, strCands, vecCands, true);
+				for (x in es) disqualifyLocalsInExpr(x, strCands, vecCands, vecRefAliases, true);
 			case EUnary(_, inner) | EExt(REDeref(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
-				disqualifyLocalsInExpr(inner, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(inner, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case EExt(REBorrowCall(r, _)):
-				disqualifyLocalsInExpr(r, strCands, vecCands, false);
+				disqualifyLocalsInExpr(r, strCands, vecCands, vecRefAliases, false);
 			case EField(t, _):
-				disqualifyLocalsInExpr(t, strCands, vecCands, false);
+				disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, false);
 			case _:
 		}
 	}
@@ -1643,6 +1732,7 @@ class RustStaticStrPass {
 		st:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
 		strCands:Map<String, Bool>,
 		vecCands:Map<String, Bool>,
+		vecRefAliases:Map<String, String>,
 		curStruct:String,
 		inCtor:Bool
 	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
@@ -1652,6 +1742,8 @@ class RustStaticStrPass {
 					SLocal(name, staticStrType(), mut, stripToStr(init, strCands), span);
 				} else if (vecCands.exists(name) && init != null) {
 					SLocal(name, vecStaticStrType(), mut, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
+				} else if (vecRefAliases.exists(name) && init != null && isRefVecStringTy(ty) && (switch (init.kind) { case EExt(RERef(false, {kind: EIdent(tgt)})): vecCands.exists(tgt) && vecRefAliases.get(name) == tgt; case _: false; })) {
+					SLocal(name, TTyExt(RTRef(false, "", vecStaticStrType())), mut, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
 				} else {
 					SLocal(name, ty, mut, init == null ? null : rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
 				}
@@ -1676,52 +1768,52 @@ class RustStaticStrPass {
 			case SIf(c, tb, eb, span):
 				SIf(
 					rewriteExpr(c, strCands, vecCands, curStruct, inCtor),
-					[for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
-					eb == null ? null : [for (s in eb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					[for (s in tb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)],
+					eb == null ? null : [for (s in eb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)],
 					span
 				);
 			case SWhile(c, b, span):
-				SWhile(rewriteExpr(c, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+				SWhile(rewriteExpr(c, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], span);
 			case SDoWhile(b, c, span):
-				SDoWhile([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], rewriteExpr(c, strCands, vecCands, curStruct, inCtor), span);
+				SDoWhile([for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], rewriteExpr(c, strCands, vecCands, curStruct, inCtor), span);
 			case STryCatch(tb, en, ct, cb, fb, span):
 				STryCatch(
-					[for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					[for (s in tb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)],
 					en,
 					ct,
-					[for (s in cb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
-					fb == null ? null : [for (s in fb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					[for (s in cb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)],
+					fb == null ? null : [for (s in fb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)],
 					span
 				);
 			case SForIter(itemName, it, b, span):
-				SForIter(itemName, rewriteExpr(it, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+				SForIter(itemName, rewriteExpr(it, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], span);
 			case SForRange(itemName, start, end, inclusive, b, span):
-				SForRange(itemName, rewriteExpr(start, strCands, vecCands, curStruct, inCtor), rewriteExpr(end, strCands, vecCands, curStruct, inCtor), inclusive, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+				SForRange(itemName, rewriteExpr(start, strCands, vecCands, curStruct, inCtor), rewriteExpr(end, strCands, vecCands, curStruct, inCtor), inclusive, [for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], span);
 			case SBlock(b, span):
-				SBlock([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+				SBlock([for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], span);
 			case SSwitch(subj, arms, defArm, span):
 				SSwitch(
 					rewriteExpr(subj, strCands, vecCands, curStruct, inCtor),
-					[for (a in arms) {pattern: a.pattern, guard: a.guard == null ? null : rewriteExpr(a.guard, strCands, vecCands, curStruct, inCtor), body: [for (s in a.body) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]}],
-					defArm == null ? null : [for (s in defArm) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					[for (a in arms) {pattern: a.pattern, guard: a.guard == null ? null : rewriteExpr(a.guard, strCands, vecCands, curStruct, inCtor), body: [for (s in a.body) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]}],
+					defArm == null ? null : [for (s in defArm) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)],
 					span
 				);
 			case SExt(RSLetElse(pat, init, eb)):
-				SExt(RSLetElse(pat, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), [for (s in eb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				SExt(RSLetElse(pat, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), [for (s in eb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]));
 			case SExt(RSMatchArmBlock(pat, g, b)):
-				SExt(RSMatchArmBlock(pat, g == null ? null : rewriteExpr(g, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				SExt(RSMatchArmBlock(pat, g == null ? null : rewriteExpr(g, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]));
 			case SExt(RSLoop(b)):
-				SExt(RSLoop([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				SExt(RSLoop([for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]));
 			case SExt(RSExprTail(e)):
 				SExt(RSExprTail(rewriteExpr(e, strCands, vecCands, curStruct, inCtor)));
 			case SExt(RSThrowPanic(v)):
 				SExt(RSThrowPanic(rewriteExpr(v, strCands, vecCands, curStruct, inCtor)));
 			case SExt(RSTryCatchPanic(tb, en, ct, cb)):
-				SExt(RSTryCatchPanic([for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], en, ct, [for (s in cb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				SExt(RSTryCatchPanic([for (s in tb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], en, ct, [for (s in cb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]));
 			case SExt(RSTryCatchMultiPanic(tb, cs)):
-				SExt(RSTryCatchMultiPanic([for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], [for (c in cs) {errName: c.errName, catchType: c.catchType, body: [for (s in c.body) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]}]));
+				SExt(RSTryCatchMultiPanic([for (s in tb) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)], [for (c in cs) {errName: c.errName, catchType: c.catchType, body: [for (s in c.body) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]}]));
 			case SExt(RSRecFn(nm, ps, rt, b)):
-				SExt(RSRecFn(nm, ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				SExt(RSRecFn(nm, ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, vecRefAliases, curStruct, inCtor)]));
 			case _: st;
 		};
 	}
@@ -1881,9 +1973,9 @@ class RustStaticStrPass {
 			case EIdent(id) if (strCands.exists(id)):
 				return {kind: e.kind, ty: staticStrType(), span: e.span};
 			case EBlockExpr(stmts, tail):
-				EBlockExpr([for (s in stmts) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], tail == null ? null : rewriteExpr(tail, strCands, vecCands, curStruct, inCtor));
+				EBlockExpr([for (s in stmts) rewriteStmt(s, strCands, vecCands, new Map(), curStruct, inCtor)], tail == null ? null : rewriteExpr(tail, strCands, vecCands, curStruct, inCtor));
 			case ELambda(ps, rt, TLBBlock(b)):
-				ELambda(ps, rt, TLBBlock([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				ELambda(ps, rt, TLBBlock([for (s in b) rewriteStmt(s, strCands, vecCands, new Map(), curStruct, inCtor)]));
 			case ELambda(ps, rt, TLBExpr(bodyExpr)):
 				ELambda(ps, rt, TLBExpr(rewriteExpr(bodyExpr, strCands, vecCands, curStruct, inCtor)));
 			case ECond(c, t, el):
@@ -1891,13 +1983,13 @@ class RustStaticStrPass {
 			case ERecordLit(tn, fields):
 				ERecordLit(tn, [for (f in fields) {name: f.name, value: rewriteExpr(f.value, strCands, vecCands, curStruct, inCtor)}]);
 			case EExt(REMoveClosure(ps, rt, b)):
-				EExt(REMoveClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				EExt(REMoveClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, new Map(), curStruct, inCtor)]));
 			case EExt(REBorrowClosure(ps, rt, b)):
-				EExt(REBorrowClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				EExt(REBorrowClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, new Map(), curStruct, inCtor)]));
 			case EExt(REUnsafe(b)):
-				EExt(REUnsafe([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				EExt(REUnsafe([for (s in b) rewriteStmt(s, strCands, vecCands, new Map(), curStruct, inCtor)]));
 			case EExt(REBlockUnit(b)):
-				EExt(REBlockUnit([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+				EExt(REBlockUnit([for (s in b) rewriteStmt(s, strCands, vecCands, new Map(), curStruct, inCtor)]));
 			case ETupleLit(es):
 				ETupleLit([for (x in es) rewriteExpr(x, strCands, vecCands, curStruct, inCtor)]);
 			case EArrayLit(es):

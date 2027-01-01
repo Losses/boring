@@ -391,8 +391,7 @@ public func substrUnits(_ s: String, _ pos: Int32, _ len: Int32?) -> String {
     if from > count { from = count }
     if let l = len {
         if l < 0 { return "" }
-        var to = from + l
-        if to > count { to = count }
+        let to = l > count - from ? count : from + l
         let f = u.index(u.startIndex, offsetBy: Int(from))
         let t = u.index(u.startIndex, offsetBy: Int(to))
         return String(decoding: u[f..<t], as: UTF16.self)
@@ -408,8 +407,7 @@ public func substrUnitsArray(_ s: [UInt16], _ pos: Int32, _ len: Int32?) -> [UIn
     if from > count { from = count }
     if let l = len {
         if l < 0 { return [] }
-        var to = from + l
-        if to > count { to = count }
+        let to = l > count - from ? count : from + l
         return Array(s[Int(from)..<Int(to)])
     }
     return Array(s[Int(from)...])
@@ -560,7 +558,10 @@ public enum UString {
         var i = 0
         while i < units.count {
             total += 1
-            i += (units[i] >= 0xD800 && units[i] <= 0xDBFF) ? 2 : 1
+            let isPair = units[i] >= 0xD800 && units[i] <= 0xDBFF
+                && i + 1 < units.count
+                && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF
+            i += isPair ? 2 : 1
         }
         return total
     }
@@ -587,11 +588,8 @@ public enum UString {
         var i = 0
         while i < units.count {
             let unit = units[i]
-            if unit >= 0xD800 && unit <= 0xDBFF {
+            if unit >= 0xD800 && unit <= 0xDBFF && i + 1 < units.count && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF {
                 if remaining == 0 {
-                    if i + 1 >= units.count {
-                        return nil
-                    }
                     let low = units[i + 1]
                     return Int32(0x10000 + (Int32(unit - 0xD800) << 10)) + Int32(low - 0xDC00)
                 }
@@ -618,13 +616,16 @@ public enum UString {
         var position: Int32 = 0
         var i = 0
         while i < units.count {
-            let width = (units[i] >= 0xD800 && units[i] <= 0xDBFF) ? 2 : 1
+            let isPair = units[i] >= 0xD800 && units[i] <= 0xDBFF
+                && i + 1 < units.count
+                && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF
+            let width = isPair ? 2 : 1
             if position >= hi {
                 break
             }
             if position >= lo {
                 out.append(units[i])
-                if width == 2 && i + 1 < units.count {
+                if width == 2 {
                     out.append(units[i + 1])
                 }
             }
@@ -1169,7 +1170,7 @@ extension Int64 {
     public static func add(_ a: Int64, _ b: Int64) -> Int64 { return a &+ b }
     public static func sub(_ a: Int64, _ b: Int64) -> Int64 { return a &- b }
     public static func shl(_ a: Int64, _ b: Int32) -> Int64 { return a &<< Int64(b) }
-    public static func ushr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) &>> UInt64(b)) }
+    public static func ushr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) &>> UInt64(b & 63)) }
     public static func gte(_ a: Int64, _ b: Int64) -> Bool { return a >= b }
 }
 
@@ -1494,6 +1495,7 @@ public func withoutDirectory(_ path: String) -> String {
 @_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }
 @inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }
 @_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }
+@inline(__always) public func boringStringBufAddSub(_ buf: inout String, _ s: String, _ pos: Int32, _ len: Int32? = nil) { buf.append(substrUnits(s, pos, len)) }
 
 private func boringTrimAsciiWhitespace(_ text: String) -> Substring {
   let units = text.utf8
@@ -1566,7 +1568,27 @@ public func boringToString<T>(_ value: T) -> String {
     return "null"
   }
   if mirror.displayStyle == .dictionary {
-    return "{}"
+    var out = "{"
+    var first = true
+    for child in mirror.children {
+      let pairMirror = Mirror(reflecting: child.value)
+      var keyStr = "null"
+      var valStr = "null"
+      for pairChild in pairMirror.children {
+        if pairChild.label == "key" {
+          keyStr = boringToString(pairChild.value)
+        } else if pairChild.label == "value" {
+          valStr = boringToString(pairChild.value)
+        }
+      }
+      if !first { out.append(", ") }
+      first = false
+      out.append(keyStr)
+      out.append(" => ")
+      out.append(valStr)
+    }
+    out.append("}")
+    return out
   }
   if mirror.displayStyle == .collection {
     var out = "["

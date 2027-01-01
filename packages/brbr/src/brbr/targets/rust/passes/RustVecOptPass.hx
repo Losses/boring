@@ -540,6 +540,27 @@ class RustVecOptPass {
 		};
 	}
 
+	static function countBlockPushes(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		vecName:String
+	):{count:Int, ok:Bool} {
+		var count = 0;
+		for (st in stmts) {
+			switch (st) {
+				case SExpr(e, _):
+					switch (e.kind) {
+						case ECall(TCTMethod(recv, "push"), args) if (args.length == 1 && isIdentExpr(recv, vecName)):
+							count++;
+						case _:
+							return {count: count, ok: false};
+					}
+				case _:
+					return {count: count, ok: false};
+			}
+		}
+		return {count: count, ok: true};
+	}
+
 	static function countLeadingPushes(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		startIdx:Int,
@@ -555,6 +576,14 @@ class RustVecOptPass {
 							count++;
 						case _:
 							break;
+					}
+				case SIf(_, thenBranch, elseBranch, _):
+					var t = countBlockPushes(thenBranch, vecName);
+					var e = elseBranch != null ? countBlockPushes(elseBranch, vecName) : {count: 0, ok: true};
+					if (t.ok && e.ok && (t.count > 0 || e.count > 0) && count + (t.count > e.count ? t.count : e.count) <= 16) {
+						count += (t.count > e.count ? t.count : e.count);
+					} else {
+						break;
 					}
 				case _:
 					break;

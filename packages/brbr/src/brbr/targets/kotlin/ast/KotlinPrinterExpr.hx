@@ -428,9 +428,9 @@ class KotlinPrinterExpr {
 				} else if (op == TBUShr && (lTyStr == "UInt" || lTyStr == "ULong")) {
 					opStr = "shr";
 				} else if (op == TBBitAnd || op == TBBitOr || op == TBBitXor) {
-					if (lTyStr == "UInt" && rTyStr != "UInt") {
+					if (lTyStr == "UInt" && (rTyStr == "Int" || rTyStr == "Short" || rTyStr == "Byte")) {
 						rStr = "(" + rStr + ").toUInt()";
-					} else if (rTyStr == "UInt" && lTyStr != "UInt") {
+					} else if (rTyStr == "UInt" && (lTyStr == "Int" || lTyStr == "Short" || lTyStr == "Byte")) {
 						lStr = "(" + lStr + ").toUInt()";
 					}
 				} else if (op == TBEq || op == TBNotEq) {

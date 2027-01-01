@@ -649,12 +649,6 @@ class SwiftAstPasses {
 			case TTyNullable(inner): inner;
 			case _: expr.ty;
 		};
-		switch (expr.kind) {
-			case EExt(SEOptionalChain(_, m)) if ((m == "utf16.count" || m == "count") && isInt32ScalarTy(innerTy)):
-				var coalesced = CoreAst.mkExpr(EExt(SENilCoalesce(expr, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), innerTy, expr.span))), innerTy, expr.span);
-				return CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [coalesced]), innerTy, expr.span);
-			case _:
-		}
 		var unwrapped = CoreAst.mkExpr(EExt(SEForceUnwrap(expr)), innerTy, expr.span);
 		return unwrapped;
 	}

@@ -80,7 +80,8 @@ class KotlinComparisonPlan {
 					var v = operationForType(params[1], typeParams);
 					k != null && v != null ? KCOMapOrder(k, v) : null;
 				} else if (fullName == "std.HashMap" && params.length == 2) {
-					KCOHashMapOrder;
+					ctx.error("Kotlin sorted comparator does not support unordered HashMap");
+					null;
 				} else {
 					var cls = symtab.findClass(fullName);
 					if (cls != null && canEmitDataClassComparator(cls, symtab)) {
@@ -104,7 +105,12 @@ class KotlinComparisonPlan {
 				en != null && PolicyQueries.isParameterlessEnum(en) ? KCOEnumOrdinalOrder(en) : null;
 			case TParam(info):
 				var idx = typeParams != null ? typeParams.indexOf(info.name) : -1;
-				KCOParameterOrder(idx >= 0 ? idx : 0);
+				if (idx < 0) {
+					ctx.error("Kotlin sorted comparator could not resolve type parameter " + info.name);
+					null;
+				} else {
+					KCOParameterOrder(idx);
+				}
 			case TFloat(_), TBool:
 				ctx.error("Kotlin sorted comparator received an equality-only type");
 				null;
@@ -154,7 +160,8 @@ class KotlinComparisonPlan {
 				+ index + " += 1 }; if (" + difference + " != 0) " + difference
 				+ " else " + a + ".size.compareTo(" + b + ".size) }";
 			case KCOHashMapOrder:
-				"if (" + left + " != " + right + ") 1 else 0";
+				ctx.error("Kotlin sorted comparator does not support unordered HashMap");
+				"0";
 			case KCOMapOrder(key, value):
 				var a = "mapLeft" + Std.string(depth);
 				var b = "mapRight" + Std.string(depth);

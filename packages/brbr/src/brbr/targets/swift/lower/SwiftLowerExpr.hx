@@ -235,7 +235,15 @@ class SwiftLowerExpr {
 					expr.span
 				);
 			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ESwitch(_, _, _, _) | ETry(_, _) | EReturn(_) | EBreak | EContinue | EThrow(_):
-				CoreAst.mkExpr(ETupleLit([]), lowerType(expr.ty), expr.span);
+				var ctrlCtx:SwiftLowerControlAndDecl.SwiftLowerCtx = {
+					lowerType: function(t:IrType):TType<SwiftTyExt> {
+						return lowerType(t);
+					},
+					lowerExpr: lowerExpr,
+					ownership: ownership
+				};
+				var stmt = SwiftLowerControlAndDecl.lowerStmt(expr, ctrlCtx);
+				CoreAst.mkExpr(EBlockExpr([stmt], null), lowerType(expr.ty), expr.span);
 		};
 	}
 
@@ -455,14 +463,76 @@ class SwiftLowerExpr {
 			case BOAssign:
 				var lv = cacheLValue(lExpr, span);
 				var stmts = lv.setup.copy();
-				stmts.push(SAssign(lv.target, null, rExpr, span));
-				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), sTy, span);
+				var valName = freshTmp("__assign_val");
+				var valIdent = CoreAst.mkExpr(EIdent(valName), rExpr.ty, span);
+				stmts.push(SLocal(valName, rExpr.ty, TMLet, rExpr, span));
+				stmts.push(SAssign(lv.target, null, valIdent, span));
+				CoreAst.mkExpr(EBlockExpr(stmts, valIdent), sTy, span);
 			case BOAssignOp(innerOp):
-				var mapped = mapBinOp(innerOp);
 				var lv = cacheLValue(lExpr, span);
 				var stmts = lv.setup.copy();
-				stmts.push(SAssign(lv.target, mapped, rExpr, span));
-				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), sTy, span);
+				var wrapFn = if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)) {
+					switch (innerOp) {
+						case BOAdd: "boringAdd";
+						case BOSub: "boringSub";
+						case BOMul: "boringMul";
+						case _: null;
+					}
+				} else {
+					null;
+				};
+				var mapped = mapBinOp(innerOp);
+				var isNonPureIndex = switch (lExpr.kind) {
+					case EIndex(recv, _):
+						switch (recv.kind) {
+							case EIdent(_): false;
+							case _: true;
+						}
+					case _: false;
+				};
+				if (isNonPureIndex) {
+					var targetName = freshTmp("__lv_target");
+					var targetParam:TParam<SwiftTyExt> = {
+						name: targetName,
+						label: null,
+						ty: sTy,
+						isMutable: true,
+						isOptional: false,
+						isInout: true,
+						span: span
+					};
+					var targetIdent = CoreAst.mkExpr(EIdent(targetName), sTy, span);
+					var updateStmt = if (wrapFn != null) {
+						var wrapped = CoreAst.mkExpr(ECall(TCTFreeFunc(wrapFn, null), [targetIdent, rExpr]), sTy, span);
+						SAssign(targetIdent, null, wrapped, span);
+					} else {
+						SAssign(targetIdent, mapped, rExpr, span);
+					};
+					var closure = lowerSwiftClosure(
+						[targetParam],
+						sTy,
+						false,
+						[updateStmt, SReturn(targetIdent, span)],
+						sTy,
+						span
+					);
+					var callExpr = CoreAst.mkExpr(
+						ECall(TCTClosure(closure), [CoreAst.mkExpr(EExt(SEInOut(lv.target)), sTy, span)]),
+						sTy,
+						span
+					);
+					stmts.length > 0 ? CoreAst.mkExpr(EBlockExpr(stmts, callExpr), sTy, span) : callExpr;
+				} else if (wrapFn != null) {
+					var valName = freshTmp("__assign_val");
+					var valIdent = CoreAst.mkExpr(EIdent(valName), sTy, span);
+					var computed = CoreAst.mkExpr(ECall(TCTFreeFunc(wrapFn, null), [lv.target, rExpr]), sTy, span);
+					stmts.push(SLocal(valName, sTy, TMLet, computed, span));
+					stmts.push(SAssign(lv.target, null, valIdent, span));
+					CoreAst.mkExpr(EBlockExpr(stmts, valIdent), sTy, span);
+				} else {
+					stmts.push(SAssign(lv.target, mapped, rExpr, span));
+					CoreAst.mkExpr(EBlockExpr(stmts, lv.target), sTy, span);
+				}
 			case BOInterval:
 				lowerRange(lExpr, rExpr, false, sTy, span);
 			case BOArrow:
@@ -930,12 +1000,30 @@ class SwiftLowerExpr {
 				return CoreAst.mkExpr(ECall(TCTFreeFunc("boringStrLen", null), [recvExpr]), outTy, span);
 			}
 			var lenProp = (isStringType(target.ty) || isStringBufType(target.ty)) ? "utf16.count" : "count";
-			var countExpr = isNullableType(target.ty)
-				? lowerOptionalChain(recvExpr, lenProp, outTy, span)
-				: CoreAst.mkExpr(EField(recvExpr, lenProp), outTy, span);
-			return isNullableType(target.ty)
-				? countExpr
-				: CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [countExpr]), outTy, span);
+			if (isNullableType(target.ty)) {
+				var optTy = switch (outTy) {
+					case TTyNullable(_): outTy;
+					case _: TTyNullable(outTy);
+				};
+				var paramTy = lowerType(switch (target.ty) {
+					case TNull(inner): inner;
+					case _: target.ty;
+				});
+				var paramIdent = CoreAst.mkExpr(EIdent("$0"), paramTy, span);
+				var innerLen = CoreAst.mkExpr(EField(paramIdent, lenProp), CoreAst.int32Type(), span);
+				var castLen = CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [innerLen]), CoreAst.int32Type(), span);
+				var mapClosure = lowerSwiftClosure(
+					[],
+					null,
+					false,
+					[SExpr(castLen, span)],
+					CoreAst.int32Type(),
+					span
+				);
+				return CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "map"), [mapClosure]), optTy, span);
+			}
+			var countExpr = CoreAst.mkExpr(EField(recvExpr, lenProp), outTy, span);
+			return CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [countExpr]), outTy, span);
 		}
 		var escaped = SwiftNameEscape.escape(fieldName);
 		if (isNullableType(target.ty)) {
@@ -1399,7 +1487,11 @@ class SwiftLowerExpr {
 						span
 					);
 				case "addSub":
-					CoreAst.mkExpr(ECall(TCTFreeFunc("boringStringBufAddSub", null), [recvExpr].concat(args)), outTy, span);
+					CoreAst.mkExpr(
+						ECall(TCTFreeFunc("boringStringBufAddSub", null), [CoreAst.mkExpr(EExt(SEInOut(recvExpr)), recvExpr.ty, recvExpr.span)].concat(args)),
+						outTy,
+						span
+					);
 				case "toString":
 					CoreAst.mkExpr(EField(recvExpr, "description"), outTy, span);
 				case _:

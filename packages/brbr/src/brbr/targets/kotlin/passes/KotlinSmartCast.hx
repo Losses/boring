@@ -189,12 +189,23 @@ class KotlinSmartCast {
 		return dst;
 	}
 
+	static function fieldPathOfExpr(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EIdent(name): name;
+			case EExt(KENotNull(inner)): fieldPathOfExpr(inner);
+			case EField(recv, field):
+				var base = fieldPathOfExpr(recv);
+				base != null ? base + "." + field : null;
+			case _: null;
+		};
+	}
+
 	static function invalidateRoot(guarded:Map<String, Bool>, root:String):Void {
 		var prefix = root + ".";
 		var localKey = "#local:" + root;
 		var toRemove:Array<String> = [];
 		for (k in guarded.keys()) {
-			if (StringTools.startsWith(k, prefix) || k == localKey) {
+			if (k == root || StringTools.startsWith(k, prefix) || k == localKey) {
 				toRemove.push(k);
 			}
 		}
@@ -393,6 +404,10 @@ class KotlinSmartCast {
 					switch (target.kind) {
 						case EIdent(name):
 							if (out.indexOf(name) < 0) out.push(name);
+						case EField(_, _):
+							var path = fieldPathOfExpr(target);
+							if (path != null && out.indexOf(path) < 0) out.push(path);
+							collectAssignedLocalsInExpr(target, out);
 						case _:
 							collectAssignedLocalsInExpr(target, out);
 					}
@@ -687,7 +702,11 @@ class KotlinSmartCast {
 						collectAssignedLocalsInExpr(value, assigned);
 						for (a in assigned) invalidateRoot(curGuarded, a);
 						switch (target.kind) {
-							case EIdent(name): invalidateRoot(curGuarded, name);
+							case EIdent(name):
+								invalidateRoot(curGuarded, name);
+							case EField(_, _):
+								var path = fieldPathOfExpr(target);
+								if (path != null) invalidateRoot(curGuarded, path);
 							case _:
 						}
 					}

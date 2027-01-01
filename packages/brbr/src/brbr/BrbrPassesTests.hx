@@ -2105,5 +2105,96 @@ class BrbrPassesTests {
 			case _: false;
 		};
 		assert(outerFnPreserved, "PipelineExpandPass preserves EFunction metadata when rebuilding");
+
+		// 10. PipelineExpandPass: unwrapTailReturns propagates unwrapped child type (not TVoid)
+		var guardVar = mkVar(60, "g", TInt(32), false);
+		var guardBody = mkExpr(EBlock([
+			mkExpr(EIf(
+				mkExpr(EBinOp(BOGt, mkExpr(ELocal(guardVar), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TBool),
+				mkExpr(EReturn(mkExpr(ELocal(guardVar), TInt(32))), TVoid),
+				null
+			), TVoid),
+			mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(32))), TVoid)
+		]), TVoid);
+		var guardCbTy = TFn([{name: "g", ty: TInt(32), isOptional: false}], TInt(32));
+		var guardMapCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32))]), arrIntTy), "map", false), TFn([{name: "fn", ty: guardCbTy, isOptional: false}], arrIntTy)),
+			[mkExpr(EFunction({
+				args: [guardVar],
+				retTy: TInt(32),
+				body: guardBody,
+				span: span(1),
+				resultEscape: REValueResult
+			}), guardCbTy)]
+		), arrIntTy);
+		var outerMapVar = mkVar(61, "m", TInt(32), false);
+		var fusedGuardMap = mkExpr(ECall(
+			mkExpr(EField(guardMapCall, "map", false), TFn([{name: "fn", ty: guardCbTy, isOptional: false}], arrIntTy)),
+			[mkExpr(EFunction({
+				args: [outerMapVar],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([mkExpr(EReturn(mkExpr(ELocal(outerMapVar), TInt(32))), TVoid)]), TVoid),
+				span: span(1),
+				resultEscape: REValueResult
+			}), guardCbTy)]
+		), arrIntTy);
+		var guardPass = new PipelineExpandPass(300);
+		var guardExpanded = guardPass.expandExpr(fusedGuardMap, emptySymtab, arrIntTy);
+		assert(guardPass.expandedCount == 1, "PipelineExpandPass fuses map with guard return tail");
+		var noVoidFoldedIf = true;
+		var sawTypedFoldedIf = false;
+		function checkNoVoidValIf(n:IrExpr):IrExpr {
+			switch (n.kind) {
+				case EIf(_, _, el) if (el != null):
+					if (n.ty.match(TVoid)) {
+						noVoidFoldedIf = false;
+					} else if (n.ty.match(TInt(32))) {
+						sawTypedFoldedIf = true;
+					}
+				case _:
+			}
+			return ExprNorm.mapChildren(n, checkNoVoidValIf);
+		}
+		checkNoVoidValIf(guardExpanded);
+		assert(noVoidFoldedIf && sawTypedFoldedIf, "PipelineExpandPass unwrapTailReturns propagates TInt instead of TVoid on folded EIf");
+
+		// 11. DefaultArgPass: assignments inside uncalled EFunction do not clobber outer localDefaults
+		var fnDefVar = mkVar(70, "f", TFn([{name: "a", ty: TInt(32), isOptional: true}], TInt(32)), true);
+		var fnArgWithDef = mkVar(71, "a", TInt(32), false);
+		fnArgWithDef.isOptional = true;
+		fnArgWithDef.defaultExpr = mkExpr(EConst(ICInt(7)), TInt(32));
+		var fnArgNoDef = mkVar(72, "a", TInt(32), false);
+		var closureParam = mkVar(73, "x", TInt(32), false);
+		var defScopeExpr = mkExpr(EBlock([
+			mkExpr(EVar(fnDefVar, mkExpr(EFunction({
+				args: [fnArgWithDef],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(ELocal(fnArgWithDef), TInt(32))), TVoid),
+				span: span(1)
+			}), fnDefVar.ty)), TVoid),
+			mkExpr(EFunction({
+				args: [closureParam],
+				retTy: TVoid,
+				body: mkExpr(EBinOp(BOAssign, mkExpr(ELocal(fnDefVar), fnDefVar.ty), mkExpr(EFunction({
+					args: [fnArgNoDef],
+					retTy: TInt(32),
+					body: mkExpr(EReturn(mkExpr(ELocal(fnArgNoDef), TInt(32))), TVoid),
+					span: span(1)
+				}), fnDefVar.ty)), fnDefVar.ty),
+				span: span(1)
+			}), TFn([{name: "x", ty: TInt(32), isOptional: false}], TVoid)),
+			mkExpr(ECall(mkExpr(ELocal(fnDefVar), fnDefVar.ty), []), TInt(32))
+		]), TInt(32));
+		var dPass = new DefaultArgPass();
+		var defRewritten = dPass.expandExpr(defScopeExpr, emptySymtab);
+		var callFilled = switch (defRewritten.kind) {
+			case EBlock([_, _, c]):
+				switch (c.kind) {
+					case ECall(_, args): args.length == 1;
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(dPass.expandedCount == 1 && callFilled, "DefaultArgPass isolates localDefaults across EFunction");
 	}
 }

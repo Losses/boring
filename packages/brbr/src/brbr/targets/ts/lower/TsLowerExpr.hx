@@ -1063,7 +1063,10 @@ class TsLowerExpr {
 				}
 			case BOAssign:
 				var assignRhs = isFloat32(lhs.ty, floatRole) ? maybeWrapFround(rExpr, tsTy, span) : rExpr;
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, assignRhs, span)], lExpr), tsTy, span);
+				var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var cachedLhs = cacheLvalueOnce(lExpr, cachePre, span);
+				cachePre.push(SAssign(cachedLhs, null, assignRhs, span));
+				CoreAst.mkExpr(EBlockExpr(cachePre, cachedLhs), tsTy, span);
 			case BOAssignOp(innerOp):
 				var mappedInner = mapBinOp(innerOp);
 				var f32Assign = isFloat32(lhs.ty, floatRole) || isFloat32(ty, floatRole);
@@ -1074,7 +1077,10 @@ class TsLowerExpr {
 					cachePre.push(SAssign(cachedLhs, null, rhsVal, span));
 					CoreAst.mkExpr(EBlockExpr(cachePre, cachedLhs), tsTy, span);
 				} else {
-					CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, mappedInner, rExpr, span)], lExpr), tsTy, span);
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedLhs = cacheLvalueOnce(lExpr, cachePre, span);
+					cachePre.push(SAssign(cachedLhs, mappedInner, rExpr, span));
+					CoreAst.mkExpr(EBlockExpr(cachePre, cachedLhs), tsTy, span);
 				}
 			case BOInterval:
 				CoreAst.mkExpr(
@@ -1099,8 +1105,20 @@ class TsLowerExpr {
 				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, nl, nr), tsTy, span);
 			case BOBoolAnd | BOBoolOr:
 				var mapped = mapBinOp(op);
-				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
-				var nr = isNullableIrType(rhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(rExpr)), lowerType(unwrapNullIrType(rhs.ty)), rhs.span) : rExpr;
+				var nl = isNullableIrType(lhs.ty)
+					? CoreAst.mkExpr(
+						EExt(TENullishCoalesce(lExpr, CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), lhs.span))),
+						CoreAst.boolType(),
+						lhs.span
+					)
+					: lExpr;
+				var nr = isNullableIrType(rhs.ty)
+					? CoreAst.mkExpr(
+						EExt(TENullishCoalesce(rExpr, CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), rhs.span))),
+						CoreAst.boolType(),
+						rhs.span
+					)
+					: rExpr;
 				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBBoolAnd, nl, nr), tsTy, span);
 		};
 	}

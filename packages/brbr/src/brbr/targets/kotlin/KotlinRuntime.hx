@@ -332,7 +332,8 @@ object FPHelper {
             if (expDigits == 0) return Double.NaN
         }
         if (p != n) return Double.NaN
-        return s.toDoubleOrNull() ?: Double.NaN
+        val parsed = s.toDoubleOrNull()
+        return if (parsed != null && parsed.isFinite()) parsed else Double.NaN
     }
 
     fun parseFloat32(raw: String): Float {
@@ -357,7 +358,7 @@ object FPHelper {
         if (p >= n) return \"\"
         if (len == null) return s.substring(p)
         if (len <= 0) return \"\"
-        val end = (p + len).coerceAtMost(n)
+        val end = if (len >= n - p) n else p + len
         return s.substring(p, end)
     }
 
@@ -735,9 +736,11 @@ object Fs {
     }
     private var lastInput: String = \"\"
     private var lastMatch: MatchResult? = null
+    private var matchOffset: Int = 0
 
     fun match(s: String): Boolean {
         lastInput = s
+        matchOffset = 0
         lastMatch = regex.find(s)
         return lastMatch != null
     }
@@ -749,22 +752,23 @@ object Fs {
 
     fun matchedLeft(): String {
         val m = lastMatch ?: throw RuntimeException(\"No match\")
-        return lastInput.substring(0, m.range.first)
+        return lastInput.substring(0, matchOffset + m.range.first)
     }
 
     fun matchedRight(): String {
         val m = lastMatch ?: throw RuntimeException(\"No match\")
-        return lastInput.substring(m.range.last + 1)
+        return lastInput.substring(matchOffset + m.range.last + 1)
     }
 
     fun matchedPos(): Int {
         val m = lastMatch ?: throw RuntimeException(\"No match\")
-        return m.range.first
+        return matchOffset + m.range.first
     }
 
     fun matchSub(s: String, pos: Int, len: Int = -1): Boolean {
         lastInput = s
-        val end = if (len < 0) s.length else (pos + len).coerceAtMost(s.length)
+        matchOffset = pos
+        val end = if (len < 0 || len >= s.length - pos) s.length else pos + len
         val sub = s.substring(pos, end)
         lastMatch = regex.find(sub)
         return lastMatch != null

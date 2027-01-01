@@ -107,7 +107,13 @@ class SwiftComparisonPlan {
 		symtab:IrSymtab
 	):SwiftComparisonPlanResult {
 		var builder = new SwiftPlanBuilder(symtab, request);
-		return builder.realize(declaration, typeArgs, "");
+		var result = builder.realize(declaration, typeArgs, "");
+		switch (result) {
+			case SwiftComparisonPlanReady(_):
+				builder.finalizeRequiredArguments();
+			case _:
+		}
+		return result;
 	}
 
 	public static function selectSchema(
@@ -189,11 +195,75 @@ private class SwiftPlanBuilder {
 		return SwiftComparisonPlanReady(realization);
 	}
 
+	public function finalizeRequiredArguments():Void {
+		var changed = true;
+		while (changed) {
+			changed = false;
+			var ri = 0;
+			while (ri < records.length) {
+				var plan = records[ri];
+				var updated = computeRequiredArguments(plan);
+				if (!sameInts(updated, plan.requiredArguments)) {
+					plan.requiredArguments = updated;
+					changed = true;
+				}
+				ri = ri + 1;
+			}
+		}
+	}
+
+	static function sameInts(a:Array<Int>, b:Array<Int>):Bool {
+		if (a.length != b.length) return false;
+		var i = 0;
+		while (i < a.length) {
+			if (a[i] != b[i]) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
 	function computeRequiredArguments(plan:SwiftRecordPlan):Array<Int> {
 		var result:Array<Int> = [];
 		function add(index:Int):Void {
 			if (result.indexOf(index) < 0) {
 				result.push(index);
+			}
+		}
+		function collectTypeParams(ty:IrType):Void {
+			var followed = IrQueries.follow(ty, symtab);
+			switch (followed) {
+				case TParam(_):
+					var parentIndex = SwiftComparisonPlan.schemaParameterIndex(followed, plan.typeArguments);
+					if (parentIndex != null) {
+						add(parentIndex);
+					}
+				case TNull(inner):
+					collectTypeParams(inner);
+				case TTypedef(_, _, _, target):
+					collectTypeParams(target);
+				case TAbstract(_, params, underlying):
+					if (params.length > 0) {
+						var pi = 0;
+						while (pi < params.length) {
+							collectTypeParams(params[pi]);
+							pi = pi + 1;
+						}
+					} else if (underlying != followed) {
+						collectTypeParams(underlying);
+					}
+				case TClass(_, params):
+					var pi = 0;
+					while (pi < params.length) {
+						collectTypeParams(params[pi]);
+						pi = pi + 1;
+					}
+				case TEnum(_, params):
+					var pi = 0;
+					while (pi < params.length) {
+						collectTypeParams(params[pi]);
+						pi = pi + 1;
+					}
+				case _:
 			}
 		}
 		function collect(operation:SwiftComparisonOperation):Void {
@@ -205,10 +275,7 @@ private class SwiftPlanBuilder {
 					while (ni < nested.requiredArguments.length) {
 						var nestedIndex = nested.requiredArguments[ni];
 						if (nestedIndex < arguments.length) {
-							var parentIndex = SwiftComparisonPlan.schemaParameterIndex(arguments[nestedIndex], plan.typeArguments);
-							if (parentIndex != null) {
-								add(parentIndex);
-							}
+							collectTypeParams(arguments[nestedIndex]);
 						}
 						ni = ni + 1;
 					}

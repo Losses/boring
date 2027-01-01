@@ -460,6 +460,45 @@ class DefaultArgPass {
 					var body2 = rewrite(body);
 					localDefaults = intersectDefaults(base, localDefaults);
 					return ExprNorm.cloneExpr(node, ERangeFor(idx, start2, end2, body2));
+				case EFunction(fn):
+					var saved = localDefaults.copy();
+					var newArgs = fn.args.copy();
+					var ai = 0;
+					while (ai < fn.args.length) {
+						var a = fn.args[ai];
+						if (a.defaultExpr != null) {
+							localDefaults = saved.copy();
+							var def2 = rewrite(a.defaultExpr);
+							newArgs[ai] = {
+								id: a.id,
+								name: a.name,
+								ty: a.ty,
+								isMutable: a.isMutable,
+								isInout: a.isInout,
+								isCaptured: a.isCaptured,
+								floatRole: a.floatRole,
+								useMode: a.useMode,
+								span: a.span,
+								isOptional: a.isOptional,
+								defaultExpr: def2,
+								ownership: a.ownership,
+								nonEscapingMut: a.nonEscapingMut
+							};
+						}
+						ai = ai + 1;
+					}
+					localDefaults = saved.copy();
+					var body2:Null<IrExpr> = fn.body != null ? rewrite(fn.body) : null;
+					localDefaults = saved;
+					return ExprNorm.cloneExpr(node, EFunction({
+						args: newArgs,
+						retTy: fn.retTy,
+						body: body2,
+						resultEscape: fn.resultEscape,
+						flowFrame: fn.flowFrame,
+						deferStack: fn.deferStack,
+						span: fn.span
+					}));
 				case EVar(v, init) if (init != null):
 					var init2 = rewrite(init);
 					removeLocalDefaults(v.id);

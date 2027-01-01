@@ -419,32 +419,45 @@ class PipelineExpandPass {
 		};
 	}
 
+	static function isVoidOrErrorTy(ty:IrType):Bool {
+		return switch (ty) {
+			case TVoid | TError: true;
+			case _: false;
+		};
+	}
+
 	static function unwrapTailReturns(e:IrExpr):IrExpr {
 		var cur = ExprNorm.stripWrap(e);
 		return switch (cur.kind) {
 			case EReturn(v) if (v != null):
 				unwrapTailReturns(v);
 			case EIf(cond, thenE, elseE) if (elseE != null):
-				mkExpr(EIf(cond, unwrapTailReturns(thenE), unwrapTailReturns(elseE)), cur.ty, cur.span);
+				var t2 = unwrapTailReturns(thenE);
+				var e2 = unwrapTailReturns(elseE);
+				var ifTy = isVoidOrErrorTy(t2.ty) ? e2.ty : t2.ty;
+				mkExpr(EIf(cond, t2, e2), ifTy, cur.span);
 			case EBlock(stmts) if (stmts.length > 0):
 				if (stmts.length >= 2) {
 					var last = ExprNorm.stripWrap(stmts[stmts.length - 1]);
 					var prev = ExprNorm.stripWrap(stmts[stmts.length - 2]);
 					switch (prev.kind) {
 						case EIf(cond, thenE, null) if (hasReturnTail(thenE)):
-							var folded = mkExpr(EIf(cond, unwrapTailReturns(thenE), unwrapTailReturns(last)), cur.ty, cur.span);
+							var then2 = unwrapTailReturns(thenE);
+							var last2 = unwrapTailReturns(last);
+							var foldedTy = isVoidOrErrorTy(then2.ty) ? last2.ty : then2.ty;
+							var folded = mkExpr(EIf(cond, then2, last2), foldedTy, cur.span);
 							if (stmts.length == 2) {
 								return folded;
 							}
 							var prefix = stmts.slice(0, stmts.length - 2);
 							prefix.push(folded);
-							return unwrapTailReturns(mkBlock(prefix, cur.ty, cur.span));
+							return unwrapTailReturns(mkBlock(prefix, foldedTy, cur.span));
 						case _:
 					}
 				}
 				var next = stmts.copy();
 				next[next.length - 1] = unwrapTailReturns(next[next.length - 1]);
-				mkBlock(next, cur.ty, cur.span);
+				mkBlock(next, next[next.length - 1].ty, cur.span);
 			case _:
 				cur;
 		};

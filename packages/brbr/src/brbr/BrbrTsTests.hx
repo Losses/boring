@@ -2783,7 +2783,7 @@ class BrbrTsTests {
 			mkExpr(EReturn(mkExpr(ELocal(vPairs), pairArrTy)), TVoid)
 		]), TVoid)));
 
-		// 2. BOBoolAnd / BOBoolOr assert non-null on nullable Bool operand.
+		// 2. BOBoolAnd / BOBoolOr coalesce null to false on nullable Bool operand.
 		var vFlag = mkVar(11, "flag", nullBoolTy);
 		mFields.push(mkFn("boolAnd", [vFlag], boolTy, mkExpr(EBlock([
 			mkExpr(EReturn(mkExpr(EBinOp(BOBoolAnd, mkExpr(ELocal(vFlag), nullBoolTy), mkExpr(EConst(ICBool(true)), boolTy)), boolTy)), TVoid)
@@ -2859,7 +2859,7 @@ class BrbrTsTests {
 		assert(ts != null, "emits sample/WaveL.ts");
 		if (ts != null) {
 			assert(contains(ts, "const pairs: { k: string }[] = ["), "array of object literals emits explicit type annotation");
-			assert(contains(ts, "flag! && true"), "BOBoolAnd asserts non-null on nullable Bool operand");
+			assert(contains(ts, "(flag ?? false) && true") || contains(ts, "flag ?? false && true"), "BOBoolAnd coalesces nullable Bool operand to false");
 			assert(contains(ts, "new StrBox(s!)"), "emitNew asserts non-null on nullable ctor argument");
 			assert(contains(ts, "take([e!])"), "emitArgsForCallee asserts non-null on nullable array literal element");
 			assert(contains(ts, "return (cond ? n : 1)!;"), "emitReturnStmt asserts non-null on EIf with nullable branch");

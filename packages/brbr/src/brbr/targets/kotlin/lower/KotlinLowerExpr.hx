@@ -604,7 +604,10 @@ class KotlinLowerExpr {
 					var bits = isFloatIrType(lhs.ty) ? floatBitsForType(lhs.ty, FRNone) : activeFloatBits;
 					assignRhs = coerceIntExprToFloat(rExpr, bits, rhs.span);
 				}
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, assignRhs, span)], lExpr), kTy, span);
+				var lv = cacheLValue(lExpr, span);
+				var stmts = lv.setup.copy();
+				stmts.push(SAssign(lv.target, null, assignRhs, span));
+				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), kTy, span);
 			case BOAssignOp(innerOp):
 				var mapped = mapBinOp(innerOp);
 				var lv = cacheLValue(lExpr, span);
