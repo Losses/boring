@@ -507,5 +507,33 @@ class SwiftPrinterTests {
 		var optOut = wOpt.finish();
 		assertContains(c, "swift-nullable-rhs-unwrap", optOut, "(v) ?? 0");
 		assertContains(c, "swift-nullable-recv-cache", optOut, "let __recv_");
+
+		var colorFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "Color",
+			outputPath: "Sources/Color.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DEnum({
+					fullName: "pkg.Color",
+					name: "pkg.Color",
+					visibility: TVPublic,
+					typeParams: [],
+					isSealed: false,
+					isIndirect: false,
+					variants: [
+						{index: 0, name: "Red", fields: [], span: sp},
+						{index: 1, name: "Green", fields: [], span: sp}
+					],
+					span: sp
+				})
+			]
+		};
+		var colorOut = SwiftPrinterDecl.printFile(colorFile);
+		assertContains(c, "swift-qualified-enum-decl", colorOut, "enum Color");
+		assertContains(c, "swift-qualified-enum-compare-cast", colorOut, "other as? Color");
+		assertEq(c, "swift-qualified-enum-no-prefix-cast", colorOut.indexOf("other as? pkg.Color") < 0 ? "ok" : "bad", "ok");
 	}
 }

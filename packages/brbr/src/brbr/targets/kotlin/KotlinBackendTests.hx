@@ -106,6 +106,7 @@ class KotlinBackendTests {
 		testArrayComprehensionAndFromCharCode();
 		testOptionalDefaultCtorArgsAndHexParseInt();
 		testResultSwitchSingleEval();
+		testMultiCatchWithStringBranch();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2502,5 +2503,83 @@ class KotlinBackendTests {
 		};
 		var narrowResetOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(narrowResetFile));
 		assert(contains(narrowResetOut, "x?.length"), "SAssign null clears narrowed so safe call is preserved: " + narrowResetOut);
+	}
+
+	static function testMultiCatchWithStringBranch():Void {
+		var sp = span(0, 1);
+		var strTy = IrType.TString;
+		var ioTy = IrType.TClass("java.io.IOException", []);
+		var vIo = mkVar(801, "err", ioTy);
+		var vMsg = mkVar(802, "msg", strTy);
+		var tryExpr:IrExpr = mkExpr(ETry(
+			mkExpr(EReturn(mkExpr(EConst(ICString("ok")), strTy)), strTy),
+			[
+				{
+					local: vIo,
+					body: mkExpr(EReturn(mkExpr(EConst(ICString("io")), strTy)), strTy),
+					span: sp
+				},
+				{
+					local: vMsg,
+					body: mkExpr(EReturn(mkExpr(ELocal(vMsg), strTy)), strTy),
+					span: sp
+				}
+			]
+		), strTy);
+		var cls:IrClassDecl = {
+			typeId: 800,
+			name: "MultiCatchDemo",
+			fullName: "pkg.MultiCatchDemo",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "run",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], strTy),
+				kind: IFKMethod({
+					args: [],
+					retTy: strTy,
+					body: mkExpr(EBlock([tryExpr]), strTy),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			declOrder: 0,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "pkg.MultiCatchDemo",
+			filePath: "src/pkg/MultiCatchDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var emitted = emitToSink([mod]);
+		var kt = emitted.sink.get("pkg/MultiCatchDemo.kt");
+		assert(kt != null, "emits pkg/MultiCatchDemo.kt");
+		if (kt != null) {
+			assert(!contains(kt, "is String"), "multi-catch does not emit illegal 'is String' check: " + kt);
+			assert(!contains(kt, "as String"), "multi-catch does not emit illegal 'as String' cast: " + kt);
+			assert(contains(kt, "err_ex.message ?: err_ex.toString()"), "multi-catch binds String catch via message ?: toString(): " + kt);
+		}
 	}
 }

@@ -2283,13 +2283,11 @@ class DartLowerControlAndDecl {
 			}
 			var widenedLocals = new Array<String>();
 			collectWidenedNullableLocals(body, widenedLocals);
-			if (widenedLocals.length > 0) {
-				var retNonNull = retTy != null && (switch (retTy) {
-					case TTyNullable(_): false;
-					case _: true;
-				});
-				body = assertWidenedNullableLocalsInStmts(body, widenedLocals, retNonNull);
-			}
+			var retNonNull = retTy != null && (switch (retTy) {
+				case TTyNullable(_): false;
+				case _: true;
+			});
+			body = assertWidenedNullableLocalsInStmts(body, widenedLocals, retNonNull);
 			var widenedArrayElems = new Array<{name:String, ty:TType<DartTyExt>}>();
 			body = waveUCleanupStmts(body, ctx.view, widenedArrayElems, retTy);
 			body = rewriteListAddAnonStructs(body, []);
@@ -2682,13 +2680,6 @@ class DartLowerControlAndDecl {
 					if (isNullInit && isNullableTy && out.indexOf(n) < 0) {
 						out.push(n);
 					}
-				case SIf(_, tb, eb, _):
-					collectWidenedNullableLocals(tb, out);
-					if (eb != null) {
-						collectWidenedNullableLocals(eb, out);
-					}
-				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
-					collectWidenedNullableLocals(b, out);
 				case _:
 			}
 		}
@@ -2769,65 +2760,194 @@ class DartLowerControlAndDecl {
 		widened:Array<String>,
 		retNonNull:Bool
 	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var active = widened.copy();
 		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
 		for (st in stmts) {
 			out.push(switch (st) {
 				case SLocal(n, ty, m, init, sp):
-					SLocal(n, ty, m, init != null ? assertWidenedNullableLocalsInExpr(init, widened) : null, sp);
+					var newInit = init != null ? assertWidenedNullableLocalsInExpr(init, active) : null;
+					var isNullInit = init != null && (switch (init.kind) {
+						case ELit(TLNull): true;
+						case _: false;
+					});
+					var isNullableTy = ty != null && (switch (ty) {
+						case TTyNullable(_): true;
+						case _: false;
+					});
+					if (isNullInit && isNullableTy) {
+						if (active.indexOf(n) < 0) {
+							active.push(n);
+						}
+					} else {
+						active.remove(n);
+					}
+					SLocal(n, ty, m, newInit, sp);
 				case SAssign(lhs, op, rhs, sp):
-					SAssign(lhs, op, assertWidenedNullableLocalsInExpr(rhs, widened), sp);
+					SAssign(lhs, op, assertWidenedNullableLocalsInExpr(rhs, active), sp);
 				case SReturn(val, sp) if (val != null):
-					var nv = assertWidenedNullableLocalsInExpr(val, widened);
+					var nv = assertWidenedNullableLocalsInExpr(val, active);
 					if (retNonNull) {
-						nv = wrapWidenedIdent(nv, widened);
+						nv = wrapWidenedIdent(nv, active);
 					}
 					SReturn(nv, sp);
 				case SExpr(e, sp):
-					SExpr(assertWidenedNullableLocalsInExpr(e, widened), sp);
+					SExpr(assertWidenedNullableLocalsInExpr(e, active), sp);
 				case SIf(c, tb, eb, sp):
 					SIf(
-						assertWidenedNullableLocalsInExpr(c, widened),
-						assertWidenedNullableLocalsInStmts(tb, widened, retNonNull),
-						eb != null ? assertWidenedNullableLocalsInStmts(eb, widened, retNonNull) : null,
+						assertWidenedNullableLocalsInExpr(c, active),
+						assertWidenedNullableLocalsInStmts(tb, active, retNonNull),
+						eb != null ? assertWidenedNullableLocalsInStmts(eb, active, retNonNull) : null,
 						sp
 					);
 				case SWhile(c, b, sp):
 					SWhile(
-						assertWidenedNullableLocalsInExpr(c, widened),
-						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						assertWidenedNullableLocalsInExpr(c, active),
+						assertWidenedNullableLocalsInStmts(b, active, retNonNull),
 						sp
 					);
 				case SDoWhile(b, c, sp):
 					SDoWhile(
-						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
-						assertWidenedNullableLocalsInExpr(c, widened),
+						assertWidenedNullableLocalsInStmts(b, active, retNonNull),
+						assertWidenedNullableLocalsInExpr(c, active),
 						sp
 					);
 				case SForIter(item, iter, b, sp):
+					var innerActive = active.copy();
+					innerActive.remove(item);
 					SForIter(
 						item,
-						assertWidenedNullableLocalsInExpr(iter, widened),
-						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						assertWidenedNullableLocalsInExpr(iter, active),
+						assertWidenedNullableLocalsInStmts(b, innerActive, retNonNull),
 						sp
 					);
 				case SForRange(item, s, e, inc, b, sp):
+					var innerActive = active.copy();
+					innerActive.remove(item);
 					SForRange(
 						item,
-						assertWidenedNullableLocalsInExpr(s, widened),
-						assertWidenedNullableLocalsInExpr(e, widened),
+						assertWidenedNullableLocalsInExpr(s, active),
+						assertWidenedNullableLocalsInExpr(e, active),
 						inc,
-						assertWidenedNullableLocalsInStmts(b, widened, retNonNull),
+						assertWidenedNullableLocalsInStmts(b, innerActive, retNonNull),
 						sp
 					);
 				case SBlock(inner, sp):
-					SBlock(assertWidenedNullableLocalsInStmts(inner, widened, retNonNull), sp);
+					SBlock(assertWidenedNullableLocalsInStmts(inner, active, retNonNull), sp);
 				case _: st;
 			});
 		}
 		return out;
 	}
 
+	static function collectLocalAndAssignedNamesInExpr(
+		e:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		out:Array<String>
+	):Void {
+		switch (e.kind) {
+			case EField(recv, _):
+				collectLocalAndAssignedNamesInExpr(recv, out);
+			case ECall(callee, args):
+				switch (callee) {
+					case TCTMethod(recv, _): collectLocalAndAssignedNamesInExpr(recv, out);
+					case TCTClosure(inner): collectLocalAndAssignedNamesInExpr(inner, out);
+					case _:
+				}
+				for (a in args) collectLocalAndAssignedNamesInExpr(a, out);
+			case EArrayLit(elems):
+				for (el in elems) collectLocalAndAssignedNamesInExpr(el, out);
+			case EIndex(recv, idx):
+				collectLocalAndAssignedNamesInExpr(recv, out);
+				collectLocalAndAssignedNamesInExpr(idx, out);
+			case EBinary(_, l, r):
+				collectLocalAndAssignedNamesInExpr(l, out);
+				collectLocalAndAssignedNamesInExpr(r, out);
+			case EUnary(_, inner):
+				collectLocalAndAssignedNamesInExpr(inner, out);
+			case ECast(inner, _, _):
+				collectLocalAndAssignedNamesInExpr(inner, out);
+			case ECond(c, t, el):
+				collectLocalAndAssignedNamesInExpr(c, out);
+				collectLocalAndAssignedNamesInExpr(t, out);
+				collectLocalAndAssignedNamesInExpr(el, out);
+			case EBlockExpr(bStmts, tail):
+				collectLocalAndAssignedNamesInStmts(bStmts, out);
+				if (tail != null) collectLocalAndAssignedNamesInExpr(tail, out);
+			case ELambda(params, _, body):
+				for (p in params) {
+					if (out.indexOf(p.name) < 0) out.push(p.name);
+				}
+				switch (body) {
+					case TLBBlock(bstmts): collectLocalAndAssignedNamesInStmts(bstmts, out);
+					case TLBExpr(bexpr): collectLocalAndAssignedNamesInExpr(bexpr, out);
+				}
+			case _:
+		}
+	}
+
+	static function collectLocalAndAssignedNamesInStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		out:Array<String>
+	):Void {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(n, _, _, init, _):
+					if (out.indexOf(n) < 0) out.push(n);
+					if (init != null) collectLocalAndAssignedNamesInExpr(init, out);
+				case SAssign(lhs, _, rhs, _):
+					switch (lhs.kind) {
+						case EIdent(n): if (out.indexOf(n) < 0) out.push(n);
+						case _:
+					}
+					collectLocalAndAssignedNamesInExpr(lhs, out);
+					collectLocalAndAssignedNamesInExpr(rhs, out);
+				case SExpr(e, _):
+					collectLocalAndAssignedNamesInExpr(e, out);
+				case SReturn(e, _) if (e != null):
+					collectLocalAndAssignedNamesInExpr(e, out);
+				case SThrow(e, _):
+					collectLocalAndAssignedNamesInExpr(e, out);
+				case SIf(cond, thenB, elseB, _):
+					collectLocalAndAssignedNamesInExpr(cond, out);
+					collectLocalAndAssignedNamesInStmts(thenB, out);
+					if (elseB != null) collectLocalAndAssignedNamesInStmts(elseB, out);
+				case SWhile(cond, body, _):
+					collectLocalAndAssignedNamesInExpr(cond, out);
+					collectLocalAndAssignedNamesInStmts(body, out);
+				case SDoWhile(body, cond, _):
+					collectLocalAndAssignedNamesInStmts(body, out);
+					collectLocalAndAssignedNamesInExpr(cond, out);
+				case SForIter(item, iter, body, _):
+					if (out.indexOf(item) < 0) out.push(item);
+					collectLocalAndAssignedNamesInExpr(iter, out);
+					collectLocalAndAssignedNamesInStmts(body, out);
+				case SForRange(item, s, e, _, body, _):
+					if (out.indexOf(item) < 0) out.push(item);
+					collectLocalAndAssignedNamesInExpr(s, out);
+					collectLocalAndAssignedNamesInExpr(e, out);
+					collectLocalAndAssignedNamesInStmts(body, out);
+				case SBlock(inner, _):
+					collectLocalAndAssignedNamesInStmts(inner, out);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					collectLocalAndAssignedNamesInExpr(subj, out);
+					for (arm in arms) collectLocalAndAssignedNamesInStmts(arm.body, out);
+					if (def != null) collectLocalAndAssignedNamesInStmts(def, out);
+				case SSwitch(subj, arms, def, _):
+					collectLocalAndAssignedNamesInExpr(subj, out);
+					for (arm in arms) collectLocalAndAssignedNamesInStmts(arm.body, out);
+					if (def != null) collectLocalAndAssignedNamesInStmts(def, out);
+				case STryCatch(t, en, _, c, f, _):
+					collectLocalAndAssignedNamesInStmts(t, out);
+					if (en != null && en.length > 0 && out.indexOf(en) < 0) out.push(en);
+					collectLocalAndAssignedNamesInStmts(c, out);
+					if (f != null) collectLocalAndAssignedNamesInStmts(f, out);
+				case _:
+			}
+		}
+	}
+
 	static function inlineClassAliases(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>):Void {
+		var localOrAssignedNames = new Array<String>();
+		collectLocalAndAssignedNamesInStmts(stmts, localOrAssignedNames);
 		var aliasNames = new Array<String>();
 		var targetNames = new Array<String>();
 		var i = 0;
@@ -2842,7 +2962,7 @@ class DartLowerControlAndDecl {
 						case EIdent(idName): idName;
 						case _: null;
 					};
-					if (clsName != null && initIdent != null && clsName == initIdent) {
+					if (clsName != null && initIdent != null && clsName == initIdent && localOrAssignedNames.indexOf(initIdent) < 0) {
 						aliasNames.push(localName);
 						targetNames.push(initIdent);
 						stmts.splice(i, 1);
@@ -2895,43 +3015,100 @@ class DartLowerControlAndDecl {
 		return {kind: newKind, ty: e.ty, span: e.span};
 	}
 
+	static function withoutShadowedAlias(
+		aliases:Array<String>,
+		targets:Array<String>,
+		name:String
+	):{aliases:Array<String>, targets:Array<String>} {
+		var idx = aliases.indexOf(name);
+		if (idx < 0) {
+			return {aliases: aliases, targets: targets};
+		}
+		var na = new Array<String>();
+		var nt = new Array<String>();
+		var j = 0;
+		while (j < aliases.length) {
+			if (j != idx) {
+				na.push(aliases[j]);
+				nt.push(targets[j]);
+			}
+			j = j + 1;
+		}
+		return {aliases: na, targets: nt};
+	}
+
 	static function rewriteAliasStmts(
 		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
 		aliases:Array<String>,
 		targets:Array<String>
 	):Void {
+		var activeAliases = aliases;
+		var activeTargets = targets;
 		var i = 0;
-		while (i < stmts.length) {
+		while (i < stmts.length && activeAliases.length > 0) {
 			switch (stmts[i]) {
-				case SLocal(n, ty, m, init, sp) if (init != null):
-					stmts[i] = SLocal(n, ty, m, rewriteAliasExpr(init, aliases, targets), sp);
+				case SLocal(n, ty, m, init, sp):
+					if (init != null) {
+						stmts[i] = SLocal(n, ty, m, rewriteAliasExpr(init, activeAliases, activeTargets), sp);
+					}
+					var next = withoutShadowedAlias(activeAliases, activeTargets, n);
+					activeAliases = next.aliases;
+					activeTargets = next.targets;
 				case SAssign(lhs, op, rhs, sp):
-					stmts[i] = SAssign(rewriteAliasExpr(lhs, aliases, targets), op, rewriteAliasExpr(rhs, aliases, targets), sp);
+					stmts[i] = SAssign(rewriteAliasExpr(lhs, activeAliases, activeTargets), op, rewriteAliasExpr(rhs, activeAliases, activeTargets), sp);
 				case SExpr(e, sp):
-					stmts[i] = SExpr(rewriteAliasExpr(e, aliases, targets), sp);
+					stmts[i] = SExpr(rewriteAliasExpr(e, activeAliases, activeTargets), sp);
 				case SReturn(e, sp) if (e != null):
-					stmts[i] = SReturn(rewriteAliasExpr(e, aliases, targets), sp);
+					stmts[i] = SReturn(rewriteAliasExpr(e, activeAliases, activeTargets), sp);
 				case SThrow(e, sp):
-					stmts[i] = SThrow(rewriteAliasExpr(e, aliases, targets), sp);
+					stmts[i] = SThrow(rewriteAliasExpr(e, activeAliases, activeTargets), sp);
 				case SIf(cond, thenB, elseB, sp):
-					rewriteAliasStmts(thenB, aliases, targets);
-					if (elseB != null) rewriteAliasStmts(elseB, aliases, targets);
-					stmts[i] = SIf(rewriteAliasExpr(cond, aliases, targets), thenB, elseB, sp);
+					rewriteAliasStmts(thenB, activeAliases.copy(), activeTargets.copy());
+					if (elseB != null) rewriteAliasStmts(elseB, activeAliases.copy(), activeTargets.copy());
+					stmts[i] = SIf(rewriteAliasExpr(cond, activeAliases, activeTargets), thenB, elseB, sp);
 				case SWhile(cond, body, sp):
-					rewriteAliasStmts(body, aliases, targets);
-					stmts[i] = SWhile(rewriteAliasExpr(cond, aliases, targets), body, sp);
+					rewriteAliasStmts(body, activeAliases.copy(), activeTargets.copy());
+					stmts[i] = SWhile(rewriteAliasExpr(cond, activeAliases, activeTargets), body, sp);
+				case SDoWhile(body, cond, sp):
+					rewriteAliasStmts(body, activeAliases.copy(), activeTargets.copy());
+					stmts[i] = SDoWhile(body, rewriteAliasExpr(cond, activeAliases, activeTargets), sp);
+				case SForIter(item, iter, body, sp):
+					var inner = withoutShadowedAlias(activeAliases, activeTargets, item);
+					if (inner.aliases.length > 0) {
+						rewriteAliasStmts(body, inner.aliases.copy(), inner.targets.copy());
+					}
+					stmts[i] = SForIter(item, rewriteAliasExpr(iter, activeAliases, activeTargets), body, sp);
+				case SForRange(item, s, e, inc, body, sp):
+					var inner = withoutShadowedAlias(activeAliases, activeTargets, item);
+					if (inner.aliases.length > 0) {
+						rewriteAliasStmts(body, inner.aliases.copy(), inner.targets.copy());
+					}
+					stmts[i] = SForRange(
+						item,
+						rewriteAliasExpr(s, activeAliases, activeTargets),
+						rewriteAliasExpr(e, activeAliases, activeTargets),
+						inc,
+						body,
+						sp
+					);
+				case SBlock(inner, sp):
+					rewriteAliasStmts(inner, activeAliases.copy(), activeTargets.copy());
+					stmts[i] = SBlock(inner, sp);
 				case SExt(DSSwitchPattern(subj, arms, def)):
-					for (arm in arms) rewriteAliasStmts(arm.body, aliases, targets);
-					if (def != null) rewriteAliasStmts(def, aliases, targets);
-					stmts[i] = SExt(DSSwitchPattern(rewriteAliasExpr(subj, aliases, targets), arms, def));
+					for (arm in arms) rewriteAliasStmts(arm.body, activeAliases.copy(), activeTargets.copy());
+					if (def != null) rewriteAliasStmts(def, activeAliases.copy(), activeTargets.copy());
+					stmts[i] = SExt(DSSwitchPattern(rewriteAliasExpr(subj, activeAliases, activeTargets), arms, def));
 				case SSwitch(subj, arms, def, sp):
-					for (arm in arms) rewriteAliasStmts(arm.body, aliases, targets);
-					if (def != null) rewriteAliasStmts(def, aliases, targets);
-					stmts[i] = SSwitch(rewriteAliasExpr(subj, aliases, targets), arms, def, sp);
+					for (arm in arms) rewriteAliasStmts(arm.body, activeAliases.copy(), activeTargets.copy());
+					if (def != null) rewriteAliasStmts(def, activeAliases.copy(), activeTargets.copy());
+					stmts[i] = SSwitch(rewriteAliasExpr(subj, activeAliases, activeTargets), arms, def, sp);
 				case STryCatch(t, en, ct, c, f, sp):
-					rewriteAliasStmts(t, aliases, targets);
-					rewriteAliasStmts(c, aliases, targets);
-					if (f != null) rewriteAliasStmts(f, aliases, targets);
+					rewriteAliasStmts(t, activeAliases.copy(), activeTargets.copy());
+					var catchScope = withoutShadowedAlias(activeAliases, activeTargets, en);
+					if (catchScope.aliases.length > 0) {
+						rewriteAliasStmts(c, catchScope.aliases.copy(), catchScope.targets.copy());
+					}
+					if (f != null) rewriteAliasStmts(f, activeAliases.copy(), activeTargets.copy());
 					stmts[i] = STryCatch(t, en, ct, c, f, sp);
 				case _:
 			}

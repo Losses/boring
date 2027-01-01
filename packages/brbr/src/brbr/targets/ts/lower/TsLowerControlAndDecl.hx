@@ -371,21 +371,45 @@ class TsLowerControlAndDecl {
 						ok;
 					}
 				}
+			case TAnon(_, anonFields):
+				var allOk = true;
+				var ai = 0;
+				while (ai < anonFields.length) {
+					if (!isIrTypeComparable(anonFields[ai].ty, view, visited)) {
+						allOk = false;
+						break;
+					}
+					ai = ai + 1;
+				}
+				allOk;
+			case TEnum(fn, params) if (fn == "std.Result" || fn == "Result"):
+				if (params.length == 2) {
+					isIrTypeComparable(params[0], view, visited) && isIrTypeComparable(params[1], view, visited);
+				} else {
+					true;
+				}
 			case TEnum(fn, _):
 				var en = view.getEnum(fn);
-				if (en == null) {
+				if (en == null || containsString(visited, fn)) {
 					false;
 				} else {
-					var allParamless = true;
+					var nextVisited = visited.copy();
+					nextVisited.push(fn);
+					var allOk = true;
 					var i = 0;
-					while (i < en.ctors.length) {
-						if (en.ctors[i].args.length > 0) {
-							allParamless = false;
-							break;
+					while (i < en.ctors.length && allOk) {
+						var ctor = en.ctors[i];
+						var ai = 0;
+						while (ai < ctor.args.length) {
+							if (!isIrTypeComparable(ctor.args[ai].ty, view, nextVisited)) {
+								allOk = false;
+								break;
+							}
+							ai = ai + 1;
 						}
 						i = i + 1;
 					}
-					allParamless;
+					allOk;
 				}
 			case _:
 				false;
@@ -546,8 +570,26 @@ class TsLowerControlAndDecl {
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
 			case TClass(fn, _) if (fn == "String" || fn == "std.String"):
 				["if (" + aF + " !== " + bF + ") return " + aF + " < " + bF + " ? -1 : 1;"];
-			case TEnum(fn, _) if (fn == "std.Result" || fn == "Result"):
-				["if (" + aF + ".ok !== " + bF + ".ok) return " + aF + ".ok ? -1 : 1;"];
+			case TEnum(fn, params) if (fn == "std.Result" || fn == "Result"):
+				var out:Array<String> = ["if (" + aF + ".ok !== " + bF + ".ok) return " + aF + ".ok ? -1 : 1;"];
+				if (params.length == 2) {
+					var okLines = comparatorLinesForField("(" + aF + " as any).value", "(" + bF + " as any).value", params[0], view, nanCounter, visited, aux);
+					var errLines = comparatorLinesForField("(" + aF + " as any).error", "(" + bF + " as any).error", params[1], view, nanCounter, visited, aux);
+					if (okLines.length > 0 || errLines.length > 0) {
+						out.push("if (" + aF + ".ok) {");
+						for (l in okLines) {
+							out.push("  " + l);
+						}
+						if (errLines.length > 0) {
+							out.push("} else {");
+							for (l in errLines) {
+								out.push("  " + l);
+							}
+						}
+						out.push("}");
+					}
+				}
+				out;
 			case TEnum(fn, _):
 				var en = view.getEnum(fn);
 				if (en != null && en.ctors.length > 0) {
@@ -559,12 +601,59 @@ class TsLowerControlAndDecl {
 						entries.push('"' + en.ctors[ci].name + '": ' + ci);
 						ci = ci + 1;
 					}
-					[
+					var out:Array<String> = [
 						"if (" + aF + ".tag !== " + bF + ".tag) {",
 						"  const " + ordName + ": Record<string, number> = { " + entries.join(", ") + " };",
 						"  return (" + ordName + "[" + aF + ".tag] ?? 0) - (" + ordName + "[" + bF + ".tag] ?? 0);",
 						"}"
 					];
+					var hasPayload = false;
+					for (c in en.ctors) {
+						if (c.args.length > 0) {
+							hasPayload = true;
+							break;
+						}
+					}
+					if (hasPayload && !containsString(visited, fn)) {
+						var nextVisited = visited.copy();
+						nextVisited.push(fn);
+						var swLines:Array<String> = [];
+						for (c in en.ctors) {
+							if (c.args.length == 0) continue;
+							var caseLines:Array<String> = [];
+							for (arg in c.args) {
+								var fieldName = escapeEnumPayloadFieldName(arg.name);
+								var argLines = comparatorLinesForField(
+									"(" + aF + " as any)." + fieldName,
+									"(" + bF + " as any)." + fieldName,
+									arg.ty,
+									view,
+									nanCounter,
+									nextVisited,
+									aux
+								);
+								for (l in argLines) {
+									caseLines.push(l);
+								}
+							}
+							if (caseLines.length > 0) {
+								swLines.push('  case "' + c.name + '": {');
+								for (l in caseLines) {
+									swLines.push("    " + l);
+								}
+								swLines.push("    break;");
+								swLines.push("  }");
+							}
+						}
+						if (swLines.length > 0) {
+							out.push("switch (" + aF + ".tag) {");
+							for (l in swLines) {
+								out.push(l);
+							}
+							out.push("}");
+						}
+					}
+					out;
 				} else {
 					["if (" + aF + ".tag !== " + bF + ".tag) return " + aF + ".tag < " + bF + ".tag ? -1 : 1;"];
 				}
@@ -953,14 +1042,24 @@ class TsLowerControlAndDecl {
 					};
 					[DExt(TDExportModifier(false, DInterface(ifaceDecl)))];
 				};
-				if (typeParams.length == 0 && fields.length > 0) {
+				var allComparable = true;
+				var fci = 0;
+				while (fci < fields.length) {
+					if (!isIrTypeComparable(fields[fci].ty, ctx.view, [def.name])) {
+						allComparable = false;
+						break;
+					}
+					fci = fci + 1;
+				}
+				if (typeParams.length == 0 && fields.length > 0 && allComparable) {
 					var lines:Array<String> = [];
 					var nanCounter = {n: 0};
+					var auxCounter = {n: 0};
 					lines.push("export function compare" + def.name + "(a: " + def.name + ", b: " + def.name + "): number {");
 					var fi = 0;
 					while (fi < fields.length) {
 						var fl = fields[fi];
-						var cmpLines = comparatorLinesForField("a." + fl.name, "b." + fl.name, fl.ty, ctx.view, nanCounter, []);
+						var cmpLines = comparatorLinesForField("a." + fl.name, "b." + fl.name, fl.ty, ctx.view, nanCounter, [], auxCounter);
 						if (fl.isOptional) {
 							lines.push("  if (a." + fl.name + " != null && b." + fl.name + " != null) {");
 							for (l in cmpLines) {

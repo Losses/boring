@@ -1286,42 +1286,71 @@ class KotlinLowerControlAndDecl {
 			var catchTy:Null<TType<KotlinTyExt>> = isUntypedCatch(c.local.ty) ? null : ctx.lowerType(c.local.ty);
 			return STryCatch(tryStmts, errName, catchTy, bodyStmts, null, span);
 		}
-		var errName = KotlinNameEscape.escape(catches[0].local.name);
-		var errRef = CoreAst.mkExpr(EIdent(errName), ctx.lowerType(catches[0].local.ty), span);
+		var rawErrName = KotlinNameEscape.escape(catches[0].local.name);
+		var throwableTy = CoreAst.namedType("kotlin.Throwable", "Throwable", []);
+		var hasStringCatch = false;
+		var si = 0;
+		while (si < catches.length) {
+			if (isStringIrType(catches[si].local.ty)) {
+				hasStringCatch = true;
+				break;
+			}
+			si = si + 1;
+		}
+		if (hasStringCatch) {
+			rawErrName = rawErrName + "_ex";
+		}
+		var errRef = CoreAst.mkExpr(EIdent(rawErrName), throwableTy, span);
 		var chain:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [SThrow(errRef, span)];
 		var i = catches.length - 1;
 		while (i >= 0) {
 			var c = catches[i];
 			var localName = KotlinNameEscape.escape(c.local.name);
 			var bodyStmts = lowerBlockStmts(c.body, ctx);
-			var catchTy = ctx.lowerType(c.local.ty);
-			if (localName != errName) {
-				var boundInit = CoreAst.mkExpr(EIdent(errName), catchTy, c.span);
-				if (!isUntypedCatch(c.local.ty)) {
-					boundInit = CoreAst.mkExpr(ECast(boundInit, catchTy, TCDowncast), catchTy, c.span);
-				}
-				var withBind = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
-				withBind.push(SLocal(localName, catchTy, TMLet, boundInit, c.span));
+			if (isStringIrType(c.local.ty)) {
+				var rawRef = CoreAst.mkExpr(EIdent(rawErrName), throwableTy, c.span);
+				var msgField = CoreAst.mkExpr(EField(rawRef, "message"), CoreAst.nullableType(CoreAst.stringType()), c.span);
+				var fallback = CoreAst.mkExpr(ECall(TCTMethod(rawRef, "toString"), []), CoreAst.stringType(), c.span);
+				var msgExpr = CoreAst.mkExpr(EExt(KEElvis(msgField, fallback)), CoreAst.stringType(), c.span);
+				var withBind:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [
+					SLocal(localName, CoreAst.stringType(), TMFinal, msgExpr, c.span)
+				];
 				var bi = 0;
 				while (bi < bodyStmts.length) {
 					withBind.push(bodyStmts[bi]);
 					bi = bi + 1;
 				}
-				bodyStmts = withBind;
-			}
-			if (isUntypedCatch(c.local.ty)) {
-				chain = bodyStmts;
+				chain = withBind;
 			} else {
-				var cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = CoreAst.mkExpr(
-					EExt(KEIsCheck(errRef, catchTy, false)),
-					CoreAst.boolType(),
-					c.span
-				);
-				chain = [SIf(cond, bodyStmts, chain, c.span)];
+				var catchTy = ctx.lowerType(c.local.ty);
+				if (localName != rawErrName) {
+					var boundInit = CoreAst.mkExpr(EIdent(rawErrName), catchTy, c.span);
+					if (!isUntypedCatch(c.local.ty)) {
+						boundInit = CoreAst.mkExpr(ECast(boundInit, catchTy, TCDowncast), catchTy, c.span);
+					}
+					var withBind = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+					withBind.push(SLocal(localName, catchTy, TMLet, boundInit, c.span));
+					var bi = 0;
+					while (bi < bodyStmts.length) {
+						withBind.push(bodyStmts[bi]);
+						bi = bi + 1;
+					}
+					bodyStmts = withBind;
+				}
+				if (isUntypedCatch(c.local.ty)) {
+					chain = bodyStmts;
+				} else {
+					var cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = CoreAst.mkExpr(
+						EExt(KEIsCheck(errRef, catchTy, false)),
+						CoreAst.boolType(),
+						c.span
+					);
+					chain = [SIf(cond, bodyStmts, chain, c.span)];
+				}
 			}
 			i = i - 1;
 		}
-		return STryCatch(tryStmts, errName, null, chain, null, span);
+		return STryCatch(tryStmts, rawErrName, null, chain, null, span);
 	}
 
 	public static function lowerFunctionExpr(

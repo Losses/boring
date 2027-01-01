@@ -63,6 +63,7 @@ class DartBackendTests {
 		testWaveBDartFixes();
 		testWaveCRuntimeFixes();
 		testWaveDZeroFailures();
+		testAliasAndWidenedNullableScoping();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1781,5 +1782,140 @@ class DartBackendTests {
 		assert(contains(DartRuntime.SOURCE, "var s = v.toString();") && contains(DartRuntime.SOURCE, "if (s.endsWith('.0'))"), "DartRuntime.formatFloat uses shortest round-trip v.toString() and strips .0");
 		assert(!contains(DartRuntime.SOURCE, "final zwj = prev == 0x200D || cp == 0x200D;"), "DartRuntime.Graphemes does not unconditionally suppress breaks around ZWJ");
 		assert(contains(DartRuntime.SOURCE, "_isExtendedPictographic(") && contains(DartRuntime.SOURCE, "emojiZwj = epState == 2 && _isExtendedPictographic(cp);"), "DartRuntime.Graphemes implements GB9 + GB11 ZWJ sequence tracking");
+	}
+
+	static function testAliasAndWidenedNullableScoping():Void {
+		var sp = span(0, 1);
+		var intTy = TInt(32);
+		var boolTy = TBool;
+		var strTy = TString;
+		var nullStrTy = TNull(strTy);
+		var fooTy = TClass("pkg.d.Foo", []);
+		var arrIntTy = TClass("Array", [intTy]);
+
+		var fooCls:IrClassDecl = {
+			typeId: 700,
+			name: "Foo",
+			fullName: "pkg.d.Foo",
+			pack: ["pkg", "d"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+
+		// Widened nullable local in one branch must not leak '!' into sibling branch
+		var vFlag = mkVar(701, "flag", boolTy);
+		var vX1 = mkVar(702, "x", nullStrTy);
+		var vX2 = mkVar(703, "x", nullStrTy);
+		var vLen1 = mkVar(704, "a", intTy);
+		var vLen2 = mkVar(705, "b", intTy);
+		var widenBranchFn:IrField = {
+			name: "branchNull",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "flag", ty: boolTy, isOptional: false}], intTy),
+			kind: IFKMethod({
+				args: [vFlag],
+				retTy: intTy,
+				body: mkExpr(EIf(
+					mkExpr(ELocal(vFlag), boolTy),
+					mkExpr(EBlock([
+						mkExpr(EVar(vX1, mkExpr(EConst(ICNull), nullStrTy)), TVoid),
+						mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(vX1), nullStrTy), "length", false), intTy)), intTy)
+					]), intTy),
+					mkExpr(EBlock([
+						mkExpr(EVar(vX2, mkExpr(EConst(ICString("hi")), strTy)), TVoid),
+						mkExpr(EReturn(mkExpr(EField(mkExpr(ELocal(vX2), strTy), "length", false), intTy)), intTy)
+					]), intTy)
+				), intTy),
+				span: sp
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp
+		};
+
+		// Alias to mutable local Foo must NOT be inlined/deleted
+		var vFooLocal = mkVar(710, "Foo", fooTy);
+		var vAliasMutable = mkVar(711, "a", fooTy);
+		var aliasLocalFn:IrField = {
+			name: "keepMutableAlias",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], fooTy),
+			kind: IFKMethod({
+				args: [],
+				retTy: fooTy,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(vFooLocal, mkExpr(ENew("pkg.d.Foo", [], []), fooTy)), TVoid),
+					mkExpr(EVar(vAliasMutable, mkExpr(ELocal(vFooLocal), fooTy)), TVoid),
+					mkExpr(EReturn(mkExpr(ELocal(vAliasMutable), fooTy)), fooTy)
+				]), fooTy),
+				span: sp
+			}),
+			init: null,
+			declOrder: 1,
+			span: sp
+		};
+
+		var mod:IrModule = {
+			name: "pkg.d.ScopeAudit",
+			filePath: "src/pkg/d/ScopeAudit.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(fooCls), IDClass({
+				typeId: 701,
+				name: "ScopeAudit",
+				fullName: "pkg.d.ScopeAudit",
+				pack: ["pkg", "d"],
+				metaFlags: 0,
+				meta: [],
+				reprRole: RRPlainClass,
+				capFlags: 0,
+				classKind: CKNormal,
+				typeParams: [],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [widenBranchFn, aliasLocalFn],
+				declOrder: 1,
+				span: sp
+			})],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/pkg/d/scope_audit.dart");
+		assert(emitted != null, "emits lib/pkg/d/scope_audit.dart");
+		if (emitted != null) {
+			var parts = emitted.split("} else {");
+			assert(parts.length >= 2, "branchNull emits if/else branches");
+			if (parts.length >= 2) {
+				assert(!contains(parts[1], "x!"), "sibling else branch with non-null-init local x does not get polluted with x!, got:\n" + parts[1]);
+			}
+			assert(contains(emitted, "final Foo a = Foo;") || contains(emitted, "var a = Foo;") || contains(emitted, "final a = Foo;"), "alias to local variable Foo is preserved, got:\n" + emitted);
+		}
 	}
 }

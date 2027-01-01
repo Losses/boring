@@ -196,37 +196,31 @@ class SwiftLowerExpr {
 					expr.span
 				);
 			case EFunction(func):
-				var params:Array<TParam<SwiftTyExt>> = [];
-				var i = 0;
-				while (i < func.args.length) {
-					var a = func.args[i];
-					params.push({
-						name: SwiftNameEscape.escape(a.name),
-						label: null,
-						ty: lowerType(a.ty),
-						isMutable: a.isMutable,
-						isOptional: false,
-						isInout: a.isInout,
-						span: a.span
-					});
-					i = i + 1;
-				}
-				var retTy = lowerType(func.retTy);
-				var body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
-				if (func.body != null) {
-					body.push(SReturn(lowerExpr(func.body), func.body.span));
-				}
-				lowerSwiftClosure(params, retTy, true, body, lowerType(expr.ty), expr.span);
+				var ctrlCtx:SwiftLowerControlAndDecl.SwiftLowerCtx = {
+					lowerType: function(t:IrType):TType<SwiftTyExt> {
+						return lowerType(t);
+					},
+					lowerExpr: lowerExpr,
+					ownership: ownership
+				};
+				SwiftLowerControlAndDecl.lowerFunctionExpr(func, expr.ty, expr.span, ctrlCtx);
 			case EBlock(stmts):
 				if (stmts.length == 0) {
 					CoreAst.mkExpr(ETupleLit([]), lowerType(expr.ty), expr.span);
 				} else if (stmts.length == 1) {
 					lowerExpr(stmts[0]);
 				} else {
+					var ctrlCtx:SwiftLowerControlAndDecl.SwiftLowerCtx = {
+						lowerType: function(t:IrType):TType<SwiftTyExt> {
+							return lowerType(t);
+						},
+						lowerExpr: lowerExpr,
+						ownership: ownership
+					};
 					var bodyStmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
 					var i = 0;
 					while (i < stmts.length - 1) {
-						bodyStmts.push(SExpr(lowerExpr(stmts[i]), stmts[i].span));
+						bodyStmts.push(SwiftLowerControlAndDecl.lowerStmt(stmts[i], ctrlCtx));
 						i = i + 1;
 					}
 					var tail = lowerExpr(stmts[stmts.length - 1]);

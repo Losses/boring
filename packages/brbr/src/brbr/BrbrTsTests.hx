@@ -106,6 +106,7 @@ class BrbrTsTests {
 		testWaveBTsFixes();
 		testRewriteOrCaseBodyForTagRegressions();
 		testBeepRuntimeHardening();
+		testTypedefComparatorSafetyAndRecursion();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -5031,5 +5032,135 @@ class BrbrTsTests {
 		var c1Text = brbr.targets.ts.ast.TsPrinterExpr.printExpr(c1);
 		var c2Text = brbr.targets.ts.ast.TsPrinterExpr.printExpr(c2);
 		assert(c1Text != c2Text && c1Text.indexOf("__comp_") >= 0 && c2Text.indexOf("__comp_") >= 0, "lowerArrayDecl emits distinct __comp_ accumulator names: " + c1Text + " vs " + c2Text);
+	}
+
+	static function testTypedefComparatorSafetyAndRecursion():Void {
+		var sp = span(0, 1);
+		var intTy = bir.IrTypes.IrType.TInt(32);
+		var strTy = bir.IrTypes.IrType.TString;
+		var fnTy = bir.IrTypes.IrType.TFn([{name: "x", ty: intTy, isOptional: false}], intTy);
+		var nonDataCls:bir.IrAst.IrClassDecl = {
+			typeId: 9101,
+			name: "Handle",
+			fullName: "demo.Handle",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var payloadEnum:bir.IrAst.IrEnumDecl = {
+			typeId: 9102,
+			name: "Msg",
+			fullName: "demo.Msg",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [
+				{name: "Empty", index: 0, declOrder: 0, args: [], ty: TEnum("demo.Msg", []), span: sp},
+				{name: "Val", index: 1, declOrder: 1, args: [mkVar(9110, "n", intTy, false)], ty: TEnum("demo.Msg", []), span: sp}
+			],
+			declOrder: 1,
+			span: sp
+		};
+		var fnRec:bir.IrAst.IrTypedefDecl = {
+			typeId: 9103,
+			name: "WithFn",
+			fullName: "demo.WithFn",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			typeParams: [],
+			target: TAnon(9103, [{name: "cb", ty: fnTy, isOptional: false, isFinal: false}]),
+			declOrder: 2,
+			span: sp
+		};
+		var objRec:bir.IrAst.IrTypedefDecl = {
+			typeId: 9104,
+			name: "WithObj",
+			fullName: "demo.WithObj",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			typeParams: [],
+			target: TAnon(9104, [{name: "h", ty: TClass("demo.Handle", []), isOptional: false, isFinal: false}]),
+			declOrder: 3,
+			span: sp
+		};
+		var resRec:bir.IrAst.IrTypedefDecl = {
+			typeId: 9105,
+			name: "WithRes",
+			fullName: "demo.WithRes",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			typeParams: [],
+			target: TAnon(9105, [{name: "r", ty: TEnum("std.Result", [intTy, strTy]), isOptional: false, isFinal: false}]),
+			declOrder: 4,
+			span: sp
+		};
+		var enumRec:bir.IrAst.IrTypedefDecl = {
+			typeId: 9106,
+			name: "WithMsg",
+			fullName: "demo.WithMsg",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			typeParams: [],
+			target: TAnon(9106, [{name: "m", ty: TEnum("demo.Msg", []), isOptional: false, isFinal: false}]),
+			declOrder: 5,
+			span: sp
+		};
+		var tpT:bir.IrTypes.IrTypeParamInfo = {name: "T", ownerId: 9107, constraints: []};
+		var tpE:bir.IrTypes.IrTypeParamInfo = {name: "E", ownerId: 9107, constraints: []};
+		var resultEnum:bir.IrAst.IrEnumDecl = {
+			typeId: 9107,
+			name: "Result",
+			fullName: "std.Result",
+			pack: ["std"],
+			metaFlags: bir.IrTypes.DeclMetaFlags.EXTERN,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			typeParams: [tpT, tpE],
+			ctors: [
+				{name: "Ok", index: 0, declOrder: 0, args: [mkVar(9111, "value", TParam(tpT), false)], ty: TEnum("std.Result", [TParam(tpT), TParam(tpE)]), span: sp},
+				{name: "Err", index: 1, declOrder: 1, args: [mkVar(9112, "error", TParam(tpE), false)], ty: TEnum("std.Result", [TParam(tpT), TParam(tpE)]), span: sp}
+			],
+			declOrder: 6,
+			span: sp
+		};
+		var out = emitProgram(mkBaseProgram("demo.CmpAudit", [
+			IDClass(nonDataCls),
+			IDEnum(payloadEnum),
+			IDEnum(resultEnum),
+			IDTypedef(fnRec),
+			IDTypedef(objRec),
+			IDTypedef(resRec),
+			IDTypedef(enumRec)
+		]));
+		assert(out.res.ok, "typedef comparator audit emits cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("demo/CmpAudit.ts");
+		assert(ts != null, "emits demo/CmpAudit.ts");
+		if (ts != null) {
+			assert(!contains(ts, "export function compareWithFn"), "skips compareWithFn for typedef with function field");
+			assert(!contains(ts, "export function compareWithObj"), "skips compareWithObj for typedef with non-dataClass object field");
+			assert(contains(ts, "export function compareWithRes"), "emits compareWithRes for typedef with Result<Int, String>");
+			assert(contains(ts, "if (a.r.ok) {") && contains(ts, "(a.r as any).value") && contains(ts, "(a.r as any).error"), "compareWithRes compares Result payload value and error recursively");
+			assert(contains(ts, "export function compareWithMsg"), "emits compareWithMsg for typedef with comparable payload enum");
+			assert(contains(ts, "switch (a.m.tag) {") && contains(ts, 'case "Val": {') && contains(ts, "(a.m as any).n"), "compareWithMsg compares enum payload fields when tags match");
+		}
 	}
 }

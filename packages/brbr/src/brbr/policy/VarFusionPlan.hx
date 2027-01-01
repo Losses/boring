@@ -34,6 +34,7 @@ class VarFusionPlan {
 					var assignIdx = -1;
 					var rhs:Null<IrExpr> = null;
 					var blocked = false;
+					var interveningDecls:Array<Int> = [];
 					var j = i + 1;
 					while (j < stmts.length) {
 						if (containsInt(removed, j)) {
@@ -60,9 +61,25 @@ class VarFusionPlan {
 							blocked = true;
 							break;
 						}
+						switch (cur.kind) {
+							case EVar(other, _):
+								interveningDecls.push(other.id);
+							case _:
+						}
 						j = j + 1;
 					}
-					if (!blocked && assignIdx != -1 && rhs != null && !exprMentionsVar(rhs, v.id, unwrap)) {
+					var mentionsIntervening = false;
+					if (!blocked && assignIdx != -1 && rhs != null) {
+						var k = 0;
+						while (k < interveningDecls.length) {
+							if (exprMentionsVar(rhs, interveningDecls[k], unwrap)) {
+								mentionsIntervening = true;
+								break;
+							}
+							k = k + 1;
+						}
+					}
+					if (!blocked && assignIdx != -1 && rhs != null && !exprMentionsVar(rhs, v.id, unwrap) && !mentionsIntervening) {
 						plans.push({
 							declIdx: i,
 							assignIdx: assignIdx,

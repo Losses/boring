@@ -1337,5 +1337,63 @@ class SwiftBackendTests {
 		assert(contains(rtText, "private static func _expandDecimal(") && contains(rtText, "Self._expandDecimal("), "Swift Decimal128 expands scientific notation via shared helper");
 		var runtimeSource = brbr.targets.swift.SwiftRuntime.arraySource();
 		assert(contains(runtimeSource, "Element.self as? ExpressibleByNilLiteral.Type"), "Swift BoringArray.resize handles Optional growth in unconstrained generic method");
+
+		// 13. Expression-position EBlock keeps non-tail EVar in the same block scope
+		var ownTable = new brbr.pipeline.SymbolOwnershipTable();
+		var exprLowerTypeFn = function(t:Null<IrType>):TType<SwiftTyExt> {
+			return switch (t) {
+				case null | TVoid: CoreAst.voidType();
+				case TClass("Array", _): TTyArray(TTyScalar(TSInt32), false);
+				case _: TTyScalar(TSInt32);
+			};
+		};
+		var recLower:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = null;
+		recLower = function(e:IrExpr):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return SwiftLowerExpr.lower(e, recLower, exprLowerTypeFn, ownTable);
+		};
+		var yVar = mkVar(904, "y", i32Ty);
+		var blockExprIr = mkExpr(
+			EBlock([
+				mkExpr(EVar(yVar, mkExpr(EConst(ICInt(3)), i32Ty)), TVoid),
+				mkExpr(EBinOp(BOMul, mkExpr(ELocal(yVar), i32Ty), mkExpr(EConst(ICInt(2)), i32Ty)), i32Ty)
+			]),
+			i32Ty
+		);
+		var loweredBlockExpr = recLower(blockExprIr);
+		var blockText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(loweredBlockExpr);
+		assert(contains(blockText, "let y: Int32 = 3") && contains(blockText, "return boringMul(y, 2)"), "Swift expression-position EBlock keeps non-tail local in scope: " + blockText);
+		assert(!contains(blockText, "let y: Int32 = 3\n  }()"), "Swift expression-position EBlock does not wrap non-tail EVar in isolated closure: " + blockText);
+
+		// 14. Expression-position EFunction with EReturn and Void return avoids double return
+		var pVar = mkVar(905, "p", i32Ty);
+		var retClosureIr = mkExpr(
+			EFunction({
+				args: [pVar],
+				retTy: i32Ty,
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(EBinOp(BOAdd, mkExpr(ELocal(pVar), i32Ty), mkExpr(EConst(ICInt(1)), i32Ty)), i32Ty)), TVoid)
+				]), TVoid),
+				span: sp()
+			}),
+			TFn([{name: "p", ty: i32Ty, isOptional: false}], i32Ty)
+		);
+		var loweredRetClosure = recLower(retClosureIr);
+		var retClosureText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(loweredRetClosure);
+		assert(contains(retClosureText, "return boringAdd(p, 1)") && !contains(retClosureText, "return {"), "Swift expression-position EFunction with EReturn avoids double return: " + retClosureText);
+
+		var voidClosureIr = mkExpr(
+			EFunction({
+				args: [pVar],
+				retTy: TVoid,
+				body: mkExpr(EBlock([
+					mkExpr(EVar(yVar, mkExpr(ELocal(pVar), i32Ty)), TVoid)
+				]), TVoid),
+				span: sp()
+			}),
+			TFn([{name: "p", ty: i32Ty, isOptional: false}], TVoid)
+		);
+		var loweredVoidClosure = recLower(voidClosureIr);
+		var voidClosureText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(loweredVoidClosure);
+		assert(contains(voidClosureText, "-> Void in") && !contains(voidClosureText, "return "), "Swift expression-position Void EFunction omits return wrapper: " + voidClosureText);
 	}
 }

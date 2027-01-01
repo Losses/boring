@@ -750,7 +750,7 @@ class SwiftPrinterDecl {
 				var cmpAccess = decl.visibility == TVPublic ? "public " : "";
 				w.writeln(cmpAccess + "func boringCompareTo(_ other: Any) -> Int32 {");
 				w.withIndent(function() {
-					w.writeln("guard let rhs = other as? " + decl.name + " else { return 0 }");
+					w.writeln("guard let rhs = other as? " + enumShortName + " else { return 0 }");
 					w.writeln("let a = Self.allCases.firstIndex(of: self) ?? 0");
 					w.writeln("let b = Self.allCases.firstIndex(of: rhs) ?? 0");
 					w.writeln("return a < b ? -1 : (a > b ? 1 : 0)");

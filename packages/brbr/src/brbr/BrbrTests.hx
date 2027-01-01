@@ -629,9 +629,22 @@ class BrbrTests {
 		var allowedPure = VarFusionPlan.plan([
 			mkExpr(EVar(vTarget, null), TVoid),
 			mkExpr(EVar(vOther, mkExpr(EConst(ICInt(2)), TInt(32))), TVoid),
-			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vTarget), TInt(32)), mkExpr(ELocal(vOther), TInt(32))), TInt(32))
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vTarget), TInt(32)), mkExpr(EConst(ICInt(3)), TInt(32))), TInt(32))
 		], idFn);
 		assert(allowedPure.length == 1, "VarFusionPlan allows fusion across pure unrelated local binding");
+		var blockedByInterveningDecl = VarFusionPlan.plan([
+			mkExpr(EVar(vTarget, null), TVoid),
+			mkExpr(EVar(vOther, mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+			mkExpr(
+				EBinOp(
+					BOAssign,
+					mkExpr(ELocal(vTarget), TInt(32)),
+					mkExpr(EBinOp(BOAdd, mkExpr(ELocal(vOther), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))
+				),
+				TInt(32)
+			)
+		], idFn);
+		assert(blockedByInterveningDecl.length == 0, "VarFusionPlan blocks fusion when rhs references intervening local decl");
 		var badChain:PlacePlan = {
 			root: "x",
 			projections: [
