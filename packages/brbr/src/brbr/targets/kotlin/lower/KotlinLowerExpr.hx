@@ -52,6 +52,13 @@ class KotlinLowerExpr {
 		return prefix + "_" + Std.string(id);
 	}
 
+	static function isSimplePureExpr(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_): true;
+			case _: false;
+		};
+	}
+
 	static function cacheLValue(
 		lowered:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		span:IrSpan
@@ -3412,40 +3419,48 @@ class KotlinLowerExpr {
 					if (kArgs.length >= 1) {
 						var intTy = CoreAst.int32Type();
 						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, span);
-						var lIdent = CoreAst.mkExpr(EIdent("__sl_l"), recv.ty, span);
-						var nIdent = CoreAst.mkExpr(EIdent("__sl_n"), intTy, span);
-						var sIdent = CoreAst.mkExpr(EIdent("__sl_s"), intTy, span);
-						var posRaw = kArgs[0];
+						var lName = freshTmp("__sl_l");
+						var nName = freshTmp("__sl_n");
+						var pRawName = freshTmp("__sl_p");
+						var sName = freshTmp("__sl_s");
+						var lIdent = CoreAst.mkExpr(EIdent(lName), recv.ty, span);
+						var nIdent = CoreAst.mkExpr(EIdent(nName), intTy, span);
+						var pRawIdent = CoreAst.mkExpr(EIdent(pRawName), intTy, span);
+						var sIdent = CoreAst.mkExpr(EIdent(sName), intTy, span);
 						var posAdj = CoreAst.mkExpr(
 							ECond(
-								CoreAst.mkExpr(EBinary(TBLt, posRaw, zero), CoreAst.boolType(), span),
-								CoreAst.mkExpr(EBinary(TBAdd, nIdent, posRaw), intTy, span),
-								posRaw
+								CoreAst.mkExpr(EBinary(TBLt, pRawIdent, zero), CoreAst.boolType(), span),
+								CoreAst.mkExpr(EBinary(TBAdd, nIdent, pRawIdent), intTy, span),
+								pRawIdent
 							),
 							intTy,
 							span
 						);
 						var posClamped = CoreAst.mkExpr(ECall(TCTMethod(posAdj, "coerceIn"), [zero, nIdent]), intTy, span);
 						var stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [
-							SLocal("__sl_l", recv.ty, TMFinal, recv, span),
-							SLocal("__sl_n", intTy, TMFinal, CoreAst.mkExpr(EField(lIdent, "size"), intTy, span), span),
-							SLocal("__sl_s", intTy, TMFinal, posClamped, span)
+							SLocal(lName, recv.ty, TMFinal, recv, span),
+							SLocal(nName, intTy, TMFinal, CoreAst.mkExpr(EField(lIdent, "size"), intTy, span), span),
+							SLocal(pRawName, intTy, TMFinal, kArgs[0], span),
+							SLocal(sName, intTy, TMFinal, posClamped, span)
 						];
 						var endExpr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = nIdent;
 						if (kArgs.length >= 2) {
-							var endRaw = kArgs[1];
+							var eRawName = freshTmp("__sl_e_raw");
+							var eName = freshTmp("__sl_e");
+							var eRawIdent = CoreAst.mkExpr(EIdent(eRawName), intTy, span);
 							var endAdj = CoreAst.mkExpr(
 								ECond(
-									CoreAst.mkExpr(EBinary(TBLt, endRaw, zero), CoreAst.boolType(), span),
-									CoreAst.mkExpr(EBinary(TBAdd, nIdent, endRaw), intTy, span),
-									endRaw
+									CoreAst.mkExpr(EBinary(TBLt, eRawIdent, zero), CoreAst.boolType(), span),
+									CoreAst.mkExpr(EBinary(TBAdd, nIdent, eRawIdent), intTy, span),
+									eRawIdent
 								),
 								intTy,
 								span
 							);
 							var endClamped = CoreAst.mkExpr(ECall(TCTMethod(endAdj, "coerceIn"), [sIdent, nIdent]), intTy, span);
-							stmts.push(SLocal("__sl_e", intTy, TMFinal, endClamped, span));
-							endExpr = CoreAst.mkExpr(EIdent("__sl_e"), intTy, span);
+							stmts.push(SLocal(eRawName, intTy, TMFinal, kArgs[1], span));
+							stmts.push(SLocal(eName, intTy, TMFinal, endClamped, span));
+							endExpr = CoreAst.mkExpr(EIdent(eName), intTy, span);
 						}
 						var subCall = CoreAst.mkExpr(ECall(TCTMethod(lIdent, "subList"), [sIdent, endExpr]), kTy, span);
 						var subCopy = CoreAst.mkExpr(ECall(TCTMethod(subCall, "toMutableList"), []), kTy, span);
@@ -3743,30 +3758,108 @@ class KotlinLowerExpr {
 					}
 				case "blit":
 					if (kArgs.length >= 4) {
-						var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[2], kArgs[3]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], "copyInto"), [recv, kArgs[0], kArgs[2], endIdx]), kTy, span);
+						var intTy = CoreAst.int32Type();
+						if (isSimplePureExpr(recv) && isSimplePureExpr(kArgs[0]) && isSimplePureExpr(kArgs[1]) && isSimplePureExpr(kArgs[2]) && isSimplePureExpr(kArgs[3])) {
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[2], kArgs[3]), intTy, span);
+							CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], "copyInto"), [recv, kArgs[0], kArgs[2], endIdx]), kTy, span);
+						} else {
+							var dstName = freshTmp("__bl_dst");
+							var dstPosName = freshTmp("__bl_dp");
+							var srcName = freshTmp("__bl_src");
+							var srcPosName = freshTmp("__bl_sp");
+							var lenName = freshTmp("__bl_len");
+							var dstIdent = CoreAst.mkExpr(EIdent(dstName), recv.ty, span);
+							var dstPosIdent = CoreAst.mkExpr(EIdent(dstPosName), kArgs[0].ty, span);
+							var srcIdent = CoreAst.mkExpr(EIdent(srcName), kArgs[1].ty, span);
+							var srcPosIdent = CoreAst.mkExpr(EIdent(srcPosName), kArgs[2].ty, span);
+							var lenIdent = CoreAst.mkExpr(EIdent(lenName), kArgs[3].ty, span);
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, srcPosIdent, lenIdent), intTy, span);
+							var call = CoreAst.mkExpr(ECall(TCTMethod(srcIdent, "copyInto"), [dstIdent, dstPosIdent, srcPosIdent, endIdx]), kTy, span);
+							CoreAst.mkExpr(EBlockExpr([
+								SLocal(dstName, recv.ty, TMFinal, recv, span),
+								SLocal(dstPosName, kArgs[0].ty, TMFinal, kArgs[0], span),
+								SLocal(srcName, kArgs[1].ty, TMFinal, kArgs[1], span),
+								SLocal(srcPosName, kArgs[2].ty, TMFinal, kArgs[2], span),
+								SLocal(lenName, kArgs[3].ty, TMFinal, kArgs[3], span)
+							], call), kTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "blit"), kArgs), kTy, span);
 					}
 				case "sub":
 					if (kArgs.length >= 2) {
-						var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), [kArgs[0], endIdx]), kTy, span);
+						var intTy = CoreAst.int32Type();
+						if (isSimplePureExpr(recv) && isSimplePureExpr(kArgs[0]) && isSimplePureExpr(kArgs[1])) {
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), intTy, span);
+							CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), [kArgs[0], endIdx]), kTy, span);
+						} else {
+							var bName = freshTmp("__bs_b");
+							var posName = freshTmp("__bs_p");
+							var lenName = freshTmp("__bs_l");
+							var bIdent = CoreAst.mkExpr(EIdent(bName), recv.ty, span);
+							var posIdent = CoreAst.mkExpr(EIdent(posName), kArgs[0].ty, span);
+							var lenIdent = CoreAst.mkExpr(EIdent(lenName), kArgs[1].ty, span);
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, posIdent, lenIdent), intTy, span);
+							var call = CoreAst.mkExpr(ECall(TCTMethod(bIdent, "copyOfRange"), [posIdent, endIdx]), kTy, span);
+							CoreAst.mkExpr(EBlockExpr([
+								SLocal(bName, recv.ty, TMFinal, recv, span),
+								SLocal(posName, kArgs[0].ty, TMFinal, kArgs[0], span),
+								SLocal(lenName, kArgs[1].ty, TMFinal, kArgs[1], span)
+							], call), kTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "copyOfRange"), kArgs), kTy, span);
 					}
 				case "fill":
 					if (kArgs.length >= 3) {
-						var byteVal = CoreAst.mkExpr(ECall(TCTMethod(kArgs[2], "toByte"), []), kArgs[2].ty, span);
-						var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recv, "fill"), [byteVal, kArgs[0], endIdx]), kTy, span);
+						var intTy = CoreAst.int32Type();
+						if (isSimplePureExpr(recv) && isSimplePureExpr(kArgs[0]) && isSimplePureExpr(kArgs[1]) && isSimplePureExpr(kArgs[2])) {
+							var byteVal = CoreAst.mkExpr(ECall(TCTMethod(kArgs[2], "toByte"), []), kArgs[2].ty, span);
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), intTy, span);
+							CoreAst.mkExpr(ECall(TCTMethod(recv, "fill"), [byteVal, kArgs[0], endIdx]), kTy, span);
+						} else {
+							var bName = freshTmp("__bf_b");
+							var posName = freshTmp("__bf_p");
+							var lenName = freshTmp("__bf_l");
+							var valName = freshTmp("__bf_v");
+							var bIdent = CoreAst.mkExpr(EIdent(bName), recv.ty, span);
+							var posIdent = CoreAst.mkExpr(EIdent(posName), kArgs[0].ty, span);
+							var lenIdent = CoreAst.mkExpr(EIdent(lenName), kArgs[1].ty, span);
+							var valIdent = CoreAst.mkExpr(EIdent(valName), kArgs[2].ty, span);
+							var byteVal = CoreAst.mkExpr(ECall(TCTMethod(valIdent, "toByte"), []), kArgs[2].ty, span);
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, posIdent, lenIdent), intTy, span);
+							var call = CoreAst.mkExpr(ECall(TCTMethod(bIdent, "fill"), [byteVal, posIdent, endIdx]), kTy, span);
+							CoreAst.mkExpr(EBlockExpr([
+								SLocal(bName, recv.ty, TMFinal, recv, span),
+								SLocal(posName, kArgs[0].ty, TMFinal, kArgs[0], span),
+								SLocal(lenName, kArgs[1].ty, TMFinal, kArgs[1], span),
+								SLocal(valName, kArgs[2].ty, TMFinal, kArgs[2], span)
+							], call), kTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "fill"), kArgs), kTy, span);
 					}
 				case "getString":
 					if (kArgs.length >= 2) {
-						var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recv, "decodeToString"), [kArgs[0], endIdx]), kTy, span);
+						var intTy = CoreAst.int32Type();
+						if (isSimplePureExpr(recv) && isSimplePureExpr(kArgs[0]) && isSimplePureExpr(kArgs[1])) {
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, kArgs[0], kArgs[1]), intTy, span);
+							CoreAst.mkExpr(ECall(TCTMethod(recv, "decodeToString"), [kArgs[0], endIdx]), kTy, span);
+						} else {
+							var bName = freshTmp("__bg_b");
+							var posName = freshTmp("__bg_p");
+							var lenName = freshTmp("__bg_l");
+							var bIdent = CoreAst.mkExpr(EIdent(bName), recv.ty, span);
+							var posIdent = CoreAst.mkExpr(EIdent(posName), kArgs[0].ty, span);
+							var lenIdent = CoreAst.mkExpr(EIdent(lenName), kArgs[1].ty, span);
+							var endIdx = CoreAst.mkExpr(EBinary(TBAdd, posIdent, lenIdent), intTy, span);
+							var call = CoreAst.mkExpr(ECall(TCTMethod(bIdent, "decodeToString"), [posIdent, endIdx]), kTy, span);
+							CoreAst.mkExpr(EBlockExpr([
+								SLocal(bName, recv.ty, TMFinal, recv, span),
+								SLocal(posName, kArgs[0].ty, TMFinal, kArgs[0], span),
+								SLocal(lenName, kArgs[1].ty, TMFinal, kArgs[1], span)
+							], call), kTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "decodeToString"), kArgs), kTy, span);
 					}

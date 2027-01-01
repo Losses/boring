@@ -655,7 +655,61 @@ class SwiftAstPasses {
 	static var narrowedNames:Array<String> = [];
 	static var narrowedFields:Array<{recv:String, field:String}> = [];
 	static var ternaryUnwrapNames:Array<{name:String, innerTy:TType<SwiftTyExt>}> = [];
-	static var widenedBreakerArrays:Array<String> = [];
+	static var widenedPolyArrays:Array<{name:String, proto:String}> = [];
+	static var classProtocols:Map<String, Array<String>> = new Map<String, Array<String>>();
+
+	static function collectClassProtocols(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Void {
+		classProtocols = new Map<String, Array<String>>();
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(cls):
+						var protos = new Array<String>();
+						for (ifaceTy in cls.interfaces) {
+							var iname = extractNamedType(ifaceTy);
+							if (iname != null && protos.indexOf(iname) < 0) {
+								protos.push(iname);
+							}
+						}
+						if (protos.length > 0) {
+							classProtocols.set(cls.name, protos);
+							if (cls.fullName != null && cls.fullName.length > 0 && cls.fullName != cls.name) {
+								classProtocols.set(cls.fullName, protos);
+							}
+						}
+					case _:
+				}
+			}
+		}
+	}
+
+	static function findCommonProtocol(classNames:Array<String>):Null<String> {
+		if (classNames.length < 2) return null;
+		var common:Null<Array<String>> = null;
+		for (cn in classNames) {
+			var protos = classProtocols.get(cn);
+			if (protos == null || protos.length == 0) return null;
+			if (common == null) {
+				common = protos.copy();
+			} else {
+				common = [for (p in common) if (protos.indexOf(p) >= 0) p];
+				if (common.length == 0) return null;
+			}
+		}
+		if (common == null || common.length == 0) return null;
+		return common[0];
+	}
+
+	static function lookupWidenedPolyArray(name:String):Null<String> {
+		var i = widenedPolyArrays.length - 1;
+		while (i >= 0) {
+			if (widenedPolyArrays[i].name == name) return widenedPolyArrays[i].proto;
+			i--;
+		}
+		return null;
+	}
 
 	static function isNarrowedField(recv:String, field:String):Bool {
 		var i = narrowedFields.length - 1;
@@ -3066,6 +3120,7 @@ class SwiftAstPasses {
 		disambiguateDuplicateClasses(prog);
 		deduplicateIdenticalEnums(prog);
 		fixProtocolConformancesAndVisibility(prog);
+		collectClassProtocols(prog);
 		promoteMutatedRecordsToClasses(prog);
 		inferFinalClasses(prog);
 		collectStructFieldOrders(prog);
@@ -3192,38 +3247,110 @@ class SwiftAstPasses {
 		};
 	}
 
-	static function collectLocalDictVarsInStmts(
+	static function collectLocalDictDeclsInStmts(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
-		targetMethodNames:Array<{cls:String, method:String, paramIdx:Int}>,
-		out:Array<String>
+		out:Map<String, Bool>
 	):Void {
 		for (s in stmts) {
 			switch (s) {
-				case SExpr(e, _): collectLocalDictVarsInExpr(e, targetMethodNames, out);
-				case SLocal(_, _, _, init, _): if (init != null) collectLocalDictVarsInExpr(init, targetMethodNames, out);
-				case SReturn(e, _): if (e != null) collectLocalDictVarsInExpr(e, targetMethodNames, out);
-				case SAssign(_, _, v, _): collectLocalDictVarsInExpr(v, targetMethodNames, out);
-				case SIf(c, tb, eb, _):
-					collectLocalDictVarsInExpr(c, targetMethodNames, out);
-					collectLocalDictVarsInStmts(tb, targetMethodNames, out);
-					if (eb != null) collectLocalDictVarsInStmts(eb, targetMethodNames, out);
-				case SWhile(c, b, _):
-					collectLocalDictVarsInExpr(c, targetMethodNames, out);
-					collectLocalDictVarsInStmts(b, targetMethodNames, out);
-				case SDoWhile(b, c, _):
-					collectLocalDictVarsInStmts(b, targetMethodNames, out);
-					collectLocalDictVarsInExpr(c, targetMethodNames, out);
-				case SForIter(_, it, b, _):
-					collectLocalDictVarsInExpr(it, targetMethodNames, out);
-					collectLocalDictVarsInStmts(b, targetMethodNames, out);
-				case SForRange(_, _, _, _, b, _):
-					collectLocalDictVarsInStmts(b, targetMethodNames, out);
-				case SSwitch(subj, arms, def, _):
-					collectLocalDictVarsInExpr(subj, targetMethodNames, out);
-					for (a in arms) collectLocalDictVarsInStmts(a.body, targetMethodNames, out);
-					if (def != null) collectLocalDictVarsInStmts(def, targetMethodNames, out);
+				case SLocal(n, ty, _, init, _) if (isDictType(ty) && init != null):
+					out.set(n, true);
+				case SIf(_, tb, eb, _):
+					collectLocalDictDeclsInStmts(tb, out);
+					if (eb != null) collectLocalDictDeclsInStmts(eb, out);
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _):
+					collectLocalDictDeclsInStmts(b, out);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) collectLocalDictDeclsInStmts(a.body, out);
+					if (def != null) collectLocalDictDeclsInStmts(def, out);
 				case SBlock(b, _):
-					collectLocalDictVarsInStmts(b, targetMethodNames, out);
+					collectLocalDictDeclsInStmts(b, out);
+				case STryCatch(tb, _, _, cb, fb, _):
+					collectLocalDictDeclsInStmts(tb, out);
+					collectLocalDictDeclsInStmts(cb, out);
+					if (fb != null) collectLocalDictDeclsInStmts(fb, out);
+				case SExt(SSGuardLet(_, eb)):
+					collectLocalDictDeclsInStmts(eb, out);
+				case SExt(SSIfLet(_, tb, eb)):
+					collectLocalDictDeclsInStmts(tb, out);
+					if (eb != null) collectLocalDictDeclsInStmts(eb, out);
+				case SExt(SSDoCatchTyped(db, clauses)):
+					collectLocalDictDeclsInStmts(db, out);
+					for (cl in clauses) {
+						switch (cl) {
+							case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b):
+								collectLocalDictDeclsInStmts(b, out);
+						}
+					}
+				case SExt(SSDefer(b)):
+					collectLocalDictDeclsInStmts(b, out);
+				case _:
+			}
+		}
+	}
+
+	static function collectLocalDictVarsInStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		targetMethodNames:Array<{cls:String, method:String, paramIdx:Int, unsafe:Bool}>,
+		localDictDecls:Map<String, Bool>,
+		out:Array<String>,
+		checkSafety:Bool
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SExpr(e, _): collectLocalDictVarsInExpr(e, targetMethodNames, localDictDecls, out, checkSafety);
+				case SLocal(_, _, _, init, _): if (init != null) collectLocalDictVarsInExpr(init, targetMethodNames, localDictDecls, out, checkSafety);
+				case SReturn(e, _): if (e != null) collectLocalDictVarsInExpr(e, targetMethodNames, localDictDecls, out, checkSafety);
+				case SAssign(lhs, _, v, _):
+					collectLocalDictVarsInExpr(lhs, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInExpr(v, targetMethodNames, localDictDecls, out, checkSafety);
+				case SIf(c, tb, eb, _):
+					collectLocalDictVarsInExpr(c, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(tb, targetMethodNames, localDictDecls, out, checkSafety);
+					if (eb != null) collectLocalDictVarsInStmts(eb, targetMethodNames, localDictDecls, out, checkSafety);
+				case SWhile(c, b, _):
+					collectLocalDictVarsInExpr(c, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+				case SDoWhile(b, c, _):
+					collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInExpr(c, targetMethodNames, localDictDecls, out, checkSafety);
+				case SForIter(_, it, b, _):
+					collectLocalDictVarsInExpr(it, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+				case SForRange(_, st, en, _, b, _):
+					collectLocalDictVarsInExpr(st, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInExpr(en, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+				case SSwitch(subj, arms, def, _):
+					collectLocalDictVarsInExpr(subj, targetMethodNames, localDictDecls, out, checkSafety);
+					for (a in arms) {
+						if (a.guard != null) collectLocalDictVarsInExpr(a.guard, targetMethodNames, localDictDecls, out, checkSafety);
+						collectLocalDictVarsInStmts(a.body, targetMethodNames, localDictDecls, out, checkSafety);
+					}
+					if (def != null) collectLocalDictVarsInStmts(def, targetMethodNames, localDictDecls, out, checkSafety);
+				case SBlock(b, _):
+					collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+				case STryCatch(tb, _, _, cb, fb, _):
+					collectLocalDictVarsInStmts(tb, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(cb, targetMethodNames, localDictDecls, out, checkSafety);
+					if (fb != null) collectLocalDictVarsInStmts(fb, targetMethodNames, localDictDecls, out, checkSafety);
+				case SExt(SSGuardLet(bindings, eb)):
+					for (bd in bindings) collectLocalDictVarsInExpr(bd.value, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(eb, targetMethodNames, localDictDecls, out, checkSafety);
+				case SExt(SSIfLet(bindings, tb, eb)):
+					for (bd in bindings) collectLocalDictVarsInExpr(bd.value, targetMethodNames, localDictDecls, out, checkSafety);
+					collectLocalDictVarsInStmts(tb, targetMethodNames, localDictDecls, out, checkSafety);
+					if (eb != null) collectLocalDictVarsInStmts(eb, targetMethodNames, localDictDecls, out, checkSafety);
+				case SExt(SSDoCatchTyped(db, clauses)):
+					collectLocalDictVarsInStmts(db, targetMethodNames, localDictDecls, out, checkSafety);
+					for (cl in clauses) {
+						switch (cl) {
+							case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b):
+								collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+						}
+					}
+				case SExt(SSDefer(b)):
+					collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
 				case _:
 			}
 		}
@@ -3231,31 +3358,92 @@ class SwiftAstPasses {
 
 	static function collectLocalDictVarsInExpr(
 		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
-		targetMethodNames:Array<{cls:String, method:String, paramIdx:Int}>,
-		out:Array<String>
+		targetMethodNames:Array<{cls:String, method:String, paramIdx:Int, unsafe:Bool}>,
+		localDictDecls:Map<String, Bool>,
+		out:Array<String>,
+		checkSafety:Bool
 	):Void {
 		switch (e.kind) {
 			case ECall(TCTStaticMethod(cls, method), args):
 				for (tm in targetMethodNames) {
-					if (tm.cls == cls && tm.method == method && tm.paramIdx < args.length) {
-						switch (args[tm.paramIdx].kind) {
-							case EIdent(an) if (out.indexOf(an) < 0): out.push(an);
-							case _:
+					if (tm.cls == cls && tm.method == method) {
+						if (tm.paramIdx >= args.length) {
+							if (checkSafety) tm.unsafe = true;
+						} else {
+							switch (args[tm.paramIdx].kind) {
+								case EIdent(an) if (localDictDecls.exists(an)):
+									if (out.indexOf(an) < 0) out.push(an);
+								case _:
+									if (checkSafety) tm.unsafe = true;
+							}
 						}
 					}
 				}
-				for (a in args) collectLocalDictVarsInExpr(a, targetMethodNames, out);
-			case ECall(_, args):
-				for (a in args) collectLocalDictVarsInExpr(a, targetMethodNames, out);
+				for (a in args) collectLocalDictVarsInExpr(a, targetMethodNames, localDictDecls, out, checkSafety);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(r, _): collectLocalDictVarsInExpr(r, targetMethodNames, localDictDecls, out, checkSafety);
+					case TCTClosure(c): collectLocalDictVarsInExpr(c, targetMethodNames, localDictDecls, out, checkSafety);
+					case _:
+				}
+				for (a in args) collectLocalDictVarsInExpr(a, targetMethodNames, localDictDecls, out, checkSafety);
+			case EExt(SELabeledCall(TCTStaticMethod(cls, method), args)):
+				for (tm in targetMethodNames) {
+					if (tm.cls == cls && tm.method == method) {
+						if (tm.paramIdx >= args.length) {
+							if (checkSafety) tm.unsafe = true;
+						} else {
+							switch (args[tm.paramIdx].value.kind) {
+								case EIdent(an) if (localDictDecls.exists(an)):
+									if (out.indexOf(an) < 0) out.push(an);
+								case _:
+									if (checkSafety) tm.unsafe = true;
+							}
+						}
+					}
+				}
+				for (a in args) collectLocalDictVarsInExpr(a.value, targetMethodNames, localDictDecls, out, checkSafety);
+			case EExt(SELabeledCall(target, args)):
+				switch (target) {
+					case TCTMethod(r, _): collectLocalDictVarsInExpr(r, targetMethodNames, localDictDecls, out, checkSafety);
+					case TCTClosure(c): collectLocalDictVarsInExpr(c, targetMethodNames, localDictDecls, out, checkSafety);
+					case _:
+				}
+				for (a in args) collectLocalDictVarsInExpr(a.value, targetMethodNames, localDictDecls, out, checkSafety);
 			case EBlockExpr(b, tail):
-				collectLocalDictVarsInStmts(b, targetMethodNames, out);
-				if (tail != null) collectLocalDictVarsInExpr(tail, targetMethodNames, out);
+				collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+				if (tail != null) collectLocalDictVarsInExpr(tail, targetMethodNames, localDictDecls, out, checkSafety);
 			case ELambda(_, _, TLBBlock(b)):
-				collectLocalDictVarsInStmts(b, targetMethodNames, out);
+				collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
 			case ELambda(_, _, TLBExpr(inner)):
-				collectLocalDictVarsInExpr(inner, targetMethodNames, out);
+				collectLocalDictVarsInExpr(inner, targetMethodNames, localDictDecls, out, checkSafety);
 			case EExt(SESwiftClosure(_, _, _, b)):
-				collectLocalDictVarsInStmts(b, targetMethodNames, out);
+				collectLocalDictVarsInStmts(b, targetMethodNames, localDictDecls, out, checkSafety);
+			case EExt(SENilCoalesce(l, r)):
+				collectLocalDictVarsInExpr(l, targetMethodNames, localDictDecls, out, checkSafety);
+				collectLocalDictVarsInExpr(r, targetMethodNames, localDictDecls, out, checkSafety);
+			case EExt(SEInOut(inner)) | EExt(SETryExpr(_, inner)) | EExt(SEForceUnwrap(inner)):
+				collectLocalDictVarsInExpr(inner, targetMethodNames, localDictDecls, out, checkSafety);
+			case EExt(SEStringInterp(_, exprs)):
+				for (ex in exprs) collectLocalDictVarsInExpr(ex, targetMethodNames, localDictDecls, out, checkSafety);
+			case ECond(c, t, f):
+				collectLocalDictVarsInExpr(c, targetMethodNames, localDictDecls, out, checkSafety);
+				collectLocalDictVarsInExpr(t, targetMethodNames, localDictDecls, out, checkSafety);
+				collectLocalDictVarsInExpr(f, targetMethodNames, localDictDecls, out, checkSafety);
+			case EBinary(_, l, r):
+				collectLocalDictVarsInExpr(l, targetMethodNames, localDictDecls, out, checkSafety);
+				collectLocalDictVarsInExpr(r, targetMethodNames, localDictDecls, out, checkSafety);
+			case EUnary(_, operand):
+				collectLocalDictVarsInExpr(operand, targetMethodNames, localDictDecls, out, checkSafety);
+			case EField(r, _):
+				collectLocalDictVarsInExpr(r, targetMethodNames, localDictDecls, out, checkSafety);
+			case EIndex(r, idx):
+				collectLocalDictVarsInExpr(r, targetMethodNames, localDictDecls, out, checkSafety);
+				collectLocalDictVarsInExpr(idx, targetMethodNames, localDictDecls, out, checkSafety);
+			case ECast(inner, _, _):
+				collectLocalDictVarsInExpr(inner, targetMethodNames, localDictDecls, out, checkSafety);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) collectLocalDictVarsInExpr(el, targetMethodNames, localDictDecls, out, checkSafety);
 			case _:
 		}
 	}
@@ -3290,16 +3478,74 @@ class SwiftAstPasses {
 					SSwitch(subj, outArms, def != null ? rewriteDictLocalDecls(def, names) : null, sp);
 				case SBlock(b, sp):
 					SBlock(rewriteDictLocalDecls(b, names), sp);
+				case STryCatch(tb, ex, ety, cb, fb, sp):
+					STryCatch(
+						rewriteDictLocalDecls(tb, names),
+						ex,
+						ety,
+						rewriteDictLocalDecls(cb, names),
+						fb != null ? rewriteDictLocalDecls(fb, names) : null,
+						sp
+					);
+				case SExt(SSGuardLet(bindings, eb)):
+					SExt(SSGuardLet(bindings, rewriteDictLocalDecls(eb, names)));
+				case SExt(SSIfLet(bindings, tb, eb)):
+					SExt(SSIfLet(bindings, rewriteDictLocalDecls(tb, names), eb != null ? rewriteDictLocalDecls(eb, names) : null));
+				case SExt(SSDoCatchTyped(db, clauses)):
+					var outClauses = [for (cl in clauses) switch (cl) {
+						case SCCWildcard(b): SCCWildcard(rewriteDictLocalDecls(b, names));
+						case SCCBind(n, b): SCCBind(n, rewriteDictLocalDecls(b, names));
+						case SCCType(n, t, b): SCCType(n, t, rewriteDictLocalDecls(b, names));
+						case SCCEnum(en, vn, bs, b): SCCEnum(en, vn, bs, rewriteDictLocalDecls(b, names));
+					}];
+					SExt(SSDoCatchTyped(rewriteDictLocalDecls(db, names), outClauses));
+				case SExt(SSDefer(b)):
+					SExt(SSDefer(rewriteDictLocalDecls(b, names)));
 				case _: s;
 			});
 		}
 		return out;
 	}
 
+	static function forEachProgramBody(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		fn:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>->Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Void {
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				switch (decl) {
+					case DClass(cls):
+						for (m in cls.staticMethods) {
+							if (m.body != null) m.body = fn(m.body);
+						}
+						for (m in cls.methods) {
+							if (m.body != null) m.body = fn(m.body);
+						}
+						if (cls.ctor != null && cls.ctor.body != null) {
+							cls.ctor.body = fn(cls.ctor.body);
+						}
+					case DTestSuite(_, helpers, staticHelpers, cases, _):
+						for (h in helpers) {
+							if (h.body != null) h.body = fn(h.body);
+						}
+						for (sh in staticHelpers) {
+							if (sh.body != null) sh.body = fn(sh.body);
+						}
+						for (tc in cases) {
+							tc.body = fn(tc.body);
+						}
+					case DFunc(f):
+						if (f.body != null) f.body = fn(f.body);
+					case _:
+				}
+			}
+		}
+	}
+
 	static function boxMutatedDictParams(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):Void {
-		var targets = new Array<{cls:String, method:String, paramIdx:Int}>();
+		var candidates = new Array<{cls:String, method:String, paramIdx:Int, unsafe:Bool}>();
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				switch (decl) {
@@ -3310,8 +3556,7 @@ class SwiftAstPasses {
 							while (pi < m.params.length) {
 								var p = m.params[pi];
 								if (isDictType(p.ty) && stmtsSubscriptMutateInClosure(m.body, p.name, false)) {
-									p.ty = wrapDictRefType(p.ty);
-									targets.push({cls: cls.name, method: m.name, paramIdx: pi});
+									candidates.push({cls: cls.name, method: m.name, paramIdx: pi, unsafe: false});
 								}
 								pi = pi + 1;
 							}
@@ -3320,23 +3565,38 @@ class SwiftAstPasses {
 				}
 			}
 		}
-		if (targets.length == 0) return;
+		if (candidates.length == 0) return;
+		forEachProgramBody(prog, function(body) {
+			var localDictDecls = new Map<String, Bool>();
+			collectLocalDictDeclsInStmts(body, localDictDecls);
+			var unused = new Array<String>();
+			collectLocalDictVarsInStmts(body, candidates, localDictDecls, unused, true);
+			return body;
+		});
+		var safeTargets = [for (c in candidates) if (!c.unsafe) c];
+		if (safeTargets.length == 0) return;
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				switch (decl) {
 					case DClass(cls):
 						for (m in cls.staticMethods) {
-							if (m.body == null) continue;
-							var localNames = new Array<String>();
-							collectLocalDictVarsInStmts(m.body, targets, localNames);
-							if (localNames.length > 0) {
-								m.body = rewriteDictLocalDecls(m.body, localNames);
+							for (st in safeTargets) {
+								if (st.cls == cls.name && st.method == m.name && st.paramIdx < m.params.length) {
+									m.params[st.paramIdx].ty = wrapDictRefType(m.params[st.paramIdx].ty);
+								}
 							}
 						}
 					case _:
 				}
 			}
 		}
+		forEachProgramBody(prog, function(body) {
+			var localDictDecls = new Map<String, Bool>();
+			collectLocalDictDeclsInStmts(body, localDictDecls);
+			var localNames = new Array<String>();
+			collectLocalDictVarsInStmts(body, safeTargets, localDictDecls, localNames, false);
+			return localNames.length > 0 ? rewriteDictLocalDecls(body, localNames) : body;
+		});
 	}
 
 	static function isArrayRefCandidate(ty:Null<TType<SwiftTyExt>>):Bool {
@@ -3828,79 +4088,353 @@ class SwiftAstPasses {
 		return out;
 	}
 
+	static function collectNestedArrayDeclNames(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		out:Map<String, Bool>
+	):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, _, _):
+					out.set(n, true);
+				case SIf(_, tb, eb, _):
+					collectNestedArrayDeclNames(tb, out);
+					if (eb != null) collectNestedArrayDeclNames(eb, out);
+				case SWhile(_, b, _) | SDoWhile(b, _, _):
+					collectNestedArrayDeclNames(b, out);
+				case SForIter(k, _, b, _):
+					out.set(k, true);
+					collectNestedArrayDeclNames(b, out);
+				case SForRange(v, _, _, _, b, _):
+					out.set(v, true);
+					collectNestedArrayDeclNames(b, out);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) collectNestedArrayDeclNames(a.body, out);
+					if (def != null) collectNestedArrayDeclNames(def, out);
+				case SBlock(b, _):
+					collectNestedArrayDeclNames(b, out);
+				case STryCatch(tb, ex, _, cb, fb, _):
+					collectNestedArrayDeclNames(tb, out);
+					if (ex != null) out.set(ex, true);
+					collectNestedArrayDeclNames(cb, out);
+					if (fb != null) collectNestedArrayDeclNames(fb, out);
+				case SExt(SSGuardLet(bindings, eb)):
+					for (bd in bindings) out.set(bd.name, true);
+					collectNestedArrayDeclNames(eb, out);
+				case SExt(SSIfLet(bindings, tb, eb)):
+					for (bd in bindings) out.set(bd.name, true);
+					collectNestedArrayDeclNames(tb, out);
+					if (eb != null) collectNestedArrayDeclNames(eb, out);
+				case SExt(SSDoCatchTyped(db, clauses)):
+					collectNestedArrayDeclNames(db, out);
+					for (cl in clauses) {
+						switch (cl) {
+							case SCCWildcard(b): collectNestedArrayDeclNames(b, out);
+							case SCCBind(n, b): out.set(n, true); collectNestedArrayDeclNames(b, out);
+							case SCCType(n, _, b): out.set(n, true); collectNestedArrayDeclNames(b, out);
+							case SCCEnum(_, _, bs, b):
+								for (bn in bs) out.set(bn, true);
+								collectNestedArrayDeclNames(b, out);
+						}
+					}
+				case SExt(SSDefer(b)):
+					collectNestedArrayDeclNames(b, out);
+				case _:
+			}
+		}
+	}
+
+	static function checkArrayClosureCallSafetyInStmts(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		candidates:Array<{fnName:String, paramIdx:Int, unsafe:Bool}>,
+		directLocals:Map<String, Int>,
+		nestedShadowed:Map<String, Bool>,
+		shadowed:Array<String>,
+		out:Array<String>
+	):Void {
+		var localShadow = shadowed.copy();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, init, _):
+					if (init != null) checkArrayClosureCallSafetyInExpr(init, candidates, directLocals, nestedShadowed, localShadow, out);
+					if (localShadow.indexOf(n) < 0 && !directLocals.exists(n)) localShadow.push(n);
+				case SExpr(e, _):
+					checkArrayClosureCallSafetyInExpr(e, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SReturn(e, _):
+					if (e != null) checkArrayClosureCallSafetyInExpr(e, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SAssign(lhs, _, rhs, _):
+					checkArrayClosureCallSafetyInExpr(lhs, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInExpr(rhs, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SIf(c, tb, eb, _):
+					checkArrayClosureCallSafetyInExpr(c, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInStmts(tb, candidates, directLocals, nestedShadowed, localShadow, out);
+					if (eb != null) checkArrayClosureCallSafetyInStmts(eb, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SWhile(c, b, _):
+					checkArrayClosureCallSafetyInExpr(c, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SDoWhile(b, c, _):
+					checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInExpr(c, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SForIter(k, it, b, _):
+					checkArrayClosureCallSafetyInExpr(it, candidates, directLocals, nestedShadowed, localShadow, out);
+					var bs = localShadow.copy();
+					if (bs.indexOf(k) < 0) bs.push(k);
+					checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, bs, out);
+				case SForRange(v, st, en, _, b, _):
+					checkArrayClosureCallSafetyInExpr(st, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInExpr(en, candidates, directLocals, nestedShadowed, localShadow, out);
+					var bs = localShadow.copy();
+					if (bs.indexOf(v) < 0) bs.push(v);
+					checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, bs, out);
+				case SSwitch(subj, arms, def, _):
+					checkArrayClosureCallSafetyInExpr(subj, candidates, directLocals, nestedShadowed, localShadow, out);
+					for (a in arms) checkArrayClosureCallSafetyInStmts(a.body, candidates, directLocals, nestedShadowed, localShadow, out);
+					if (def != null) checkArrayClosureCallSafetyInStmts(def, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SBlock(b, _):
+					checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, localShadow, out);
+				case STryCatch(tb, _, _, cb, fb, _):
+					checkArrayClosureCallSafetyInStmts(tb, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInStmts(cb, candidates, directLocals, nestedShadowed, localShadow, out);
+					if (fb != null) checkArrayClosureCallSafetyInStmts(fb, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SExt(SSGuardLet(bindings, eb)):
+					for (bd in bindings) checkArrayClosureCallSafetyInExpr(bd.value, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInStmts(eb, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SExt(SSIfLet(bindings, tb, eb)):
+					for (bd in bindings) checkArrayClosureCallSafetyInExpr(bd.value, candidates, directLocals, nestedShadowed, localShadow, out);
+					checkArrayClosureCallSafetyInStmts(tb, candidates, directLocals, nestedShadowed, localShadow, out);
+					if (eb != null) checkArrayClosureCallSafetyInStmts(eb, candidates, directLocals, nestedShadowed, localShadow, out);
+				case SExt(SSDoCatchTyped(db, clauses)):
+					checkArrayClosureCallSafetyInStmts(db, candidates, directLocals, nestedShadowed, localShadow, out);
+					for (cl in clauses) {
+						switch (cl) {
+							case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b):
+								checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, localShadow, out);
+						}
+					}
+				case SExt(SSDefer(b)):
+					checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, localShadow, out);
+				case _:
+			}
+		}
+	}
+
+	static function checkArrayClosureCallSafetyInExpr(
+		e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		candidates:Array<{fnName:String, paramIdx:Int, unsafe:Bool}>,
+		directLocals:Map<String, Int>,
+		nestedShadowed:Map<String, Bool>,
+		shadowed:Array<String>,
+		out:Array<String>
+	):Void {
+		switch (e.kind) {
+			case ECall(target, args):
+				var calleeName:Null<String> = switch (target) {
+					case TCTClosure({kind: EIdent(cn)}): cn;
+					case _: null;
+				};
+				if (calleeName != null) {
+					for (cand in candidates) {
+						if (cand.fnName != calleeName) continue;
+						if (cand.paramIdx >= args.length) {
+							cand.unsafe = true;
+							continue;
+						}
+						switch (args[cand.paramIdx].kind) {
+							case EIdent(an) if (shadowed.indexOf(an) < 0 && directLocals.get(an) == 1 && !nestedShadowed.exists(an)):
+								if (out.indexOf(an) < 0) out.push(an);
+							case _:
+								cand.unsafe = true;
+						}
+					}
+				}
+				switch (target) {
+					case TCTMethod(r, _): checkArrayClosureCallSafetyInExpr(r, candidates, directLocals, nestedShadowed, shadowed, out);
+					case TCTClosure(c): checkArrayClosureCallSafetyInExpr(c, candidates, directLocals, nestedShadowed, shadowed, out);
+					case _:
+				}
+				for (a in args) checkArrayClosureCallSafetyInExpr(a, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EExt(SELabeledCall(target, args)):
+				var calleeName:Null<String> = switch (target) {
+					case TCTClosure({kind: EIdent(cn)}): cn;
+					case _: null;
+				};
+				if (calleeName != null) {
+					for (cand in candidates) {
+						if (cand.fnName != calleeName) continue;
+						if (cand.paramIdx >= args.length) {
+							cand.unsafe = true;
+							continue;
+						}
+						switch (args[cand.paramIdx].value.kind) {
+							case EIdent(an) if (shadowed.indexOf(an) < 0 && directLocals.get(an) == 1 && !nestedShadowed.exists(an)):
+								if (out.indexOf(an) < 0) out.push(an);
+							case _:
+								cand.unsafe = true;
+						}
+					}
+				}
+				switch (target) {
+					case TCTMethod(r, _): checkArrayClosureCallSafetyInExpr(r, candidates, directLocals, nestedShadowed, shadowed, out);
+					case TCTClosure(c): checkArrayClosureCallSafetyInExpr(c, candidates, directLocals, nestedShadowed, shadowed, out);
+					case _:
+				}
+				for (a in args) checkArrayClosureCallSafetyInExpr(a.value, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EBlockExpr(b, tail):
+				checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, shadowed, out);
+				if (tail != null) checkArrayClosureCallSafetyInExpr(tail, candidates, directLocals, nestedShadowed, shadowed, out);
+			case ELambda(params, _, TLBBlock(b)):
+				var bs = shadowed.copy();
+				for (p in params) if (bs.indexOf(p.name) < 0) bs.push(p.name);
+				checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, bs, out);
+			case ELambda(params, _, TLBExpr(inner)):
+				var bs = shadowed.copy();
+				for (p in params) if (bs.indexOf(p.name) < 0) bs.push(p.name);
+				checkArrayClosureCallSafetyInExpr(inner, candidates, directLocals, nestedShadowed, bs, out);
+			case EExt(SESwiftClosure(params, _, _, b)):
+				var bs = shadowed.copy();
+				for (p in params) if (bs.indexOf(p.name) < 0) bs.push(p.name);
+				checkArrayClosureCallSafetyInStmts(b, candidates, directLocals, nestedShadowed, bs, out);
+			case ECond(c, t, f):
+				checkArrayClosureCallSafetyInExpr(c, candidates, directLocals, nestedShadowed, shadowed, out);
+				checkArrayClosureCallSafetyInExpr(t, candidates, directLocals, nestedShadowed, shadowed, out);
+				checkArrayClosureCallSafetyInExpr(f, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EBinary(_, l, r):
+				checkArrayClosureCallSafetyInExpr(l, candidates, directLocals, nestedShadowed, shadowed, out);
+				checkArrayClosureCallSafetyInExpr(r, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EUnary(_, operand):
+				checkArrayClosureCallSafetyInExpr(operand, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EField(recv, _):
+				checkArrayClosureCallSafetyInExpr(recv, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EIndex(recv, idx):
+				checkArrayClosureCallSafetyInExpr(recv, candidates, directLocals, nestedShadowed, shadowed, out);
+				checkArrayClosureCallSafetyInExpr(idx, candidates, directLocals, nestedShadowed, shadowed, out);
+			case ECast(inner, _, _):
+				checkArrayClosureCallSafetyInExpr(inner, candidates, directLocals, nestedShadowed, shadowed, out);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) checkArrayClosureCallSafetyInExpr(el, candidates, directLocals, nestedShadowed, shadowed, out);
+			case _:
+		}
+	}
+
 	static function boxLocalArrayClosuresInBlock(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
 	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
-		var targets = new Array<{fnName:String, paramIdx:Int}>();
+		var candidates = new Array<{fnName:String, paramIdx:Int, unsafe:Bool}>();
+		var directLocals = new Map<String, Int>();
+		var nestedShadowed = new Map<String, Bool>();
 		var out = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		for (s in stmts) {
 			var nextStmt = switch (s) {
+				case SLocal(fnName, fnTy, mut, init, sp) if (init != null):
+					if (isArrayRefCandidate(fnTy)) {
+						var prev = directLocals.get(fnName);
+						directLocals.set(fnName, prev != null ? prev + 1 : 1);
+					}
+					switch (init.kind) {
+						case ELambda(params, ret, TLBBlock(body)):
+							var pi = 0;
+							while (pi < params.length) {
+								var p = params[pi];
+								if (isArrayRefCandidate(p.ty) && stmtsArrayMutateInClosure(body, p.name, false)) {
+									candidates.push({fnName: fnName, paramIdx: pi, unsafe: false});
+								}
+								pi = pi + 1;
+							}
+							var newBody = boxLocalArrayClosuresInBlock(body);
+							var newInit = CoreAst.mkExpr(ELambda(params, ret, TLBBlock(newBody)), init.ty, init.span);
+							SLocal(fnName, fnTy, mut, newInit, sp);
+						case EExt(SESwiftClosure(params, ret, isEsc, body)):
+							var pi = 0;
+							while (pi < params.length) {
+								var p = params[pi];
+								if (isArrayRefCandidate(p.ty) && stmtsArrayMutateInClosure(body, p.name, false)) {
+									candidates.push({fnName: fnName, paramIdx: pi, unsafe: false});
+								}
+								pi = pi + 1;
+							}
+							var newBody = boxLocalArrayClosuresInBlock(body);
+							var newInit = CoreAst.mkExpr(EExt(SESwiftClosure(params, ret, isEsc, newBody)), init.ty, init.span);
+							SLocal(fnName, fnTy, mut, newInit, sp);
+						case _: s;
+					}
+				case SBlock(b, sp):
+					collectNestedArrayDeclNames(b, nestedShadowed);
+					SBlock(boxLocalArrayClosuresInBlock(b), sp);
+				case SIf(c, tb, eb, sp):
+					collectNestedArrayDeclNames(tb, nestedShadowed);
+					if (eb != null) collectNestedArrayDeclNames(eb, nestedShadowed);
+					SIf(c, boxLocalArrayClosuresInBlock(tb), eb != null ? boxLocalArrayClosuresInBlock(eb) : null, sp);
+				case SWhile(c, b, sp):
+					collectNestedArrayDeclNames(b, nestedShadowed);
+					SWhile(c, boxLocalArrayClosuresInBlock(b), sp);
+				case SDoWhile(b, c, sp):
+					collectNestedArrayDeclNames(b, nestedShadowed);
+					SDoWhile(boxLocalArrayClosuresInBlock(b), c, sp);
+				case SForIter(k, it, b, sp):
+					nestedShadowed.set(k, true);
+					collectNestedArrayDeclNames(b, nestedShadowed);
+					SForIter(k, it, boxLocalArrayClosuresInBlock(b), sp);
+				case SForRange(v, st, en, step, b, sp):
+					nestedShadowed.set(v, true);
+					collectNestedArrayDeclNames(b, nestedShadowed);
+					SForRange(v, st, en, step, boxLocalArrayClosuresInBlock(b), sp);
+				case SSwitch(subj, arms, def, sp):
+					var outArms = [for (a in arms) {
+						collectNestedArrayDeclNames(a.body, nestedShadowed);
+						{pattern: a.pattern, guard: a.guard, body: boxLocalArrayClosuresInBlock(a.body)};
+					}];
+					if (def != null) collectNestedArrayDeclNames(def, nestedShadowed);
+					SSwitch(subj, outArms, def != null ? boxLocalArrayClosuresInBlock(def) : null, sp);
+				case _: s;
+			};
+			out.push(nextStmt);
+		}
+		if (candidates.length == 0) return out;
+		var prelimVars = new Array<String>();
+		checkArrayClosureCallSafetyInStmts(out, candidates, directLocals, nestedShadowed, [], prelimVars);
+		var safeCandidates = [for (c in candidates) if (!c.unsafe) c];
+		if (safeCandidates.length == 0) return out;
+		var targets = [for (c in safeCandidates) {fnName: c.fnName, paramIdx: c.paramIdx}];
+		var safeOut = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		for (s in out) {
+			var updated = switch (s) {
 				case SLocal(fnName, fnTy, mut, init, sp) if (init != null):
 					switch (init.kind) {
 						case ELambda(params, ret, TLBBlock(body)):
 							var newFnTy = fnTy;
 							var newExprTy = init.ty;
 							var changed = false;
-							var pi = 0;
-							while (pi < params.length) {
-								var p = params[pi];
-								if (isArrayRefCandidate(p.ty) && stmtsArrayMutateInClosure(body, p.name, false)) {
-									p.ty = wrapArrayRefType(p.ty);
-									newFnTy = wrapFnTypeParam(newFnTy, pi);
-									newExprTy = wrapFnTypeParam(newExprTy, pi);
-									targets.push({fnName: fnName, paramIdx: pi});
+							for (t in targets) {
+								if (t.fnName == fnName && t.paramIdx < params.length) {
+									params[t.paramIdx].ty = wrapArrayRefType(params[t.paramIdx].ty);
+									newFnTy = wrapFnTypeParam(newFnTy, t.paramIdx);
+									newExprTy = wrapFnTypeParam(newExprTy, t.paramIdx);
 									changed = true;
 								}
-								pi = pi + 1;
 							}
-							var newBody = boxLocalArrayClosuresInBlock(body);
-							var newInit = CoreAst.mkExpr(ELambda(params, ret, TLBBlock(newBody)), newExprTy, init.span);
-							changed ? SLocal(fnName, newFnTy, mut, newInit, sp) : SLocal(fnName, fnTy, mut, newInit, sp);
+							changed ? SLocal(fnName, newFnTy, mut, CoreAst.mkExpr(ELambda(params, ret, TLBBlock(body)), newExprTy, init.span), sp) : s;
 						case EExt(SESwiftClosure(params, ret, isEsc, body)):
 							var newFnTy = fnTy;
 							var newExprTy = init.ty;
 							var changed = false;
-							var pi = 0;
-							while (pi < params.length) {
-								var p = params[pi];
-								if (isArrayRefCandidate(p.ty) && stmtsArrayMutateInClosure(body, p.name, false)) {
-									p.ty = wrapArrayRefType(p.ty);
-									newFnTy = wrapFnTypeParam(newFnTy, pi);
-									newExprTy = wrapFnTypeParam(newExprTy, pi);
-									targets.push({fnName: fnName, paramIdx: pi});
+							for (t in targets) {
+								if (t.fnName == fnName && t.paramIdx < params.length) {
+									params[t.paramIdx].ty = wrapArrayRefType(params[t.paramIdx].ty);
+									newFnTy = wrapFnTypeParam(newFnTy, t.paramIdx);
+									newExprTy = wrapFnTypeParam(newExprTy, t.paramIdx);
 									changed = true;
 								}
-								pi = pi + 1;
 							}
-							var newBody = boxLocalArrayClosuresInBlock(body);
-							var newInit = CoreAst.mkExpr(EExt(SESwiftClosure(params, ret, isEsc, newBody)), newExprTy, init.span);
-							changed ? SLocal(fnName, newFnTy, mut, newInit, sp) : SLocal(fnName, fnTy, mut, newInit, sp);
+							changed ? SLocal(fnName, newFnTy, mut, CoreAst.mkExpr(EExt(SESwiftClosure(params, ret, isEsc, body)), newExprTy, init.span), sp) : s;
 						case _: s;
 					}
-				case SBlock(b, sp):
-					SBlock(boxLocalArrayClosuresInBlock(b), sp);
-				case SIf(c, tb, eb, sp):
-					SIf(c, boxLocalArrayClosuresInBlock(tb), eb != null ? boxLocalArrayClosuresInBlock(eb) : null, sp);
-				case SWhile(c, b, sp):
-					SWhile(c, boxLocalArrayClosuresInBlock(b), sp);
-				case SDoWhile(b, c, sp):
-					SDoWhile(boxLocalArrayClosuresInBlock(b), c, sp);
-				case SForIter(k, it, b, sp):
-					SForIter(k, it, boxLocalArrayClosuresInBlock(b), sp);
-				case SForRange(v, st, en, step, b, sp):
-					SForRange(v, st, en, step, boxLocalArrayClosuresInBlock(b), sp);
-				case SSwitch(subj, arms, def, sp):
-					var outArms = [for (a in arms) {pattern: a.pattern, guard: a.guard, body: boxLocalArrayClosuresInBlock(a.body)}];
-					SSwitch(subj, outArms, def != null ? boxLocalArrayClosuresInBlock(def) : null, sp);
 				case _: s;
 			};
-			out.push(nextStmt);
+			safeOut.push(updated);
 		}
-		if (targets.length == 0) return out;
 		var calledVars = new Array<String>();
-		collectArrayRefCallArgsInStmts(out, targets, [], calledVars);
-		if (calledVars.length == 0) return out;
-		return rewriteBoxedArrayArgsInStmts(out, targets, new Map<String, TType<SwiftTyExt>>(), calledVars);
+		checkArrayClosureCallSafetyInStmts(safeOut, safeCandidates, directLocals, nestedShadowed, [], calledVars);
+		if (calledVars.length == 0) return safeOut;
+		return rewriteBoxedArrayArgsInStmts(safeOut, targets, new Map<String, TType<SwiftTyExt>>(), calledVars);
 	}
 
 	static function boxMutatedArrayParams(
@@ -3949,6 +4483,12 @@ class SwiftAstPasses {
 		};
 	}
 
+	static function copyStrMap(src:Map<String, String>):Map<String, String> {
+		var dst = new Map<String, String>();
+		for (k in src.keys()) dst.set(k, src.get(k));
+		return dst;
+	}
+
 	static function collectTestFieldRefsInStmts(
 		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
 		refs:Map<String, Bool>,
@@ -3970,53 +4510,74 @@ class SwiftAstPasses {
 					collectTestFieldRefsInExpr(rhs, refs, localTypes);
 				case SIf(c, tb, eb, _):
 					collectTestFieldRefsInExpr(c, refs, localTypes);
-					collectTestFieldRefsInStmts(tb, refs, localTypes);
-					if (eb != null) collectTestFieldRefsInStmts(eb, refs, localTypes);
+					collectTestFieldRefsInStmts(tb, refs, copyStrMap(localTypes));
+					if (eb != null) collectTestFieldRefsInStmts(eb, refs, copyStrMap(localTypes));
 				case SWhile(c, b, _):
 					collectTestFieldRefsInExpr(c, refs, localTypes);
-					collectTestFieldRefsInStmts(b, refs, localTypes);
+					collectTestFieldRefsInStmts(b, refs, copyStrMap(localTypes));
 				case SDoWhile(b, c, _):
-					collectTestFieldRefsInStmts(b, refs, localTypes);
+					collectTestFieldRefsInStmts(b, refs, copyStrMap(localTypes));
 					collectTestFieldRefsInExpr(c, refs, localTypes);
-				case SForIter(_, it, b, _):
+				case SForIter(k, it, b, _):
 					collectTestFieldRefsInExpr(it, refs, localTypes);
-					collectTestFieldRefsInStmts(b, refs, localTypes);
-				case SForRange(_, st, en, _, b, _):
+					var bodyTypes = copyStrMap(localTypes);
+					bodyTypes.remove(k);
+					collectTestFieldRefsInStmts(b, refs, bodyTypes);
+				case SForRange(v, st, en, _, b, _):
 					collectTestFieldRefsInExpr(st, refs, localTypes);
 					collectTestFieldRefsInExpr(en, refs, localTypes);
-					collectTestFieldRefsInStmts(b, refs, localTypes);
+					var bodyTypes = copyStrMap(localTypes);
+					bodyTypes.remove(v);
+					collectTestFieldRefsInStmts(b, refs, bodyTypes);
 				case SSwitch(subj, arms, def, _):
 					collectTestFieldRefsInExpr(subj, refs, localTypes);
 					for (a in arms) {
 						if (a.guard != null) collectTestFieldRefsInExpr(a.guard, refs, localTypes);
-						collectTestFieldRefsInStmts(a.body, refs, localTypes);
+						collectTestFieldRefsInStmts(a.body, refs, copyStrMap(localTypes));
 					}
-					if (def != null) collectTestFieldRefsInStmts(def, refs, localTypes);
+					if (def != null) collectTestFieldRefsInStmts(def, refs, copyStrMap(localTypes));
 				case SBlock(b, _):
-					collectTestFieldRefsInStmts(b, refs, localTypes);
+					collectTestFieldRefsInStmts(b, refs, copyStrMap(localTypes));
+				case STryCatch(tb, ex, _, cb, fb, _):
+					collectTestFieldRefsInStmts(tb, refs, copyStrMap(localTypes));
+					var catchTypes = copyStrMap(localTypes);
+					if (ex != null) catchTypes.remove(ex);
+					collectTestFieldRefsInStmts(cb, refs, catchTypes);
+					if (fb != null) collectTestFieldRefsInStmts(fb, refs, copyStrMap(localTypes));
 				case SExt(SSGuardLet(bindings, elseBody)):
+					var guardAfter = copyStrMap(localTypes);
 					for (b in bindings) {
-						var sn = extractClassShortName(b.value.ty);
-						if (sn != null) localTypes.set(b.name, sn);
 						collectTestFieldRefsInExpr(b.value, refs, localTypes);
+						var sn = extractClassShortName(b.value.ty);
+						if (sn != null) guardAfter.set(b.name, sn);
 					}
-					collectTestFieldRefsInStmts(elseBody, refs, localTypes);
+					collectTestFieldRefsInStmts(elseBody, refs, copyStrMap(localTypes));
+					for (k in guardAfter.keys()) localTypes.set(k, guardAfter.get(k));
 				case SExt(SSIfLet(bindings, thenBody, elseBody)):
+					var thenTypes = copyStrMap(localTypes);
 					for (b in bindings) {
-						var sn = extractClassShortName(b.value.ty);
-						if (sn != null) localTypes.set(b.name, sn);
 						collectTestFieldRefsInExpr(b.value, refs, localTypes);
+						var sn = extractClassShortName(b.value.ty);
+						if (sn != null) thenTypes.set(b.name, sn);
 					}
-					collectTestFieldRefsInStmts(thenBody, refs, localTypes);
-					if (elseBody != null) collectTestFieldRefsInStmts(elseBody, refs, localTypes);
+					collectTestFieldRefsInStmts(thenBody, refs, thenTypes);
+					if (elseBody != null) collectTestFieldRefsInStmts(elseBody, refs, copyStrMap(localTypes));
 				case SExt(SSDefer(body)):
-					collectTestFieldRefsInStmts(body, refs, localTypes);
+					collectTestFieldRefsInStmts(body, refs, copyStrMap(localTypes));
 				case SExt(SSDoCatchTyped(doBody, clauses)):
-					collectTestFieldRefsInStmts(doBody, refs, localTypes);
+					collectTestFieldRefsInStmts(doBody, refs, copyStrMap(localTypes));
 					for (cl in clauses) {
 						switch (cl) {
-							case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b):
-								collectTestFieldRefsInStmts(b, refs, localTypes);
+							case SCCWildcard(b):
+								collectTestFieldRefsInStmts(b, refs, copyStrMap(localTypes));
+							case SCCBind(n, b) | SCCType(n, _, b):
+								var clTypes = copyStrMap(localTypes);
+								clTypes.remove(n);
+								collectTestFieldRefsInStmts(b, refs, clTypes);
+							case SCCEnum(_, _, bs, b):
+								var clTypes = copyStrMap(localTypes);
+								for (bn in bs) clTypes.remove(bn);
+								collectTestFieldRefsInStmts(b, refs, clTypes);
 						}
 					}
 				case _:
@@ -4072,26 +4633,30 @@ class SwiftAstPasses {
 			case EExt(SEStringInterp(_, exprs)):
 				for (ex in exprs) collectTestFieldRefsInExpr(ex, refs, localTypes);
 			case EBlockExpr(b, tail):
-				collectTestFieldRefsInStmts(b, refs, localTypes);
-				if (tail != null) collectTestFieldRefsInExpr(tail, refs, localTypes);
+				var innerTypes = copyStrMap(localTypes);
+				collectTestFieldRefsInStmts(b, refs, innerTypes);
+				if (tail != null) collectTestFieldRefsInExpr(tail, refs, innerTypes);
 			case ELambda(params, _, TLBBlock(b)):
+				var innerTypes = copyStrMap(localTypes);
 				for (p in params) {
 					var sn = extractClassShortName(p.ty);
-					if (sn != null) localTypes.set(p.name, sn);
+					if (sn != null) innerTypes.set(p.name, sn) else innerTypes.remove(p.name);
 				}
-				collectTestFieldRefsInStmts(b, refs, localTypes);
+				collectTestFieldRefsInStmts(b, refs, innerTypes);
 			case ELambda(params, _, TLBExpr(inner)):
+				var innerTypes = copyStrMap(localTypes);
 				for (p in params) {
 					var sn = extractClassShortName(p.ty);
-					if (sn != null) localTypes.set(p.name, sn);
+					if (sn != null) innerTypes.set(p.name, sn) else innerTypes.remove(p.name);
 				}
-				collectTestFieldRefsInExpr(inner, refs, localTypes);
+				collectTestFieldRefsInExpr(inner, refs, innerTypes);
 			case EExt(SESwiftClosure(params, _, _, b)):
+				var innerTypes = copyStrMap(localTypes);
 				for (p in params) {
 					var sn = extractClassShortName(p.ty);
-					if (sn != null) localTypes.set(p.name, sn);
+					if (sn != null) innerTypes.set(p.name, sn) else innerTypes.remove(p.name);
 				}
-				collectTestFieldRefsInStmts(b, refs, localTypes);
+				collectTestFieldRefsInStmts(b, refs, innerTypes);
 			case EBinary(_, l, r):
 				collectTestFieldRefsInExpr(l, refs, localTypes);
 				collectTestFieldRefsInExpr(r, refs, localTypes);
@@ -6069,7 +6634,7 @@ class SwiftAstPasses {
 		var savedNarrowed = narrowedNames.length;
 		var savedFields = narrowedFields.length;
 		var savedTernaryUnwrap = ternaryUnwrapNames.length;
-		var savedBreakerArrays = widenedBreakerArrays.length;
+		var savedPolyArrays = widenedPolyArrays.length;
 		var transformed = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 		var localBindings = new Array<Null<LocalBinding>>();
 		var declaredInBlock = new Array<{name:String, binding:LocalBinding}>();
@@ -6257,17 +6822,25 @@ class SwiftAstPasses {
 								case EArrayLit(elems):
 									var retargeted = new Array<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 									for (el in elems) retargeted.push(retargetRecordLit(el, arrElemTarget));
-									if (arrElemTarget == "GreedyLineBreaker" && retargeted.length >= 2) {
-										var hasOtherBreaker = false;
+									if (retargeted.length >= 2) {
+										var elemClasses = new Array<String>();
+										var hasDistinct = false;
+										var allNamed = true;
 										for (el in retargeted) {
 											var en = extractNamedType(el.ty);
-											if (en == "LookaheadLineBreaker" || en == "ParagraphDpLineBreaker") {
-												hasOtherBreaker = true;
+											if (en == null) {
+												allNamed = false;
+												break;
 											}
+											if (en != arrElemTarget) hasDistinct = true;
+											if (elemClasses.indexOf(en) < 0) elemClasses.push(en);
 										}
-										if (hasOtherBreaker) {
-											outTy = TTyArray(TTyExt(STExistential("LineBreaker")), false);
-											widenedBreakerArrays.push(name);
+										if (allNamed && hasDistinct) {
+											var commonProto = findCommonProtocol(elemClasses);
+											if (commonProto != null) {
+												outTy = TTyArray(TTyExt(STExistential(commonProto)), false);
+												widenedPolyArrays.push({name: name, proto: commonProto});
+											}
 										}
 									}
 									CoreAst.mkExpr(EArrayLit(retargeted), outTy, outInit.span);
@@ -6275,10 +6848,15 @@ class SwiftAstPasses {
 							};
 						}
 					}
-					if (outInit != null && extractNamedType(outTy) == "GreedyLineBreaker") {
+					if (outInit != null) {
 						switch (outInit.kind) {
-							case EIndex({kind: EIdent(an)}, _) if (widenedBreakerArrays.indexOf(an) >= 0):
-								outTy = TTyExt(STExistential("LineBreaker"));
+							case EIndex({kind: EIdent(an)}, _):
+								var wp = lookupWidenedPolyArray(an);
+								if (wp != null) {
+									outTy = isNullableTy(outTy)
+										? CoreAst.nullableType(TTyExt(STExistential(wp)))
+										: TTyExt(STExistential(wp));
+								}
 							case _:
 						}
 					}
@@ -6366,6 +6944,9 @@ class SwiftAstPasses {
 					if (existing != null && outInit != null) {
 						existing.mutated = true;
 						SAssign(CoreAst.mkExpr(EIdent(name), outTy, span), null, outInit, span);
+					} else if (existing != null && outInit == null) {
+						si = si + 1;
+						continue;
 					} else {
 						binding = {name: name, mutated: false};
 						scope.push(binding);
@@ -6743,7 +7324,7 @@ class SwiftAstPasses {
 			si = si + 1;
 		}
 		popScopeTo(scope, savedLen);
-		while (widenedBreakerArrays.length > savedBreakerArrays) widenedBreakerArrays.pop();
+		while (widenedPolyArrays.length > savedPolyArrays) widenedPolyArrays.pop();
 		while (ternaryUnwrapNames.length > savedTernaryUnwrap) ternaryUnwrapNames.pop();
 		while (narrowedFields.length > savedFields) narrowedFields.pop();
 		while (narrowedNames.length > savedNarrowed) narrowedNames.pop();
@@ -10128,6 +10709,41 @@ class SwiftAstPasses {
 		return false;
 	}
 
+	static function stmtsContainEarlyExit(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Bool {
+		for (s in stmts) {
+			var hit = switch (s) {
+				case SReturn(_, _) | SThrow(_, _): true;
+				case SIf(_, tb, eb, _): stmtsContainEarlyExit(tb) || (eb != null && stmtsContainEarlyExit(eb));
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _):
+					stmtsContainEarlyExit(b);
+				case SSwitch(_, arms, def, _):
+					var ah = false;
+					for (a in arms) if (stmtsContainEarlyExit(a.body)) { ah = true; break; }
+					ah || (def != null && stmtsContainEarlyExit(def));
+				case SBlock(inner, _): stmtsContainEarlyExit(inner);
+				case STryCatch(tb, _, _, cb, fb, _):
+					stmtsContainEarlyExit(tb) || stmtsContainEarlyExit(cb) || (fb != null && stmtsContainEarlyExit(fb));
+				case SExt(SSGuardLet(_, eb)): stmtsContainEarlyExit(eb);
+				case SExt(SSIfLet(_, tb, eb)): stmtsContainEarlyExit(tb) || (eb != null && stmtsContainEarlyExit(eb));
+				case SExt(SSDoCatchTyped(db, clauses)):
+					var ch = stmtsContainEarlyExit(db);
+					if (!ch) for (cl in clauses) {
+						switch (cl) {
+							case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b):
+								if (stmtsContainEarlyExit(b)) { ch = true; break; }
+						}
+					}
+					ch;
+				case SExt(SSDefer(b)): stmtsContainEarlyExit(b);
+				case _: false;
+			};
+			if (hit) return true;
+		}
+		return false;
+	}
+
 	static function writebackDictLoop(
 		body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
 		mutableVars:Array<String>,
@@ -10137,8 +10753,9 @@ class SwiftAstPasses {
 	):{body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, after:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>} {
 		var innerBindings = new Array<{name:String, dict:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, key:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, ty:TType<SwiftTyExt>, isNullable:Bool}>();
 		var hoisted = new Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		var hasEarlyExit = stmtsContainEarlyExit(body);
 		for (b in bindings) {
-			if (!b.isNullable && b.key != null && stmtsMutateParam(body, b.name) && !stmtsAccessSameDict(body, b.dict)) {
+			if (!hasEarlyExit && !b.isNullable && b.key != null && stmtsMutateParam(body, b.name) && !stmtsAccessSameDict(body, b.dict)) {
 				hoisted.push(makeDictWritebackStmt(b.dict, b.key, b.name, false, b.ty, sp));
 			} else {
 				innerBindings.push(b);

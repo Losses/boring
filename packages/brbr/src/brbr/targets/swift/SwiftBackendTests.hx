@@ -62,6 +62,8 @@ class SwiftBackendTests {
 		testSilDefiniteInitAndBlockReturn();
 		testRuntimeSafetyClusters();
 		testClosureCapturedParamNotMarkedInout();
+		testCacheLValueAndMixedFloatCoercion();
+		testSwiftAstPassesAuditFixes();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1495,5 +1497,360 @@ class SwiftBackendTests {
 		inout.collect(new IrView(prog));
 		assert(!inout.isMutatingParam("demo", "ClosureInout", "makePusher", "items", 0), "parameter mutated only inside nested closure is not marked inout");
 		assert(inout.isMutatingParam("demo", "ClosureInout", "pushNow", "direct", 0), "parameter mutated directly in body is still marked inout");
+	}
+
+	static function testCacheLValueAndMixedFloatCoercion():Void {
+		var i32Ty:IrType = TInt(32);
+		var f32Ty:IrType = TFloat(FRBits);
+		var f64Ty:IrType = TFloat(FRNone);
+		var arrTy:IrType = TClass("Array", [i32Ty]);
+		var matTy:IrType = TClass("Array", [arrTy]);
+		var objTy:IrType = TClass("demo.Box", []);
+
+		var lowerTypeFn = function(t:Null<IrType>):TType<SwiftTyExt> {
+			return switch (t) {
+				case null | TVoid: CoreAst.voidType();
+				case TBool: CoreAst.boolType();
+				case TFloat(FRBits): TTyFloat(32, FRBits);
+				case TFloat(_): TTyFloat(64, FRNone);
+				case TClass("Array", [TClass("Array", _)]): TTyArray(TTyArray(TTyScalar(TSInt32), false), false);
+				case TClass("Array", _): TTyArray(TTyScalar(TSInt32), false);
+				case TClass("demo.Box", _): TTyNamed("demo.Box", "Box", []);
+				case _: TTyScalar(TSInt32);
+			};
+		};
+		var lowerExprFn:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = null;
+		lowerExprFn = function(e:IrExpr):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return switch (e.kind) {
+				case ELocal(v):
+					CoreAst.mkExpr(EIdent(v.name), lowerTypeFn(e.ty), e.span);
+				case EConst(ICInt(n)):
+					CoreAst.mkExpr(ELit(TLInt(Std.string(n), 32, true)), lowerTypeFn(e.ty), e.span);
+				case ECall({kind: ELocal(v)}, _):
+					CoreAst.mkExpr(ECall(TCTFreeFunc(v.name, null), []), lowerTypeFn(e.ty), e.span);
+				case EField(recv, name, _):
+					CoreAst.mkExpr(EField(lowerExprFn(recv), name), lowerTypeFn(e.ty), e.span);
+				case EArray(recv, idx):
+					CoreAst.mkExpr(EIndex(lowerExprFn(recv), lowerExprFn(idx)), lowerTypeFn(e.ty), e.span);
+				case _:
+					CoreAst.mkExpr(EIdent("unknown"), lowerTypeFn(e.ty), e.span);
+			};
+		};
+
+		// 1. getObj().items[nextIdx()] = 42 caches only getObj() and nextIdx() without copying .items
+		var getObjCall = mkExpr(ECall(mkExpr(ELocal(mkVar(960, "getObj", objTy)), objTy), []), objTy);
+		var itemsField = mkExpr(EField(getObjCall, "items", false), arrTy);
+		var nextIdxCall = mkExpr(ECall(mkExpr(ELocal(mkVar(961, "nextIdx", i32Ty)), i32Ty), []), i32Ty);
+		var objIdxLhs = mkExpr(EArray(itemsField, nextIdxCall), i32Ty);
+		var assignObjIdx = SwiftLowerExpr.lowerBinOp(BOAssign, objIdxLhs, mkExpr(EConst(ICInt(42)), i32Ty), i32Ty, FRNone, sp(), lowerExprFn, lowerTypeFn);
+		var assignObjIdxText = SwiftPrinterExpr.printExpr(assignObjIdx);
+		assert(!contains(assignObjIdxText, "= getObj().items"), "getObj().items[nextIdx()] = 42 does not copy value-type items array: " + assignObjIdxText);
+		assert(contains(assignObjIdxText, "let __lv_obj_") && contains(assignObjIdxText, "= getObj()"), "getObj().items[nextIdx()] = 42 caches getObj() with let: " + assignObjIdxText);
+		assert(contains(assignObjIdxText, "&__lv_obj_") && contains(assignObjIdxText, ".items, __lv_idx_"), "getObj().items[nextIdx()] = 42 mutates .items in place: " + assignObjIdxText);
+
+		// 2. matrix[nextRow()][nextCol()] = 9 caches each index recursively without copying matrix or row
+		var matVar = mkExpr(ELocal(mkVar(962, "matrix", matTy)), matTy);
+		var nextRowCall = mkExpr(ECall(mkExpr(ELocal(mkVar(963, "nextRow", i32Ty)), i32Ty), []), i32Ty);
+		var nextColCall = mkExpr(ECall(mkExpr(ELocal(mkVar(964, "nextCol", i32Ty)), i32Ty), []), i32Ty);
+		var matRow = mkExpr(EArray(matVar, nextRowCall), arrTy);
+		var matCell = mkExpr(EArray(matRow, nextColCall), i32Ty);
+		var assignMat = SwiftLowerExpr.lowerBinOp(BOAssign, matCell, mkExpr(EConst(ICInt(9)), i32Ty), i32Ty, FRNone, sp(), lowerExprFn, lowerTypeFn);
+		var assignMatText = SwiftPrinterExpr.printExpr(assignMat);
+		assert(!contains(assignMatText, "= matrix"), "nested matrix assignment does not copy matrix or row: " + assignMatText);
+		assert(contains(assignMatText, "= nextRow()") && contains(assignMatText, "= nextCol()"), "nested matrix assignment caches both indices: " + assignMatText);
+		assert(contains(assignMatText, "matrix[__lv_idx_"), "nested matrix assignment writes directly to matrix: " + assignMatText);
+
+		// 3. Mixed numeric equality, arithmetic, and compound assignment conversions
+		var dExpr = mkExpr(ELocal(mkVar(965, "d", f64Ty)), f64Ty);
+		var fExpr = mkExpr(ELocal(mkVar(966, "f", f32Ty)), f32Ty);
+		var iExpr = mkExpr(ELocal(mkVar(967, "i", i32Ty)), i32Ty);
+
+		var dEqI = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOEq, dExpr, iExpr, TBool, FRNone, sp(), lowerExprFn, lowerTypeFn));
+		assert(dEqI == "d == Double(i)", "d == i emits Double(i): " + dEqI);
+
+		var dNeqI = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BONotEq, dExpr, iExpr, TBool, FRNone, sp(), lowerExprFn, lowerTypeFn));
+		assert(dNeqI == "d != Double(i)", "d != i emits Double(i): " + dNeqI);
+
+		var fEqD = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOEq, fExpr, dExpr, TBool, FRNone, sp(), lowerExprFn, lowerTypeFn));
+		assert(fEqD == "Double(f) == d", "f == d promotes Float to Double(f): " + fEqD);
+
+		var dAddF = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOAdd, dExpr, fExpr, f64Ty, FRNone, sp(), lowerExprFn, lowerTypeFn));
+		assert(dAddF == "d + Double(f)", "d + f promotes Float to Double(f): " + dAddF);
+
+		var dPlusEqI = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOAssignOp(BOAdd), dExpr, iExpr, f64Ty, FRNone, sp(), lowerExprFn, lowerTypeFn));
+		assert(contains(dPlusEqI, "d += Double(i)"), "d += i emits Double(i): " + dPlusEqI);
+
+		var fPlusEqI = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOAssignOp(BOAdd), fExpr, iExpr, f32Ty, FRBits, sp(), lowerExprFn, lowerTypeFn));
+		assert(contains(fPlusEqI, "f += Float(i)"), "f += i emits Float(i): " + fPlusEqI);
+
+		var dPlusEqF = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOAssignOp(BOAdd), dExpr, fExpr, f64Ty, FRNone, sp(), lowerExprFn, lowerTypeFn));
+		assert(contains(dPlusEqF, "d += Double(f)"), "d += f emits Double(f): " + dPlusEqF);
+
+		var fPlusEqD = SwiftPrinterExpr.printExpr(SwiftLowerExpr.lowerBinOp(BOAssignOp(BOAdd), fExpr, dExpr, f32Ty, FRBits, sp(), lowerExprFn, lowerTypeFn));
+		assert(contains(fPlusEqD, "f += Float(d)"), "f += d emits Float(d): " + fPlusEqD);
+	}
+
+	static function testSwiftAstPassesAuditFixes():Void {
+		var i32Ty:TType<SwiftTyExt> = TTyScalar(TSInt32);
+		var strTy:TType<SwiftTyExt> = CoreAst.stringType();
+		var boolTy:TType<SwiftTyExt> = CoreAst.boolType();
+		var dictTy:TType<SwiftTyExt> = TTyNamed("Dictionary", "Dictionary", [strTy, i32Ty]);
+		var arrIntTy:TType<SwiftTyExt> = TTyArray(i32Ty, false);
+		var s = sp();
+
+		var mkProg = function(files:Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return {
+				target: TTSwift,
+				files: files,
+				entryPoint: null,
+				testEntries: [],
+				packageDeps: [],
+				accessGrants: [],
+				externBindings: []
+			};
+		};
+		var mkFile = function(path:String, isTest:Bool, decls:Array<TDecl<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return {
+				moduleName: path,
+				outputPath: path,
+				isTest: isTest,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: decls
+			};
+		};
+		var mkParam = function(name:String, ty:TType<SwiftTyExt>):TParam<SwiftTyExt> {
+			return {
+				name: name,
+				label: null,
+				ty: ty,
+				isMutable: false,
+				isOptional: false,
+				isInout: false,
+				span: s
+			};
+		};
+		var mkFn = function(name:String, params:Array<TParam<SwiftTyExt>>, ret:TType<SwiftTyExt>, body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>):TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return {
+				name: name,
+				visibility: TVPublic,
+				typeParams: [],
+				params: params,
+				retType: ret,
+				body: body,
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: s
+			};
+		};
+		var mkCls = function(name:String, ifaces:Array<TType<SwiftTyExt>>, fields:Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, methods:Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, staticMethods:Array<TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, vis:TVisibility):TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return {
+				fullName: name,
+				name: name,
+				visibility: vis,
+				isValueType: false,
+				isDataClass: false,
+				isFinal: false,
+				typeParams: [],
+				superType: null,
+				interfaces: ifaces,
+				ctor: null,
+				fields: fields,
+				methods: methods,
+				statics: [],
+				staticMethods: staticMethods,
+				span: s
+			};
+		};
+
+		// 1. Generic common-protocol array widening (no project-specific class names)
+		var fmtTy:TType<SwiftTyExt> = TTyNamed("Formatter", "Formatter", []);
+		var alphaTy:TType<SwiftTyExt> = TTyNamed("AlphaImpl", "AlphaImpl", []);
+		var betaTy:TType<SwiftTyExt> = TTyNamed("BetaImpl", "BetaImpl", []);
+		var alphaCls = mkCls("AlphaImpl", [fmtTy], [], [], [], TVPublic);
+		var betaCls = mkCls("BetaImpl", [fmtTy], [], [], [], TVPublic);
+		var polyArrLit = CoreAst.mkExpr(EArrayLit([
+			CoreAst.mkExpr(ECall(TCTNew("AlphaImpl", []), []), alphaTy, s),
+			CoreAst.mkExpr(ECall(TCTNew("BetaImpl", []), []), betaTy, s)
+		]), TTyArray(alphaTy, false), s);
+		var polyPick = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("fmts"), TTyArray(alphaTy, false), s), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, s)), alphaTy, s);
+		var polyFn = mkFn("useFormatters", [], TTyScalar(TSVoid), [
+			SLocal("fmts", TTyArray(alphaTy, false), TMLet, polyArrLit, s),
+			SLocal("first", alphaTy, TMLet, polyPick, s),
+			SExpr(CoreAst.mkExpr(EIdent("first"), alphaTy, s), s)
+		]);
+		var polyOut = SwiftAstPasses.run(mkProg([mkFile("poly.swift", false, [
+			DClass(alphaCls),
+			DClass(betaCls),
+			DFunc(polyFn)
+		])]));
+		var polyBody = switch (polyOut.files[0].decls[2]) { case DFunc(f): f.body; case _: []; };
+		var arrWidened = false;
+		var elemWidened = false;
+		for (st in polyBody) {
+			switch (st) {
+				case SLocal("fmts", TTyArray(TTyExt(STExistential("Formatter")), _), _, _, _):
+					arrWidened = true;
+				case SLocal("first", TTyExt(STExistential("Formatter")), _, _, _):
+					elemWidened = true;
+				case _:
+			}
+		}
+		assert(arrWidened, "generic common-protocol array literal widens to [any Formatter]");
+		assert(elemWidened, "indexing widened polymorphic array yields any Formatter");
+
+		// 2. boxMutatedDictParams: safe local in instance method is boxed; unsafe non-local arg cancels boxing
+		var mutDictClosure = CoreAst.mkExpr(ELambda([], TTyScalar(TSVoid), TLBBlock([
+			SAssign(CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("m"), dictTy, s), CoreAst.mkExpr(ELit(TLString("k")), strTy, s)), i32Ty, s), null, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32Ty, s), s)
+		])), TTyFn([], TTyScalar(TSVoid)), s);
+		var safeMutDictFn = mkFn("safeMut", [mkParam("m", dictTy)], TTyScalar(TSVoid), [
+			SExpr(mutDictClosure, s)
+		]);
+		var unsafeMutDictFn = mkFn("unsafeMut", [mkParam("m", dictTy)], TTyScalar(TSVoid), [
+			SExpr(mutDictClosure, s)
+		]);
+		var dictCallerMethod = mkFn("callBoth", [mkParam("outerParam", dictTy)], TTyScalar(TSVoid), [
+			SLocal("localMap", dictTy, TMVar, CoreAst.mkExpr(ECall(TCTNew("Dictionary", [strTy, i32Ty]), []), dictTy, s), s),
+			STryCatch([
+				SExpr(CoreAst.mkExpr(ECall(TCTStaticMethod("DictUtil", "safeMut"), [CoreAst.mkExpr(EIdent("localMap"), dictTy, s)]), TTyScalar(TSVoid), s), s)
+			], "err", strTy, [], null, s),
+			SExpr(CoreAst.mkExpr(ECall(TCTStaticMethod("DictUtil", "unsafeMut"), [CoreAst.mkExpr(EIdent("outerParam"), dictTy, s)]), TTyScalar(TSVoid), s), s)
+		]);
+		dictCallerMethod.isStatic = false;
+		var dictCls = mkCls("DictUtil", [], [], [dictCallerMethod], [safeMutDictFn, unsafeMutDictFn], TVPublic);
+		var dictOut = SwiftAstPasses.run(mkProg([mkFile("dict.swift", false, [DClass(dictCls)])]));
+		var outDictCls = switch (dictOut.files[0].decls[0]) { case DClass(c): c; case _: null; };
+		var safeParamBoxed = outDictCls != null && switch (outDictCls.staticMethods[0].params[0].ty) {
+			case TTyNamed(_, "BoringDictRef", _): true;
+			case _: false;
+		};
+		var unsafeParamNotBoxed = outDictCls != null && switch (outDictCls.staticMethods[1].params[0].ty) {
+			case TTyNamed(_, "Dictionary", _): true;
+			case _: false;
+		};
+		var localMapBoxed = false;
+		if (outDictCls != null) {
+			for (st in outDictCls.methods[0].body) {
+				switch (st) {
+					case SLocal("localMap", TTyNamed(_, "BoringDictRef", _), _, _, _): localMapBoxed = true;
+					case _:
+				}
+			}
+		}
+		assert(safeParamBoxed && localMapBoxed, "boxMutatedDictParams boxes safe local passed from instance method inside STryCatch");
+		assert(unsafeParamNotBoxed, "boxMutatedDictParams skips boxing when called with non-local parameter");
+
+		// 3. boxLocalArrayClosuresInBlock: unsafe non-local arg skips boxing; safe unique direct local boxes
+		var arrMutInner = CoreAst.mkExpr(ELambda([], TTyScalar(TSVoid), TLBBlock([
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("xs"), arrIntTy, s), "append"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32Ty, s)]), TTyScalar(TSVoid), s), s)
+		])), TTyFn([], TTyScalar(TSVoid)), s);
+		var arrMutBody = [SExpr(arrMutInner, s)];
+		var fnArrTy:TType<SwiftTyExt> = TTyFn([{name: "xs", ty: arrIntTy, isOptional: false}], TTyScalar(TSVoid));
+		var unsafeClosureFn = mkFn("unsafeArrClosure", [mkParam("ext", arrIntTy)], TTyScalar(TSVoid), [
+			SLocal("push", fnArrTy, TMLet, CoreAst.mkExpr(ELambda([mkParam("xs", arrIntTy)], TTyScalar(TSVoid), TLBBlock(arrMutBody)), fnArrTy, s), s),
+			SExpr(CoreAst.mkExpr(ECall(TCTClosure(CoreAst.mkExpr(EIdent("push"), fnArrTy, s)), [CoreAst.mkExpr(EIdent("ext"), arrIntTy, s)]), TTyScalar(TSVoid), s), s)
+		]);
+		var safeClosureFn = mkFn("safeArrClosure", [], TTyScalar(TSVoid), [
+			SLocal("buf", arrIntTy, TMVar, CoreAst.mkExpr(EArrayLit([]), arrIntTy, s), s),
+			SLocal("push", fnArrTy, TMLet, CoreAst.mkExpr(ELambda([mkParam("xs", arrIntTy)], TTyScalar(TSVoid), TLBBlock(arrMutBody)), fnArrTy, s), s),
+			SExpr(CoreAst.mkExpr(ECall(TCTClosure(CoreAst.mkExpr(EIdent("push"), fnArrTy, s)), [CoreAst.mkExpr(EIdent("buf"), arrIntTy, s)]), TTyScalar(TSVoid), s), s)
+		]);
+		var arrOut = SwiftAstPasses.run(mkProg([mkFile("arr.swift", false, [DFunc(unsafeClosureFn), DFunc(safeClosureFn)])]));
+		var unsafeClBody = switch (arrOut.files[0].decls[0]) { case DFunc(f): f.body; case _: []; };
+		var safeClBody = switch (arrOut.files[0].decls[1]) { case DFunc(f): f.body; case _: []; };
+		var unsafeStayedArray = false;
+		for (st in unsafeClBody) {
+			switch (st) {
+				case SLocal("push", _, _, {kind: ELambda(ps, _, _)}, _):
+					unsafeStayedArray = switch (ps[0].ty) { case TTyArray(_, _): true; case _: false; };
+				case _:
+			}
+		}
+		var safeGotBoxed = false;
+		for (st in safeClBody) {
+			switch (st) {
+				case SLocal("push", _, _, {kind: ELambda(ps, _, _)}, _):
+					safeGotBoxed = switch (ps[0].ty) { case TTyNamed(_, "BoringArrayRef", _): true; case _: false; };
+				case _:
+			}
+		}
+		assert(unsafeStayedArray, "boxLocalArrayClosuresInBlock skips boxing when called with outer parameter");
+		assert(safeGotBoxed, "boxLocalArrayClosuresInBlock boxes closure param when called only with direct local");
+
+		// 4. collectTestFieldRefsInStmts/Expr isolates localTypes across child scopes
+		var mainBoxTy:TType<SwiftTyExt> = TTyNamed("MainBox", "MainBox", []);
+		var otherBoxTy:TType<SwiftTyExt> = TTyNamed("OtherBox", "OtherBox", []);
+		var mkField = function(name:String):TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return {name: name, ty: i32Ty, visibility: TVInternal, mutability: TMVar, isStatic: false, init: null, span: s};
+		};
+		var mainBoxCls = mkCls("MainBox", [], [mkField("mainField"), mkField("otherField")], [], [], TVPublic);
+		var otherBoxCls = mkCls("OtherBox", [], [mkField("otherField")], [], [], TVPublic);
+		var testFn = mkFn("testScopeIsolation", [], TTyScalar(TSVoid), [
+			SLocal("x", mainBoxTy, TMLet, null, s),
+			SIf(CoreAst.mkExpr(ELit(TLBool(true)), boolTy, s), [
+				SLocal("x", otherBoxTy, TMLet, null, s),
+				SExpr(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("x"), null, s), "otherField"), i32Ty, s), s)
+			], [
+				SExpr(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("x"), null, s), "mainField"), i32Ty, s), s)
+			], s)
+		]);
+		var scopeOut = SwiftAstPasses.run(mkProg([
+			mkFile("models.swift", false, [DClass(mainBoxCls), DClass(otherBoxCls)]),
+			mkFile("models_test.swift", true, [DFunc(testFn)])
+		]));
+		var outMainBox = switch (scopeOut.files[0].decls[0]) { case DClass(c): c; case _: null; };
+		assert(outMainBox != null && outMainBox.fields[0].visibility == TVPublic, "MainBox.mainField promoted from sibling branch");
+		assert(outMainBox != null && outMainBox.fields[1].visibility == TVInternal, "MainBox.otherField NOT polluted by shadowing child branch");
+
+		// 5. writebackDictLoop keeps writeback inside loop when early SReturn is present
+		var wbDictTy = TTyNamed("Dictionary", "Dictionary", [strTy, arrIntTy]);
+		var wbParam = mkParam("counts", wbDictTy);
+		wbParam.isMutable = true;
+		var wbFn = mkFn("loopEarlyReturn", [wbParam], TTyScalar(TSVoid), [
+			SLocal("c", arrIntTy, TMVar, CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("counts"), wbDictTy, s), CoreAst.mkExpr(ELit(TLString("a")), strTy, s)), arrIntTy, s), s),
+			SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, s), CoreAst.mkExpr(ELit(TLInt("3", 32, true)), i32Ty, s), false, [
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("c"), arrIntTy, s), "append"), [CoreAst.mkExpr(ELit(TLInt("9", 32, true)), i32Ty, s)]), TTyScalar(TSVoid), s), s),
+				SReturn(null, s)
+			], s)
+		]);
+		var wbCls = mkCls("WbHost", [], [], [], [wbFn], TVPublic);
+		var wbOut = SwiftAstPasses.run(mkProg([mkFile("wb.swift", false, [DClass(wbCls)])]));
+		var wbBody = switch (wbOut.files[0].decls[0]) { case DClass(c): c.staticMethods[0].body; case _: []; };
+		var hasWbAfterLoop = wbBody.length >= 3 && switch (wbBody[2]) {
+			case SAssign({kind: EIndex(_, _)}, _, _, _): true;
+			case _: false;
+		};
+		var hasWbInsideLoop = switch (wbBody[1]) {
+			case SForRange(_, _, _, _, inner, _):
+				var found = false;
+				for (ist in inner) {
+					switch (ist) {
+						case SAssign({kind: EIndex(_, _)}, _, _, _): found = true;
+						case _:
+					}
+				}
+				found;
+			case _: false;
+		};
+		assert(!hasWbAfterLoop && hasWbInsideLoop, "writebackDictLoop retains in-loop writeback when body has early return");
+
+		// 6. transformBlock skips emitting duplicate SLocal when existing != null && outInit == null
+		var dupFn = mkFn("dupLocal", [], i32Ty, [
+			SLocal("dup", i32Ty, TMVar, CoreAst.mkExpr(ELit(TLInt("5", 32, true)), i32Ty, s), s),
+			SLocal("dup", i32Ty, TMVar, null, s),
+			SReturn(CoreAst.mkExpr(EIdent("dup"), i32Ty, s), s)
+		]);
+		var dupOut = SwiftAstPasses.run(mkProg([mkFile("dup.swift", false, [DFunc(dupFn)])]));
+		var dupBody = switch (dupOut.files[0].decls[0]) { case DFunc(f): f.body; case _: []; };
+		var dupCount = 0;
+		for (st in dupBody) {
+			switch (st) {
+				case SLocal("dup", _, _, _, _): dupCount = dupCount + 1;
+				case _:
+			}
+		}
+		assert(dupCount == 1, "transformBlock does not emit duplicate SLocal when existing != null && outInit == null");
 	}
 }

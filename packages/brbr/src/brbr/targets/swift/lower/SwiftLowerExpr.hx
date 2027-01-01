@@ -58,9 +58,16 @@ class SwiftLowerExpr {
 				var setup:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
 				var targetRecv = recv;
 				if (!isSimpleLValueRecv(recv)) {
-					var objName = freshTmp("__lv_obj");
-					targetRecv = CoreAst.mkExpr(EIdent(objName), recv.ty, recv.span);
-					setup.push(SLocal(objName, recv.ty, TMVar, recv, recv.span));
+					switch (recv.kind) {
+						case EField(_, _) | EIndex(_, _):
+							var recvLv = cacheLValue(recv, recv.span);
+							for (s in recvLv.setup) setup.push(s);
+							targetRecv = recvLv.target;
+						case _:
+							var objName = freshTmp("__lv_obj");
+							targetRecv = CoreAst.mkExpr(EIdent(objName), recv.ty, recv.span);
+							setup.push(SLocal(objName, recv.ty, TMVar, recv, recv.span));
+					}
 				}
 				var idxName = freshTmp("__lv_idx");
 				var idxIdent = CoreAst.mkExpr(EIdent(idxName), idx.ty, idx.span);
@@ -71,7 +78,7 @@ class SwiftLowerExpr {
 				};
 			case EField(recv, fieldName):
 				switch (recv.kind) {
-					case EIdent(_):
+					case EIdent(_) | EQualifiedIdent(_, _):
 						{setup: [], target: lowered};
 					case _:
 						var objName = freshTmp("__lv_obj");
@@ -479,6 +486,8 @@ class SwiftLowerExpr {
 			|| op == BOMul
 			|| op == BODiv
 			|| op == BOMod
+			|| op == BOEq
+			|| op == BONotEq
 			|| op == BOLt
 			|| op == BOLtEq
 			|| op == BOGt
@@ -498,6 +507,16 @@ class SwiftLowerExpr {
 				var targetTy = lowerType(rhs.ty);
 				var fName = switch (targetTy) { case TTyFloat(32, _): "Float"; case _: "Double"; };
 				lExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [lExpr]), targetTy, span);
+			} else if (isFloatType(lhs.ty) && isFloatType(rhs.ty)) {
+				var lTy = lowerType(lhs.ty);
+				var rTy = lowerType(rhs.ty);
+				var lBits = switch (lTy) { case TTyFloat(b, _): b; case _: 64; };
+				var rBits = switch (rTy) { case TTyFloat(b, _): b; case _: 64; };
+				if (lBits == 32 && rBits == 64) {
+					lExpr = CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), [lExpr]), rTy, span);
+				} else if (lBits == 64 && rBits == 32) {
+					rExpr = CoreAst.mkExpr(ECall(TCTFreeFunc("Double", null), [rExpr]), lTy, span);
+				}
 			}
 		}
 		return switch (op) {
@@ -524,6 +543,20 @@ class SwiftLowerExpr {
 				stmts.push(SAssign(lv.target, null, valIdent, span));
 				CoreAst.mkExpr(EBlockExpr(stmts, valIdent), sTy, span);
 			case BOAssignOp(innerOp):
+				if (!isNullableType(lhs.ty) && !isNullableType(rhs.ty) && isFloatType(lhs.ty)) {
+					var targetTy = lowerType(lhs.ty);
+					var targetBits = switch (targetTy) { case TTyFloat(b, _): b; case _: 64; };
+					var fName = targetBits == 32 ? "Float" : "Double";
+					if (isIntType(rhs.ty)) {
+						rExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [rExpr]), targetTy, span);
+					} else if (isFloatType(rhs.ty)) {
+						var rTy = lowerType(rhs.ty);
+						var rBits = switch (rTy) { case TTyFloat(b, _): b; case _: 64; };
+						if (rBits != targetBits) {
+							rExpr = CoreAst.mkExpr(ECall(TCTFreeFunc(fName, null), [rExpr]), targetTy, span);
+						}
+					}
+				}
 				var lv = cacheLValue(lExpr, span);
 				var stmts = lv.setup.copy();
 				var wrapFn = if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)) {

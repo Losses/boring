@@ -109,6 +109,10 @@ class KotlinBackendTests {
 		testMultiCatchWithStringBranch();
 		testMathMaxMinNonLiteralIntCoercion();
 		testFloat32CompoundAssignCachesImpureLvalue();
+		testArraySliceSingleEvalArgs();
+		testBytesMethodsSingleEvalAndOrder();
+		testValueClassScopeIsolation();
+		testWidenedNullableCtorFieldChecksReturnArgs();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2867,6 +2871,489 @@ class KotlinBackendTests {
 			assert(contains(kt, "val _lv_i_"), "caches impure index in val _lv_i_*: " + kt);
 			assert(!contains(kt, "getArr()[nextIdx()]"), "does not emit uncached getArr()[nextIdx()]: " + kt);
 			assert(!contains(kt, "getObj().x"), "does not emit uncached getObj().x: " + kt);
+		}
+	}
+
+	static function testArraySliceSingleEvalArgs():Void {
+		var s = span(0, 1);
+		var i32Ty = IrType.TInt(32);
+		var voidTy = TVoid;
+		var arrTy = TClass("Array", [i32Ty]);
+		var vArr = mkVar(1, "arr", arrTy);
+		var demoRef = mkExpr(ETypeExpr("pkg.SliceEvalDemo"), TClass("pkg.SliceEvalDemo", []));
+		var nextPosCall = mkExpr(ECall(mkExpr(EField(demoRef, "nextPos", true), TFn([], i32Ty)), []), i32Ty);
+		var nextEndCall = mkExpr(ECall(mkExpr(EField(demoRef, "nextEnd", true), TFn([], i32Ty)), []), i32Ty);
+		var sliceCall = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(vArr), arrTy), "slice", false), TFn([{name: "pos", ty: i32Ty, isOptional: false}, {name: "end", ty: i32Ty, isOptional: false}], arrTy)), [nextPosCall, nextEndCall]), arrTy);
+
+		var cls:IrClassDecl = {
+			typeId: 912,
+			name: "SliceEvalDemo",
+			fullName: "pkg.SliceEvalDemo",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "nextPos",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], i32Ty),
+					kind: IFKMethod({
+						args: [],
+						retTy: i32Ty,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), i32Ty)), i32Ty),
+						span: s
+					}),
+					init: null,
+					declOrder: 0,
+					span: s
+				},
+				{
+					name: "nextEnd",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], i32Ty),
+					kind: IFKMethod({
+						args: [],
+						retTy: i32Ty,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(-1)), i32Ty)), i32Ty),
+						span: s
+					}),
+					init: null,
+					declOrder: 1,
+					span: s
+				},
+				{
+					name: "runSlice",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "arr", ty: arrTy, isOptional: false}], arrTy),
+					kind: IFKMethod({
+						args: [vArr],
+						retTy: arrTy,
+						body: mkExpr(EBlock([mkExpr(EReturn(sliceCall), voidTy)]), arrTy),
+						span: s
+					}),
+					init: null,
+					declOrder: 2,
+					span: s
+				}
+			],
+			declOrder: 0,
+			span: s
+		};
+
+		var mod:IrModule = {
+			name: "pkg.SliceEvalDemo",
+			filePath: "src/pkg/SliceEvalDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: s
+		};
+		var emitted = emitToSink([mod], []);
+		var kt = emitted.sink.get("pkg/SliceEvalDemo.kt");
+		assert(kt != null, "emits pkg/SliceEvalDemo.kt");
+		if (kt != null) {
+			assert(contains(kt, "val __sl_p_"), "binds slice pos arg to unique val __sl_p_*: " + kt);
+			assert(contains(kt, "val __sl_e_raw_"), "binds slice end arg to unique val __sl_e_raw_*: " + kt);
+			assert(kt.split("SliceEvalDemo.nextPos()").length == 2, "evaluates nextPos() exactly once in slice: " + kt);
+			assert(kt.split("SliceEvalDemo.nextEnd()").length == 2, "evaluates nextEnd() exactly once in slice: " + kt);
+		}
+	}
+
+	static function testBytesMethodsSingleEvalAndOrder():Void {
+		var s = span(0, 1);
+		var i32Ty = IrType.TInt(32);
+		var voidTy = TVoid;
+		var strTy = TString;
+		var bytesTy = TClass("haxe.io.Bytes", []);
+		var demoRef = mkExpr(ETypeExpr("pkg.BytesEvalDemo"), TClass("pkg.BytesEvalDemo", []));
+		var mkCall = function(name:String, ret:IrType) {
+			return mkExpr(ECall(mkExpr(EField(demoRef, name, true), TFn([], ret)), []), ret);
+		};
+		var fnArg = function(n:String, t:IrType):bir.IrTypes.IrFnArg return {name: n, ty: t, isOptional: false, isInout: false};
+		var blitCall = mkExpr(
+			ECall(mkExpr(EField(mkCall("getDst", bytesTy), "blit", false), TFn([fnArg("pos", i32Ty), fnArg("src", bytesTy), fnArg("srcpos", i32Ty), fnArg("len", i32Ty)], voidTy)),
+				[mkCall("nextDp", i32Ty), mkCall("getSrc", bytesTy), mkCall("nextSp", i32Ty), mkCall("nextLen", i32Ty)]),
+			voidTy
+		);
+		var subCall = mkExpr(
+			ECall(mkExpr(EField(mkCall("getSrc", bytesTy), "sub", false), TFn([fnArg("pos", i32Ty), fnArg("len", i32Ty)], bytesTy)),
+				[mkCall("nextSp", i32Ty), mkCall("nextLen", i32Ty)]),
+			bytesTy
+		);
+		var fillCall = mkExpr(
+			ECall(mkExpr(EField(mkCall("getDst", bytesTy), "fill", false), TFn([fnArg("pos", i32Ty), fnArg("len", i32Ty), fnArg("value", i32Ty)], voidTy)),
+				[mkCall("nextDp", i32Ty), mkCall("nextLen", i32Ty), mkCall("nextVal", i32Ty)]),
+			voidTy
+		);
+		var getStrCall = mkExpr(
+			ECall(mkExpr(EField(mkCall("getSrc", bytesTy), "getString", false), TFn([fnArg("pos", i32Ty), fnArg("len", i32Ty)], strTy)),
+				[mkCall("nextSp", i32Ty), mkCall("nextLen", i32Ty)]),
+			strTy
+		);
+		var helper = function(name:String, ret:IrType, order:Int):IrField {
+			var retVal = if (ret == bytesTy) {
+				mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("haxe.io.Bytes"), bytesTy), "alloc", true), TFn([fnArg("length", i32Ty)], bytesTy)), [mkExpr(EConst(ICInt(4)), i32Ty)]), bytesTy);
+			} else {
+				mkExpr(EConst(ICInt(1)), i32Ty);
+			};
+			return {
+				name: name,
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], ret),
+				kind: IFKMethod({
+					args: [],
+					retTy: ret,
+					body: mkExpr(EReturn(retVal), ret),
+					span: s
+				}),
+				init: null,
+				declOrder: order,
+				span: s
+			};
+		};
+		var cls:IrClassDecl = {
+			typeId: 913,
+			name: "BytesEvalDemo",
+			fullName: "pkg.BytesEvalDemo",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				helper("getDst", bytesTy, 0),
+				helper("getSrc", bytesTy, 1),
+				helper("nextDp", i32Ty, 2),
+				helper("nextSp", i32Ty, 3),
+				helper("nextLen", i32Ty, 4),
+				helper("nextVal", i32Ty, 5),
+				{
+					name: "runAll",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], strTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: strTy,
+						body: mkExpr(EBlock([
+							blitCall,
+							mkExpr(EVar(mkVar(1, "subRes", bytesTy), subCall), voidTy),
+							fillCall,
+							mkExpr(EReturn(getStrCall), voidTy)
+						]), strTy),
+						span: s
+					}),
+					init: null,
+					declOrder: 6,
+					span: s
+				}
+			],
+			declOrder: 0,
+			span: s
+		};
+		var mod:IrModule = {
+			name: "pkg.BytesEvalDemo",
+			filePath: "src/pkg/BytesEvalDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: s
+		};
+		var emitted = emitToSink([mod], []);
+		var kt = emitted.sink.get("pkg/BytesEvalDemo.kt");
+		assert(kt != null, "emits pkg/BytesEvalDemo.kt");
+		if (kt != null) {
+			var iDst = kt.indexOf("val __bl_dst_");
+			var iDp = kt.indexOf("val __bl_dp_");
+			var iSrc = kt.indexOf("val __bl_src_");
+			var iSp = kt.indexOf("val __bl_sp_");
+			var iLen = kt.indexOf("val __bl_len_");
+			assert(iDst >= 0 && iDp > iDst && iSrc > iDp && iSp > iSrc && iLen > iSp, "binds blit operands strictly left-to-right: " + kt);
+			assert(contains(kt, "val __bs_p_") && contains(kt, "val __bs_l_"), "binds sub operands to temp vals: " + kt);
+			assert(contains(kt, "val __bf_p_") && contains(kt, "val __bf_l_") && contains(kt, "val __bf_v_"), "binds fill operands to temp vals: " + kt);
+			assert(contains(kt, "val __bg_p_") && contains(kt, "val __bg_l_"), "binds getString operands to temp vals: " + kt);
+			assert(!contains(kt, "nextSp() + nextLen()"), "does not re-evaluate offset+len in copyOfRange/decodeToString: " + kt);
+		}
+	}
+
+	static function testValueClassScopeIsolation():Void {
+		var s = span(0, 1);
+		var i32Ty = IrType.TInt(32);
+		var boolTy = TBool;
+		var voidTy = TVoid;
+		var vcA = TAbstract("pkg.Meter", [], i32Ty);
+		var vFlag = mkVar(1, "flag", boolTy);
+		var vInnerX = mkVar(2, "x", vcA);
+		var vOuterX = mkVar(3, "x", i32Ty);
+
+		var absDecl:bir.IrAst.IrAbstractDecl = {
+			typeId: 914,
+			name: "Meter",
+			fullName: "pkg.Meter",
+			implFullName: "pkg._Meter.Meter_Impl_",
+			pack: ["pkg"],
+			metaFlags: DeclMetaFlags.VALUE_TYPE,
+			meta: [],
+			reprRole: RRValueType,
+			capFlags: 0,
+			typeParams: [],
+			underlying: i32Ty,
+			fromTypes: [],
+			toTypes: [],
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: s
+		};
+		var fnBody = mkExpr(EBlock([
+			mkExpr(EVar(vOuterX, mkExpr(EConst(ICInt(2)), i32Ty)), voidTy),
+			mkExpr(EIf(
+				mkExpr(ELocal(vFlag), boolTy),
+				mkExpr(EBlock([
+					mkExpr(EVar(vInnerX, mkExpr(EConst(ICInt(1)), vcA)), voidTy)
+				]), voidTy),
+				null
+			), voidTy),
+			mkExpr(EReturn(mkExpr(ELocal(vOuterX), i32Ty)), voidTy)
+		]), vcA);
+		var cls:IrClassDecl = {
+			typeId: 915,
+			name: "ScopeIsoDemo",
+			fullName: "pkg.ScopeIsoDemo",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "pick",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "flag", ty: boolTy, isOptional: false}], vcA),
+					kind: IFKMethod({
+						args: [vFlag],
+						retTy: vcA,
+						body: fnBody,
+						span: s
+					}),
+					init: null,
+					declOrder: 0,
+					span: s
+				}
+			],
+			declOrder: 1,
+			span: s
+		};
+		var mod:IrModule = {
+			name: "pkg.ScopeIsoDemo",
+			filePath: "src/pkg/ScopeIsoDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDAbstract(absDecl), IDClass(cls)],
+			dataTables: [],
+			span: s
+		};
+		var emitted = emitToSink([mod], []);
+		var kt = emitted.sink.get("pkg/ScopeIsoDemo.kt");
+		assert(kt != null, "emits pkg/ScopeIsoDemo.kt");
+		if (kt != null) {
+			assert(contains(kt, "return Meter(x)"), "outer scope keeps Int x and wraps return Meter(x) after inner block local x: Meter: " + kt);
+		}
+	}
+
+	static function testWidenedNullableCtorFieldChecksReturnArgs():Void {
+		var s = span(0, 1);
+		var i32Ty = IrType.TInt(32);
+		var voidTy = TVoid;
+		var boxTy = TClass("pkg.RetArgBox", []);
+		var optBoxTy = TNull(boxTy);
+		var boxCls:IrClassDecl = {
+			typeId: 916,
+			name: "RetArgBox",
+			fullName: "pkg.RetArgBox",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [
+				mkVarField("num", i32Ty, false, false),
+				{
+					name: "use",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "n", ty: i32Ty, isOptional: false}], i32Ty),
+					kind: IFKMethod({
+						args: [mkVar(1, "n", i32Ty)],
+						retTy: i32Ty,
+						body: mkExpr(EReturn(mkExpr(ELocal(mkVar(1, "n", i32Ty)), i32Ty)), voidTy),
+						span: s
+					}),
+					init: null,
+					declOrder: 1,
+					span: s
+				}
+			],
+			statics: [],
+			declOrder: 0,
+			span: s
+		};
+		var vA = mkVar(2, "pA", optBoxTy);
+		var vB = mkVar(3, "pB", optBoxTy);
+		var thisRef = mkExpr(EConst(ICThis), TClass("pkg.RetArgOwner", []));
+		var ctorBody = mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(thisRef, "a", false), boxTy), mkExpr(ELocal(vA), optBoxTy)), boxTy),
+			mkExpr(EBinOp(BOAssign, mkExpr(EField(thisRef, "b", false), boxTy), mkExpr(ELocal(vB), optBoxTy)), boxTy)
+		]), voidTy);
+		var runBody = mkExpr(EReturn(
+			mkExpr(ECall(
+				mkExpr(EField(mkExpr(EField(thisRef, "a", false), boxTy), "use", false), TFn([{name: "n", ty: i32Ty, isOptional: false}], i32Ty)),
+				[mkExpr(EField(mkExpr(EField(thisRef, "b", false), boxTy), "num", false), i32Ty)]
+			), i32Ty)
+		), voidTy);
+		var ownerCls:IrClassDecl = {
+			typeId: 917,
+			name: "RetArgOwner",
+			fullName: "pkg.RetArgOwner",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "pA", ty: optBoxTy, isOptional: false}, {name: "pB", ty: optBoxTy, isOptional: false}], voidTy),
+				kind: IFKMethod({
+					args: [vA, vB],
+					retTy: voidTy,
+					body: ctorBody,
+					span: s
+				}),
+				init: null,
+				declOrder: 0,
+				span: s
+			},
+			fields: [
+				mkVarField("a", boxTy, false, false),
+				mkVarField("b", boxTy, false, false),
+				{
+					name: "run",
+					meta: [],
+					isPublic: true,
+					isStatic: false,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], i32Ty),
+					kind: IFKMethod({
+						args: [],
+						retTy: i32Ty,
+						body: runBody,
+						span: s
+					}),
+					init: null,
+					declOrder: 2,
+					span: s
+				}
+			],
+			statics: [],
+			declOrder: 1,
+			span: s
+		};
+		var mod:IrModule = {
+			name: "pkg.RetArgOwner",
+			filePath: "src/pkg/RetArgOwner.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(boxCls), IDClass(ownerCls)],
+			dataTables: [],
+			span: s
+		};
+		var emitted = emitToSink([mod], []);
+		var kt = emitted.sink.get("pkg/RetArgOwner.kt");
+		assert(kt != null, "emits pkg/RetArgOwner.kt");
+		if (kt != null) {
+			assert(contains(kt, "var a: RetArgBox?"), "widens exempt return receiver field a: " + kt);
+			assert(!contains(kt, "var b: RetArgBox?"), "does not widen arg-dereferenced field b: " + kt);
 		}
 	}
 }

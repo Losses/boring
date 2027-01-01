@@ -3895,6 +3895,14 @@ class KotlinLowerControlAndDecl {
 		};
 	}
 
+	static function copyVarTypes(src:Map<String, TType<KotlinTyExt>>):Map<String, TType<KotlinTyExt>> {
+		var dst = new Map<String, TType<KotlinTyExt>>();
+		for (k in src.keys()) {
+			dst.set(k, src.get(k));
+		}
+		return dst;
+	}
+
 	static function rewriteValueClassStmt(
 		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		retTy:Null<TType<KotlinTyExt>>,
@@ -3962,11 +3970,12 @@ class KotlinLowerControlAndDecl {
 			case SExpr(e, sp):
 				SExpr(rewriteValueClassExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), sp);
 			case SBlock(stmts, sp):
-				SBlock([for (st in stmts) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)], sp);
+				var bVars = copyVarTypes(varTypes);
+				SBlock([for (st in stmts) rewriteValueClassStmt(st, retTy, bVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)], sp);
 			case SIf(cond, tBody, eBody, sp):
 				var nextCond = rewriteValueClassExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
-				var tVars = narrowNullCheckVars(nextCond, varTypes, true);
-				var eVars = eBody != null ? narrowNullCheckVars(nextCond, varTypes, false) : varTypes;
+				var tVars = copyVarTypes(narrowNullCheckVars(nextCond, varTypes, true));
+				var eVars = eBody != null ? copyVarTypes(narrowNullCheckVars(nextCond, varTypes, false)) : null;
 				SIf(
 					nextCond,
 					[for (st in tBody) rewriteValueClassStmt(st, retTy, tVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
@@ -3974,38 +3983,48 @@ class KotlinLowerControlAndDecl {
 					sp
 				);
 			case SWhile(cond, body, sp):
+				var wVars = copyVarTypes(varTypes);
 				SWhile(
 					rewriteValueClassExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
-					[for (st in body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					[for (st in body) rewriteValueClassStmt(st, retTy, wVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
 					sp
 				);
 			case SForIter(n, it, body, sp):
+				var fiVars = copyVarTypes(varTypes);
 				SForIter(
 					n,
 					rewriteValueClassExpr(it, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
-					[for (st in body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					[for (st in body) rewriteValueClassStmt(st, retTy, fiVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
 					sp
 				);
 			case SForRange(n, st, en, inc, body, sp):
+				var frVars = copyVarTypes(varTypes);
 				SForRange(
 					n,
 					rewriteValueClassExpr(st, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
 					rewriteValueClassExpr(en, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
 					inc,
-					[for (b in body) rewriteValueClassStmt(b, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					[for (b in body) rewriteValueClassStmt(b, retTy, frVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
 					sp
 				);
 			case SSwitch(subject, arms, defaultArm, sp):
 				var nextSubj = rewriteValueClassExpr(subject, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
 				var nextArms = [for (arm in arms) {
-					pattern: arm.pattern,
-					guard: arm.guard != null ? rewriteValueClassExpr(arm.guard, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null,
-					body: [for (st in arm.body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]
+					var aVars = copyVarTypes(varTypes);
+					{
+						pattern: arm.pattern,
+						guard: arm.guard != null ? rewriteValueClassExpr(arm.guard, aVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null,
+						body: [for (st in arm.body) rewriteValueClassStmt(st, retTy, aVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]
+					};
 				}];
-				var nextDef = defaultArm != null ? [for (st in defaultArm) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)] : null;
+				var nextDef = if (defaultArm != null) {
+					var dVars = copyVarTypes(varTypes);
+					[for (st in defaultArm) rewriteValueClassStmt(st, retTy, dVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+				} else null;
 				SSwitch(nextSubj, nextArms, nextDef, sp);
 			case SExt(KSSmartCastGuard(ln, tgt, body)):
-				SExt(KSSmartCastGuard(ln, tgt, [for (st in body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]));
+				var gVars = copyVarTypes(varTypes);
+				SExt(KSSmartCastGuard(ln, tgt, [for (st in body) rewriteValueClassStmt(st, retTy, gVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]));
 			case _:
 				stmt;
 		};

@@ -2776,19 +2776,23 @@ class KotlinAstPasses {
 		for (m in methods) {
 			if (m.body != null) {
 				for (st in m.body) {
-					var skipRoot = switch (st) {
+					var skipRootArgs:Null<Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = switch (st) {
 						case SReturn(val, _) if (val != null):
 							switch (val.kind) {
-								case ECall(TCTMethod(recv, _), _):
+								case ECall(TCTMethod(recv, _), args):
 									switch (recv.kind) {
-										case EField({kind: EIdent("this")}, fn) if (widened.exists(fn)): true;
-										case _: false;
+										case EField({kind: EIdent("this")}, fn) if (widened.exists(fn)): args;
+										case _: null;
 									}
-								case _: false;
+								case _: null;
 							}
-						case _: false;
+						case _: null;
 					};
-					if (!skipRoot) {
+					if (skipRootArgs != null) {
+						for (arg in skipRootArgs) {
+							removeDereferencedFieldsInExpr(arg, widened);
+						}
+					} else {
 						removeDirectlyDereferencedFields(st, widened);
 					}
 				}
