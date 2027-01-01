@@ -654,7 +654,7 @@ class DartAstPasses {
 						}
 					}
 					var effName = name;
-					if (outInit != null && nameInScope(name, scope) && exprUsesIdent(outInit, name)) {
+					if (nameInScope(name, scope)) {
 						var suffix = 1;
 						while (nameInScope(name + "__" + suffix, scope)) suffix++;
 						effName = name + "__" + suffix;

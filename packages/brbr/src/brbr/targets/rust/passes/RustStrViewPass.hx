@@ -23,6 +23,9 @@ class RustStrViewPass {
 	var borrowParamStatus:Map<String, Map<Int, Bool>> = new Map();
 	var optStrReturnFuncs:Map<String, Bool> = new Map();
 	var optStrConsumerParams:Map<String, Map<Int, Bool>> = new Map();
+	var ambiguousFreeFuncs:Map<String, Bool> = new Map();
+	var unresolvedMethodNames:Map<String, Bool> = new Map();
+	var curModuleName:String = "";
 
 	static final readOnlyStrMethods:Map<String, Bool> = [
 		"len" => true,
@@ -99,10 +102,18 @@ class RustStrViewPass {
 		borrowParamStatus = new Map();
 		optStrReturnFuncs = new Map();
 		optStrConsumerParams = new Map();
+		ambiguousFreeFuncs = new Map();
+		unresolvedMethodNames = new Map();
+		var freeFuncCounts = new Map<String, Int>();
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				collectBorrowParamsDecl(decl);
+				collectOptStrPreScanDecl(decl, freeFuncCounts);
 			}
+		}
+		for (fnName in freeFuncCounts.keys()) {
+			var cnt = freeFuncCounts.get(fnName);
+			if (cnt != null && cnt > 1) ambiguousFreeFuncs.set(fnName, true);
 		}
 		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (file in prog.files) {
@@ -124,6 +135,7 @@ class RustStrViewPass {
 		// and read-only &Option<String> consumer params -> Option<&str>.
 		var filesAfterSig:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (file in outFiles) {
+			curModuleName = file.moduleName != null ? file.moduleName : "";
 			var declsAfterSig:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 			for (decl in file.decls) {
 				declsAfterSig.push(promoteOptStrSigsDecl(decl));
@@ -138,9 +150,11 @@ class RustStrViewPass {
 				decls: declsAfterSig
 			});
 		}
+		curModuleName = "";
 		if (lastOptStrReturnCount > 0 || lastOptStrConsumerCount > 0) {
 			var finalFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 			for (file in filesAfterSig) {
+				curModuleName = file.moduleName != null ? file.moduleName : "";
 				var finalDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (decl in file.decls) {
 					finalDecls.push(rewriteOptStrCallsDecl(decl));
@@ -155,6 +169,7 @@ class RustStrViewPass {
 					decls: finalDecls
 				});
 			}
+			curModuleName = "";
 			filesAfterSig = finalFiles;
 		}
 		if (lastPromotedCount == 0 && lastOptStrReturnCount == 0 && lastOptStrConsumerCount == 0) {
@@ -1011,7 +1026,7 @@ class RustStrViewPass {
 					if (bind != null && isCloneDerefOf(init, name)) {
 						if (!consumerUsesOptStrSafelyInStmts(elseBody, name)) return false;
 						var rest = stmts.slice(i + 1);
-						return usesSafeInStmts(rest, bind, SVKPlain);
+						return usesSafeInStmts(rest, bind, SVKPlain) && consumerUsesOptStrSafelyInStmts(rest, name);
 					}
 					if (!usesSafeInExpr(init, name, SVKOption, false) || !consumerUsesOptStrSafelyInStmts(elseBody, name)) return false;
 				case _:
@@ -1113,8 +1128,136 @@ class RustStrViewPass {
 		};
 	}
 
+	static function receiverStructName(ty:Null<TType<RustTyExt>>):String {
+		if (ty == null) return "";
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, inner)): receiverStructName(inner);
+			case TTyExt(RTBox(inner) | RTRcRefCell(inner) | RTArcMutex(inner)): receiverStructName(inner);
+			case TTyNamed(_, nm, _):
+				var idx = nm.lastIndexOf("::");
+				var s = idx >= 0 ? nm.substr(idx + 2) : nm;
+				var dotIdx = s.lastIndexOf(".");
+				dotIdx >= 0 ? s.substr(dotIdx + 1) : s;
+			case _: "";
+		};
+	}
+
+	function isBorrowedOptStrTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNullable(inner): isBorrowedStrTy(inner);
+			case TTyNamed(_, "Option", [inner]): isBorrowedStrTy(inner);
+			case _: false;
+		};
+	}
+
+	function optStrFuncKey(owner:String, modName:String, fnName:String):String {
+		if (owner != "") return owner + "::" + fnName;
+		if (modName != "") return modName + "::" + fnName;
+		return fnName;
+	}
+
+	function collectOptStrPreScanDecl(decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>, freeFuncCounts:Map<String, Int>):Void {
+		switch (decl) {
+			case DClass(s):
+				if (s.ctor != null && s.ctor.body != null) collectUnresolvedMethodsStmts(s.ctor.body);
+				for (m in s.methods) if (m.body != null) collectUnresolvedMethodsStmts(m.body);
+				for (sm in s.staticMethods) if (sm.body != null) collectUnresolvedMethodsStmts(sm.body);
+			case DFunc(fn):
+				var prev = freeFuncCounts.get(fn.name);
+				freeFuncCounts.set(fn.name, (prev == null ? 0 : prev) + 1);
+				if (fn.body != null) collectUnresolvedMethodsStmts(fn.body);
+			case DExt(RDAttr(_, inner)):
+				collectOptStrPreScanDecl(inner, freeFuncCounts);
+			case DExt(RDImplBlock(_, _, methods, _)):
+				for (m in methods) if (m.body != null) collectUnresolvedMethodsStmts(m.body);
+			case DExt(RDTraitImpl(_, _, _, methods)):
+				for (m in methods) if (m.body != null) collectUnresolvedMethodsStmts(m.body);
+			case DExt(RDImmutableRcStruct(s, _, _)):
+				if (s.ctor != null && s.ctor.body != null) collectUnresolvedMethodsStmts(s.ctor.body);
+				for (m in s.methods) if (m.body != null) collectUnresolvedMethodsStmts(m.body);
+				for (sm in s.staticMethods) if (sm.body != null) collectUnresolvedMethodsStmts(sm.body);
+			case _:
+		}
+	}
+
+	function collectUnresolvedMethodsStmts(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _) if (init != null): collectUnresolvedMethodsExpr(init);
+				case SAssign(t, _, v, _): collectUnresolvedMethodsExpr(t); collectUnresolvedMethodsExpr(v);
+				case SExt(RSMutAssign(t, v)): collectUnresolvedMethodsExpr(t); collectUnresolvedMethodsExpr(v);
+				case SExpr(e, _) | SExt(RSExprTail(e)): collectUnresolvedMethodsExpr(e);
+				case SReturn(e, _) if (e != null): collectUnresolvedMethodsExpr(e);
+				case SIf(c, t, el, _):
+					collectUnresolvedMethodsExpr(c);
+					collectUnresolvedMethodsStmts(t);
+					if (el != null) collectUnresolvedMethodsStmts(el);
+				case SWhile(c, b, _): collectUnresolvedMethodsExpr(c); collectUnresolvedMethodsStmts(b);
+				case SDoWhile(b, c, _): collectUnresolvedMethodsStmts(b); collectUnresolvedMethodsExpr(c);
+				case SForRange(_, a, b, _, body, _):
+					collectUnresolvedMethodsExpr(a); collectUnresolvedMethodsExpr(b); collectUnresolvedMethodsStmts(body);
+				case SForIter(_, it, body, _):
+					collectUnresolvedMethodsExpr(it); collectUnresolvedMethodsStmts(body);
+				case SBlock(b, _) | SExt(RSLoop(b)): collectUnresolvedMethodsStmts(b);
+				case SExt(RSLetElse(_, init, eb)): collectUnresolvedMethodsExpr(init); collectUnresolvedMethodsStmts(eb);
+				case SSwitch(subj, arms, def, _):
+					collectUnresolvedMethodsExpr(subj);
+					for (a in arms) {
+						if (a.guard != null) collectUnresolvedMethodsExpr(a.guard);
+						collectUnresolvedMethodsStmts(a.body);
+					}
+					if (def != null) collectUnresolvedMethodsStmts(def);
+				case _:
+			}
+		}
+	}
+
+	function collectUnresolvedMethodsExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+		if (e == null) return;
+		switch (e.kind) {
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, m):
+						if (receiverStructName(recv.ty) == "") unresolvedMethodNames.set(m, true);
+						collectUnresolvedMethodsExpr(recv);
+					case TCTClosure(cal):
+						collectUnresolvedMethodsExpr(cal);
+					case _:
+				}
+				for (a in args) collectUnresolvedMethodsExpr(a);
+			case EExt(REPathCall(_, args)) | EExt(REVecMacro(args)) | EExt(RESliceLit(args)) | EExt(REFormatMacro(_, args)):
+				for (a in args) collectUnresolvedMethodsExpr(a);
+			case EBinary(_, l, r): collectUnresolvedMethodsExpr(l); collectUnresolvedMethodsExpr(r);
+			case EUnary(_, x) | ECast(x, _, _) | EExt(RERef(_, x)) | EExt(REDeref(x)) | EExt(REClone(x)): collectUnresolvedMethodsExpr(x);
+			case EField(recv, _): collectUnresolvedMethodsExpr(recv);
+			case EIndex(recv, idx): collectUnresolvedMethodsExpr(recv); collectUnresolvedMethodsExpr(idx);
+			case ECond(c, t, el) | EExt(REIfExpr(c, t, el)):
+				collectUnresolvedMethodsExpr(c); collectUnresolvedMethodsExpr(t); collectUnresolvedMethodsExpr(el);
+			case EBlockExpr(ss, tail):
+				collectUnresolvedMethodsStmts(ss);
+				if (tail != null) collectUnresolvedMethodsExpr(tail);
+			case EExt(REMatchArm(subj, arms)):
+				collectUnresolvedMethodsExpr(subj);
+				for (a in arms) {
+					if (a.guard != null) collectUnresolvedMethodsExpr(a.guard);
+					collectUnresolvedMethodsExpr(a.value);
+				}
+			case EExt(REStructLit(_, fs, sp)):
+				for (f in fs) collectUnresolvedMethodsExpr(f.value);
+				if (sp != null) collectUnresolvedMethodsExpr(sp);
+			case EArrayLit(es) | ETupleLit(es): for (x in es) collectUnresolvedMethodsExpr(x);
+			case ERecordLit(_, fs): for (f in fs) collectUnresolvedMethodsExpr(f.value);
+			case ELambda(_, _, TLBBlock(b)): collectUnresolvedMethodsStmts(b);
+			case ELambda(_, _, TLBExpr(be)): collectUnresolvedMethodsExpr(be);
+			case EExt(REBlockUnit(ss)): collectUnresolvedMethodsStmts(ss);
+			case _:
+		}
+	}
+
 	function promoteOptStrSigFunc(owner:String, fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		if (fn.body == null) return fn;
+		var methodHasUnresolvedCall = owner != "" && unresolvedMethodNames.exists(fn.name);
 		var strRefTy:TType<RustTyExt> = TTyExt(RTRef(false, null, TTyNamed("", "str", [])));
 		var optStrTy:TType<RustTyExt> = TTyNullable(strRefTy);
 		var retType = fn.retType;
@@ -1123,7 +1266,7 @@ class RustStrViewPass {
 		var changed = false;
 
 		// A: Promote Option<String> return built purely from str_char_at/view of the single &str param.
-		if (isOptionStringTy(retType)) {
+		if (!methodHasUnresolvedCall && isOptionStringTy(retType)) {
 			var refCount = 0;
 			var strParamName:Null<String> = null;
 			for (p in params) {
@@ -1137,8 +1280,8 @@ class RustStrViewPass {
 				body = rewriteOptStrReturnStmts(body);
 				changed = true;
 				lastOptStrReturnCount += 1;
-				optStrReturnFuncs.set(fn.name, true);
-				if (owner != "") optStrReturnFuncs.set(owner + "::" + fn.name, true);
+				var rkey = optStrFuncKey(owner, curModuleName, fn.name);
+				optStrReturnFuncs.set(rkey, true);
 			}
 		}
 
@@ -1153,7 +1296,7 @@ class RustStrViewPass {
 				continue;
 			}
 			var argIdx = i - offset;
-			if (!p.isMutable && !p.isInout && isRefOptionStringTy(p.ty) && consumerUsesOptStrSafelyInStmts(body, p.name)) {
+			if (!methodHasUnresolvedCall && !p.isMutable && !p.isInout && isRefOptionStringTy(p.ty) && consumerUsesOptStrSafelyInStmts(body, p.name)) {
 				newParams.push({
 					name: p.name,
 					label: p.label,
@@ -1167,19 +1310,13 @@ class RustStrViewPass {
 				body = rewriteConsumerOptStrStmts(body, p.name);
 				changed = true;
 				lastOptStrConsumerCount += 1;
-				var key = owner != "" ? owner + "::" + fn.name : fn.name;
+				var key = optStrFuncKey(owner, curModuleName, fn.name);
 				var cmap = optStrConsumerParams.get(key);
 				if (cmap == null) {
 					cmap = new Map<Int, Bool>();
 					optStrConsumerParams.set(key, cmap);
 				}
 				cmap.set(argIdx, true);
-				var gmap = optStrConsumerParams.get(fn.name);
-				if (gmap == null) {
-					gmap = new Map<Int, Bool>();
-					optStrConsumerParams.set(fn.name, gmap);
-				}
-				gmap.set(argIdx, true);
 			} else {
 				newParams.push(p);
 			}
@@ -1203,21 +1340,49 @@ class RustStrViewPass {
 		if (e == null) return false;
 		return switch (e.kind) {
 			case ECall(TCTStaticMethod(owner, fn), _):
-				optStrReturnFuncs.exists(owner + "::" + fn) || optStrReturnFuncs.exists(fn);
-			case ECall(TCTFreeFunc(fn, _), _):
-				optStrReturnFuncs.exists(fn);
+				owner != "" && optStrReturnFuncs.exists(owner + "::" + fn);
+			case ECall(TCTMethod(recv, m), _):
+				var owner = receiverStructName(recv.ty);
+				owner != "" && optStrReturnFuncs.exists(owner + "::" + m);
+			case ECall(TCTFreeFunc(fn, m), _):
+				if (m != null && m != "") {
+					optStrReturnFuncs.exists(m + "::" + fn);
+				} else if (!ambiguousFreeFuncs.exists(fn)) {
+					if (curModuleName != "" && optStrReturnFuncs.exists(curModuleName + "::" + fn)) true
+					else optStrReturnFuncs.exists(fn);
+				} else {
+					false;
+				}
 			case EExt(REPathCall(segs, _)):
-				var fn = segs.length > 0 ? segs[segs.length - 1] : "";
-				var owner = segs.length >= 2 ? segs[segs.length - 2] : "";
-				(owner != "" && optStrReturnFuncs.exists(owner + "::" + fn)) || optStrReturnFuncs.exists(fn);
+				if (segs.length >= 2) {
+					var fn = segs[segs.length - 1];
+					var owner = segs[segs.length - 2];
+					optStrReturnFuncs.exists(owner + "::" + fn);
+				} else if (segs.length == 1 && !ambiguousFreeFuncs.exists(segs[0])) {
+					var fn = segs[0];
+					if (curModuleName != "" && optStrReturnFuncs.exists(curModuleName + "::" + fn)) true
+					else optStrReturnFuncs.exists(fn);
+				} else {
+					false;
+				}
 			case _: false;
 		};
 	}
 
-	function isConsumerOptStrArg(owner:String, fnName:String, argIdx:Int):Bool {
+	function isConsumerOptStrArg(owner:String, modName:String, fnName:String, argIdx:Int, isMethodOrQualified:Bool):Bool {
 		if (owner != "") {
 			var cmap = optStrConsumerParams.get(owner + "::" + fnName);
-			if (cmap != null && cmap.get(argIdx) == true) return true;
+			return cmap != null && cmap.get(argIdx) == true;
+		}
+		if (isMethodOrQualified) return false;
+		if (modName != "") {
+			var mmap = optStrConsumerParams.get(modName + "::" + fnName);
+			if (mmap != null && mmap.get(argIdx) == true) return true;
+		}
+		if (ambiguousFreeFuncs.exists(fnName)) return false;
+		if (curModuleName != "") {
+			var curMap = optStrConsumerParams.get(curModuleName + "::" + fnName);
+			if (curMap != null && curMap.get(argIdx) == true) return true;
 		}
 		var gmap = optStrConsumerParams.get(fnName);
 		return gmap != null && gmap.get(argIdx) == true;
@@ -1295,7 +1460,7 @@ class RustStrViewPass {
 			typeParams: fn.typeParams,
 			params: fn.params,
 			retType: fn.retType,
-			body: rewriteOptStrCallsStmts(fn.body, isOptionStringTy(fn.retType)),
+			body: rewriteOptStrCallsStmts(fn.body, isBorrowedOptStrTy(fn.retType)),
 			isStatic: fn.isStatic,
 			isAsync: fn.isAsync,
 			isOverride: fn.isOverride,
@@ -1304,68 +1469,62 @@ class RustStrViewPass {
 	}
 
 	function rewriteOptStrRhsIfNeeded(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, expectOwned:Bool):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
-		var ne = rewriteOptStrCallsExpr(e);
-		if (!expectOwned) return ne;
-		return switch (ne.kind) {
-			case _ if (isOptStrReturnCall(ne)): wrapOptStrToOwned(ne);
-			case ECond(c, t, el): CoreAst.mkExpr(ECond(c, rewriteOptStrRhsIfNeeded(t, true), rewriteOptStrRhsIfNeeded(el, true)), ne.ty, ne.span);
-			case EExt(REIfExpr(c, t, el)): CoreAst.mkExpr(EExt(REIfExpr(c, rewriteOptStrRhsIfNeeded(t, true), rewriteOptStrRhsIfNeeded(el, true))), ne.ty, ne.span);
-			case _: ne;
-		};
+		return rewriteOptStrExprWithMode(e, !expectOwned);
 	}
 
-	function rewriteOptStrCallsStmts(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, retOwnedOptStr:Bool):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+	function rewriteOptStrCallsStmts(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, retAllowView:Bool):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		return [for (s in stmts) switch (s) {
 			case SLocal(n, ty, m, init, sp) if (init != null):
-				SLocal(n, ty, m, rewriteOptStrRhsIfNeeded(init, isOptionStringTy(ty)), sp);
+				SLocal(n, ty, m, rewriteOptStrExprWithMode(init, isBorrowedOptStrTy(ty)), sp);
 			case SAssign(t, op, v, sp):
-				var tTyOwned = isOptionStringTy(t.ty);
-				SAssign(rewriteOptStrCallsExpr(t), op, rewriteOptStrRhsIfNeeded(v, tTyOwned), sp);
+				SAssign(rewriteOptStrViewSafeExpr(t), op, rewriteOptStrExprWithMode(v, isBorrowedOptStrTy(t.ty)), sp);
 			case SExt(RSMutAssign(t, v)):
-				SExt(RSMutAssign(rewriteOptStrCallsExpr(t), rewriteOptStrRhsIfNeeded(v, isOptionStringTy(t.ty))));
-			case SExpr(e, sp): SExpr(rewriteOptStrCallsExpr(e), sp);
-			case SReturn(e, sp) if (e != null): SReturn(rewriteOptStrRhsIfNeeded(e, retOwnedOptStr), sp);
-			case SExt(RSExprTail(e)): SExt(RSExprTail(rewriteOptStrRhsIfNeeded(e, retOwnedOptStr)));
+				SExt(RSMutAssign(rewriteOptStrViewSafeExpr(t), rewriteOptStrExprWithMode(v, isBorrowedOptStrTy(t.ty))));
+			case SExpr(e, sp):
+				SExpr(rewriteOptStrViewSafeExpr(e), sp);
+			case SReturn(e, sp) if (e != null):
+				SReturn(rewriteOptStrExprWithMode(e, retAllowView), sp);
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(rewriteOptStrExprWithMode(e, retAllowView)));
 			case SIf(c, t, el, sp):
-				SIf(rewriteOptStrCallsExpr(c), rewriteOptStrCallsStmts(t, retOwnedOptStr), el == null ? null : rewriteOptStrCallsStmts(el, retOwnedOptStr), sp);
+				SIf(rewriteOptStrCallsExpr(c), rewriteOptStrCallsStmts(t, retAllowView), el == null ? null : rewriteOptStrCallsStmts(el, retAllowView), sp);
 			case SWhile(c, b, sp):
-				SWhile(rewriteOptStrCallsExpr(c), rewriteOptStrCallsStmts(b, retOwnedOptStr), sp);
+				SWhile(rewriteOptStrCallsExpr(c), rewriteOptStrCallsStmts(b, retAllowView), sp);
 			case SForRange(v, a, b, inc, body, sp):
-				SForRange(v, rewriteOptStrCallsExpr(a), rewriteOptStrCallsExpr(b), inc, rewriteOptStrCallsStmts(body, retOwnedOptStr), sp);
+				SForRange(v, rewriteOptStrCallsExpr(a), rewriteOptStrCallsExpr(b), inc, rewriteOptStrCallsStmts(body, retAllowView), sp);
 			case SForIter(v, it, body, sp):
-				SForIter(v, rewriteOptStrCallsExpr(it), rewriteOptStrCallsStmts(body, retOwnedOptStr), sp);
-			case SBlock(b, sp): SBlock(rewriteOptStrCallsStmts(b, retOwnedOptStr), sp);
-			case SExt(RSLoop(b)): SExt(RSLoop(rewriteOptStrCallsStmts(b, retOwnedOptStr)));
+				SForIter(v, rewriteOptStrCallsExpr(it), rewriteOptStrCallsStmts(body, retAllowView), sp);
+			case SBlock(b, sp): SBlock(rewriteOptStrCallsStmts(b, retAllowView), sp);
+			case SExt(RSLoop(b)): SExt(RSLoop(rewriteOptStrCallsStmts(b, retAllowView)));
 			case SExt(RSLetElse(pat, init, elseBody)):
-				SExt(RSLetElse(pat, rewriteOptStrCallsExpr(init), rewriteOptStrCallsStmts(elseBody, retOwnedOptStr)));
+				SExt(RSLetElse(pat, rewriteOptStrCallsExpr(init), rewriteOptStrCallsStmts(elseBody, retAllowView)));
 			case SSwitch(subj, arms, defArm, sp):
 				SSwitch(rewriteOptStrCallsExpr(subj), [for (a in arms) {
 					pattern: a.pattern,
 					guard: a.guard == null ? null : rewriteOptStrCallsExpr(a.guard),
-					body: rewriteOptStrCallsStmts(a.body, retOwnedOptStr)
-				}], defArm == null ? null : rewriteOptStrCallsStmts(defArm, retOwnedOptStr), sp);
+					body: rewriteOptStrCallsStmts(a.body, retAllowView)
+				}], defArm == null ? null : rewriteOptStrCallsStmts(defArm, retAllowView), sp);
 			case _: s;
 		}];
 	}
 
-	function rewriteOptStrCallArgs(owner:String, fnName:String, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+	function rewriteOptStrCallArgs(owner:String, modName:String, fnName:String, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, isMethodOrQualified:Bool):Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
 		var strRefTy:TType<RustTyExt> = TTyExt(RTRef(false, null, TTyNamed("", "str", [])));
 		var optStrTy:TType<RustTyExt> = TTyNullable(strRefTy);
 		var out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (i in 0...args.length) {
 			var a = args[i];
-			if (isConsumerOptStrArg(owner, fnName, i)) {
+			if (isConsumerOptStrArg(owner, modName, fnName, i, isMethodOrQualified)) {
 				switch (a.kind) {
 					case EExt(RERef(false, inner)):
-						var ni = rewriteOptStrCallsExpr(inner);
+						var ni = rewriteOptStrViewSafeExpr(inner);
 						if (isOptStrReturnCall(ni)) {
 							out.push(ni);
 						} else {
 							out.push(CoreAst.mkExpr(ECall(TCTMethod(ni, "as_deref"), []), optStrTy, a.span));
 						}
 					case _:
-						var na = rewriteOptStrCallsExpr(a);
-						out.push(isOptStrReturnCall(na) ? na : na);
+						out.push(rewriteOptStrViewSafeExpr(a));
 				}
 			} else {
 				out.push(rewriteOptStrCallsExpr(a));
@@ -1374,18 +1533,44 @@ class RustStrViewPass {
 		return out;
 	}
 
+	function isBorrowedOptStrRecvMethod(m:String):Bool {
+		return switch (m) {
+			case "is_some" | "is_none" | "as_deref" | "as_ref": true;
+			case _: false;
+		};
+	}
+
+	function rewriteOptStrViewSafeExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return rewriteOptStrExprWithMode(e, true);
+	}
+
 	function rewriteOptStrCallsExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return rewriteOptStrExprWithMode(e, false);
+	}
+
+	function rewriteOptStrExprWithMode(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, allowView:Bool):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var nk = switch (e.kind) {
 			case ECall(TCTStaticMethod(owner, fn), args):
-				ECall(TCTStaticMethod(owner, fn), rewriteOptStrCallArgs(owner, fn, args));
+				ECall(TCTStaticMethod(owner, fn), rewriteOptStrCallArgs(owner, "", fn, args, true));
 			case ECall(TCTFreeFunc(fn, m), args):
-				ECall(TCTFreeFunc(fn, m), rewriteOptStrCallArgs("", fn, args));
+				ECall(TCTFreeFunc(fn, m), rewriteOptStrCallArgs("", m != null ? m : "", fn, args, false));
 			case ECall(TCTMethod(recv, m), args):
-				ECall(TCTMethod(rewriteOptStrCallsExpr(recv), m), rewriteOptStrCallArgs("", m, args));
+				var owner = receiverStructName(recv.ty);
+				var nrecv = isBorrowedOptStrRecvMethod(m) ? rewriteOptStrViewSafeExpr(recv) : rewriteOptStrCallsExpr(recv);
+				var nargs = owner != ""
+					? rewriteOptStrCallArgs(owner, "", m, args, true)
+					: [for (a in args) rewriteOptStrCallsExpr(a)];
+				ECall(TCTMethod(nrecv, m), nargs);
 			case EExt(REPathCall(segs, args)):
-				var fn = segs.length > 0 ? segs[segs.length - 1] : "";
-				var owner = segs.length >= 2 ? segs[segs.length - 2] : "";
-				EExt(REPathCall(segs, rewriteOptStrCallArgs(owner, fn, args)));
+				if (segs.length >= 2) {
+					var fn = segs[segs.length - 1];
+					var owner = segs[segs.length - 2];
+					EExt(REPathCall(segs, rewriteOptStrCallArgs(owner, "", fn, args, true)));
+				} else if (segs.length == 1) {
+					EExt(REPathCall(segs, rewriteOptStrCallArgs("", "", segs[0], args, false)));
+				} else {
+					EExt(REPathCall(segs, [for (a in args) rewriteOptStrCallsExpr(a)]));
+				}
 			case EBinary(op, l, r):
 				EBinary(op, rewriteOptStrCallsExpr(l), rewriteOptStrCallsExpr(r));
 			case EUnary(op, inner):
@@ -1397,19 +1582,37 @@ class RustStrViewPass {
 			case EExt(REClone(inner)):
 				EExt(REClone(rewriteOptStrCallsExpr(inner)));
 			case ECond(c, t, el):
-				ECond(rewriteOptStrCallsExpr(c), rewriteOptStrCallsExpr(t), rewriteOptStrCallsExpr(el));
+				ECond(rewriteOptStrCallsExpr(c), rewriteOptStrExprWithMode(t, allowView), rewriteOptStrExprWithMode(el, allowView));
 			case EExt(REIfExpr(c, t, el)):
-				EExt(REIfExpr(rewriteOptStrCallsExpr(c), rewriteOptStrCallsExpr(t), rewriteOptStrCallsExpr(el)));
+				EExt(REIfExpr(rewriteOptStrCallsExpr(c), rewriteOptStrExprWithMode(t, allowView), rewriteOptStrExprWithMode(el, allowView)));
 			case EBlockExpr(ss, tail):
-				EBlockExpr(rewriteOptStrCallsStmts(ss, false), tail == null ? null : rewriteOptStrCallsExpr(tail));
+				EBlockExpr(rewriteOptStrCallsStmts(ss, allowView), tail == null ? null : rewriteOptStrExprWithMode(tail, allowView));
 			case EExt(REMatchArm(subj, arms)):
 				EExt(REMatchArm(rewriteOptStrCallsExpr(subj), [for (a in arms) {
 					pat: a.pat,
 					guard: a.guard == null ? null : rewriteOptStrCallsExpr(a.guard),
-					value: rewriteOptStrCallsExpr(a.value)
+					value: rewriteOptStrExprWithMode(a.value, allowView)
 				}]));
+			case EExt(REStructLit(tn, fs, sp)):
+				EExt(REStructLit(tn, [for (f in fs) {name: f.name, value: rewriteOptStrCallsExpr(f.value)}], sp == null ? null : rewriteOptStrCallsExpr(sp)));
+			case ERecordLit(tn, fs):
+				ERecordLit(tn, [for (f in fs) {name: f.name, value: rewriteOptStrCallsExpr(f.value)}]);
+			case EArrayLit(es):
+				EArrayLit([for (x in es) rewriteOptStrCallsExpr(x)]);
+			case ETupleLit(es):
+				ETupleLit([for (x in es) rewriteOptStrCallsExpr(x)]);
+			case EExt(REVecMacro(es)):
+				EExt(REVecMacro([for (x in es) rewriteOptStrCallsExpr(x)]));
+			case EExt(RESliceLit(es)):
+				EExt(RESliceLit([for (x in es) rewriteOptStrCallsExpr(x)]));
+			case EExt(REFormatMacro(fmt, es)):
+				EExt(REFormatMacro(fmt, [for (x in es) rewriteOptStrCallsExpr(x)]));
 			case _: e.kind;
 		};
-		return {kind: nk, ty: e.ty, span: e.span};
+		var ne:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: nk, ty: e.ty, span: e.span};
+		if (!allowView && isOptStrReturnCall(ne)) {
+			return wrapOptStrToOwned(ne);
+		}
+		return ne;
 	}
 }

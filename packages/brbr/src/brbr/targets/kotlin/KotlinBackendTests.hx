@@ -108,6 +108,7 @@ class KotlinBackendTests {
 		testResultSwitchSingleEval();
 		testMultiCatchWithStringBranch();
 		testMathMaxMinNonLiteralIntCoercion();
+		testFloat32CompoundAssignCachesImpureLvalue();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2683,6 +2684,189 @@ class KotlinBackendTests {
 		if (ktF32 != null) {
 			assert(contains(ktF32, "kotlin.math.max(x, n.toFloat())"), "max(Float, Int) coerces variable toFloat(): " + ktF32);
 			assert(contains(ktF32, "kotlin.math.min(n.toFloat(), xf)"), "min(Int, Float) coerces variable toFloat(): " + ktF32);
+		}
+	}
+
+	static function testFloat32CompoundAssignCachesImpureLvalue():Void {
+		var i32Ty = IrType.TInt(32);
+		var f32Ty = IrType.TFloat(FRValue);
+		var arrF32Ty = TClass("Array", [f32Ty]);
+		var boxTy = TClass("pkg.Box", []);
+		var voidTy = TVoid;
+		var s:IrSpan = {fileIdx: 0, line: 1, col: 1, start: 0, end: 1};
+
+		var boxCls:IrClassDecl = {
+			typeId: 910,
+			name: "Box",
+			fullName: "pkg.Box",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [mkVarField("x", f32Ty, false, false)],
+			statics: [],
+			declOrder: 0,
+			span: s
+		};
+
+		var getArrCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("pkg.F32CompoundDemo"), TClass("pkg.F32CompoundDemo", [])), "getArr", true), TFn([], arrF32Ty)), []), arrF32Ty);
+		var nextIdxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("pkg.F32CompoundDemo"), TClass("pkg.F32CompoundDemo", [])), "nextIdx", true), TFn([], i32Ty)), []), i32Ty);
+		var arrElemLhs = mkExpr(EArray(getArrCall, nextIdxCall), f32Ty);
+		var bumpArrBody = mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssignOp(BOAdd), arrElemLhs, mkExpr(EConst(ICFloat("1.0")), f32Ty)), f32Ty)
+		]), voidTy);
+
+		var vScale = mkVar(10, "scale", f32Ty);
+		var getObjCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("pkg.F32CompoundDemo"), TClass("pkg.F32CompoundDemo", [])), "getObj", true), TFn([], boxTy)), []), boxTy);
+		var objFieldLhs = mkExpr(EField(getObjCall, "x", false), f32Ty);
+		var scaleObjBody = mkExpr(EBlock([
+			mkExpr(EBinOp(BOAssignOp(BOMul), objFieldLhs, mkExpr(ELocal(vScale), f32Ty)), f32Ty)
+		]), voidTy);
+
+		var demoCls:IrClassDecl = {
+			typeId: 911,
+			name: "F32CompoundDemo",
+			fullName: "pkg.F32CompoundDemo",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "getArr",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], arrF32Ty),
+					kind: IFKMethod({
+						args: [],
+						retTy: arrF32Ty,
+						body: mkExpr(EReturn(mkExpr(EArrayDecl([mkExpr(EConst(ICFloat("0.0")), f32Ty)]), arrF32Ty)), arrF32Ty),
+						span: s
+					}),
+					init: null,
+					declOrder: 0,
+					span: s
+				},
+				{
+					name: "nextIdx",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], i32Ty),
+					kind: IFKMethod({
+						args: [],
+						retTy: i32Ty,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), i32Ty)), i32Ty),
+						span: s
+					}),
+					init: null,
+					declOrder: 1,
+					span: s
+				},
+				{
+					name: "getObj",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], boxTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: boxTy,
+						body: mkExpr(EReturn(mkExpr(ENew("pkg.Box", [], []), boxTy)), boxTy),
+						span: s
+					}),
+					init: null,
+					declOrder: 2,
+					span: s
+				},
+				{
+					name: "bumpArr",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], voidTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: voidTy,
+						body: bumpArrBody,
+						span: s
+					}),
+					init: null,
+					declOrder: 3,
+					span: s
+				},
+				{
+					name: "scaleObj",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "scale", ty: f32Ty, isOptional: false}], voidTy),
+					kind: IFKMethod({
+						args: [vScale],
+						retTy: voidTy,
+						body: scaleObjBody,
+						span: s
+					}),
+					init: null,
+					declOrder: 4,
+					span: s
+				}
+			],
+			declOrder: 1,
+			span: s
+		};
+
+		var mod:IrModule = {
+			name: "pkg.F32CompoundDemo",
+			filePath: "src/pkg/F32CompoundDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(boxCls), IDClass(demoCls)],
+			dataTables: [],
+			span: s
+		};
+		var emitted = emitToSink([mod], [{key: "float-precision", value: "f32"}]);
+		var kt = emitted.sink.get("pkg/F32CompoundDemo.kt");
+		assert(kt != null, "emits pkg/F32CompoundDemo.kt");
+		if (kt != null) {
+			assert(contains(kt, "val _lv_b_"), "caches impure receiver in val _lv_b_*: " + kt);
+			assert(contains(kt, "val _lv_i_"), "caches impure index in val _lv_i_*: " + kt);
+			assert(!contains(kt, "getArr()[nextIdx()]"), "does not emit uncached getArr()[nextIdx()]: " + kt);
+			assert(!contains(kt, "getObj().x"), "does not emit uncached getObj().x: " + kt);
 		}
 	}
 }

@@ -768,8 +768,16 @@ class KotlinLowerControlAndDecl {
 					case _: false;
 				};
 				if (isArith && mapped != null && (KotlinLowerExpr.isFloat32(lhs.ty, expr.floatRole) || KotlinLowerExpr.isFloat32(expr.ty, expr.floatRole))) {
-					var wrapped = KotlinLowerExpr.maybeWrapToFloat(CoreAst.mkExpr(EBinary(mapped, lExpr, rExpr), lExpr.ty, expr.span), lExpr.ty, expr.span);
-					SAssign(lExpr, null, wrapped, expr.span);
+					var cachePre:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+					var cachedLhs = cacheLvalueOnce(lExpr, cachePre, expr.span);
+					var wrapped = KotlinLowerExpr.maybeWrapToFloat(CoreAst.mkExpr(EBinary(mapped, cachedLhs, rExpr), cachedLhs.ty, expr.span), cachedLhs.ty, expr.span);
+					var assignStmt = SAssign(cachedLhs, null, wrapped, expr.span);
+					if (cachePre.length > 0) {
+						cachePre.push(assignStmt);
+						SBlock(cachePre, expr.span);
+					} else {
+						assignStmt;
+					}
 				} else {
 					SAssign(lExpr, mapped, rExpr, expr.span);
 				}
@@ -4243,5 +4251,65 @@ class KotlinLowerControlAndDecl {
 			};
 			i = i + 1;
 		}
+	}
+
+	static function cacheLvalueOnce(
+		lv:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		pre:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		span:IrSpan
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (lv.kind) {
+			case EExt(KENotNull(inner)):
+				var cachedInner = cacheLvalueOnce(inner, pre, span);
+				CoreAst.mkExpr(EExt(KENotNull(cachedInner)), lv.ty, span);
+			case EExt(KEArrayGet(recv, idx)):
+				var effRecv = recv;
+				var effIdx = idx;
+				switch (recv.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var bn = KotlinLowerExpr.freshTmp("_lv_b");
+						pre.push(SLocal(bn, recv.ty, TMFinal, recv, span));
+						effRecv = CoreAst.mkExpr(EIdent(bn), recv.ty, span);
+				}
+				switch (idx.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var ixn = KotlinLowerExpr.freshTmp("_lv_i");
+						pre.push(SLocal(ixn, idx.ty, TMFinal, idx, span));
+						effIdx = CoreAst.mkExpr(EIdent(ixn), idx.ty, span);
+				}
+				CoreAst.mkExpr(EExt(KEArrayGet(effRecv, effIdx)), lv.ty, span);
+			case EIndex(base, idx):
+				var effBase = base;
+				var effIdx = idx;
+				switch (base.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var bn = KotlinLowerExpr.freshTmp("_lv_b");
+						pre.push(SLocal(bn, base.ty, TMFinal, base, span));
+						effBase = CoreAst.mkExpr(EIdent(bn), base.ty, span);
+				}
+				switch (idx.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var ixn = KotlinLowerExpr.freshTmp("_lv_i");
+						pre.push(SLocal(ixn, idx.ty, TMFinal, idx, span));
+						effIdx = CoreAst.mkExpr(EIdent(ixn), idx.ty, span);
+				}
+				CoreAst.mkExpr(EIndex(effBase, effIdx), lv.ty, span);
+			case EField(base, fName):
+				var effBase = base;
+				switch (base.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var bn = KotlinLowerExpr.freshTmp("_lv_b");
+						pre.push(SLocal(bn, base.ty, TMFinal, base, span));
+						effBase = CoreAst.mkExpr(EIdent(bn), base.ty, span);
+				}
+				CoreAst.mkExpr(EField(effBase, fName), lv.ty, span);
+			case _:
+				lv;
+		};
 	}
 }

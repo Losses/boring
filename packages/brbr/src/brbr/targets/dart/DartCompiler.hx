@@ -245,6 +245,14 @@ class DartCompiler {
 				continue;
 			}
 			var modImports = new DartImports(mod.name, ctx);
+			modImports.reserveName("runtime");
+			modImports.reserveName("math");
+			modImports.reserveName("io");
+			modImports.reserveName("_convert");
+			modImports.reserveName("fixnum");
+			modImports.reserveName("platform_host");
+			modImports.reserveName("test_host");
+			modImports.reserveName("test_helper");
 			var preRefs:Array<String> = [];
 			collectModuleReferencedModules(mod, view, preRefs);
 			sortStrings(preRefs);
@@ -725,6 +733,15 @@ class DartCompiler {
 										var refExpr = en.name + ".values";
 										if (em.name != mod.name) {
 											emPrefix = DartImports.importPrefixOf(em.name);
+											for (miEntry in moduleImportsList) {
+												if (miEntry.modName == mod.name) {
+													var resolvedPrefix = miEntry.imports.prefixOf(em.name);
+													if (resolvedPrefix != "") {
+														emPrefix = resolvedPrefix;
+													}
+													break;
+												}
+											}
 											refExpr = emPrefix + "." + en.name + ".values";
 											emNeedsImport = true;
 										}

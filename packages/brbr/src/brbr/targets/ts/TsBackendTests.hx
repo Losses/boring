@@ -34,6 +34,7 @@ class TsBackendTests {
 		testTsTestOutputSiblingDir();
 		testTsTestOutputNestedAndUnset();
 		testTsTestOutputMethodLevelTestMeta();
+		testUninitializedLocalBeforeCoalescingParam();
 
 		HostIo.printLine("TsBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -277,5 +278,78 @@ class TsBackendTests {
 			assert(contains(testTs, "../../gen/sample/Lib.ts"), "method-level test module imports ../../gen/sample/Lib.ts: " + testTs);
 		}
 		assert(out.sink.get("package.json") == null, "package-shell=none omits package.json with ts-test-output");
+	}
+
+	static function testUninitializedLocalBeforeCoalescingParam():Void {
+		var i32Ty = TInt(32);
+		var nullI32Ty = TNull(i32Ty);
+		var vA:IrVar = {id: 1, name: "a", ty: nullI32Ty, isMutable: false, isCaptured: false, isInout: false, floatRole: FRNone, useMode: UMRead, span: sp(2)};
+		var vX:IrVar = {id: 2, name: "x", ty: i32Ty, isMutable: true, isCaptured: false, isInout: false, floatRole: FRNone, useMode: UMRead, span: sp(2)};
+		var nullLit = mkExpr(EConst(ICNull), nullI32Ty);
+		var aRef = mkExpr(ELocal(vA), nullI32Ty);
+		var xRef = mkExpr(ELocal(vX), i32Ty);
+		var cond = mkExpr(EBinOp(BOEq, aRef, nullLit), TBool);
+		var initRhs = mkExpr(EIf(cond, mkExpr(EConst(ICInt(1)), i32Ty), mkExpr(ELocal(vA), i32Ty)), i32Ty);
+		var body = mkExpr(EBlock([
+			mkExpr(EVar(vX, null), TVoid),
+			mkExpr(EBinOp(BOAssign, xRef, initRhs), i32Ty),
+			mkExpr(EReturn(xRef), i32Ty)
+		]), i32Ty);
+		var cls:IrClassDecl = {
+			typeId: 200,
+			fullName: "sample.UninitLocal",
+			pack: ["sample"],
+			name: "UninitLocal",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "f",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "a", ty: nullI32Ty, isOptional: false}], i32Ty),
+				kind: IFKMethod({
+					args: [vA],
+					retTy: i32Ty,
+					body: body,
+					span: sp(2)
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp(2)
+			}],
+			declOrder: 0,
+			span: sp(1)
+		};
+		var mod = mkModule("sample.UninitLocal", cls);
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [mod],
+			mainModule: "sample.UninitLocal",
+			mainType: "sample.UninitLocal"
+		};
+		var out = emit(prog, "out/gen", [
+			{key: "runtime-import", value: "./runtime"},
+			{key: "runtime-emit", value: "."},
+			{key: "package-shell", value: "none"}
+		]);
+		assert(out.res.ok, "uninitialized local before coalescing param lowers cleanly: " + out.res.failureReason);
+		var ts = out.sink.get("sample/UninitLocal.ts");
+		assert(ts != null, "emits sample/UninitLocal.ts");
+		if (ts != null) {
+			assert(contains(ts, "let x"), "emits uninitialized local x: " + ts);
+		}
 	}
 }

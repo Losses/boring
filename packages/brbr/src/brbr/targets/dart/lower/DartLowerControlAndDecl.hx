@@ -449,7 +449,7 @@ class DartLowerControlAndDecl {
 						fieldTy = CoreAst.nullableType(fieldTy);
 					}
 					fields.push({
-						name: af.name,
+						name: escapeDartIdent(af.name),
 						ty: fieldTy,
 						visibility: TVPublic,
 						mutability: af.isFinal ? TMFinal : TMVar,
@@ -2118,7 +2118,7 @@ class DartLowerControlAndDecl {
 			switch (f.kind) {
 				case IFKVar(isFinalField, isConstField):
 					fields.push({
-						name: f.name,
+						name: escapeDartIdent(f.name),
 						ty: ctx.lowerType(f.ty),
 						isReadOnly: isFinalField || isConstField
 					});
@@ -2206,7 +2206,7 @@ class DartLowerControlAndDecl {
 		while (i < ctor.args.length) {
 			var arg = ctor.args[i];
 			fields.push({
-				name: arg.name,
+				name: escapeDartIdent(arg.name),
 				ty: ctx.lowerType(arg.ty),
 				visibility: TVPublic,
 				mutability: TMFinal,
@@ -2250,7 +2250,7 @@ class DartLowerControlAndDecl {
 			TMVar;
 		};
 		return {
-			name: f.name,
+			name: escapeDartIdent(f.name),
 			ty: ctx.lowerType(f.ty),
 			visibility: f.isPublic ? TVPublic : TVPrivate,
 			mutability: mutability,
@@ -2302,7 +2302,7 @@ class DartLowerControlAndDecl {
 			body = wrapBoringThrownErrIfNeeded(body, retTy, f.span);
 		}
 		return {
-			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : (f.name == "new" ? "new_" : f.name),
+			name: (!isStatic && f.name == "hashCode") ? "hashCode_" : (f.name == "new" ? "new_" : escapeDartIdent(f.name)),
 			visibility: f.isPublic ? TVPublic : TVPrivate,
 			typeParams: methodTypeParams,
 			params: lowerParams(func.args, ctx, func.body),
@@ -3977,18 +3977,7 @@ class DartLowerControlAndDecl {
 	}
 
 	static function escapeDartIdent(name:String):String {
-		if (name == null || name == "") {
-			return "_";
-		}
-		return switch (name) {
-			case "abstract" | "as" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
-				| "extension" | "external" | "factory" | "final" | "get" | "hide" | "is" | "late" | "library"
-				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
-				| "sync" | "this" | "typedef" | "when" | "with" | "yield":
-				name + "_";
-			case _:
-				name;
-		};
+		return DartLowerExpr.escapeDartIdent(name);
 	}
 
 	static function shortName(fullName:String):String {

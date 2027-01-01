@@ -430,32 +430,37 @@ class TsLowerControlAndDecl {
 			if (inPrologue) {
 				switch (st) {
 					case SLocal(localName, localTy, mut, init, sp):
-						switch (init.kind) {
-							case EExt(TENullishCoalesce({kind: EIdent(pName)}, rhs)) if (paramNames.indexOf(pName) >= 0):
-								var rewrittenRhs = switch (rhs.kind) {
-									case EIdent(rName) if (resolvedMap.exists(rName)):
-										resolvedMap.get(rName);
-									case _:
-										rhs;
-								};
-								var newInit = if (rewrittenRhs != rhs) {
-									CoreAst.mkExpr(EExt(TENullishCoalesce(CoreAst.mkExpr(EIdent(pName), init.ty, init.span), rewrittenRhs)), init.ty, init.span);
-								} else {
-									init;
-								};
-								var newTy = if (rewrittenRhs != rhs) {
-									switch (rewrittenRhs.ty) {
-										case TTyNullable(_): localTy;
-										case _: rewrittenRhs.ty;
-									}
-								} else {
-									localTy;
-								};
-								resolvedMap.set(pName, CoreAst.mkExpr(EIdent(localName), newTy, sp));
-								out.push(SLocal(localName, newTy, mut, newInit, sp));
-							case _:
-								inPrologue = false;
-								out.push(st);
+						if (init == null) {
+							inPrologue = false;
+							out.push(st);
+						} else {
+							switch (init.kind) {
+								case EExt(TENullishCoalesce({kind: EIdent(pName)}, rhs)) if (paramNames.indexOf(pName) >= 0):
+									var rewrittenRhs = switch (rhs.kind) {
+										case EIdent(rName) if (resolvedMap.exists(rName)):
+											resolvedMap.get(rName);
+										case _:
+											rhs;
+									};
+									var newInit = if (rewrittenRhs != rhs) {
+										CoreAst.mkExpr(EExt(TENullishCoalesce(CoreAst.mkExpr(EIdent(pName), init.ty, init.span), rewrittenRhs)), init.ty, init.span);
+									} else {
+										init;
+									};
+									var newTy = if (rewrittenRhs != rhs) {
+										switch (rewrittenRhs.ty) {
+											case TTyNullable(_): localTy;
+											case _: rewrittenRhs.ty;
+										}
+									} else {
+										localTy;
+									};
+									resolvedMap.set(pName, CoreAst.mkExpr(EIdent(localName), newTy, sp));
+									out.push(SLocal(localName, newTy, mut, newInit, sp));
+								case _:
+									inPrologue = false;
+									out.push(st);
+							}
 						}
 					case SAssign(lhs, null, rhs, sp):
 						var isNonNullWrapped = false;

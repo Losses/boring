@@ -1767,7 +1767,7 @@ class BrbrPassesTests {
 		var doStmts = mkRun(true, 901);
 		assert(doStmts.length == 2, "do..while(cond?) declares only __boring_do_first before loop");
 		var doLoweredOk = switch (doStmts[0].kind) {
-			case EVar(fv, init) if (fv.name == "__boring_do_first"):
+			case EVar(fv, init) if (StringTools.startsWith(fv.name, "__boring_do_first_")):
 				var initTrue = switch (init.kind) { case EConst(ICBool(true)): true; case _: false; };
 				var loopOk = switch (doStmts[1].kind) {
 					case EWhile(cond, body, false):
@@ -2006,7 +2006,7 @@ class BrbrPassesTests {
 				switch (fn.body.kind) {
 					case EBlock(ss) if (ss.length == 4):
 						switch (ss[0].kind) {
-							case EVar(tv, _): tv.name == "__boring_try_tmp";
+							case EVar(tv, _): StringTools.startsWith(tv.name, "__boring_try_tmp_");
 							case _: false;
 						}
 					case _: false;
@@ -2448,7 +2448,7 @@ class BrbrPassesTests {
 					case EBlock(ss) if (ss.length == 5):
 						switch ([ss[0].kind, ss[1].kind]) {
 							case [EVar(t0, _), EVar(t1, _)]:
-								t0.name == "__boring_try_tmp" && t1.name == "__boring_try_tmp";
+								StringTools.startsWith(t0.name, "__boring_try_tmp_") && StringTools.startsWith(t1.name, "__boring_try_tmp_") && t0.name != t1.name;
 							case _: false;
 						}
 					case _: false;
@@ -2482,7 +2482,7 @@ class BrbrPassesTests {
 					case EBlock(ss) if (ss.length == 5):
 						switch ([ss[0].kind, ss[1].kind]) {
 							case [EVar(t0, _), EVar(t1, _)]:
-								t0.name == "__boring_try_tmp" && t1.name == "__boring_try_tmp";
+								StringTools.startsWith(t0.name, "__boring_try_tmp_") && StringTools.startsWith(t1.name, "__boring_try_tmp_") && t0.name != t1.name;
 							case _: false;
 						}
 					case _: false;
@@ -3044,7 +3044,7 @@ class BrbrPassesTests {
 					switch (callee.kind) {
 						case EField(recv, "doThing", false):
 							calleeKeptFieldWithSpilledRecv = switch (recv.kind) {
-								case ELocal(v): v.name == "__boring_try_tmp";
+								case ELocal(v): StringTools.startsWith(v.name, "__boring_try_tmp_");
 								case _: false;
 							};
 						case _:
@@ -3059,7 +3059,7 @@ class BrbrPassesTests {
 								};
 							} else if (subj.ty.match(TClass("sample.Obj", []))) {
 								objSubjSpilled = switch (subj.kind) {
-									case ELocal(v): v.name == "__boring_try_tmp";
+									case ELocal(v): StringTools.startsWith(v.name, "__boring_try_tmp_");
 									case _: false;
 								};
 							}

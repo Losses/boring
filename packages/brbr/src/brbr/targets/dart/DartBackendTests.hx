@@ -65,6 +65,8 @@ class DartBackendTests {
 		testWaveDZeroFailures();
 		testAliasAndWidenedNullableScoping();
 		testCollidingPrefixUsesActiveImports();
+		testCollidingUnitEnumAndExtensionReceiverPrefixes();
+		testDartRuntimeAndScopingRegressionFixes();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2045,6 +2047,451 @@ class DartBackendTests {
 			assert(contains(emittedMain, "util2.Util.foo()"), "e2e colliding import calls util2.Util.foo(), got:\n" + emittedMain);
 			assert(contains(emittedMain, "as util;"), "e2e colliding import declares alias util, got:\n" + emittedMain);
 			assert(contains(emittedMain, "as util2;"), "e2e colliding import declares alias util2, got:\n" + emittedMain);
+		}
+	}
+
+	static function testCollidingUnitEnumAndExtensionReceiverPrefixes():Void {
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+
+		// 1. Same-stem modules each declaring a unit enum registered in main()
+		var mkEnumMod = function(typeId:Int, modName:String, pack:Array<String>, ctorName:String):IrModule {
+			var en:IrEnumDecl = {
+				typeId: typeId,
+				name: "Foo",
+				fullName: modName,
+				pack: pack,
+				metaFlags: 0,
+				meta: [],
+				reprRole: RREnum,
+				capFlags: 0,
+				typeParams: [],
+				ctors: [{name: ctorName, index: 0, args: [], ty: TEnum(modName, []), declOrder: 0, span: sp}],
+				declOrder: 0,
+				span: sp
+			};
+			return {
+				name: modName,
+				filePath: "src/" + pack.join("/") + "/Foo.beep",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDEnum(en)],
+				dataTables: [],
+				span: sp
+			};
+		};
+		var emA = mkEnumMod(911, "pkgA.Foo", ["pkgA"], "Alpha");
+		var emB = mkEnumMod(912, "pkgB.Foo", ["pkgB"], "Beta");
+		var mainCls:IrClassDecl = {
+			typeId: 913,
+			name: "Main",
+			fullName: "app.Main",
+			pack: ["app"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "main",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], IrType.TVoid),
+				kind: IFKMethod({
+					args: [],
+					retTy: IrType.TVoid,
+					body: mkExpr(EBlock([]), IrType.TVoid),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			declOrder: 0,
+			span: sp
+		};
+		var mainMod:IrModule = {
+			name: "app.Main",
+			filePath: "src/app/Main.beep",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(mainCls)],
+			dataTables: [],
+			span: sp
+		};
+		var enumSink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([emA, emB, mainMod])), mkCtx("out"), enumSink);
+		var emittedMain = enumSink.get("lib/app/main.dart");
+		assert(emittedMain != null, "emits lib/app/main.dart for colliding unit enum registration");
+		if (emittedMain != null) {
+			assert(contains(emittedMain, "EnumRecord.registerEnum('pkgA.Foo', foo.Foo.values);"), "registers pkgA.Foo with prefix foo, got:\n" + emittedMain);
+			assert(contains(emittedMain, "EnumRecord.registerEnum('pkgB.Foo', foo2.Foo.values);"), "registers pkgB.Foo with disambiguated prefix foo2, got:\n" + emittedMain);
+			assert(contains(emittedMain, "as foo;"), "unit enum registration imports alias foo, got:\n" + emittedMain);
+			assert(contains(emittedMain, "as foo2;"), "unit enum registration imports alias foo2, got:\n" + emittedMain);
+		}
+
+		// 2. Same-stem modules used as cross-module @:extension receiver types
+		var mkEmptyClassMod = function(typeId:Int, modName:String, pack:Array<String>):IrModule {
+			var cls:IrClassDecl = {
+				typeId: typeId,
+				name: "Foo",
+				fullName: modName,
+				pack: pack,
+				metaFlags: 0,
+				meta: [],
+				reprRole: RRPlainClass,
+				capFlags: 0,
+				classKind: CKNormal,
+				typeParams: [],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [],
+				declOrder: 0,
+				span: sp
+			};
+			return {
+				name: modName,
+				filePath: "src/" + pack.join("/") + "/Foo.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			};
+		};
+		var rA = mkEmptyClassMod(921, "pkgA.Foo", ["pkgA"]);
+		var rB = mkEmptyClassMod(922, "pkgB.Foo", ["pkgB"]);
+		var tyA = IrType.TClass("pkgA.Foo", []);
+		var tyB = IrType.TClass("pkgB.Foo", []);
+		var extCls:IrClassDecl = {
+			typeId: 923,
+			name: "Exts",
+			fullName: "app.Exts",
+			pack: ["app"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "valA",
+					meta: [{name: ":extension", params: []}],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "self", ty: tyA, isOptional: false}], intTy),
+					kind: IFKMethod({
+						args: [mkVar(1, "self", tyA)],
+						retTy: intTy,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy)), intTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "valB",
+					meta: [{name: ":extension", params: []}],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "self", ty: tyB, isOptional: false}], intTy),
+					kind: IFKMethod({
+						args: [mkVar(2, "self", tyB)],
+						retTy: intTy,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(2)), intTy)), intTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var extMod:IrModule = {
+			name: "app.Exts",
+			filePath: "src/app/Exts.hx",
+			fileIdx: 0,
+			imports: ["pkgA.Foo", "pkgB.Foo"],
+			decls: [IDClass(extCls)],
+			dataTables: [],
+			span: sp
+		};
+		var extSink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([rA, rB, extMod])), mkCtx("out"), extSink);
+		var emittedExts = extSink.get("lib/app/exts.dart");
+		assert(emittedExts != null, "emits lib/app/exts.dart for colliding extension receivers");
+		if (emittedExts != null) {
+			assert(contains(emittedExts, "on foo.Foo"), "extension receiver for pkgA.Foo uses prefix foo, got:\n" + emittedExts);
+			assert(contains(emittedExts, "on foo2.Foo"), "extension receiver for pkgB.Foo uses disambiguated prefix foo2, got:\n" + emittedExts);
+		}
+
+		// 3. @:extension on std.Result must not emit empty/bogus prefix (.Result / result.Result)
+		var resTy = IrType.TEnum("std.Result", [intTy, IrType.TString]);
+		var resExtCls:IrClassDecl = {
+			typeId: 931,
+			name: "ResExts",
+			fullName: "app.ResExts",
+			pack: ["app"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "tag",
+				meta: [{name: ":extension", params: []}],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([{name: "self", ty: resTy, isOptional: false}], intTy),
+				kind: IFKMethod({
+					args: [mkVar(1, "self", resTy)],
+					retTy: intTy,
+					body: mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy)), intTy),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			declOrder: 0,
+			span: sp
+		};
+		var resExtMod:IrModule = {
+			name: "app.ResExts",
+			filePath: "src/app/ResExts.hx",
+			fileIdx: 0,
+			imports: ["std.Result"],
+			decls: [IDClass(resExtCls)],
+			dataTables: [],
+			span: sp
+		};
+		var resSink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([resExtMod])), mkCtx("out"), resSink);
+		var emittedResExts = resSink.get("lib/app/res_exts.dart");
+		assert(emittedResExts != null, "emits lib/app/res_exts.dart for std.Result extension");
+		if (emittedResExts != null) {
+			assert(!contains(emittedResExts, "on ."), "std.Result extension must not emit empty dot prefix, got:\n" + emittedResExts);
+			assert(!contains(emittedResExts, "on result."), "std.Result extension must not emit bogus result. prefix, got:\n" + emittedResExts);
+			assert(contains(emittedResExts, "on BoringResult<"), "std.Result extension keeps bare BoringResult type, got:\n" + emittedResExts);
+		}
+		assert(DartImports.activePrefixOf("std.Result") == "", "activePrefixOf(std.Result) returns empty string");
+	}
+
+	static function testDartRuntimeAndScopingRegressionFixes():Void {
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var strTy = IrType.TString;
+		var boolTy = IrType.TBool;
+		var ctx = mkCtx("out");
+
+		// 1. DartImports built-in alias reservation + read-only prefix lookup
+		var imp = new DartImports("app.Main", ctx);
+		imp.reserveName("runtime");
+		imp.reserveName("math");
+		imp.reserveName("io");
+		imp.reserveName("_convert");
+		imp.reserveName("fixnum");
+		imp.reserveName("platform_host");
+		imp.reserveName("test_host");
+		imp.reserveName("test_helper");
+		assert(imp.prefixOf("pkg.Runtime") == "runtime2", "reserved builtin alias 'runtime' disambiguates business module prefix");
+		assert(imp.prefixOf("pkg.Math") == "math2", "reserved builtin alias 'math' disambiguates business module prefix");
+		assert(imp.peekPrefixOf("unseen.Mod") == "", "peekPrefixOf returns empty without registering import");
+		assert(imp.moduleList().length == 2, "peekPrefixOf does not pollute moduleList");
+		DartImports.setModuleCollisions("app.Main", [], imp);
+		assert(DartImports.activePrefixOfReadOnly("pkg.Runtime") == "runtime2", "activePrefixOfReadOnly returns already-registered prefix");
+		assert(DartImports.activePrefixOfReadOnly("never.Seen") == "", "activePrefixOfReadOnly does not register unknown module");
+		assert(imp.moduleList().length == 2, "activePrefixOfReadOnly does not mutate activeImports");
+		DartImports.setModuleCollisions("", []);
+
+		// 2-6. End-to-end Dart emission tests for:
+		//   - escapeDartIdent("finally") -> finally_
+		//   - String.charAt bounds check returning ''
+		//   - HashMap.remove using containsKey + remove (not != null)
+		//   - Bytes.sub spilling impure start offset to a single temp
+		//   - DartAstPasses disambiguating duplicate same-scope SLocal even when init does not reference it
+		var mapTy = TClass("haxe.ds.StringMap", [IrType.TNull(intTy)]);
+		var bytesTy = TClass("haxe.io.Bytes", []);
+		var objTy = TClass("app.Obj", []);
+		var objVar = mkVar(1, "obj", objTy);
+		var sVar = mkVar(2, "s", strTy);
+		var mVar = mkVar(3, "m", mapTy);
+		var bVar = mkVar(4, "b", bytesTy);
+		var x1Var = mkVar(5, "x", intTy);
+		var x2Var = mkVar(6, "x", intTy);
+
+		var objCls:IrClassDecl = {
+			typeId: 940,
+			name: "Obj",
+			fullName: "app.Obj",
+			pack: ["app"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [{
+				name: "finally",
+				meta: [],
+				isPublic: true,
+				isStatic: false,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: intTy,
+				kind: IFKVar(false, false),
+				init: mkExpr(EConst(ICInt(0)), intTy),
+				declOrder: 0,
+				span: sp
+			}],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var mainCls:IrClassDecl = {
+			typeId: 941,
+			name: "Regress",
+			fullName: "app.Regress",
+			pack: ["app"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "nextOff",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], intTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: intTy,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy)), intTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "check",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([
+						{name: "obj", ty: objTy, isOptional: false},
+						{name: "s", ty: strTy, isOptional: false},
+						{name: "m", ty: mapTy, isOptional: false},
+						{name: "b", ty: bytesTy, isOptional: false}
+					], intTy),
+					kind: IFKMethod({
+						args: [objVar, sVar, mVar, bVar],
+						retTy: intTy,
+						body: mkExpr(EBlock([
+							mkExpr(EField(mkExpr(ELocal(objVar), objTy), "finally", false), intTy),
+							mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(sVar), strTy), "charAt", false), TFn([{name: "i", ty: intTy, isOptional: false}], strTy)), [mkExpr(EConst(ICInt(1)), intTy)]), strTy),
+							mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(mVar), mapTy), "remove", false), TFn([{name: "k", ty: strTy, isOptional: false}], boolTy)), [mkExpr(EConst(ICString("k")), strTy)]), boolTy),
+							mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(bVar), bytesTy), "sub", false), TFn([{name: "pos", ty: intTy, isOptional: false}, {name: "len", ty: intTy, isOptional: false}], bytesTy)), [
+								mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("app.Regress"), TFn([], intTy)), "nextOff", true), TFn([], intTy)), []), intTy),
+								mkExpr(EConst(ICInt(4)), intTy)
+							]), bytesTy),
+							mkExpr(EVar(x1Var, mkExpr(EConst(ICInt(1)), intTy)), TVoid),
+							mkExpr(EVar(x2Var, mkExpr(EConst(ICInt(2)), intTy)), TVoid),
+							mkExpr(EReturn(mkExpr(ELocal(x2Var), intTy)), TVoid)
+						]), TVoid),
+						span: sp
+					}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "app.Regress",
+			filePath: "src/app/Regress.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(objCls), IDClass(mainCls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/app/regress.dart");
+		assert(emitted != null, "emits lib/app/regress.dart for regression checks");
+		if (emitted != null) {
+			assert(contains(emitted, "int finally_ = 0;") && !contains(emitted, "int finally ="),
+				"escapeDartIdent escapes Dart keyword 'finally' in field declaration, got:\n" + emitted);
+			assert(contains(emitted, "obj.finally_"), "escapeDartIdent escapes Dart keyword 'finally'");
+			assert(contains(emitted, "< 0") && contains(emitted, ".length") && contains(emitted, "\"\""),
+				"String.charAt emits bounds-safe empty-string fallback, got:\n" + emitted);
+			assert(contains(emitted, ".containsKey(") && contains(emitted, ".remove(") && !contains(emitted, "!= null"),
+				"HashMap.remove checks containsKey before remove");
+			var firstNextOff = emitted.indexOf("Regress.nextOff()");
+			assert(firstNextOff >= 0 && emitted.indexOf("Regress.nextOff()", firstNextOff + 1) < 0,
+				"Bytes.sub evaluates non-trivial start offset once, got:\n" + emitted);
+			assert(contains(emitted, "x__1") || (contains(emitted, "int x = 1;") && !contains(emitted, "int x = 2;")),
+				"Duplicate same-scope local does not emit duplicate Dart declaration, got:\n" + emitted);
 		}
 	}
 }

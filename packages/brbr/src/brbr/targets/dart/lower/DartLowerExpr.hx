@@ -1158,7 +1158,7 @@ class DartLowerExpr {
 							case TTyArray(et, _): et;
 							case _: out[0].ty;
 						};
-						var accName = "__comp";
+						var accName = freshTmp("__comp");
 						var accTy = CoreAst.arrayType(elemTy, false);
 						var newStmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = [
 							SLocal(accName, accTy, TMFinal, CoreAst.mkExpr(EArrayLit([]), accTy, span), span)
@@ -1261,7 +1261,7 @@ class DartLowerExpr {
 								var escapedField = escapeDartIdent(fieldName);
 								var collPrefix = DartImports.qualifyTypeMemberIfColliding(ownerName, escapedField, view);
 								if (collPrefix != null) {
-									return CoreAst.mkExpr(ECall(TCTStaticMethod(collPrefix, escapedField), []), dTy, span);
+									return CoreAst.mkExpr(ECall(TCTNew(collPrefix + "." + escapedField, ctorTyArgs), []), dTy, span);
 								}
 								return CoreAst.mkExpr(ECall(TCTNew(escapedField, ctorTyArgs), []), dTy, span);
 							}
@@ -2225,7 +2225,22 @@ class DartLowerExpr {
 					}
 				case "charAt":
 					if (dArgs.length > 0) {
-						CoreAst.mkExpr(EIndex(recv, dArgs[0]), dTy, span);
+						var sName = freshTmp("_str");
+						var iName = freshTmp("_idx");
+						var sRef = CoreAst.mkExpr(EIdent(sName), CoreAst.stringType(), span);
+						var iRef = CoreAst.mkExpr(EIdent(iName), CoreAst.int32Type(), span);
+						var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
+						var sLen = CoreAst.mkExpr(EField(sRef, "length"), CoreAst.int32Type(), span);
+						var ltZero = CoreAst.mkExpr(EBinary(TBLt, iRef, zero), CoreAst.boolType(), span);
+						var geLen = CoreAst.mkExpr(EBinary(TBGtEq, iRef, sLen), CoreAst.boolType(), span);
+						var oob = CoreAst.mkExpr(EBinary(TBBoolOr, ltZero, geLen), CoreAst.boolType(), span);
+						var emptyStr = CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), span);
+						var charAccess = CoreAst.mkExpr(EIndex(sRef, iRef), CoreAst.stringType(), span);
+						var condExpr = CoreAst.mkExpr(ECond(oob, emptyStr, charAccess), dTy, span);
+						CoreAst.mkExpr(EBlockExpr([
+							SLocal(sName, CoreAst.stringType(), TMFinal, recv, span),
+							SLocal(iName, CoreAst.int32Type(), TMFinal, dArgs[0], span)
+						], condExpr), dTy, span);
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "charAt"), dArgs), dTy, span);
 					}
@@ -2294,7 +2309,7 @@ class DartLowerExpr {
 							case _: null;
 						};
 						if (optValTy != null) {
-							var tmpName = "_mv";
+							var tmpName = freshTmp("_mv");
 							var tmpRef = CoreAst.mkExpr(EIdent(tmpName), TTyNullable(optValTy), span);
 							var nonNull = CoreAst.mkExpr(EBinary(TBNotEq, tmpRef, CoreAst.mkExpr(ELit(TLNull), TTyNullable(optValTy), span)), CoreAst.boolType(), span);
 							var someCall = CoreAst.mkExpr(ECall(TCTNew("Some", [optValTy]), [tmpRef]), dTy, span);
@@ -2319,9 +2334,24 @@ class DartLowerExpr {
 				case "exists":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "containsKey"), dArgs), CoreAst.boolType(), span);
 				case "remove":
-					var objNullTy = CoreAst.nullableType(TTyNamed("dart.core.Object", "Object", []));
-					var remCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "remove"), dArgs), objNullTy, span);
-					CoreAst.mkExpr(EBinary(TBNotEq, remCall, CoreAst.mkExpr(ELit(TLNull), objNullTy, span)), CoreAst.boolType(), span);
+					if (dArgs.length > 0) {
+						var mName = freshTmp("_map");
+						var kName = freshTmp("_key");
+						var mRef = CoreAst.mkExpr(EIdent(mName), recv.ty, span);
+						var kRef = CoreAst.mkExpr(EIdent(kName), dArgs[0].ty, span);
+						var hasKey = CoreAst.mkExpr(ECall(TCTMethod(mRef, "containsKey"), [kRef]), CoreAst.boolType(), span);
+						var remCall = CoreAst.mkExpr(ECall(TCTMethod(mRef, "remove"), [kRef]), dArgs[0].ty, span);
+						var foundName = freshTmp("_existed");
+						var foundRef = CoreAst.mkExpr(EIdent(foundName), CoreAst.boolType(), span);
+						CoreAst.mkExpr(EBlockExpr([
+							SLocal(mName, recv.ty, TMFinal, recv, span),
+							SLocal(kName, dArgs[0].ty, TMFinal, dArgs[0], span),
+							SLocal(foundName, CoreAst.boolType(), TMFinal, hasKey, span),
+							SIf(foundRef, [SExpr(remCall, span)], null, span)
+						], foundRef), CoreAst.boolType(), span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "remove"), dArgs), CoreAst.boolType(), span);
+					}
 				case _:
 					CoreAst.mkExpr(ECall(TCTMethod(recv, escapeDartIdent(methodName)), dArgs), dTy, span);
 			};
@@ -2343,30 +2373,67 @@ class DartLowerExpr {
 					}
 				case "getString":
 					if (dArgs.length >= 2) {
-						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
-						var slice = CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [dArgs[0], endExpr]), CoreAst.bytesType(), span);
-						CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "boringUtf8Decode"), [slice]), CoreAst.stringType(), span);
+						var isPure = switch (dArgs[0].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+							var slice = CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [dArgs[0], endExpr]), CoreAst.bytesType(), span);
+							CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "boringUtf8Decode"), [slice]), CoreAst.stringType(), span);
+						} else {
+							var offName = freshTmp("_off");
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, offRef, dArgs[1]), CoreAst.int32Type(), span);
+							var slice = CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [offRef, endExpr]), CoreAst.bytesType(), span);
+							var dec = CoreAst.mkExpr(ECall(TCTStaticMethod("runtime", "boringUtf8Decode"), [slice]), CoreAst.stringType(), span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMFinal, dArgs[0], span)], dec), CoreAst.stringType(), span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "getString"), dArgs), dTy, span);
 					}
 				case "sub":
 					if (dArgs.length >= 2) {
-						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [dArgs[0], endExpr]), dTy, span);
+						var isPure = switch (dArgs[0].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [dArgs[0], endExpr]), dTy, span);
+						} else {
+							var offName = freshTmp("_off");
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, offRef, dArgs[1]), CoreAst.int32Type(), span);
+							var subCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), [offRef, endExpr]), dTy, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMFinal, dArgs[0], span)], subCall), dTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "sublist"), dArgs), dTy, span);
 					}
 				case "blit":
 					if (dArgs.length >= 4) {
-						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[3]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recv, "setRange"), [dArgs[0], endExpr, dArgs[1], dArgs[2]]), dTy, span);
+						var isPure = switch (dArgs[0].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[3]), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(recv, "setRange"), [dArgs[0], endExpr, dArgs[1], dArgs[2]]), dTy, span);
+						} else {
+							var offName = freshTmp("_off");
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, offRef, dArgs[3]), CoreAst.int32Type(), span);
+							var blitCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "setRange"), [offRef, endExpr, dArgs[1], dArgs[2]]), dTy, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMFinal, dArgs[0], span)], blitCall), dTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "setRange"), dArgs), dTy, span);
 					}
 				case "fill":
 					if (dArgs.length >= 3) {
-						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recv, "fillRange"), [dArgs[0], endExpr, dArgs[2]]), dTy, span);
+						var isPure = switch (dArgs[0].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[0], dArgs[1]), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(recv, "fillRange"), [dArgs[0], endExpr, dArgs[2]]), dTy, span);
+						} else {
+							var offName = freshTmp("_off");
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, offRef, dArgs[1]), CoreAst.int32Type(), span);
+							var fillCall = CoreAst.mkExpr(ECall(TCTMethod(recv, "fillRange"), [offRef, endExpr, dArgs[2]]), dTy, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMFinal, dArgs[0], span)], fillCall), dTy, span);
+						}
 					} else {
 						CoreAst.mkExpr(ECall(TCTMethod(recv, "fillRange"), dArgs), dTy, span);
 					}
@@ -2567,13 +2634,13 @@ class DartLowerExpr {
 		return out;
 	}
 
-	static function escapeDartIdent(name:String):String {
+	public static function escapeDartIdent(name:String):String {
 		if (name == null || name == "") {
 			return "_";
 		}
 		return switch (name) {
 			case "abstract" | "as" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
-				| "extension" | "external" | "factory" | "final" | "hide" | "is" | "late" | "library"
+				| "extension" | "external" | "factory" | "final" | "finally" | "hide" | "is" | "late" | "library"
 				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
 				| "sync" | "this" | "typedef" | "when" | "with" | "yield":
 				name + "_";

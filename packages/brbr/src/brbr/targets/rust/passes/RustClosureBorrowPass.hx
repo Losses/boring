@@ -3317,6 +3317,167 @@ class RustClosureBorrowPass {
 		return out;
 	}
 
+	function isReadOnlyBorrowSourceMethod(name:String):Bool {
+		return isReadOnlyOptionMethod(name) || switch (name) {
+			case "as_deref" | "as_ref" | "clone" | "is_some" | "is_none": true;
+			case _: false;
+		};
+	}
+
+	function borrowSourceSafeInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		root:String
+	):Bool {
+		for (s in stmts) {
+			if (!borrowSourceSafeInStmt(s, root)) return false;
+		}
+		return true;
+	}
+
+	function borrowSourceSafeInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		root:String
+	):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _):
+				init == null || borrowSourceSafeInExpr(init, root);
+			case SAssign(t, _, v, _):
+				rootIdent(t) != root && borrowSourceSafeInExpr(t, root) && borrowSourceSafeInExpr(v, root);
+			case SExpr(e, _):
+				borrowSourceSafeInExpr(e, root);
+			case SReturn(e, _):
+				e == null || borrowSourceSafeInExpr(e, root);
+			case SThrow(e, _):
+				borrowSourceSafeInExpr(e, root);
+			case SIf(c, t, e, _):
+				borrowSourceSafeInExpr(c, root) && borrowSourceSafeInStmts(t, root) && (e == null || borrowSourceSafeInStmts(e, root));
+			case SWhile(c, b, _):
+				borrowSourceSafeInExpr(c, root) && borrowSourceSafeInStmts(b, root);
+			case SDoWhile(b, c, _):
+				borrowSourceSafeInStmts(b, root) && borrowSourceSafeInExpr(c, root);
+			case SForIter(_, it, b, _):
+				borrowSourceSafeInExpr(it, root) && borrowSourceSafeInStmts(b, root);
+			case SForRange(_, st, en, _, b, _):
+				borrowSourceSafeInExpr(st, root) && borrowSourceSafeInExpr(en, root) && borrowSourceSafeInStmts(b, root);
+			case SSwitch(subj, arms, def, _):
+				if (!borrowSourceSafeInExpr(subj, root)) return false;
+				for (a in arms) {
+					if (a.guard != null && !borrowSourceSafeInExpr(a.guard, root)) return false;
+					if (!borrowSourceSafeInStmts(a.body, root)) return false;
+				}
+				def == null || borrowSourceSafeInStmts(def, root);
+			case SBlock(b, _):
+				borrowSourceSafeInStmts(b, root);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				true;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, eb):
+						borrowSourceSafeInExpr(init, root) && borrowSourceSafeInStmts(eb, root);
+					case RSMutAssign(t, v):
+						rootIdent(t) != root && borrowSourceSafeInExpr(t, root) && borrowSourceSafeInExpr(v, root);
+					case RSLoop(b):
+						borrowSourceSafeInStmts(b, root);
+					case RSExprTail(e):
+						borrowSourceSafeInExpr(e, root);
+					case _:
+						!stmtMentionsIdent(s, root);
+				};
+			case STryCatch(_, _, _, _, _, _):
+				!stmtMentionsIdent(s, root);
+		};
+	}
+
+	function borrowSourceSafePlaceExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		root:String
+	):Bool {
+		return switch (e.kind) {
+			case EIdent(n):
+				n == root ? true : true;
+			case EField(recv, _):
+				borrowSourceSafePlaceExpr(recv, root);
+			case EIndex(recv, idx):
+				borrowSourceSafePlaceExpr(recv, root) && borrowSourceSafeInExpr(idx, root);
+			case EExt(REDeref(inner)):
+				borrowSourceSafePlaceExpr(inner, root);
+			case _:
+				borrowSourceSafeInExpr(e, root);
+		};
+	}
+
+	function borrowSourceSafeInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		root:String
+	):Bool {
+		return switch (e.kind) {
+			case EIdent(n):
+				n != root;
+			case EExt(RERef(false, inner)):
+				borrowSourceSafePlaceExpr(inner, root);
+			case EExt(RERef(true, inner)):
+				!exprMentionsIdent(inner, root);
+			case EExt(REBorrowCall(recv, false)):
+				borrowSourceSafePlaceExpr(recv, root);
+			case EExt(REBorrowCall(recv, true)):
+				!exprMentionsIdent(recv, root);
+			case EExt(REClone(inner)):
+				borrowSourceSafePlaceExpr(inner, root);
+			case EField(recv, _):
+				borrowSourceSafeInExpr(recv, root);
+			case EIndex(recv, idx):
+				borrowSourceSafeInExpr(recv, root) && borrowSourceSafeInExpr(idx, root);
+			case ECall(target, args):
+				var tOk = switch (target) {
+					case TCTMethod(recv, m):
+						if (rootIdent(recv) == root) {
+							isReadOnlyBorrowSourceMethod(m) && borrowSourceSafePlaceExpr(recv, root);
+						} else {
+							borrowSourceSafeInExpr(recv, root);
+						}
+					case TCTClosure(cal):
+						borrowSourceSafeInExpr(cal, root);
+					case _: true;
+				};
+				if (!tOk) return false;
+				for (a in args) if (!borrowSourceSafeInExpr(a, root)) return false;
+				true;
+			case EExt(REPathCall(_, args)) | EExt(REVecMacro(args)) | EExt(RESliceLit(args)) | EExt(REFormatMacro(_, args)):
+				for (a in args) if (!borrowSourceSafeInExpr(a, root)) return false;
+				true;
+			case EExt(REIfExpr(c, t, f)):
+				borrowSourceSafeInExpr(c, root) && borrowSourceSafeInExpr(t, root) && borrowSourceSafeInExpr(f, root);
+			case EExt(REMatchArm(subj, arms)):
+				if (!borrowSourceSafeInExpr(subj, root)) return false;
+				for (a in arms) {
+					if (a.guard != null && !borrowSourceSafeInExpr(a.guard, root)) return false;
+					if (!borrowSourceSafeInExpr(a.value, root)) return false;
+				}
+				true;
+			case EExt(REStructLit(_, fs, sp)):
+				for (f in fs) if (!borrowSourceSafeInExpr(f.value, root)) return false;
+				sp == null || borrowSourceSafeInExpr(sp, root);
+			case EExt(REBlockUnit(ss)):
+				borrowSourceSafeInStmts(ss, root);
+			case EBinary(_, l, r):
+				borrowSourceSafeInExpr(l, root) && borrowSourceSafeInExpr(r, root);
+			case EUnary(_, x) | ECast(x, _, _):
+				borrowSourceSafeInExpr(x, root);
+			case ECond(c, t, f):
+				borrowSourceSafeInExpr(c, root) && borrowSourceSafeInExpr(t, root) && borrowSourceSafeInExpr(f, root);
+			case EBlockExpr(ss, tail):
+				borrowSourceSafeInStmts(ss, root) && (tail == null || borrowSourceSafeInExpr(tail, root));
+			case EArrayLit(es) | ETupleLit(es):
+				for (x in es) if (!borrowSourceSafeInExpr(x, root)) return false;
+				true;
+			case ERecordLit(_, fs):
+				for (f in fs) if (!borrowSourceSafeInExpr(f.value, root)) return false;
+				true;
+			case _:
+				!exprMentionsIdent(e, root);
+		};
+	}
+
 	function tryElideOptionClonePair(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		idx:Int
@@ -3334,6 +3495,8 @@ class RustClosureBorrowPass {
 			case _:
 		}
 		if (xName == null || innerExpr == null) return null;
+		var innerRoot = rootIdent(innerExpr);
+		if (innerRoot == null) return null;
 		var tail = stmts.slice(idx + 2);
 		var refTy:Null<TType<RustTyExt>> = innerExpr.ty != null ? TTyExt(RTRef(false, null, innerExpr.ty)) : null;
 		var refSubj = CoreAst.mkExpr(EExt(RERef(false, innerExpr)), refTy, innerExpr.span);
@@ -3357,6 +3520,7 @@ class RustClosureBorrowPass {
 					};
 					if (someBind != null) {
 						if (!isReadOnlyOptBindInStmts(a.body, someBind)) return null;
+						if (!borrowSourceSafeInStmts(a.body, innerRoot)) return null;
 						newArms.push({pattern: a.pattern, guard: null, body: optMatchStmts(stripImmRefInStmts(a.body, someBind))});
 					} else {
 						newArms.push({pattern: a.pattern, guard: null, body: optMatchStmts(a.body)});
@@ -3381,6 +3545,7 @@ class RustClosureBorrowPass {
 				if (someBind == null) return null;
 				if (someBind != xName && stmtsMentionIdent(tail, xName)) return null;
 				if (!isReadOnlyOptBindInStmts(tail, someBind)) return null;
+				if (!borrowSourceSafeInStmts(tail, innerRoot)) return null;
 				var newTail = stripImmRefInStmts(tail, someBind);
 				return {stmt: SExt(RSLetElse(pat, refSubj, elseBody)), rest: newTail};
 			case _:

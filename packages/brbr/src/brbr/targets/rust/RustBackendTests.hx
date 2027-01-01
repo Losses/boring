@@ -3968,5 +3968,430 @@ class RustBackendTests {
 		assert(contains(staticCloneOutSrc, "pub tag: &'static str"), "StaticClone promotes tag field to &'static str: " + staticCloneOutSrc);
 		assert(!contains(staticCloneOutSrc, "item.tag.clone()"), "StaticClone strips redundant .clone() on &'static str field: " + staticCloneOutSrc);
 
+		// Regression 1: RustStrViewPass uses qualified owner::name keys and never falls back to bare names
+		var rvStrTy = CoreAst.stringType();
+		var rvStrRefTy:TType<RustTyExt> = TTyExt(RTRef(false, null, TTyNamed("", "str", [])));
+		var rvOptStrTy:TType<RustTyExt> = TTyNullable(rvStrTy);
+		var rvRefOptStrTy:TType<RustTyExt> = TTyExt(RTRef(false, null, rvOptStrTy));
+		var rvBoolTy:TType<RustTyExt> = CoreAst.boolType();
+		var rvUnitTy:TType<RustTyExt> = CoreAst.unitType();
+		var rvIntTy:TType<RustTyExt> = CoreAst.int32Type();
+		var rvAlphaStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.Alpha",
+			name: "Alpha",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			methods: [],
+			statics: [],
+			staticMethods: [{
+				name: "consume",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "opt", label: null, ty: rvRefOptStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+				retType: rvBoolTy,
+				body: [SReturn(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("opt"), rvRefOptStrTy, null), "is_some"), []), rvBoolTy, null), null)],
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			}],
+			span: null
+		};
+		var rvBetaStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.Beta",
+			name: "Beta",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			methods: [],
+			statics: [],
+			staticMethods: [{
+				name: "consume",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "opt", label: null, ty: rvRefOptStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+				retType: rvOptStrTy,
+				body: [SReturn(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), rvRefOptStrTy, null))), rvOptStrTy, null), null)],
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			}],
+			span: null
+		};
+		var rvCallerFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "rv_qual_caller",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "x", label: null, ty: rvOptStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvOptStrTy,
+			body: [
+				SExpr(CoreAst.mkExpr(ECall(TCTStaticMethod("Alpha", "consume"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("x"), rvOptStrTy, null))), rvRefOptStrTy, null)]), rvBoolTy, null), null),
+				SReturn(CoreAst.mkExpr(ECall(TCTStaticMethod("Beta", "consume"), [CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("x"), rvOptStrTy, null))), rvRefOptStrTy, null)]), rvOptStrTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rvQualProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RvQual",
+				outputPath: "src/demo/rv_qual.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DClass(rvAlphaStruct), DClass(rvBetaStruct), DFunc(rvCallerFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rvQualOutProg = brbr.targets.rust.passes.RustStrViewPass.run(rvQualProg);
+		var rvQualOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rvQualOutProg.files[0]);
+		assert(contains(rvQualOutSrc, "Alpha::consume(x.as_deref())"), "RvQual rewrites promoted Alpha::consume: " + rvQualOutSrc);
+		assert(contains(rvQualOutSrc, "Beta::consume(&x)"), "RvQual does NOT fall back to bare name for Beta::consume: " + rvQualOutSrc);
+
+		// Regression 2: RustStrViewPass checks remaining uses of original param after RSLetElse
+		var rvLetElseFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "use_after_let_else",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "opt", label: null, ty: rvRefOptStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvOptStrTy,
+			body: [
+				SExt(RSLetElse(
+					PEnum("Option", "Some", [PBind("s", false)]),
+					CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("opt"), rvRefOptStrTy, null))), rvOptStrTy, null))), rvOptStrTy, null),
+					[SReturn(CoreAst.mkExpr(EIdent("None"), rvOptStrTy, null), null)]
+				)),
+				SReturn(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), rvRefOptStrTy, null))), rvOptStrTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rvLetElseProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RvLetElse",
+				outputPath: "src/demo/rv_let_else.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(rvLetElseFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rvLetElseOutProg = brbr.targets.rust.passes.RustStrViewPass.run(rvLetElseProg);
+		var rvLetElseOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rvLetElseOutProg.files[0]);
+		assert(!contains(rvLetElseOutSrc, "Option<&str>"), "RvLetElse keeps &Option<String> when original opt is used unsafely after let-else: " + rvLetElseOutSrc);
+
+		// Regression 3: RustStrViewPass wraps promoted optStrReturnFuncs by default in owned expression positions
+		var rvRetFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "first_ch",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "s", label: null, ty: rvStrRefTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvOptStrTy,
+			body: [
+				SReturn(CoreAst.mkExpr(EExt(REPathCall(["Option", "Some"], [
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_char_at"], [
+						CoreAst.mkExpr(EIdent("s"), rvStrRefTy, null),
+						CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null)
+					])), rvStrTy, null)
+				])), rvOptStrTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rvUseRetFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "use_first_ch",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "s", label: null, ty: rvStrRefTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvUnitTy,
+			body: [
+				SExpr(CoreAst.mkExpr(EExt(REStructLit("Holder", [{name: "v", value: CoreAst.mkExpr(ECall(TCTFreeFunc("first_ch", ""), [CoreAst.mkExpr(EIdent("s"), rvStrRefTy, null)]), rvOptStrTy, null)}], null)), TTyNamed("", "Holder", []), null), null),
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("xs"), TTyNamed("", "Vec", [rvOptStrTy]), null), "push"), [
+					CoreAst.mkExpr(ECall(TCTFreeFunc("first_ch", ""), [CoreAst.mkExpr(EIdent("s"), rvStrRefTy, null)]), rvOptStrTy, null)
+				]), rvUnitTy, null), null),
+				SExpr(CoreAst.mkExpr(ETupleLit([
+					CoreAst.mkExpr(ECall(TCTFreeFunc("first_ch", ""), [CoreAst.mkExpr(EIdent("s"), rvStrRefTy, null)]), rvOptStrTy, null),
+					CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rvIntTy, null)
+				]), rvUnitTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rvWrapProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RvWrap",
+				outputPath: "src/demo/rv_wrap.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(rvRetFn), DFunc(rvUseRetFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rvWrapOutProg = brbr.targets.rust.passes.RustStrViewPass.run(rvWrapProg);
+		var rvWrapOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rvWrapOutProg.files[0]);
+		var mapCount = rvWrapOutSrc.split(".map(").length - 1;
+		assert(mapCount >= 3, "RvWrap wraps first_ch in struct literal, vec.push, and tuple literal (got " + mapCount + "): " + rvWrapOutSrc);
+
+		// Regression 4: RustStaticStrPass cancels method param promotion when any TCTMethod call has unresolved receiver type
+		var ssTagBoxTy = TTyNamed("", "TagBox", []);
+		var ssTagBoxStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.TagBox",
+			name: "TagBox",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			methods: [{
+				name: "set_tag",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [
+					{name: "self", label: null, ty: TTyExt(RTRef(false, null, ssTagBoxTy)), isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null},
+					{name: "tag", label: null, ty: staticCloneStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}
+				],
+				retType: rvUnitTy,
+				body: [
+					SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("tag"), staticCloneStrTy, null), "len"), []), rvIntTy, null), null)
+				],
+				isStatic: false,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			}],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var ssCallFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "call_tag_box",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: rvUnitTy,
+			body: [
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("tb"), ssTagBoxTy, null), "set_tag"), [CoreAst.mkExpr(ELit(TLString("alpha")), staticCloneStrTy, null)]), rvUnitTy, null), null),
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("unknown"), null, null), "set_tag"), [CoreAst.mkExpr(ELit(TLString("beta")), staticCloneStrTy, null)]), rvUnitTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var ssUnresProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.SsUnres",
+				outputPath: "src/demo/ss_unres.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DClass(ssTagBoxStruct), DFunc(ssCallFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var ssUnresOutProg = brbr.targets.rust.passes.RustStaticStrPass.run(ssUnresProg);
+		var ssUnresOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), ssUnresOutProg.files[0]);
+		assert(!contains(ssUnresOutSrc, "tag: &'static str"), "SsUnres cancels set_tag param promotion on unresolved receiver: " + ssUnresOutSrc);
+
+		// Regression 5: RustClosureBorrowPass keeps .clone() when innerRoot is mutated during Some borrow
+		var cbOptStrTy:TType<RustTyExt> = TTyNullable(CoreAst.stringType());
+		var cbStateTy = TTyNamed("", "State", []);
+		var cbStateIdent = CoreAst.mkExpr(EIdent("st"), cbStateTy, null);
+		var cbStateOptField = CoreAst.mkExpr(EField(cbStateIdent, "opt"), cbOptStrTy, null);
+		var cbSwitchFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "cb_switch_mut",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "st", label: null, ty: cbStateTy, isMutable: true, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvUnitTy,
+			body: [
+				SLocal("x", cbOptStrTy, TMLet, CoreAst.mkExpr(EExt(REClone(cbStateOptField)), cbOptStrTy, null), null),
+				SSwitch(CoreAst.mkExpr(EIdent("x"), cbOptStrTy, null), [
+					{
+						pattern: PEnum("Option", "Some", [PBind("v", false)]),
+						guard: null,
+						body: [
+							SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("st"), cbStateTy, null), "reset"), []), rvUnitTy, null), null),
+							SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), CoreAst.stringType(), null), "len"), []), rvIntTy, null), null)
+						]
+					}
+				], null, null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var cbLetElseFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "cb_let_else_mut",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "st", label: null, ty: cbStateTy, isMutable: true, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvUnitTy,
+			body: [
+				SLocal("x", cbOptStrTy, TMLet, CoreAst.mkExpr(EExt(REClone(cbStateOptField)), cbOptStrTy, null), null),
+				SExt(RSLetElse(
+					PEnum("Option", "Some", [PBind("v", false)]),
+					CoreAst.mkExpr(EIdent("x"), cbOptStrTy, null),
+					[SReturn(null, null)]
+				)),
+				SExt(RSMutAssign(CoreAst.mkExpr(EIdent("st"), cbStateTy, null), CoreAst.mkExpr(EIdent("other"), cbStateTy, null))),
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), CoreAst.stringType(), null), "len"), []), rvIntTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var cbMutProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.CbMut",
+				outputPath: "src/demo/cb_mut.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(cbSwitchFn), DFunc(cbLetElseFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var cbMutOutProg = brbr.targets.rust.passes.RustClosureBorrowPass.run(cbMutProg);
+		var cbMutOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), cbMutOutProg.files[0]);
+		assert(!contains(cbMutOutSrc, "match &st.opt"), "CbMut keeps .clone() in SSwitch when st is mutated: " + cbMutOutSrc);
+		assert(!contains(cbMutOutSrc, "let Some(v) = &st.opt"), "CbMut keeps .clone() in RSLetElse when st is reassigned: " + cbMutOutSrc);
+
+		// Regression 6: RustStrViewPass wraps &opt_str_fn(&s) passed to an unpromoted &Option<String> param
+		var osStrRefTy:TType<RustTyExt> = TTyExt(RTRef(false, null, TTyNamed("", "str", [])));
+		var osOptStringTy:TType<RustTyExt> = TTyNullable(TTyNamed("", "String", []));
+		var osRefOptStringTy:TType<RustTyExt> = TTyExt(RTRef(false, null, osOptStringTy));
+		var osProducerFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "first_char",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "text", label: null, ty: osStrRefTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: osOptStringTy,
+			body: [
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_char_at"], [
+						CoreAst.mkExpr(EIdent("text"), osStrRefTy, null),
+						CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null)
+					])), TTyNamed("", "String", []), null)
+				]), osOptStringTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var osUnpromotedConsumerFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "keep_opt_ref",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "ch", label: null, ty: osRefOptStringTy, isMutable: true, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvIntTy,
+			body: [
+				SReturn(CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rvIntTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var osCallerFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "call_keep_opt_ref",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "s", label: null, ty: osStrRefTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: rvIntTy,
+			body: [
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("keep_opt_ref", null), [
+					CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTFreeFunc("first_char", null), [
+						CoreAst.mkExpr(EIdent("s"), osStrRefTy, null)
+					]), osOptStringTy, null))), osRefOptStringTy, null)
+				]), rvIntTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var osBorrowProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.OsBorrow",
+				outputPath: "src/demo/os_borrow.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(osProducerFn), DFunc(osUnpromotedConsumerFn), DFunc(osCallerFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var osBorrowOutProg = brbr.targets.rust.passes.RustStrViewPass.run(osBorrowProg);
+		var osBorrowOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), osBorrowOutProg.files[0]);
+		assert(contains(osBorrowOutSrc, "-> Option<&str>"), "OsBorrow promotes first_char return to Option<&str>: " + osBorrowOutSrc);
+		assert(contains(osBorrowOutSrc, "&first_char(s).map("), "OsBorrow wraps &first_char(s) passed to unpromoted &Option<String> param: " + osBorrowOutSrc);
+
 	}
 }

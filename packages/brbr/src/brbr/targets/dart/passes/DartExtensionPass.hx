@@ -189,20 +189,30 @@ class DartExtensionPass {
 								var receiverMod:Null<String> = null;
 								if (view != null) {
 									var re = view.getType(pe.receiverKey);
-									if (re != null) receiverMod = re.moduleName;
-								}
-								if (receiverMod == null && pe.receiverKey.indexOf(".") >= 0) {
-									receiverMod = pe.receiverKey;
+									if (re != null) {
+										receiverMod = re.moduleName;
+									} else if (pe.receiverKey.indexOf(".") >= 0) {
+										if (view.getModule(pe.receiverKey) != null) {
+											receiverMod = pe.receiverKey;
+										} else {
+											var parentMod = brbr.pipeline.SymbolOwnershipTable.moduleOf(pe.receiverKey);
+											if (parentMod != "" && view.getModule(parentMod) != null) {
+												receiverMod = parentMod;
+											}
+										}
+									}
 								}
 								var onTy = m.params[0].ty;
-								if (receiverMod != null && receiverMod != mod.name) {
-									var rPrefix = brbr.targets.dart.DartImports.importPrefixOf(receiverMod);
-									onTy = switch (onTy) {
-										case TTyNamed(mName, nm, targs) if (nm.indexOf(".") < 0):
-											TTyNamed(mName, rPrefix + "." + nm, targs);
-										case _:
-											onTy;
-									};
+								if (receiverMod != null && receiverMod != "" && receiverMod != mod.name) {
+									var rPrefix = brbr.targets.dart.DartImports.activePrefixOfReadOnly(receiverMod);
+									if (rPrefix != "") {
+										onTy = switch (onTy) {
+											case TTyNamed(mName, nm, targs) if (nm.indexOf(".") < 0):
+												TTyNamed(mName, rPrefix + "." + nm, targs);
+											case _:
+												onTy;
+										};
+									}
 								}
 								groupOnType.set(gKey, onTy);
 								var modShort = shortName(mod.name);

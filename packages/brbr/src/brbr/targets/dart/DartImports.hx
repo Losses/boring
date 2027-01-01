@@ -65,6 +65,53 @@ class DartImports {
 		activeImports = imports;
 	}
 
+	/** Returns the disambiguated import prefix for `ownerMod` from the active module's import table.
+	 *  Returns `""` when `ownerMod` is same-library, resident, `std.Result`, or otherwise unprefixed.
+	 */
+	public static function activePrefixOf(ownerMod:String):String {
+		if (activeImports != null) {
+			return activeImports.prefixOf(ownerMod);
+		}
+		if (ownerMod == "Math" || ownerMod == "String" || ownerMod == "Std" || ownerMod == "std.Result" || ownerMod == "__extern__") {
+			return "";
+		}
+		return importPrefixOf(ownerMod);
+	}
+
+	/** Read-only counterpart to `activePrefixOf` that does not register new imports into `activeImports`. */
+	public static function activePrefixOfReadOnly(ownerMod:String):String {
+		if (activeImports != null) {
+			return activeImports.peekPrefixOf(ownerMod);
+		}
+		if (ownerMod == "Math" || ownerMod == "String" || ownerMod == "Std" || ownerMod == "std.Result" || ownerMod == "__extern__") {
+			return "";
+		}
+		return importPrefixOf(ownerMod);
+	}
+
+	/** Read-only counterpart to `prefixOf` that resolves an existing prefix without mutating import tables. */
+	public function peekPrefixOf(module:String):String {
+		if (module == selfModule || module == "Math" || module == "String" || module == "Std" || module == "std.Result" || module == "__extern__") {
+			return "";
+		}
+		if (isResidentModule(module) && isResidentModule(selfModule)) {
+			if (isTestResidentModule(module) == isTestResidentModule(selfModule)) {
+				return "";
+			}
+		}
+		if (isResidentModule(module) && !isResidentModule(selfModule)) {
+			return "runtime";
+		}
+		var i = 0;
+		while (i < modules.length) {
+			if (modules[i].module == module) {
+				return modules[i].prefix;
+			}
+			i = i + 1;
+		}
+		return "";
+	}
+
 	/** Returns the import prefix when `symbolName` collides across imported modules. */
 	public static function qualifyPrefixIfColliding(ownerMod:String, symbolName:String):Null<String> {
 		if (ownerMod == null || ownerMod == "" || ownerMod == activeSelfModule) {

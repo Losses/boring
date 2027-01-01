@@ -376,9 +376,10 @@ class ResultPropagatePass {
 
 	static function spillIfNeeded(e:IrExpr, hoisted:Array<IrExpr>, allocId:Void->Int):IrExpr {
 		if (isPureTrivialExpr(e)) return e;
+		var tmpId = allocId();
 		var tmp:IrVar = {
-			id: allocId(),
-			name: "__boring_try_tmp",
+			id: tmpId,
+			name: "__boring_try_tmp_" + tmpId,
 			ty: e.ty,
 			isMutable: false,
 			isInout: false,
@@ -569,9 +570,10 @@ class ResultPropagatePass {
 						checkStmts.push(body2);
 						mkExpr(EWhile(mkExpr(EConst(ICBool(true)), TBool, cond.span), mkExpr(EBlock(checkStmts), TVoid, stmt.span), false), stmt.ty, stmt.span);
 					} else {
+						var firstId = allocId();
 						var firstVar:IrVar = {
-							id: allocId(),
-							name: "__boring_do_first",
+							id: firstId,
+							name: "__boring_do_first_" + firstId,
 							ty: TBool,
 							isMutable: true,
 							isInout: false,
