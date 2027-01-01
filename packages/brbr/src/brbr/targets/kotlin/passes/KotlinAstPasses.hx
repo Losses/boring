@@ -2026,6 +2026,8 @@ class KotlinAstPasses {
 				case SLocal(name, ty, mut, init, span):
 					var nextInit = init == null ? null : narrowNullSafetyExpr(init, narrowed, localNullInits, localForced, closureWritten);
 					var nextTy = ty;
+					var nIdx = narrowed.indexOf(name);
+					if (nIdx >= 0) narrowed.splice(nIdx, 1);
 					var fIdx = localForced.indexOf(name);
 					if (fIdx >= 0) localForced.splice(fIdx, 1);
 					if (init != null) {
@@ -2077,6 +2079,8 @@ class KotlinAstPasses {
 									}
 									var fIdx = localForced.indexOf(name);
 									if (fIdx >= 0) localForced.splice(fIdx, 1);
+									var nIdx = narrowed.indexOf(name);
+									if (nIdx >= 0) narrowed.splice(nIdx, 1);
 								case _:
 									var idx = localNullInits.indexOf(name);
 									if (idx >= 0) {
@@ -2084,6 +2088,10 @@ class KotlinAstPasses {
 									}
 									var fIdx = localForced.indexOf(name);
 									if (fIdx >= 0) localForced.splice(fIdx, 1);
+									if (!((nextValue.ty != null && isKotlinNonNullTy(nextValue.ty) && !exprHasNullBranch(nextValue)) || isGuaranteedNonNullExpr(nextValue, narrowed))) {
+										var nIdx = narrowed.indexOf(name);
+										if (nIdx >= 0) narrowed.splice(nIdx, 1);
+									}
 							}
 						case _:
 					}
@@ -2221,8 +2229,14 @@ class KotlinAstPasses {
 						case [EIdent(name), ELit(TLNull)]:
 							var idx = assigned.indexOf(name);
 							if (idx >= 0) assigned.splice(idx, 1);
-						case [EIdent(name), _] if (candidates.indexOf(name) >= 0 && assigned.indexOf(name) < 0):
-							assigned.push(name);
+						case [EIdent(name), _] if (candidates.indexOf(name) >= 0):
+							var isNonNull = value.ty != null && isKotlinNonNullTy(value.ty) && !exprHasNullBranch(value);
+							if (isNonNull) {
+								if (assigned.indexOf(name) < 0) assigned.push(name);
+							} else {
+								var idx = assigned.indexOf(name);
+								if (idx >= 0) assigned.splice(idx, 1);
+							}
 						case _:
 					}
 				case SBlock(inner, _):
@@ -2391,9 +2405,22 @@ class KotlinAstPasses {
 			case ECast(inner, targetType, castKind):
 				CoreAst.mkExpr(ECast(narrowNullSafetyExpr(inner, narrowed, nullInits, forcedNotNull, closureWritten), targetType, castKind), expr.ty, expr.span);
 			case ELambda(params, retType, body):
+				var lamNarrowed = narrowed.copy();
+				var lamNullInits = nullInits.copy();
+				var lamForced = forcedNotNull == null ? null : forcedNotNull.copy();
+				for (p in params) {
+					var nIdx = lamNarrowed.indexOf(p.name);
+					if (nIdx >= 0) lamNarrowed.splice(nIdx, 1);
+					var niIdx = lamNullInits.indexOf(p.name);
+					if (niIdx >= 0) lamNullInits.splice(niIdx, 1);
+					if (lamForced != null) {
+						var fIdx = lamForced.indexOf(p.name);
+						if (fIdx >= 0) lamForced.splice(fIdx, 1);
+					}
+				}
 				var nextBody = switch (body) {
-					case TLBExpr(inner): TLBExpr(narrowNullSafetyExpr(inner, narrowed, nullInits, forcedNotNull, closureWritten));
-					case TLBBlock(innerStmts): TLBBlock(narrowNullSafetyStmts(innerStmts, narrowed, nullInits, forcedNotNull, closureWritten));
+					case TLBExpr(inner): TLBExpr(narrowNullSafetyExpr(inner, lamNarrowed, lamNullInits, lamForced, closureWritten));
+					case TLBBlock(innerStmts): TLBBlock(narrowNullSafetyStmts(innerStmts, lamNarrowed, lamNullInits, lamForced, closureWritten));
 				};
 				CoreAst.mkExpr(ELambda(params, retType, nextBody), expr.ty, expr.span);
 			case EBlockExpr(innerStmts, tail):
@@ -3252,10 +3279,20 @@ class KotlinAstPasses {
 				};
 				CoreAst.mkExpr(ELambda(params, retTy, nextBody), expr.ty, expr.span);
 			case EBlockExpr(stmts, tail):
+				var tailRenames = copyRenameMap(renames);
+				for (st in stmts) {
+					switch (st) {
+						case SLocal(name, _, _, _, _):
+							tailRenames.remove(name);
+						case SExt(KSDeclStorage(name, _, _, _, _, _)):
+							tailRenames.remove(name);
+						case _:
+					}
+				}
 				CoreAst.mkExpr(
 					EBlockExpr(
 						renameParamIdentsStmts(stmts, renames),
-						tail == null ? null : renameParamIdentsExpr(tail, renames)
+						tail == null ? null : renameParamIdentsExpr(tail, tailRenames)
 					),
 					expr.ty,
 					expr.span

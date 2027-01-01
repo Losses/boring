@@ -2286,5 +2286,221 @@ class KotlinBackendTests {
 		};
 		var kOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(r96File));
 		assert(contains(kOut, "glyphs = mutableListOf(g1!!)"), "KELabeledCall propagates forcedNotNull into EArrayLit: " + kOut);
+
+		// Long.checkedMul overflow guard for (-1L, Long.MIN_VALUE) in BeepBuiltins.kt
+		var resBuiltins = emitToSink([
+			{
+				name: "pkg.CheckedArithSmoke",
+				filePath: "src/pkg/CheckedArithSmoke.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(mkSimpleClass("pkg.CheckedArithSmoke", "CheckedArithSmoke", [], []))],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		resBuiltins.ctx;
+		var bbSrc = resBuiltins.sink.get("BeepBuiltins.kt");
+		if (bbSrc != null && contains(bbSrc, "fun Long.checkedMul(")) {
+			assert(contains(bbSrc, "(this == -1L && other == Long.MIN_VALUE)"), "BeepBuiltins Long.checkedMul checks (-1L, Long.MIN_VALUE): " + bbSrc);
+		}
+		var arithExtSrc = resBuiltins.sink.get("BeepArithExt.kt");
+		if (arithExtSrc != null) {
+			assert(contains(arithExtSrc, "(this == -1L && other == Long.MIN_VALUE)"), "BeepArithExt Long.checkedMul checks (-1L, Long.MIN_VALUE)");
+			assert(contains(arithExtSrc, "exp in -6143..6144"), "BeepArithExt Decimal128 checked ops verify exponent bounds");
+		}
+
+		// Direct KotlinCompiler check with root ArithErr + std.Result to verify BeepArithExt.kt
+		var arithErrEnum:IrEnumDecl = {
+			typeId: 901,
+			fullName: "ArithErr",
+			pack: [],
+			name: "ArithErr",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RREnum,
+			capFlags: 0,
+			typeParams: [],
+			ctors: [{name: "Overflow", index: 0, args: [], ty: TEnum("ArithErr", []), declOrder: 0, span: sp}],
+			declOrder: 0,
+			span: sp
+		};
+		var resWithArith = emitToSink([
+			{
+				name: "ArithErr",
+				filePath: "src/ArithErr.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDEnum(arithErrEnum)],
+				dataTables: [],
+				span: sp
+			},
+			{
+				name: "std.Result",
+				filePath: "src/std/Result.hx",
+				fileIdx: 1,
+				imports: [],
+				decls: [IDClass(mkSimpleClass("std.Result", "Result", [], []))],
+				dataTables: [],
+				span: sp
+			}
+		]);
+		var aeKt = resWithArith.sink.get("BeepArithExt.kt");
+		if (aeKt != null) {
+			assert(contains(aeKt, "(this == -1L && other == Long.MIN_VALUE)"), "BeepArithExt checks (-1L, Long.MIN_VALUE) overflow");
+			assert(contains(aeKt, "norm.precision() <= 34 && (norm.signum() == 0 || exp in -6143..6144)"), "BeepArithExt Decimal128 checks precision and exponent bounds");
+		}
+
+		// EBlockExpr tail must not rewrite shadowed block-local SLocal names
+		var paramName = "x";
+		var shadowFile:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "pkg.BlockShadow",
+			outputPath: "pkg/BlockShadow.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "f",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: paramName, label: null, ty: CoreAst.int32Type(), isMutable: false, isOptional: false, isInout: false, span: sp}],
+					retType: CoreAst.int32Type(),
+					body: [
+						SAssign(CoreAst.mkExpr(EIdent(paramName), CoreAst.int32Type(), sp), null, CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent(paramName), CoreAst.int32Type(), sp), CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), sp)), CoreAst.int32Type(), sp), sp),
+						SReturn(CoreAst.mkExpr(EBlockExpr(
+							[SLocal(paramName, CoreAst.int32Type(), TMFinal, CoreAst.mkExpr(ELit(TLInt("42", 32, true)), CoreAst.int32Type(), sp), sp)],
+							CoreAst.mkExpr(EIdent(paramName), CoreAst.int32Type(), sp)
+						), CoreAst.int32Type(), sp), sp)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				})
+			]
+		};
+		var shadowOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(shadowFile));
+		assert(contains(shadowOut, "val x: Int = 42"), "EBlockExpr keeps shadowed local x: " + shadowOut);
+		assert(!contains(shadowOut, "val x: Int = 42\n            x_"), "EBlockExpr tail does not rewrite shadowed x to param copy: " + shadowOut);
+
+		// collectArmDefAssignedNonNull must not promote nullable RHS to forcedNotNull
+		var nullStrTy = CoreAst.nullableType(CoreAst.stringType());
+		var maybeNullCall = CoreAst.mkExpr(ECall(TCTFreeFunc("maybeNull", null), []), nullStrTy, sp);
+		var nullableArm:TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			pattern: PLit(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), sp)),
+			guard: null,
+			body: [SAssign(CoreAst.mkExpr(EIdent("s"), nullStrTy, sp), null, maybeNullCall, sp)]
+		};
+		var nullableDefFile:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "pkg.NullableArmAssign",
+			outputPath: "pkg/NullableArmAssign.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "f",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "tag", label: null, ty: CoreAst.int32Type(), isMutable: false, isOptional: false, isInout: false, span: sp}],
+					retType: nullStrTy,
+					body: [
+						SExt(KSDeclStorage("s", nullStrTy, CoreAst.mkExpr(ELit(TLNull), nullStrTy, sp), true, false, false)),
+						SSwitch(CoreAst.mkExpr(EIdent("tag"), CoreAst.int32Type(), sp), [nullableArm], [SReturn(CoreAst.mkExpr(ELit(TLNull), nullStrTy, sp), sp)], sp),
+						SReturn(CoreAst.mkExpr(EIdent("s"), nullStrTy, sp), sp)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				})
+			]
+		};
+		var nullableDefOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(nullableDefFile));
+		assert(!contains(nullableDefOut, "s!!"), "nullable RHS in switch arm must not force s!!: " + nullableDefOut);
+
+		// ELambda parameter shadowing outer narrowed/null-initialized variable must not leak outer state
+		var lamShadowFile:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "pkg.LambdaNullShadow",
+			outputPath: "pkg/LambdaNullShadow.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "f",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "p", label: null, ty: nullStrTy, isMutable: false, isOptional: false, isInout: false, span: sp}],
+					retType: CoreAst.int32Type(),
+					body: [
+						SIf(
+							CoreAst.mkExpr(EBinary(TBNotEq, CoreAst.mkExpr(EIdent("p"), nullStrTy, sp), CoreAst.mkExpr(ELit(TLNull), nullStrTy, sp)), CoreAst.boolType(), sp),
+							[
+								SLocal("fn", TTyFn([{name: "p", ty: nullStrTy, isOptional: false}], CoreAst.nullableType(CoreAst.int32Type())), TMFinal,
+									CoreAst.mkExpr(ELambda(
+										[{name: "p", label: null, ty: nullStrTy, isMutable: false, isOptional: false, isInout: false, span: sp}],
+										CoreAst.nullableType(CoreAst.int32Type()),
+										TLBExpr(CoreAst.mkExpr(EExt(KESafeCall(CoreAst.mkExpr(EIdent("p"), nullStrTy, sp), "length")), CoreAst.nullableType(CoreAst.int32Type()), sp))
+									), TTyFn([{name: "p", ty: nullStrTy, isOptional: false}], CoreAst.nullableType(CoreAst.int32Type())), sp),
+									sp
+								)
+							],
+							null,
+							sp
+						),
+						SReturn(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), sp), sp)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				})
+			]
+		};
+		var lamShadowOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(lamShadowFile));
+		assert(contains(lamShadowOut, "p?.length"), "ELambda parameter keeps safe call when shadowing narrowed outer p: " + lamShadowOut);
+
+		// SLocal redeclaration and nullable SAssign must clear narrowed
+		var narrowResetFile:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "pkg.NarrowReset",
+			outputPath: "pkg/NarrowReset.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "f",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "v", label: null, ty: nullStrTy, isMutable: false, isOptional: false, isInout: false, span: sp}],
+					retType: CoreAst.nullableType(CoreAst.int32Type()),
+					body: [
+						SLocal("x", nullStrTy, TMVar, CoreAst.mkExpr(ELit(TLString("hi")), CoreAst.stringType(), sp), sp),
+						SIf(
+							CoreAst.mkExpr(EBinary(TBNotEq, CoreAst.mkExpr(EIdent("x"), nullStrTy, sp), CoreAst.mkExpr(ELit(TLNull), nullStrTy, sp)), CoreAst.boolType(), sp),
+							[
+								SAssign(CoreAst.mkExpr(EIdent("x"), nullStrTy, sp), null, CoreAst.mkExpr(ELit(TLNull), nullStrTy, sp), sp),
+								SReturn(CoreAst.mkExpr(EExt(KESafeCall(CoreAst.mkExpr(EIdent("x"), nullStrTy, sp), "length")), CoreAst.nullableType(CoreAst.int32Type()), sp), sp)
+							],
+							null,
+							sp
+						),
+						SReturn(CoreAst.mkExpr(ELit(TLNull), CoreAst.nullableType(CoreAst.int32Type()), sp), sp)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				})
+			]
+		};
+		var narrowResetOut = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(brbr.targets.kotlin.passes.KotlinAstPasses.runFile(narrowResetFile));
+		assert(contains(narrowResetOut, "x?.length"), "SAssign null clears narrowed so safe call is preserved: " + narrowResetOut);
 	}
 }

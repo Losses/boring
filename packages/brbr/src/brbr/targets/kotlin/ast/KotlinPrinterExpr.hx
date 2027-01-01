@@ -387,7 +387,11 @@ class KotlinPrinterExpr {
 						printExpr(operand, postfixPrec, POPostfix, PSReceiver, null) + ".inv()";
 					case TUNeg:
 						var innerStr = printExpr(operand, unaryPrec, POUnary, PSOperand, TUNeg);
-						if (innerStr == "-2147483648" || innerStr == "(-2147483648)") {
+						var isPosIntMinMag = switch (operand.kind) {
+							case ELit(TLInt("2147483648", _, _)): true;
+							case _: innerStr == "2147483648";
+						};
+						if (isPosIntMinMag) {
 							"Int.MIN_VALUE";
 						} else if (StringTools.endsWith(innerStr, ".toUInt()")) {
 							"(-" + innerStr.substr(0, innerStr.length - 9) + ").toUInt()";

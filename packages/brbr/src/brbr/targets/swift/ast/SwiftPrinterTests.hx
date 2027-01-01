@@ -438,5 +438,74 @@ class SwiftPrinterTests {
 			]
 		};
 		assertContains(c, "swift-proto-escape", SwiftPrinterDecl.printFile(protoFile), "func `default`()");
+
+		var tArr = TTyArray(TTyScalar(TSInt32), false);
+		var tMap = TTyNamed("", "Dictionary", [TTyScalar(TSString), TTyScalar(TSInt32)]);
+		var sObj = CoreAst.mkExpr(EIdent("s"), TTyNamed("", "State", []), sp);
+		var arrField = CoreAst.mkExpr(EField(sObj, "items"), tArr, sp);
+		var mapField = CoreAst.mkExpr(EField(sObj, "entries"), tMap, sp);
+		var mutateClosure = CoreAst.mkExpr(
+			EExt(SESwiftClosure([], CoreAst.voidType(), false, [
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(arrField, "append"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), sp)]), CoreAst.voidType(), sp), sp),
+				SAssign(CoreAst.mkExpr(EIndex(mapField, CoreAst.mkExpr(ELit(TLString("k")), TTyScalar(TSString), sp)), TTyNullable(TTyScalar(TSInt32)), sp), null, CoreAst.mkExpr(ELit(TLInt("2", 32, true)), TTyScalar(TSInt32), sp), sp)
+			])),
+			CoreAst.voidType(),
+			sp
+		);
+		var exFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "ExTest",
+			outputPath: "Sources/ExTest.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DFunc({
+				name: "runEx",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "s", label: null, ty: TTyNamed("", "State", []), isMutable: true, isOptional: false, isInout: true, span: sp}],
+				retType: CoreAst.voidType(),
+				body: [
+					SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("helperArr", null), [CoreAst.mkExpr(EExt(SEInOut(arrField)), tArr, sp), mutateClosure]), CoreAst.voidType(), sp), sp),
+					SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("helperMap", null), [CoreAst.mkExpr(EExt(SEInOut(mapField)), tMap, sp), mutateClosure]), CoreAst.voidType(), sp), sp)
+				],
+				isStatic: false,
+				isAsync: false,
+				isOverride: false,
+				span: sp
+			})]
+		};
+		var exProg:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			target: brbr.tast.TTarget.TTSwift,
+			files: [exFile],
+			entryPoint: null,
+			testEntries: [],
+			externBindings: [],
+			packageDeps: [],
+			accessGrants: []
+		};
+		var exOut = brbr.targets.swift.passes.SwiftAstPasses.run(exProg);
+		var exPrinted = SwiftPrinterDecl.printFile(exOut.files[0]);
+		assertContains(c, "swift-inout-arr-writeback", exPrinted, "removeSubrange");
+		assertContains(c, "swift-inout-map-keys", exPrinted, "__ex_keys_");
+		assertContains(c, "swift-inout-map-remove", exPrinted, "removeValue(forKey:");
+
+		var i8Ty = CoreAst.int8Type();
+		var i32Ty = CoreAst.int32Type();
+		var idxZero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, sp);
+		var bytesRecv = CoreAst.mkExpr(EIdent("b"), CoreAst.bytesType(), sp);
+		var i8ArrRecv = CoreAst.mkExpr(EIdent("a"), TTyArray(i8Ty, false), sp);
+		assertEq(c, "swift-bytes-index-bitpattern", SwiftPrinterExpr.printRootExpr(CoreAst.mkExpr(EIndex(bytesRecv, idxZero), i8Ty, sp)), "Int8(bitPattern: b[0])");
+		assertEq(c, "swift-i8arr-index-plain", SwiftPrinterExpr.printRootExpr(CoreAst.mkExpr(EIndex(i8ArrRecv, idxZero), i8Ty, sp)), "a[0]");
+
+		var optI32 = TTyNullable(i32Ty);
+		var optRecvCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getOptArr", null), []), TTyArray(optI32, false), sp);
+		var optTarget = CoreAst.mkExpr(EIndex(optRecvCall, idxZero), optI32, sp);
+		var optRhs = CoreAst.mkExpr(EIdent("v"), optI32, sp);
+		var wOpt = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wOpt, SAssign(optTarget, TBAdd, optRhs, sp));
+		var optOut = wOpt.finish();
+		assertContains(c, "swift-nullable-rhs-unwrap", optOut, "(v) ?? 0");
+		assertContains(c, "swift-nullable-recv-cache", optOut, "let __recv_");
 	}
 }

@@ -881,7 +881,35 @@ class SemanticPolicy {
                 switch (b) { case ReprType.Handle(id2, n2, s2): id1 == id2 && n1 == n2 && s1 == s2; case _: false; }
             case ReprType.Collection(e1): switch (b) { case ReprType.Collection(e2): reprEquals(e1, e2); case _: false; }
             case ReprType.Nullable(e1): switch (b) { case ReprType.Nullable(e2): reprEquals(e1, e2); case _: false; }
-            case ReprType.Function(_, _, m1, _): switch (b) { case ReprType.Function(_, _, m2, _): m1 == m2; case _: false; }
+            case ReprType.Function(a1, r1, m1, c1):
+                switch (b) {
+                    case ReprType.Function(a2, r2, m2, c2):
+                        if (m1 != m2 || !reprEquals(r1, r2)) {
+                            false;
+                        } else {
+                            var lenA1 = a1 != null ? a1.length : 0;
+                            var lenA2 = a2 != null ? a2.length : 0;
+                            var lenC1 = c1 != null ? c1.length : 0;
+                            var lenC2 = c2 != null ? c2.length : 0;
+                            if (lenA1 != lenA2 || lenC1 != lenC2) {
+                                false;
+                            } else {
+                                var same = true;
+                                var i = 0;
+                                while (same && i < lenA1) {
+                                    if (!reprEquals(a1[i], a2[i])) same = false;
+                                    i = i + 1;
+                                }
+                                var j = 0;
+                                while (same && j < lenC1) {
+                                    if (!reprEquals(c1[j], c2[j])) same = false;
+                                    j = j + 1;
+                                }
+                                same;
+                            }
+                        }
+                    case _: false;
+                }
             case ReprType.Static(e1): switch (b) { case ReprType.Static(e2): reprEquals(e1, e2); case _: false; }
         };
     }

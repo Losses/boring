@@ -1276,5 +1276,66 @@ class SwiftBackendTests {
 		};
 		var swText = SwiftPrinterDecl.printFile(SwiftAstPasses.runFile(r96File));
 		assert(contains(swText, "changed ? fontSize : nil") && !contains(swText, "nil)!"), "SwiftAstPasses strips SEForceUnwrap on nil-branch ternary: " + swText);
+
+		// 12. Non-pure EIndex receiver with UOIncrement / UODecrement uses inout closure so receiver runs once
+		var i32Ty = TInt(32);
+		var arrI32Ty = TClass("Array", [i32Ty]);
+		var getArrV = mkVar(901, "getArr", arrI32Ty);
+		var getIdxV = mkVar(902, "getIdx", i32Ty);
+		var getArrCall = mkExpr(ECall(mkExpr(ELocal(getArrV), arrI32Ty), []), arrI32Ty);
+		var getIdxCall = mkExpr(ECall(mkExpr(ELocal(getIdxV), i32Ty), []), i32Ty);
+		var indexTarget = mkExpr(EArray(getArrCall, getIdxCall), i32Ty);
+		var lowerTypeFn = function(t:Null<IrType>):TType<SwiftTyExt> {
+			return switch (t) {
+				case null: CoreAst.voidType();
+				case TClass("Array", _): TTyArray(TTyScalar(TSInt32), false);
+				case _: TTyScalar(TSInt32);
+			};
+		};
+		var lowerExprFn:IrExpr->TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = null;
+		lowerExprFn = function(e:IrExpr):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+			return switch (e.kind) {
+				case ECall({kind: ELocal(v)}, _):
+					CoreAst.mkExpr(ECall(TCTFreeFunc(v.name, null), []), lowerTypeFn(e.ty), e.span);
+				case EArray(a, i):
+					CoreAst.mkExpr(EIndex(lowerExprFn(a), lowerExprFn(i)), lowerTypeFn(e.ty), e.span);
+				case _:
+					CoreAst.mkExpr(EIdent("unknown"), lowerTypeFn(e.ty), e.span);
+			};
+		};
+		var postInc = SwiftLowerExpr.lowerUnOp(UOIncrement, true, indexTarget, i32Ty, FRNone, sp(), lowerExprFn, lowerTypeFn);
+		var preDec = SwiftLowerExpr.lowerUnOp(UODecrement, false, indexTarget, i32Ty, FRNone, sp(), lowerExprFn, lowerTypeFn);
+		var piText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(postInc);
+		var pdText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(preDec);
+		assert(contains(piText, "inout Int32") && contains(piText, "__lv_obj_") && contains(piText, "&__lv_obj_"), "Swift postfix ++ on non-pure index caches receiver and uses inout closure: " + piText);
+		assert(piText.indexOf("getArr()") == piText.lastIndexOf("getArr()"), "Swift postfix ++ evaluates getArr() once: " + piText);
+		assert(contains(piText, "__lv_idx_") && piText.indexOf("getIdx()") == piText.lastIndexOf("getIdx()"), "Swift postfix ++ evaluates getIdx() once: " + piText);
+		assert(contains(pdText, "inout Int32") && contains(pdText, "__lv_obj_") && contains(pdText, "&__lv_obj_"), "Swift prefix -- on non-pure index caches receiver and uses inout closure: " + pdText);
+		assert(pdText.indexOf("getArr()") == pdText.lastIndexOf("getArr()"), "Swift prefix -- evaluates getArr() once: " + pdText);
+
+		var itemsV = mkVar(903, "items", arrI32Ty);
+		var popExpr = SwiftLowerExpr.lowerCall(
+			mkExpr(EField(mkExpr(ELocal(itemsV), arrI32Ty), "pop", false), TFn([], i32Ty)),
+			[],
+			i32Ty,
+			sp(),
+			function(e) return switch (e.kind) {
+				case ELocal(v): CoreAst.mkExpr(EIdent(v.name), lowerTypeFn(e.ty), e.span);
+				case _: lowerExprFn(e);
+			},
+			lowerTypeFn,
+			new brbr.pipeline.SymbolOwnershipTable(),
+			null
+		);
+		var popText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(popExpr);
+		assert(contains(popText, "popLast()") && !contains(popText, "!"), "Swift Array.pop emits popLast() without force unwrap: " + popText);
+
+		var rtText = SwiftAstPipeline.emitBeepRuntimeSource(true);
+		assert(contains(rtText, "public static func from(_ v: Int8) -> Int32 { return Int32(v) }"), "Swift IntOps.from(Int8) sign-extends");
+		assert(contains(rtText, "public static func from(_ v: Int16) -> Int32 { return Int32(v) }"), "Swift IntOps.from(Int16) sign-extends");
+		assert(!contains(rtText, "Int32(UInt8(bitPattern: v))") && !contains(rtText, "Int32(UInt16(bitPattern: v))"), "Swift IntOps.from signed overloads do not zero-extend");
+		assert(contains(rtText, "private static func _expandDecimal(") && contains(rtText, "Self._expandDecimal("), "Swift Decimal128 expands scientific notation via shared helper");
+		var runtimeSource = brbr.targets.swift.SwiftRuntime.arraySource();
+		assert(contains(runtimeSource, "Element.self as? ExpressibleByNilLiteral.Type"), "Swift BoringArray.resize handles Optional growth in unconstrained generic method");
 	}
 }

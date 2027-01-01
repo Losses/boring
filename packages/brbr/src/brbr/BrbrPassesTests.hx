@@ -27,6 +27,7 @@ import brbr.passes.ConstantFoldPass;
 import brbr.passes.DeadLocalPass;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.EnumQueryPass;
+import brbr.passes.EnumSwitchNormPass;
 import brbr.passes.ExprNorm;
 import brbr.passes.PipelineExpandPass;
 import brbr.passes.ResultBoundary;
@@ -36,6 +37,7 @@ import brbr.passes.ResultBoundary.ResultExpectedKind;
 import brbr.passes.ResultBoundary.ResultReturnKind;
 import brbr.passes.ResultPropagatePass;
 import brbr.passes.TestCollectorPass;
+import brbr.passes.TopLevelQualPass;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.Pipeline;
@@ -70,6 +72,7 @@ class BrbrPassesTests {
 		testResultBoundary();
 		testResultPropagateWhile();
 		testSharedPassRegressionFixes();
+		testPassSemanticsRegressions();
 		testCommonPassesAndPipelineVerify();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
@@ -726,6 +729,180 @@ class BrbrPassesTests {
 			case _:
 		}
 		verifyOk(prog, "DefaultArgPass output passes BirVerify");
+
+		testDefaultArgInheritedAndInt64();
+	}
+
+	static function testDefaultArgInheritedAndInt64():Void {
+		var ifaceArg = mkVar(101, "x", TInt(64), false);
+		var ifaceMethod:IrField = {
+			name: "ifaceCall",
+			meta: [{name: ":defaultArgs", params: ["0=int:42"]}],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "x", ty: TInt(64), isOptional: true}], TInt(64)),
+			kind: IFKMethod({
+				args: [ifaceArg],
+				retTy: TInt(64),
+				body: mkExpr(EReturn(mkExpr(ELocal(ifaceArg), TInt(64))), TVoid),
+				span: span(40)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(40)
+		};
+		var ifaceDecl:IrClassDecl = {
+			typeId: 101,
+			fullName: "sample.IBase",
+			pack: ["sample"],
+			name: "IBase",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [ifaceMethod],
+			statics: [],
+			declOrder: 1,
+			span: span(40)
+		};
+
+		var baseArg = mkVar(102, "n", TInt(64), false);
+		var baseMethod:IrField = {
+			name: "scale",
+			meta: [{name: ":defaultArgs", params: ["0=int:99"]}],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "n", ty: TInt(64), isOptional: true}], TInt(64)),
+			kind: IFKMethod({
+				args: [baseArg],
+				retTy: TInt(64),
+				body: mkExpr(EReturn(mkExpr(ELocal(baseArg), TInt(64))), TVoid),
+				span: span(41)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(41)
+		};
+		var baseDecl:IrClassDecl = {
+			typeId: 102,
+			fullName: "sample.Base",
+			pack: ["sample"],
+			name: "Base",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: TClass("sample.Sub", []),
+			interfaces: [TInterface("sample.IBase", [])],
+			ctor: null,
+			fields: [baseMethod],
+			statics: [],
+			declOrder: 2,
+			span: span(41)
+		};
+
+		var subTy = TClass("sample.Sub", []);
+		var sVar = mkVar(103, "s", subTy, false);
+		var subCallBase = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(sVar), subTy), "scale", false), TFn([], TInt(64))), []), TInt(64));
+		var subCallIface = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(sVar), subTy), "ifaceCall", false), TFn([], TInt(64))), []), TInt(64));
+		var subCallMissing = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(sVar), subTy), "missing", false), TFn([], TInt(32))), []), TInt(32));
+		var caller:IrField = {
+			name: "run",
+			meta: [],
+			isPublic: true,
+			isStatic: false,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "s", ty: subTy, isOptional: false}], TInt(64)),
+			kind: IFKMethod({
+				args: [sVar],
+				retTy: TInt(64),
+				body: mkExpr(EBlock([
+					subCallBase,
+					subCallIface,
+					subCallMissing,
+					mkExpr(EReturn(mkExpr(EConst(ICInt(0)), TInt(64))), TVoid)
+				]), TInt(64)),
+				span: span(42)
+			}),
+			init: null,
+			declOrder: 0,
+			span: span(42)
+		};
+		var subDecl:IrClassDecl = {
+			typeId: 103,
+			fullName: "sample.Sub",
+			pack: ["sample"],
+			name: "Sub",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: TClass("sample.Base", []),
+			interfaces: [],
+			ctor: null,
+			fields: [caller],
+			statics: [],
+			declOrder: 3,
+			span: span(42)
+		};
+		var mod:IrModule = {
+			name: "sample.DefaultInherit",
+			filePath: "sample/DefaultInherit.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDInterface(ifaceDecl), IDClass(baseDecl), IDClass(subDecl)],
+			dataTables: [],
+			span: span(40)
+		};
+		var prog:IrProgram = {formatVersion: 1, modules: [mod], mainModule: "sample.DefaultInherit", mainType: "sample.Sub"};
+		var view = new IrView(prog);
+		var pass = new DefaultArgPass();
+		pass.registerFromProgram(prog);
+		var expanded = pass.expandProgram(prog, view.symtab);
+		assert(expanded == 2, "DefaultArgPass expands inherited superClass and interface defaults without cycle hang");
+		switch (caller.kind) {
+			case IFKMethod(func):
+				switch (func.body.kind) {
+					case EBlock(stmts):
+						switch (stmts[0].kind) {
+							case ECall(_, args):
+								assert(args.length == 1, "DefaultArgPass fills superClass default arg");
+								assert(args.length == 1 && args[0].ty.match(TInt(64)), "DefaultArgPass preserves TInt(64) on superClass DAVInt default");
+							case _:
+								assert(false, "expected ECall for superClass");
+						}
+						switch (stmts[1].kind) {
+							case ECall(_, args):
+								assert(args.length == 1, "DefaultArgPass fills interface default arg");
+								assert(args.length == 1 && args[0].ty.match(TInt(64)), "DefaultArgPass preserves TInt(64) on interface DAVInt default");
+							case _:
+								assert(false, "expected ECall for interface");
+						}
+					case _:
+						assert(false, "expected EBlock");
+				}
+			case _:
+		}
 	}
 
 	static function testPipelineExpandPassAllOps():Void {
@@ -2158,7 +2335,7 @@ class BrbrPassesTests {
 		checkNoVoidValIf(guardExpanded);
 		assert(noVoidFoldedIf && sawTypedFoldedIf, "PipelineExpandPass unwrapTailReturns propagates TInt instead of TVoid on folded EIf");
 
-		// 11. DefaultArgPass: assignments inside uncalled EFunction do not clobber outer localDefaults
+		// 11. DefaultArgPass: assignments inside EFunction remove outer localDefaults
 		var fnDefVar = mkVar(70, "f", TFn([{name: "a", ty: TInt(32), isOptional: true}], TInt(32)), true);
 		var fnArgWithDef = mkVar(71, "a", TInt(32), false);
 		fnArgWithDef.isOptional = true;
@@ -2195,6 +2372,709 @@ class BrbrPassesTests {
 				}
 			case _: false;
 		};
-		assert(dPass.expandedCount == 1 && callFilled, "DefaultArgPass isolates localDefaults across EFunction");
+		assert(dPass.expandedCount == 0 && !callFilled, "DefaultArgPass clears outer localDefaults when EFunction reassigns captured local");
+
+		// 12. DefaultArgPass: loop invalidates localDefaults reassigned inside nested EFunction
+		var loopFnVar = mkVar(74, "lf", TFn([{name: "a", ty: TInt(32), isOptional: true}], TInt(32)), true);
+		var loopFnArgDef = mkVar(75, "a", TInt(32), false);
+		loopFnArgDef.isOptional = true;
+		loopFnArgDef.defaultExpr = mkExpr(EConst(ICInt(3)), TInt(32));
+		var loopFnArgNoDef = mkVar(76, "a", TInt(32), false);
+		var loopClosureParam = mkVar(77, "y", TInt(32), false);
+		var loopDefExpr = mkExpr(EBlock([
+			mkExpr(EVar(loopFnVar, mkExpr(EFunction({
+				args: [loopFnArgDef],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(ELocal(loopFnArgDef), TInt(32))), TVoid),
+				span: span(1)
+			}), loopFnVar.ty)), TVoid),
+			mkExpr(EWhile(
+				mkExpr(EConst(ICBool(false)), TBool),
+				mkExpr(EBlock([
+					mkExpr(ECall(mkExpr(ELocal(loopFnVar), loopFnVar.ty), []), TInt(32)),
+					mkExpr(EFunction({
+						args: [loopClosureParam],
+						retTy: TVoid,
+						body: mkExpr(EBinOp(BOAssign, mkExpr(ELocal(loopFnVar), loopFnVar.ty), mkExpr(EFunction({
+							args: [loopFnArgNoDef],
+							retTy: TInt(32),
+							body: mkExpr(EReturn(mkExpr(ELocal(loopFnArgNoDef), TInt(32))), TVoid),
+							span: span(1)
+						}), loopFnVar.ty)), loopFnVar.ty),
+						span: span(1)
+					}), TFn([{name: "y", ty: TInt(32), isOptional: false}], TVoid))
+				]), TVoid),
+				false
+			), TVoid)
+		]), TVoid);
+		var dLoopPass = new DefaultArgPass();
+		var loopRewritten = dLoopPass.expandExpr(loopDefExpr, emptySymtab);
+		var loopCallFilled = switch (loopRewritten.kind) {
+			case EBlock([_, w]):
+				switch (w.kind) {
+					case EWhile(_, {kind: EBlock([c, _])}, _):
+						switch (c.kind) {
+							case ECall(_, args): args.length == 1;
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(dLoopPass.expandedCount == 0 && !loopCallFilled, "DefaultArgPass invalidates loop call when nested EFunction reassigns local");
+
+		// 13. ResultPropagatePass: BOAssignOp in expression position spills non-pure LHS target before hoisted RHS
+		var aoArrCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("m.H"), objTy), "getArr", true), TFn([], arrIntTy)), []), arrIntTy);
+		var aoIdxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("m.H"), objTy), "getIdx", true), TFn([], TInt(32))), []), TInt(32));
+		var aoLhs = mkExpr(EArray(aoArrCall, aoIdxCall), TInt(32));
+		var aoTryTmp = mkVar(78, "__tryAo", resInTy, false);
+		var aoPropRhs = mkExpr(EBlock([
+			mkExpr(EVar(aoTryTmp, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(aoTryTmp), resInTy)), TVoid), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		var aoExpr = mkExpr(EBinOp(BOAssignOp(BOAdd), aoLhs, aoPropRhs), TInt(32));
+		rpCls.statics[0].kind = IFKMethod({
+			args: [],
+			retTy: resInTy,
+			body: mkExpr(EBlock([mkExpr(EReturn(aoExpr), TVoid)]), TVoid),
+			span: span(1), resultEscape: REValueResult
+		});
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpCls)), pipeCtx);
+		var aoSpilledTarget = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock(ss) if (ss.length == 5):
+						switch ([ss[0].kind, ss[1].kind]) {
+							case [EVar(t0, _), EVar(t1, _)]:
+								t0.name == "__boring_try_tmp" && t1.name == "__boring_try_tmp";
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(aoSpilledTarget, "ResultPropagatePass spills BOAssignOp LHS target before hoisted RHS in expression position");
+
+		// 14. ResultPropagatePass: BOAssign in expression position spills non-pure LHS target before hoisted RHS
+		var asArrCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("m.H"), objTy), "getArr", true), TFn([], arrIntTy)), []), arrIntTy);
+		var asIdxCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("m.H"), objTy), "getIdx", true), TFn([], TInt(32))), []), TInt(32));
+		var asLhs = mkExpr(EArray(asArrCall, asIdxCall), TInt(32));
+		var asTryTmp = mkVar(79, "__tryAs", resInTy, false);
+		var asPropRhs = mkExpr(EBlock([
+			mkExpr(EVar(asTryTmp, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(asTryTmp), resInTy)), TVoid), mkExpr(EConst(ICInt(2)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		var asExpr = mkExpr(EBinOp(BOAssign, asLhs, asPropRhs), TInt(32));
+		rpCls.statics[0].kind = IFKMethod({
+			args: [],
+			retTy: resInTy,
+			body: mkExpr(EBlock([mkExpr(EReturn(asExpr), TVoid)]), TVoid),
+			span: span(1), resultEscape: REValueResult
+		});
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpCls)), pipeCtx);
+		var asSpilledTarget = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock(ss) if (ss.length == 5):
+						switch ([ss[0].kind, ss[1].kind]) {
+							case [EVar(t0, _), EVar(t1, _)]:
+								t0.name == "__boring_try_tmp" && t1.name == "__boring_try_tmp";
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(asSpilledTarget, "ResultPropagatePass spills BOAssign LHS target before hoisted RHS in expression position");
+
+		// 15. ResultPropagatePass: ESwitch in expression position wraps branch hoisted statements and hoists scrutinee
+		var swSubjTry = mkVar(80, "__trySwSubj", resInTy, false);
+		var swCaseTry = mkVar(81, "__trySwCase", resInTy, false);
+		var swSubj = mkExpr(EBlock([
+			mkExpr(EVar(swSubjTry, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(swSubjTry), resInTy)), TVoid), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		var swCaseBody = mkExpr(EBlock([
+			mkExpr(EVar(swCaseTry, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(swCaseTry), resInTy)), TVoid), mkExpr(EConst(ICInt(10)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		var swExpr = mkExpr(ESwitch(swSubj, [{values: [mkExpr(EConst(ICInt(1)), TInt(32))], body: swCaseBody, span: span(1)}], mkExpr(EConst(ICInt(0)), TInt(32)), true), TInt(32));
+		rpCls.statics[0].kind = IFKMethod({
+			args: [],
+			retTy: resInTy,
+			body: mkExpr(EBlock([mkExpr(EReturn(swExpr), TVoid)]), TVoid),
+			span: span(1), resultEscape: REValueResult
+		});
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpCls)), pipeCtx);
+		var swHoistedOk = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock(ss) if (ss.length == 3):
+						switch (ss[2].kind) {
+							case EReturn({kind: ESwitch(_, cases, _, _)}) if (cases.length == 1):
+								switch (cases[0].body.kind) {
+									case EBlock(cb) if (cb.length == 3): true;
+									case _: false;
+								}
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(swHoistedOk, "ResultPropagatePass hoists ESwitch scrutinee and wraps per-branch hoisted statements");
+
+		// 16. ResultPropagatePass: renameVarRefsInExpr preserves floatRole and useMode
+		var rnOldVar = mkVar(82, "accVal", TFloat(FRAccumulator), false);
+		var rnNewVar = mkVar(83, "accVal__rp_0", TFloat(FRAccumulator), false);
+		var rnOrigRef:IrExpr = {
+			kind: ELocal(rnOldVar),
+			ty: TFloat(FRAccumulator),
+			span: span(1),
+			floatRole: FRAccumulator,
+			useMode: UMReadWrite
+		};
+		var rnRenamed = @:privateAccess ResultPropagatePass.renameVarRefsInExpr(
+			rnOrigRef,
+			[{oldId: rnOldVar.id, newVar: rnNewVar}]
+		);
+		var rnPreservedMeta = switch (rnRenamed.kind) {
+			case ELocal(v):
+				v.id == rnNewVar.id && rnRenamed.floatRole == FRAccumulator && rnRenamed.useMode == UMReadWrite;
+			case _: false;
+		};
+		assert(rnPreservedMeta, "ResultPropagatePass renameVarRefsInExpr preserves floatRole and useMode");
+
+		// 17. ResultPropagatePass: non-EBlock root body in method and EFunction still hoists value-position propagate
+		var nbTryTmp = mkVar(84, "__tryNb", resInTy, false);
+		var nbProp = mkExpr(EBlock([
+			mkExpr(EVar(nbTryTmp, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(nbTryTmp), resInTy)), TVoid), mkExpr(EConst(ICInt(42)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		rpCls.statics[0].kind = IFKMethod({
+			args: [],
+			retTy: resInTy,
+			body: mkExpr(EReturn(nbProp), TVoid),
+			span: span(1), resultEscape: REValueResult
+		});
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpCls)), pipeCtx);
+		var nbMethodHoisted = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock(ss) if (ss.length == 3): true;
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(nbMethodHoisted, "ResultPropagatePass hoists propagate from non-EBlock method body");
+
+		var nbFnTryTmp = mkVar(85, "__tryNbFn", resInTy, false);
+		var nbFnProp = mkExpr(EBlock([
+			mkExpr(EVar(nbFnTryTmp, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(nbFnTryTmp), resInTy)), TVoid), mkExpr(EConst(ICInt(7)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		var innerFn = mkExpr(EFunction({
+			args: [],
+			retTy: resInTy,
+			body: mkExpr(EReturn(nbFnProp), TVoid),
+			span: span(1), resultEscape: REValueResult
+		}), TFn([], resInTy));
+		rpCls.statics[0].kind = IFKMethod({
+			args: [],
+			retTy: TVoid,
+			body: mkExpr(EBlock([innerFn]), TVoid),
+			span: span(1), resultEscape: REValueResult
+		});
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpCls)), pipeCtx);
+		var nbFnHoisted = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([{kind: EFunction(ifn)}]):
+						switch (ifn.body.kind) {
+							case EBlock(ss) if (ss.length == 3): true;
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(nbFnHoisted, "ResultPropagatePass hoists propagate from non-EBlock EFunction body");
+
+		// 18. DefaultArgPass: cloning defaultExpr freshens binder IrVar.ids across call sites
+		var dupLocalVar = mkVar(90, "tmp", TInt(32), false);
+		var dupRangeVar = mkVar(91, "i", TInt(32), false);
+		var dupCatchVar = mkVar(92, "err", TString, false);
+		var dupFnParam = mkVar(93, "p", TInt(32), false);
+		var dupDefaultExpr = mkExpr(EBlock([
+			mkExpr(EVar(dupLocalVar, mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+			mkExpr(ERangeFor(dupRangeVar, mkExpr(EConst(ICInt(0)), TInt(32)), mkExpr(EConst(ICInt(2)), TInt(32)),
+				mkExpr(ELocal(dupRangeVar), TInt(32))
+			), TVoid),
+			mkExpr(ETry(mkExpr(ELocal(dupLocalVar), TInt(32)), [{
+				local: dupCatchVar,
+				body: mkExpr(ELocal(dupCatchVar), TString),
+				span: span(1)
+			}]), TInt(32)),
+			mkExpr(EFunction({
+				args: [dupFnParam],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(ELocal(dupFnParam), TInt(32))), TVoid),
+				span: span(1)
+			}), TFn([{name: "p", ty: TInt(32), isOptional: false}], TInt(32)))
+		]), TInt(32));
+		var dupCalleeVar = mkVar(94, "g", TFn([{name: "x", ty: TInt(32), isOptional: true}], TInt(32)), false);
+		var dupArg = mkVar(95, "x", TInt(32), false);
+		dupArg.isOptional = true;
+		dupArg.defaultExpr = dupDefaultExpr;
+		var dupTestExpr = mkExpr(EBlock([
+			mkExpr(EVar(dupCalleeVar, mkExpr(EFunction({
+				args: [dupArg],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(ELocal(dupArg), TInt(32))), TVoid),
+				span: span(1)
+			}), dupCalleeVar.ty)), TVoid),
+			mkExpr(ECall(mkExpr(ELocal(dupCalleeVar), dupCalleeVar.ty), []), TInt(32)),
+			mkExpr(ECall(mkExpr(ELocal(dupCalleeVar), dupCalleeVar.ty), []), TInt(32))
+		]), TInt(32));
+		var dupPass = new DefaultArgPass();
+		var dupOut = dupPass.expandExpr(dupTestExpr, emptySymtab);
+		var collectBinderInfo = function(e:IrExpr):{ids:Array<Int>, remappedOk:Bool} {
+			var ids:Array<Int> = [];
+			var ok = true;
+			switch (e.kind) {
+				case EBlock([
+					{kind: EVar(lv, _)},
+					{kind: ERangeFor(rv, _, _, {kind: ELocal(rRef)})},
+					{kind: ETry({kind: ELocal(lRef)}, [{local: cv, body: {kind: ELocal(cRef)}}])},
+					{kind: EFunction({args: [pv], body: {kind: EReturn({kind: ELocal(pRef)})}})}
+				]):
+					ids = [lv.id, rv.id, cv.id, pv.id];
+					ok = (lv.id == lRef.id) && (rv.id == rRef.id) && (cv.id == cRef.id) && (pv.id == pRef.id);
+				case _:
+					ok = false;
+			}
+			return {ids: ids, remappedOk: ok};
+		};
+		var bindersFresh = switch (dupOut.kind) {
+			case EBlock([_, {kind: ECall(_, [arg1])}, {kind: ECall(_, [arg2])}]):
+				var b1 = collectBinderInfo(arg1);
+				var b2 = collectBinderInfo(arg2);
+				var allDistinct = b1.ids.length == 4 && b2.ids.length == 4;
+				for (id1 in b1.ids) {
+					if (b2.ids.indexOf(id1) >= 0) allDistinct = false;
+					if (id1 <= 95) allDistinct = false;
+				}
+				for (id2 in b2.ids) {
+					if (id2 <= 95) allDistinct = false;
+				}
+				b1.remappedOk && b2.remappedOk && allDistinct;
+			case _: false;
+		};
+		assert(dupPass.expandedCount == 2 && bindersFresh, "DefaultArgPass freshens binder IrVar.ids and remaps internal ELocal refs at each call site");
+
+		// 19. PipelineExpandPass: substituteLocal allocates distinct IrExpr nodes and preserves floatRole/useMode
+		var subParam = mkVar(96, "v", TFloat(FRValue), false);
+		var refA:IrExpr = {
+			kind: ELocal(subParam),
+			ty: TFloat(FRValue),
+			span: span(1),
+			floatRole: FRValue,
+			useMode: UMRead
+		};
+		var refB:IrExpr = {
+			kind: ELocal(subParam),
+			ty: TFloat(FRValue),
+			span: span(2),
+			floatRole: FRAccumulator,
+			useMode: UMReadWrite
+		};
+		var arrFloatTy = TClass("Array", [TFloat(FRValue)]);
+		var arrVar = mkVar(97, "fs", arrFloatTy, false);
+		var mapCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(arrVar), arrFloatTy), "map", false), TFn([], arrFloatTy)),
+			[mkExpr(EFunction({
+				args: [subParam],
+				retTy: TFloat(FRValue),
+				body: mkExpr(EReturn(mkExpr(EBinOp(BOAdd, refA, refB), TFloat(FRValue))), TVoid),
+				span: span(1)
+			}), TFn([{name: "v", ty: TFloat(FRValue), isOptional: false}], TFloat(FRValue)))]
+		), arrFloatTy);
+		var pePass = new PipelineExpandPass(200);
+		var peOut = pePass.expandExpr(mapCall, emptySymtab);
+		var subMetaOk = false;
+		function inspectAdd(e:IrExpr):Void {
+			switch (e.kind) {
+				case EBinOp(BOAdd, l, r):
+					subMetaOk = (l != r)
+						&& l.floatRole == FRValue && l.useMode == UMRead
+						&& r.floatRole == FRAccumulator && r.useMode == UMReadWrite;
+				case _:
+					ExprNorm.iterChildren(e, inspectAdd);
+			}
+		}
+		inspectAdd(peOut);
+		assert(pePass.expandedCount == 1 && subMetaOk, "PipelineExpandPass substituteLocal creates distinct IrExpr nodes preserving floatRole and useMode");
+	}
+
+	static function testPassSemanticsRegressions():Void {
+		// 1. TopLevelQualPass: EVar initializer must shadow v.name so `var x = TopMod.x;` does not strip to `var x = x;`.
+		var topXField:IrField = {
+			name: "x",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TInt(32),
+			init: mkExpr(EConst(ICInt(10)), TInt(32)),
+			kind: IFKVar(true, true),
+			declOrder: 0,
+			span: span(1)
+		};
+		var localX = mkVar(301, "x", TInt(32), false);
+		var qualTopX = mkExpr(EField(mkExpr(ETypeExpr("sample.TopMod"), TClass("sample.TopMod", [])), "x", true), TInt(32));
+		var qualTopXAfter = mkExpr(EField(mkExpr(ETypeExpr("sample.TopMod"), TClass("sample.TopMod", [])), "x", true), TInt(32));
+		var initMethod:IrField = {
+			name: "testShadow",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([], TInt(32)),
+			init: null,
+			kind: IFKMethod({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([
+					mkExpr(EVar(localX, qualTopX), TVoid),
+					mkExpr(EReturn(qualTopXAfter), TVoid)
+				]), TVoid),
+				span: span(1)
+			}),
+			declOrder: 1,
+			span: span(1)
+		};
+		var topCls:IrClassDecl = {
+			typeId: 901,
+			fullName: "sample.TopMod",
+			pack: ["sample"],
+			name: "TopMod",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRTopLevel,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [topXField, initMethod],
+			declOrder: 0,
+			span: span(1)
+		};
+		var topProg = mkProgramWithClass(topCls);
+		TopLevelQualPass.run(new IrView(topProg), new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]}));
+		var initKeptQualified = false;
+		var afterKeptQualified = false;
+		switch (initMethod.kind) {
+			case IFKMethod(f):
+				switch (f.body.kind) {
+					case EBlock(stmts) if (stmts.length == 2):
+						switch (stmts[0].kind) {
+							case EVar(_, initExpr) if (initExpr != null):
+								initKeptQualified = switch (initExpr.kind) {
+									case EField(_, "x", true): true;
+									case _: false;
+								};
+							case _:
+						}
+						switch (stmts[1].kind) {
+							case EReturn(retExpr) if (retExpr != null):
+								afterKeptQualified = switch (retExpr.kind) {
+									case EField(_, "x", true): true;
+									case _: false;
+								};
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		assert(initKeptQualified && afterKeptQualified, "TopLevelQualPass shadows EVar name inside its own initializer and following statements");
+
+		// 2. EnumSwitchNormPass: findCtorIndex returns the explicit en.ctors[i].index tag.
+		var sparseEnum:IrEnumDecl = {
+			typeId: 902,
+			fullName: "sample.Sparse",
+			pack: ["sample"],
+			name: "Sparse",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RREnum,
+			capFlags: CapFlags.NONE,
+			typeParams: [],
+			ctors: [
+				{name: "Alpha", index: 3, args: [], ty: TEnum("sample.Sparse", []), declOrder: 0, span: span(1)},
+				{name: "Beta", index: 9, args: [], ty: TEnum("sample.Sparse", []), declOrder: 1, span: span(1)}
+			],
+			declOrder: 0,
+			span: span(1)
+		};
+		var enumSubj = mkVar(302, "s", TEnum("sample.Sparse", []), false);
+		var enumFn:IrField = {
+			name: "eval",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([{name: "s", ty: TEnum("sample.Sparse", []), isOptional: false}], TInt(32)),
+			init: null,
+			kind: IFKMethod({
+				args: [enumSubj],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(ESwitch(
+					mkExpr(ELocal(enumSubj), TEnum("sample.Sparse", [])),
+					[
+						{values: [mkExpr(EConst(ICString("Alpha")), TString)], body: mkExpr(EConst(ICInt(10)), TInt(32)), span: span(1)},
+						{values: [mkExpr(EConst(ICString("Beta")), TString)], body: mkExpr(EConst(ICInt(20)), TInt(32)), span: span(1)}
+					],
+					null,
+					true
+				), TInt(32))), TVoid),
+				span: span(1)
+			}),
+			declOrder: 0,
+			span: span(1)
+		};
+		var enumCls:IrClassDecl = {
+			typeId: 903,
+			fullName: "sample.EnumHost",
+			pack: ["sample"],
+			name: "EnumHost",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [enumFn],
+			declOrder: 1,
+			span: span(1)
+		};
+		var enumMod:IrModule = {
+			name: "sample.EnumHost",
+			fileIdx: 0,
+			filePath: "src/sample/EnumHost.hx",
+			imports: [],
+			decls: [IDEnum(sparseEnum), IDClass(enumCls)],
+			dataTables: [],
+			span: span(1)
+		};
+		var enumProg:IrProgram = {formatVersion: 1, modules: [enumMod], mainModule: "sample.EnumHost", mainType: "sample.EnumHost"};
+		EnumSwitchNormPass.run(new IrView(enumProg), new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]}));
+		var gotAlphaIdx = -1;
+		var gotBetaIdx = -1;
+		switch (enumFn.kind) {
+			case IFKMethod(f):
+				switch (f.body.kind) {
+					case EReturn(swExpr) if (swExpr != null):
+						switch (swExpr.kind) {
+							case ESwitch(_, cases, _, _) if (cases.length == 2):
+								switch (cases[0].values[0].kind) {
+									case EEnumIndex(ie):
+										switch (ie.kind) { case EConst(ICInt(n)): gotAlphaIdx = n; case _: }
+									case _:
+								}
+								switch (cases[1].values[0].kind) {
+									case EEnumIndex(ie):
+										switch (ie.kind) { case EConst(ICInt(n)): gotBetaIdx = n; case _: }
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		assert(gotAlphaIdx == 3 && gotBetaIdx == 9, "EnumSwitchNormPass uses ctor.index rather than loop index");
+
+		// 3. PipelineExpandPass: mkMethodCall records argument types in callee TFn(argTys, retTy).
+		var intArrTy = TClass("Array", [TInt(32)]);
+		var sortArr = mkVar(303, "nums", intArrTy, false);
+		var pA = mkVar(304, "a", TInt(32), false);
+		var pB = mkVar(305, "b", TInt(32), false);
+		var sortCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(sortArr), intArrTy), "sortBy", false), TFn([], intArrTy)),
+			[mkExpr(EFunction({
+				args: [pA, pB],
+				retTy: TInt(32),
+				body: mkExpr(EReturn(mkExpr(EBinOp(BOSub, mkExpr(ELocal(pA), TInt(32)), mkExpr(ELocal(pB), TInt(32))), TInt(32))), TVoid),
+				span: span(1)
+			}), TFn([{name: "a", ty: TInt(32), isOptional: false}, {name: "b", ty: TInt(32), isOptional: false}], TInt(32)))]
+		), intArrTy);
+		var pePass = new PipelineExpandPass(350);
+		var peEmptySymtab = new IrView(topProg).symtab;
+		var peExpanded = pePass.expandExpr(sortCall, peEmptySymtab);
+		var pushFnTyOk = false;
+		function checkPushFnTy(e:IrExpr):Void {
+			if (e == null || pushFnTyOk) return;
+			switch (e.kind) {
+				case ECall(callee, args) if (args.length == 1):
+					switch (callee.kind) {
+						case EField(_, "push", false):
+							switch (callee.ty) {
+								case TFn(fnArgs, _) if (fnArgs.length == 1 && fnArgs[0].ty.match(TInt(32))):
+									pushFnTyOk = true;
+								case _:
+							}
+						case _:
+					}
+				case _:
+			}
+			ExprNorm.iterChildren(e, checkPushFnTy);
+		}
+		checkPushFnTy(peExpanded);
+		assert(pushFnTyOk, "PipelineExpandPass mkMethodCall builds TFn parameter list from args");
+
+		// 4. ResultPropagatePass: method callee spills receiver only, and value-type struct assign targets are not spilled.
+		var resIntTy = TEnum("std.Result", [TInt(32), TString]);
+		var objTy = TClass("sample.Obj", []);
+		var anonStructTy = TAnon(999, [{name: "x", ty: TInt(32), isOptional: false, isFinal: false}]);
+		var nextTryId = 310;
+		var fallibleCall = function():IrExpr {
+			var tVar = mkVar(nextTryId++, "__try", resIntTy, false);
+			return mkExpr(EBlock([
+				mkExpr(EVar(tVar, mkExpr(EConst(ICNull), resIntTy)), TVoid),
+				mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+					mkExpr(EIf(
+						mkExpr(EConst(ICBool(false)), TBool),
+						mkExpr(EReturn(mkExpr(ELocal(tVar), resIntTy)), TVoid),
+						mkExpr(EConst(ICInt(1)), TInt(32))
+					), TInt(32))
+				), TInt(32))
+			]), TInt(32));
+		};
+		var recvCall = mkExpr(ECall(mkExpr(ELocal(mkVar(320, "getObj", TFn([], objTy))), TFn([], objTy)), []), objTy);
+		var methodCallExpr = mkExpr(ECall(
+			mkExpr(EField(recvCall, "doThing", false), TFn([{name: "v", ty: TInt(32), isOptional: false}], TVoid)),
+			[fallibleCall()]
+		), TVoid);
+		var structAssignExpr = mkExpr(EBinOp(BOAssign,
+			mkExpr(EField(mkExpr(ECall(mkExpr(ELocal(mkVar(321, "getStruct", TFn([], anonStructTy))), TFn([], anonStructTy)), []), anonStructTy), "x", false), TInt(32)),
+			fallibleCall()
+		), TInt(32));
+		var objAssignExpr = mkExpr(EBinOp(BOAssign,
+			mkExpr(EField(mkExpr(ECall(mkExpr(ELocal(mkVar(322, "getObj2", TFn([], objTy))), TFn([], objTy)), []), objTy), "x", false), TInt(32)),
+			fallibleCall()
+		), TInt(32));
+		var rpMethod:IrField = {
+			name: "runSpills",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([], resIntTy),
+			init: null,
+			kind: IFKMethod({
+				args: [],
+				retTy: resIntTy,
+				body: mkExpr(EBlock([methodCallExpr, structAssignExpr, objAssignExpr]), TVoid),
+				span: span(1),
+				resultEscape: REValueResult
+			}),
+			declOrder: 0,
+			span: span(1)
+		};
+		var rpCls:IrClassDecl = {
+			typeId: 904,
+			fullName: "sample.RpHost",
+			pack: ["sample"],
+			name: "RpHost",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [rpMethod],
+			declOrder: 0,
+			span: span(1)
+		};
+		var rpProg = mkProgramWithClass(rpCls);
+		ResultPropagatePass.run(new IrView(rpProg), new CompileContext({targetName: "rust", outDir: "out", sourceRoots: ["src"]}));
+		var calleeKeptFieldWithSpilledRecv = false;
+		var structSubjPreserved = false;
+		var objSubjSpilled = false;
+		function inspectRp(e:IrExpr):Void {
+			if (e == null) return;
+			switch (e.kind) {
+				case ECall(callee, _):
+					switch (callee.kind) {
+						case EField(recv, "doThing", false):
+							calleeKeptFieldWithSpilledRecv = switch (recv.kind) {
+								case ELocal(v): v.name == "__boring_try_tmp";
+								case _: false;
+							};
+						case _:
+					}
+				case EBinOp(BOAssign, lhs, _):
+					switch (lhs.kind) {
+						case EField(subj, "x", false):
+							if (subj.ty.match(TAnon(_, _))) {
+								structSubjPreserved = switch (subj.kind) {
+									case ECall(_, _): true;
+									case _: false;
+								};
+							} else if (subj.ty.match(TClass("sample.Obj", []))) {
+								objSubjSpilled = switch (subj.kind) {
+									case ELocal(v): v.name == "__boring_try_tmp";
+									case _: false;
+								};
+							}
+						case _:
+					}
+				case _:
+			}
+			ExprNorm.iterChildren(e, inspectRp);
+		}
+		switch (rpMethod.kind) {
+			case IFKMethod(f): inspectRp(f.body);
+			case _:
+		}
+		assert(calleeKeptFieldWithSpilledRecv, "ResultPropagatePass spills instance method receiver without detaching EField callee");
+		assert(structSubjPreserved, "ResultPropagatePass does not spill value-type struct assignment target");
+		assert(objSubjSpilled, "ResultPropagatePass spills reference-type object assignment target");
 	}
 }

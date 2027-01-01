@@ -832,7 +832,7 @@ class KotlinCompiler {
 				bbKt.push("fun Long.toI32Checked(): " + resFqn + "<Int, String> = if (this >= Int.MIN_VALUE.toLong() && this <= Int.MAX_VALUE.toLong()) " + resFqn + ".Ok(this.toInt()) else " + resFqn + ".Err(\"overflow\")");
 				if (!hasRootArithErr) {
 					bbKt.push("fun Long.checkedAdd(other: Long): " + resFqn + "<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
-					bbKt.push("fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
+					bbKt.push("fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L) || (this == -1L && other == Long.MIN_VALUE))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
 				}
 				for (brLine in buildByteReaderKt(resFqn)) bbKt.push(brLine);
 				bbKt.push("fun Int.toI32Checked(): " + resFqn + "<Int, String> = " + resFqn + ".Ok(this)");
@@ -849,10 +849,10 @@ class KotlinCompiler {
 				var arithExt:Array<String> = [HEADER, "", "import beep.builtins.*", ""];
 				for (al in buildIntCheckedArithKt(resFqn)) arithExt.push(al);
 				arithExt.push("fun Long.checkedAdd(other: Long): " + resFqn + "<Long, ArithErr> { val r = this + other; return if (((this xor r) and (other xor r)) < 0L) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
-				arithExt.push("fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
-				arithExt.push("fun Decimal128.checkedAdd(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = plus(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
-				arithExt.push("fun Decimal128.checkedSub(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = minus(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
-				arithExt.push("fun Decimal128.checkedMul(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = times(o); return if (r.value.stripTrailingZeros().precision() <= 34) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
+				arithExt.push("fun Long.checkedMul(other: Long): " + resFqn + "<Long, ArithErr> { val r = this * other; return if (this != 0L && (r / this != other || (this == Long.MIN_VALUE && other == -1L) || (this == -1L && other == Long.MIN_VALUE))) " + resFqn + ".Err(ArithErr.Overflow) else " + resFqn + ".Ok(r) }");
+				arithExt.push("fun Decimal128.checkedAdd(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = plus(o); val norm = r.value.stripTrailingZeros(); val exp = norm.precision() - norm.scale() - 1; return if (norm.precision() <= 34 && (norm.signum() == 0 || exp in -6143..6144)) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
+				arithExt.push("fun Decimal128.checkedSub(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = minus(o); val norm = r.value.stripTrailingZeros(); val exp = norm.precision() - norm.scale() - 1; return if (norm.precision() <= 34 && (norm.signum() == 0 || exp in -6143..6144)) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
+				arithExt.push("fun Decimal128.checkedMul(o: Decimal128): " + resFqn + "<Decimal128, ArithErr> { val r = times(o); val norm = r.value.stripTrailingZeros(); val exp = norm.precision() - norm.scale() - 1; return if (norm.precision() <= 34 && (norm.signum() == 0 || exp in -6143..6144)) " + resFqn + ".Ok(r) else " + resFqn + ".Err(ArithErr.Overflow) }");
 				sink.write("BeepArithExt.kt", arithExt.join("\n") + "\n");
 			}
 			if (hasRootOption) {

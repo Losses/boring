@@ -4922,5 +4922,114 @@ class BrbrTsTests {
 			assert(beepTs.indexOf("throw new RangeError(\"Int64Ops.from:") >= 0, "Int64Ops.from rejects out-of-range");
 			assert(beepTs.indexOf("throw new TypeError(\"Int64Ops.from:") >= 0, "Int64Ops.from rejects non-numeric");
 		}
+
+		// Lvalue caching: TENonNullAssert and TENullishCoalesce unwrap in cacheLvalueOnce,
+		// and statement-position Float32 BOAssignOp / UOIncrement / UODecrement hoist temporaries once.
+		brbr.targets.ts.lower.TsLowerExpr.setBeepFloatRoleMode(true);
+		var f32 = TFloat(FRValue);
+		var arrF32 = TClass("Array", [f32]);
+		var getArrV = mkVar(9910, "getArr", TFn([], arrF32), false);
+		var getIdxV = mkVar(9911, "getIdx", TFn([], i32), false);
+		var arrExpr = mkExpr(EArray(
+			mkExpr(ECall(mkExpr(ELocal(getArrV), TFn([], arrF32)), []), arrF32),
+			mkExpr(ECall(mkExpr(ELocal(getIdxV), TFn([], i32)), []), i32)
+		), f32);
+		var lvFn = mkStaticMethod(
+			"f32LvOps",
+			[getArrV, getIdxV],
+			TVoid,
+			mkExpr(EBlock([
+				mkExpr(EBinOp(BOAssignOp(BOAdd), arrExpr, mkExpr(EConst(ICFloat("1.5")), f32)), f32),
+				mkExpr(EUnOp(UOIncrement, true, arrExpr), f32),
+				mkExpr(EUnOp(UODecrement, false, arrExpr), f32)
+			]), TVoid)
+		);
+		var lvCls:IrClassDecl = {
+			typeId: 991,
+			fullName: "demo.F32Lv",
+			pack: ["demo"],
+			name: "F32Lv",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [lvFn],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var lvOut = emitProgram(mkBaseProgram("demo.F32Lv", [mkExternClass(9901, "Array", ["T"]), IDClass(lvCls)]));
+		brbr.targets.ts.lower.TsLowerExpr.setBeepFloatRoleMode(false);
+		assert(lvOut.res.ok, "f32 lvalue pipeline succeeds: " + lvOut.res.failureReason);
+		var lvTs = lvOut.sink.get("demo/F32Lv.ts");
+		assert(lvTs != null, "emits demo/F32Lv.ts");
+		if (lvTs != null) {
+			var getArrCalls = lvTs.split("getArr()").length - 1;
+			var getIdxCalls = lvTs.split("getIdx()").length - 1;
+			assert(getArrCalls == 3, "statement Float32 +=, ++, -- evaluate getArr() once each (3 total), got " + getArrCalls + " in:\n" + lvTs);
+			assert(getIdxCalls == 3, "statement Float32 +=, ++, -- evaluate getIdx() once each (3 total), got " + getIdxCalls + " in:\n" + lvTs);
+		}
+		var tsF32 = brbr.tast.CoreAst.floatType(32, FRValue);
+		var nnBase = brbr.tast.CoreAst.mkExpr(ECall(TCTFreeFunc("getArr", null), []), TTyExt(brbr.targets.ts.ast.TsExt.TsTyExt.TTUnknown), span(0, 1));
+		var nnIdx = brbr.tast.CoreAst.mkExpr(ECall(TCTFreeFunc("getIdx", null), []), TTyScalar(TSInt32), span(0, 1));
+		var nnRaw = brbr.tast.CoreAst.mkExpr(
+			EExt(brbr.targets.ts.ast.TsExt.TsExprExt.TENonNullAssert(brbr.tast.CoreAst.mkExpr(EIndex(nnBase, nnIdx), TTyNullable(tsF32), span(0, 1)))),
+			tsF32,
+			span(0, 1)
+		);
+		var nnPre = [];
+		var nnCached = brbr.targets.ts.lower.TsLowerExpr.cacheLvalueOnce(nnRaw, nnPre, span(0, 1));
+		assert(nnPre.length == 2, "cacheLvalueOnce hoists base+idx through TENonNullAssert, got " + nnPre.length);
+		assert(switch (nnCached.kind) { case EExt(brbr.targets.ts.ast.TsExt.TsExprExt.TENonNullAssert({kind: EIndex({kind: EIdent(_)}, {kind: EIdent(_)})})): true; case _: false; }, "cacheLvalueOnce re-wraps TENonNullAssert around cached EIndex");
+
+		var ncRaw = brbr.tast.CoreAst.mkExpr(
+			EExt(brbr.targets.ts.ast.TsExt.TsExprExt.TENullishCoalesce(
+				brbr.tast.CoreAst.mkExpr(EIndex(nnBase, nnIdx), TTyNullable(tsF32), span(0, 1)),
+				brbr.tast.CoreAst.mkExpr(ELit(TLFloat("0", 32)), tsF32, span(0, 1))
+			)),
+			tsF32,
+			span(0, 1)
+		);
+		var ncPre = [];
+		var ncCached = brbr.targets.ts.lower.TsLowerExpr.cacheLvalueOnce(ncRaw, ncPre, span(0, 1));
+		assert(ncPre.length == 2, "cacheLvalueOnce hoists base+idx through TENullishCoalesce, got " + ncPre.length);
+		assert(switch (ncCached.kind) { case EExt(brbr.targets.ts.ast.TsExt.TsExprExt.TENullishCoalesce({kind: EIndex({kind: EIdent(_)}, {kind: EIdent(_)})}, _)): true; case _: false; }, "cacheLvalueOnce re-wraps TENullishCoalesce around cached EIndex");
+
+		var i32Ir = bir.IrType.TInt(32);
+		var arrIr = bir.IrType.TClass("Array", [i32Ir]);
+		var mkCompElem = function():bir.IrExpr {
+			var iterV:bir.IrVar = {id: 9001, name: "i", ty: i32Ir, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: span(0, 1)};
+			return {
+				kind: ERangeFor(
+					iterV,
+					{kind: EConst(ICInt(0)), ty: i32Ir, floatRole: FRNone, useMode: UMRead, span: span(0, 1)},
+					{kind: EConst(ICInt(3)), ty: i32Ir, floatRole: FRNone, useMode: UMRead, span: span(0, 1)},
+					{kind: ELocal(iterV), ty: i32Ir, floatRole: FRNone, useMode: UMRead, span: span(0, 1)}
+				),
+				ty: i32Ir,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: span(0, 1)
+			};
+		};
+		var compLowerExpr = function(e:bir.IrExpr) {
+			return switch (e.kind) {
+				case ERangeFor(v, _, _, _):
+					brbr.tast.CoreAst.mkExpr(EBlockExpr([SForRange(v.name, brbr.tast.CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), span(0, 1)), brbr.tast.CoreAst.mkExpr(ELit(TLInt("3", 32, true)), TTyScalar(TSInt32), span(0, 1)), false, [SExpr(brbr.tast.CoreAst.mkExpr(EIdent(v.name), TTyScalar(TSInt32), span(0, 1)), span(0, 1))], span(0, 1))], null), TTyScalar(TSInt32), span(0, 1));
+				case _:
+					brbr.tast.CoreAst.mkExpr(ELit(TLInt("0", 32, true)), TTyScalar(TSInt32), span(0, 1));
+			};
+		};
+		var compLowerType = function(t:bir.IrType) return brbr.tast.CoreAst.arrayType(TTyScalar(TSInt32), false);
+		var c1 = brbr.targets.ts.lower.TsLowerExpr.lowerArrayDecl([mkCompElem()], arrIr, span(0, 1), compLowerExpr, compLowerType);
+		var c2 = brbr.targets.ts.lower.TsLowerExpr.lowerArrayDecl([mkCompElem()], arrIr, span(0, 1), compLowerExpr, compLowerType);
+		var c1Text = brbr.targets.ts.ast.TsPrinterExpr.printExpr(c1);
+		var c2Text = brbr.targets.ts.ast.TsPrinterExpr.printExpr(c2);
+		assert(c1Text != c2Text && c1Text.indexOf("__comp_") >= 0 && c2Text.indexOf("__comp_") >= 0, "lowerArrayDecl emits distinct __comp_ accumulator names: " + c1Text + " vs " + c2Text);
 	}
 }

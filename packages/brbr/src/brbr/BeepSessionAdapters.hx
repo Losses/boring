@@ -907,7 +907,7 @@ class BeepSessionAdapters {
 		case ASKResult(_, errK): "{ ok: false, error: " + tsDefaultOf(errK) + " }";
 		case ASKRecord(_, _, _, fields): "{ " + [for (f in fields) f.name + ": " + tsDefaultOf(f.kind)].join(", ") + " }";
 		case ASKEnum(_, _, _, ctors):
-			if (ctors.length == 0) "{ tag: \"\" }" else { var c = ctors[0]; if (c.args.length == 0) "{ tag: \"" + c.name + "\" }" else "{ " + ["tag: \"" + c.name + "\""].concat([for (ai in 0...c.args.length) "v" + ai + ": " + tsDefaultOf(c.args[ai].kind)]).join(", ") + " }"; }
+			if (ctors.length == 0) "{ tag: \"\" }" else { var c = ctors[0]; if (c.args.length == 0) "{ tag: \"" + c.name + "\" }" else "{ " + ["tag: \"" + c.name + "\""].concat([for (ai in 0...c.args.length) (c.args[ai].name != "" ? c.args[ai].name : ("v" + ai)) + ": " + tsDefaultOf(c.args[ai].kind)]).join(", ") + " }"; }
 		case _: "undefined";
 	};
 

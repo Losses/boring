@@ -1777,5 +1777,9 @@ class DartBackendTests {
 			assert(contains(emitted, "flag ?? false"), "nullable arg for optional non-null param with default uses ??, got:\n" + emitted);
 			assert(!contains(emitted, "flag!"), "nullable arg for optional non-null param with default does not emit !, got:\n" + emitted);
 		}
+		assert(!contains(DartRuntime.SOURCE, "toStringAsFixed(6)"), "DartRuntime.formatFloat does not round via toStringAsFixed(6)");
+		assert(contains(DartRuntime.SOURCE, "var s = v.toString();") && contains(DartRuntime.SOURCE, "if (s.endsWith('.0'))"), "DartRuntime.formatFloat uses shortest round-trip v.toString() and strips .0");
+		assert(!contains(DartRuntime.SOURCE, "final zwj = prev == 0x200D || cp == 0x200D;"), "DartRuntime.Graphemes does not unconditionally suppress breaks around ZWJ");
+		assert(contains(DartRuntime.SOURCE, "_isExtendedPictographic(") && contains(DartRuntime.SOURCE, "emojiZwj = epState == 2 && _isExtendedPictographic(cp);"), "DartRuntime.Graphemes implements GB9 + GB11 ZWJ sequence tracking");
 	}
 }

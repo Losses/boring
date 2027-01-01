@@ -52,11 +52,18 @@ class DefaultArgPass {
 	public final entries:Array<DefaultArgEntry>;
 	public final nameCounts:Array<NameCountEntry>;
 	public var expandedCount:Int;
+	var nextVarId:Int;
 
 	public function new() {
 		this.entries = [];
 		this.nameCounts = [];
 		this.expandedCount = 0;
+		this.nextVarId = 0;
+	}
+
+	function allocVarId():Int {
+		nextVarId = nextVarId + 1;
+		return nextVarId;
 	}
 
 	public static var lastPass:Null<DefaultArgPass> = null;
@@ -232,6 +239,10 @@ class DefaultArgPass {
 	}
 
 	public function expandProgramReturning(program:IrProgram, symtab:IrSymtab):IrProgram {
+		var progMax = scanMaxVarIdInProgram(program);
+		if (progMax > nextVarId) {
+			nextVarId = progMax;
+		}
 		var mi = 0;
 		while (mi < program.modules.length) {
 			var di = 0;
@@ -305,8 +316,15 @@ class DefaultArgPass {
 				}
 				collectAssignedLocalIds(lhs, out);
 				collectAssignedLocalIds(rhs, out);
-			case EFunction(_):
-				return;
+			case EFunction(fn):
+				for (a in fn.args) {
+					if (a.defaultExpr != null) {
+						collectAssignedLocalIds(a.defaultExpr, out);
+					}
+				}
+				if (fn.body != null) {
+					collectAssignedLocalIds(fn.body, out);
+				}
 			case _:
 				ExprNorm.mapChildren(e, function(child) {
 					collectAssignedLocalIds(child, out);
@@ -315,18 +333,183 @@ class DefaultArgPass {
 		}
 	}
 
-	static function cloneIrExpr(e:IrExpr):IrExpr {
-		var mapped = ExprNorm.mapChildren(e, cloneIrExpr);
+	static function scanMaxVarIdInExpr(e:IrExpr, maxId:Int):Int {
+		if (e == null) return maxId;
+		switch (e.kind) {
+			case ELocal(v):
+				if (v != null && v.id > maxId) maxId = v.id;
+			case EVar(v, init):
+				if (v != null && v.id > maxId) maxId = v.id;
+				maxId = scanMaxVarIdInExpr(init, maxId);
+			case ERangeFor(v, startExpr, endExpr, body):
+				if (v != null && v.id > maxId) maxId = v.id;
+				maxId = scanMaxVarIdInExpr(startExpr, maxId);
+				maxId = scanMaxVarIdInExpr(endExpr, maxId);
+				maxId = scanMaxVarIdInExpr(body, maxId);
+			case ETry(body, catches):
+				maxId = scanMaxVarIdInExpr(body, maxId);
+				for (ct in catches) {
+					if (ct.local != null && ct.local.id > maxId) maxId = ct.local.id;
+					maxId = scanMaxVarIdInExpr(ct.body, maxId);
+				}
+			case EFunction(fn):
+				for (a in fn.args) {
+					if (a != null && a.id > maxId) maxId = a.id;
+					if (a.defaultExpr != null) maxId = scanMaxVarIdInExpr(a.defaultExpr, maxId);
+				}
+				if (fn.body != null) maxId = scanMaxVarIdInExpr(fn.body, maxId);
+			case _:
+				ExprNorm.iterChildren(e, function(child) {
+					maxId = scanMaxVarIdInExpr(child, maxId);
+				});
+		}
+		return maxId;
+	}
+
+	static function scanMaxVarIdInField(field:IrField, maxId:Int):Int {
+		if (field.init != null) {
+			maxId = scanMaxVarIdInExpr(field.init, maxId);
+		}
+		switch (field.kind) {
+			case IFKVar(_, _):
+			case IFKMethod(func):
+				for (a in func.args) {
+					if (a != null && a.id > maxId) maxId = a.id;
+					if (a.defaultExpr != null) maxId = scanMaxVarIdInExpr(a.defaultExpr, maxId);
+				}
+				if (func.body != null) {
+					maxId = scanMaxVarIdInExpr(func.body, maxId);
+				}
+		}
+		return maxId;
+	}
+
+	static function scanMaxVarIdInProgram(program:IrProgram):Int {
+		var maxId = 0;
+		for (mod in program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(d) | IDInterface(d):
+						if (d.ctor != null) maxId = scanMaxVarIdInField(d.ctor, maxId);
+						for (f in d.fields) maxId = scanMaxVarIdInField(f, maxId);
+						for (f in d.statics) maxId = scanMaxVarIdInField(f, maxId);
+					case IDAbstract(d):
+						for (f in d.fields) maxId = scanMaxVarIdInField(f, maxId);
+						for (f in d.statics) maxId = scanMaxVarIdInField(f, maxId);
+					case IDEnum(_) | IDTypedef(_):
+				}
+			}
+		}
+		return maxId;
+	}
+
+	static function cloneVarWithId(v:bir.IrAst.IrVar, newId:Int):bir.IrAst.IrVar {
 		return {
-			kind: mapped.kind,
-			ty: mapped.ty,
-			span: mapped.span,
-			floatRole: mapped.floatRole,
-			useMode: mapped.useMode
+			id: newId,
+			name: v.name,
+			ty: v.ty,
+			isMutable: v.isMutable,
+			isInout: v.isInout,
+			isCaptured: v.isCaptured,
+			floatRole: v.floatRole,
+			useMode: v.useMode,
+			span: v.span,
+			isOptional: v.isOptional,
+			defaultExpr: v.defaultExpr,
+			ownership: v.ownership,
+			nonEscapingMut: v.nonEscapingMut
 		};
 	}
 
+	static function cloneIrExprFresh(e:IrExpr, allocId:Void->Int):IrExpr {
+		var remap:Array<{oldId:Int, newVar:bir.IrAst.IrVar}> = [];
+		function findRemap(oldId:Int):Null<bir.IrAst.IrVar> {
+			var i = remap.length - 1;
+			while (i >= 0) {
+				if (remap[i].oldId == oldId) return remap[i].newVar;
+				i = i - 1;
+			}
+			return null;
+		}
+		function clone(node:IrExpr):IrExpr {
+			if (node == null) return node;
+			return switch (node.kind) {
+				case ELocal(v):
+					var mappedVar = findRemap(v.id);
+					ExprNorm.cloneExpr(node, ELocal(mappedVar != null ? mappedVar : v));
+				case EVar(v, init):
+					var init2 = init != null ? clone(init) : null;
+					var freshV = cloneVarWithId(v, allocId());
+					remap.push({oldId: v.id, newVar: freshV});
+					ExprNorm.cloneExpr(node, EVar(freshV, init2));
+				case EBlock(stmts):
+					var savedLen = remap.length;
+					var out:Array<IrExpr> = [];
+					var i = 0;
+					while (i < stmts.length) {
+						out.push(clone(stmts[i]));
+						i = i + 1;
+					}
+					remap.resize(savedLen);
+					ExprNorm.cloneExpr(node, EBlock(out));
+				case EFunction(fn):
+					var savedLen = remap.length;
+					var newArgs:Array<bir.IrAst.IrVar> = [];
+					for (a in fn.args) {
+						var def2 = a.defaultExpr != null ? clone(a.defaultExpr) : null;
+						var freshA = cloneVarWithId(a, allocId());
+						freshA.defaultExpr = def2;
+						remap.push({oldId: a.id, newVar: freshA});
+						newArgs.push(freshA);
+					}
+					var body2 = fn.body != null ? clone(fn.body) : null;
+					remap.resize(savedLen);
+					ExprNorm.cloneExpr(node, EFunction({
+						args: newArgs,
+						retTy: fn.retTy,
+						body: body2,
+						resultEscape: fn.resultEscape,
+						flowFrame: fn.flowFrame,
+						deferStack: fn.deferStack,
+						span: fn.span
+					}));
+				case ERangeFor(idxVar, startExpr, endExpr, body):
+					var start2 = clone(startExpr);
+					var end2 = clone(endExpr);
+					var savedLen = remap.length;
+					var freshIdx = cloneVarWithId(idxVar, allocId());
+					remap.push({oldId: idxVar.id, newVar: freshIdx});
+					var body2 = clone(body);
+					remap.resize(savedLen);
+					ExprNorm.cloneExpr(node, ERangeFor(freshIdx, start2, end2, body2));
+				case ETry(body, catches):
+					var body2 = clone(body);
+					var newCatches:Array<bir.IrAst.IrCatch> = [];
+					for (ct in catches) {
+						var savedLen = remap.length;
+						var freshLocal = cloneVarWithId(ct.local, allocId());
+						remap.push({oldId: ct.local.id, newVar: freshLocal});
+						var cbody2 = clone(ct.body);
+						remap.resize(savedLen);
+						newCatches.push({
+							local: freshLocal,
+							body: cbody2,
+							span: ct.span
+						});
+					}
+					ExprNorm.cloneExpr(node, ETry(body2, newCatches));
+				case _:
+					ExprNorm.mapChildren(node, clone);
+			};
+		}
+		return clone(e);
+	}
+
 	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
+		var exprMax = scanMaxVarIdInExpr(e, 0);
+		if (exprMax > nextVarId) {
+			nextVarId = exprMax;
+		}
 		var localDefaults:Array<{varId:Int, defaults:Array<Null<IrExpr>>}> = [];
 		function findLocalDefaults(varId:Int):Null<Array<Null<IrExpr>>> {
 			var i = localDefaults.length - 1;
@@ -526,6 +709,18 @@ class DefaultArgPass {
 					localDefaults = saved.copy();
 					var body2:Null<IrExpr> = fn.body != null ? rewrite(fn.body) : null;
 					localDefaults = saved;
+					var assignedInFn:Array<Int> = [];
+					for (a in newArgs) {
+						if (a.defaultExpr != null) {
+							collectAssignedLocalIds(a.defaultExpr, assignedInFn);
+						}
+					}
+					if (body2 != null) {
+						collectAssignedLocalIds(body2, assignedInFn);
+					}
+					for (id in assignedInFn) {
+						removeLocalDefaults(id);
+					}
 					return ExprNorm.cloneExpr(node, EFunction({
 						args: newArgs,
 						retTy: fn.retTy,
@@ -556,7 +751,7 @@ class DefaultArgPass {
 						while (i < localDefs.length) {
 							var d = localDefs[i];
 							if (d == null) break;
-							filled.push(cloneIrExpr(d));
+							filled.push(cloneIrExprFresh(d, allocVarId));
 							added = true;
 							i = i + 1;
 						}
@@ -578,7 +773,7 @@ class DefaultArgPass {
 								break;
 							}
 							var pTy:Null<IrType> = (entry.paramTypes != null && i < entry.paramTypes.length) ? entry.paramTypes[i] : null;
-							filled.push(materializeDefault(d, mapped.span, pTy));
+							filled.push(materializeDefault(d, mapped.span, pTy, symtab));
 							added = true;
 							i = i + 1;
 						}
@@ -613,7 +808,7 @@ class DefaultArgPass {
 					case _: "";
 				};
 				if (ownerName.length > 0) {
-					findEntry(ownerName, fieldName);
+					findEntryInHierarchy(ownerName, fieldName, symtab);
 				} else {
 					null;
 				}
@@ -622,10 +817,60 @@ class DefaultArgPass {
 		};
 	}
 
-	static function materializeDefault(val:DefaultArgValue, span:IrSpan, ?paramTy:Null<IrType>):IrExpr {
+	function findEntryInHierarchy(ownerName:String, fieldName:String, symtab:IrSymtab):Null<DefaultArgEntry> {
+		var queue:Array<String> = [ownerName];
+		var visited:Map<String, Bool> = new Map();
+		while (queue.length > 0) {
+			var cur = queue.shift();
+			if (cur == null || visited.exists(cur)) {
+				continue;
+			}
+			visited.set(cur, true);
+			var hit = findEntry(cur, fieldName);
+			if (hit != null) {
+				return hit;
+			}
+			var cls = symtab.findClass(cur);
+			if (cls == null) {
+				continue;
+			}
+			if (cls.superClass != null) {
+				switch (IrQueries.follow(cls.superClass, symtab)) {
+					case TClass(superName, _) | TInterface(superName, _):
+						if (!visited.exists(superName)) {
+							queue.push(superName);
+						}
+					case _:
+				}
+			}
+			var ii = 0;
+			while (ii < cls.interfaces.length) {
+				switch (IrQueries.follow(cls.interfaces[ii], symtab)) {
+					case TClass(ifaceName, _) | TInterface(ifaceName, _):
+						if (!visited.exists(ifaceName)) {
+							queue.push(ifaceName);
+						}
+					case _:
+				}
+				ii = ii + 1;
+			}
+		}
+		return null;
+	}
+
+	static function materializeDefault(val:DefaultArgValue, span:IrSpan, ?paramTy:Null<IrType>, ?symtab:Null<IrSymtab>):IrExpr {
 		return switch (val) {
 			case DAVInt(v):
-				{kind: EConst(ICInt(v)), ty: TInt(32), span: span, floatRole: FRNone, useMode: UMRead};
+				var intTy:IrType = TInt(32);
+				if (paramTy != null) {
+					var followed = symtab != null ? IrQueries.follow(paramTy, symtab) : paramTy;
+					switch (followed) {
+						case TInt(_):
+							intTy = paramTy;
+						case _:
+					}
+				}
+				{kind: EConst(ICInt(v)), ty: intTy, span: span, floatRole: FRNone, useMode: UMRead};
 			case DAVFloat(s):
 				{kind: EConst(ICFloat(s)), ty: TFloat(FRValue), span: span, floatRole: FRValue, useMode: UMRead};
 			case DAVString(s):

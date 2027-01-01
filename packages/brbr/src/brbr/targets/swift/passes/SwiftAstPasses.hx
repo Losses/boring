@@ -9249,30 +9249,59 @@ class SwiftAstPasses {
 				} else if (isArr) {
 					var lenName = "__ex_len_" + id;
 					var tInt = TTyNamed("", "Int", []);
-					before.push(SLocal(lenName, null, TMLet, CoreAst.mkExpr(EField(tmpIdent, "count"), tInt, span), span));
-					var cond = CoreAst.mkExpr(
-						EBinary(TBGt, CoreAst.mkExpr(EField(tmpIdent, "count"), tInt, span), CoreAst.mkExpr(EIdent(lenName), tInt, span)),
+					var tmpCount = CoreAst.mkExpr(EField(tmpIdent, "count"), tInt, span);
+					var fieldCount = CoreAst.mkExpr(EField(inf.fieldExpr, "count"), tInt, span);
+					var lenIdent = CoreAst.mkExpr(EIdent(lenName), tInt, span);
+					before.push(SLocal(lenName, null, TMLet, tmpCount, span));
+					var idxIdent = CoreAst.mkExpr(EIdent("__ex_i_" + id), tInt, span);
+					var prefixRange = CoreAst.mkExpr(EIdent("0..<Swift.min(" + lenName + ", Swift.min(" + tmpName + ".count, " + inf.base + "." + inf.field + ".count))"), tInt, span);
+					var overwriteAssign = SAssign(
+						CoreAst.mkExpr(EIndex(inf.fieldExpr, idxIdent), tInt, span),
+						null,
+						CoreAst.mkExpr(EIndex(tmpIdent, idxIdent), tInt, span),
+						span
+					);
+					after.push(SForIter("__ex_i_" + id, prefixRange, [overwriteAssign], span));
+					var truncCond = CoreAst.mkExpr(
+						EBinary(TBBoolAnd,
+							CoreAst.mkExpr(EBinary(TBLt, tmpCount, lenIdent), TTyScalar(TSBool), span),
+							CoreAst.mkExpr(EBinary(TBLt, tmpCount, fieldCount), TTyScalar(TSBool), span)
+						),
 						TTyScalar(TSBool),
 						span
 					);
+					var truncRange = CoreAst.mkExpr(EIdent(tmpName + ".count..<Swift.min(" + inf.base + "." + inf.field + ".count, " + lenName + ")"), tInt, span);
+					var truncCall = CoreAst.mkExpr(ECall(TCTMethod(inf.fieldExpr, "removeSubrange"), [truncRange]), TTyScalar(TSUnit), span);
+					after.push(SIf(truncCond, [SExpr(truncCall, span)], null, span));
+					var appendCond = CoreAst.mkExpr(EBinary(TBGt, tmpCount, lenIdent), TTyScalar(TSBool), span);
 					var rangeExpr = CoreAst.mkExpr(EIdent(lenName + "..<" + tmpName + ".count"), tInt, span);
-					var idxIdent = CoreAst.mkExpr(EIdent("__ex_i_" + id), tInt, span);
 					var appendCall = CoreAst.mkExpr(
 						ECall(TCTMethod(inf.fieldExpr, "append"), [CoreAst.mkExpr(EIndex(tmpIdent, idxIdent), tInt, span)]),
 						TTyScalar(TSUnit),
 						span
 					);
-					after.push(SIf(cond, [SForIter("__ex_i_" + id, rangeExpr, [SExpr(appendCall, span)], span)], null, span));
+					after.push(SIf(appendCond, [SForIter("__ex_i_" + id, rangeExpr, [SExpr(appendCall, span)], span)], null, span));
 				} else if (isMap) {
 					var tAny = TTyNamed("", "Any", []);
+					var keysName = "__ex_keys_" + id;
+					var keysInit = CoreAst.mkExpr(ECall(TCTFreeFunc("Array", null), [CoreAst.mkExpr(EField(tmpIdent, "keys"), tAny, span)]), tAny, span);
+					before.push(SLocal(keysName, null, TMLet, keysInit, span));
 					var kIdent = CoreAst.mkExpr(EIdent("__ex_k_" + id), tAny, span);
 					var vIdent = CoreAst.mkExpr(EIdent("__ex_v_" + id), tAny, span);
-					var lookupExpr = CoreAst.mkExpr(EIndex(inf.fieldExpr, kIdent), TTyNullable(tAny), span);
-					var isNilCond = CoreAst.mkExpr(EBinary(TBEq, lookupExpr, CoreAst.mkExpr(ELit(TLNull), TTyNullable(tAny), span)), TTyScalar(TSBool), span);
+					var fieldLookup = CoreAst.mkExpr(EIndex(inf.fieldExpr, kIdent), TTyNullable(tAny), span);
 					after.push(SForIter(
 						"(__ex_k_" + id + ", __ex_v_" + id + ")",
 						tmpIdent,
-						[SIf(isNilCond, [SAssign(lookupExpr, null, vIdent, span)], null, span)],
+						[SAssign(fieldLookup, null, vIdent, span)],
+						span
+					));
+					var tmpLookup = CoreAst.mkExpr(EIndex(tmpIdent, kIdent), TTyNullable(tAny), span);
+					var isRemovedCond = CoreAst.mkExpr(EBinary(TBEq, tmpLookup, CoreAst.mkExpr(ELit(TLNull), TTyNullable(tAny), span)), TTyScalar(TSBool), span);
+					var removeCall = CoreAst.mkExpr(ECall(TCTMethod(inf.fieldExpr, "removeValue"), [CoreAst.mkExpr(EIdent("forKey: __ex_k_" + id), tAny, span)]), TTyScalar(TSUnit), span);
+					after.push(SForIter(
+						"__ex_k_" + id,
+						CoreAst.mkExpr(EIdent(keysName), tAny, span),
+						[SIf(isRemovedCond, [SExpr(removeCall, span)], null, span)],
 						span
 					));
 				} else {

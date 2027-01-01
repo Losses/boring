@@ -41,17 +41,33 @@ class SwiftLowerExpr {
 		return prefix + "_" + Std.string(id);
 	}
 
+	static function isSimpleLValueRecv(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_) | EQualifiedIdent(_, _): true;
+			case EField(inner, _): isSimpleLValueRecv(inner);
+			case _: false;
+		};
+	}
+
 	static function cacheLValue(
 		lowered:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		span:IrSpan
 	):{setup:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, target:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>} {
 		return switch (lowered.kind) {
 			case EIndex(recv, idx):
+				var setup:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+				var targetRecv = recv;
+				if (!isSimpleLValueRecv(recv)) {
+					var objName = freshTmp("__lv_obj");
+					targetRecv = CoreAst.mkExpr(EIdent(objName), recv.ty, recv.span);
+					setup.push(SLocal(objName, recv.ty, TMVar, recv, recv.span));
+				}
 				var idxName = freshTmp("__lv_idx");
 				var idxIdent = CoreAst.mkExpr(EIdent(idxName), idx.ty, idx.span);
+				setup.push(SLocal(idxName, idx.ty, TMLet, idx, idx.span));
 				{
-					setup: [SLocal(idxName, idx.ty, TMLet, idx, idx.span)],
-					target: CoreAst.mkExpr(EIndex(recv, idxIdent), lowered.ty, span)
+					setup: setup,
+					target: CoreAst.mkExpr(EIndex(targetRecv, idxIdent), lowered.ty, span)
 				};
 			case EField(recv, fieldName):
 				switch (recv.kind) {
@@ -384,7 +400,52 @@ class SwiftLowerExpr {
 					CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), sTy, span);
 				};
 				var lv = cacheLValue(lowered, span);
-				if (isPostfix) {
+				var isNonPureIndex = switch (lowered.kind) {
+					case EIndex(recv, _):
+						switch (recv.kind) {
+							case EIdent(_): false;
+							case _: true;
+						}
+					case _: false;
+				};
+				if (isNonPureIndex) {
+					var targetName = freshTmp("__lv_target");
+					var targetParam:TParam<SwiftTyExt> = {
+						name: targetName,
+						label: null,
+						ty: sTy,
+						isMutable: true,
+						isOptional: false,
+						isInout: true,
+						span: span
+					};
+					var targetIdent = CoreAst.mkExpr(EIdent(targetName), sTy, span);
+					var bodyStmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+					if (isPostfix) {
+						var prevName = freshTmp("__prev");
+						var prevIdent = CoreAst.mkExpr(EIdent(prevName), sTy, span);
+						bodyStmts.push(SLocal(prevName, sTy, TMLet, targetIdent, span));
+						bodyStmts.push(SAssign(targetIdent, binOp, one, span));
+						bodyStmts.push(SReturn(prevIdent, span));
+					} else {
+						bodyStmts.push(SAssign(targetIdent, binOp, one, span));
+						bodyStmts.push(SReturn(targetIdent, span));
+					}
+					var closure = lowerSwiftClosure(
+						[targetParam],
+						sTy,
+						false,
+						bodyStmts,
+						sTy,
+						span
+					);
+					var callExpr = CoreAst.mkExpr(
+						ECall(TCTClosure(closure), [CoreAst.mkExpr(EExt(SEInOut(lv.target)), sTy, span)]),
+						sTy,
+						span
+					);
+					lv.setup.length > 0 ? CoreAst.mkExpr(EBlockExpr(lv.setup, callExpr), sTy, span) : callExpr;
+				} else if (isPostfix) {
 					var prevName = freshTmp("__prev");
 					var prevIdent = CoreAst.mkExpr(EIdent(prevName), sTy, span);
 					var stmts = lv.setup.copy();
@@ -1304,11 +1365,11 @@ class SwiftLowerExpr {
 				case "push":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "append"), args), outTy, span);
 				case "pop":
-					var popCall = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "popLast"), []), CoreAst.nullableType(outTy), span);
-					switch (outTy) {
-						case TTyNullable(_): CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "popLast"), []), outTy, span);
-						case _: CoreAst.mkExpr(EExt(SEForceUnwrap(popCall)), outTy, span);
-					}
+					var popTy = switch (outTy) {
+						case TTyNullable(_): outTy;
+						case _: CoreAst.nullableType(outTy);
+					};
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "popLast"), []), popTy, span);
 				case "copy":
 					CoreAst.mkExpr(ECall(TCTFreeFunc("Array", null), [recvExpr]), outTy, span);
 				case "contains":

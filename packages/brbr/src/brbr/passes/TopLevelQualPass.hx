@@ -156,6 +156,20 @@ class TopLevelQualPass {
 								}
 							case _:
 						}
+					case EVar(v, init):
+						var init2 = init;
+						if (init != null) {
+							pushName(v.name);
+							init2 = rewrite(init);
+							popName(v.name);
+						}
+						return {
+							kind: EVar(v, init2),
+							ty: node.ty,
+							span: node.span,
+							floatRole: node.floatRole,
+							useMode: node.useMode
+						};
 					case EBlock(stmts):
 						var declared:Array<String> = [];
 						var out:Array<IrExpr> = [];

@@ -173,7 +173,7 @@ class CompileContext {
 					sourceRoots: sourceRoots,
 					requiresAnonStruct: false,
 					usesIifeTailReturn: false,
-					requiresFloatPrecisionCheck: false
+					requiresFloatPrecisionCheck: true
 				};
 			case "dart":
 				{

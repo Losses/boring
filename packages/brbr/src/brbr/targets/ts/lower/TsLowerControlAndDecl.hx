@@ -1163,17 +1163,33 @@ class TsLowerControlAndDecl {
 					case _: false;
 				};
 				if (isArith && mapped != null && (TsLowerExpr.isFloat32(lhs.ty, expr.floatRole) || TsLowerExpr.isFloat32(expr.ty, expr.floatRole))) {
-					var wrapped = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(mapped, lExpr, rExpr), lExpr.ty, expr.span), lExpr.ty, expr.span);
-					SAssign(lExpr, null, wrapped, expr.span);
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedLhs = TsLowerExpr.cacheLvalueOnce(lExpr, cachePre, expr.span);
+					var wrapped = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(mapped, cachedLhs, rExpr), cachedLhs.ty, expr.span), cachedLhs.ty, expr.span);
+					var assignStmt = SAssign(cachedLhs, null, wrapped, expr.span);
+					if (cachePre.length > 0) {
+						cachePre.push(assignStmt);
+						SBlock(cachePre, expr.span);
+					} else {
+						assignStmt;
+					}
 				} else {
 					SAssign(lExpr, mapped, rExpr, expr.span);
 				}
 			case EUnOp(UOIncrement, _, operand):
 				var opExpr = ctx.lowerExpr(operand);
 				if (TsLowerExpr.isFloat32(expr.ty, expr.floatRole) || TsLowerExpr.isFloat32(operand.ty, operand.floatRole)) {
-					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), opExpr.ty, expr.span);
-					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBAdd, opExpr, one), opExpr.ty, expr.span), opExpr.ty, expr.span);
-					SAssign(opExpr, null, next, expr.span);
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedOp = TsLowerExpr.cacheLvalueOnce(opExpr, cachePre, expr.span);
+					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), cachedOp.ty, expr.span);
+					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBAdd, cachedOp, one), cachedOp.ty, expr.span), cachedOp.ty, expr.span);
+					var assignStmt = SAssign(cachedOp, null, next, expr.span);
+					if (cachePre.length > 0) {
+						cachePre.push(assignStmt);
+						SBlock(cachePre, expr.span);
+					} else {
+						assignStmt;
+					}
 				} else if (isInt64Ty(operand.ty) || isInt64Ty(expr.ty) || (opExpr.ty != null && switch (opExpr.ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; })) {
 					SAssign(opExpr, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 64, true)), TTyScalar(TSInt64), expr.span), expr.span);
 				} else {
@@ -1182,9 +1198,17 @@ class TsLowerControlAndDecl {
 			case EUnOp(UODecrement, _, operand):
 				var opExpr = ctx.lowerExpr(operand);
 				if (TsLowerExpr.isFloat32(expr.ty, expr.floatRole) || TsLowerExpr.isFloat32(operand.ty, operand.floatRole)) {
-					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), opExpr.ty, expr.span);
-					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBSub, opExpr, one), opExpr.ty, expr.span), opExpr.ty, expr.span);
-					SAssign(opExpr, null, next, expr.span);
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedOp = TsLowerExpr.cacheLvalueOnce(opExpr, cachePre, expr.span);
+					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), cachedOp.ty, expr.span);
+					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBSub, cachedOp, one), cachedOp.ty, expr.span), cachedOp.ty, expr.span);
+					var assignStmt = SAssign(cachedOp, null, next, expr.span);
+					if (cachePre.length > 0) {
+						cachePre.push(assignStmt);
+						SBlock(cachePre, expr.span);
+					} else {
+						assignStmt;
+					}
 				} else if (isInt64Ty(operand.ty) || isInt64Ty(expr.ty) || (opExpr.ty != null && switch (opExpr.ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; })) {
 					SAssign(opExpr, TBSub, CoreAst.mkExpr(ELit(TLInt("1", 64, true)), TTyScalar(TSInt64), expr.span), expr.span);
 				} else {
@@ -1390,7 +1414,7 @@ class TsLowerControlAndDecl {
 				switch (elems[0].kind) {
 					case ERangeFor(iterVar, startExpr, endExpr, body):
 						var arrTy = ctx.lowerType(expr.ty);
-						var tmpName = "_comp";
+						var tmpName = "_comp_" + Std.string(loopLabelCounter); loopLabelCounter = loopLabelCounter + 1;
 						var arrIdent = CoreAst.mkExpr(EIdent(tmpName), arrTy, expr.span);
 						var loopBody = lowerRangeForCompBody(arrIdent, body, ctx);
 						var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, loopBody, elems[0].span);
@@ -1470,7 +1494,7 @@ class TsLowerControlAndDecl {
 					switch (elems[0].kind) {
 						case ERangeFor(iterVar, startExpr, endExpr, body):
 							var arrTy = ctx.lowerType(cur.ty);
-							var tmpName = "_comp";
+							var tmpName = "_comp_" + Std.string(loopLabelCounter); loopLabelCounter = loopLabelCounter + 1;
 							var arrIdent = CoreAst.mkExpr(EIdent(tmpName), arrTy, cur.span);
 							var loopBody = lowerRangeForCompBody(arrIdent, body, ctx);
 							var forLoop = SForRange(iterVar.name, ctx.lowerExpr(startExpr), ctx.lowerExpr(endExpr), false, loopBody, elems[0].span);

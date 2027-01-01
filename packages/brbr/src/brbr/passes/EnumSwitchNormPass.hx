@@ -101,7 +101,7 @@ class EnumSwitchNormPass {
 		var i = 0;
 		while (i < en.ctors.length) {
 			if (en.ctors[i].name == name) {
-				return i;
+				return en.ctors[i].index;
 			}
 			i = i + 1;
 		}

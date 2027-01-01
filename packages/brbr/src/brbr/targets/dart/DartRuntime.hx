@@ -268,14 +268,11 @@ String formatFloat(double? v) {
   if (v == double.infinity) return 'Infinity';
   if (v == double.negativeInfinity) return '-Infinity';
   if (v == 0.0) return '0';
-  final a = v.abs();
-  if (a >= 0.000001 && a < 1000000000000000000000.0) {
-    var s = v.toStringAsFixed(6);
-    while (s.contains('.') && s.endsWith('0')) s = s.substring(0, s.length - 1);
-    if (s.endsWith('.')) s = s.substring(0, s.length - 1);
-    return s;
+  var s = v.toString();
+  if (s.endsWith('.0')) {
+    s = s.substring(0, s.length - 2);
   }
-  var s = v.toString().replaceFirst('E', 'e');
+  s = s.replaceFirst('E', 'e');
   s = s.replaceFirst('.0e', 'e');
   return s;
 }
@@ -1426,6 +1423,28 @@ class Graphemes {
       cp == 0x20E3 ||
       (cp >= 0x1F3FB && cp <= 0x1F3FF);
 
+  static bool _isExtendedPictographic(int cp) {
+    return (cp >= 0x1F000 && cp <= 0x1FAFF) ||
+        (cp >= 0x2600 && cp <= 0x27BF) ||
+        (cp >= 0x2300 && cp <= 0x23FF) ||
+        (cp >= 0x2B00 && cp <= 0x2BFF) ||
+        (cp >= 0x2194 && cp <= 0x21AA) ||
+        (cp >= 0x25AA && cp <= 0x25FE) ||
+        cp == 0x00A9 ||
+        cp == 0x00AE ||
+        cp == 0x203C ||
+        cp == 0x2049 ||
+        cp == 0x2122 ||
+        cp == 0x2139 ||
+        cp == 0x24C2 ||
+        cp == 0x2934 ||
+        cp == 0x2935 ||
+        cp == 0x3030 ||
+        cp == 0x303D ||
+        cp == 0x3297 ||
+        cp == 0x3299;
+  }
+
   static List<int> boundaries(String s) {
     final out = <int>[0];
     if (s.isEmpty) return out;
@@ -1435,6 +1454,8 @@ class Graphemes {
     var riCount = 0;
     // 0 = none, 1 = consonant (+ extend*), 2 = consonant + linker (+ extend*)
     var indicState = 0;
+    // 0 = none, 1 = Extended_Pictographic (+ extend*), 2 = Extended_Pictographic (+ extend*) + ZWJ
+    var epState = 0;
     while (i < len) {
       var cp = s.codeUnitAt(i);
       var width = 1;
@@ -1448,7 +1469,8 @@ class Graphemes {
       final isExt = _isExtend(cp);
       if (prev >= 0) {
         final crlf = prev == 0x0D && cp == 0x0A;
-        final zwj = prev == 0x200D || cp == 0x200D;
+        final zwj = cp == 0x200D;
+        final emojiZwj = epState == 2 && _isExtendedPictographic(cp);
         final comb = isExt;
         final prepend = _isPrepend(prev) && cp != 0x0D && cp != 0x0A;
         final hangul = (_isHangulL(prev) &&
@@ -1463,9 +1485,18 @@ class Graphemes {
         final riPair = _isRegionalIndicator(prev) &&
             _isRegionalIndicator(cp) &&
             (riCount % 2 == 1);
-        if (!(crlf || zwj || comb || prepend || hangul || indicConjunct || riPair)) {
+        if (!(crlf || zwj || emojiZwj || comb || prepend || hangul || indicConjunct || riPair)) {
           out.add(i);
         }
+      }
+      if (_isExtendedPictographic(cp)) {
+        epState = 1;
+      } else if (isExt) {
+        if (epState != 1) epState = 0;
+      } else if (cp == 0x200D) {
+        epState = epState == 1 ? 2 : 0;
+      } else {
+        epState = 0;
       }
       if (_isIndicLinker(cp)) {
         indicState = (indicState == 1 || indicState == 2) ? 2 : 0;

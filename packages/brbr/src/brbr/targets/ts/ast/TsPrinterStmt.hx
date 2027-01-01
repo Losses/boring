@@ -131,12 +131,15 @@ class TsPrinterStmt {
 							case EIndex(r, ix): {recv: r, idx: ix};
 							case _: null;
 						};
+						var rhsHasEffects = exprMayHaveSideEffects(value);
 						var needsRecvTmp = idxPair != null && switch (idxPair.recv.kind) {
-							case EIdent(_) | ELit(_): false;
+							case EIdent(_): rhsHasEffects;
+							case ELit(_): false;
 							case _: true;
 						};
 						var needsIdxTmp = idxPair != null && switch (idxPair.idx.kind) {
-							case EIdent(_) | ELit(_): false;
+							case EIdent(_): rhsHasEffects;
+							case ELit(_): false;
 							case _: true;
 						};
 						if (idxPair != null && (needsRecvTmp || needsIdxTmp)) {
@@ -243,7 +246,8 @@ class TsPrinterStmt {
 				var startText = TsPrinterExpr.printExpr(start, writer);
 				var endText = TsPrinterExpr.printExpr(end, writer);
 				var isSimpleBound = switch (end.kind) {
-					case ELit(_) | EIdent(_): true;
+					case ELit(_): true;
+					case EIdent(endName): !stmtsWriteIdent(body, endName);
 					case _: false;
 				};
 				if (!isSimpleBound) {
@@ -893,5 +897,212 @@ class TsPrinterStmt {
 			writer.dedent();
 			writer.writeln("}");
 		}
+	}
+
+	static function exprMayHaveSideEffects(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | ELambda(_, _, _): false;
+			case ECall(_, _) | EBlockExpr(_, _): true;
+			case EField(recv, _): exprMayHaveSideEffects(recv);
+			case EIndex(recv, idx): exprMayHaveSideEffects(recv) || exprMayHaveSideEffects(idx);
+			case EUnary(_, operand): exprMayHaveSideEffects(operand);
+			case EBinary(_, left, right): exprMayHaveSideEffects(left) || exprMayHaveSideEffects(right);
+			case EArrayLit(elems) | ETupleLit(elems):
+				var i = 0;
+				var dirty = false;
+				while (i < elems.length) {
+					if (exprMayHaveSideEffects(elems[i])) {
+						dirty = true;
+						break;
+					}
+					i = i + 1;
+				}
+				dirty;
+			case ERecordLit(_, fields):
+				var i = 0;
+				var dirty = false;
+				while (i < fields.length) {
+					if (exprMayHaveSideEffects(fields[i].value)) {
+						dirty = true;
+						break;
+					}
+					i = i + 1;
+				}
+				dirty;
+			case ECond(cond, thenExpr, elseExpr):
+				exprMayHaveSideEffects(cond) || exprMayHaveSideEffects(thenExpr) || exprMayHaveSideEffects(elseExpr);
+			case ECast(inner, _, _): exprMayHaveSideEffects(inner);
+			case EExt(ext):
+				switch (ext) {
+					case TEIncDec(_, _, _) | TERuntimeHelperCall(_, _): true;
+					case TENonNullAssert(inner) | TETypeof(inner) | TERelNullEq(inner, _) | TEMathFround(inner): exprMayHaveSideEffects(inner);
+					case TEOptionalChain(recv, _): exprMayHaveSideEffects(recv);
+					case TENullishCoalesce(left, right) | TEStrictEq(left, right, _) | TEInstanceOf(left, right):
+						exprMayHaveSideEffects(left) || exprMayHaveSideEffects(right);
+					case TEInlineObjectLit(fields):
+						var i = 0;
+						var dirty = false;
+						while (i < fields.length) {
+							if (exprMayHaveSideEffects(fields[i].value)) {
+								dirty = true;
+								break;
+							}
+							i = i + 1;
+						}
+						dirty;
+					case TETemplateLit(_, exprs):
+						var i = 0;
+						var dirty = false;
+						while (i < exprs.length) {
+							if (exprMayHaveSideEffects(exprs[i])) {
+								dirty = true;
+								break;
+							}
+							i = i + 1;
+						}
+						dirty;
+				}
+		};
+	}
+
+	static function exprsWriteIdent(exprs:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>, name:String):Bool {
+		var i = 0;
+		while (i < exprs.length) {
+			if (exprWritesIdent(exprs[i], name)) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function exprWritesIdent(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | ELambda(_, _, _): false;
+			case EField(recv, _): exprWritesIdent(recv, name);
+			case EIndex(recv, idx): exprWritesIdent(recv, name) || exprWritesIdent(idx, name);
+			case ECall(target, args):
+				var tHit = switch (target) {
+					case TCTMethod(recv, _) | TCTClosure(recv): exprWritesIdent(recv, name);
+					case _: false;
+				};
+				tHit || exprsWriteIdent(args, name);
+			case EUnary(_, operand): exprWritesIdent(operand, name);
+			case EBinary(_, left, right): exprWritesIdent(left, name) || exprWritesIdent(right, name);
+			case EArrayLit(elems) | ETupleLit(elems): exprsWriteIdent(elems, name);
+			case ERecordLit(_, fields):
+				var i = 0;
+				var hit = false;
+				while (i < fields.length) {
+					if (exprWritesIdent(fields[i].value, name)) {
+						hit = true;
+						break;
+					}
+					i = i + 1;
+				}
+				hit;
+			case ECond(cond, thenExpr, elseExpr):
+				exprWritesIdent(cond, name) || exprWritesIdent(thenExpr, name) || exprWritesIdent(elseExpr, name);
+			case ECast(inner, _, _): exprWritesIdent(inner, name);
+			case EBlockExpr(stmts, tail):
+				stmtsWriteIdent(stmts, name) || (tail != null && exprWritesIdent(tail, name));
+			case EExt(ext):
+				switch (ext) {
+					case TEIncDec(operand, _, _):
+						switch (operand.kind) {
+							case EIdent(id) if (id == name): true;
+							case _: exprWritesIdent(operand, name);
+						}
+					case TENonNullAssert(inner) | TETypeof(inner) | TERelNullEq(inner, _) | TEMathFround(inner):
+						exprWritesIdent(inner, name);
+					case TEOptionalChain(recv, _): exprWritesIdent(recv, name);
+					case TENullishCoalesce(left, right) | TEStrictEq(left, right, _) | TEInstanceOf(left, right):
+						exprWritesIdent(left, name) || exprWritesIdent(right, name);
+					case TERuntimeHelperCall(_, args) | TETemplateLit(_, args): exprsWriteIdent(args, name);
+					case TEInlineObjectLit(fields):
+						var i = 0;
+						var hit = false;
+						while (i < fields.length) {
+							if (exprWritesIdent(fields[i].value, name)) {
+								hit = true;
+								break;
+							}
+							i = i + 1;
+						}
+						hit;
+				}
+		};
+	}
+
+	static function stmtsWriteIdent(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>, name:String):Bool {
+		var i = 0;
+		while (i < stmts.length) {
+			if (stmtWritesIdent(stmts[i], name)) return true;
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function stmtWritesIdent(stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>, name:String):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _): init != null && exprWritesIdent(init, name);
+			case SAssign(target, _, value, _):
+				var tHit = switch (unwrapIndexRead(target).kind) {
+					case EIdent(id) if (id == name): true;
+					case _: exprWritesIdent(target, name);
+				};
+				tHit || exprWritesIdent(value, name);
+			case SExpr(expr, _): exprWritesIdent(expr, name);
+			case SIf(cond, thenBranch, elseBranch, _):
+				exprWritesIdent(cond, name)
+				|| stmtsWriteIdent(thenBranch, name)
+				|| (elseBranch != null && stmtsWriteIdent(elseBranch, name));
+			case SWhile(cond, body, _) | SDoWhile(body, cond, _):
+				exprWritesIdent(cond, name) || stmtsWriteIdent(body, name);
+			case SForIter(_, iter, body, _):
+				exprWritesIdent(iter, name) || stmtsWriteIdent(body, name);
+			case SForRange(_, start, end, _, body, _):
+				exprWritesIdent(start, name) || exprWritesIdent(end, name) || stmtsWriteIdent(body, name);
+			case SSwitch(subject, arms, defaultArm, _):
+				var hit = exprWritesIdent(subject, name);
+				if (!hit) {
+					var i = 0;
+					while (i < arms.length) {
+						if ((arms[i].guard != null && exprWritesIdent(arms[i].guard, name)) || stmtsWriteIdent(arms[i].body, name)) {
+							hit = true;
+							break;
+						}
+						i = i + 1;
+					}
+				}
+				hit || (defaultArm != null && stmtsWriteIdent(defaultArm, name));
+			case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+				stmtsWriteIdent(tryBody, name)
+				|| stmtsWriteIdent(catchBody, name)
+				|| (finallyBody != null && stmtsWriteIdent(finallyBody, name));
+			case SReturn(value, _): value != null && exprWritesIdent(value, name);
+			case SThrow(value, _): exprWritesIdent(value, name);
+			case SBlock(inner, _): stmtsWriteIdent(inner, name);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case SExt(ext):
+				switch (ext) {
+					case TSConstDestruct(_, init): exprWritesIdent(init, name);
+					case TSTaggedUnionSwitch(subject, _, cases, defaultBody):
+						var hit = exprWritesIdent(subject, name);
+						if (!hit) {
+							var i = 0;
+							while (i < cases.length) {
+								if (stmtsWriteIdent(cases[i].body, name)) {
+									hit = true;
+									break;
+								}
+								i = i + 1;
+							}
+						}
+						hit || (defaultBody != null && stmtsWriteIdent(defaultBody, name));
+					case TSForOf(_, iter, body): exprWritesIdent(iter, name) || stmtsWriteIdent(body, name);
+					case TSStringBufReturnThread(_, callExpr): exprWritesIdent(callExpr, name);
+					case TSLabeledLoop(_, loop): stmtWritesIdent(loop, name);
+					case TSLabeledBreak(_): false;
+				}
+		};
 	}
 }

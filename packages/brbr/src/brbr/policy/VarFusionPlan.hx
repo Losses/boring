@@ -199,10 +199,12 @@ class VarFusionPlan {
 					if (a.defaultExpr != null && exprMentionsVar(a.defaultExpr, varId, unwrap)) return true;
 				}
 				fn.body != null && exprMentionsVar(fn.body, varId, unwrap);
+			case EEnumIndex(inner):
+				exprMentionsVar(inner, varId, unwrap);
 			case EEnumParameter(target, _, _, _):
 				exprMentionsVar(target, varId, unwrap);
 			case _:
-				false;
+				true;
 		};
 	}
 

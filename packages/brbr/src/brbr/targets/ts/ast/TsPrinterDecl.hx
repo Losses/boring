@@ -466,9 +466,10 @@ class TsPrinterDecl {
 
 	static function scanTestResultReturns(
 		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
-		found:Array<String>
+		found:Array<String>,
+		?outerErrLocalTypes:Null<Array<{name:String, ty:String}>>
 	):Void {
-		var errLocalTypes:Array<{name:String, ty:String}> = [];
+		var errLocalTypes:Array<{name:String, ty:String}> = outerErrLocalTypes != null ? outerErrLocalTypes.copy() : [];
 		for (s in stmts) {
 			switch (s) {
 				case SLocal(n, ty, _, _, _) if (ty != null):
@@ -504,11 +505,13 @@ class TsPrinterDecl {
 								var et:Null<String> = null;
 								switch (errExpr.kind) {
 									case EIdent(en):
-										for (lt in errLocalTypes) {
-											if (lt.name == en) {
-												et = lt.ty;
+										var li = errLocalTypes.length - 1;
+										while (li >= 0) {
+											if (errLocalTypes[li].name == en) {
+												et = errLocalTypes[li].ty;
 												break;
 											}
+											li = li - 1;
 										}
 									case _:
 								}
@@ -521,17 +524,17 @@ class TsPrinterDecl {
 						case _:
 					}
 				case SIf(_, tb, eb, _):
-					scanTestResultReturns(tb, found);
-					if (eb != null) scanTestResultReturns(eb, found);
+					scanTestResultReturns(tb, found, errLocalTypes);
+					if (eb != null) scanTestResultReturns(eb, found, errLocalTypes);
 				case SBlock(inner, _):
-					scanTestResultReturns(inner, found);
+					scanTestResultReturns(inner, found, errLocalTypes);
 				case SWhile(_, body, _):
-					scanTestResultReturns(body, found);
+					scanTestResultReturns(body, found, errLocalTypes);
 				case SForRange(_, _, _, _, body, _):
-					scanTestResultReturns(body, found);
+					scanTestResultReturns(body, found, errLocalTypes);
 				case SSwitch(_, arms, def, _):
-					for (a in arms) scanTestResultReturns(a.body, found);
-					if (def != null) scanTestResultReturns(def, found);
+					for (a in arms) scanTestResultReturns(a.body, found, errLocalTypes);
+					if (def != null) scanTestResultReturns(def, found, errLocalTypes);
 				case _:
 			}
 		}
@@ -676,9 +679,9 @@ class TsPrinterDecl {
 		return parts.join(", ");
 	}
 
-	static function formatDefaultArg(val:DefaultArgValue):String {
+	static function formatDefaultArg(val:DefaultArgValue, isBigInt:Bool = false):String {
 		return switch (val) {
-			case DAVInt(v): Std.string(v);
+			case DAVInt(v): isBigInt ? (Std.string(v) + "n") : Std.string(v);
 			case DAVFloat(s): s;
 			case DAVString(s): TsPrinterExpr.quoteString(s);
 			case DAVBool(b): b ? "true" : "false";
@@ -719,7 +722,12 @@ class TsPrinterDecl {
 			var pname = names[i];
 			var defVal = (defaults != null && i < defaults.length) ? defaults[i] : null;
 			if (defVal != null) {
-				parts.push(pname + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal));
+				var isBigInt = switch (p.ty) {
+					case TTyScalar(TSInt64 | TSUInt64): true;
+					case TTyNullable(TTyScalar(TSInt64 | TSUInt64)): true;
+					case _: false;
+				};
+				parts.push(pname + ": " + TsPrinterType.printType(p.ty) + " = " + formatDefaultArg(defVal, isBigInt));
 			} else if (allowDefaults && i >= trailingNullableFrom) {
 				switch (p.ty) {
 					case TTyNullable(_):

@@ -31,9 +31,12 @@ class FloatPrecision {
 			return true;
 		}
 		if (isF32(ctx)) {
+			if (ctx.target.targetName == "ts") {
+				ctx.error("float-precision=f32 is not available on the TypeScript target: number is binary64; compile without the define for f64 semantics");
+				return false;
+			}
 			final label = switch (ctx.target.targetName) {
 				case "dart": "Dart";
-				case "ts": "TypeScript";
 				case other: other;
 			};
 			ctx.error(label + " target does not support -D float-precision=f32; use f64 (double)");

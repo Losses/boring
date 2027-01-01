@@ -1982,7 +1982,8 @@ class TsLowerExpr {
 						case TTyArray(et, _): et;
 						case _: out[0].ty;
 					};
-					var accName = "__comp";
+					var accName = "__comp_" + Std.string(prevTmpCounter);
+					prevTmpCounter = prevTmpCounter + 1;
 					var accTy = CoreAst.arrayType(elemTy, false);
 					var newStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [
 						SLocal(accName, accTy, TMConst, CoreAst.mkExpr(EArrayLit([]), accTy, span), span)
@@ -3604,12 +3605,18 @@ class TsLowerExpr {
 		return CoreAst.mkExpr(EBlockExpr(preStmts, resIdent), outTy, span);
 	}
 
-	static function cacheLvalueOnce(
+	public static function cacheLvalueOnce(
 		lv:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		pre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
 		span:IrSpan
 	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
 		return switch (lv.kind) {
+			case EExt(TENonNullAssert(inner)):
+				var cachedInner = cacheLvalueOnce(inner, pre, span);
+				CoreAst.mkExpr(EExt(TENonNullAssert(cachedInner)), lv.ty, span);
+			case EExt(TENullishCoalesce(left, right)):
+				var cachedLeft = cacheLvalueOnce(left, pre, span);
+				CoreAst.mkExpr(EExt(TENullishCoalesce(cachedLeft, right)), lv.ty, span);
 			case EIndex(base, idx):
 				var effBase = base;
 				var effIdx = idx;

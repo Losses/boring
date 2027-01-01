@@ -357,5 +357,11 @@ class KotlinPrinterTests {
 		};
 		var pointOut = KotlinPrinterDecl.printFile(pointMod);
 		assertContains(c, "kotlin-auto-ctor", pointOut, "open class Point(var x: Int, val y: Int)");
+
+		var posIntMin = CoreAst.mkExpr(ELit(TLInt("2147483648", 32, true)), CoreAst.int32Type(), CoreAst.emptySpan());
+		var negIntMin = CoreAst.mkExpr(ELit(TLInt("-2147483648", 32, true)), CoreAst.int32Type(), CoreAst.emptySpan());
+		assertEq(c, "tuneg-pos-int-min", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, posIntMin), CoreAst.int32Type(), CoreAst.emptySpan())), "Int.MIN_VALUE");
+		assertEq(c, "tuneg-neg-int-min-lit", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, negIntMin), CoreAst.int32Type(), CoreAst.emptySpan())), "-(-2147483648)");
+		assertEq(c, "tuneg-neg-int-min-unary", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(EUnary(TUNeg, posIntMin), CoreAst.int32Type(), CoreAst.emptySpan())), CoreAst.int32Type(), CoreAst.emptySpan())), "-(Int.MIN_VALUE)");
 	}
 }

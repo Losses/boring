@@ -352,7 +352,14 @@ class SwiftPrinterStmt {
 							if (isWrapNullInt && (binOp == "+" || binOp == "-" || binOp == "*")) {
 								binOp = "&" + binOp;
 							}
+							var isRhsNullable = switch (value.ty) {
+								case TTyNullable(_): true;
+								case _: false;
+							};
 							var rhsNullText = SwiftPrinterExpr.printRootExpr(value);
+							if (isRhsNullable) {
+								rhsNullText = "(" + rhsNullText + ") ?? 0";
+							}
 							switch (target.kind) {
 								case EIndex(recv, idx):
 									var idxTmp = freshTmp("__idx");
@@ -364,9 +371,11 @@ class SwiftPrinterStmt {
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
 										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
 									} else {
+										var recvTmp = freshTmp("__recv");
+										w.writeln("let " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
 										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
-										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
+										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
 									}
 								case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 									if (isPureLValueChain(recv)) {

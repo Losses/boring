@@ -1178,7 +1178,8 @@ class PipelineExpandPass {
 	static function substituteLocal(e:IrExpr, varId:Int, replacement:IrExpr):IrExpr {
 		function walk(node:IrExpr):IrExpr {
 			return switch (node.kind) {
-				case ELocal(v) if (v.id == varId): replacement;
+				case ELocal(v) if (v.id == varId):
+					ExprNorm.cloneExpr(node, replacement.kind);
 				case _: ExprNorm.mapChildren(node, walk);
 			};
 		}
@@ -1261,7 +1262,8 @@ class PipelineExpandPass {
 	}
 
 	static function mkMethodCall(target:IrExpr, name:String, args:Array<IrExpr>, retTy:IrType, span:IrSpan):IrExpr {
-		return mkExpr(ECall(mkField(target, name, TFn([], retTy), span), args), retTy, span);
+		var fnArgs = [for (a in args) {name: "", ty: a.ty, isOptional: false}];
+		return mkExpr(ECall(mkField(target, name, TFn(fnArgs, retTy), span), args), retTy, span);
 	}
 
 	static function mkRangeFor(iterVar:IrVar, startExpr:IrExpr, endExpr:IrExpr, body:IrExpr, span:IrSpan):IrExpr {

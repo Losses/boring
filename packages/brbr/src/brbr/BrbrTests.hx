@@ -84,6 +84,7 @@ class BrbrTests {
 		testStreamDecoder();
 		testWu08RustClassificationAndMutInfer();
 		testRustPlaceBorrowThisMutationGuards();
+		testTsAdapterEnumDefaultFields();
 
 		HostIo.printLine("BrbrTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -511,6 +512,23 @@ class BrbrTests {
 		});
 		assert(plan.failureReason == "" && plan.role == ClassHandle, "SemanticPolicy decides ClassHandle");
 		assert(plan.planKey == "plan:ClassHandle", "SemanticPolicy planKey matches role");
+
+		var fnBase = Function([Copy], ImmutableValue, FnMut, [Handle("sample.Ctx", NonNull, false)]);
+		var fnSame = Function([Copy], ImmutableValue, FnMut, [Handle("sample.Ctx", NonNull, false)]);
+		var fnDiffArg = Function([ImmutableValue], ImmutableValue, FnMut, [Handle("sample.Ctx", NonNull, false)]);
+		var fnDiffArgLen = Function([Copy, Copy], ImmutableValue, FnMut, [Handle("sample.Ctx", NonNull, false)]);
+		var fnDiffRet = Function([Copy], Copy, FnMut, [Handle("sample.Ctx", NonNull, false)]);
+		var fnDiffMut = Function([Copy], ImmutableValue, Fn, [Handle("sample.Ctx", NonNull, false)]);
+		var fnDiffCap = Function([Copy], ImmutableValue, FnMut, [Copy]);
+		var fnDiffCapLen = Function([Copy], ImmutableValue, FnMut, []);
+		assert(SemanticPolicy.reprEquals(fnBase, fnSame), "SemanticPolicy reprEquals matches identical Function reprs");
+		assert(!SemanticPolicy.reprEquals(fnBase, fnDiffArg), "SemanticPolicy reprEquals distinguishes Function arg types");
+		assert(!SemanticPolicy.reprEquals(fnBase, fnDiffArgLen), "SemanticPolicy reprEquals distinguishes Function arg arity");
+		assert(!SemanticPolicy.reprEquals(fnBase, fnDiffRet), "SemanticPolicy reprEquals distinguishes Function return type");
+		assert(!SemanticPolicy.reprEquals(fnBase, fnDiffMut), "SemanticPolicy reprEquals distinguishes Function mutability");
+		assert(!SemanticPolicy.reprEquals(fnBase, fnDiffCap), "SemanticPolicy reprEquals distinguishes Function capture types");
+		assert(!SemanticPolicy.reprEquals(fnBase, fnDiffCapLen), "SemanticPolicy reprEquals distinguishes Function capture arity");
+		assert(SemanticPolicy.reprEquals(Function(null, Copy, Fn, null), Function([], Copy, Fn, [])), "SemanticPolicy reprEquals handles null Function arrays defensively");
 	}
 
 	static function testFloatPrecisionAndPolicy():Void {
@@ -544,6 +562,15 @@ class BrbrTests {
 			nodeId: "n2"
 		});
 		assert(accRes.ok && accRes.plan != null && accRes.plan.storageType == "f64", "FloatPrecisionPolicy F32 accumulator stays f64");
+
+		var tsCfg = CompileContext.forTarget("ts", "out/ts", ["src"]);
+		assert(tsCfg.requiresFloatPrecisionCheck == true, "CompileContext.forTarget ts sets requiresFloatPrecisionCheck true");
+		var tsCtx = new CompileContext(tsCfg, [{key: "float-precision", value: "f32"}]);
+		assert(!FloatPrecision.checkTarget(tsCtx), "FloatPrecision.checkTarget rejects ts with f32");
+		assert(tsCtx.diagnostics.length > 0
+			&& tsCtx.diagnostics[0].message.indexOf("float-precision=f32 is not available on the TypeScript target") >= 0
+			&& tsCtx.diagnostics[0].message.indexOf("number is binary64") >= 0,
+			"FloatPrecision.checkTarget emits expected TypeScript f32 diagnostic");
 	}
 
 	static function testPlaceWriteAndPlacePlan():Void {
@@ -553,6 +580,38 @@ class BrbrTests {
 		assert(mutNullVal.landing == Forbidden, "PlaceWritePolicy MutateReferent on Nullable(Copy) is Forbidden");
 		var mutNullCol = PlaceWritePolicy.writeTargetFor(Nullable(Collection(Copy)), MutateReferent);
 		assert(mutNullCol.landing == WritableWithWriteback, "PlaceWritePolicy MutateReferent on Nullable(Collection) agrees with SemanticPolicy UnwrapBorrow");
+		var assignNullCol = PlaceWritePolicy.writeTargetFor(Nullable(Collection(Copy)), AssignSlot);
+		assert(assignNullCol.landing == WritableWithWriteback && !assignNullCol.needsAliasCheck, "PlaceWritePolicy AssignSlot on Nullable(Collection) requires writeback");
+		assert(!PlaceWritePolicy.aliasCheckRequiredFor(Nullable(Collection(Copy)), AssignSlot), "PlaceWritePolicy AssignSlot on Nullable(Collection) does not require alias check");
+		var assignNullCopy = PlaceWritePolicy.writeTargetFor(Nullable(Copy), AssignSlot);
+		assert(assignNullCopy.landing == Writable && !assignNullCopy.needsAliasCheck, "PlaceWritePolicy AssignSlot on Nullable(Copy) remains Writable");
+		var sampleReprs:Array<ReprType> = [
+			Handle("sample.Box", NonNull, false),
+			Function([], Copy, FnMut, []),
+			Nullable(Handle("sample.Box", NonNull, false)),
+			Nullable(Copy),
+			Nullable(Collection(Copy)),
+			Copy,
+			ImmutableValue,
+			Collection(Copy),
+			Static(Copy)
+		];
+		var sampleIntents:Array<AccessIntent> = [ReadValue, AssignSlot, MutateReferent];
+		var allAgree = true;
+		for (r in sampleReprs) {
+			for (intent in sampleIntents) {
+				var wt = PlaceWritePolicy.writeTargetFor(r, intent);
+				if (wt.needsAliasCheck != PlaceWritePolicy.aliasCheckRequiredFor(r, intent)) {
+					allAgree = false;
+				}
+			}
+		}
+		assert(allAgree, "PlaceWritePolicy writeTargetFor.needsAliasCheck agrees with aliasCheckRequiredFor across all reprs and intents");
+		assert(PlaceWritePolicy.aliasCheckRequiredFor(Handle("sample.Box", NonNull, false), MutateReferent), "PlaceWritePolicy MutateReferent on Handle requires alias check");
+		assert(PlaceWritePolicy.aliasCheckRequiredFor(Function([], Copy, FnMut, []), MutateReferent), "PlaceWritePolicy MutateReferent on Function requires alias check");
+		assert(PlaceWritePolicy.aliasCheckRequiredFor(Nullable(Handle("sample.Box", NonNull, false)), MutateReferent), "PlaceWritePolicy MutateReferent on Nullable(Handle) requires alias check");
+		assert(!PlaceWritePolicy.aliasCheckRequiredFor(Nullable(Copy), MutateReferent), "PlaceWritePolicy MutateReferent on Nullable(Copy) does not require alias check");
+		assert(!PlaceWritePolicy.aliasCheckRequiredFor(Nullable(Collection(Copy)), MutateReferent), "PlaceWritePolicy MutateReferent on Nullable(Collection) does not require alias check");
 		var vTarget = mkVar(101, "x", TInt(32));
 		var vOther = mkVar(102, "y", TInt(32));
 		var idFn = function(e:IrExpr):IrExpr return e;
@@ -677,6 +736,12 @@ class BrbrTests {
 		var assign = mkExpr(EBinOp(BOAssign, mkExpr(ELocal(uninitVar), TInt(32)), mkExpr(EConst(ICInt(42)), TInt(32))), TInt(32));
 		var fused = VarFusionPlan.plan([decl, assign], PolicyQueries.stripWrap);
 		assert(fused.length == 1 && fused[0].declIdx == 0 && fused[0].assignIdx == 1, "VarFusionPlan pairs decl with first assign");
+
+		var enumTagVar = mkVar(4, "tag", TInt(32));
+		var enumDecl = mkExpr(EVar(enumTagVar, null), TVoid);
+		var enumAssign = mkExpr(EBinOp(BOAssign, mkExpr(ELocal(enumTagVar), TInt(32)), mkExpr(EEnumIndex(mkExpr(ELocal(enumTagVar), TInt(32))), TInt(32))), TInt(32));
+		var blockedByEnumIndex = VarFusionPlan.plan([enumDecl, enumAssign], PolicyQueries.stripWrap);
+		assert(blockedByEnumIndex.length == 0, "VarFusionPlan blocks fusion when rhs mentions var in EEnumIndex");
 	}
 
 	static function testValueTypeLoweredDestination():Void {
@@ -835,5 +900,57 @@ class BrbrTests {
 			!brbr.targets.rust.RustPlaceBorrow.canBorrowStructRefPlaceArg(host, argField, [argField, blockMutSib], 0, 0, null),
 			"canBorrowStructRefPlaceArg rejects EBlock containing mutation of this"
 		);
+	}
+
+	static function testTsAdapterEnumDefaultFields():Void {
+		var namedEnum:brbr.BeepSessionAdapters.AdapterScalarKind = ASKEnum("Outcome", "sample.Outcome", "sample.Mod", [
+			{
+				name: "Fail",
+				index: 0,
+				args: [
+					{name: "code", ty: TInt(32), kind: ASKI32},
+					{name: "", ty: TString, kind: ASKString}
+				]
+			}
+		]);
+		var ifaceDecl:IrClassDecl = {
+			typeId: 1,
+			fullName: "sample.ISess",
+			pack: ["sample"],
+			name: "ISess",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 1,
+			span: span(0, 1, 0, 1)
+		};
+		var spec:brbr.BeepSessionAdapters.SessionAdapterSpec = {
+			decl: ifaceDecl,
+			moduleName: "sample.Mod",
+			shortName: "ISess",
+			fullName: "sample.ISess",
+			adapterName: "ISessAdapter",
+			factoryName: "instantiateISess",
+			methods: [
+				{
+					name: "getOutcome",
+					args: [],
+					retTy: TEnum("sample.Outcome", []),
+					retKind: namedEnum
+				}
+			],
+			isInterface: true
+		};
+		var emitted = brbr.BeepSessionAdapters.emitTsAdapterClasses([spec]).join("\n");
+		assert(emitted.indexOf("{ tag: \"Fail\", code: 0, v1: \"\" }") >= 0,
+			"BeepSessionAdapters tsDefaultOf uses named enum args with vN fallback");
 	}
 }

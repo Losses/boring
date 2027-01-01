@@ -188,7 +188,11 @@ class SwiftPrinterExpr {
 					case TTyScalar(TSInt8): true;
 					case _: false;
 				});
-				isSwiftI8 ? "Int8(bitPattern: " + idxRes + ")" : idxRes;
+				var isBytesRecv = recv.ty != null && (switch (recv.ty) {
+					case TTyScalar(TSBytes) | TTyNullable(TTyScalar(TSBytes)): true;
+					case _: false;
+				});
+				(isSwiftI8 && isBytesRecv) ? "Int8(bitPattern: " + idxRes + ")" : idxRes;
 			case ECall(TCTStaticMethod("StringTools", "hex"), args) if (args.length == 1 || args.length == 2):
 				var base = "String(UInt32(bitPattern: " + printRootExpr(args[0]) + "), radix: 16, uppercase: true)";
 				if (args.length == 1) {

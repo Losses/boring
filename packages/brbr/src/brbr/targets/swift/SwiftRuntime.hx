@@ -910,6 +910,11 @@ public final class BoringArray<Element>: Sequence, Collection {
             items.removeAll()
         } else if len < items.count {
             items.removeSubrange(len..<items.count)
+        } else if len > items.count {
+            if let nilType = Element.self as? ExpressibleByNilLiteral.Type,
+               let nilVal = nilType.init(nilLiteral: ()) as? Element {
+                items.append(contentsOf: Array<Element>(repeating: nilVal, count: len - items.count))
+            }
         }
     }
     public func resize(_ len: Int32) {

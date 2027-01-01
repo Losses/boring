@@ -717,5 +717,118 @@ class TsPrinterTests {
 		assertEq(c, TsPrinterExpr.printExpr(crTpl), "`a\\rb`", "Template literal escapes CR");
 		var litUnion = TTyExt(TTUnion([TTyExt(TTLiteralStr("a\x01\u2028\u2029b"))]));
 		assertEq(c, TsPrinterType.printType(litUnion), "\"a\\u0001\\u2028\\u2029b\"", "Type literal escapes control chars and U+2028/U+2029");
+
+		// 5. BigInt (Int64/UInt64) default arg literals receive `n` suffix
+		TsPrinterDecl.registerMetaDefaults("demo.BigIntDefaults", "withBigIntDefaults", [
+			brbr.passes.DefaultArgPass.DefaultArgValue.DAVInt(0),
+			brbr.passes.DefaultArgPass.DefaultArgValue.DAVInt(42),
+			brbr.passes.DefaultArgPass.DefaultArgValue.DAVInt(5),
+			brbr.passes.DefaultArgPass.DefaultArgValue.DAVInt(7)
+		]);
+		var i64DefFile:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = {
+			moduleName: "bigIntDefaults",
+			outputPath: "bigIntDefaults.ts",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DClass({
+				name: "BigIntDefaults",
+				fullName: "demo.BigIntDefaults",
+				visibility: TVPublic,
+				typeParams: [],
+				superType: null,
+				interfaces: [],
+				isFinal: false,
+				isValueType: false,
+				isDataClass: false,
+				fields: [],
+				statics: [],
+				ctor: null,
+				methods: [],
+				staticMethods: [{
+					name: "withBigIntDefaults",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [
+						{name: "a", label: null, ty: TTyScalar(TSInt64), isMutable: false, isOptional: true, isInout: false, span: sp},
+						{name: "b", label: null, ty: TTyScalar(TSUInt64), isMutable: false, isOptional: true, isInout: false, span: sp},
+						{name: "c", label: null, ty: TTyNullable(TTyScalar(TSInt64)), isMutable: false, isOptional: true, isInout: false, span: sp},
+						{name: "d", label: null, ty: TTyScalar(TSInt32), isMutable: false, isOptional: true, isInout: false, span: sp}
+					],
+					retType: CoreAst.voidType(),
+					body: [],
+					isStatic: true,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				}],
+				span: sp
+			})]
+		};
+		var bigIntPrinted = TsPrinterDecl.printFile(i64DefFile);
+		TsPrinterDecl.clearMetaDefaults();
+		assertContains(c, bigIntPrinted, "a: bigint = 0n", "Int64 default arg gets n suffix");
+		assertContains(c, bigIntPrinted, "b: bigint = 42n", "UInt64 default arg gets n suffix");
+		assertContains(c, bigIntPrinted, "c: bigint | null = 5n", "Nullable Int64 default arg gets n suffix");
+		assertContains(c, bigIntPrinted, "d: number = 7", "Int32 default arg stays plain number");
+
+		var errIdent = CoreAst.mkExpr(EIdent("myErr"), TTyExt(TTUnknown), sp);
+		var nestedErrTestFile:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = {
+			moduleName: "NestedErr",
+			outputPath: "nested_err.test.ts",
+			isTest: true,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DTestSuite("NestedErr", [], [], [{
+				suiteName: "NestedErr",
+				name: "outerErrInIf",
+				returnsResult: true,
+				body: [
+					SLocal("myErr", TTyNamed("", "CustomErr", []), TMConst, CoreAst.mkExpr(ELit(TLString("boom")), TTyNamed("", "CustomErr", []), sp), sp),
+					SIf(
+						CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), sp),
+						[SReturn(CoreAst.mkExpr(EExt(TEInlineObjectLit([
+							{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), sp), isShorthand: false},
+							{name: "error", value: errIdent, isShorthand: false}
+						])), TTyExt(TTUnknown), sp), sp)],
+						null,
+						sp
+					)
+				],
+				span: sp
+			}], sp)]
+		};
+		var nestedErrPrinted = TsPrinterDecl.printFile(nestedErrTestFile);
+		assertContains(c, nestedErrPrinted, "BoringResult<void, CustomErr>", "scanTestResultReturns tracks outer error local into nested SIf");
+
+		var i32 = CoreAst.int32Type();
+		var arrTy = TTyArray(i32, false);
+		var arrId = CoreAst.mkExpr(EIdent("arr"), arrTy, sp);
+		var iId = CoreAst.mkExpr(EIdent("i"), i32, sp);
+		var idxExpr = CoreAst.mkExpr(EIndex(arrId, iId), i32, sp);
+		var wImpure = new brbr.printer.SourceWriter();
+		TsPrinterStmt.printStmt(SAssign(idxExpr, TBAdd, CoreAst.mkExpr(ECall(TCTFreeFunc("f", null), []), i32, sp), sp), wImpure);
+		var impureOut = wImpure.finish();
+		assertContains(c, impureOut, "const _cidx_r = arr;", "compound index assign caches recv ident when RHS has side effects");
+		assertContains(c, impureOut, "const _cidx_k = i;", "compound index assign caches idx ident when RHS has side effects");
+
+		var wPure = new brbr.printer.SourceWriter();
+		TsPrinterStmt.printStmt(SAssign(idxExpr, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32, sp), sp), wPure);
+		var pureOut = wPure.finish();
+		assertEq(c, Std.string(pureOut.indexOf("_cidx_r") == -1 && pureOut.indexOf("_cidx_k") == -1), "true", "compound index assign skips temps for pure RHS");
+
+		var wMutBound = new brbr.printer.SourceWriter();
+		TsPrinterStmt.printStmt(SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32, sp), CoreAst.mkExpr(EIdent("n"), i32, sp), false, [
+			SAssign(CoreAst.mkExpr(EIdent("n"), i32, sp), null, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32, sp), sp)
+		], sp), wMutBound);
+		assertContains(c, wMutBound.finish(), "for (let i = 0, _i_bound = n; i < _i_bound; i++)", "SForRange hoists bound ident when body mutates it");
+
+		var wCleanBound = new brbr.printer.SourceWriter();
+		TsPrinterStmt.printStmt(SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32, sp), CoreAst.mkExpr(EIdent("n"), i32, sp), false, [
+			SAssign(CoreAst.mkExpr(EIdent("sum"), i32, sp), TBAdd, iId, sp)
+		], sp), wCleanBound);
+		assertContains(c, wCleanBound.finish(), "for (let i = 0; i < n; i++)", "SForRange keeps bare bound ident when body does not mutate it");
 	}
 }

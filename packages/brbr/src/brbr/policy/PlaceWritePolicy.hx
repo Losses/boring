@@ -2,7 +2,6 @@ package brbr.policy;
 
 import brbr.policy.PlacePlan.AccessIntent;
 import brbr.policy.PlacePlan.ProjectionKind;
-import brbr.policy.SemanticPolicy.CloneRelation;
 import brbr.policy.SemanticPolicy.ReprType;
 import brbr.policy.SemanticPolicy.StorageKind;
 
@@ -54,6 +53,13 @@ class PlaceWritePolicy {
 		};
 	}
 
+	static function unwrapNullable(repr:ReprType):ReprType {
+		return switch (repr) {
+			case ReprType.Nullable(inner): unwrapNullable(inner);
+			case _: repr;
+		};
+	}
+
 	public static function writeTargetFor(repr:ReprType, intent:AccessIntent):WriteTargetRuling {
 		return switch (intent) {
 			case AccessIntent.ReadValue:
@@ -66,7 +72,7 @@ class PlaceWritePolicy {
 			case AccessIntent.AssignSlot:
 				switch (storageKindFor(repr)) {
 					case StorageKind.Value:
-						switch (repr) {
+						switch (unwrapNullable(repr)) {
 							case ReprType.Collection(_):
 								{
 									landing: WritableWithWriteback,
@@ -106,7 +112,7 @@ class PlaceWritePolicy {
 					case StorageKind.Unknown:
 						{
 							landing: Undeclared,
-							needsAliasCheck: false,
+							needsAliasCheck: true,
 							policyId: P_26,
 							reason: "storage kind undeclared; fails closed (spec 9.3)"
 						};
@@ -116,16 +122,16 @@ class PlaceWritePolicy {
 					case ReprType.Handle(_, _, _):
 						{
 							landing: Writable,
-							needsAliasCheck: false,
+							needsAliasCheck: true,
 							policyId: P_26,
-							reason: "handle clone keeps the referent identity (cloneRelation=PreserveReferentIdentity); mutating the referent is correct"
+							reason: "handle clone keeps the referent identity (cloneRelation=PreserveReferentIdentity); mutating the referent requires an alias check (P-27)"
 						};
 					case ReprType.Function(_, _, _, _):
 						{
 							landing: Writable,
-							needsAliasCheck: false,
+							needsAliasCheck: true,
 							policyId: P_26,
-							reason: "closure environment is shared referent storage (FnMut); mutating it is correct"
+							reason: "closure environment is shared referent storage (FnMut); mutating it requires an alias check (P-27)"
 						};
 					case ReprType.Copy | ReprType.ImmutableValue | ReprType.Collection(_):
 						{
@@ -141,9 +147,9 @@ class PlaceWritePolicy {
 									case ReprType.Handle(_, _, _):
 										{
 											landing: Writable,
-											needsAliasCheck: false,
+											needsAliasCheck: true,
 											policyId: P_26,
-											reason: "nullable handle unwrap preserves presence and the referent place (NullableProjection=PreservePresence)"
+											reason: "nullable handle unwrap preserves presence and the referent place (NullableProjection=PreservePresence); mutating the referent requires an alias check (P-27)"
 										};
 									case _:
 										{
@@ -187,22 +193,7 @@ class PlaceWritePolicy {
 	}
 
 	public static function aliasCheckRequiredFor(repr:ReprType, intent:AccessIntent):Bool {
-		return switch (intent) {
-			case AccessIntent.ReadValue:
-				false;
-			case AccessIntent.AssignSlot:
-				switch (storageKindFor(repr)) {
-					case StorageKind.SharedReferent: true;
-					case StorageKind.Unknown: true;
-					case _: false;
-				}
-			case AccessIntent.MutateReferent:
-				switch (SemanticPolicy.cloneRelationFor(repr)) {
-					case CloneRelation.PreserveReferentIdentity: true;
-					case CloneRelation.Unknown: true;
-					case _: false;
-				}
-		};
+		return writeTargetFor(repr, intent).needsAliasCheck;
 	}
 
 	/**
