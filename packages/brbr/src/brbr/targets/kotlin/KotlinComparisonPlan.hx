@@ -47,21 +47,21 @@ class KotlinComparisonPlan {
 	 * Builds the comparison operation for a given IR type, or returns null
 	 * when the type is not supported as a sorted key.
 	 */
-	public function operationForType(t:IrType):Null<KotlinCmpOp> {
+	public function operationForType(t:IrType, ?typeParams:Array<String>):Null<KotlinCmpOp> {
 		return switch (IrQueries.follow(t, symtab)) {
 			case TInt(_):
 				KCOIntegerOrder;
 			case TString:
 				KCOUtf16StringOrder;
 			case TNull(inner):
-				var child = operationForType(inner);
+				var child = operationForType(inner, typeParams);
 				child != null ? KCONullBeforePresent(child) : null;
 			case TAbstract(fullName, params, _):
 				if ((fullName == "Null" || fullName == "StdTypes.Null") && params.length == 1) {
-					var child = operationForType(params[0]);
+					var child = operationForType(params[0], typeParams);
 					child != null ? KCONullBeforePresent(child) : null;
 				} else if (fullName == "std.ReadOnlyArray" && params.length == 1) {
-					var elem = operationForType(params[0]);
+					var elem = operationForType(params[0], typeParams);
 					elem != null ? KCOLexicographic(elem) : null;
 				} else {
 					null;
@@ -70,14 +70,14 @@ class KotlinComparisonPlan {
 				if (fullName == "String") {
 					KCOUtf16StringOrder;
 				} else if (fullName == "Array" && params.length == 1) {
-					var elem = operationForType(params[0]);
+					var elem = operationForType(params[0], typeParams);
 					elem != null ? KCOLexicographic(elem) : null;
 				} else if (fullName == "std.SortedSet" && params.length == 1) {
-					var elem = operationForType(params[0]);
+					var elem = operationForType(params[0], typeParams);
 					elem != null ? KCOSetOrder(elem) : null;
 				} else if (fullName == "std.SortedMap" && params.length == 2) {
-					var k = operationForType(params[0]);
-					var v = operationForType(params[1]);
+					var k = operationForType(params[0], typeParams);
+					var v = operationForType(params[1], typeParams);
 					k != null && v != null ? KCOMapOrder(k, v) : null;
 				} else if (fullName == "std.HashMap" && params.length == 2) {
 					KCOHashMapOrder;
@@ -87,7 +87,7 @@ class KotlinComparisonPlan {
 						var argOps:Array<KotlinCmpOp> = [];
 						var i = 0;
 						while (i < params.length) {
-							var op = operationForType(params[i]);
+							var op = operationForType(params[i], typeParams);
 							if (op == null) {
 								return null;
 							}
@@ -102,8 +102,9 @@ class KotlinComparisonPlan {
 			case TEnum(fullName, _):
 				var en = symtab.findEnum(fullName);
 				en != null && PolicyQueries.isParameterlessEnum(en) ? KCOEnumOrdinalOrder(en) : null;
-			case TParam(_):
-				KCOParameterOrder(0);
+			case TParam(info):
+				var idx = typeParams != null ? typeParams.indexOf(info.name) : -1;
+				KCOParameterOrder(idx >= 0 ? idx : 0);
 			case TFloat(_), TBool:
 				ctx.error("Kotlin sorted comparator received an equality-only type");
 				null;

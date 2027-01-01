@@ -1003,6 +1003,9 @@ pub fn substring(s: &str, from: i32, to: i32) -> String {
     }
     let byte_start = unit_index(s, start, true);
     let byte_end = unit_index(s, end, false);
+    if byte_start >= byte_end {
+        return String::new();
+    }
     s[byte_start..byte_end].to_string()
 }
 
@@ -1040,6 +1043,9 @@ pub fn substr(s: &str, pos: i32, len: Option<i32>) -> String {
     };
     let byte_start = unit_index(s, u32::try_from(start).unwrap_or(0), true);
     let byte_end = unit_index(s, u32::try_from(end).unwrap_or(0), false);
+    if byte_start >= byte_end {
+        return String::new();
+    }
     s[byte_start..byte_end].to_string()
 }
 

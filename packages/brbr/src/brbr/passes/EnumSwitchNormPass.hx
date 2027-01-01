@@ -53,6 +53,11 @@ class EnumSwitchNormPass {
 					si = si + 1;
 				}
 			case IDAbstract(d):
+				var fi = 0;
+				while (fi < d.fields.length) {
+					count = count + normField(d.fields[fi], view);
+					fi = fi + 1;
+				}
 				var ai = 0;
 				while (ai < d.statics.length) {
 					count = count + normField(d.statics[ai], view);

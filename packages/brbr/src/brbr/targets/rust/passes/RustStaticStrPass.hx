@@ -356,64 +356,65 @@ class RustStaticStrPass {
 	function scanCtorCallsInDecl(decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
 		switch (decl) {
 			case DClass(sdecl):
-				if (sdecl.ctor != null && sdecl.ctor.body != null) scanStmtsForCtors(sdecl.ctor.body);
-				for (m in sdecl.methods) if (m.body != null) scanStmtsForCtors(m.body);
+				if (sdecl.ctor != null && sdecl.ctor.body != null) scanStmtsForCtors(sdecl.ctor.body, sdecl.name);
+				for (m in sdecl.methods) if (m.body != null) scanStmtsForCtors(m.body, sdecl.name);
+				for (m in sdecl.staticMethods) if (m.body != null) scanStmtsForCtors(m.body, sdecl.name);
 			case DFunc(fn):
-				if (fn.body != null) scanStmtsForCtors(fn.body);
+				if (fn.body != null) scanStmtsForCtors(fn.body, "");
 			case DExt(RDAttr(_, inner)):
 				scanCtorCallsInDecl(inner);
-			case DExt(RDImplBlock(_, _, methods, _)):
-				for (m in methods) if (m.body != null) scanStmtsForCtors(m.body);
-			case DExt(RDTraitImpl(_, _, _, methods)):
-				for (m in methods) if (m.body != null) scanStmtsForCtors(m.body);
+			case DExt(RDImplBlock(tName, _, methods, _)):
+				for (m in methods) if (m.body != null) scanStmtsForCtors(m.body, tName);
+			case DExt(RDTraitImpl(_, tName, _, methods)):
+				for (m in methods) if (m.body != null) scanStmtsForCtors(m.body, tName);
 			case DExt(RDConstDecl(_, _, val, _)):
-				scanExprForCtors(val);
+				scanExprForCtors(val, "");
 			case DExt(RDStaticLazyLock(_, _, init, _, _)):
-				scanExprForCtors(init);
+				scanExprForCtors(init, "");
 			case _:
 		}
 	}
 
-	function scanStmtsForCtors(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
-		for (st in stmts) scanStmtForCtors(st);
+	function scanStmtsForCtors(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, curStruct:String):Void {
+		for (st in stmts) scanStmtForCtors(st, curStruct);
 	}
 
-	function scanStmtForCtors(st:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
+	function scanStmtForCtors(st:TStmt<RustStmtExt, RustExprExt, RustTyExt>, curStruct:String):Void {
 		switch (st) {
-			case SLocal(_, _, _, init, _): if (init != null) scanExprForCtors(init);
-			case SExpr(e, _): scanExprForCtors(e);
-			case SReturn(e, _): if (e != null) scanExprForCtors(e);
-			case SAssign(t, _, v, _): scanExprForCtors(t); scanExprForCtors(v);
+			case SLocal(_, _, _, init, _): if (init != null) scanExprForCtors(init, curStruct);
+			case SExpr(e, _): scanExprForCtors(e, curStruct);
+			case SReturn(e, _): if (e != null) scanExprForCtors(e, curStruct);
+			case SAssign(t, _, v, _): scanExprForCtors(t, curStruct); scanExprForCtors(v, curStruct);
 			case SIf(c, tb, eb, _):
-				scanExprForCtors(c);
-				scanStmtsForCtors(tb);
-				if (eb != null) scanStmtsForCtors(eb);
-			case SWhile(c, b, _): scanExprForCtors(c); scanStmtsForCtors(b);
-			case SDoWhile(b, c, _): scanStmtsForCtors(b); scanExprForCtors(c);
-			case SForIter(_, it, b, _): scanExprForCtors(it); scanStmtsForCtors(b);
-			case SBlock(b, _): scanStmtsForCtors(b);
+				scanExprForCtors(c, curStruct);
+				scanStmtsForCtors(tb, curStruct);
+				if (eb != null) scanStmtsForCtors(eb, curStruct);
+			case SWhile(c, b, _): scanExprForCtors(c, curStruct); scanStmtsForCtors(b, curStruct);
+			case SDoWhile(b, c, _): scanStmtsForCtors(b, curStruct); scanExprForCtors(c, curStruct);
+			case SForIter(_, it, b, _): scanExprForCtors(it, curStruct); scanStmtsForCtors(b, curStruct);
+			case SBlock(b, _): scanStmtsForCtors(b, curStruct);
 			case SSwitch(subj, arms, defArm, _):
-				scanExprForCtors(subj);
+				scanExprForCtors(subj, curStruct);
 				for (a in arms) {
-					if (a.guard != null) scanExprForCtors(a.guard);
-					scanStmtsForCtors(a.body);
+					if (a.guard != null) scanExprForCtors(a.guard, curStruct);
+					scanStmtsForCtors(a.body, curStruct);
 				}
-				if (defArm != null) scanStmtsForCtors(defArm);
+				if (defArm != null) scanStmtsForCtors(defArm, curStruct);
 			case STryCatch(tb, _, _, cb, fb, _):
-				scanStmtsForCtors(tb);
-				scanStmtsForCtors(cb);
-				if (fb != null) scanStmtsForCtors(fb);
-			case SExt(RSLetElse(_, init, eb)): scanExprForCtors(init); scanStmtsForCtors(eb);
-			case SExt(RSMatchArmBlock(_, g, b)): if (g != null) scanExprForCtors(g); scanStmtsForCtors(b);
-			case SExt(RSMutAssign(t, v)): scanExprForCtors(t); scanExprForCtors(v);
-			case SExt(RSLoop(b)): scanStmtsForCtors(b);
-			case SExt(RSExprTail(e)): scanExprForCtors(e);
-			case SExt(RSThrowPanic(v)): scanExprForCtors(v);
-			case SExt(RSTryCatchPanic(tb, _, _, cb)): scanStmtsForCtors(tb); scanStmtsForCtors(cb);
+				scanStmtsForCtors(tb, curStruct);
+				scanStmtsForCtors(cb, curStruct);
+				if (fb != null) scanStmtsForCtors(fb, curStruct);
+			case SExt(RSLetElse(_, init, eb)): scanExprForCtors(init, curStruct); scanStmtsForCtors(eb, curStruct);
+			case SExt(RSMatchArmBlock(_, g, b)): if (g != null) scanExprForCtors(g, curStruct); scanStmtsForCtors(b, curStruct);
+			case SExt(RSMutAssign(t, v)): scanExprForCtors(t, curStruct); scanExprForCtors(v, curStruct);
+			case SExt(RSLoop(b)): scanStmtsForCtors(b, curStruct);
+			case SExt(RSExprTail(e)): scanExprForCtors(e, curStruct);
+			case SExt(RSThrowPanic(v)): scanExprForCtors(v, curStruct);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)): scanStmtsForCtors(tb, curStruct); scanStmtsForCtors(cb, curStruct);
 			case SExt(RSTryCatchMultiPanic(tb, cs)):
-				scanStmtsForCtors(tb);
-				for (c in cs) scanStmtsForCtors(c.body);
-			case SExt(RSRecFn(_, _, _, b)): scanStmtsForCtors(b);
+				scanStmtsForCtors(tb, curStruct);
+				for (c in cs) scanStmtsForCtors(c.body, curStruct);
+			case SExt(RSRecFn(_, _, _, b)): scanStmtsForCtors(b, curStruct);
 			case _:
 		}
 	}
@@ -424,51 +425,60 @@ class RustStaticStrPass {
 		ctorCallCounts.set(nm, (prev == null ? 0 : prev) + 1);
 	}
 
-	function scanExprForCtors(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+	function scanExprForCtors(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, curStruct:String):Void {
 		switch (e.kind) {
 			case ECall(target, args):
+				var ctorCls:Null<String> = null;
 				switch (target) {
-					case TCTStaticMethod(cls, "new"): bumpCtorCount(cls);
-					case TCTNew(cls, _): bumpCtorCount(cls);
-					case TCTMethod(r, _): scanExprForCtors(r);
-					case TCTClosure(c): scanExprForCtors(c);
+					case TCTStaticMethod(cls, "new"): ctorCls = shortTypeName(cls);
+					case TCTNew(cls, _): ctorCls = shortTypeName(cls);
+					case TCTMethod(r, _): scanExprForCtors(r, curStruct);
+					case TCTClosure(c): scanExprForCtors(c, curStruct);
 					case _:
 				}
-				for (a in args) scanExprForCtors(a);
+				if (ctorCls != null) {
+					if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
+					bumpCtorCount(ctorCls);
+				}
+				for (a in args) scanExprForCtors(a, curStruct);
 			case EExt(REPathCall(segs, args)):
 				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
-					bumpCtorCount(segs[segs.length - 2]);
+					var ctorCls = shortTypeName(segs[segs.length - 2]);
+					if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
+					bumpCtorCount(ctorCls);
 				}
-				for (a in args) scanExprForCtors(a);
+				for (a in args) scanExprForCtors(a, curStruct);
 			case EExt(REStructLit(tn, fields, spread)):
-				bumpCtorCount(tn);
-				for (f in fields) scanExprForCtors(f.value);
-				if (spread != null) scanExprForCtors(spread);
-			case EBinary(_, l, r): scanExprForCtors(l); scanExprForCtors(r);
-			case EUnary(_, inner): scanExprForCtors(inner);
-			case EField(t, _): scanExprForCtors(t);
-			case EIndex(t, idx): scanExprForCtors(t); scanExprForCtors(idx);
-			case ECast(inner, _, _): scanExprForCtors(inner);
-			case EBlockExpr(stmts, tail): scanStmtsForCtors(stmts); if (tail != null) scanExprForCtors(tail);
-			case ELambda(_, _, TLBBlock(b)): scanStmtsForCtors(b);
-			case ELambda(_, _, TLBExpr(bodyExpr)): scanExprForCtors(bodyExpr);
-			case ECond(c, t, el): scanExprForCtors(c); scanExprForCtors(t); scanExprForCtors(el);
-			case ERecordLit(_, fields): for (f in fields) scanExprForCtors(f.value);
-			case ETupleLit(es) | EArrayLit(es): for (x in es) scanExprForCtors(x);
+				var sn = shortTypeName(tn);
+				if (sn == "Self" && curStruct != "") sn = curStruct;
+				bumpCtorCount(sn);
+				for (f in fields) scanExprForCtors(f.value, curStruct);
+				if (spread != null) scanExprForCtors(spread, curStruct);
+			case EBinary(_, l, r): scanExprForCtors(l, curStruct); scanExprForCtors(r, curStruct);
+			case EUnary(_, inner): scanExprForCtors(inner, curStruct);
+			case EField(t, _): scanExprForCtors(t, curStruct);
+			case EIndex(t, idx): scanExprForCtors(t, curStruct); scanExprForCtors(idx, curStruct);
+			case ECast(inner, _, _): scanExprForCtors(inner, curStruct);
+			case EBlockExpr(stmts, tail): scanStmtsForCtors(stmts, curStruct); if (tail != null) scanExprForCtors(tail, curStruct);
+			case ELambda(_, _, TLBBlock(b)): scanStmtsForCtors(b, curStruct);
+			case ELambda(_, _, TLBExpr(bodyExpr)): scanExprForCtors(bodyExpr, curStruct);
+			case ECond(c, t, el): scanExprForCtors(c, curStruct); scanExprForCtors(t, curStruct); scanExprForCtors(el, curStruct);
+			case ERecordLit(_, fields): for (f in fields) scanExprForCtors(f.value, curStruct);
+			case ETupleLit(es) | EArrayLit(es): for (x in es) scanExprForCtors(x, curStruct);
 			case EExt(RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
-				scanExprForCtors(inner);
-			case EExt(REBorrowCall(r, _)): scanExprForCtors(r);
-			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)): scanStmtsForCtors(b);
-			case EExt(REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es)): for (x in es) scanExprForCtors(x);
-			case EExt(REVecWithCapacity(cap)): scanExprForCtors(cap);
+				scanExprForCtors(inner, curStruct);
+			case EExt(REBorrowCall(r, _)): scanExprForCtors(r, curStruct);
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)): scanStmtsForCtors(b, curStruct);
+			case EExt(REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es)): for (x in es) scanExprForCtors(x, curStruct);
+			case EExt(REVecWithCapacity(cap)): scanExprForCtors(cap, curStruct);
 			case EExt(REMatchArm(subj, arms)):
-				scanExprForCtors(subj);
-				for (a in arms) { if (a.guard != null) scanExprForCtors(a.guard); scanExprForCtors(a.value); }
-			case EExt(REIfExpr(c, t, el)): scanExprForCtors(c); scanExprForCtors(t); scanExprForCtors(el);
+				scanExprForCtors(subj, curStruct);
+				for (a in arms) { if (a.guard != null) scanExprForCtors(a.guard, curStruct); scanExprForCtors(a.value, curStruct); }
+			case EExt(REIfExpr(c, t, el)): scanExprForCtors(c, curStruct); scanExprForCtors(t, curStruct); scanExprForCtors(el, curStruct);
 			case EExt(REStructEnumMatch(subj, arms)):
-				scanExprForCtors(subj);
-				for (a in arms) scanExprForCtors(a.value);
-			case EExt(REUnsafe(b) | REBlockUnit(b)): scanStmtsForCtors(b);
+				scanExprForCtors(subj, curStruct);
+				for (a in arms) scanExprForCtors(a.value, curStruct);
+			case EExt(REUnsafe(b) | REBlockUnit(b)): scanStmtsForCtors(b, curStruct);
 			case _:
 		}
 	}
@@ -659,14 +669,21 @@ class RustStaticStrPass {
 				case SBlock(b, _):
 					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
 				case SSwitch(subj, arms, defArm, _):
-					checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove);
+					var subjBinds = false;
+					for (a in arms) {
+						if (patternHasBinding(a.pattern)) {
+							subjBinds = true;
+							break;
+						}
+					}
+					checkExprForFieldDisqual(subj, curStruct, inCtor, subjBinds, toRemove);
 					for (a in arms) {
 						if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove);
 						checkStmtsForFieldDisqual(a.body, curStruct, inCtor, toRemove);
 					}
 					if (defArm != null) checkStmtsForFieldDisqual(defArm, curStruct, inCtor, toRemove);
-				case SExt(RSLetElse(_, init, eb)):
-					checkExprForFieldDisqual(init, curStruct, inCtor, false, toRemove);
+				case SExt(RSLetElse(pat, init, eb)):
+					checkExprForFieldDisqual(init, curStruct, inCtor, patternHasBinding(pat), toRemove);
 					checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove);
 				case SExt(RSMatchArmBlock(_, g, b)):
 					if (g != null) checkExprForFieldDisqual(g, curStruct, inCtor, false, toRemove);
@@ -743,6 +760,7 @@ class RustStaticStrPass {
 						checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
 					case _:
 				}
+				if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
 					var handled = checkCtorArgs(ctorCls, args, toRemove);
 					for (i in 0...args.length) {
@@ -758,6 +776,7 @@ class RustStaticStrPass {
 				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
 					ctorCls = shortTypeName(segs[segs.length - 2]);
 				}
+				if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
 					var handled = checkCtorArgs(ctorCls, args, toRemove);
 					for (i in 0...args.length) {
@@ -772,12 +791,23 @@ class RustStaticStrPass {
 				var sn = (tn == "Self" && curStruct != "") ? curStruct : shortTypeName(tn);
 				for (f in fields) {
 					var key = fieldKey(sn, f.name);
-					if (inCtor && sn == curStruct && activeFields.exists(key)) {
-						// Direct pass-through of ctor param in S::new; allowed.
-						continue;
-					}
 					if (activeFields.exists(key)) {
 						var info = activeFields.get(key);
+						var matchesCtorParam = false;
+						if (inCtor && sn == curStruct) {
+							var sdecl = allStructs.get(sn);
+							if (sdecl != null && sdecl.ctor != null && info.ctorParamIdx >= 0 && info.ctorParamIdx < sdecl.ctor.params.length) {
+								var pName = sdecl.ctor.params[info.ctorParamIdx].name;
+								matchesCtorParam = switch (f.value.kind) {
+									case EIdent(id): id == pName;
+									case _: false;
+								};
+							}
+						}
+						if (matchesCtorParam) {
+							// Direct pass-through of tracked ctor param in S::new; allowed.
+							continue;
+						}
 						var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(f.value) : isStaticOptStrExpr(f.value);
 						if (!ok) toRemove.set(key, true);
 					} else {
@@ -818,7 +848,14 @@ class RustStaticStrPass {
 				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove);
 				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove);
 			case EExt(REMatchArm(subj, arms)):
-				checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove);
+				var subjBinds = false;
+				for (a in arms) {
+					if (patternHasBinding(a.pat)) {
+						subjBinds = true;
+						break;
+					}
+				}
+				checkExprForFieldDisqual(subj, curStruct, inCtor, subjBinds, toRemove);
 				for (a in arms) {
 					if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove);
 					checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove);
@@ -922,7 +959,7 @@ class RustStaticStrPass {
 							newParams.push(p);
 						}
 					}
-					var cBody = c.body == null ? null : rewriteFuncBody(c.body, sdecl.name, true);
+					var cBody = c.body == null ? null : rewriteFuncBody(c.body, newParams, sdecl.name, true);
 					newCtor = {
 						name: c.name,
 						visibility: c.visibility,
@@ -1013,7 +1050,7 @@ class RustStaticStrPass {
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		curStruct:String
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
-		var body = fn.body == null ? null : rewriteFuncBody(fn.body, curStruct, false);
+		var body = fn.body == null ? null : rewriteFuncBody(fn.body, fn.params, curStruct, false);
 		return {
 			name: fn.name,
 			visibility: fn.visibility,
@@ -1030,13 +1067,14 @@ class RustStaticStrPass {
 
 	function rewriteFuncBody(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		params:Array<TParam<RustTyExt>>,
 		curStruct:String,
 		inCtor:Bool
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		// Analyze local static String & Vec<String> variables inside this function.
 		var localStrCands = new Map<String, Bool>();
 		var localVecCands = new Map<String, Bool>();
-		collectLocalCandidates(body, localStrCands, localVecCands);
+		collectLocalCandidates(body, params, localStrCands, localVecCands);
 		// Disqualify locals that receive dynamic values or escape to owned String/Vec<String> sinks.
 		if (localStrCands.keys().hasNext() || localVecCands.keys().hasNext()) {
 			var maxIters = 0;
@@ -1064,18 +1102,63 @@ class RustStaticStrPass {
 
 	function collectLocalCandidates(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		params:Array<TParam<RustTyExt>>,
 		strCands:Map<String, Bool>,
 		vecCands:Map<String, Bool>
 	):Void {
-		var seenStr = new Map<String, Int>();
-		var seenVec = new Map<String, Int>();
-		scanLocalDecls(stmts, strCands, vecCands, seenStr, seenVec);
-		// Drop shadowed duplicate names to stay 100% sound.
-		for (k in seenStr.keys()) {
-			if (seenStr.get(k) > 1) strCands.remove(k);
+		var seenAny = new Map<String, Int>();
+		if (params != null) {
+			for (p in params) bumpSeen(seenAny, p.name);
 		}
-		for (k in seenVec.keys()) {
-			if (seenVec.get(k) > 1) vecCands.remove(k);
+		scanLocalDecls(stmts, strCands, vecCands, seenAny);
+		// Drop shadowed duplicate names to stay 100% sound.
+		for (k in seenAny.keys()) {
+			if (seenAny.get(k) > 1) {
+				strCands.remove(k);
+				vecCands.remove(k);
+			}
+		}
+	}
+
+	static function bumpSeen(seenAny:Map<String, Int>, name:String):Void {
+		if (name == null || name == "" || name == "_") return;
+		var prev = seenAny.exists(name) ? seenAny.get(name) : 0;
+		seenAny.set(name, (prev == null ? 0 : prev) + 1);
+	}
+
+	static function patternHasBinding(pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (pat) {
+			case PBind(name, _): name != null && name != "" && name != "_";
+			case PEnum(_, _, args):
+				var found = false;
+				for (a in args) if (patternHasBinding(a)) { found = true; break; }
+				found;
+			case PRecord(fields):
+				var found = false;
+				for (f in fields) if (patternHasBinding(f.pattern)) { found = true; break; }
+				found;
+			case POr(patterns):
+				var found = false;
+				for (p in patterns) if (patternHasBinding(p)) { found = true; break; }
+				found;
+			case PWildcard | PLit(_): false;
+		};
+	}
+
+	function collectPatternBindings(
+		pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>,
+		seenAny:Map<String, Int>
+	):Void {
+		switch (pat) {
+			case PBind(name, _):
+				bumpSeen(seenAny, name);
+			case PEnum(_, _, args):
+				for (a in args) collectPatternBindings(a, seenAny);
+			case PRecord(fields):
+				for (f in fields) collectPatternBindings(f.pattern, seenAny);
+			case POr(patterns):
+				if (patterns.length > 0) collectPatternBindings(patterns[0], seenAny);
+			case PWildcard | PLit(_):
 		}
 	}
 
@@ -1083,41 +1166,166 @@ class RustStaticStrPass {
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		strCands:Map<String, Bool>,
 		vecCands:Map<String, Bool>,
-		seenStr:Map<String, Int>,
-		seenVec:Map<String, Int>
+		seenAny:Map<String, Int>
 	):Void {
 		for (st in stmts) {
 			switch (st) {
 				case SLocal(name, ty, _, init, _):
+					bumpSeen(seenAny, name);
 					if (init != null && isPlainStringTy(ty)) {
-						var sc = seenStr.exists(name) ? seenStr.get(name) : 0;
-						seenStr.set(name, (sc == null ? 0 : sc) + 1);
 						if (isStaticPlainStrExpr(init)) {
 							strCands.set(name, true);
 						}
 					} else if (init != null && isVecStringTy(ty)) {
-						var vc = seenVec.exists(name) ? seenVec.get(name) : 0;
-						seenVec.set(name, (vc == null ? 0 : vc) + 1);
 						if (isEmptyOrStaticVecInit(init)) {
 							vecCands.set(name, true);
 						}
 					}
-				case SIf(_, tb, eb, _):
-					scanLocalDecls(tb, strCands, vecCands, seenStr, seenVec);
-					if (eb != null) scanLocalDecls(eb, strCands, vecCands, seenStr, seenVec);
-				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
-					scanLocalDecls(b, strCands, vecCands, seenStr, seenVec);
-				case STryCatch(tb, _, _, cb, fb, _):
-					scanLocalDecls(tb, strCands, vecCands, seenStr, seenVec);
-					scanLocalDecls(cb, strCands, vecCands, seenStr, seenVec);
-					if (fb != null) scanLocalDecls(fb, strCands, vecCands, seenStr, seenVec);
-				case SSwitch(_, arms, defArm, _):
-					for (a in arms) scanLocalDecls(a.body, strCands, vecCands, seenStr, seenVec);
-					if (defArm != null) scanLocalDecls(defArm, strCands, vecCands, seenStr, seenVec);
-				case SExt(RSLoop(b)) | SExt(RSLetElse(_, _, b)) | SExt(RSMatchArmBlock(_, _, b)):
-					scanLocalDecls(b, strCands, vecCands, seenStr, seenVec);
+					if (init != null) scanExprForDecls(init, strCands, vecCands, seenAny);
+				case SExpr(e, _) | SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+					scanExprForDecls(e, strCands, vecCands, seenAny);
+				case SReturn(e, _):
+					if (e != null) scanExprForDecls(e, strCands, vecCands, seenAny);
+				case SAssign(t, _, v, _) | SExt(RSMutAssign(t, v)):
+					scanExprForDecls(t, strCands, vecCands, seenAny);
+					scanExprForDecls(v, strCands, vecCands, seenAny);
+				case SIf(c, tb, eb, _):
+					scanExprForDecls(c, strCands, vecCands, seenAny);
+					scanLocalDecls(tb, strCands, vecCands, seenAny);
+					if (eb != null) scanLocalDecls(eb, strCands, vecCands, seenAny);
+				case SWhile(c, b, _):
+					scanExprForDecls(c, strCands, vecCands, seenAny);
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SDoWhile(b, c, _):
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+					scanExprForDecls(c, strCands, vecCands, seenAny);
+				case SForIter(itemName, iter, b, _):
+					bumpSeen(seenAny, itemName);
+					scanExprForDecls(iter, strCands, vecCands, seenAny);
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SForRange(itemName, start, end, _, b, _):
+					bumpSeen(seenAny, itemName);
+					scanExprForDecls(start, strCands, vecCands, seenAny);
+					scanExprForDecls(end, strCands, vecCands, seenAny);
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SBlock(b, _):
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case STryCatch(tb, errName, _, cb, fb, _):
+					bumpSeen(seenAny, errName);
+					scanLocalDecls(tb, strCands, vecCands, seenAny);
+					scanLocalDecls(cb, strCands, vecCands, seenAny);
+					if (fb != null) scanLocalDecls(fb, strCands, vecCands, seenAny);
+				case SSwitch(subj, arms, defArm, _):
+					scanExprForDecls(subj, strCands, vecCands, seenAny);
+					for (a in arms) {
+						collectPatternBindings(a.pattern, seenAny);
+						if (a.guard != null) scanExprForDecls(a.guard, strCands, vecCands, seenAny);
+						scanLocalDecls(a.body, strCands, vecCands, seenAny);
+					}
+					if (defArm != null) scanLocalDecls(defArm, strCands, vecCands, seenAny);
+				case SExt(RSLoop(b)):
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SExt(RSLetElse(pat, init, b)):
+					collectPatternBindings(pat, seenAny);
+					scanExprForDecls(init, strCands, vecCands, seenAny);
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SExt(RSMatchArmBlock(pat, g, b)):
+					collectPatternBindings(pat, seenAny);
+					if (g != null) scanExprForDecls(g, strCands, vecCands, seenAny);
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SExt(RSRecFn(fnName, fnParams, _, b)):
+					bumpSeen(seenAny, fnName);
+					for (p in fnParams) bumpSeen(seenAny, p.name);
+					scanLocalDecls(b, strCands, vecCands, seenAny);
+				case SExt(RSTryCatchPanic(tb, errName, _, cb)):
+					bumpSeen(seenAny, errName);
+					scanLocalDecls(tb, strCands, vecCands, seenAny);
+					scanLocalDecls(cb, strCands, vecCands, seenAny);
+				case SExt(RSTryCatchMultiPanic(tb, cs)):
+					scanLocalDecls(tb, strCands, vecCands, seenAny);
+					for (c in cs) {
+						bumpSeen(seenAny, c.errName);
+						scanLocalDecls(c.body, strCands, vecCands, seenAny);
+					}
 				case _:
 			}
+		}
+	}
+
+	function scanExprForDecls(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>,
+		seenAny:Map<String, Int>
+	):Void {
+		switch (e.kind) {
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(r, _): scanExprForDecls(r, strCands, vecCands, seenAny);
+					case TCTClosure(c): scanExprForDecls(c, strCands, vecCands, seenAny);
+					case _:
+				}
+				for (a in args) scanExprForDecls(a, strCands, vecCands, seenAny);
+			case EBinary(_, l, r):
+				scanExprForDecls(l, strCands, vecCands, seenAny);
+				scanExprForDecls(r, strCands, vecCands, seenAny);
+			case EUnary(_, inner):
+				scanExprForDecls(inner, strCands, vecCands, seenAny);
+			case EField(t, _):
+				scanExprForDecls(t, strCands, vecCands, seenAny);
+			case EIndex(t, idx):
+				scanExprForDecls(t, strCands, vecCands, seenAny);
+				scanExprForDecls(idx, strCands, vecCands, seenAny);
+			case ECast(inner, _, _):
+				scanExprForDecls(inner, strCands, vecCands, seenAny);
+			case ECond(c, t, el):
+				scanExprForDecls(c, strCands, vecCands, seenAny);
+				scanExprForDecls(t, strCands, vecCands, seenAny);
+				scanExprForDecls(el, strCands, vecCands, seenAny);
+			case ERecordLit(_, fields):
+				for (f in fields) scanExprForDecls(f.value, strCands, vecCands, seenAny);
+			case ETupleLit(es) | EArrayLit(es):
+				for (x in es) scanExprForDecls(x, strCands, vecCands, seenAny);
+			case EBlockExpr(stmts, tail):
+				scanLocalDecls(stmts, strCands, vecCands, seenAny);
+				if (tail != null) scanExprForDecls(tail, strCands, vecCands, seenAny);
+			case ELambda(params, _, body):
+				for (p in params) bumpSeen(seenAny, p.name);
+				switch (body) {
+					case TLBBlock(b): scanLocalDecls(b, strCands, vecCands, seenAny);
+					case TLBExpr(be): scanExprForDecls(be, strCands, vecCands, seenAny);
+				}
+			case EExt(REMoveClosure(params, _, b) | REBorrowClosure(params, _, b)):
+				for (p in params) bumpSeen(seenAny, p.name);
+				scanLocalDecls(b, strCands, vecCands, seenAny);
+			case EExt(REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args)):
+				for (a in args) scanExprForDecls(a, strCands, vecCands, seenAny);
+			case EExt(REVecWithCapacity(cap)):
+				scanExprForDecls(cap, strCands, vecCands, seenAny);
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) scanExprForDecls(f.value, strCands, vecCands, seenAny);
+				if (spread != null) scanExprForDecls(spread, strCands, vecCands, seenAny);
+			case EExt(RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
+				scanExprForDecls(inner, strCands, vecCands, seenAny);
+			case EExt(REBorrowCall(r, _)):
+				scanExprForDecls(r, strCands, vecCands, seenAny);
+			case EExt(REMatchArm(subj, arms)):
+				scanExprForDecls(subj, strCands, vecCands, seenAny);
+				for (a in arms) {
+					collectPatternBindings(a.pat, seenAny);
+					if (a.guard != null) scanExprForDecls(a.guard, strCands, vecCands, seenAny);
+					scanExprForDecls(a.value, strCands, vecCands, seenAny);
+				}
+			case EExt(REIfExpr(c, t, el)):
+				scanExprForDecls(c, strCands, vecCands, seenAny);
+				scanExprForDecls(t, strCands, vecCands, seenAny);
+				scanExprForDecls(el, strCands, vecCands, seenAny);
+			case EExt(REStructEnumMatch(subj, arms)):
+				scanExprForDecls(subj, strCands, vecCands, seenAny);
+				for (a in arms) scanExprForDecls(a.value, strCands, vecCands, seenAny);
+			case EExt(REUnsafe(b) | REBlockUnit(b)):
+				scanLocalDecls(b, strCands, vecCands, seenAny);
+			case _:
 		}
 	}
 
@@ -1569,6 +1777,7 @@ class RustStaticStrPass {
 						return {kind: ECall(TCTMethod(r, "push"), [stripToStr(args[0], strCands)]), ty: e.ty, span: e.span};
 					case _:
 				}
+				if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
 					ECall(target, rewriteCtorCallArgs(ctorCls, args, strCands, vecCands, curStruct, inCtor));
 				} else {
@@ -1584,6 +1793,7 @@ class RustStaticStrPass {
 				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
 					ctorCls = shortTypeName(segs[segs.length - 2]);
 				}
+				if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
 					EExt(REPathCall(segs, rewriteCtorCallArgs(ctorCls, args, strCands, vecCands, curStruct, inCtor)));
 				} else {

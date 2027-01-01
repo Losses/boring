@@ -122,12 +122,12 @@ class ResultPropagatePass {
 
 	static function rewriteField(f:IrField, allocId:Void->Int, bump:Void->Void):Void {
 		if (f.init != null) {
-			f.init = rewriteExpr(f.init, TVoid, allocId, bump);
+			f.init = rewriteExpr(f.init, TVoid, allocId, bump, new Map<Int, IrType>());
 		}
 		switch (f.kind) {
 			case IFKMethod(func):
 				if (func.body != null) {
-					func.body = rewriteExpr(func.body, func.retTy, allocId, bump);
+					func.body = rewriteExpr(func.body, func.retTy, allocId, bump, new Map<Int, IrType>());
 				}
 			case IFKVar(_, _):
 		}
@@ -147,7 +147,8 @@ class ResultPropagatePass {
 		expr:IrExpr,
 		fnRetTy:IrType,
 		allocId:Void->Int,
-		bump:Void->Void
+		bump:Void->Void,
+		upgradedVarTypes:Map<Int, IrType>
 	):IrExpr {
 		if (expr == null) return expr;
 		switch (expr.kind) {
@@ -155,7 +156,7 @@ class ResultPropagatePass {
 				var out:Array<IrExpr> = [];
 				var i = 0;
 				while (i < stmts.length) {
-					var s = rewriteExpr(stmts[i], fnRetTy, allocId, bump);
+					var s = rewriteExpr(stmts[i], fnRetTy, allocId, bump, upgradedVarTypes);
 					var hoisted:Array<IrExpr> = [];
 					s = hoistPropagateFromStmt(s, hoisted, fnRetTy, allocId, bump);
 					var hi = 0;
@@ -174,11 +175,11 @@ class ResultPropagatePass {
 					useMode: expr.useMode
 				};
 			case ECall(callee, args):
-				var c2 = rewriteExpr(callee, fnRetTy, allocId, bump);
+				var c2 = rewriteExpr(callee, fnRetTy, allocId, bump, upgradedVarTypes);
 				var a2:Array<IrExpr> = [];
 				var i = 0;
 				while (i < args.length) {
-					a2.push(rewriteExpr(args[i], fnRetTy, allocId, bump));
+					a2.push(rewriteExpr(args[i], fnRetTy, allocId, bump, upgradedVarTypes));
 					i = i + 1;
 				}
 				var resTy = expr.ty;
@@ -282,8 +283,33 @@ class ResultPropagatePass {
 					case _:
 				}
 				return mkExpr(ECall(c2, a2), resTy, expr.span);
+			case ELocal(v):
+				var upgraded = upgradedVarTypes.get(v.id);
+				if (upgraded != null) {
+					var v2:IrVar = {
+						id: v.id,
+						name: v.name,
+						ty: upgraded,
+						isMutable: v.isMutable,
+						isInout: v.isInout,
+						isCaptured: v.isCaptured,
+						floatRole: v.floatRole,
+						useMode: v.useMode,
+						span: v.span,
+						ownership: v.ownership,
+						nonEscapingMut: v.nonEscapingMut
+					};
+					return {
+						kind: ELocal(v2),
+						ty: upgraded,
+						span: expr.span,
+						floatRole: expr.floatRole,
+						useMode: expr.useMode
+					};
+				}
+				return expr;
 			case EVar(v, init):
-				var init2 = init != null ? rewriteExpr(init, fnRetTy, allocId, bump) : null;
+				var init2 = init != null ? rewriteExpr(init, fnRetTy, allocId, bump, upgradedVarTypes) : null;
 				var v2 = v;
 				if (init2 != null) {
 					switch (v.ty) {
@@ -303,6 +329,7 @@ class ResultPropagatePass {
 										ownership: v.ownership,
 										nonEscapingMut: v.nonEscapingMut
 									};
+									upgradedVarTypes.set(v.id, init2.ty);
 								case _:
 							}
 						case _:
@@ -319,7 +346,7 @@ class ResultPropagatePass {
 				var fn2:IrFunc = {
 					args: fn.args,
 					retTy: fn.retTy,
-					body: fn.body != null ? rewriteExpr(fn.body, fn.retTy, allocId, bump) : null,
+					body: fn.body != null ? rewriteExpr(fn.body, fn.retTy, allocId, bump, upgradedVarTypes) : null,
 					span: fn.span,
 					resultEscape: fn.resultEscape,
 					flowFrame: fn.flowFrame,
@@ -334,7 +361,7 @@ class ResultPropagatePass {
 				};
 			case _:
 				return ExprNorm.mapChildren(expr, function(child) {
-					return rewriteExpr(child, fnRetTy, allocId, bump);
+					return rewriteExpr(child, fnRetTy, allocId, bump, upgradedVarTypes);
 				});
 		}
 	}

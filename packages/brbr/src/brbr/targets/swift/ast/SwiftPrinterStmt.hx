@@ -308,13 +308,9 @@ class SwiftPrinterStmt {
 								w.writeln("let " + rhsTmp + " = " + valueText);
 								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
 							} else {
-								var recvExpr = freshTmp("__arr");
-								w.writeln("var " + recvExpr + " = " + SwiftPrinterExpr.printRootExpr(recv));
 								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 								w.writeln("let " + rhsTmp + " = " + valueText);
-								cachedTarget = recvExpr + "[" + idxTmp + "]";
-								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
-								w.writeln(SwiftPrinterExpr.printRootExpr(recv) + " = " + recvExpr);
+								w.writeln("({ (__t: inout _) in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
 							}
 						case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 							if (isPureLValueChain(recv)) {
@@ -323,10 +319,9 @@ class SwiftPrinterStmt {
 								w.writeln("let " + rhsTmp + " = " + valueText);
 								w.writeln(targetText + " = boringUShr(" + targetText + ", " + rhsTmp + ")");
 							} else {
-								var objTmp = freshTmp("__obj");
-								w.writeln("let " + objTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
-								var cachedTarget = objTmp + "." + fieldName;
-								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + valueText + ")");
+								var rhsTmp = freshTmp("__rhs");
+								w.writeln("let " + rhsTmp + " = " + valueText);
+								w.writeln("({ (__t: inout _) in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(target) + ")");
 							}
 						case _:
 							var targetText = SwiftPrinterExpr.printRootExpr(target);
@@ -367,13 +362,9 @@ class SwiftPrinterStmt {
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
 										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
 									} else {
-										var recvExpr = freshTmp("__arr");
-										w.writeln("var " + recvExpr + " = " + SwiftPrinterExpr.printRootExpr(recv));
 										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
-										cachedTarget = recvExpr + "[" + idxTmp + "]";
-										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
-										w.writeln(SwiftPrinterExpr.printRootExpr(recv) + " = " + recvExpr);
+										w.writeln("({ (__t: inout _) in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
 									}
 								case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 									if (isPureLValueChain(recv)) {
@@ -382,11 +373,9 @@ class SwiftPrinterStmt {
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
 										w.writeln(tgtNullText + " = (" + tgtNullText + " ?? 0) " + binOp + " (" + rhsTmp + ")");
 									} else {
-										var objTmp = freshTmp("__obj");
-										var objText = SwiftPrinterExpr.printRootExpr(recv);
-										w.writeln("let " + objTmp + " = " + objText);
-										var cachedTarget = objTmp + "." + fieldName;
-										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+										var rhsTmp = freshTmp("__rhs");
+										w.writeln("let " + rhsTmp + " = " + rhsNullText);
+										w.writeln("({ (__t: inout _) in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(target) + ")");
 									}
 								case _:
 									var tgtNullText = SwiftPrinterExpr.printRootExpr(target);

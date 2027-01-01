@@ -270,11 +270,26 @@ class TsPrinterStmt {
 				var i = 0;
 				while (i < arms.length) {
 					var arm = arms[i];
-					switch (arm.pattern) {
-						case PWildcard:
-							writer.writeln("default: {");
-						case _:
-							writer.writeln("case " + printPatternLabel(arm.pattern, writer) + ": {");
+					var flatPatterns:Array<TPattern<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					flattenOrPattern(arm.pattern, flatPatterns);
+					var hasWildcard = false;
+					var pi = 0;
+					while (pi < flatPatterns.length) {
+						switch (flatPatterns[pi]) {
+							case PWildcard: hasWildcard = true;
+							case _:
+						}
+						pi = pi + 1;
+					}
+					if (hasWildcard || flatPatterns.length == 0) {
+						writer.writeln("default: {");
+					} else {
+						var pj = 0;
+						while (pj < flatPatterns.length - 1) {
+							writer.writeln("case " + printPatternLabel(flatPatterns[pj], writer) + ":");
+							pj = pj + 1;
+						}
+						writer.writeln("case " + printPatternLabel(flatPatterns[flatPatterns.length - 1], writer) + ": {");
 					}
 					writer.indent();
 					printStmts(arm.body, writer);
@@ -755,5 +770,21 @@ class TsPrinterStmt {
 				}
 				parts.join(" | ");
 		};
+	}
+
+	static function flattenOrPattern(
+		pat:TPattern<TsStmtExt, TsExprExt, TsTyExt>,
+		out:Array<TPattern<TsStmtExt, TsExprExt, TsTyExt>>
+	):Void {
+		switch (pat) {
+			case POr(patterns):
+				var i = 0;
+				while (i < patterns.length) {
+					flattenOrPattern(patterns[i], out);
+					i = i + 1;
+				}
+			case _:
+				out.push(pat);
+		}
 	}
 }

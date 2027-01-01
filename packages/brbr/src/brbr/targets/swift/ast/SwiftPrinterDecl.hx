@@ -428,7 +428,7 @@ class SwiftPrinterDecl {
 					w.writeln(eqAccess + "func hash(into hasher: inout Hasher) {");
 					w.withIndent(function() {
 						for (hf in sortedCompareFields) {
-							w.writeln("hasher.combine(String(describing: self." + hf + "))");
+							w.writeln("if let d = (self." + hf + " as Any) as? Double { hasher.combine(d == 0.0 ? 0.0 : d) } else if let f = (self." + hf + " as Any) as? Float { hasher.combine(f == 0.0 ? 0.0 : f) } else { hasher.combine(String(describing: self." + hf + ")) }");
 						}
 					});
 					w.writeln("}");
@@ -444,7 +444,7 @@ class SwiftPrinterDecl {
 				var cmpAccess = decl.visibility == TVPublic ? "public " : "";
 				w.writeln(cmpAccess + "func boringCompareTo(_ other: Any) -> Int32 {");
 				w.withIndent(function() {
-					w.writeln("guard let rhs = other as? " + decl.name + " else { return 0 }");
+					w.writeln("guard let rhs = other as? " + decl.name + " else { let a = String(reflecting: type(of: self)); let b = String(reflecting: type(of: other)); return a < b ? -1 : (a > b ? 1 : 0) }");
 					var cfi = 0;
 					while (cfi < sortedCompareFields.length) {
 						var fname = sortedCompareFields[cfi];

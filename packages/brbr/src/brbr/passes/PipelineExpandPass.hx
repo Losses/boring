@@ -1110,7 +1110,7 @@ class PipelineExpandPass {
 		);
 		var isGreaterExpr = if (orderingEnumName != null) {
 			var greaterRef = mkExpr(
-				EField(mkExpr(ETypeExpr(orderingEnumName), cmpRetTy, span), "Greater", true),
+				EField(mkExpr(ETypeExpr(orderingEnumName), TTypeRef(cmpRetTy), span), "Greater", true),
 				cmpRetTy,
 				span
 			);

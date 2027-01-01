@@ -322,31 +322,149 @@ class DefaultArgPass {
 				i = i - 1;
 			}
 		}
+		function intersectDefaults(
+			base:Array<{varId:Int, defaults:Array<Null<IrExpr>>}>,
+			other:Array<{varId:Int, defaults:Array<Null<IrExpr>>}>
+		):Array<{varId:Int, defaults:Array<Null<IrExpr>>}> {
+			var kept:Array<{varId:Int, defaults:Array<Null<IrExpr>>}> = [];
+			var bi = 0;
+			while (bi < base.length) {
+				var entry = base[bi];
+				var matched = false;
+				var oi = other.length - 1;
+				while (oi >= 0) {
+					if (other[oi].varId == entry.varId) {
+						matched = other[oi].defaults == entry.defaults;
+						break;
+					}
+					oi = oi - 1;
+				}
+				if (matched) {
+					kept.push(entry);
+				}
+				bi = bi + 1;
+			}
+			return kept;
+		}
+		function recordFnDefaults(varId:Int, rhs:IrExpr):Void {
+			switch (ExprNorm.stripWrap(rhs).kind) {
+				case EFunction(fn):
+					var defs:Array<Null<IrExpr>> = [];
+					var anyDef = false;
+					var ai = 0;
+					while (ai < fn.args.length) {
+						var d = fn.args[ai].defaultExpr;
+						defs.push(d);
+						if (d != null) anyDef = true;
+						ai = ai + 1;
+					}
+					if (anyDef) {
+						localDefaults.push({varId: varId, defaults: defs});
+					}
+				case _:
+			}
+		}
 		function rewrite(node:IrExpr):IrExpr {
 			switch (node.kind) {
-				case EVar(v, init) if (init != null):
-					switch (ExprNorm.stripWrap(init).kind) {
-						case EFunction(fn):
-							var defs:Array<Null<IrExpr>> = [];
-							var anyDef = false;
-							var ai = 0;
-							while (ai < fn.args.length) {
-								var d = fn.args[ai].defaultExpr;
-								defs.push(d);
-								if (d != null) anyDef = true;
-								ai = ai + 1;
-							}
-							if (anyDef) {
-								localDefaults.push({varId: v.id, defaults: defs});
-							}
-						case _:
-					}
-				case EBinOp(BOAssign, lhs, _):
-					switch (ExprNorm.stripWrap(lhs).kind) {
+				case EBinOp(BOAssign, lhs, rhs):
+					var lhs2 = rewrite(lhs);
+					var rhs2 = rewrite(rhs);
+					switch (ExprNorm.stripWrap(lhs2).kind) {
 						case ELocal(v):
 							removeLocalDefaults(v.id);
+							recordFnDefaults(v.id, rhs2);
 						case _:
 					}
+					return ExprNorm.cloneExpr(node, EBinOp(BOAssign, lhs2, rhs2));
+				case EIf(cond, thenBranch, elseBranch):
+					var cond2 = rewrite(cond);
+					var base = localDefaults.copy();
+					localDefaults = base.copy();
+					var then2 = rewrite(thenBranch);
+					var afterThen = localDefaults;
+					var else2:Null<IrExpr> = null;
+					var merged = intersectDefaults(base, afterThen);
+					if (elseBranch != null) {
+						localDefaults = base.copy();
+						else2 = rewrite(elseBranch);
+						merged = intersectDefaults(merged, localDefaults);
+					}
+					localDefaults = merged;
+					return ExprNorm.cloneExpr(node, EIf(cond2, then2, else2));
+				case ESwitch(subj, cases, def, isExhaustive):
+					var subj2 = rewrite(subj);
+					var base = localDefaults.copy();
+					var merged = base.copy();
+					var newCases = [];
+					var ci = 0;
+					while (ci < cases.length) {
+						var cs = cases[ci];
+						var newVals = [];
+						var vi = 0;
+						while (vi < cs.values.length) {
+							localDefaults = base.copy();
+							newVals.push(rewrite(cs.values[vi]));
+							vi = vi + 1;
+						}
+						localDefaults = base.copy();
+						var body2 = rewrite(cs.body);
+						merged = intersectDefaults(merged, localDefaults);
+						newCases.push({
+							values: newVals,
+							body: body2,
+							span: cs.span
+						});
+						ci = ci + 1;
+					}
+					var def2:Null<IrExpr> = null;
+					if (def != null) {
+						localDefaults = base.copy();
+						def2 = rewrite(def);
+						merged = intersectDefaults(merged, localDefaults);
+					}
+					localDefaults = merged;
+					return ExprNorm.cloneExpr(node, ESwitch(subj2, newCases, def2, isExhaustive));
+				case ETry(body, catches):
+					var base = localDefaults.copy();
+					localDefaults = base.copy();
+					var body2 = rewrite(body);
+					var merged = intersectDefaults(base, localDefaults);
+					var newCatches = [];
+					var ti = 0;
+					while (ti < catches.length) {
+						var ct = catches[ti];
+						localDefaults = base.copy();
+						var cbody2 = rewrite(ct.body);
+						merged = intersectDefaults(merged, localDefaults);
+						newCatches.push({
+							local: ct.local,
+							body: cbody2,
+							span: ct.span
+						});
+						ti = ti + 1;
+					}
+					localDefaults = merged;
+					return ExprNorm.cloneExpr(node, ETry(body2, newCatches));
+				case EWhile(cond, body, isDoWhile):
+					var base = localDefaults.copy();
+					var cond2 = rewrite(cond);
+					localDefaults = base.copy();
+					var body2 = rewrite(body);
+					localDefaults = intersectDefaults(base, localDefaults);
+					return ExprNorm.cloneExpr(node, EWhile(cond2, body2, isDoWhile));
+				case ERangeFor(idx, start, end, body):
+					var start2 = rewrite(start);
+					var end2 = rewrite(end);
+					var base = localDefaults.copy();
+					localDefaults = base.copy();
+					var body2 = rewrite(body);
+					localDefaults = intersectDefaults(base, localDefaults);
+					return ExprNorm.cloneExpr(node, ERangeFor(idx, start2, end2, body2));
+				case EVar(v, init) if (init != null):
+					var init2 = rewrite(init);
+					removeLocalDefaults(v.id);
+					recordFnDefaults(v.id, init2);
+					return ExprNorm.cloneExpr(node, EVar(v, init2));
 				case _:
 			}
 			var mapped = ExprNorm.mapChildren(node, rewrite);

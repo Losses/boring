@@ -48,6 +48,9 @@ class TailReturnNormPass {
 		var count = 0;
 		switch (decl) {
 			case IDClass(d):
+				if (d.ctor != null) {
+					count = count + normField(d.ctor, iife);
+				}
 				var fi = 0;
 				while (fi < d.fields.length) {
 					count = count + normField(d.fields[fi], iife);
@@ -59,6 +62,11 @@ class TailReturnNormPass {
 					si = si + 1;
 				}
 			case IDAbstract(d):
+				var afi = 0;
+				while (afi < d.fields.length) {
+					count = count + normField(d.fields[afi], iife);
+					afi = afi + 1;
+				}
 				var ai = 0;
 				while (ai < d.statics.length) {
 					count = count + normField(d.statics[ai], iife);
@@ -87,7 +95,13 @@ class TailReturnNormPass {
 					0;
 				}
 			case IFKVar(_, _):
-				0;
+				if (field.init != null) {
+					var r = normNested(field.init, iife);
+					field.init = r.expr;
+					r.count;
+				} else {
+					0;
+				}
 		};
 	}
 

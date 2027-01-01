@@ -764,6 +764,55 @@ class ExprNorm {
 	}
 
 	static function validateStdStringInClass(cls:IrClassDecl, symtab:IrSymtab, ctx:CompileContext):Void {
+		function invalidateGuardKey(key:String, curGuarded:Array<String>):Void {
+			var prefix = key + ".";
+			var gi = curGuarded.length - 1;
+			while (gi >= 0) {
+				var existing = curGuarded[gi];
+				if (existing == key || StringTools.startsWith(existing, prefix)) {
+					curGuarded.splice(gi, 1);
+				}
+				gi = gi - 1;
+			}
+		}
+		function invalidateAssignedGuards(node:IrExpr, curGuarded:Array<String>):Void {
+			switch (node.kind) {
+				case EBinOp(BOAssign, lhs, rhs):
+					var lk = exprGuardKey(lhs);
+					if (lk != null) {
+						invalidateGuardKey(lk, curGuarded);
+					}
+					invalidateAssignedGuards(rhs, curGuarded);
+				case EIf(cond, thenBranch, elseBranch):
+					invalidateAssignedGuards(cond, curGuarded);
+					invalidateAssignedGuards(thenBranch, curGuarded);
+					if (elseBranch != null) invalidateAssignedGuards(elseBranch, curGuarded);
+				case EWhile(cond, body, _):
+					invalidateAssignedGuards(cond, curGuarded);
+					invalidateAssignedGuards(body, curGuarded);
+				case ERangeFor(_, start, end, body):
+					invalidateAssignedGuards(start, curGuarded);
+					invalidateAssignedGuards(end, curGuarded);
+					invalidateAssignedGuards(body, curGuarded);
+				case ESwitch(subj, cases, def, _):
+					invalidateAssignedGuards(subj, curGuarded);
+					for (cs in cases) {
+						for (val in cs.values) invalidateAssignedGuards(val, curGuarded);
+						invalidateAssignedGuards(cs.body, curGuarded);
+					}
+					if (def != null) invalidateAssignedGuards(def, curGuarded);
+				case ETry(body, catches):
+					invalidateAssignedGuards(body, curGuarded);
+					for (ct in catches) invalidateAssignedGuards(ct.body, curGuarded);
+				case EBlock(stmts):
+					for (s in stmts) invalidateAssignedGuards(s, curGuarded);
+				case EFunction(_):
+				case _:
+					iterChildren(node, function(child) {
+						invalidateAssignedGuards(child, curGuarded);
+					});
+			}
+		}
 		function walkWith(e:IrExpr, guarded:Array<String>):Void {
 			switch (e.kind) {
 				case EBlock(stmts):
@@ -772,6 +821,7 @@ class ExprNorm {
 					while (bi < stmts.length) {
 						var st = stmts[bi];
 						walkWith(st, curGuarded);
+						invalidateAssignedGuards(st, curGuarded);
 						switch (st.kind) {
 							case EIf(cond, thenBranch, null) if (exprAlwaysExits(thenBranch)):
 								collectNullGuardKeys(cond, false, curGuarded);
@@ -779,11 +829,6 @@ class ExprNorm {
 								collectNullGuardKeys(cond, false, curGuarded);
 							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && exprAlwaysExits(elseBranch)):
 								collectNullGuardKeys(cond, true, curGuarded);
-							case EBinOp(BOAssign, lhs, _):
-								var lk = exprGuardKey(lhs);
-								if (lk != null) {
-									curGuarded.remove(lk);
-								}
 							case _:
 						}
 						bi = bi + 1;

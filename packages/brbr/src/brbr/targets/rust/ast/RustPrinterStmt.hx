@@ -197,18 +197,31 @@ class RustPrinterStmt {
 					w.dedent();
 					w.writeln("};");
 				case STryCatch(innerTry, errName, catchType, catchBody, finallyBody, _):
-					var errTyStr = catchType == null ? "_" : RustPrinterType.printType(catchType);
-					w.writeln("match (|| -> Result<_, " + errTyStr + "> {");
+					var errTyStr = catchType == null ? "String" : RustPrinterType.printType(catchType);
+					w.writeln("match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> __TryCf {");
 					w.indent();
-					printStmts(ctx, w, innerTry);
-					w.writeln("Ok(())");
+					printTryBodyWithCf(ctx, w, innerTry, inLoop);
+					w.writeln("__TryCf::Next");
 					w.dedent();
-					w.writeln("})() {");
+					w.writeln("})) {");
 					w.indent();
-					w.writeln("Ok(_) => {}");
-					w.writeln("Err(" + errName + ") => {");
+					w.writeln("Ok(__TryCf::Next) => {}");
+					w.writeln("Ok(__inner_cf) => return __inner_cf,");
+					w.writeln("Err(__panic_payload) => {");
+					w.indent();
+					if (errTyStr == "String") {
+						w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<String>().cloned().or_else(|| __panic_payload.downcast_ref::<&'static str>().map(|s| (*s).to_string())) {");
+					} else {
+						w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
+					}
 					w.indent();
 					printTryBodyWithCf(ctx, w, catchBody, inLoop);
+					w.dedent();
+					w.writeln("} else {");
+					w.indent();
+					w.writeln("std::panic::resume_unwind(__panic_payload);");
+					w.dedent();
+					w.writeln("}");
 					w.dedent();
 					w.writeln("}");
 					w.dedent();
