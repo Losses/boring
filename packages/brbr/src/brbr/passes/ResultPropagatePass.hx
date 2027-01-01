@@ -321,7 +321,9 @@ class ResultPropagatePass {
 					retTy: fn.retTy,
 					body: fn.body != null ? rewriteExpr(fn.body, fn.retTy, allocId, bump) : null,
 					span: fn.span,
-					resultEscape: fn.resultEscape
+					resultEscape: fn.resultEscape,
+					flowFrame: fn.flowFrame,
+					deferStack: fn.deferStack
 				};
 				return {
 					kind: EFunction(fn2),
@@ -425,6 +427,23 @@ class ResultPropagatePass {
 		return mkExpr(EBlock(stmts), expr.ty, expr.span);
 	}
 
+	static function hoistBodyIfNeeded(
+		body:IrExpr,
+		fnRetTy:IrType,
+		allocId:Void->Int,
+		bump:Void->Void
+	):IrExpr {
+		if (body == null) return body;
+		switch (body.kind) {
+			case EBlock(_):
+				return body;
+			case _:
+				var localHoisted:Array<IrExpr> = [];
+				var b2 = hoistPropagateFromStmt(body, localHoisted, fnRetTy, allocId, bump);
+				return wrapWithHoisted(b2, localHoisted);
+		}
+	}
+
 	static function hoistPropagateFromStmt(
 		stmt:IrExpr,
 		hoisted:Array<IrExpr>,
@@ -452,19 +471,22 @@ class ResultPropagatePass {
 				mkExpr(EReturn(v2), stmt.ty, stmt.span);
 			case EIf(cond, thenB, elseB):
 				var cond2 = hoistPropagateFromExpr(cond, hoisted, fnRetTy, allocId, bump);
-				mkExpr(EIf(cond2, thenB, elseB), stmt.ty, stmt.span);
+				var then2 = hoistBodyIfNeeded(thenB, fnRetTy, allocId, bump);
+				var else2 = elseB != null ? hoistBodyIfNeeded(elseB, fnRetTy, allocId, bump) : null;
+				mkExpr(EIf(cond2, then2, else2), stmt.ty, stmt.span);
 			case EWhile(cond, body, isDoWhile):
+				var body2 = hoistBodyIfNeeded(body, fnRetTy, allocId, bump);
 				var condHoisted:Array<IrExpr> = [];
 				var cond2 = hoistPropagateFromExpr(cond, condHoisted, fnRetTy, allocId, bump);
 				if (condHoisted.length == 0) {
-					mkExpr(EWhile(cond2, body, isDoWhile), stmt.ty, stmt.span);
+					mkExpr(EWhile(cond2, body2, isDoWhile), stmt.ty, stmt.span);
 				} else {
 					var checkStmts:Array<IrExpr> = [];
 					for (h in condHoisted) checkStmts.push(h);
 					var notCond = mkExpr(EUnOp(UONot, false, cond2), TBool, cond.span);
 					checkStmts.push(mkExpr(EIf(notCond, mkExpr(EBreak, TVoid, cond.span), null), TVoid, cond.span));
 					if (!isDoWhile) {
-						checkStmts.push(body);
+						checkStmts.push(body2);
 						mkExpr(EWhile(mkExpr(EConst(ICBool(true)), TBool, cond.span), mkExpr(EBlock(checkStmts), TVoid, stmt.span), false), stmt.ty, stmt.span);
 					} else {
 						var firstVar:IrVar = {
@@ -485,7 +507,7 @@ class ResultPropagatePass {
 						var loopStmts:Array<IrExpr> = [
 							mkExpr(EIf(notFirst, mkExpr(EBlock(checkStmts), TVoid, cond.span), null), TVoid, cond.span),
 							mkExpr(EBinOp(BOAssign, mkExpr(ELocal(firstVar), TBool, stmt.span), mkExpr(EConst(ICBool(false)), TBool, stmt.span)), TBool, stmt.span),
-							body
+							body2
 						];
 						mkExpr(EWhile(mkExpr(EConst(ICBool(true)), TBool, stmt.span), mkExpr(EBlock(loopStmts), TVoid, stmt.span), false), stmt.ty, stmt.span);
 					}
@@ -495,7 +517,16 @@ class ResultPropagatePass {
 				mkExpr(ECall(res.callee, res.args), stmt.ty, stmt.span);
 			case ESwitch(subj, cases, def, isExh):
 				var subj2 = hoistPropagateFromExpr(subj, hoisted, fnRetTy, allocId, bump);
-				mkExpr(ESwitch(subj2, cases, def, isExh), stmt.ty, stmt.span);
+				var cases2 = [];
+				for (cs in cases) {
+					cases2.push({
+						values: cs.values,
+						body: hoistBodyIfNeeded(cs.body, fnRetTy, allocId, bump),
+						span: cs.span
+					});
+				}
+				var def2 = def != null ? hoistBodyIfNeeded(def, fnRetTy, allocId, bump) : null;
+				mkExpr(ESwitch(subj2, cases2, def2, isExh), stmt.ty, stmt.span);
 			case ERangeFor(iv, startExpr, endExpr, body):
 				var s2 = hoistPropagateFromExpr(startExpr, hoisted, fnRetTy, allocId, bump);
 				var eHoisted:Array<IrExpr> = [];
@@ -504,7 +535,19 @@ class ResultPropagatePass {
 					s2 = spillIfNeeded(s2, hoisted, allocId);
 					for (h in eHoisted) hoisted.push(h);
 				}
-				mkExpr(ERangeFor(iv, s2, e2, body), stmt.ty, stmt.span);
+				var body2 = hoistBodyIfNeeded(body, fnRetTy, allocId, bump);
+				mkExpr(ERangeFor(iv, s2, e2, body2), stmt.ty, stmt.span);
+			case ETry(tryBody, catches):
+				var tryBody2 = hoistBodyIfNeeded(tryBody, fnRetTy, allocId, bump);
+				var catches2 = [];
+				for (ct in catches) {
+					catches2.push({
+						local: ct.local,
+						body: hoistBodyIfNeeded(ct.body, fnRetTy, allocId, bump),
+						span: ct.span
+					});
+				}
+				mkExpr(ETry(tryBody2, catches2), stmt.ty, stmt.span);
 			case _:
 				hoistPropagateFromExpr(stmt, hoisted, fnRetTy, allocId, bump);
 		};
@@ -521,8 +564,10 @@ class ResultPropagatePass {
 		return switch (expr.kind) {
 			case EBlock(stmts) if (stmts.length == 1):
 				hoistPropagateFromExpr(stmts[0], hoisted, fnRetTy, allocId, bump);
-			case EBlock(stmts) if (stmts.length == 2):
-				var isDeadTypeBind = switch (stmts[0].kind) {
+			case EBlock(stmts) if (stmts.length >= 2):
+				var lastIdx = stmts.length - 1;
+				var prevIdx = stmts.length - 2;
+				var isDeadTypeBind = stmts.length == 2 && switch (stmts[0].kind) {
 					case EVar(_, init) if (init != null):
 						switch (init.kind) {
 							case ETypeExpr(_): true;
@@ -533,33 +578,63 @@ class ResultPropagatePass {
 				if (isDeadTypeBind) {
 					return hoistPropagateFromExpr(stmts[1], hoisted, fnRetTy, allocId, bump);
 				}
-				switch (stmts[1].kind) {
+				switch (stmts[lastIdx].kind) {
 					case EMeta(m, inner) if (m.name == PROPAGATE_META):
 						switch (inner.kind) {
 							case EIf(cond, thenB, elseE) if (elseE != null):
-								var varStmt = stmts[0];
+								var i = 0;
+								while (i < prevIdx) {
+									var leadHoisted:Array<IrExpr> = [];
+									var lead2 = hoistPropagateFromStmt(stmts[i], leadHoisted, fnRetTy, allocId, bump);
+									for (h in leadHoisted) hoisted.push(h);
+									hoisted.push(lead2);
+									i = i + 1;
+								}
+								var varStmt = stmts[prevIdx];
 								var fixedThen = thenB;
 								var fixedElse = elseE;
 								switch (varStmt.kind) {
+									case EVar(v, vInit) if (vInit != null):
+										var vInitHoisted:Array<IrExpr> = [];
+										var vInit2 = hoistPropagateFromExpr(vInit, vInitHoisted, fnRetTy, allocId, bump);
+										for (h in vInitHoisted) hoisted.push(h);
+										varStmt = mkExpr(EVar(v, vInit2), varStmt.ty, varStmt.span);
+										if (v.ty != TVoid) {
+											fixedElse = rewriteEnumParamTargetTy(elseE, v.id, v.ty);
+											fixedThen = rewritePropagateReturn(thenB, v, fnRetTy);
+										}
 									case EVar(v, _) if (v.ty != TVoid):
 										fixedElse = rewriteEnumParamTargetTy(elseE, v.id, v.ty);
 										fixedThen = rewritePropagateReturn(thenB, v, fnRetTy);
 									case _:
 								}
 								hoisted.push(varStmt);
-								hoisted.push(mkExpr(EIf(cond, fixedThen, null), TVoid, stmts[1].span));
+								hoisted.push(mkExpr(EIf(cond, fixedThen, null), TVoid, stmts[lastIdx].span));
 								bump();
 								fixedElse;
 							case _:
 								expr;
 						}
 					case _:
+						var anyHoisted = false;
+						var leadOut:Array<IrExpr> = [];
+						var i = 0;
+						while (i < lastIdx) {
+							var sHoisted:Array<IrExpr> = [];
+							var s2 = hoistPropagateFromStmt(stmts[i], sHoisted, fnRetTy, allocId, bump);
+							if (sHoisted.length > 0) {
+								anyHoisted = true;
+								for (h in sHoisted) leadOut.push(h);
+							}
+							leadOut.push(s2);
+							i = i + 1;
+						}
 						var innerHoisted:Array<IrExpr> = [];
-						var s1 = hoistPropagateFromExpr(stmts[1], innerHoisted, fnRetTy, allocId, bump);
-						if (innerHoisted.length > 0) {
-							hoisted.push(stmts[0]);
+						var tail2 = hoistPropagateFromExpr(stmts[lastIdx], innerHoisted, fnRetTy, allocId, bump);
+						if (anyHoisted || innerHoisted.length > 0) {
+							for (s in leadOut) hoisted.push(s);
 							for (h in innerHoisted) hoisted.push(h);
-							s1;
+							tail2;
 						} else {
 							expr;
 						}

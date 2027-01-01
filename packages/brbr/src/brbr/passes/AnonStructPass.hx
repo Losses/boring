@@ -578,7 +578,10 @@ class AnonStructPass {
 				for (e in out) {
 					if (e.name == info.name) { exists = true; break; }
 				}
-				if (!exists) out.push(info);
+				if (!exists) {
+					out.push(info);
+					for (c in info.constraints) collectFreeTypeParams(c, out);
+				}
 			case TTypeRef(target):
 				collectFreeTypeParams(target, out);
 			case TAnon(_, flds):
@@ -590,7 +593,7 @@ class AnonStructPass {
 		var sorted = sortAnonFields(fields);
 		var freeParams:Array<IrTypeParamInfo> = [];
 		for (f in sorted) collectFreeTypeParams(f.ty, freeParams);
-		var key = buildShapeKey(sorted);
+		var key = buildShapeKey(sorted, freeParams);
 		var curIsTest = isTestModule(program.modules[currentModuleIndex].name);
 		var i = 0;
 		while (i < cache.length) {
@@ -708,7 +711,7 @@ class AnonStructPass {
 		return 0;
 	}
 
-	static function buildShapeKey(sortedFields:Array<IrAnonField>):String {
+	static function buildShapeKey(sortedFields:Array<IrAnonField>, ?freeParams:Array<IrTypeParamInfo>):String {
 		var parts:Array<String> = [];
 		var i = 0;
 		while (i < sortedFields.length) {
@@ -718,7 +721,23 @@ class AnonStructPass {
 			parts.push(fin + opt + f.name + ":" + IrTypeUtil.formatCanonical(f.ty));
 			i = i + 1;
 		}
-		return "{" + parts.join("|") + "}";
+		var base = "{" + parts.join("|") + "}";
+		if (freeParams != null && freeParams.length > 0) {
+			var tpParts:Array<String> = [];
+			for (tp in freeParams) {
+				if (tp.constraints.length > 0) {
+					var cParts:Array<String> = [];
+					for (c in tp.constraints) {
+						cParts.push(IrTypeUtil.formatCanonical(c));
+					}
+					tpParts.push(tp.name + ":[" + cParts.join("&") + "]");
+				}
+			}
+			if (tpParts.length > 0) {
+				return base + "<" + tpParts.join(",") + ">";
+			}
+		}
+		return base;
 	}
 
 	static function sortAnonFields(fields:Array<IrAnonField>):Array<IrAnonField> {

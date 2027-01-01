@@ -1,0 +1,1603 @@
+package brbr.targets.rust.passes;
+
+import brbr.tast.CoreAst;
+import brbr.targets.rust.ast.RustExt;
+
+private typedef StaticFieldKey = String; // "StructName.fieldName"
+
+private enum FieldStrKind {
+	FSKPlain;
+	FSKOption;
+}
+
+private typedef StaticFieldInfo = {
+	structName:String,
+	fieldName:String,
+	kind:FieldStrKind,
+	ctorParamIdx:Int
+}
+
+/**
+ * Whole-program static string promotion pass.
+ *
+ * Promotes provably static `String`, `Option<String>`, and local `Vec<String>`
+ * values to `&'static str`, `Option<&'static str>`, and `Vec<&'static str>` so
+ * literal strings never heap-allocate or clone.
+ *
+ * Runs before `RustImmutableRcPass` so structs whose only remaining heap fields
+ * were static strings are automatically unboxed to plain value types.
+ */
+class RustStaticStrPass {
+	static final strMutatingMethods:Map<String, Bool> = [
+		"push" => true,
+		"push_str" => true,
+		"insert" => true,
+		"insert_str" => true,
+		"clear" => true,
+		"truncate" => true,
+		"retain" => true,
+		"drain" => true,
+		"replace_range" => true,
+		"pop" => true,
+		"remove" => true,
+		"split_off" => true,
+		"reserve" => true,
+		"reserve_exact" => true,
+		"shrink_to_fit" => true,
+		"extend" => true,
+	];
+
+	static final vecNonPushMutMethods:Map<String, Bool> = [
+		"pop" => true,
+		"insert" => true,
+		"remove" => true,
+		"swap_remove" => true,
+		"clear" => true,
+		"retain" => true,
+		"truncate" => true,
+		"sort" => true,
+		"sort_by" => true,
+		"sort_unstable" => true,
+		"sort_unstable_by" => true,
+		"reverse" => true,
+		"append" => true,
+		"extend" => true,
+		"extend_from_slice" => true,
+		"swap" => true,
+		"get_mut" => true,
+		"resize" => true,
+		"dedup" => true,
+		"drain" => true,
+		"splice" => true,
+		"split_off" => true,
+		"reserve" => true,
+		"shrink_to_fit" => true,
+		"set" => true,
+	];
+
+	static final readOnlyStrMethods:Map<String, Bool> = [
+		"len" => true,
+		"is_empty" => true,
+		"as_str" => true,
+		"as_bytes" => true,
+		"bytes" => true,
+		"chars" => true,
+		"encode_utf16" => true,
+		"find" => true,
+		"rfind" => true,
+		"contains" => true,
+		"starts_with" => true,
+		"ends_with" => true,
+		"trim" => true,
+		"trim_start" => true,
+		"trim_end" => true,
+		"is_ascii" => true,
+		"eq_ignore_ascii_case" => true,
+		"split" => true,
+		"split_once" => true,
+		"strip_prefix" => true,
+		"strip_suffix" => true,
+		"lines" => true,
+		"to_lowercase" => true,
+		"to_uppercase" => true,
+	];
+
+	public static function run(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustStaticStrPass();
+		return pass.runImpl(prog);
+	}
+
+	var allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
+	var classCounts:Map<String, Int> = new Map();
+	var ctorCallCounts:Map<String, Int> = new Map();
+	var fieldCandidates:Map<StaticFieldKey, StaticFieldInfo> = new Map();
+	var activeFields:Map<StaticFieldKey, StaticFieldInfo> = new Map();
+	var funcSigParams:Map<String, Array<TParam<RustTyExt>>> = new Map();
+
+	public function new() {}
+
+	static function staticStrType():TType<RustTyExt> {
+		return TTyExt(RTRef(false, "'static", TTyScalar(TSString)));
+	}
+
+	static function staticOptStrType():TType<RustTyExt> {
+		return TTyNullable(staticStrType());
+	}
+
+	static function vecStaticStrType():TType<RustTyExt> {
+		return TTyArray(staticStrType(), false);
+	}
+
+	static function isPlainStringTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): true;
+			case TTyNamed(_, name, []) if (name == "String" || name == "std::string::String"): true;
+			case _: false;
+		};
+	}
+
+	static function isOptStringTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNullable(inner): isPlainStringTy(inner);
+			case _: false;
+		};
+	}
+
+	static function isVecStringTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(elem, false): isPlainStringTy(elem);
+			case TTyNamed(_, name, [elem]) if (name == "Vec" || name == "std::vec::Vec"): isPlainStringTy(elem);
+			case _: false;
+		};
+	}
+
+	static function isAnyStrRefOrStatic(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed(_, "str", []))): true;
+			case TTyExt(RTRef(false, _, TTyNamed(_, "String", []))): true;
+			case _: false;
+		};
+	}
+
+	static function isOptStrRefOrStatic(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNullable(inner): isAnyStrRefOrStatic(inner);
+			case _: false;
+		};
+	}
+
+	static function shortTypeName(raw:String):String {
+		var idx = raw.lastIndexOf(".");
+		if (idx >= 0) raw = raw.substr(idx + 1);
+		idx = raw.lastIndexOf("::");
+		if (idx >= 0) raw = raw.substr(idx + 2);
+		return raw;
+	}
+
+	static function fieldKey(sName:String, fName:String):StaticFieldKey {
+		return sName + "." + fName;
+	}
+
+	function runImpl(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		// Step 1: Collect structs, ctor call counts, and function signatures.
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				collectDecls(decl);
+			}
+		}
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				scanCtorCallsInDecl(decl);
+			}
+		}
+
+		// Step 2: Build initial candidate set of struct fields.
+		for (sName in allStructs.keys()) {
+			if (classCounts.get(sName) != 1) continue;
+			if (!ctorCallCounts.exists(sName) || ctorCallCounts.get(sName) == 0) continue;
+			var sdecl = allStructs.get(sName);
+			if (sdecl == null) continue;
+			if (sdecl.isValueType || sdecl.typeParams.length > 0) continue;
+			if (sdecl.superType != null || sdecl.interfaces.length > 0) continue;
+			if (sdecl.ctor == null) continue;
+			if (StringTools.endsWith(sName, "_Impl_")) continue;
+
+			// Map field name -> matching ctor parameter index (conservative: exact name match + same type + no default/Option mismatch)
+			var ctor = sdecl.ctor;
+			var paramByName = new Map<String, Int>();
+			for (pi in 0...ctor.params.length) {
+				paramByName.set(ctor.params[pi].name, pi);
+			}
+
+			// Verify ctor assigns `f: f` (or `f: match f { Some(v) => v, _ => "..." }`) directly
+			var ctorFields = extractCtorStructLitFields(ctor, sName);
+			if (ctorFields == null) continue;
+
+			for (f in sdecl.fields) {
+				var fk:Null<FieldStrKind> = null;
+				if (isPlainStringTy(f.ty)) fk = FSKPlain;
+				else if (isOptStringTy(f.ty)) fk = FSKOption;
+				if (fk == null) continue;
+				if (!paramByName.exists(f.name)) continue;
+				var pi = paramByName.get(f.name);
+				var p = ctor.params[pi];
+				var pOk = (fk == FSKPlain && isPlainStringTy(p.ty)) || (fk == FSKOption && isOptStringTy(p.ty));
+				if (!pOk) continue;
+				if (!ctorFields.exists(f.name)) continue;
+				var initExpr = ctorFields.get(f.name);
+				if (!isDirectParamIdent(initExpr, f.name)) continue;
+
+				var key = fieldKey(sName, f.name);
+				var info:StaticFieldInfo = {
+					structName: sName,
+					fieldName: f.name,
+					kind: fk,
+					ctorParamIdx: pi
+				};
+				fieldCandidates.set(key, info);
+				activeFields.set(key, info);
+			}
+		}
+
+		// Step 3: Fixed-point elimination of non-static struct fields.
+		var iter = 0;
+		while (iter < 12) {
+			var removed = 0;
+			var toRemove = new Map<StaticFieldKey, Bool>();
+			for (file in prog.files) {
+				for (decl in file.decls) {
+					checkDeclForFieldDisqual(decl, toRemove);
+				}
+			}
+			for (k in toRemove.keys()) {
+				if (activeFields.exists(k)) {
+					activeFields.remove(k);
+					removed++;
+				}
+			}
+			if (removed == 0) break;
+			iter++;
+		}
+
+		// Step 4: Rewrite program (promoted struct fields + ctor params + local static strings + local Vec<String>).
+		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (file in prog.files) {
+			outFiles.push(rewriteFile(file));
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	function collectDecls(decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (decl) {
+			case DClass(sdecl):
+				var prev = classCounts.exists(sdecl.name) ? classCounts.get(sdecl.name) : 0;
+				classCounts.set(sdecl.name, (prev == null ? 0 : prev) + 1);
+				allStructs.set(sdecl.name, sdecl);
+				if (sdecl.ctor != null) {
+					funcSigParams.set(sdecl.name + ".new", sdecl.ctor.params);
+				}
+				for (m in sdecl.methods) {
+					funcSigParams.set(sdecl.name + "." + m.name, m.params);
+				}
+			case DFunc(fn):
+				funcSigParams.set(fn.name, fn.params);
+			case DExt(RDAttr(_, inner)):
+				collectDecls(inner);
+			case DExt(RDImplBlock(tName, _, methods, _)):
+				for (m in methods) {
+					funcSigParams.set(tName + "." + m.name, m.params);
+				}
+			case _:
+		}
+	}
+
+	function extractCtorStructLitFields(
+		ctor:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		sName:String
+	):Null<Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>> {
+		if (ctor.body == null) return null;
+		for (st in ctor.body) {
+			var res = findStructLitInStmt(st, sName);
+			if (res != null) return res;
+		}
+		return null;
+	}
+
+	function findStructLitInStmt(
+		st:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		sName:String
+	):Null<Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>> {
+		return switch (st) {
+			case SReturn(e, _) if (e != null): findStructLitInExpr(e, sName);
+			case SExt(RSExprTail(e)): findStructLitInExpr(e, sName);
+			case _: null;
+		};
+	}
+
+	function findStructLitInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		sName:String
+	):Null<Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>> {
+		return switch (e.kind) {
+			case EExt(REStructLit(tn, fields, spread)) if ((tn == "Self" || tn == sName) && spread == null):
+				var m = new Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>();
+				for (f in fields) m.set(f.name, f.value);
+				m;
+			case _: null;
+		};
+	}
+
+	static function isDirectParamIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, pName:String):Bool {
+		return switch (e.kind) {
+			case EIdent(id): id == pName;
+			case EExt(REClone({kind: EIdent(id)})): id == pName;
+			case _: false;
+		};
+	}
+
+	function scanCtorCallsInDecl(decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (decl) {
+			case DClass(sdecl):
+				if (sdecl.ctor != null && sdecl.ctor.body != null) scanStmtsForCtors(sdecl.ctor.body);
+				for (m in sdecl.methods) if (m.body != null) scanStmtsForCtors(m.body);
+			case DFunc(fn):
+				if (fn.body != null) scanStmtsForCtors(fn.body);
+			case DExt(RDAttr(_, inner)):
+				scanCtorCallsInDecl(inner);
+			case DExt(RDImplBlock(_, _, methods, _)):
+				for (m in methods) if (m.body != null) scanStmtsForCtors(m.body);
+			case DExt(RDTraitImpl(_, _, _, methods)):
+				for (m in methods) if (m.body != null) scanStmtsForCtors(m.body);
+			case DExt(RDConstDecl(_, _, val, _)):
+				scanExprForCtors(val);
+			case DExt(RDStaticLazyLock(_, _, init, _, _)):
+				scanExprForCtors(init);
+			case _:
+		}
+	}
+
+	function scanStmtsForCtors(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		for (st in stmts) scanStmtForCtors(st);
+	}
+
+	function scanStmtForCtors(st:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (st) {
+			case SLocal(_, _, _, init, _): if (init != null) scanExprForCtors(init);
+			case SExpr(e, _): scanExprForCtors(e);
+			case SReturn(e, _): if (e != null) scanExprForCtors(e);
+			case SAssign(t, _, v, _): scanExprForCtors(t); scanExprForCtors(v);
+			case SIf(c, tb, eb, _):
+				scanExprForCtors(c);
+				scanStmtsForCtors(tb);
+				if (eb != null) scanStmtsForCtors(eb);
+			case SWhile(c, b, _): scanExprForCtors(c); scanStmtsForCtors(b);
+			case SForIter(_, it, b, _): scanExprForCtors(it); scanStmtsForCtors(b);
+			case SBlock(b, _): scanStmtsForCtors(b);
+			case SSwitch(subj, arms, _, _):
+				scanExprForCtors(subj);
+				for (a in arms) {
+					if (a.guard != null) scanExprForCtors(a.guard);
+					scanStmtsForCtors(a.body);
+				}
+			case SExt(RSLetElse(_, init, eb)): scanExprForCtors(init); scanStmtsForCtors(eb);
+			case SExt(RSMatchArmBlock(_, g, b)): if (g != null) scanExprForCtors(g); scanStmtsForCtors(b);
+			case SExt(RSMutAssign(t, v)): scanExprForCtors(t); scanExprForCtors(v);
+			case SExt(RSLoop(b)): scanStmtsForCtors(b);
+			case SExt(RSExprTail(e)): scanExprForCtors(e);
+			case SExt(RSThrowPanic(v)): scanExprForCtors(v);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)): scanStmtsForCtors(tb); scanStmtsForCtors(cb);
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				scanStmtsForCtors(tb);
+				for (c in cs) scanStmtsForCtors(c.body);
+			case SExt(RSRecFn(_, _, _, b)): scanStmtsForCtors(b);
+			case _:
+		}
+	}
+
+	function bumpCtorCount(rawName:String):Void {
+		var nm = shortTypeName(rawName);
+		var prev = ctorCallCounts.exists(nm) ? ctorCallCounts.get(nm) : 0;
+		ctorCallCounts.set(nm, (prev == null ? 0 : prev) + 1);
+	}
+
+	function scanExprForCtors(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Void {
+		switch (e.kind) {
+			case ECall(target, args):
+				switch (target) {
+					case TCTStaticMethod(cls, "new"): bumpCtorCount(cls);
+					case TCTNew(cls, _): bumpCtorCount(cls);
+					case TCTMethod(r, _): scanExprForCtors(r);
+					case TCTClosure(c): scanExprForCtors(c);
+					case _:
+				}
+				for (a in args) scanExprForCtors(a);
+			case EExt(REPathCall(segs, args)):
+				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
+					bumpCtorCount(segs[segs.length - 2]);
+				}
+				for (a in args) scanExprForCtors(a);
+			case EExt(REStructLit(tn, fields, spread)):
+				bumpCtorCount(tn);
+				for (f in fields) scanExprForCtors(f.value);
+				if (spread != null) scanExprForCtors(spread);
+			case EBinary(_, l, r): scanExprForCtors(l); scanExprForCtors(r);
+			case EUnary(_, inner): scanExprForCtors(inner);
+			case EField(t, _): scanExprForCtors(t);
+			case EIndex(t, idx): scanExprForCtors(t); scanExprForCtors(idx);
+			case ECast(inner, _, _): scanExprForCtors(inner);
+			case EBlockExpr(stmts, tail): scanStmtsForCtors(stmts); if (tail != null) scanExprForCtors(tail);
+			case ELambda(_, _, TLBBlock(b)): scanStmtsForCtors(b);
+			case ETupleLit(es) | EArrayLit(es): for (x in es) scanExprForCtors(x);
+			case EExt(RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
+				scanExprForCtors(inner);
+			case EExt(REBorrowCall(r, _)): scanExprForCtors(r);
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)): scanStmtsForCtors(b);
+			case EExt(REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es)): for (x in es) scanExprForCtors(x);
+			case EExt(REVecWithCapacity(cap)): scanExprForCtors(cap);
+			case EExt(REMatchArm(subj, arms)):
+				scanExprForCtors(subj);
+				for (a in arms) { if (a.guard != null) scanExprForCtors(a.guard); scanExprForCtors(a.value); }
+			case EExt(REIfExpr(c, t, el)): scanExprForCtors(c); scanExprForCtors(t); scanExprForCtors(el);
+			case EExt(REStructEnumMatch(subj, arms)):
+				scanExprForCtors(subj);
+				for (a in arms) scanExprForCtors(a.value);
+			case EExt(REUnsafe(b) | REBlockUnit(b)): scanStmtsForCtors(b);
+			case _:
+		}
+	}
+
+	function unwrapStrLit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case ELit(TLString(s)): s;
+			case ECall(TCTMethod(r, "to_string"), []):
+				switch (r.kind) {
+					case ELit(TLString(s)): s;
+					case _: null;
+				}
+			case ECall(TCTStaticMethod("String", "new"), []): "";
+			case EExt(REPathCall(["String", "new"], [])): "";
+			case _: null;
+		};
+	}
+
+	function isStaticFieldRead(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<StaticFieldInfo> {
+		return switch (e.kind) {
+			case EExt(REClone(inner)): isStaticFieldRead(inner);
+			case EExt(RERef(false, inner)): isStaticFieldRead(inner);
+			case EField(recv, fName):
+				var sName = structNameOfType(recv.ty);
+				if (sName == null) return null;
+				var key = fieldKey(sName, fName);
+				activeFields.exists(key) ? activeFields.get(key) : null;
+			case _: null;
+		};
+	}
+
+	function structNameOfType(ty:Null<TType<RustTyExt>>):Null<String> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, inner)): structNameOfType(inner);
+			case TTyExt(RTBox(inner) | RTRcRefCell(inner) | RTArcMutex(inner)): structNameOfType(inner);
+			case TTyNamed(_, nm, []): shortTypeName(nm);
+			case _: null;
+		};
+	}
+
+	function isStaticPlainStrExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ?staticLocals:Map<String, Bool>):Bool {
+		if (unwrapStrLit(e) != null) return true;
+		return switch (e.kind) {
+			case EIdent(id) if (staticLocals != null && staticLocals.exists(id)): true;
+			case EExt(REClone(inner)): isStaticPlainStrExpr(inner, staticLocals);
+			case EExt(REIfExpr(_, t, el)): isStaticPlainStrExpr(t, staticLocals) && isStaticPlainStrExpr(el, staticLocals);
+			case EExt(REMatchArm(_, arms)):
+				var ok = arms.length > 0;
+				for (a in arms) {
+					if (!isStaticPlainStrExpr(a.value, staticLocals)) { ok = false; break; }
+				}
+				ok;
+			case EExt(REStructEnumMatch(_, arms)):
+				var ok = arms.length > 0;
+				for (a in arms) {
+					if (!isStaticPlainStrExpr(a.value, staticLocals)) { ok = false; break; }
+				}
+				ok;
+			case EField(recv, fName):
+				var sName = structNameOfType(recv.ty);
+				if (sName == null) false;
+				else {
+					var info = activeFields.get(fieldKey(sName, fName));
+					info != null && info.kind == FSKPlain;
+				}
+			case _: false;
+		};
+	}
+
+	function isStaticOptStrExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, ?staticLocals:Map<String, Bool>):Bool {
+		return switch (e.kind) {
+			case ELit(TLNull): true;
+			case EIdent("None"): true;
+			case EExt(REPathCall(["Option", "None"], [])) | EExt(REPathCall(["None"], [])): true;
+			case ECall(TCTFreeFunc("Some", _), [a]): isStaticPlainStrExpr(a, staticLocals);
+			case EExt(REPathCall(["Some"], [a])) | EExt(REPathCall(["Option", "Some"], [a])): isStaticPlainStrExpr(a, staticLocals);
+			case EExt(REClone(inner)): isStaticOptStrExpr(inner, staticLocals);
+			case EExt(REIfExpr(_, t, el)): isStaticOptStrExpr(t, staticLocals) && isStaticOptStrExpr(el, staticLocals);
+			case EExt(REMatchArm(_, arms)):
+				var ok = arms.length > 0;
+				for (a in arms) {
+					if (!isStaticOptStrExpr(a.value, staticLocals)) { ok = false; break; }
+				}
+				ok;
+			case EExt(REStructEnumMatch(_, arms)):
+				var ok = arms.length > 0;
+				for (a in arms) {
+					if (!isStaticOptStrExpr(a.value, staticLocals)) { ok = false; break; }
+				}
+				ok;
+			case EField(recv, fName):
+				var sName = structNameOfType(recv.ty);
+				if (sName == null) false;
+				else {
+					var info = activeFields.get(fieldKey(sName, fName));
+					info != null && info.kind == FSKOption;
+				}
+			case _: false;
+		};
+	}
+
+	function checkDeclForFieldDisqual(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		toRemove:Map<StaticFieldKey, Bool>
+	):Void {
+		switch (decl) {
+			case DClass(sdecl):
+				if (sdecl.ctor != null && sdecl.ctor.body != null) checkStmtsForFieldDisqual(sdecl.ctor.body, sdecl.name, true, toRemove);
+				for (m in sdecl.methods) if (m.body != null) checkStmtsForFieldDisqual(m.body, sdecl.name, false, toRemove);
+				for (m in sdecl.staticMethods) if (m.body != null) checkStmtsForFieldDisqual(m.body, sdecl.name, false, toRemove);
+				for (f in sdecl.statics) if (f.init != null) checkExprForFieldDisqual(f.init, sdecl.name, false, true, toRemove);
+			case DFunc(fn):
+				if (fn.body != null) checkStmtsForFieldDisqual(fn.body, "", false, toRemove);
+			case DExt(RDAttr(_, inner)):
+				checkDeclForFieldDisqual(inner, toRemove);
+			case DExt(RDImplBlock(tName, _, methods, _)):
+				for (m in methods) if (m.body != null) checkStmtsForFieldDisqual(m.body, tName, false, toRemove);
+			case DExt(RDTraitImpl(_, tName, _, methods)):
+				for (m in methods) if (m.body != null) checkStmtsForFieldDisqual(m.body, tName, false, toRemove);
+			case DExt(RDConstDecl(_, _, val, _)):
+				checkExprForFieldDisqual(val, "", false, true, toRemove);
+			case DExt(RDStaticLazyLock(_, _, init, _, _)):
+				checkExprForFieldDisqual(init, "", false, true, toRemove);
+			case _:
+		}
+	}
+
+	function checkStmtsForFieldDisqual(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		curStruct:String,
+		inCtor:Bool,
+		toRemove:Map<StaticFieldKey, Bool>
+	):Void {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(_, ty, _, init, _):
+					if (init != null) {
+						var sinkOwned = isPlainStringTy(ty) || isOptStringTy(ty) || !isAnyStrRefOrStatic(ty) && !isOptStrRefOrStatic(ty);
+						checkExprForFieldDisqual(init, curStruct, inCtor, sinkOwned, toRemove);
+					}
+				case SExpr(e, _):
+					checkExprForFieldDisqual(e, curStruct, inCtor, false, toRemove);
+				case SReturn(e, _):
+					if (e != null) checkExprForFieldDisqual(e, curStruct, inCtor, true, toRemove);
+				case SAssign(t, _, v, _) | SExt(RSMutAssign(t, v)):
+					switch (t.kind) {
+						case EField(recv, fName):
+							var sName = structNameOfType(recv.ty);
+							if (sName != null) {
+								var key = fieldKey(sName, fName);
+								if (activeFields.exists(key)) toRemove.set(key, true);
+							}
+						case _:
+					}
+					checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove);
+					checkExprForFieldDisqual(v, curStruct, inCtor, true, toRemove);
+				case SIf(c, tb, eb, _):
+					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
+					if (eb != null) checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove);
+				case SWhile(c, b, _):
+					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SForIter(_, it, b, _):
+					checkExprForFieldDisqual(it, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SForRange(_, start, end, _, b, _):
+					checkExprForFieldDisqual(start, curStruct, inCtor, false, toRemove);
+					checkExprForFieldDisqual(end, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SBlock(b, _):
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SSwitch(subj, arms, defArm, _):
+					checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove);
+					for (a in arms) {
+						if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove);
+						checkStmtsForFieldDisqual(a.body, curStruct, inCtor, toRemove);
+					}
+					if (defArm != null) checkStmtsForFieldDisqual(defArm, curStruct, inCtor, toRemove);
+				case SExt(RSLetElse(_, init, eb)):
+					checkExprForFieldDisqual(init, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove);
+				case SExt(RSMatchArmBlock(_, g, b)):
+					if (g != null) checkExprForFieldDisqual(g, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SExt(RSLoop(b)) | SExt(RSRecFn(_, _, _, b)):
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SExt(RSExprTail(e)):
+					checkExprForFieldDisqual(e, curStruct, inCtor, true, toRemove);
+				case SExt(RSThrowPanic(v)):
+					checkExprForFieldDisqual(v, curStruct, inCtor, true, toRemove);
+				case SExt(RSTryCatchPanic(tb, _, _, cb)):
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(cb, curStruct, inCtor, toRemove);
+				case SExt(RSTryCatchMultiPanic(tb, cs)):
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
+					for (c in cs) checkStmtsForFieldDisqual(c.body, curStruct, inCtor, toRemove);
+				case _:
+			}
+		}
+	}
+
+	function checkCtorArgs(sName:String, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, toRemove:Map<StaticFieldKey, Bool>):Array<Bool> {
+		var argConsumedByStatic:Array<Bool> = [for (_ in 0...args.length) false];
+		var sdecl = allStructs.get(sName);
+		if (sdecl == null || sdecl.ctor == null) return argConsumedByStatic;
+		for (f in sdecl.fields) {
+			var key = fieldKey(sName, f.name);
+			if (!activeFields.exists(key)) continue;
+			var info = activeFields.get(key);
+			if (info.ctorParamIdx < 0 || info.ctorParamIdx >= args.length) {
+				toRemove.set(key, true);
+				continue;
+			}
+			var a = args[info.ctorParamIdx];
+			var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(a) : isStaticOptStrExpr(a);
+			if (!ok) {
+				toRemove.set(key, true);
+			} else {
+				argConsumedByStatic[info.ctorParamIdx] = true;
+			}
+		}
+		return argConsumedByStatic;
+	}
+
+	function checkExprForFieldDisqual(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		curStruct:String,
+		inCtor:Bool,
+		inOwnedSink:Bool,
+		toRemove:Map<StaticFieldKey, Bool>
+	):Void {
+		// If a promoted field is read directly inside an owned non-static sink, disqualify it.
+		if (inOwnedSink) {
+			var sf = isStaticFieldRead(e);
+			if (sf != null) {
+				toRemove.set(fieldKey(sf.structName, sf.fieldName), true);
+			}
+		}
+
+		switch (e.kind) {
+			case ECall(target, args):
+				var ctorCls:Null<String> = null;
+				switch (target) {
+					case TCTStaticMethod(cls, "new"): ctorCls = shortTypeName(cls);
+					case TCTNew(cls, _): ctorCls = shortTypeName(cls);
+					case TCTMethod(r, mName):
+						if (strMutatingMethods.exists(mName)) {
+							var sfMut = isStaticFieldRead(r);
+							if (sfMut != null) toRemove.set(fieldKey(sfMut.structName, sfMut.fieldName), true);
+						}
+						var recvSafe = readOnlyStrMethods.exists(mName) || mName == "clone" || mName == "is_some" || mName == "is_none";
+						checkExprForFieldDisqual(r, curStruct, inCtor, !recvSafe, toRemove);
+					case TCTClosure(c):
+						checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+					case _:
+				}
+				if (ctorCls != null && allStructs.exists(ctorCls)) {
+					var handled = checkCtorArgs(ctorCls, args, toRemove);
+					for (i in 0...args.length) {
+						if (!handled[i]) checkExprForFieldDisqual(args[i], curStruct, inCtor, true, toRemove);
+					}
+				} else {
+					for (a in args) {
+						checkExprForFieldDisqual(a, curStruct, inCtor, true, toRemove);
+					}
+				}
+			case EExt(REPathCall(segs, args)):
+				var ctorCls:Null<String> = null;
+				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
+					ctorCls = shortTypeName(segs[segs.length - 2]);
+				}
+				if (ctorCls != null && allStructs.exists(ctorCls)) {
+					var handled = checkCtorArgs(ctorCls, args, toRemove);
+					for (i in 0...args.length) {
+						if (!handled[i]) checkExprForFieldDisqual(args[i], curStruct, inCtor, true, toRemove);
+					}
+				} else {
+					for (a in args) {
+						checkExprForFieldDisqual(a, curStruct, inCtor, true, toRemove);
+					}
+				}
+			case EExt(REStructLit(tn, fields, spread)):
+				var sn = (tn == "Self" && curStruct != "") ? curStruct : shortTypeName(tn);
+				for (f in fields) {
+					var key = fieldKey(sn, f.name);
+					if (inCtor && sn == curStruct && activeFields.exists(key)) {
+						// Direct pass-through of ctor param in S::new; allowed.
+						continue;
+					}
+					if (activeFields.exists(key)) {
+						var info = activeFields.get(key);
+						var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(f.value) : isStaticOptStrExpr(f.value);
+						if (!ok) toRemove.set(key, true);
+					} else {
+						checkExprForFieldDisqual(f.value, curStruct, inCtor, true, toRemove);
+					}
+				}
+				if (spread != null) checkExprForFieldDisqual(spread, curStruct, inCtor, false, toRemove);
+			case EBinary(op, l, r):
+				var isCmp = (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq);
+				if (isCmp) {
+					var lf = isStaticFieldRead(l);
+					var rf = isStaticFieldRead(r);
+					if (lf != null) {
+						var ok = lf.kind == FSKPlain ? isStaticPlainStrExpr(r) : isStaticOptStrExpr(r);
+						if (!ok) toRemove.set(fieldKey(lf.structName, lf.fieldName), true);
+					}
+					if (rf != null) {
+						var ok = rf.kind == FSKPlain ? isStaticPlainStrExpr(l) : isStaticOptStrExpr(l);
+						if (!ok) toRemove.set(fieldKey(rf.structName, rf.fieldName), true);
+					}
+				}
+				checkExprForFieldDisqual(l, curStruct, inCtor, !isCmp, toRemove);
+				checkExprForFieldDisqual(r, curStruct, inCtor, !isCmp, toRemove);
+			case EUnary(_, inner):
+				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove);
+			case EExt(RERef(true, inner)):
+				var sf = isStaticFieldRead(inner);
+				if (sf != null) toRemove.set(fieldKey(sf.structName, sf.fieldName), true);
+				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove);
+			case EExt(RERef(false, inner)):
+				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove);
+			case EExt(REClone(inner)):
+				checkExprForFieldDisqual(inner, curStruct, inCtor, inOwnedSink, toRemove);
+			case EExt(REFormatMacro(_, args)):
+				for (a in args) checkExprForFieldDisqual(a, curStruct, inCtor, false, toRemove);
+			case EExt(REIfExpr(c, t, el)):
+				checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove);
+			case EExt(REMatchArm(subj, arms)):
+				checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove);
+				for (a in arms) {
+					if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove);
+					checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove);
+				for (a in arms) checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove);
+			case EExt(REVecMacro(es) | RESliceLit(es)):
+				for (x in es) checkExprForFieldDisqual(x, curStruct, inCtor, true, toRemove);
+			case EBlockExpr(stmts, tail):
+				checkStmtsForFieldDisqual(stmts, curStruct, inCtor, toRemove);
+				if (tail != null) checkExprForFieldDisqual(tail, curStruct, inCtor, inOwnedSink, toRemove);
+			case ETupleLit(es) | EArrayLit(es):
+				for (x in es) checkExprForFieldDisqual(x, curStruct, inCtor, true, toRemove);
+			case EIndex(t, idx):
+				checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(idx, curStruct, inCtor, false, toRemove);
+			case EField(t, _):
+				checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove);
+			case EExt(REDeref(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
+				checkExprForFieldDisqual(inner, curStruct, inCtor, inOwnedSink, toRemove);
+			case EExt(REBorrowCall(r, _)):
+				checkExprForFieldDisqual(r, curStruct, inCtor, false, toRemove);
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)) | ELambda(_, _, TLBBlock(b)):
+				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+			case EExt(REUnsafe(b) | REBlockUnit(b)):
+				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+			case _:
+		}
+	}
+
+	function rewriteFile(
+		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (d in file.decls) {
+			outDecls.push(rewriteDecl(d));
+		}
+		return {
+			moduleName: file.moduleName,
+			outputPath: file.outputPath,
+			isTest: file.isTest,
+			headerComments: file.headerComments,
+			imports: file.imports,
+			requiredHelpers: file.requiredHelpers,
+			decls: outDecls
+		};
+	}
+
+	function rewriteDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DClass(sdecl):
+				var newFields:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var promotedParams = new Map<String, FieldStrKind>();
+				for (f in sdecl.fields) {
+					var key = fieldKey(sdecl.name, f.name);
+					if (activeFields.exists(key)) {
+						var info = activeFields.get(key);
+						promotedParams.set(f.name, info.kind);
+						newFields.push({
+							name: f.name,
+							ty: info.kind == FSKPlain ? staticStrType() : staticOptStrType(),
+							visibility: f.visibility,
+							mutability: f.mutability,
+							isStatic: f.isStatic,
+							init: f.init,
+							span: f.span
+						});
+					} else {
+						newFields.push(f);
+					}
+				}
+				var newCtor:Null<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = null;
+				if (sdecl.ctor != null) {
+					var c = sdecl.ctor;
+					var newParams:Array<TParam<RustTyExt>> = [];
+					for (p in c.params) {
+						if (promotedParams.exists(p.name)) {
+							var pk = promotedParams.get(p.name);
+							newParams.push({
+								name: p.name,
+								label: p.label,
+								ty: pk == FSKPlain ? staticStrType() : staticOptStrType(),
+								isMutable: p.isMutable,
+								isOptional: p.isOptional,
+								isInout: p.isInout,
+								span: p.span,
+								defaultExpr: p.defaultExpr
+							});
+						} else {
+							newParams.push(p);
+						}
+					}
+					var cBody = c.body == null ? null : rewriteFuncBody(c.body, sdecl.name, true);
+					newCtor = {
+						name: c.name,
+						visibility: c.visibility,
+						typeParams: c.typeParams,
+						params: newParams,
+						retType: c.retType,
+						body: cBody,
+						isStatic: c.isStatic,
+						isAsync: c.isAsync,
+						isOverride: c.isOverride,
+						span: c.span
+					};
+				}
+				var newMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in sdecl.methods) {
+					newMethods.push(rewriteFunc(m, sdecl.name));
+				}
+				var newStaticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in sdecl.staticMethods) {
+					newStaticMethods.push(rewriteFunc(m, sdecl.name));
+				}
+				var newStatics:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var emptyStr = new Map<String, Bool>();
+				var emptyVec = new Map<String, Bool>();
+				for (f in sdecl.statics) {
+					newStatics.push({
+						name: f.name,
+						ty: f.ty,
+						visibility: f.visibility,
+						mutability: f.mutability,
+						isStatic: f.isStatic,
+						init: f.init == null ? null : rewriteExpr(f.init, emptyStr, emptyVec, sdecl.name, false),
+						span: f.span
+					});
+				}
+				DClass({
+					fullName: sdecl.fullName,
+					name: sdecl.name,
+					visibility: sdecl.visibility,
+					isValueType: sdecl.isValueType,
+					isDataClass: sdecl.isDataClass,
+					isFinal: sdecl.isFinal,
+					typeParams: sdecl.typeParams,
+					superType: sdecl.superType,
+					interfaces: sdecl.interfaces,
+					ctor: newCtor,
+					fields: newFields,
+					methods: newMethods,
+					statics: newStatics,
+					staticMethods: newStaticMethods,
+					span: sdecl.span
+				});
+			case DFunc(fn):
+				DFunc(rewriteFunc(fn, ""));
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, rewriteDecl(inner)));
+			case DExt(RDImplBlock(tn, tps, methods, consts)):
+				var nm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) nm.push(rewriteFunc(m, tn));
+				var nc:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				var emptyStr = new Map<String, Bool>();
+				var emptyVec = new Map<String, Bool>();
+				for (f in consts) {
+					nc.push({
+						name: f.name,
+						ty: f.ty,
+						visibility: f.visibility,
+						mutability: f.mutability,
+						isStatic: f.isStatic,
+						init: f.init == null ? null : rewriteExpr(f.init, emptyStr, emptyVec, tn, false),
+						span: f.span
+					});
+				}
+				DExt(RDImplBlock(tn, tps, nm, nc));
+			case DExt(RDTraitImpl(tr, tn, tps, methods)):
+				var nm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) nm.push(rewriteFunc(m, tn));
+				DExt(RDTraitImpl(tr, tn, tps, nm));
+			case DExt(RDConstDecl(nm, ty, val, vis)):
+				DExt(RDConstDecl(nm, ty, rewriteExpr(val, new Map(), new Map(), "", false), vis));
+			case DExt(RDStaticLazyLock(nm, ty, init, mode, hThreads)):
+				DExt(RDStaticLazyLock(nm, ty, rewriteExpr(init, new Map(), new Map(), "", false), mode, hThreads));
+			case _: decl;
+		};
+	}
+
+	function rewriteFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		curStruct:String
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		var body = fn.body == null ? null : rewriteFuncBody(fn.body, curStruct, false);
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: body,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	function rewriteFuncBody(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		curStruct:String,
+		inCtor:Bool
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		// Analyze local static String & Vec<String> variables inside this function.
+		var localStrCands = new Map<String, Bool>();
+		var localVecCands = new Map<String, Bool>();
+		collectLocalCandidates(body, localStrCands, localVecCands);
+		// Disqualify locals that receive dynamic values or escape to owned String/Vec<String> sinks.
+		if (localStrCands.keys().hasNext() || localVecCands.keys().hasNext()) {
+			disqualifyLocalsInStmts(body, localStrCands, localVecCands);
+		}
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (st in body) {
+			out.push(rewriteStmt(st, localStrCands, localVecCands, curStruct, inCtor));
+		}
+		return out;
+	}
+
+	function collectLocalCandidates(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>
+	):Void {
+		var seenStr = new Map<String, Int>();
+		var seenVec = new Map<String, Int>();
+		scanLocalDecls(stmts, strCands, vecCands, seenStr, seenVec);
+		// Drop shadowed duplicate names to stay 100% sound.
+		for (k in seenStr.keys()) {
+			if (seenStr.get(k) > 1) strCands.remove(k);
+		}
+		for (k in seenVec.keys()) {
+			if (seenVec.get(k) > 1) vecCands.remove(k);
+		}
+	}
+
+	function scanLocalDecls(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>,
+		seenStr:Map<String, Int>,
+		seenVec:Map<String, Int>
+	):Void {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(name, ty, _, init, _):
+					if (init != null && isPlainStringTy(ty)) {
+						var sc = seenStr.exists(name) ? seenStr.get(name) : 0;
+						seenStr.set(name, (sc == null ? 0 : sc) + 1);
+						if (isStaticPlainStrExpr(init)) {
+							strCands.set(name, true);
+						}
+					} else if (init != null && isVecStringTy(ty)) {
+						var vc = seenVec.exists(name) ? seenVec.get(name) : 0;
+						seenVec.set(name, (vc == null ? 0 : vc) + 1);
+						if (isEmptyOrStaticVecInit(init)) {
+							vecCands.set(name, true);
+						}
+					}
+				case SIf(_, tb, eb, _):
+					scanLocalDecls(tb, strCands, vecCands, seenStr, seenVec);
+					if (eb != null) scanLocalDecls(eb, strCands, vecCands, seenStr, seenVec);
+				case SWhile(_, b, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
+					scanLocalDecls(b, strCands, vecCands, seenStr, seenVec);
+				case SSwitch(_, arms, defArm, _):
+					for (a in arms) scanLocalDecls(a.body, strCands, vecCands, seenStr, seenVec);
+					if (defArm != null) scanLocalDecls(defArm, strCands, vecCands, seenStr, seenVec);
+				case SExt(RSLoop(b)) | SExt(RSLetElse(_, _, b)) | SExt(RSMatchArmBlock(_, _, b)):
+					scanLocalDecls(b, strCands, vecCands, seenStr, seenVec);
+				case _:
+			}
+		}
+	}
+
+	function isEmptyOrStaticVecInit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EArrayLit(es) | EExt(REVecMacro(es)):
+				for (x in es) if (!isStaticPlainStrExpr(x)) return false;
+				true;
+			case EExt(REVecWithCapacity(_)): true;
+			case _: false;
+		};
+	}
+
+	function disqualifyLocalsInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>
+	):Void {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(_, ty, _, init, _):
+					if (init != null) {
+						switch (init.kind) {
+							case EExt(RERef(false, {kind: EIdent(id)})) if (vecCands.exists(id)):
+								vecCands.remove(id);
+							case _:
+						}
+						disqualifyLocalsInExpr(init, strCands, vecCands, true);
+					}
+				case SExpr(e, _):
+					disqualifyLocalsInExpr(e, strCands, vecCands, false);
+				case SReturn(e, _):
+					if (e != null) disqualifyLocalsInExpr(e, strCands, vecCands, true);
+				case SAssign(t, op, v, _):
+					switch (t.kind) {
+						case EIdent(id) if (strCands.exists(id)):
+							if (op != null || !isStaticPlainStrExpr(v, strCands)) strCands.remove(id);
+							else disqualifyLocalsInExpr(v, strCands, vecCands, false);
+						case EIdent(id) if (vecCands.exists(id)):
+							vecCands.remove(id);
+							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+						case _:
+							disqualifyLocalsInExpr(t, strCands, vecCands, false);
+							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+					}
+				case SExt(RSMutAssign(t, v)):
+					switch (t.kind) {
+						case EIdent(id) if (strCands.exists(id)):
+							if (!isStaticPlainStrExpr(v, strCands)) strCands.remove(id);
+							else disqualifyLocalsInExpr(v, strCands, vecCands, false);
+						case EIdent(id) if (vecCands.exists(id)):
+							vecCands.remove(id);
+							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+						case _:
+							disqualifyLocalsInExpr(t, strCands, vecCands, false);
+							disqualifyLocalsInExpr(v, strCands, vecCands, true);
+					}
+				case SIf(c, tb, eb, _):
+					disqualifyLocalsInExpr(c, strCands, vecCands, false);
+					disqualifyLocalsInStmts(tb, strCands, vecCands);
+					if (eb != null) disqualifyLocalsInStmts(eb, strCands, vecCands);
+				case SWhile(c, b, _):
+					disqualifyLocalsInExpr(c, strCands, vecCands, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SForIter(_, it, b, _):
+					disqualifyLocalsInExpr(it, strCands, vecCands, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SForRange(_, start, end, _, b, _):
+					disqualifyLocalsInExpr(start, strCands, vecCands, false);
+					disqualifyLocalsInExpr(end, strCands, vecCands, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SBlock(b, _):
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SSwitch(subj, arms, defArm, _):
+					disqualifyLocalsInExpr(subj, strCands, vecCands, false);
+					for (a in arms) {
+						if (a.guard != null) disqualifyLocalsInExpr(a.guard, strCands, vecCands, false);
+						disqualifyLocalsInStmts(a.body, strCands, vecCands);
+					}
+					if (defArm != null) disqualifyLocalsInStmts(defArm, strCands, vecCands);
+				case SExt(RSLetElse(_, init, eb)):
+					disqualifyLocalsInExpr(init, strCands, vecCands, false);
+					disqualifyLocalsInStmts(eb, strCands, vecCands);
+				case SExt(RSMatchArmBlock(_, g, b)):
+					if (g != null) disqualifyLocalsInExpr(g, strCands, vecCands, false);
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SExt(RSLoop(b)):
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SExt(RSExprTail(e)):
+					disqualifyLocalsInExpr(e, strCands, vecCands, true);
+				case SExt(RSThrowPanic(v)):
+					disqualifyLocalsInExpr(v, strCands, vecCands, true);
+				case SExt(RSTryCatchPanic(tb, _, _, cb)):
+					disqualifyLocalsInStmts(tb, strCands, vecCands);
+					disqualifyLocalsInStmts(cb, strCands, vecCands);
+				case SExt(RSTryCatchMultiPanic(tb, cs)):
+					disqualifyLocalsInStmts(tb, strCands, vecCands);
+					for (c in cs) disqualifyLocalsInStmts(c.body, strCands, vecCands);
+				case SExt(RSRecFn(_, _, _, b)):
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case _:
+			}
+		}
+	}
+
+	function disqualifyLocalsInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>,
+		inOwnedSink:Bool
+	):Void {
+		if (inOwnedSink) {
+			switch (e.kind) {
+				case EIdent(id):
+					strCands.remove(id);
+					vecCands.remove(id);
+				case EExt(REClone({kind: EIdent(id)})):
+					strCands.remove(id);
+					vecCands.remove(id);
+				case _:
+			}
+		}
+		switch (e.kind) {
+			case ECall(target, args):
+				var ctorCls:Null<String> = null;
+				switch (target) {
+					case TCTStaticMethod(cls, "new"): ctorCls = shortTypeName(cls);
+					case TCTNew(cls, _): ctorCls = shortTypeName(cls);
+					case TCTMethod(r, mName):
+						switch (r.kind) {
+							case EIdent(id) if (vecCands.exists(id)):
+								if (mName == "push" && args.length == 1 && isStaticPlainStrExpr(args[0], strCands)) {
+									disqualifyLocalsInExpr(args[0], strCands, vecCands, false);
+									return;
+								} else if (mName == "len" || mName == "is_empty" || mName == "iter") {
+									return;
+								} else {
+									vecCands.remove(id);
+								}
+							case EIdent(id) if (strCands.exists(id)):
+								if (strMutatingMethods.exists(mName) || (!readOnlyStrMethods.exists(mName) && mName != "clone")) {
+									strCands.remove(id);
+								}
+							case _:
+								disqualifyLocalsInExpr(r, strCands, vecCands, false);
+						}
+					case TCTClosure(c):
+						disqualifyLocalsInExpr(c, strCands, vecCands, false);
+					case _:
+				}
+				if (ctorCls != null && allStructs.exists(ctorCls)) {
+					var sdecl = allStructs.get(ctorCls);
+					var staticParamIdx = new Map<Int, Bool>();
+					if (sdecl != null) {
+						for (f in sdecl.fields) {
+							var info = activeFields.get(fieldKey(ctorCls, f.name));
+							if (info != null) staticParamIdx.set(info.ctorParamIdx, true);
+						}
+					}
+					for (i in 0...args.length) {
+						disqualifyLocalsInExpr(args[i], strCands, vecCands, !staticParamIdx.exists(i));
+					}
+				} else {
+					for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, true);
+				}
+			case EExt(REPathCall(segs, args)):
+				var ctorCls:Null<String> = null;
+				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
+					ctorCls = shortTypeName(segs[segs.length - 2]);
+				}
+				if (ctorCls != null && allStructs.exists(ctorCls)) {
+					var sdecl = allStructs.get(ctorCls);
+					var staticParamIdx = new Map<Int, Bool>();
+					if (sdecl != null) {
+						for (f in sdecl.fields) {
+							var info = activeFields.get(fieldKey(ctorCls, f.name));
+							if (info != null) staticParamIdx.set(info.ctorParamIdx, true);
+						}
+					}
+					for (i in 0...args.length) {
+						disqualifyLocalsInExpr(args[i], strCands, vecCands, !staticParamIdx.exists(i));
+					}
+				} else {
+					for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, true);
+				}
+			case EBinary(op, l, r):
+				var isCmp = (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq);
+				disqualifyLocalsInExpr(l, strCands, vecCands, !isCmp);
+				disqualifyLocalsInExpr(r, strCands, vecCands, !isCmp);
+			case EExt(RERef(true, {kind: EIdent(id)})):
+				strCands.remove(id);
+				vecCands.remove(id);
+			case EExt(RERef(false, inner)):
+				disqualifyLocalsInExpr(inner, strCands, vecCands, false);
+			case EExt(REClone(inner)):
+				disqualifyLocalsInExpr(inner, strCands, vecCands, inOwnedSink);
+			case EExt(REFormatMacro(_, args)):
+				for (a in args) disqualifyLocalsInExpr(a, strCands, vecCands, false);
+			case EExt(REIfExpr(c, t, el)):
+				disqualifyLocalsInExpr(c, strCands, vecCands, false);
+				disqualifyLocalsInExpr(t, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(el, strCands, vecCands, inOwnedSink);
+			case EExt(REMatchArm(subj, arms)):
+				disqualifyLocalsInExpr(subj, strCands, vecCands, false);
+				for (a in arms) {
+					if (a.guard != null) disqualifyLocalsInExpr(a.guard, strCands, vecCands, false);
+					disqualifyLocalsInExpr(a.value, strCands, vecCands, inOwnedSink);
+				}
+			case EExt(REStructEnumMatch(subj, arms)):
+				disqualifyLocalsInExpr(subj, strCands, vecCands, false);
+				for (a in arms) disqualifyLocalsInExpr(a.value, strCands, vecCands, inOwnedSink);
+			case EIndex(t, idx):
+				// Reading from a candidate Vec<String> is fine (produces &'static str / &str)
+				disqualifyLocalsInExpr(t, strCands, vecCands, false);
+				disqualifyLocalsInExpr(idx, strCands, vecCands, false);
+			case EBlockExpr(stmts, tail):
+				disqualifyLocalsInStmts(stmts, strCands, vecCands);
+				if (tail != null) disqualifyLocalsInExpr(tail, strCands, vecCands, inOwnedSink);
+			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)) | ELambda(_, _, TLBBlock(b)):
+				disqualifyLocalsInStmts(b, strCands, vecCands);
+			case EExt(REUnsafe(b) | REBlockUnit(b)):
+				disqualifyLocalsInStmts(b, strCands, vecCands);
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) disqualifyLocalsInExpr(f.value, strCands, vecCands, true);
+				if (spread != null) disqualifyLocalsInExpr(spread, strCands, vecCands, false);
+			case ETupleLit(es) | EArrayLit(es) | EExt(REVecMacro(es) | RESliceLit(es)):
+				for (x in es) disqualifyLocalsInExpr(x, strCands, vecCands, true);
+			case EUnary(_, inner) | EExt(REDeref(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
+				disqualifyLocalsInExpr(inner, strCands, vecCands, inOwnedSink);
+			case EExt(REBorrowCall(r, _)):
+				disqualifyLocalsInExpr(r, strCands, vecCands, false);
+			case EField(t, _):
+				disqualifyLocalsInExpr(t, strCands, vecCands, false);
+			case _:
+		}
+	}
+
+	function stripToStr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, strCands:Map<String, Bool>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case ECall(TCTMethod(r, "to_string"), []):
+				switch (r.kind) {
+					case ELit(TLString(_)):
+						{kind: r.kind, ty: staticStrType(), span: e.span};
+					case _: e;
+				}
+			case ECall(TCTStaticMethod("String", "new"), []) | EExt(REPathCall(["String", "new"], [])):
+				{kind: ELit(TLString("")), ty: staticStrType(), span: e.span};
+			case ELit(TLString(_)):
+				{kind: e.kind, ty: staticStrType(), span: e.span};
+			case EExt(REClone(inner)):
+				var u = stripToStr(inner, strCands);
+				switch (u.kind) {
+					case EIdent(id) if (strCands.exists(id)): u;
+					case EField(recv, fName):
+						var sName = structNameOfType(recv.ty);
+						if (sName != null && activeFields.exists(fieldKey(sName, fName))) u else {kind: EExt(REClone(u)), ty: e.ty, span: e.span};
+					case _: u;
+				}
+			case EExt(REIfExpr(c, t, el)):
+				{kind: EExt(REIfExpr(c, stripToStr(t, strCands), stripToStr(el, strCands))), ty: staticStrType(), span: e.span};
+			case EExt(REMatchArm(subj, arms)):
+				var na = [for (a in arms) {pat: a.pat, guard: a.guard, value: stripToStr(a.value, strCands)}];
+				{kind: EExt(REMatchArm(subj, na)), ty: staticStrType(), span: e.span};
+			case EExt(REStructEnumMatch(subj, arms)):
+				var na = [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: stripToStr(a.value, strCands)}];
+				{kind: EExt(REStructEnumMatch(subj, na)), ty: staticStrType(), span: e.span};
+			case _: e;
+		};
+	}
+
+	function stripToOptStr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, strCands:Map<String, Bool>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc("Some", _), [a]):
+				{kind: ECall(TCTFreeFunc("Some", null), [stripToStr(a, strCands)]), ty: staticOptStrType(), span: e.span};
+			case EExt(REPathCall(["Some"], [a])):
+				{kind: EExt(REPathCall(["Some"], [stripToStr(a, strCands)])), ty: staticOptStrType(), span: e.span};
+			case EExt(REPathCall(["Option", "Some"], [a])):
+				{kind: EExt(REPathCall(["Option", "Some"], [stripToStr(a, strCands)])), ty: staticOptStrType(), span: e.span};
+			case EExt(REClone(inner)):
+				var u = stripToOptStr(inner, strCands);
+				switch (u.kind) {
+					case EField(recv, fName):
+						var sName = structNameOfType(recv.ty);
+						if (sName != null && activeFields.exists(fieldKey(sName, fName))) u else {kind: EExt(REClone(u)), ty: e.ty, span: e.span};
+					case _: u;
+				}
+			case EExt(REIfExpr(c, t, el)):
+				{kind: EExt(REIfExpr(c, stripToOptStr(t, strCands), stripToOptStr(el, strCands))), ty: staticOptStrType(), span: e.span};
+			case EExt(REMatchArm(subj, arms)):
+				var na = [for (a in arms) {pat: a.pat, guard: a.guard, value: stripToOptStr(a.value, strCands)}];
+				{kind: EExt(REMatchArm(subj, na)), ty: staticOptStrType(), span: e.span};
+			case EExt(REStructEnumMatch(subj, arms)):
+				var na = [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: stripToOptStr(a.value, strCands)}];
+				{kind: EExt(REStructEnumMatch(subj, na)), ty: staticOptStrType(), span: e.span};
+			case _: e;
+		};
+	}
+
+	function rewriteStmt(
+		st:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>,
+		curStruct:String,
+		inCtor:Bool
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (st) {
+			case SLocal(name, ty, mut, init, span):
+				if (strCands.exists(name) && init != null) {
+					SLocal(name, staticStrType(), mut, stripToStr(init, strCands), span);
+				} else if (vecCands.exists(name) && init != null) {
+					SLocal(name, vecStaticStrType(), mut, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
+				} else {
+					SLocal(name, ty, mut, init == null ? null : rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
+				}
+			case SAssign(t, op, v, span):
+				switch (t.kind) {
+					case EIdent(id) if (strCands.exists(id)):
+						SAssign(t, op, stripToStr(v, strCands), span);
+					case _:
+						SAssign(rewriteExpr(t, strCands, vecCands, curStruct, inCtor), op, rewriteExpr(v, strCands, vecCands, curStruct, inCtor), span);
+				}
+			case SExt(RSMutAssign(t, v)):
+				switch (t.kind) {
+					case EIdent(id) if (strCands.exists(id)):
+						SExt(RSMutAssign(t, stripToStr(v, strCands)));
+					case _:
+						SExt(RSMutAssign(rewriteExpr(t, strCands, vecCands, curStruct, inCtor), rewriteExpr(v, strCands, vecCands, curStruct, inCtor)));
+				}
+			case SExpr(e, span):
+				SExpr(rewriteExpr(e, strCands, vecCands, curStruct, inCtor), span);
+			case SReturn(e, span):
+				SReturn(e == null ? null : rewriteExpr(e, strCands, vecCands, curStruct, inCtor), span);
+			case SIf(c, tb, eb, span):
+				SIf(
+					rewriteExpr(c, strCands, vecCands, curStruct, inCtor),
+					[for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					eb == null ? null : [for (s in eb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					span
+				);
+			case SWhile(c, b, span):
+				SWhile(rewriteExpr(c, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+			case SForIter(itemName, it, b, span):
+				SForIter(itemName, rewriteExpr(it, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+			case SForRange(itemName, start, end, inclusive, b, span):
+				SForRange(itemName, rewriteExpr(start, strCands, vecCands, curStruct, inCtor), rewriteExpr(end, strCands, vecCands, curStruct, inCtor), inclusive, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+			case SBlock(b, span):
+				SBlock([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+			case SSwitch(subj, arms, defArm, span):
+				SSwitch(
+					rewriteExpr(subj, strCands, vecCands, curStruct, inCtor),
+					[for (a in arms) {pattern: a.pattern, guard: a.guard == null ? null : rewriteExpr(a.guard, strCands, vecCands, curStruct, inCtor), body: [for (s in a.body) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]}],
+					defArm == null ? null : [for (s in defArm) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					span
+				);
+			case SExt(RSLetElse(pat, init, eb)):
+				SExt(RSLetElse(pat, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), [for (s in eb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				SExt(RSMatchArmBlock(pat, g == null ? null : rewriteExpr(g, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(rewriteExpr(e, strCands, vecCands, curStruct, inCtor)));
+			case SExt(RSThrowPanic(v)):
+				SExt(RSThrowPanic(rewriteExpr(v, strCands, vecCands, curStruct, inCtor)));
+			case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+				SExt(RSTryCatchPanic([for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], en, ct, [for (s in cb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				SExt(RSTryCatchMultiPanic([for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], [for (c in cs) {errName: c.errName, catchType: c.catchType, body: [for (s in c.body) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]}]));
+			case SExt(RSRecFn(nm, ps, rt, b)):
+				SExt(RSRecFn(nm, ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case _: st;
+		};
+	}
+
+	function rewriteCtorCallArgs(
+		ctorCls:String,
+		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>,
+		curStruct:String,
+		inCtor:Bool
+	):Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var sdecl = allStructs.get(ctorCls);
+		var kindByIdx = new Map<Int, FieldStrKind>();
+		if (sdecl != null) {
+			for (f in sdecl.fields) {
+				var info = activeFields.get(fieldKey(ctorCls, f.name));
+				if (info != null) kindByIdx.set(info.ctorParamIdx, info.kind);
+			}
+		}
+		var out:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (i in 0...args.length) {
+			if (kindByIdx.exists(i)) {
+				var k = kindByIdx.get(i);
+				out.push(k == FSKPlain ? stripToStr(args[i], strCands) : stripToOptStr(args[i], strCands));
+			} else {
+				out.push(rewriteExpr(args[i], strCands, vecCands, curStruct, inCtor));
+			}
+		}
+		return out;
+	}
+
+	function rewriteExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		strCands:Map<String, Bool>,
+		vecCands:Map<String, Bool>,
+		curStruct:String,
+		inCtor:Bool
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var newKind = switch (e.kind) {
+			case ECall(target, args):
+				var ctorCls:Null<String> = null;
+				switch (target) {
+					case TCTStaticMethod(cls, "new"): ctorCls = shortTypeName(cls);
+					case TCTNew(cls, _): ctorCls = shortTypeName(cls);
+					case TCTMethod(r, "as_str") if (args.length == 0):
+						var sf = isStaticFieldRead(r);
+						var isLocalStr = switch (r.kind) { case EIdent(id): strCands.exists(id); case _: false; };
+						if ((sf != null && sf.kind == FSKPlain) || isLocalStr) {
+							return rewriteExpr(r, strCands, vecCands, curStruct, inCtor);
+						}
+					case TCTMethod(r, "push") if (args.length == 1 && (switch (r.kind) { case EIdent(id): vecCands.exists(id); case _: false; })):
+						return {kind: ECall(TCTMethod(r, "push"), [stripToStr(args[0], strCands)]), ty: e.ty, span: e.span};
+					case _:
+				}
+				if (ctorCls != null && allStructs.exists(ctorCls)) {
+					ECall(target, rewriteCtorCallArgs(ctorCls, args, strCands, vecCands, curStruct, inCtor));
+				} else {
+					var nt = switch (target) {
+						case TCTMethod(r, nm): TCTMethod(rewriteExpr(r, strCands, vecCands, curStruct, inCtor), nm);
+						case TCTClosure(c): TCTClosure(rewriteExpr(c, strCands, vecCands, curStruct, inCtor));
+						case _: target;
+					};
+					ECall(nt, [for (a in args) rewriteExpr(a, strCands, vecCands, curStruct, inCtor)]);
+				}
+			case EExt(REPathCall(segs, args)):
+				var ctorCls:Null<String> = null;
+				if (segs.length >= 2 && segs[segs.length - 1] == "new") {
+					ctorCls = shortTypeName(segs[segs.length - 2]);
+				}
+				if (ctorCls != null && allStructs.exists(ctorCls)) {
+					EExt(REPathCall(segs, rewriteCtorCallArgs(ctorCls, args, strCands, vecCands, curStruct, inCtor)));
+				} else {
+					EExt(REPathCall(segs, [for (a in args) rewriteExpr(a, strCands, vecCands, curStruct, inCtor)]));
+				}
+			case EExt(REClone(inner)):
+				switch (inner.kind) {
+					case EIdent(id) if (strCands.exists(id)):
+						return {kind: inner.kind, ty: staticStrType(), span: e.span};
+					case EField(recv, fName):
+						var sName = structNameOfType(recv.ty);
+						if (sName != null && activeFields.exists(fieldKey(sName, fName))) {
+							var info = activeFields.get(fieldKey(sName, fName));
+							return {kind: inner.kind, ty: info.kind == FSKPlain ? staticStrType() : staticOptStrType(), span: e.span};
+						}
+						EExt(REClone(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+					case _:
+						EExt(REClone(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+				}
+			case EBinary(op, l, r):
+				EBinary(op, rewriteExpr(l, strCands, vecCands, curStruct, inCtor), rewriteExpr(r, strCands, vecCands, curStruct, inCtor));
+			case EUnary(op, inner):
+				EUnary(op, rewriteExpr(inner, strCands, vecCands, curStruct, inCtor));
+			case EExt(RERef(isMut, inner)):
+				EExt(RERef(isMut, rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+			case EExt(REDeref(inner)):
+				EExt(REDeref(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+			case EExt(RETryOp(inner)):
+				EExt(RETryOp(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+			case EExt(RERcRefCellNew(inner)):
+				EExt(RERcRefCellNew(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+			case EExt(REBoxNew(inner)):
+				EExt(REBoxNew(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+			case EExt(REStaticMutexSet(nm, inner)):
+				EExt(REStaticMutexSet(nm, rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
+			case EExt(REBorrowCall(r, isMut)):
+				EExt(REBorrowCall(rewriteExpr(r, strCands, vecCands, curStruct, inCtor), isMut));
+			case EExt(REFormatMacro(fmt, args)):
+				EExt(REFormatMacro(fmt, [for (a in args) rewriteExpr(a, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(REVecMacro(es)):
+				EExt(REVecMacro([for (x in es) rewriteExpr(x, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(RESliceLit(es)):
+				EExt(RESliceLit([for (x in es) rewriteExpr(x, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(REIfExpr(c, t, el)):
+				EExt(REIfExpr(rewriteExpr(c, strCands, vecCands, curStruct, inCtor), rewriteExpr(t, strCands, vecCands, curStruct, inCtor), rewriteExpr(el, strCands, vecCands, curStruct, inCtor)));
+			case EExt(REMatchArm(subj, arms)):
+				EExt(REMatchArm(rewriteExpr(subj, strCands, vecCands, curStruct, inCtor), [for (a in arms) {pat: a.pat, guard: a.guard == null ? null : rewriteExpr(a.guard, strCands, vecCands, curStruct, inCtor), value: rewriteExpr(a.value, strCands, vecCands, curStruct, inCtor)}]));
+			case EExt(REStructEnumMatch(subj, arms)):
+				EExt(REStructEnumMatch(rewriteExpr(subj, strCands, vecCands, curStruct, inCtor), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: rewriteExpr(a.value, strCands, vecCands, curStruct, inCtor)}]));
+			case EExt(REStructLit(tn, fields, spread)):
+				var sn = (tn == "Self" && curStruct != "") ? curStruct : shortTypeName(tn);
+				var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) {
+					var info = activeFields.get(fieldKey(sn, f.name));
+					if (info != null && !(inCtor && sn == curStruct)) {
+						nf.push({name: f.name, value: info.kind == FSKPlain ? stripToStr(f.value, strCands) : stripToOptStr(f.value, strCands)});
+					} else {
+						nf.push({name: f.name, value: rewriteExpr(f.value, strCands, vecCands, curStruct, inCtor)});
+					}
+				}
+				EExt(REStructLit(tn, nf, spread == null ? null : rewriteExpr(spread, strCands, vecCands, curStruct, inCtor)));
+			case EIndex(t, idx):
+				EIndex(rewriteExpr(t, strCands, vecCands, curStruct, inCtor), rewriteExpr(idx, strCands, vecCands, curStruct, inCtor));
+			case EField(t, nm):
+				var nt = rewriteExpr(t, strCands, vecCands, curStruct, inCtor);
+				var sn = structNameOfType(nt.ty);
+				if (sn != null && activeFields.exists(fieldKey(sn, nm))) {
+					var info = activeFields.get(fieldKey(sn, nm));
+					return {kind: EField(nt, nm), ty: info.kind == FSKPlain ? staticStrType() : staticOptStrType(), span: e.span};
+				}
+				EField(nt, nm);
+			case EIdent(id) if (strCands.exists(id)):
+				return {kind: e.kind, ty: staticStrType(), span: e.span};
+			case EBlockExpr(stmts, tail):
+				EBlockExpr([for (s in stmts) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], tail == null ? null : rewriteExpr(tail, strCands, vecCands, curStruct, inCtor));
+			case ELambda(ps, rt, TLBBlock(b)):
+				ELambda(ps, rt, TLBBlock([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(REMoveClosure(ps, rt, b)):
+				EExt(REMoveClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(REBorrowClosure(ps, rt, b)):
+				EExt(REBorrowClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(REUnsafe(b)):
+				EExt(REUnsafe([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case EExt(REBlockUnit(b)):
+				EExt(REBlockUnit([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case ETupleLit(es):
+				ETupleLit([for (x in es) rewriteExpr(x, strCands, vecCands, curStruct, inCtor)]);
+			case EArrayLit(es):
+				EArrayLit([for (x in es) rewriteExpr(x, strCands, vecCands, curStruct, inCtor)]);
+			case _: e.kind;
+		};
+		return {kind: newKind, ty: e.ty, span: e.span};
+	}
+}

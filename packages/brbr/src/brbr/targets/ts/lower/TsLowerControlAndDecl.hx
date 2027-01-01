@@ -1149,6 +1149,8 @@ class TsLowerControlAndDecl {
 					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), opExpr.ty, expr.span);
 					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBAdd, opExpr, one), opExpr.ty, expr.span), opExpr.ty, expr.span);
 					SAssign(opExpr, null, next, expr.span);
+				} else if (isInt64Ty(operand.ty) || isInt64Ty(expr.ty) || (opExpr.ty != null && switch (opExpr.ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; })) {
+					SAssign(opExpr, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 64, true)), TTyScalar(TSInt64), expr.span), expr.span);
 				} else {
 					SAssign(opExpr, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
 				}
@@ -1158,11 +1160,30 @@ class TsLowerControlAndDecl {
 					var one = CoreAst.mkExpr(ELit(TLFloat("1", 32)), opExpr.ty, expr.span);
 					var next = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(TBSub, opExpr, one), opExpr.ty, expr.span), opExpr.ty, expr.span);
 					SAssign(opExpr, null, next, expr.span);
+				} else if (isInt64Ty(operand.ty) || isInt64Ty(expr.ty) || (opExpr.ty != null && switch (opExpr.ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; })) {
+					SAssign(opExpr, TBSub, CoreAst.mkExpr(ELit(TLInt("1", 64, true)), TTyScalar(TSInt64), expr.span), expr.span);
 				} else {
 					SAssign(opExpr, TBSub, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), TTyScalar(TSInt32), expr.span), expr.span);
 				}
 			case _:
 				SExpr(ctx.lowerExpr(expr), expr.span);
+		};
+	}
+
+	static function isInt64Ty(t:Null<IrType>):Bool {
+		if (t == null) return false;
+		return switch (t) {
+			case TInt(width): width == 64;
+			case TAbstract(fullName, _, underlying):
+				fullName == "Int64" || fullName == "std.Int64" || fullName == "haxe.Int64"
+				|| fullName == "UInt64" || fullName == "std.UInt64" || fullName == "haxe.UInt64"
+				|| isInt64Ty(underlying);
+			case TClass(fullName, _):
+				fullName == "Int64" || fullName == "std.Int64" || fullName == "haxe.Int64"
+				|| fullName == "UInt64" || fullName == "std.UInt64" || fullName == "haxe.UInt64";
+			case TTypedef(_, _, _, target): isInt64Ty(target);
+			case TTypeRef(target): isInt64Ty(target);
+			case _: false;
 		};
 	}
 
@@ -1616,6 +1637,7 @@ class TsLowerControlAndDecl {
 					}
 				} else if (isEnumSubject(subj.ty) || isEnumIdx) {
 					var tagCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+					var nullCaseStmts:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
 					var ci = 0;
 					while (ci < cases.length) {
 						var c = cases[ci];
@@ -1630,12 +1652,17 @@ class TsLowerControlAndDecl {
 									case EEnumIndex(ev): ev;
 									case _: val;
 								};
-								var isWild = switch (innerVal.kind) {
+								var isNullCase = switch (innerVal.kind) {
 									case EConst(ICNull): true;
+									case _: false;
+								};
+								var isWild = switch (innerVal.kind) {
 									case ELocal(lv): lv.name == "_" || (enumTargetTy != null && !isEnumCtorName(ctx.view, enumTargetTy, lv.name));
 									case _: false;
 								};
-								if (isWild) {
+								if (isNullCase) {
+									nullCaseStmts = bs;
+								} else if (isWild) {
 									defaultStmts = bs;
 								} else {
 									var resolvedTy = enumTargetTy != null ? enumTargetTy : subj.ty;
@@ -1680,6 +1707,9 @@ class TsLowerControlAndDecl {
 							if (tc.tag == "Some" || tc.tag == "0") someB = tc.body;
 							else if (tc.tag == "None" || tc.tag == "1") noneB = tc.body;
 						}
+						if (noneB == null && nullCaseStmts != null) {
+							noneB = nullCaseStmts;
+						}
 						var optSpan = subj.span;
 						var someChk = CoreAst.mkExpr(EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), optSpan)), CoreAst.boolType(), optSpan);
 						if (someB != null && noneB != null) {
@@ -1701,13 +1731,13 @@ class TsLowerControlAndDecl {
 							case _: false;
 						};
 						var swNode = SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
-						if (isNullableEnum) {
+						if (isNullableEnum || nullCaseStmts != null) {
 							var notNullChk = CoreAst.mkExpr(
 								EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), subj.span)),
 								CoreAst.boolType(),
 								subj.span
 							);
-							SIf(notNullChk, [swNode], defaultStmts, subj.span);
+							SIf(notNullChk, [swNode], nullCaseStmts != null ? nullCaseStmts : defaultStmts, subj.span);
 						} else {
 							swNode;
 						}
@@ -1725,7 +1755,6 @@ class TsLowerControlAndDecl {
 							while (vi < c.values.length) {
 								var v = c.values[vi];
 								var isWild = switch (v.kind) {
-									case EConst(ICNull): true;
 									case ELocal(lv): lv.name == "_";
 									case _: false;
 								};
@@ -2287,6 +2316,7 @@ class TsLowerControlAndDecl {
 		}
 		if (isEnumSubject(subject.ty) || isEnumIndexSubj) {
 			var tagCases:Array<{tag:String, body:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>}> = [];
+			var nullCaseStmts:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>> = null;
 			var ci = 0;
 			while (ci < cases.length) {
 				var c = cases[ci];
@@ -2301,12 +2331,17 @@ class TsLowerControlAndDecl {
 							case EEnumIndex(ev): ev;
 							case _: v;
 						};
-						var isWildcard = switch (innerVal.kind) {
+						var isNullCase = switch (innerVal.kind) {
 							case EConst(ICNull): true;
+							case _: false;
+						};
+						var isWildcard = switch (innerVal.kind) {
 							case ELocal(lv): lv.name == "_" || (enumTargetTy != null && !isEnumCtorName(ctx.view, enumTargetTy, lv.name));
 							case _: false;
 						};
-						if (isWildcard) {
+						if (isNullCase) {
+							nullCaseStmts = bodyStmts;
+						} else if (isWildcard) {
 							defaultStmts = bodyStmts;
 						} else {
 							var tag:String = if (isEnumIndexSubj && enumTargetTy != null) {
@@ -2354,6 +2389,9 @@ class TsLowerControlAndDecl {
 					if (tc.tag == "Some" || tc.tag == "0") someB = tc.body;
 					else if (tc.tag == "None" || tc.tag == "1") noneB = tc.body;
 				}
+				if (noneB == null && nullCaseStmts != null) {
+					noneB = nullCaseStmts;
+				}
 				var someChk = CoreAst.mkExpr(EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)), CoreAst.boolType(), span);
 				if (someB != null && noneB != null) {
 					return SIf(someChk, someB, noneB, span);
@@ -2381,6 +2419,15 @@ class TsLowerControlAndDecl {
 					}
 			};
 			if (isNullEnum) {
+				if (nullCaseStmts != null) {
+					var notNullChk = CoreAst.mkExpr(
+						EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)),
+						CoreAst.boolType(),
+						span
+					);
+					var swNode = SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+					return SIf(notNullChk, [swNode], nullCaseStmts, span);
+				}
 				var optSubj = CoreAst.mkExpr(EExt(TEOptionalChain(tagSubj, "tag")), TTyExt(TTUnknown), span);
 				var nullArms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
 				var nci = 0;
@@ -2394,7 +2441,16 @@ class TsLowerControlAndDecl {
 				}
 				return SSwitch(optSubj, nullArms, defaultStmts, span);
 			}
-			return SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+			var swNode = SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+			if (nullCaseStmts != null) {
+				var notNullChk = CoreAst.mkExpr(
+					EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), span)),
+					CoreAst.boolType(),
+					span
+				);
+				return SIf(notNullChk, [swNode], nullCaseStmts, span);
+			}
+			return swNode;
 		}
 
 		var arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
@@ -2409,7 +2465,6 @@ class TsLowerControlAndDecl {
 				while (vi < c.values.length) {
 					var v = c.values[vi];
 					var isWild = switch (v.kind) {
-						case EConst(ICNull): true;
 						case ELocal(lv): lv.name == "_";
 						case _: false;
 					};

@@ -1983,6 +1983,8 @@ class TsAstPipeline {
 	static function buildInterfaceImplMap(view:IrView):StringMap<Array<String>> {
 		var out = new StringMap<Array<String>>();
 		var ifaceNames = new StringMap<Bool>();
+		var shortNameCounts = new StringMap<Int>();
+		var seenFullNames = new StringMap<Bool>();
 		var modules = view.program.modules;
 		for (mod in modules) {
 			if (mod.name == "__extern__") continue;
@@ -1991,10 +1993,23 @@ class TsAstPipeline {
 					case IDInterface(iface):
 						if (!IrTypeUtil.hasFlag(iface.metaFlags, DeclMetaFlags.EXTERN)) {
 							ifaceNames.set(iface.fullName, true);
-							ifaceNames.set(iface.name, true);
+							if (!seenFullNames.exists(iface.fullName)) {
+								seenFullNames.set(iface.fullName, true);
+								var dot = iface.fullName.lastIndexOf(".");
+								var sn = dot >= 0 ? iface.fullName.substr(dot + 1) : iface.fullName;
+								var prev = shortNameCounts.get(sn);
+								shortNameCounts.set(sn, prev != null ? prev + 1 : 1);
+							}
 						}
 					case _:
 				}
+			}
+		}
+		var ambiguousShort = new StringMap<Bool>();
+		for (sn in shortNameCounts.keys()) {
+			var cnt = shortNameCounts.get(sn);
+			if (cnt != null && cnt > 1) {
+				ambiguousShort.set(sn, true);
 			}
 		}
 		for (mod in modules) {
@@ -2007,15 +2022,29 @@ class TsAstPipeline {
 						for (it in cls.interfaces) {
 							switch (it) {
 								case TInterface(fullName, _) | TClass(fullName, _):
-									if (ifaceNames.exists(fullName)) {
-										var list = out.get(fullName);
-										if (list == null) { list = []; out.set(fullName, list); }
+									var resolvedFull = ifaceNames.exists(fullName) ? fullName : null;
+									if (resolvedFull == null) {
+										var dot0 = fullName.lastIndexOf(".");
+										var sn0 = dot0 >= 0 ? fullName.substr(dot0 + 1) : fullName;
+										if (!ambiguousShort.exists(sn0) && shortNameCounts.get(sn0) == 1) {
+											for (fn in seenFullNames.keys()) {
+												var fd = fn.lastIndexOf(".");
+												var fsn = fd >= 0 ? fn.substr(fd + 1) : fn;
+												if (fsn == sn0) { resolvedFull = fn; break; }
+											}
+										}
+									}
+									if (resolvedFull != null) {
+										var list = out.get(resolvedFull);
+										if (list == null) { list = []; out.set(resolvedFull, list); }
 										if (list.indexOf(cls.name) < 0) list.push(cls.name);
-										var dot = fullName.lastIndexOf(".");
-										var shortName = dot >= 0 ? fullName.substr(dot + 1) : fullName;
-										var slist = out.get(shortName);
-										if (slist == null) { slist = []; out.set(shortName, slist); }
-										if (slist.indexOf(cls.name) < 0) slist.push(cls.name);
+										var dot = resolvedFull.lastIndexOf(".");
+										var shortName = dot >= 0 ? resolvedFull.substr(dot + 1) : resolvedFull;
+										if (!ambiguousShort.exists(shortName)) {
+											var slist = out.get(shortName);
+											if (slist == null) { slist = []; out.set(shortName, slist); }
+											if (slist.indexOf(cls.name) < 0) slist.push(cls.name);
+										}
 									}
 								case _:
 							}
@@ -2023,6 +2052,9 @@ class TsAstPipeline {
 					case _:
 				}
 			}
+		}
+		for (sn in ambiguousShort.keys()) {
+			out.remove(sn);
 		}
 		return out;
 	}
@@ -2067,6 +2099,19 @@ class TsAstPipeline {
 				});
 			case DFunc(fn):
 				DFunc(rewriteIfaceFunc(fn, ifaceImpls));
+			case DConst(f):
+				DConst({name: f.name, ty: f.ty, visibility: f.visibility, mutability: f.mutability, isStatic: f.isStatic, init: f.init != null ? rewriteIfaceExpr(f.init, ifaceImpls) : null, span: f.span});
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				var newHelpers = [for (h in helpers) rewriteIfaceFunc(h, ifaceImpls)];
+				var newStaticHelpers = [for (h in staticHelpers) rewriteIfaceFunc(h, ifaceImpls)];
+				var newCases:Array<TTestCase<TsStmtExt, TsExprExt, TsTyExt>> = [for (tc in cases) {
+					suiteName: tc.suiteName,
+					name: tc.name,
+					returnsResult: tc.returnsResult,
+					body: rewriteIfaceStmts(tc.body, ifaceImpls),
+					span: tc.span
+				}];
+				DTestSuite(name, newHelpers, newStaticHelpers, newCases, span);
 			case _:
 				decl;
 		};

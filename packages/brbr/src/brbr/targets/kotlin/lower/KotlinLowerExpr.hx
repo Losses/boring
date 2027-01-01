@@ -2331,8 +2331,22 @@ class KotlinLowerExpr {
 				CoreAst.mkExpr(EBlockExpr([SReturn(retVal != null ? lExpr(retVal) : null, expr.span)], null), lType(expr.ty), expr.span);
 			case EThrow(errVal):
 				CoreAst.mkExpr(EBlockExpr([SThrow(lExpr(errVal), expr.span)], null), lType(expr.ty), expr.span);
-			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | ETry(_, _) | EBreak | EContinue:
-				CoreAst.mkExpr(EIdent("Unit"), lType(expr.ty), expr.span);
+			case ETry(_, _):
+				if (callbacks.lowerStmt != null) {
+					CoreAst.mkExpr(EBlockExpr([callbacks.lowerStmt(expr)], null), lType(expr.ty), expr.span);
+				} else {
+					CoreAst.mkExpr(EIdent("Unit"), lType(expr.ty), expr.span);
+				}
+			case ERangeFor(_, _, _, _) | EWhile(_, _, _) | EBreak | EContinue:
+				if (callbacks.lowerStmt != null) {
+					CoreAst.mkExpr(
+						EBlockExpr([callbacks.lowerStmt(expr)], CoreAst.mkExpr(EIdent("Unit"), CoreAst.unitType(), expr.span)),
+						lType(expr.ty),
+						expr.span
+					);
+				} else {
+					CoreAst.mkExpr(EIdent("Unit"), lType(expr.ty), expr.span);
+				}
 		};
 	}
 

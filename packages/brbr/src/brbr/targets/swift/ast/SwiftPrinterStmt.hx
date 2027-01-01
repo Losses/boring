@@ -157,7 +157,7 @@ class SwiftPrinterStmt {
 		return switch (stmt) {
 			case SReturn(_, _) | SThrow(_, _):
 				true;
-			case SSwitch(subject, cases, defaultArm, _):
+			case SSwitch(_, cases, defaultArm, _):
 				var ci = 0;
 				while (ci < cases.length) {
 					if (!blockAlwaysTerminates(cases[ci].body)) {
@@ -165,14 +165,7 @@ class SwiftPrinterStmt {
 					}
 					ci = ci + 1;
 				}
-				if (defaultArm != null) {
-					blockAlwaysTerminates(defaultArm);
-				} else {
-					switch (subject.kind) {
-						case ECall(TCTFreeFunc("boringEnumIndex", _), _): true;
-						case _: false;
-					};
-				}
+				defaultArm != null ? blockAlwaysTerminates(defaultArm) : false;
 			case _:
 				false;
 		};
@@ -303,14 +296,47 @@ class SwiftPrinterStmt {
 					}
 				}
 				if (!handledArraySet && op == TBUShr) {
-					var targetText = SwiftPrinterExpr.printRootExpr(target);
 					var valueText = SwiftPrinterExpr.printRootExpr(value);
-					w.write(targetText);
-					w.write(" = boringUShr(");
-					w.write(targetText);
-					w.write(", ");
-					w.write(valueText);
-					w.writeln(")");
+					switch (target.kind) {
+						case EIndex(recv, idx):
+							var idxTmp = freshTmp("__idx");
+							var rhsTmp = freshTmp("__rhs");
+							var cachedTarget:String;
+							if (isPureLValueChain(recv)) {
+								cachedTarget = SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "]";
+								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+								w.writeln("let " + rhsTmp + " = " + valueText);
+								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
+							} else {
+								var recvExpr = freshTmp("__arr");
+								w.writeln("var " + recvExpr + " = " + SwiftPrinterExpr.printRootExpr(recv));
+								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+								w.writeln("let " + rhsTmp + " = " + valueText);
+								cachedTarget = recvExpr + "[" + idxTmp + "]";
+								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
+								w.writeln(SwiftPrinterExpr.printRootExpr(recv) + " = " + recvExpr);
+							}
+						case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
+							if (isPureLValueChain(recv)) {
+								var rhsTmp = freshTmp("__rhs");
+								var targetText = SwiftPrinterExpr.printRootExpr(target);
+								w.writeln("let " + rhsTmp + " = " + valueText);
+								w.writeln(targetText + " = boringUShr(" + targetText + ", " + rhsTmp + ")");
+							} else {
+								var objTmp = freshTmp("__obj");
+								w.writeln("let " + objTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
+								var cachedTarget = objTmp + "." + fieldName;
+								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + valueText + ")");
+							}
+						case _:
+							var targetText = SwiftPrinterExpr.printRootExpr(target);
+							w.write(targetText);
+							w.write(" = boringUShr(");
+							w.write(targetText);
+							w.write(", ");
+							w.write(valueText);
+							w.writeln(")");
+					}
 					handledArraySet = true;
 				}
 				if (!handledArraySet && op != null) {
@@ -334,18 +360,34 @@ class SwiftPrinterStmt {
 								case EIndex(recv, idx):
 									var idxTmp = freshTmp("__idx");
 									var rhsTmp = freshTmp("__rhs");
-									var recvText = SwiftPrinterExpr.printRootExpr(recv);
-									var idxText = SwiftPrinterExpr.printRootExpr(idx);
-									w.writeln("let " + idxTmp + " = " + idxText);
-									w.writeln("let " + rhsTmp + " = " + rhsNullText);
-									var cachedTarget = recvText + "[" + idxTmp + "]";
-									w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
+									var cachedTarget:String;
+									if (isPureLValueChain(recv)) {
+										cachedTarget = SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "]";
+										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+										w.writeln("let " + rhsTmp + " = " + rhsNullText);
+										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
+									} else {
+										var recvExpr = freshTmp("__arr");
+										w.writeln("var " + recvExpr + " = " + SwiftPrinterExpr.printRootExpr(recv));
+										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+										w.writeln("let " + rhsTmp + " = " + rhsNullText);
+										cachedTarget = recvExpr + "[" + idxTmp + "]";
+										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
+										w.writeln(SwiftPrinterExpr.printRootExpr(recv) + " = " + recvExpr);
+									}
 								case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
-									var objTmp = freshTmp("__obj");
-									var objText = SwiftPrinterExpr.printRootExpr(recv);
-									w.writeln("let " + objTmp + " = " + objText);
-									var cachedTarget = objTmp + "." + fieldName;
-									w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+									if (isPureLValueChain(recv)) {
+										var rhsTmp = freshTmp("__rhs");
+										var tgtNullText = SwiftPrinterExpr.printRootExpr(target);
+										w.writeln("let " + rhsTmp + " = " + rhsNullText);
+										w.writeln(tgtNullText + " = (" + tgtNullText + " ?? 0) " + binOp + " (" + rhsTmp + ")");
+									} else {
+										var objTmp = freshTmp("__obj");
+										var objText = SwiftPrinterExpr.printRootExpr(recv);
+										w.writeln("let " + objTmp + " = " + objText);
+										var cachedTarget = objTmp + "." + fieldName;
+										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+									}
 								case _:
 									var tgtNullText = SwiftPrinterExpr.printRootExpr(target);
 									w.writeln(tgtNullText + " = (" + tgtNullText + " ?? 0) " + binOp + " (" + rhsNullText + ")");
@@ -610,42 +652,51 @@ class SwiftPrinterStmt {
 				inSwitchDepth = inSwitchDepth - 1;
 				w.writeln("}");
 			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, _):
-				if (finallyBody != null) {
-					w.writeln("defer {");
+				var printTryCatchBody = function() {
+					w.writeln("do {");
 					w.withIndent(function() {
-						printStmts(w, finallyBody);
+						printStmts(w, tryBody);
 					});
-					w.writeln("}");
-				}
-				w.writeln("do {");
-				w.withIndent(function() {
-					printStmts(w, tryBody);
-				});
-				if (catchType != null) {
-					if (errName == "_") {
-						w.write("} catch is ");
+					if (catchType != null) {
+						if (errName == "_") {
+							w.write("} catch is ");
+						} else {
+							w.write("} catch let ");
+							w.write(errName);
+							w.write(" as ");
+						}
+						w.write(SwiftPrinterType.printType(catchType));
+						w.writeln(" {");
 					} else {
 						w.write("} catch let ");
 						w.write(errName);
-						w.write(" as ");
+						w.writeln(" {");
 					}
-					w.write(SwiftPrinterType.printType(catchType));
-					w.writeln(" {");
-				} else {
-					w.write("} catch let ");
-					w.write(errName);
-					w.writeln(" {");
-				}
-				w.withIndent(function() {
-					printStmts(w, catchBody);
-				});
-				if (catchType != null) {
-					w.writeln("} catch {");
 					w.withIndent(function() {
-						w.writeln("throw error");
+						printStmts(w, catchBody);
 					});
+					if (catchType != null) {
+						w.writeln("} catch {");
+						w.withIndent(function() {
+							w.writeln("throw error");
+						});
+					}
+					w.writeln("}");
+				};
+				if (finallyBody != null) {
+					w.writeln("do {");
+					w.withIndent(function() {
+						w.writeln("defer {");
+						w.withIndent(function() {
+							printStmts(w, finallyBody);
+						});
+						w.writeln("}");
+						printTryCatchBody();
+					});
+					w.writeln("}");
+				} else {
+					printTryCatchBody();
 				}
-				w.writeln("}");
 			case SReturn(value, _):
 				if (value == null) {
 					w.writeln("return");
@@ -984,6 +1035,25 @@ class SwiftPrinterStmt {
 					case EUnary(_, operand): isFloat32Expr(operand);
 					case _: false;
 				};
+		};
+	}
+
+	static function isPureLValueChain(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_): true;
+			case EField(recv, _): isPureLValueChain(recv);
+			case EIndex(recv, idx): isPureLValueChain(recv) && isPureIndexExpr(idx);
+			case _: false;
+		};
+	}
+
+	static function isPureIndexExpr(e:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (e.kind) {
+			case ELit(_), EIdent(_): true;
+			case EField(recv, _): isPureIndexExpr(recv);
+			case EUnary(_, inner): isPureIndexExpr(inner);
+			case EBinary(_, l, r): isPureIndexExpr(l) && isPureIndexExpr(r);
+			case _: false;
 		};
 	}
 

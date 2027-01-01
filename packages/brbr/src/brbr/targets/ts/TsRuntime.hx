@@ -333,6 +333,7 @@ function canonicalDictKey(k: any): string {
   if (kind === "string") return "s" + k.length + ":" + k;
   if (kind === "number") return "i" + formatFloatRuntime(k);
   if (kind === "boolean") return "b" + (k ? "1" : "0");
+  if (kind === "bigint") return "I" + k.toString();
   if (kind !== "object") return "n";
   // Indexed loops with hoisted bounds throughout: the loop-structure guard
   // (tests/ts/loop-structure.test.ts) forbids functional iteration, for-of

@@ -32,15 +32,46 @@ class TopLevelQualPass {
 			var mod = view.program.modules[mi];
 			var topClassNames:Array<String> = [];
 			var topClassFullNames:Array<String> = [];
+			var topFieldMutable = new Map<String, Bool>();
+			var canonicalTopVars = new Map<String, IrVar>();
 			var di = 0;
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls) if (cls.classKind == CKTopLevel):
 						topClassFullNames.push(cls.fullName);
 						topClassNames.push(cls.name);
+						for (sf in cls.statics) {
+							var isMut = switch (sf.kind) {
+								case IFKVar(isFinal, isConst): !isFinal && !isConst && !sf.isFinal;
+								case IFKMethod(_): false;
+							};
+							topFieldMutable.set(cls.fullName + "." + sf.name, isMut);
+						}
 					case _:
 				}
 				di = di + 1;
+			}
+
+			function getCanonicalTopVar(ownerFull:String, fieldName:String, node:IrExpr):IrVar {
+				var key = ownerFull + "." + fieldName;
+				if (canonicalTopVars.exists(key)) {
+					return canonicalTopVars.get(key);
+				}
+				var isMut = topFieldMutable.exists(key) ? topFieldMutable.get(key) : false;
+				var v:IrVar = {
+					id: nextId,
+					name: fieldName,
+					ty: node.ty,
+					isMutable: isMut,
+					isInout: false,
+					isCaptured: false,
+					floatRole: FRNone,
+					useMode: isMut ? UMReadWrite : UMRead,
+					span: node.span
+				};
+				nextId = nextId + 1;
+				canonicalTopVars.set(key, v);
+				return v;
 			}
 
 			function matchingTopClass(typeName:String):Null<String> {
@@ -87,23 +118,33 @@ class TopLevelQualPass {
 					return stdNormalized;
 				}
 				switch (node.kind) {
+					case EBinOp(op, l, r) if (op.match(BOAssign) || op.match(BOAssignOp(_))):
+						var l2 = rewrite(l);
+						var r2 = rewrite(r);
+						switch (l2.kind) {
+							case ELocal(_) if (l2.useMode == UMRead):
+								l2 = {
+									kind: l2.kind,
+									ty: l2.ty,
+									span: l2.span,
+									floatRole: l2.floatRole,
+									useMode: UMWrite
+								};
+							case _:
+						}
+						return {
+							kind: EBinOp(op, l2, r2),
+							ty: node.ty,
+							span: node.span,
+							floatRole: node.floatRole,
+							useMode: node.useMode
+						};
 					case EField(targetExpr, fieldName, true) if (topClassFullNames.length > 0):
 						switch (ExprNorm.stripWrap(targetExpr).kind) {
 							case ETypeExpr(tn):
 								var ownerFull = matchingTopClass(tn);
 								if (ownerFull != null && isTopLevelMember(ownerFull, fieldName) && !isShadowed(fieldName)) {
-									var v:IrVar = {
-										id: nextId,
-										name: fieldName,
-										ty: node.ty,
-										isMutable: false,
-										isInout: false,
-										isCaptured: false,
-										floatRole: FRNone,
-										useMode: UMRead,
-										span: node.span
-									};
-									nextId = nextId + 1;
+									var v = getCanonicalTopVar(ownerFull, fieldName, node);
 									stripped = stripped + 1;
 									return {
 										kind: ELocal(v),
@@ -181,7 +222,9 @@ class TopLevelQualPass {
 								retTy: fn.retTy,
 								body: b2,
 								span: fn.span,
-								resultEscape: fn.resultEscape
+								resultEscape: fn.resultEscape,
+								flowFrame: fn.flowFrame,
+								deferStack: fn.deferStack
 							}),
 							ty: node.ty,
 							span: node.span,

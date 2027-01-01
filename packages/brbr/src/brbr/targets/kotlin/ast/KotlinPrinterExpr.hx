@@ -425,7 +425,7 @@ class KotlinPrinterExpr {
 						var rZero = rTyStr == "Float?" ? "0.0f" : "0.0";
 						rStr = "(" + rStr + " ?: " + rZero + ")";
 					}
-				} else if (op == TBUShr && lTyStr == "UInt") {
+				} else if (op == TBUShr && (lTyStr == "UInt" || lTyStr == "ULong")) {
 					opStr = "shr";
 				} else if (op == TBBitAnd || op == TBBitOr || op == TBBitXor) {
 					if (lTyStr == "UInt" && rTyStr != "UInt") {

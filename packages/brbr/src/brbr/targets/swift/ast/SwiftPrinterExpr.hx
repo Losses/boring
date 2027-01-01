@@ -600,6 +600,24 @@ class SwiftPrinterExpr {
 					for (b in bindings) if (exprHasDirectThrow(b.value)) return true;
 					if (blockHasDirectThrow(thenBody)) return true;
 					if (elseBody != null && blockHasDirectThrow(elseBody)) return true;
+				case STryCatch(tryBody, _, catchType, catchBody, finallyBody, _):
+					if (catchType != null && blockHasDirectThrow(tryBody)) return true;
+					if (blockHasDirectThrow(catchBody)) return true;
+					if (finallyBody != null && blockHasDirectThrow(finallyBody)) return true;
+				case SExt(SSDoCatchTyped(doBody, clauses)):
+					var hasCatchAll = false;
+					for (cl in clauses) {
+						switch (cl) {
+							case SCCWildcard(body) | SCCBind(_, body):
+								hasCatchAll = true;
+								if (blockHasDirectThrow(body)) return true;
+							case SCCType(_, _, body) | SCCEnum(_, _, _, body):
+								if (blockHasDirectThrow(body)) return true;
+						}
+					}
+					if (!hasCatchAll && blockHasDirectThrow(doBody)) return true;
+				case SExt(SSDefer(body)):
+					if (blockHasDirectThrow(body)) return true;
 				case _:
 			}
 			i = i + 1;

@@ -37,4 +37,5 @@ enum DartExprExt {
 	DEPrefixedRef(prefix:String, name:String);
 	DEConstLit(inner:TExpr<DartStmtExt, DartExprExt, DartTyExt>);
 	DESwitchExpr(subject:TExpr<DartStmtExt, DartExprExt, DartTyExt>, arms:Array<{pattern:TDartPattern, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}>);
+	DEIntDiv(left:TExpr<DartStmtExt, DartExprExt, DartTyExt>, right:TExpr<DartStmtExt, DartExprExt, DartTyExt>);
 }

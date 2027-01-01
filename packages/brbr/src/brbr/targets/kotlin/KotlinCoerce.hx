@@ -66,7 +66,7 @@ class KotlinCoerce {
 			case RangeBound:
 				switch (value.presence) {
 					case MaybeAbsent if (!dest.admitsAbsence):
-						out = out + "!!";
+						out = isAtomicAppendTarget(out) ? out + "!!" : "(" + out + ")!!";
 						record(value.span, role, presence, dest.admitsAbsence, "!!");
 					case _:
 				}

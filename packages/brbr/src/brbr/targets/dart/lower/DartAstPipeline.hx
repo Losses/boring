@@ -313,31 +313,12 @@ class DartAstPipeline {
 						for (bi in 0...ab.length) {
 							switch (ab[bi]) {
 								case SReturn(val, rsp) if (val != null):
-									var isResRet = switch (val.ty) {
-										case TTyResult(_, _): true;
-										case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2): true;
-										case _: false;
-									};
 									switch (val.kind) {
 										case ECall(TCTStaticMethod("runtime", "BoringErr"), rargs) if (rargs.length > 0):
 											ab[bi] = SThrow(
 												CoreAst.mkExpr(
 													ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
 														rargs[0],
-														CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
-													]),
-													CoreAst.voidType(),
-													rsp
-												),
-												rsp
-											);
-											changed = true;
-										case _ if (isResRet):
-											var errPayload = CoreAst.mkExpr(EField(val, "err0"), val.ty, rsp);
-											ab[bi] = SThrow(
-												CoreAst.mkExpr(
-													ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
-														errPayload,
 														CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
 													]),
 													CoreAst.voidType(),
@@ -414,24 +395,6 @@ class DartAstPipeline {
 										branch[bi] = SThrow(thrown, rsp);
 										changed = true;
 									case _:
-										var isResRet = switch (val.ty) {
-											case TTyResult(_, _): true;
-											case TTyNamed(_, local, args) if ((local == "BoringResult" || local == "Result" || local == "runtime.BoringResult") && args.length == 2): true;
-											case _: false;
-										};
-										if (isResRet) {
-											var errPayload = CoreAst.mkExpr(EField(val, "err0"), val.ty, rsp);
-											var thrown = CoreAst.mkExpr(
-												ECall(TCTStaticMethod("runtime", "BoringThrownErr"), [
-													errPayload,
-													CoreAst.mkExpr(ELit(TLString("")), CoreAst.stringType(), rsp)
-												]),
-												CoreAst.voidType(),
-												rsp
-											);
-											branch[bi] = SThrow(thrown, rsp);
-											changed = true;
-										}
 								}
 							case SBlock(inner, bSp):
 								var ci = inner.copy();

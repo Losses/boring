@@ -807,7 +807,7 @@ object Process {
 
     fun run(command: String, args: MutableList<String>, cwd: String, env: MutableList<ProcessEnv>): ProcessResult {
         val builder = ProcessBuilder(listOf(command) + args)
-        builder.directory(java.io.File(cwd))
+        if (cwd.isNotEmpty()) builder.directory(java.io.File(cwd))
         for (entry in env) builder.environment()[entry.name] = entry.value
         val child = builder.start()
         var stdout = \"\"

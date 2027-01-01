@@ -1054,6 +1054,8 @@ class RustPrinterExpr {
 							var argFBits = floatBitsOfType(args[0].ty);
 							var argFMod = argFBits == 32 ? "f32" : "f64";
 							"(" + recvStr + " as " + argFMod + ")." + name + "(" + argStrs[0] + ")";
+						} else if (name == "to_string" && args.length == 0 && (switch (recv.kind) { case ELit(TLString("")): true; case _: false; })) {
+							"String::new()";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyFloat(64, _): true; case _: false; })) {
 							"crate::boring_rt::fmt_float(" + recvStr + ")";
 						} else if (name == "to_string" && args.length == 0 && recv.ty != null && (switch (recv.ty) { case TTyFloat(32, _): true; case _: false; })) {
@@ -1355,7 +1357,12 @@ class RustPrinterExpr {
 								case EIdent(id): id;
 								case _: null;
 							}) : null;
-							if ((recvRoot != null || isBorrowMutRecv) && !ctx.inLValue) {
+							var recvIsRefImmut = recvBase != null && recvBase.ty != null && (switch (recvBase.ty) {
+								case TTyExt(RTRef(false, _, _)): true;
+								case _: false;
+							});
+							var recvIsKnownImmutable = !isBorrowMutRecv && (recvIsRefImmut || ((recvRoot == "self" || recvRoot == "this") && ctx.inImmutSelfMethod) || (recvRoot != null && ctx.borrowedImmutParams.exists(recvRoot) && !ctx.borrowedMutParams.exists(recvRoot)));
+							if ((recvRoot != null || isBorrowMutRecv) && !recvIsKnownImmutable && !ctx.inLValue) {
 								var hoistStmts:Array<String> = [];
 								var newArgs:Array<String> = [];
 								for (ai in 0...args.length) {
@@ -4065,7 +4072,12 @@ class RustPrinterExpr {
 				case EIdent(id): id;
 				case _: null;
 			}) : null;
-			if (recvRoot != null) {
+			var recvIsRefImmut = recvBase != null && recvBase.ty != null && (switch (recvBase.ty) {
+				case TTyExt(RTRef(false, _, _)): true;
+				case _: false;
+			});
+			var recvIsKnownImmutable = recvIsRefImmut || ((recvRoot == "self" || recvRoot == "this") && ctx.inImmutSelfMethod) || (recvRoot != null && ctx.borrowedImmutParams.exists(recvRoot) && !ctx.borrowedMutParams.exists(recvRoot));
+			if (recvRoot != null && !recvIsKnownImmutable) {
 				var hoistStmts:Array<String> = [];
 				var outArgs:Array<String> = [];
 				for (ai in 0...argStrs.length) {

@@ -51,19 +51,7 @@ class SwiftCoerce {
 			case _:
 		}
 		switch (dest.role) {
-			case Argument(_):
-				switch (value.presence) {
-					case MaybeAbsent if (!dest.admitsAbsence):
-						out = out + "!";
-					case _:
-				}
-			case Assignment(_):
-				switch (value.presence) {
-					case MaybeAbsent if (!dest.admitsAbsence && !StringTools.endsWith(out, "!")):
-						out = out + "!";
-					case _:
-				}
-			case Receiver(_) | ArithmeticOperand | StringConcatArgument:
+			case Argument(_) | Assignment(_) | Receiver(_) | ArithmeticOperand | StringConcatArgument:
 				switch (value.presence) {
 					case MaybeAbsent if (!dest.admitsAbsence && !StringTools.endsWith(out, "!")):
 						out = isBareLocal(out) ? (out + "!") : ("(" + out + ")!");

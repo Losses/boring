@@ -1333,6 +1333,30 @@ class DartAstPasses {
 			case EField(recv, _): exprUsesIdent(recv, name);
 			case EIndex(recv, idx): exprUsesIdent(recv, name) || exprUsesIdent(idx, name);
 			case ECond(c, t, e): exprUsesIdent(c, name) || exprUsesIdent(t, name) || exprUsesIdent(e, name);
+			case EArrayLit(elems), ETupleLit(elems):
+				var hit = false;
+				for (el in elems) if (exprUsesIdent(el, name)) { hit = true; break; }
+				hit;
+			case ERecordLit(_, fields):
+				var hit = false;
+				for (f in fields) if (exprUsesIdent(f.value, name)) { hit = true; break; }
+				hit;
+			case ELambda(params, _, body):
+				var shadowed = false;
+				for (p in params) if (p.name == name) { shadowed = true; break; }
+				if (shadowed) false else switch (body) {
+					case TLBExpr(be): exprUsesIdent(be, name);
+					case TLBBlock(bs): stmtsUseIdent(bs, name);
+				};
+			case EBlockExpr(stmts, tail):
+				var shadowed = false;
+				var hit = false;
+				for (st in stmts) {
+					var res = stmtUsesIdent(st, name);
+					if (res.hit) { hit = true; break; }
+					if (res.shadowed) { shadowed = true; break; }
+				}
+				hit || (!shadowed && tail != null && exprUsesIdent(tail, name));
 			case ECall(target, args):
 				var hit = switch (target) {
 					case TCTMethod(recv, _): exprUsesIdent(recv, name);
@@ -1341,9 +1365,121 @@ class DartAstPasses {
 				};
 				if (!hit) { for (a in args) if (exprUsesIdent(a, name)) { hit = true; break; } }
 				hit;
-			case EExt(DENullAssert(inner)): exprUsesIdent(inner, name);
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(inner), DEIsCheck(inner, _, _), DEConditionalAccess(inner, _), DEConstLit(inner):
+						exprUsesIdent(inner, name);
+					case DEIfNull(l, r), DEIntDiv(l, r):
+						exprUsesIdent(l, name) || exprUsesIdent(r, name);
+					case DECascade(recv, ops):
+						var hit = exprUsesIdent(recv, name);
+						if (!hit) { for (o in ops) if (exprUsesIdent(o, name)) { hit = true; break; } }
+						hit;
+					case DESwitchExpr(subj, arms):
+						var hit = exprUsesIdent(subj, name);
+						if (!hit) {
+							for (a in arms) {
+								if (!dartPatternBinds(a.pattern, name) && exprUsesIdent(a.value, name)) {
+									hit = true;
+									break;
+								}
+							}
+						}
+						hit;
+					case DEPrefixedRef(_, _):
+						false;
+				}
 			case _: false;
 		};
+	}
+
+	static function stmtsUseIdent(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>, name:String):Bool {
+		for (st in stmts) {
+			var res = stmtUsesIdent(st, name);
+			if (res.hit) return true;
+			if (res.shadowed) return false;
+		}
+		return false;
+	}
+
+	static function stmtUsesIdent(stmt:TStmt<DartStmtExt, DartExprExt, DartTyExt>, name:String):{hit:Bool, shadowed:Bool} {
+		return switch (stmt) {
+			case SLocal(n, _, _, init, _):
+				{hit: init != null && exprUsesIdent(init, name), shadowed: n == name};
+			case SAssign(t, _, v, _):
+				{hit: exprUsesIdent(t, name) || exprUsesIdent(v, name), shadowed: false};
+			case SExpr(e, _), SThrow(e, _):
+				{hit: exprUsesIdent(e, name), shadowed: false};
+			case SReturn(e, _):
+				{hit: e != null && exprUsesIdent(e, name), shadowed: false};
+			case SIf(c, tb, eb, _):
+				{hit: exprUsesIdent(c, name) || stmtsUseIdent(tb, name) || (eb != null && stmtsUseIdent(eb, name)), shadowed: false};
+			case SWhile(c, b, _):
+				{hit: exprUsesIdent(c, name) || stmtsUseIdent(b, name), shadowed: false};
+			case SDoWhile(b, c, _):
+				{hit: stmtsUseIdent(b, name) || exprUsesIdent(c, name), shadowed: false};
+			case SForIter(it, iter, b, _):
+				{hit: exprUsesIdent(iter, name) || (it != name && stmtsUseIdent(b, name)), shadowed: false};
+			case SForRange(it, st, en, _, b, _):
+				{hit: exprUsesIdent(st, name) || exprUsesIdent(en, name) || (it != name && stmtsUseIdent(b, name)), shadowed: false};
+			case SSwitch(subj, arms, defB, _):
+				var hit = exprUsesIdent(subj, name);
+				if (!hit) {
+					for (a in arms) {
+						if ((a.guard != null && exprUsesIdent(a.guard, name)) || stmtsUseIdent(a.body, name)) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				if (!hit && defB != null) hit = stmtsUseIdent(defB, name);
+				{hit: hit, shadowed: false};
+			case STryCatch(tb, en, _, cb, fb, _):
+				{hit: stmtsUseIdent(tb, name) || (en != name && stmtsUseIdent(cb, name)) || (fb != null && stmtsUseIdent(fb, name)), shadowed: false};
+			case SBlock(b, _):
+				{hit: stmtsUseIdent(b, name), shadowed: false};
+			case SExt(DSLateVar(n, _, init)):
+				{hit: init != null && exprUsesIdent(init, name), shadowed: n == name};
+			case SExt(DSSwitchPattern(subj, arms, defB)):
+				var hit = exprUsesIdent(subj, name);
+				if (!hit) {
+					for (a in arms) {
+						if (!dartPatternBinds(a.pattern, name) && ((a.guard != null && exprUsesIdent(a.guard, name)) || stmtsUseIdent(a.body, name))) {
+							hit = true;
+							break;
+						}
+					}
+				}
+				if (!hit && defB != null) hit = stmtsUseIdent(defB, name);
+				{hit: hit, shadowed: false};
+			case SBreak(_) | SContinue(_) | SComment(_):
+				{hit: false, shadowed: false};
+		};
+	}
+
+	static function dartPatternBinds(p:TDartPattern, name:String):Bool {
+		return switch (p) {
+			case DPWildcard | DPLit(_): false;
+			case DPBind(n, _): n == name;
+			case DPObject(_, _, fields):
+				for (f in fields) if (dartPatternBinds(f.pattern, name)) return true;
+				false;
+			case DPOr(pats):
+				for (sub in pats) if (dartPatternBinds(sub, name)) return true;
+				false;
+		};
+	}
+
+	static function collectDartPatternBinds(p:TDartPattern, out:Array<String>):Void {
+		switch (p) {
+			case DPWildcard | DPLit(_):
+			case DPBind(n, _):
+				out.push(n);
+			case DPObject(_, _, fields):
+				for (f in fields) collectDartPatternBinds(f.pattern, out);
+			case DPOr(pats):
+				for (sub in pats) collectDartPatternBinds(sub, out);
+		}
 	}
 
 	static function renameIdentInExpr(
@@ -1359,6 +1495,38 @@ class DartAstPasses {
 			case EField(recv, field): EField(renameIdentInExpr(recv, oldName, newName), field);
 			case EIndex(recv, idx): EIndex(renameIdentInExpr(recv, oldName, newName), renameIdentInExpr(idx, oldName, newName));
 			case ECond(c, t, e): ECond(renameIdentInExpr(c, oldName, newName), renameIdentInExpr(t, oldName, newName), renameIdentInExpr(e, oldName, newName));
+			case EArrayLit(elems):
+				EArrayLit([for (el in elems) renameIdentInExpr(el, oldName, newName)]);
+			case ETupleLit(elems):
+				ETupleLit([for (el in elems) renameIdentInExpr(el, oldName, newName)]);
+			case ERecordLit(tn, fields):
+				ERecordLit(tn, [for (f in fields) {name: f.name, value: renameIdentInExpr(f.value, oldName, newName)}]);
+			case ELambda(params, retTy, body):
+				var shadowed = false;
+				for (p in params) if (p.name == oldName) { shadowed = true; break; }
+				if (shadowed) {
+					expr.kind;
+				} else {
+					var nb = switch (body) {
+						case TLBExpr(be): TLBExpr(renameIdentInExpr(be, oldName, newName));
+						case TLBBlock(bs): TLBBlock(renameIdentInStmts(bs, oldName, newName));
+					};
+					ELambda(params, retTy, nb);
+				}
+			case EBlockExpr(stmts, tail):
+				var outStmts = [];
+				var stopped = false;
+				for (st in stmts) {
+					if (stopped) {
+						outStmts.push(st);
+						continue;
+					}
+					var r = renameIdentInStmt(st, oldName, newName);
+					outStmts.push(r.stmt);
+					if (r.shadowed) stopped = true;
+				}
+				var nt = tail != null ? (stopped ? tail : renameIdentInExpr(tail, oldName, newName)) : null;
+				EBlockExpr(outStmts, nt);
 			case ECall(target, args):
 				var nt = switch (target) {
 					case TCTMethod(recv, m): TCTMethod(renameIdentInExpr(recv, oldName, newName), m);
@@ -1366,7 +1534,28 @@ class DartAstPasses {
 					case _: target;
 				};
 				ECall(nt, [for (a in args) renameIdentInExpr(a, oldName, newName)]);
-			case EExt(DENullAssert(inner)): EExt(DENullAssert(renameIdentInExpr(inner, oldName, newName)));
+			case EExt(DENullAssert(inner)):
+				EExt(DENullAssert(renameIdentInExpr(inner, oldName, newName)));
+			case EExt(DEIsCheck(inner, target, neg)):
+				EExt(DEIsCheck(renameIdentInExpr(inner, oldName, newName), target, neg));
+			case EExt(DEConditionalAccess(recv, member)):
+				EExt(DEConditionalAccess(renameIdentInExpr(recv, oldName, newName), member));
+			case EExt(DEIfNull(l, r)):
+				EExt(DEIfNull(renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName)));
+			case EExt(DECascade(recv, ops)):
+				EExt(DECascade(renameIdentInExpr(recv, oldName, newName), [for (o in ops) renameIdentInExpr(o, oldName, newName)]));
+			case EExt(DEConstLit(inner)):
+				EExt(DEConstLit(renameIdentInExpr(inner, oldName, newName)));
+			case EExt(DESwitchExpr(subj, arms)):
+				EExt(DESwitchExpr(
+					renameIdentInExpr(subj, oldName, newName),
+					[for (a in arms) {
+						pattern: a.pattern,
+						value: dartPatternBinds(a.pattern, oldName) ? a.value : renameIdentInExpr(a.value, oldName, newName)
+					}]
+				));
+			case EExt(DEIntDiv(l, r)):
+				EExt(DEIntDiv(renameIdentInExpr(l, oldName, newName), renameIdentInExpr(r, oldName, newName)));
 			case _: expr.kind;
 		};
 		return {kind: kind, ty: expr.ty, span: expr.span};
@@ -1383,14 +1572,54 @@ class DartAstPasses {
 				{stmt: SLocal(n, ty, m, ni, sp), shadowed: n == oldName};
 			case SReturn(e, sp):
 				{stmt: SReturn(e != null ? renameIdentInExpr(e, oldName, newName) : null, sp), shadowed: false};
+			case SThrow(e, sp):
+				{stmt: SThrow(renameIdentInExpr(e, oldName, newName), sp), shadowed: false};
 			case SAssign(t, op, v, sp):
 				{stmt: SAssign(renameIdentInExpr(t, oldName, newName), op, renameIdentInExpr(v, oldName, newName), sp), shadowed: false};
 			case SExpr(e, sp):
 				{stmt: SExpr(renameIdentInExpr(e, oldName, newName), sp), shadowed: false};
 			case SIf(c, tb, eb, sp):
 				{stmt: SIf(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(tb, oldName, newName), eb != null ? renameIdentInStmts(eb, oldName, newName) : null, sp), shadowed: false};
+			case SWhile(c, b, sp):
+				{stmt: SWhile(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(b, oldName, newName), sp), shadowed: false};
+			case SDoWhile(b, c, sp):
+				{stmt: SDoWhile(renameIdentInStmts(b, oldName, newName), renameIdentInExpr(c, oldName, newName), sp), shadowed: false};
+			case SForIter(n, it, b, sp):
+				var nit = renameIdentInExpr(it, oldName, newName);
+				var nb = n == oldName ? b : renameIdentInStmts(b, oldName, newName);
+				{stmt: SForIter(n, nit, nb, sp), shadowed: false};
+			case SForRange(n, st2, en, inc, b, sp):
+				var ns = renameIdentInExpr(st2, oldName, newName);
+				var ne = renameIdentInExpr(en, oldName, newName);
+				var nb = n == oldName ? b : renameIdentInStmts(b, oldName, newName);
+				{stmt: SForRange(n, ns, ne, inc, nb, sp), shadowed: false};
 			case SBlock(b, sp):
 				{stmt: SBlock(renameIdentInStmts(b, oldName, newName), sp), shadowed: false};
+			case SSwitch(subj, arms, def, sp):
+				var nArms = [for (a in arms) {
+					pattern: a.pattern,
+					guard: a.guard != null ? renameIdentInExpr(a.guard, oldName, newName) : null,
+					body: renameIdentInStmts(a.body, oldName, newName)
+				}];
+				{stmt: SSwitch(renameIdentInExpr(subj, oldName, newName), nArms, def != null ? renameIdentInStmts(def, oldName, newName) : null, sp), shadowed: false};
+			case STryCatch(tb, cv, ct, cb, fb, sp):
+				var ntb = renameIdentInStmts(tb, oldName, newName);
+				var ncb = cv == oldName ? cb : renameIdentInStmts(cb, oldName, newName);
+				var nfb = fb != null ? renameIdentInStmts(fb, oldName, newName) : null;
+				{stmt: STryCatch(ntb, cv, ct, ncb, nfb, sp), shadowed: false};
+			case SExt(DSLateVar(n, ty, init)):
+				var ni = init != null ? renameIdentInExpr(init, oldName, newName) : null;
+				{stmt: SExt(DSLateVar(n, ty, ni)), shadowed: n == oldName};
+			case SExt(DSSwitchPattern(subj, arms, def)):
+				var nArms = [for (a in arms) {
+					var binds = dartPatternBinds(a.pattern, oldName);
+					{
+						pattern: a.pattern,
+						guard: a.guard != null ? (binds ? a.guard : renameIdentInExpr(a.guard, oldName, newName)) : null,
+						body: binds ? a.body : renameIdentInStmts(a.body, oldName, newName)
+					};
+				}];
+				{stmt: SExt(DSSwitchPattern(renameIdentInExpr(subj, oldName, newName), nArms, def != null ? renameIdentInStmts(def, oldName, newName) : null)), shadowed: false};
 			case _:
 				{stmt: stmt, shadowed: false};
 		};
@@ -1635,8 +1864,22 @@ class DartAstPasses {
 					SIf(assertCapturedInExpr(c, active, false), assertCapturedInStmts(tb, active), eb != null ? assertCapturedInStmts(eb, active) : null, sp);
 				case SWhile(c, b, sp):
 					SWhile(assertCapturedInExpr(c, active, false), assertCapturedInStmts(b, active), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(assertCapturedInStmts(b, active), assertCapturedInExpr(c, active, false), sp);
+				case SForIter(n, it, b, sp):
+					var bActive = active.copy();
+					removeName(bActive, n);
+					SForIter(n, assertCapturedInExpr(it, active, false), assertCapturedInStmts(b, bActive), sp);
+				case SForRange(n, st2, en, inc, b, sp):
+					var bActive = active.copy();
+					removeName(bActive, n);
+					SForRange(n, assertCapturedInExpr(st2, active, false), assertCapturedInExpr(en, active, false), inc, assertCapturedInStmts(b, bActive), sp);
 				case SBlock(b, sp):
 					SBlock(assertCapturedInStmts(b, active), sp);
+				case STryCatch(tb, cv, ct, cb, fb, sp):
+					var cbActive = active.copy();
+					if (cv != null) removeName(cbActive, cv);
+					STryCatch(assertCapturedInStmts(tb, active), cv, ct, assertCapturedInStmts(cb, cbActive), fb != null ? assertCapturedInStmts(fb, active) : null, sp);
 				case SSwitch(subj, arms, defArm, sp):
 					var nArms = [for (a in arms) {
 						pattern: a.pattern,
@@ -1644,6 +1887,23 @@ class DartAstPasses {
 						body: assertCapturedInStmts(a.body, active)
 					}];
 					SSwitch(assertCapturedInExpr(subj, active, false), nArms, defArm != null ? assertCapturedInStmts(defArm, active) : null, sp);
+				case SExt(DSLateVar(n, ty, init)):
+					var ni = init != null ? assertCapturedInExpr(init, active, false) : null;
+					removeName(active, n);
+					SExt(DSLateVar(n, ty, ni));
+				case SExt(DSSwitchPattern(subj, arms, defArm)):
+					var nArms = [for (a in arms) {
+						var binds:Array<String> = [];
+						collectDartPatternBinds(a.pattern, binds);
+						var aActive = active.copy();
+						for (bn in binds) removeName(aActive, bn);
+						{
+							pattern: a.pattern,
+							guard: a.guard != null ? assertCapturedInExpr(a.guard, aActive, false) : null,
+							body: assertCapturedInStmts(a.body, aActive)
+						};
+					}];
+					SExt(DSSwitchPattern(assertCapturedInExpr(subj, active, false), nArms, defArm != null ? assertCapturedInStmts(defArm, active) : null));
 				case _:
 					st;
 			});
@@ -1751,6 +2011,8 @@ class DartAstPasses {
 					case _:
 						DEConstLit(outInner);
 				}
+			case DEIntDiv(left, right):
+				DEIntDiv(transformExpr(left, scope, nonNullVars), transformExpr(right, scope, nonNullVars));
 			case DESwitchExpr(subject, arms):
 				var outSubject = transformExpr(subject, scope, nonNullVars);
 				var outArms = new Array<{pattern:TDartPattern, value:TExpr<DartStmtExt, DartExprExt, DartTyExt>}>();
@@ -2057,7 +2319,7 @@ class DartAstPasses {
 			case EExt(ext):
 				switch (ext) {
 					case DENullAssert(i) | DEIsCheck(i, _, _) | DEConstLit(i): exprRefIdent(i, targetName);
-					case DEIfNull(l, r): exprRefIdent(l, targetName) || exprRefIdent(r, targetName);
+					case DEIfNull(l, r) | DEIntDiv(l, r): exprRefIdent(l, targetName) || exprRefIdent(r, targetName);
 					case DEConditionalAccess(r, m): m == targetName || exprRefIdent(r, targetName);
 					case DECascade(r, ops):
 						if (exprRefIdent(r, targetName)) return true;

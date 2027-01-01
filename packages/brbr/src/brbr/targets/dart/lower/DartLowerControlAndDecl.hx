@@ -644,25 +644,30 @@ class DartLowerControlAndDecl {
 			case EBinOp(BOAssignOp(innerOp), lhs, rhs):
 				var loweredLhs = ctx.lowerExpr(lhs);
 				var loweredRhs = ctx.lowerExpr(rhs);
-				var mappedOp = DartLowerExpr.mapBinOp(innerOp);
-				if (mappedOp == TBAdd) {
-					var lhsIsString = switch (loweredLhs.ty) {
-						case TTyScalar(TSString): true;
-						case _: false;
-					};
-					var rhsIsString = switch (loweredRhs.ty) {
-						case TTyScalar(TSString): true;
-						case _: false;
-					};
-					if (lhsIsString && !rhsIsString) {
-						loweredRhs = CoreAst.mkExpr(
-							ECall(TCTMethod(loweredRhs, "toString"), []),
-							CoreAst.stringType(),
-							rhs.span
-						);
-					}
+				var lv = DartLowerExpr.cacheLValue(loweredLhs, expr.span);
+				var opTy = lhs.ty != null ? lhs.ty : expr.ty;
+				var assignStmt = if (DartLowerExpr.needsAssignOpDesugar(innerOp, lhs.ty, rhs.ty, opTy)) {
+					var computed = DartLowerExpr.lowerBinOpLowered(
+						innerOp,
+						lv.target,
+						loweredRhs,
+						lhs.ty,
+						rhs.ty,
+						opTy,
+						expr.span,
+						lv.target.ty
+					);
+					SAssign(lv.target, null, computed, expr.span);
+				} else {
+					SAssign(lv.target, DartLowerExpr.mapBinOp(innerOp), loweredRhs, expr.span);
+				};
+				if (lv.setup.length == 0) {
+					assignStmt;
+				} else {
+					var stmts = lv.setup.copy();
+					stmts.push(assignStmt);
+					SBlock(stmts, expr.span);
 				}
-				SAssign(loweredLhs, mappedOp, loweredRhs, expr.span);
 			case EUnOp(UOIncrement, _, operand):
 				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), ctx.lowerType(operand.ty), expr.span);
 				SAssign(ctx.lowerExpr(operand), TBAdd, one, expr.span);
@@ -3042,6 +3047,8 @@ class DartLowerControlAndDecl {
 							oi = oi + 1;
 						}
 						hit;
+					case DEIntDiv(l, r):
+						exprUsesBoringThrownErr(l) || exprUsesBoringThrownErr(r);
 					case DESwitchExpr(subj, arms):
 						var hit = exprUsesBoringThrownErr(subj);
 						var ai = 0;

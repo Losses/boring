@@ -1099,7 +1099,7 @@ class KotlinPrinterDecl {
 			switch (st) {
 				case SAssign(lhs, _, _, _):
 					switch (lhs.kind) {
-						case EField(_, n) if (n == fieldName): return true;
+						case EField({kind: EIdent("this")}, n) if (n == fieldName): return true;
 						case EIdent(n) if (n == fieldName): return true;
 						case _:
 					}
@@ -1107,6 +1107,22 @@ class KotlinPrinterDecl {
 					if (isFieldAssignedInStmts(inner, fieldName)) return true;
 				case SIf(_, t, e, _):
 					if (isFieldAssignedInStmts(t, fieldName) && isFieldAssignedInStmts(e, fieldName)) return true;
+				case SSwitch(_, arms, defArm, _):
+					if (defArm != null && isFieldAssignedInStmts(defArm, fieldName)) {
+						var allAssigned = true;
+						for (a in arms) {
+							if (!isFieldAssignedInStmts(a.body, fieldName)) {
+								allAssigned = false;
+								break;
+							}
+						}
+						if (allAssigned) return true;
+					}
+				case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+					if ((isFieldAssignedInStmts(tryBody, fieldName) && isFieldAssignedInStmts(catchBody, fieldName))
+						|| (finallyBody != null && isFieldAssignedInStmts(finallyBody, fieldName))) {
+						return true;
+					}
 				case _:
 			}
 		}
@@ -1607,12 +1623,35 @@ class KotlinPrinterDecl {
 					SAssign(escapeImplThisInExpr(t), op, escapeImplThisInExpr(v), sp);
 				case SReturn(v, sp):
 					SReturn(v != null ? escapeImplThisInExpr(v) : null, sp);
+				case SThrow(v, sp):
+					SThrow(escapeImplThisInExpr(v), sp);
 				case SExpr(e, sp):
 					SExpr(escapeImplThisInExpr(e), sp);
 				case SIf(c, th, el, sp):
 					SIf(escapeImplThisInExpr(c), escapeImplThisInStmts(th), el != null ? escapeImplThisInStmts(el) : null, sp);
 				case SWhile(c, b, sp):
 					SWhile(escapeImplThisInExpr(c), escapeImplThisInStmts(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(escapeImplThisInStmts(b), escapeImplThisInExpr(c), sp);
+				case SForIter(n, it, b, sp):
+					SForIter(n, escapeImplThisInExpr(it), escapeImplThisInStmts(b), sp);
+				case SForRange(n, st2, en, inc, b, sp):
+					SForRange(n, escapeImplThisInExpr(st2), escapeImplThisInExpr(en), inc, escapeImplThisInStmts(b), sp);
+				case SSwitch(subj, arms, defArm, sp):
+					var nArms = [for (a in arms) {
+						pattern: a.pattern,
+						guard: a.guard != null ? escapeImplThisInExpr(a.guard) : null,
+						body: escapeImplThisInStmts(a.body)
+					}];
+					SSwitch(escapeImplThisInExpr(subj), nArms, defArm != null ? escapeImplThisInStmts(defArm) : null, sp);
+				case STryCatch(tb, cv, ct, cb, fb, sp):
+					STryCatch(escapeImplThisInStmts(tb), cv, ct, escapeImplThisInStmts(cb), fb != null ? escapeImplThisInStmts(fb) : null, sp);
+				case SBlock(b, sp):
+					SBlock(escapeImplThisInStmts(b), sp);
+				case SExt(KSSmartCastGuard(ln, ty, body)):
+					SExt(KSSmartCastGuard(ln, ty, escapeImplThisInStmts(body)));
+				case SExt(KSDeclStorage(n, ty, init, ni, ead, nie)):
+					SExt(KSDeclStorage(n, ty, init != null ? escapeImplThisInExpr(init) : null, ni, ead, nie));
 				case _: s;
 			});
 		}
@@ -1623,6 +1662,17 @@ class KotlinPrinterDecl {
 		var nk = switch (e.kind) {
 			case EIdent("this"): EIdent("`this`");
 			case EField(r, f): EField(escapeImplThisInExpr(r), f);
+			case EIndex(r, idx): EIndex(escapeImplThisInExpr(r), escapeImplThisInExpr(idx));
+			case ECast(inner, ty, ck): ECast(escapeImplThisInExpr(inner), ty, ck);
+			case EArrayLit(elems): EArrayLit([for (el in elems) escapeImplThisInExpr(el)]);
+			case ETupleLit(elems): ETupleLit([for (el in elems) escapeImplThisInExpr(el)]);
+			case ERecordLit(tn, fields): ERecordLit(tn, [for (f in fields) {name: f.name, value: escapeImplThisInExpr(f.value)}]);
+			case ELambda(params, retTy, body):
+				var nb = switch (body) {
+					case TLBExpr(be): TLBExpr(escapeImplThisInExpr(be));
+					case TLBBlock(bs): TLBBlock(escapeImplThisInStmts(bs));
+				};
+				ELambda(params, retTy, nb);
 			case ECall(t, args):
 				var nt = switch (t) {
 					case TCTMethod(r, m): TCTMethod(escapeImplThisInExpr(r), m);
@@ -1636,6 +1686,29 @@ class KotlinPrinterDecl {
 			case EUnary(op, opd): EUnary(op, escapeImplThisInExpr(opd));
 			case ECond(c, t, f): ECond(escapeImplThisInExpr(c), escapeImplThisInExpr(t), escapeImplThisInExpr(f));
 			case EBlockExpr(stmts, tail): EBlockExpr(escapeImplThisInStmts(stmts), tail != null ? escapeImplThisInExpr(tail) : null);
+			case EExt(KESafeCall(r, m)): EExt(KESafeCall(escapeImplThisInExpr(r), m));
+			case EExt(KEElvis(l, r)): EExt(KEElvis(escapeImplThisInExpr(l), escapeImplThisInExpr(r)));
+			case EExt(KENotNull(inner)): EExt(KENotNull(escapeImplThisInExpr(inner)));
+			case EExt(KEIsCheck(inner, ty, neg)): EExt(KEIsCheck(escapeImplThisInExpr(inner), ty, neg));
+			case EExt(KEWhenExpr(subj, branches, elseExpr)):
+				var nSubj = subj != null ? escapeImplThisInExpr(subj) : null;
+				var nBranches = [for (br in branches) {
+					var nc = switch (br.cond) {
+						case KWCExpr(ex): KWCExpr(escapeImplThisInExpr(ex));
+						case KWCIs(ty, neg): KWCIs(ty, neg);
+						case KWCIn(rc, neg): KWCIn(escapeImplThisInExpr(rc), neg);
+					};
+					{cond: nc, value: escapeImplThisInExpr(br.value)};
+				}];
+				EExt(KEWhenExpr(nSubj, nBranches, elseExpr != null ? escapeImplThisInExpr(elseExpr) : null));
+			case EExt(KELabeledCall(r, n, args)):
+				EExt(KELabeledCall(
+					r != null ? escapeImplThisInExpr(r) : null,
+					n,
+					[for (a in args) {label: a.label, value: escapeImplThisInExpr(a.value)}]
+				));
+			case EExt(KEArrayGet(r, idx)):
+				EExt(KEArrayGet(escapeImplThisInExpr(r), escapeImplThisInExpr(idx)));
 			case _: e.kind;
 		};
 		return {kind: nk, ty: e.ty, span: e.span};

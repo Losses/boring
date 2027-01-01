@@ -218,6 +218,35 @@ class UnitClosure {
 					collectTypeDeps(mod.name, def.target, typeNames, typeMods, out);
 				case IDAbstract(abs):
 					collectTypeDeps(mod.name, abs.underlying, typeNames, typeMods, out);
+					var tpi = 0;
+					while (tpi < abs.typeParams.length) {
+						var ci = 0;
+						while (ci < abs.typeParams[tpi].constraints.length) {
+							collectTypeDeps(mod.name, abs.typeParams[tpi].constraints[ci], typeNames, typeMods, out);
+							ci = ci + 1;
+						}
+						tpi = tpi + 1;
+					}
+					var fti = 0;
+					while (fti < abs.fromTypes.length) {
+						collectTypeDeps(mod.name, abs.fromTypes[fti], typeNames, typeMods, out);
+						fti = fti + 1;
+					}
+					var tti = 0;
+					while (tti < abs.toTypes.length) {
+						collectTypeDeps(mod.name, abs.toTypes[tti], typeNames, typeMods, out);
+						tti = tti + 1;
+					}
+					var fi = 0;
+					while (fi < abs.fields.length) {
+						collectFieldDeps(mod.name, abs.fields[fi], typeNames, typeMods, out);
+						fi = fi + 1;
+					}
+					var si = 0;
+					while (si < abs.statics.length) {
+						collectFieldDeps(mod.name, abs.statics[si], typeNames, typeMods, out);
+						si = si + 1;
+					}
 			}
 			di = di + 1;
 		}

@@ -346,9 +346,16 @@ class SwiftLowerExpr {
 		var lowered = lowerExpr(operand);
 		return switch (op) {
 			case UONeg:
+				var negSpec = intSpecForType(ty);
 				if (isInt32Type(ty) && isIntType(operand.ty)) {
 					CoreAst.mkExpr(
 						ECall(TCTFreeFunc("boringSub", null), [CoreAst.mkExpr(ELit(TLInt("0", 32, true)), sTy, span), lowered]),
+						sTy,
+						span
+					);
+				} else if (negSpec.bits == 64 && negSpec.isSigned && isIntType(operand.ty)) {
+					CoreAst.mkExpr(
+						ECall(TCTFreeFunc("boringSub", null), [CoreAst.mkExpr(ELit(TLInt("0", 64, true)), sTy, span), lowered]),
 						sTy,
 						span
 					);
@@ -446,10 +453,16 @@ class SwiftLowerExpr {
 			case BOMul if (isInt32Type(ty) && isIntType(lhs.ty) && isIntType(rhs.ty)):
 				CoreAst.mkExpr(ECall(TCTFreeFunc("boringMul", null), [lExpr, rExpr]), sTy, span);
 			case BOAssign:
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), sTy, span);
+				var lv = cacheLValue(lExpr, span);
+				var stmts = lv.setup.copy();
+				stmts.push(SAssign(lv.target, null, rExpr, span));
+				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), sTy, span);
 			case BOAssignOp(innerOp):
 				var mapped = mapBinOp(innerOp);
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, mapped, rExpr, span)], lExpr), sTy, span);
+				var lv = cacheLValue(lExpr, span);
+				var stmts = lv.setup.copy();
+				stmts.push(SAssign(lv.target, mapped, rExpr, span));
+				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), sTy, span);
 			case BOInterval:
 				lowerRange(lExpr, rExpr, false, sTy, span);
 			case BOArrow:

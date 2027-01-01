@@ -11,6 +11,7 @@ import brbr.targets.dart.ast.DartExt.DartDeclExt;
 import brbr.targets.dart.ast.DartExt.DartExprExt;
 import brbr.targets.dart.ast.DartExt.DartStmtExt;
 import brbr.targets.dart.ast.DartExt.DartTyExt;
+import brbr.targets.dart.ast.DartExt.TDartPattern;
 
 typedef ExtensionEntry = {
 	clsFullName:String,
@@ -269,16 +270,36 @@ class DartExtensionPass {
 		return out;
 	}
 
+	static function dartPatternBinds(p:TDartPattern, name:String):Bool {
+		return switch (p) {
+			case DPWildcard | DPLit(_): false;
+			case DPBind(n, _): n == name;
+			case DPObject(_, _, fields):
+				for (f in fields) if (dartPatternBinds(f.pattern, name)) return true;
+				false;
+			case DPOr(pats):
+				for (sub in pats) if (dartPatternBinds(sub, name)) return true;
+				false;
+		};
+	}
+
 	static function replaceIdentStmts(
 		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
 		from:String,
 		to:String
 	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
 		var out:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = [];
+		var shadowed = false;
 		for (s in stmts) {
+			if (shadowed) {
+				out.push(s);
+				continue;
+			}
 			out.push(switch (s) {
 				case SLocal(n, ty, mut, init, sp):
-					SLocal(n, ty, mut, init == null ? null : replaceIdentExpr(init, from, to), sp);
+					var next = SLocal(n, ty, mut, init == null ? null : replaceIdentExpr(init, from, to), sp);
+					if (n == from) shadowed = true;
+					next;
 				case SAssign(t, op, v, sp):
 					SAssign(replaceIdentExpr(t, from, to), op, replaceIdentExpr(v, from, to), sp);
 				case SExpr(e, sp):
@@ -295,9 +316,9 @@ class DartExtensionPass {
 				case SDoWhile(b, c, sp):
 					SDoWhile(replaceIdentStmts(b, from, to), replaceIdentExpr(c, from, to), sp);
 				case SForIter(it, iter, b, sp):
-					SForIter(it, replaceIdentExpr(iter, from, to), replaceIdentStmts(b, from, to), sp);
+					SForIter(it, replaceIdentExpr(iter, from, to), it == from ? b : replaceIdentStmts(b, from, to), sp);
 				case SForRange(it, st, en, inc, b, sp):
-					SForRange(it, replaceIdentExpr(st, from, to), replaceIdentExpr(en, from, to), inc, replaceIdentStmts(b, from, to), sp);
+					SForRange(it, replaceIdentExpr(st, from, to), replaceIdentExpr(en, from, to), inc, it == from ? b : replaceIdentStmts(b, from, to), sp);
 				case SSwitch(subj, arms, defB, sp):
 					var nextArms = [for (a in arms) {
 						pattern: a.pattern,
@@ -310,7 +331,7 @@ class DartExtensionPass {
 						replaceIdentStmts(tb, from, to),
 						en,
 						cty,
-						replaceIdentStmts(cb, from, to),
+						en == from ? cb : replaceIdentStmts(cb, from, to),
 						fb == null ? null : replaceIdentStmts(fb, from, to),
 						sp
 					);
@@ -320,7 +341,29 @@ class DartExtensionPass {
 					SThrow(replaceIdentExpr(v, from, to), sp);
 				case SBlock(inner, sp):
 					SBlock(replaceIdentStmts(inner, from, to), sp);
-				case SBreak(_) | SContinue(_) | SComment(_) | SExt(_):
+				case SExt(ext):
+					switch (ext) {
+						case DSLateVar(n, ty, init):
+							var next = SExt(DSLateVar(n, ty, init == null ? null : replaceIdentExpr(init, from, to)));
+							if (n == from) shadowed = true;
+							next;
+						case DSSwitchPattern(subj, arms, defB):
+							var nextArms = [for (a in arms)
+								dartPatternBinds(a.pattern, from)
+									? a
+									: {
+										pattern: a.pattern,
+										guard: a.guard == null ? null : replaceIdentExpr(a.guard, from, to),
+										body: replaceIdentStmts(a.body, from, to)
+									}
+							];
+							SExt(DSSwitchPattern(
+								replaceIdentExpr(subj, from, to),
+								nextArms,
+								defB == null ? null : replaceIdentStmts(defB, from, to)
+							));
+					}
+				case SBreak(_) | SContinue(_) | SComment(_):
 					s;
 			});
 		}
@@ -379,6 +422,7 @@ class DartExtensionPass {
 					case DENullAssert(inner): DENullAssert(replaceIdentExpr(inner, from, to));
 					case DEIsCheck(inner, ty, neg): DEIsCheck(replaceIdentExpr(inner, from, to), ty, neg);
 					case DEIfNull(l, r): DEIfNull(replaceIdentExpr(l, from, to), replaceIdentExpr(r, from, to));
+					case DEIntDiv(l, r): DEIntDiv(replaceIdentExpr(l, from, to), replaceIdentExpr(r, from, to));
 					case DEConditionalAccess(r, n): DEConditionalAccess(replaceIdentExpr(r, from, to), n);
 					case DECascade(recv, ops): DECascade(replaceIdentExpr(recv, from, to), [for (o in ops) replaceIdentExpr(o, from, to)]);
 					case DEPrefixedRef(_, _): ext;
@@ -386,7 +430,7 @@ class DartExtensionPass {
 					case DESwitchExpr(subj, arms):
 						DESwitchExpr(
 							replaceIdentExpr(subj, from, to),
-							[for (a in arms) {pattern: a.pattern, value: replaceIdentExpr(a.value, from, to)}]
+							[for (a in arms) dartPatternBinds(a.pattern, from) ? a : {pattern: a.pattern, value: replaceIdentExpr(a.value, from, to)}]
 						);
 				};
 				CoreAst.mkExpr(EExt(nextExt), expr.ty, expr.span);

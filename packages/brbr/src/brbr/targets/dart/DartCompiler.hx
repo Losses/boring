@@ -537,7 +537,7 @@ class DartCompiler {
 				body = body + "\n" + bbExtra.join("\n") + "\n";
 			}
 			if (body.length > 0) {
-				if (body.indexOf("platform_host.processArgs(") >= 0) {
+				if (body.indexOf("platform_host.processArgs(") >= 0 || body.indexOf("Process.args(") >= 0) {
 					anyProcessArgs = true;
 				}
 				preparedEntries.push({mod: pEntry.mod, route: pEntry.route, body: body});
@@ -845,7 +845,8 @@ class DartCompiler {
 				importLines.push("import 'dart:convert' as _convert;");
 			}
 			if (anyProcessArgs && !route.isTest && body.indexOf("\nvoid main() {\n") >= 0) {
-				body = StringTools.replace(body, "\nvoid main() {\n", "\nvoid main(List<String> args) {\n  platform_host.storeArgs(args);\n");
+				var rtStore = usesRtAlias ? "  runtime.Process.storeArgs(args);\n" : (usesRtBare ? "  Process.storeArgs(args);\n" : "");
+				body = StringTools.replace(body, "\nvoid main() {\n", "\nvoid main(List<String> args) {\n  platform_host.storeArgs(args);\n" + rtStore);
 				usesPh = true;
 				anyPlatformHost = true;
 			}

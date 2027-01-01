@@ -84,7 +84,7 @@ class DartPrinterStmt {
 							case EBlockExpr(_, _): true;
 							case _: false;
 						};
-						if (tyStr != "void" && tyStr != "dynamic" && tyStr != "Object?" && tyStr != "Object" && isBlockIife) {
+						if (tyStr != "void" && tyStr != "dynamic" && tyStr != "Object?" && tyStr != "Object" && isBlockIife && StringTools.endsWith(initText, "})()")) {
 							initText = "((" + tyStr + " Function() _f) => _f())" + initText.substr(0, initText.length - 2);
 						}
 					}
@@ -173,7 +173,7 @@ class DartPrinterStmt {
 					case _: null;
 				};
 				var didPushNarrow = false;
-				if (narrowVar != null && narrowedNonNullVars.indexOf(narrowVar) < 0) {
+				if (narrowVar != null && narrowedNonNullVars.indexOf(narrowVar) < 0 && !stmtsReassignOrShadow(thenBranch, narrowVar)) {
 					narrowedNonNullVars.push(narrowVar);
 					didPushNarrow = true;
 				}
@@ -588,5 +588,113 @@ class DartPrinterStmt {
 			w.dedent();
 			w.writeln("}");
 		}
+	}
+
+	static function exprReassignsOrShadows(e:TExpr<DartStmtExt, DartExprExt, DartTyExt>, name:String):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_): false;
+			case EArrayLit(elems) | ETupleLit(elems):
+				var hit = false;
+				for (el in elems) if (exprReassignsOrShadows(el, name)) { hit = true; break; }
+				hit;
+			case ERecordLit(_, fields):
+				var hit = false;
+				for (f in fields) if (exprReassignsOrShadows(f.value, name)) { hit = true; break; }
+				hit;
+			case EField(recv, _): exprReassignsOrShadows(recv, name);
+			case EIndex(recv, idx): exprReassignsOrShadows(recv, name) || exprReassignsOrShadows(idx, name);
+			case EUnary(_, operand): exprReassignsOrShadows(operand, name);
+			case EBinary(_, lhs, rhs): exprReassignsOrShadows(lhs, name) || exprReassignsOrShadows(rhs, name);
+			case ECond(c, t, f): exprReassignsOrShadows(c, name) || exprReassignsOrShadows(t, name) || exprReassignsOrShadows(f, name);
+			case ECast(inner, _, _): exprReassignsOrShadows(inner, name);
+			case ECall(target, args):
+				var hit = switch (target) {
+					case TCTMethod(recv, _): exprReassignsOrShadows(recv, name);
+					case TCTClosure(callee): exprReassignsOrShadows(callee, name);
+					case _: false;
+				};
+				if (!hit) {
+					for (a in args) if (exprReassignsOrShadows(a, name)) { hit = true; break; }
+				}
+				hit;
+			case ELambda(params, _, body):
+				var hit = false;
+				for (p in params) if (p.name == name) { hit = true; break; }
+				var bodyHit = switch (body) {
+					case TLBExpr(b): exprReassignsOrShadows(b, name);
+					case TLBBlock(ss): stmtsReassignOrShadow(ss, name);
+				};
+				hit || bodyHit;
+			case EBlockExpr(stmts, tail):
+				stmtsReassignOrShadow(stmts, name) || (tail != null && exprReassignsOrShadows(tail, name));
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(inner) | DEIsCheck(inner, _, _) | DEConditionalAccess(inner, _) | DEConstLit(inner):
+						exprReassignsOrShadows(inner, name);
+					case DEIfNull(l, r) | DEIntDiv(l, r):
+						exprReassignsOrShadows(l, name) || exprReassignsOrShadows(r, name);
+					case DECascade(recv, ops):
+						var hit = exprReassignsOrShadows(recv, name);
+						if (!hit) for (o in ops) if (exprReassignsOrShadows(o, name)) { hit = true; break; }
+						hit;
+					case DESwitchExpr(subj, arms):
+						var hit = exprReassignsOrShadows(subj, name);
+						if (!hit) for (a in arms) if (exprReassignsOrShadows(a.value, name)) { hit = true; break; }
+						hit;
+					case DEPrefixedRef(_, _): false;
+				};
+		};
+	}
+
+	static function stmtsReassignOrShadow(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>, name:String):Bool {
+		if (stmts == null) return false;
+		for (s in stmts) {
+			if (stmtReassignsOrShadow(s, name)) return true;
+		}
+		return false;
+	}
+
+	static function stmtReassignsOrShadow(s:TStmt<DartStmtExt, DartExprExt, DartTyExt>, name:String):Bool {
+		return switch (s) {
+			case SLocal(nm, _, _, init, _):
+				nm == name || (init != null && exprReassignsOrShadows(init, name));
+			case SAssign(target, _, value, _):
+				var assignsTarget = switch (target.kind) {
+					case EIdent(nm): nm == name;
+					case _: false;
+				};
+				assignsTarget || exprReassignsOrShadows(target, name) || exprReassignsOrShadows(value, name);
+			case SExpr(e, _): exprReassignsOrShadows(e, name);
+			case SIf(c, t, f, _):
+				exprReassignsOrShadows(c, name) || stmtsReassignOrShadow(t, name) || (f != null && stmtsReassignOrShadow(f, name));
+			case SWhile(c, b, _):
+				exprReassignsOrShadows(c, name) || stmtsReassignOrShadow(b, name);
+			case SDoWhile(b, c, _):
+				stmtsReassignOrShadow(b, name) || exprReassignsOrShadows(c, name);
+			case SForIter(it, iter, b, _):
+				it == name || exprReassignsOrShadows(iter, name) || stmtsReassignOrShadow(b, name);
+			case SForRange(it, st, en, _, b, _):
+				it == name || exprReassignsOrShadows(st, name) || exprReassignsOrShadows(en, name) || stmtsReassignOrShadow(b, name);
+			case SSwitch(subj, arms, def, _):
+				var hit = exprReassignsOrShadows(subj, name);
+				if (!hit) for (a in arms) if (stmtsReassignOrShadow(a.body, name)) { hit = true; break; }
+				hit || (def != null && stmtsReassignOrShadow(def, name));
+			case STryCatch(tb, err, _, cb, fb, _):
+				err == name || stmtsReassignOrShadow(tb, name) || stmtsReassignOrShadow(cb, name) || (fb != null && stmtsReassignOrShadow(fb, name));
+			case SReturn(v, _): v != null && exprReassignsOrShadows(v, name);
+			case SThrow(v, _): exprReassignsOrShadows(v, name);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case SBlock(ss, _): stmtsReassignOrShadow(ss, name);
+			case SExt(ext):
+				switch (ext) {
+					case DSLateVar(nm, _, init):
+						nm == name || (init != null && exprReassignsOrShadows(init, name));
+					case DSSwitchPattern(subj, arms, def):
+						var hit = exprReassignsOrShadows(subj, name);
+						if (!hit) for (a in arms) if (stmtsReassignOrShadow(a.body, name)) { hit = true; break; }
+						hit || (def != null && stmtsReassignOrShadow(def, name));
+				};
+		};
 	}
 }

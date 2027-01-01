@@ -33,7 +33,8 @@ enum DefaultArgValue {
 typedef DefaultArgEntry = {
 	classFullName:String,
 	fieldName:String,
-	defaults:Array<Null<DefaultArgValue>>
+	defaults:Array<Null<DefaultArgValue>>,
+	?paramTypes:Array<IrType>
 }
 
 typedef NameCountEntry = {
@@ -71,7 +72,7 @@ class DefaultArgPass {
 	 * Registers trailing default values for `classFullName.fieldName`.
 	 * Replacing an existing key updates its defaults without inflating `nameCounts`.
 	 */
-	public function registerMethod(classFullName:String, fieldName:String, defaults:Array<Null<DefaultArgValue>>):Void {
+	public function registerMethod(classFullName:String, fieldName:String, defaults:Array<Null<DefaultArgValue>>, ?paramTypes:Array<IrType>):Void {
 		var hasAny = false;
 		var i = 0;
 		while (i < defaults.length) {
@@ -84,10 +85,12 @@ class DefaultArgPass {
 		if (!hasAny) {
 			return;
 		}
+		var pTypesCopy = paramTypes != null ? paramTypes.copy() : null;
 		var idx = 0;
 		while (idx < entries.length) {
 			if (entries[idx].classFullName == classFullName && entries[idx].fieldName == fieldName) {
 				entries[idx].defaults = defaults.copy();
+				entries[idx].paramTypes = pTypesCopy;
 				return;
 			}
 			idx = idx + 1;
@@ -95,7 +98,8 @@ class DefaultArgPass {
 		entries.push({
 			classFullName: classFullName,
 			fieldName: fieldName,
-			defaults: defaults.copy()
+			defaults: defaults.copy(),
+			paramTypes: pTypesCopy
 		});
 		incrementNameCount(fieldName);
 	}
@@ -150,9 +154,11 @@ class DefaultArgPass {
 			return;
 		}
 		var defaults:Array<Null<DefaultArgValue>> = [];
+		var paramTypes:Array<IrType> = [];
 		var ai = 0;
 		while (ai < func.args.length) {
 			defaults.push(null);
+			paramTypes.push(func.args[ai].ty);
 			ai = ai + 1;
 		}
 		var pi = 0;
@@ -168,7 +174,7 @@ class DefaultArgPass {
 			}
 			pi = pi + 1;
 		}
-		registerMethod(ownerFullName, field.name, defaults);
+		registerMethod(ownerFullName, field.name, defaults, paramTypes);
 	}
 
 	public static function parseDefaultSpec(spec:String):Null<DefaultArgValue> {
@@ -204,15 +210,20 @@ class DefaultArgPass {
 		};
 	}
 
-	public function findDefaults(classFullName:String, fieldName:String):Null<Array<Null<DefaultArgValue>>> {
+	public function findEntry(classFullName:String, fieldName:String):Null<DefaultArgEntry> {
 		var i = 0;
 		while (i < entries.length) {
 			if (entries[i].classFullName == classFullName && entries[i].fieldName == fieldName) {
-				return entries[i].defaults;
+				return entries[i];
 			}
 			i = i + 1;
 		}
 		return null;
+	}
+
+	public function findDefaults(classFullName:String, fieldName:String):Null<Array<Null<DefaultArgValue>>> {
+		var entry = findEntry(classFullName, fieldName);
+		return entry != null ? entry.defaults : null;
 	}
 
 	public function expandProgram(program:IrProgram, symtab:IrSymtab):Int {
@@ -279,6 +290,17 @@ class DefaultArgPass {
 		return field;
 	}
 
+	static function cloneIrExpr(e:IrExpr):IrExpr {
+		var mapped = ExprNorm.mapChildren(e, cloneIrExpr);
+		return {
+			kind: mapped.kind,
+			ty: mapped.ty,
+			span: mapped.span,
+			floatRole: mapped.floatRole,
+			useMode: mapped.useMode
+		};
+	}
+
 	public function expandExpr(e:IrExpr, symtab:IrSymtab):IrExpr {
 		var localDefaults:Array<{varId:Int, defaults:Array<Null<IrExpr>>}> = [];
 		function findLocalDefaults(varId:Int):Null<Array<Null<IrExpr>>> {
@@ -290,6 +312,15 @@ class DefaultArgPass {
 				i = i - 1;
 			}
 			return null;
+		}
+		function removeLocalDefaults(varId:Int):Void {
+			var i = localDefaults.length - 1;
+			while (i >= 0) {
+				if (localDefaults[i].varId == varId) {
+					localDefaults.splice(i, 1);
+				}
+				i = i - 1;
+			}
 		}
 		function rewrite(node:IrExpr):IrExpr {
 			switch (node.kind) {
@@ -310,6 +341,12 @@ class DefaultArgPass {
 							}
 						case _:
 					}
+				case EBinOp(BOAssign, lhs, _):
+					switch (ExprNorm.stripWrap(lhs).kind) {
+						case ELocal(v):
+							removeLocalDefaults(v.id);
+						case _:
+					}
 				case _:
 			}
 			var mapped = ExprNorm.mapChildren(node, rewrite);
@@ -326,7 +363,7 @@ class DefaultArgPass {
 						while (i < localDefs.length) {
 							var d = localDefs[i];
 							if (d == null) break;
-							filled.push(d);
+							filled.push(cloneIrExpr(d));
 							added = true;
 							i = i + 1;
 						}
@@ -335,19 +372,20 @@ class DefaultArgPass {
 							return ExprNorm.cloneExpr(mapped, ECall(callee, filled));
 						}
 					}
-					var defaults = resolveCalleeDefaults(callee, symtab);
-					if (defaults == null || args.length >= defaults.length) {
+					var entry = resolveCalleeEntry(callee, symtab);
+					if (entry == null || args.length >= entry.defaults.length) {
 						mapped;
 					} else {
 						var filled = args.copy();
 						var added = false;
 						var i = args.length;
-						while (i < defaults.length) {
-							var d = defaults[i];
+						while (i < entry.defaults.length) {
+							var d = entry.defaults[i];
 							if (d == null) {
 								break;
 							}
-							filled.push(materializeDefault(d, mapped.span));
+							var pTy:Null<IrType> = (entry.paramTypes != null && i < entry.paramTypes.length) ? entry.paramTypes[i] : null;
+							filled.push(materializeDefault(d, mapped.span, pTy));
 							added = true;
 							i = i + 1;
 						}
@@ -365,12 +403,12 @@ class DefaultArgPass {
 		return rewrite(e);
 	}
 
-	function resolveCalleeDefaults(callee:IrExpr, symtab:IrSymtab):Null<Array<Null<DefaultArgValue>>> {
+	function resolveCalleeEntry(callee:IrExpr, symtab:IrSymtab):Null<DefaultArgEntry> {
 		return switch (ExprNorm.stripWrap(callee).kind) {
 			case EField(target, fieldName, true):
 				switch (ExprNorm.stripWrap(target).kind) {
 					case ETypeExpr(fullName):
-						findDefaults(fullName, fieldName);
+						findEntry(fullName, fieldName);
 					case _:
 						null;
 				}
@@ -382,7 +420,7 @@ class DefaultArgPass {
 					case _: "";
 				};
 				if (ownerName.length > 0) {
-					findDefaults(ownerName, fieldName);
+					findEntry(ownerName, fieldName);
 				} else {
 					null;
 				}
@@ -391,7 +429,7 @@ class DefaultArgPass {
 		};
 	}
 
-	static function materializeDefault(val:DefaultArgValue, span:IrSpan):IrExpr {
+	static function materializeDefault(val:DefaultArgValue, span:IrSpan, ?paramTy:Null<IrType>):IrExpr {
 		return switch (val) {
 			case DAVInt(v):
 				{kind: EConst(ICInt(v)), ty: TInt(32), span: span, floatRole: FRNone, useMode: UMRead};
@@ -402,7 +440,15 @@ class DefaultArgPass {
 			case DAVBool(b):
 				{kind: EConst(ICBool(b)), ty: TBool, span: span, floatRole: FRNone, useMode: UMRead};
 			case DAVNull:
-				{kind: EConst(ICNull), ty: TNull(TError), span: span, floatRole: FRNone, useMode: UMRead};
+				var nullTy = if (paramTy != null) {
+					switch (paramTy) {
+						case TNull(_): paramTy;
+						case other: TNull(other);
+					}
+				} else {
+					TNull(TError);
+				};
+				{kind: EConst(ICNull), ty: nullTy, span: span, floatRole: FRNone, useMode: UMRead};
 			case DAVEnum(enumFullName, ctorName, ty):
 				{
 					kind: EField(

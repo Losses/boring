@@ -1276,7 +1276,11 @@ class HostIo {
 }
 
 class Process {
-  static List<String> args() => List<String>.from(Platform.executableArguments);
+  static List<String> _args = <String>[];
+  static void storeArgs(List<String> args) {
+    _args = List<String>.from(args);
+  }
+  static List<String> args() => List<String>.from(_args);
   static Never exit(int code) => _boringProcessExit(code);
   static String cwd() => Directory.current.path;
 

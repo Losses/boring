@@ -135,23 +135,39 @@ class DeadLocalPass {
 		keepDeclaration:Null<IrExpr->Bool>
 	):{expr:IrExpr, dropped:Int} {
 		var dropped = 0;
-		function walk(node:IrExpr):IrExpr {
+		function walk(node:IrExpr, isValuePos:Bool):IrExpr {
 			switch (node.kind) {
 				case EBlock(stmts):
-					var f = filterStmtsWithState(stmts, writeGuard, writeOnlyLocals, keepDeclaration);
+					var f = filterStmtsWithState(stmts, writeGuard, writeOnlyLocals, keepDeclaration, isValuePos);
 					dropped = dropped + f.dropped;
 					var mapped:Array<IrExpr> = [];
 					var i = 0;
 					while (i < f.stmts.length) {
-						mapped.push(walk(f.stmts[i]));
+						var childValPos = isValuePos && i == f.stmts.length - 1;
+						mapped.push(walk(f.stmts[i], childValPos));
 						i = i + 1;
 					}
 					return ExprNorm.cloneExpr(node, EBlock(mapped));
+				case EVar(v, init):
+					var init2 = init != null ? walk(init, true) : null;
+					return ExprNorm.cloneExpr(node, EVar(v, init2));
+				case EReturn(v):
+					var v2 = v != null ? walk(v, true) : null;
+					return ExprNorm.cloneExpr(node, EReturn(v2));
+				case EIf(cond, thenE, elseE):
+					var c2 = walk(cond, true);
+					var t2 = walk(thenE, isValuePos);
+					var e2 = elseE != null ? walk(elseE, isValuePos) : null;
+					return ExprNorm.cloneExpr(node, EIf(c2, t2, e2));
+				case EWhile(cond, body, isDoWhile):
+					return ExprNorm.cloneExpr(node, EWhile(walk(cond, true), walk(body, false), isDoWhile));
+				case ERangeFor(iv, s, en, body):
+					return ExprNorm.cloneExpr(node, ERangeFor(iv, walk(s, true), walk(en, true), walk(body, false)));
 				case _:
-					return ExprNorm.mapChildren(node, walk);
+					return ExprNorm.mapChildren(node, function(c) return walk(c, true));
 			}
 		}
-		var out = walk(e);
+		var out = walk(e, e.ty != null && e.ty != TVoid);
 		return {expr: out, dropped: dropped};
 	}
 
@@ -159,7 +175,8 @@ class DeadLocalPass {
 		stmts:Array<IrExpr>,
 		writeGuard:Bool,
 		writeOnlyLocals:Array<Int>,
-		keepDeclaration:Null<IrExpr->Bool>
+		keepDeclaration:Null<IrExpr->Bool>,
+		isValuePos:Bool = false
 	):{stmts:Array<IrExpr>, dropped:Int} {
 		if (stmts.length == 0) {
 			return {stmts: stmts, dropped: 0};
@@ -173,7 +190,8 @@ class DeadLocalPass {
 				var writeVal = writeOnlyAssignment(stmt, writeOnlyLocals);
 				if (writeVal != null) {
 					dropped = dropped + 1;
-					if (!isSideEffectFree(writeVal)) {
+					var isTailValue = isValuePos && i == stmts.length - 1;
+					if (isTailValue || !isSideEffectFree(writeVal)) {
 						out.push(writeVal);
 					}
 					i = i + 1;
@@ -247,6 +265,15 @@ class DeadLocalPass {
 		return true;
 	}
 
+	static function blockWritesRewritable(e:IrExpr, id:Int):Bool {
+		return switch (ExprNorm.stripMeta(e).kind) {
+			case EBlock(stmts):
+				allWritesRewritable(stmts, 0, id);
+			case _:
+				countWrites(e, id) == 0;
+		};
+	}
+
 	static function statementWritesRewritable(stmt:IrExpr, id:Int):Bool {
 		return switch (ExprNorm.stripMeta(stmt).kind) {
 			case EBinOp(BOAssign, t, val) if (isLocalTarget(t, id)):
@@ -255,14 +282,14 @@ class DeadLocalPass {
 				allWritesRewritable(stmts, 0, id);
 			case EIf(cond, thenBranch, elseBranch):
 				countWrites(cond, id) == 0
-				&& statementWritesRewritable(thenBranch, id)
-				&& (elseBranch == null || statementWritesRewritable(elseBranch, id));
+				&& blockWritesRewritable(thenBranch, id)
+				&& (elseBranch == null || blockWritesRewritable(elseBranch, id));
 			case EWhile(cond, body, _):
-				countWrites(cond, id) == 0 && statementWritesRewritable(body, id);
+				countWrites(cond, id) == 0 && blockWritesRewritable(body, id);
 			case ERangeFor(_, startExpr, endExpr, body):
 				countWrites(startExpr, id) == 0
 				&& countWrites(endExpr, id) == 0
-				&& statementWritesRewritable(body, id);
+				&& blockWritesRewritable(body, id);
 			case ESwitch(subject, cases, defaultBody, _):
 				if (countWrites(subject, id) > 0) {
 					false;
@@ -278,20 +305,20 @@ class DeadLocalPass {
 							}
 							vi = vi + 1;
 						}
-						if (ok && !statementWritesRewritable(c.body, id)) {
+						if (ok && !blockWritesRewritable(c.body, id)) {
 							ok = false;
 						}
 						ci = ci + 1;
 					}
-					ok && (defaultBody == null || statementWritesRewritable(defaultBody, id));
+					ok && (defaultBody == null || blockWritesRewritable(defaultBody, id));
 				}
 			case ETry(body, catches):
-				if (!statementWritesRewritable(body, id)) {
+				if (!blockWritesRewritable(body, id)) {
 					false;
 				} else {
 					var ci = 0;
 					while (ci < catches.length) {
-						if (!statementWritesRewritable(catches[ci].body, id)) {
+						if (!blockWritesRewritable(catches[ci].body, id)) {
 							return false;
 						}
 						ci = ci + 1;

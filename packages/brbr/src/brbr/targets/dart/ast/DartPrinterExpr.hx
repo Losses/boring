@@ -73,6 +73,8 @@ class DartPrinterExpr {
 						POUnary;
 					case DESwitchExpr(_, _):
 						POClosureOrBlock;
+					case DEIntDiv(_, _):
+						PrecedenceTable.binOpToPrecOp(TBDiv);
 				};
 		};
 	}
@@ -457,6 +459,10 @@ class DartPrinterExpr {
 			case DEConstLit(inner):
 				var unaryPrec = PrecedenceTable.lookup(TTDart, POUnary);
 				"const " + printExpr(inner, unaryPrec, POUnary, PSOperand);
+			case DEIntDiv(left, right):
+				var divOp = PrecedenceTable.binOpToPrecOp(TBDiv);
+				var divPrec = PrecedenceTable.lookup(TTDart, divOp);
+				printExpr(left, divPrec, divOp, PSLeft) + " ~/ " + printExpr(right, divPrec, divOp, PSRight);
 			case DESwitchExpr(subject, arms):
 				var w = new SourceWriter();
 				w.writeln("switch (" + printExpr(subject) + ") {");

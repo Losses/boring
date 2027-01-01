@@ -44,7 +44,7 @@ class DartLowerExpr {
 		return prefix + "_" + Std.string(id);
 	}
 
-	static function cacheLValue(
+	public static function cacheLValue(
 		lowered:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
 		span:IrSpan
 	):{setup:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>, target:TExpr<DartStmtExt, DartExprExt, DartTyExt>} {
@@ -232,23 +232,56 @@ class DartLowerExpr {
 		};
 	}
 
-	public static function lowerBinOp(
+	public static function needsAssignOpDesugar(
+		innerOp:IrBinOp,
+		lhsTy:Null<IrType>,
+		rhsTy:Null<IrType>,
+		resultTy:Null<IrType>
+	):Bool {
+		return switch (innerOp) {
+			case BODiv:
+				(isIntIrType(resultTy) && isIntIrType(lhsTy) && isIntIrType(rhsTy)) || isBeepF32Type(resultTy);
+			case BOMod:
+				(isIntIrType(lhsTy) && isIntIrType(rhsTy)) || isBeepF32Type(resultTy);
+			case BOShl | BOShr:
+				isInt32Signed(resultTy) || isNullableIrType(lhsTy) || isNullableIrType(rhsTy);
+			case BOUShr:
+				true;
+			case BOAdd:
+				isStringIrType(resultTy)
+					|| isStringIrType(lhsTy)
+					|| isStringIrType(rhsTy)
+					|| isBeepF32Type(resultTy)
+					|| isNullableIrType(lhsTy)
+					|| isNullableIrType(rhsTy);
+			case BOSub | BOMul:
+				isBeepF32Type(resultTy) || isNullableIrType(lhsTy) || isNullableIrType(rhsTy);
+			case BOAnd | BOOr | BOXor:
+				isUInt32Type(resultTy)
+					|| isUInt32Type(lhsTy)
+					|| isUInt32Type(rhsTy)
+					|| isNullableIrType(lhsTy)
+					|| isNullableIrType(rhsTy);
+			case _:
+				false;
+		};
+	}
+
+	public static function lowerBinOpLowered(
 		op:IrBinOp,
-		lhs:IrExpr,
-		rhs:IrExpr,
-		ty:IrType,
+		lExpr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		rExpr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		lhsTy:Null<IrType>,
+		rhsTy:Null<IrType>,
+		ty:Null<IrType>,
 		span:IrSpan,
-		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
-		lowerType:Null<IrType>->TType<DartTyExt>
+		dTy:TType<DartTyExt>
 	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
-		var dTy = lowerType(ty);
-		var lExpr = lowerExpr(lhs);
-		var rExpr = lowerExpr(rhs);
 		return switch (op) {
 			case BOAdd:
-				if (isStringIrType(ty) || isStringIrType(lhs.ty) || isStringIrType(rhs.ty)) {
-					var lStr = if (isStringIrType(lhs.ty)) {
-						if (isNullableIrType(lhs.ty)) {
+				if (isStringIrType(ty) || isStringIrType(lhsTy) || isStringIrType(rhsTy)) {
+					var lStr = if (isStringIrType(lhsTy)) {
+						if (isNullableIrType(lhsTy)) {
 							CoreAst.mkExpr(EExt(DEIfNull(lExpr, CoreAst.mkExpr(ELit(TLString("null")), CoreAst.stringType(), span))), CoreAst.stringType(), span);
 						} else {
 							lExpr;
@@ -256,8 +289,8 @@ class DartLowerExpr {
 					} else {
 						toStringCall(lExpr, span);
 					};
-					var rStr = if (isStringIrType(rhs.ty)) {
-						if (isNullableIrType(rhs.ty)) {
+					var rStr = if (isStringIrType(rhsTy)) {
+						if (isNullableIrType(rhsTy)) {
 							CoreAst.mkExpr(EExt(DEIfNull(rExpr, CoreAst.mkExpr(ELit(TLString("null")), CoreAst.stringType(), span))), CoreAst.stringType(), span);
 						} else {
 							rExpr;
@@ -267,11 +300,11 @@ class DartLowerExpr {
 					};
 					CoreAst.mkExpr(EBinary(TBAdd, lStr, rStr), CoreAst.stringType(), span);
 				} else {
-					if (isNullableIrType(lhs.ty)) {
-						lExpr = wrapNullAssertIfNeeded(lExpr, lhs.span);
+					if (isNullableIrType(lhsTy)) {
+						lExpr = wrapNullAssertIfNeeded(lExpr, lExpr.span);
 					}
-					if (isNullableIrType(rhs.ty)) {
-						rExpr = wrapNullAssertIfNeeded(rExpr, rhs.span);
+					if (isNullableIrType(rhsTy)) {
+						rExpr = wrapNullAssertIfNeeded(rExpr, rExpr.span);
 					}
 					var addExpr = CoreAst.mkExpr(EBinary(TBAdd, lExpr, rExpr), dTy, span);
 					var isInt32Result = switch (dTy) {
@@ -295,28 +328,39 @@ class DartLowerExpr {
 						: (isBeepF32Type(ty) ? wrapNarrowF32(addExpr, span) : addExpr);
 				}
 			case BODiv:
-				if (isIntIrType(ty) && isIntIrType(lhs.ty) && isIntIrType(rhs.ty)) {
-					var rawDiv = CoreAst.mkExpr(EBinary(TBDiv, lExpr, rExpr), CoreAst.floatType(64, FRValue), span);
-					CoreAst.mkExpr(ECall(TCTMethod(rawDiv, "truncate"), []), dTy, span);
+				if (isNullableIrType(lhsTy)) {
+					lExpr = wrapNullAssertIfNeeded(lExpr, lExpr.span);
+				}
+				if (isNullableIrType(rhsTy)) {
+					rExpr = wrapNullAssertIfNeeded(rExpr, rExpr.span);
+				}
+				if (isIntIrType(ty) && isIntIrType(lhsTy) && isIntIrType(rhsTy)) {
+					CoreAst.mkExpr(EExt(DEIntDiv(lExpr, rExpr)), dTy, span);
 				} else {
 					var divExpr = CoreAst.mkExpr(EBinary(TBDiv, lExpr, rExpr), dTy, span);
 					isBeepF32Type(ty) ? wrapNarrowF32(divExpr, span) : divExpr;
 				}
 			case BOMod:
-				if (isIntIrType(lhs.ty) && isIntIrType(rhs.ty)) {
+				if (isNullableIrType(lhsTy)) {
+					lExpr = wrapNullAssertIfNeeded(lExpr, lExpr.span);
+				}
+				if (isNullableIrType(rhsTy)) {
+					rExpr = wrapNullAssertIfNeeded(rExpr, rExpr.span);
+				}
+				if (isIntIrType(lhsTy) && isIntIrType(rhsTy)) {
 					CoreAst.mkExpr(ECall(TCTMethod(lExpr, "remainder"), [rExpr]), dTy, span);
 				} else {
 					var modExpr = CoreAst.mkExpr(EBinary(TBMod, lExpr, rExpr), dTy, span);
 					isBeepF32Type(ty) ? wrapNarrowF32(modExpr, span) : modExpr;
 				}
 			case BOLt | BOLtEq | BOGt | BOGtEq:
-				if (isNullableIrType(lhs.ty)) {
-					lExpr = wrapNullAssertIfNeeded(lExpr, lhs.span);
+				if (isNullableIrType(lhsTy)) {
+					lExpr = wrapNullAssertIfNeeded(lExpr, lExpr.span);
 				}
-				if (isNullableIrType(rhs.ty)) {
-					rExpr = wrapNullAssertIfNeeded(rExpr, rhs.span);
+				if (isNullableIrType(rhsTy)) {
+					rExpr = wrapNullAssertIfNeeded(rExpr, rExpr.span);
 				}
-				if (isStringIrType(lhs.ty) && isStringIrType(rhs.ty)) {
+				if (isStringIrType(lhsTy) && isStringIrType(rhsTy)) {
 					var cmp = CoreAst.mkExpr(ECall(TCTMethod(lExpr, "compareTo"), [rExpr]), CoreAst.int32Type(), span);
 					var zero = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), span);
 					CoreAst.mkExpr(EBinary(mapBinOp(op), cmp, zero), CoreAst.boolType(), span);
@@ -325,10 +369,21 @@ class DartLowerExpr {
 				}
 			case BOAssign:
 				rExpr = specializeEmptyArrayFromPeer(rExpr, lExpr.ty);
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, null, rExpr, span)], lExpr), dTy, span);
+				var lv = cacheLValue(lExpr, span);
+				var stmts = lv.setup.copy();
+				stmts.push(SAssign(lv.target, null, rExpr, span));
+				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), dTy, span);
 			case BOAssignOp(innerOp):
-				var mapped = mapBinOp(innerOp);
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, mapped, rExpr, span)], lExpr), dTy, span);
+				var lv = cacheLValue(lExpr, span);
+				var stmts = lv.setup.copy();
+				var opTy = lhsTy != null ? lhsTy : ty;
+				if (needsAssignOpDesugar(innerOp, lhsTy, rhsTy, opTy)) {
+					var computed = lowerBinOpLowered(innerOp, lv.target, rExpr, lhsTy, rhsTy, opTy, span, lv.target.ty);
+					stmts.push(SAssign(lv.target, null, computed, span));
+				} else {
+					stmts.push(SAssign(lv.target, mapBinOp(innerOp), rExpr, span));
+				}
+				CoreAst.mkExpr(EBlockExpr(stmts, lv.target), dTy, span);
 			case BOInterval:
 				CoreAst.mkExpr(ERecordLit("BoringRange", [
 					{name: "start", value: lExpr},
@@ -337,71 +392,88 @@ class DartLowerExpr {
 			case BOArrow:
 				CoreAst.mkExpr(ETupleLit([lExpr, rExpr]), dTy, span);
 			case BOBoolAnd | BOBoolOr:
-				if (isNullableIrType(lhs.ty)) {
+				if (isNullableIrType(lhsTy)) {
 					lExpr = CoreAst.mkExpr(
-						EBinary(TBEq, lExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), lhs.span)),
+						EBinary(TBEq, lExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), lExpr.span)),
 						CoreAst.boolType(),
-						lhs.span
+						lExpr.span
 					);
 				}
-				if (isNullableIrType(rhs.ty)) {
+				if (isNullableIrType(rhsTy)) {
 					rExpr = CoreAst.mkExpr(
-						EBinary(TBEq, rExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), rhs.span)),
+						EBinary(TBEq, rExpr, CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), rExpr.span)),
 						CoreAst.boolType(),
-						rhs.span
+						rExpr.span
 					);
 				}
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 			case BOShl:
-				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
 				var raw = CoreAst.mkExpr(EBinary(TBShl, lBit, rBit), dTy, span);
 				isInt32Signed(ty) ? wrapToSigned32(raw, span) : raw;
 			case BOShr:
-				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
-				var lhsShr = isInt32Signed(ty) ? wrapToSigned32(lBit, lhs.span) : lBit;
+				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var lhsShr = isInt32Signed(ty) ? wrapToSigned32(lBit, lExpr.span) : lBit;
 				CoreAst.mkExpr(EBinary(TBShr, lhsShr, rBit), dTy, span);
 			case BOUShr:
-				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
 				if (isInt32Signed(ty)) {
-					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.int32Type(), lhs.span);
-					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lBit, mask), dTy, lhs.span);
+					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.int32Type(), lExpr.span);
+					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lBit, mask), dTy, lExpr.span);
 					var raw = CoreAst.mkExpr(EBinary(TBUShr, masked, rBit), dTy, span);
 					wrapToSigned32(raw, span);
-				} else if (isUInt32Type(ty) || isUInt32Type(lhs.ty)) {
-					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.uint32Type(), lhs.span);
-					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lBit, mask), dTy, lhs.span);
+				} else if (isUInt32Type(ty) || isUInt32Type(lhsTy)) {
+					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.uint32Type(), lExpr.span);
+					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lBit, mask), dTy, lExpr.span);
 					CoreAst.mkExpr(EBinary(TBUShr, masked, rBit), dTy, span);
 				} else {
 					CoreAst.mkExpr(EBinary(TBUShr, lBit, rBit), dTy, span);
 				}
 			case BOSub | BOMul:
-				var lArith = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rArith = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var lArith = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rArith = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
 				var arithExpr = CoreAst.mkExpr(EBinary(mapBinOp(op), lArith, rArith), dTy, span);
 				isBeepF32Type(ty) ? wrapNarrowF32(arithExpr, span) : arithExpr;
 			case BOAnd | BOOr | BOXor:
-				var lBit = isNullableIrType(lhs.ty) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhs.ty) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
+				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
 				var bitExpr = CoreAst.mkExpr(EBinary(mapBinOp(op), lBit, rBit), dTy, span);
-				if (isUInt32Type(ty) || isUInt32Type(lhs.ty) || isUInt32Type(rhs.ty)) {
+				if (isUInt32Type(ty) || isUInt32Type(lhsTy) || isUInt32Type(rhsTy)) {
 					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.uint32Type(), span);
 					CoreAst.mkExpr(EBinary(TBBitAnd, bitExpr, mask), dTy, span);
 				} else {
 					bitExpr;
 				}
 			case BOEq | BONotEq:
-				var lhsIsNull = switch (lhs.kind) { case EConst(ICNull): true; case _: false; };
-				var rhsIsNull = switch (rhs.kind) { case EConst(ICNull): true; case _: false; };
-				var isNullCmp = lhsIsNull || rhsIsNull;
-				if (!isNullCmp && (op == BOEq || op == BONotEq) && isBytesIrType(lhs.ty) && isBytesIrType(rhs.ty)) {
-					var eqCall = CoreAst.mkExpr(ECall(TCTFreeFunc("beepBytesEqual", null), [lExpr, rExpr]), dTy, span);
-					return op == BONotEq ? CoreAst.mkExpr(EUnary(TUNot, eqCall), dTy, span) : eqCall;
-				}
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 		};
+	}
+
+	public static function lowerBinOp(
+		op:IrBinOp,
+		lhs:IrExpr,
+		rhs:IrExpr,
+		ty:IrType,
+		span:IrSpan,
+		lowerExpr:IrExpr->TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		lowerType:Null<IrType>->TType<DartTyExt>
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var dTy = lowerType(ty);
+		var lExpr = lowerExpr(lhs);
+		var rExpr = lowerExpr(rhs);
+		if (op == BOEq || op == BONotEq) {
+			var lhsIsNull = switch (lhs.kind) { case EConst(ICNull): true; case _: false; };
+			var rhsIsNull = switch (rhs.kind) { case EConst(ICNull): true; case _: false; };
+			var isNullCmp = lhsIsNull || rhsIsNull;
+			if (!isNullCmp && isBytesIrType(lhs.ty) && isBytesIrType(rhs.ty)) {
+				var eqCall = CoreAst.mkExpr(ECall(TCTFreeFunc("beepBytesEqual", null), [lExpr, rExpr]), dTy, span);
+				return op == BONotEq ? CoreAst.mkExpr(EUnary(TUNot, eqCall), dTy, span) : eqCall;
+			}
+		}
+		return lowerBinOpLowered(op, lExpr, rExpr, lhs.ty, rhs.ty, ty, span, dTy);
 	}
 
 	static function isInt32Signed(ty:Null<IrType>):Bool {

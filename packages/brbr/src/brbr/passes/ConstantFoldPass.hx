@@ -57,7 +57,7 @@ class ConstantFoldPass {
 		if (right.value != 0) {
 			return null;
 		}
-		return left.value == 0 ? FRNan : (left.negative ? FRNegInfinity : FRPosInfinity);
+		return left.value == 0 ? FRNan : ((left.negative != right.negative) ? FRNegInfinity : FRPosInfinity);
 	}
 
 	/**

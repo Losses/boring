@@ -1913,8 +1913,8 @@ class BrbrPassesTests {
 		// 6. ConstantFoldPass: exact F32 RNE overflow boundary, underflowing literal, float-only BODiv
 		assert(ConstantFoldPass.outOfRangeLiteral("3.4028235677973366e+38", true) == FRPosInfinity, "ConstantFoldPass folds F32 RNE overflow boundary to +Inf");
 		assert(ConstantFoldPass.outOfRangeLiteral("3.4028234663852886e+38", true) == null, "ConstantFoldPass keeps F32 FLT_MAX in range");
-		assert(Type.enumEq(ConstantFoldPass.outOfRangeLiteral("1e-400", false), FRZero(false)), "ConstantFoldPass detects positive underflowing literal");
-		assert(Type.enumEq(ConstantFoldPass.outOfRangeLiteral("-1e-400", false), FRZero(true)), "ConstantFoldPass detects negative underflowing literal");
+		assert(switch (ConstantFoldPass.outOfRangeLiteral("1e-400", false)) { case FRZero(false): true; case _: false; }, "ConstantFoldPass detects positive underflowing literal");
+		assert(switch (ConstantFoldPass.outOfRangeLiteral("-1e-400", false)) { case FRZero(true): true; case _: false; }, "ConstantFoldPass detects negative underflowing literal");
 		var intDiv = mkExpr(EBinOp(BODiv, mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TInt(32));
 		assert(ConstantFoldPass.foldExprWithCount(intDiv, false).folded == 0, "ConstantFoldPass does not fold integer BODiv");
 		var floatDiv = mkExpr(EBinOp(BODiv, mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue)), mkExpr(EConst(ICFloat("0.0")), TFloat(FRValue))), TFloat(FRValue));

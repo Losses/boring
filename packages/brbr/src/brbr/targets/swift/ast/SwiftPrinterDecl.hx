@@ -258,7 +258,11 @@ class SwiftPrinterDecl {
 				if (names.length == 0) {
 					"import " + imp.canonicalPath;
 				} else {
-					"import " + imp.canonicalPath + "." + names[0].name;
+					var lines:Array<String> = [];
+					for (nm in names) {
+						lines.push("import " + imp.canonicalPath + "." + nm.name);
+					}
+					lines.join("\n");
 				}
 			case TIKTypeOnly(_):
 				"import " + imp.canonicalPath;
@@ -1050,7 +1054,7 @@ class SwiftPrinterDecl {
 			switch (st) {
 				case SAssign(lhs, _, _, _):
 					switch (lhs.kind) {
-						case EField(_, n) if (n == fieldName): return true;
+						case EField({kind: EIdent("self")}, n) if (n == fieldName): return true;
 						case EIdent(n) if (n == fieldName): return true;
 						case _:
 					}
@@ -1058,6 +1062,22 @@ class SwiftPrinterDecl {
 					if (isFieldAssignedInStmts(inner, fieldName)) return true;
 				case SIf(_, t, e, _):
 					if (isFieldAssignedInStmts(t, fieldName) && isFieldAssignedInStmts(e, fieldName)) return true;
+				case SSwitch(_, arms, defArm, _):
+					if (defArm != null && isFieldAssignedInStmts(defArm, fieldName)) {
+						var allAssigned = true;
+						for (a in arms) {
+							if (!isFieldAssignedInStmts(a.body, fieldName)) {
+								allAssigned = false;
+								break;
+							}
+						}
+						if (allAssigned) return true;
+					}
+				case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+					if ((isFieldAssignedInStmts(tryBody, fieldName) && isFieldAssignedInStmts(catchBody, fieldName))
+						|| (finallyBody != null && isFieldAssignedInStmts(finallyBody, fieldName))) {
+						return true;
+					}
 				case _:
 			}
 		}

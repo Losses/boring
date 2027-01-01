@@ -9235,6 +9235,13 @@ class SwiftAstPasses {
 				var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), inf.fieldExpr.ty, span);
 				before.push(SLocal(tmpName, null, TMVar, inf.fieldExpr, span));
 				newArgs[inf.argIdx] = CoreAst.mkExpr(EExt(SEInOut(tmpIdent)), args[inf.argIdx].ty, span);
+				var fieldMayMutateInClosure = false;
+				for (ci in closureArgIdxs) {
+					if (closureMayMutateField(args[ci], inf.base, inf.field)) {
+						fieldMayMutateInClosure = true;
+						break;
+					}
+				}
 				var isArr = switch (inf.fieldExpr.ty) {
 					case TTyArray(_, _): true;
 					case _: false;
@@ -9243,7 +9250,9 @@ class SwiftAstPasses {
 					case TTyNamed(_, "Dictionary", _): true;
 					case _: false;
 				};
-				if (isArr) {
+				if (!fieldMayMutateInClosure) {
+					after.push(SAssign(inf.fieldExpr, null, tmpIdent, span));
+				} else if (isArr) {
 					var lenName = "__ex_len_" + id;
 					var tInt = TTyNamed("", "Int", []);
 					before.push(SLocal(lenName, null, TMLet, CoreAst.mkExpr(EField(tmpIdent, "count"), tInt, span), span));
@@ -9406,6 +9415,147 @@ class SwiftAstPasses {
 								ch;
 							};
 						case SSDefer(b): stmtsReferenceIdent(b, name);
+					};
+			};
+			if (hit) return true;
+		}
+		return false;
+	}
+
+	static function lvalueMutatesField(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		base:String,
+		field:String
+	):Bool {
+		return switch (expr.kind) {
+			case EIdent(nm): nm == base;
+			case EField(r, fn):
+				switch (r.kind) {
+					case EIdent(nm) if (nm == base): fn == field;
+					case _: lvalueMutatesField(r, base, field);
+				};
+			case EIndex(r, _): lvalueMutatesField(r, base, field);
+			case EExt(SEForceUnwrap(x) | SEOptionalChain(x, _)): lvalueMutatesField(x, base, field);
+			case _: exprRootIdent(expr) == base;
+		};
+	}
+
+	static function closureMayMutateField(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		base:String,
+		field:String
+	):Bool {
+		return switch (expr.kind) {
+			case EExt(SEInOut(inner)):
+				lvalueMutatesField(inner, base, field) || closureMayMutateField(inner, base, field);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e): closureMayMutateField(e, base, field);
+					case TLBBlock(ss): stmtsClosureMayMutateField(ss, base, field);
+				};
+			case EExt(SESwiftClosure(_, _, _, body)):
+				stmtsClosureMayMutateField(body, base, field);
+			case ECall(tgt, args):
+				var tHit = switch (tgt) {
+					case TCTMethod(r, _): lvalueMutatesField(r, base, field) || closureMayMutateField(r, base, field);
+					case TCTClosure(c): closureMayMutateField(c, base, field);
+					case _: false;
+				};
+				if (tHit) return true;
+				for (a in args) {
+					var passesObj = switch (a.kind) {
+						case EIdent(nm): nm == base;
+						case _: false;
+					};
+					if (passesObj || closureMayMutateField(a, base, field)) return true;
+				}
+				false;
+			case EExt(SELabeledCall(tgt, args)):
+				var tHit = switch (tgt) {
+					case TCTMethod(r, _): lvalueMutatesField(r, base, field) || closureMayMutateField(r, base, field);
+					case TCTClosure(c): closureMayMutateField(c, base, field);
+					case _: false;
+				};
+				if (tHit) return true;
+				for (a in args) {
+					var passesObj = switch (a.value.kind) {
+						case EIdent(nm): nm == base;
+						case _: false;
+					};
+					if (passesObj || closureMayMutateField(a.value, base, field)) return true;
+				}
+				false;
+			case EField(r, _): closureMayMutateField(r, base, field);
+			case EIndex(r, i): closureMayMutateField(r, base, field) || closureMayMutateField(i, base, field);
+			case EUnary(_, x) | ECast(x, _, _): closureMayMutateField(x, base, field);
+			case EBinary(_, l, r): closureMayMutateField(l, base, field) || closureMayMutateField(r, base, field);
+			case ECond(c, t, f): closureMayMutateField(c, base, field) || closureMayMutateField(t, base, field) || closureMayMutateField(f, base, field);
+			case EArrayLit(es) | ETupleLit(es):
+				for (e in es) if (closureMayMutateField(e, base, field)) return true;
+				false;
+			case ERecordLit(_, fs):
+				for (f in fs) if (closureMayMutateField(f.value, base, field)) return true;
+				false;
+			case EBlockExpr(ss, tail): stmtsClosureMayMutateField(ss, base, field) || (tail != null && closureMayMutateField(tail, base, field));
+			case EExt(SETryExpr(_, x) | SEForceUnwrap(x) | SEOptionalChain(x, _) | SEIsCheck(x, _)):
+				closureMayMutateField(x, base, field);
+			case EExt(SENilCoalesce(l, r)): closureMayMutateField(l, base, field) || closureMayMutateField(r, base, field);
+			case EExt(SEStringInterp(_, es)):
+				for (e in es) if (closureMayMutateField(e, base, field)) return true;
+				false;
+			case EIdent(_) | ELit(_) | EQualifiedIdent(_, _): false;
+		};
+	}
+
+	static function stmtsClosureMayMutateField(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		base:String,
+		field:String
+	):Bool {
+		for (s in stmts) {
+			var hit = switch (s) {
+				case SAssign(t, _, v, _):
+					lvalueMutatesField(t, base, field) || closureMayMutateField(t, base, field) || closureMayMutateField(v, base, field);
+				case SLocal(_, _, _, init, _): init != null && closureMayMutateField(init, base, field);
+				case SExpr(e, _): closureMayMutateField(e, base, field);
+				case SIf(c, t, e, _): closureMayMutateField(c, base, field) || stmtsClosureMayMutateField(t, base, field) || (e != null && stmtsClosureMayMutateField(e, base, field));
+				case SWhile(c, b, _): closureMayMutateField(c, base, field) || stmtsClosureMayMutateField(b, base, field);
+				case SDoWhile(b, c, _): stmtsClosureMayMutateField(b, base, field) || closureMayMutateField(c, base, field);
+				case SForIter(_, it, b, _): closureMayMutateField(it, base, field) || stmtsClosureMayMutateField(b, base, field);
+				case SForRange(_, st, en, _, b, _): closureMayMutateField(st, base, field) || closureMayMutateField(en, base, field) || stmtsClosureMayMutateField(b, base, field);
+				case SSwitch(subj, arms, def, _):
+					if (closureMayMutateField(subj, base, field)) true else {
+						var ah = false;
+						for (a in arms) if (stmtsClosureMayMutateField(a.body, base, field)) { ah = true; break; }
+						ah || (def != null && stmtsClosureMayMutateField(def, base, field));
+					};
+				case STryCatch(tb, _, _, cb, fb, _): stmtsClosureMayMutateField(tb, base, field) || stmtsClosureMayMutateField(cb, base, field) || (fb != null && stmtsClosureMayMutateField(fb, base, field));
+				case SReturn(v, _): v != null && closureMayMutateField(v, base, field);
+				case SThrow(v, _): closureMayMutateField(v, base, field);
+				case SBlock(ss, _): stmtsClosureMayMutateField(ss, base, field);
+				case SBreak(_) | SContinue(_) | SComment(_): false;
+				case SExt(ext):
+					switch (ext) {
+						case SSGuardLet(bs, eb):
+							var bh = false;
+							for (b in bs) if (closureMayMutateField(b.value, base, field)) { bh = true; break; }
+							bh || stmtsClosureMayMutateField(eb, base, field);
+						case SSIfLet(bs, tb, eb):
+							var bh = false;
+							for (b in bs) if (closureMayMutateField(b.value, base, field)) { bh = true; break; }
+							bh || stmtsClosureMayMutateField(tb, base, field) || (eb != null && stmtsClosureMayMutateField(eb, base, field));
+						case SSDoCatchTyped(db, cs):
+							if (stmtsClosureMayMutateField(db, base, field)) true else {
+								var ch = false;
+								for (c in cs) {
+									var cb = switch (c) {
+										case SCCWildcard(b) | SCCBind(_, b) | SCCType(_, _, b) | SCCEnum(_, _, _, b): b;
+									};
+									if (stmtsClosureMayMutateField(cb, base, field)) { ch = true; break; }
+								}
+								ch;
+							};
+						case SSDefer(b): stmtsClosureMayMutateField(b, base, field);
 					};
 			};
 			if (hit) return true;
