@@ -107,6 +107,7 @@ class KotlinBackendTests {
 		testOptionalDefaultCtorArgsAndHexParseInt();
 		testResultSwitchSingleEval();
 		testMultiCatchWithStringBranch();
+		testMathMaxMinNonLiteralIntCoercion();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2580,6 +2581,108 @@ class KotlinBackendTests {
 			assert(!contains(kt, "is String"), "multi-catch does not emit illegal 'is String' check: " + kt);
 			assert(!contains(kt, "as String"), "multi-catch does not emit illegal 'as String' cast: " + kt);
 			assert(contains(kt, "err_ex.message ?: err_ex.toString()"), "multi-catch binds String catch via message ?: toString(): " + kt);
+		}
+	}
+
+	static function testMathMaxMinNonLiteralIntCoercion():Void {
+		var sp = span(0, 1);
+		var f64Ty = IrType.TFloat(FRValue);
+		var f32Ty = IrType.TFloat(FRValue);
+		var i32Ty = IrType.TInt(32);
+		var vX = mkVar(901, "x", f64Ty);
+		var vN = mkVar(902, "n", i32Ty);
+		var vXf = mkVar(903, "xf", f32Ty);
+		var makeCall = function(method:String, a:IrExpr, b:IrExpr, retTy:IrType):IrExpr {
+			return mkExpr(
+				ECall(
+					mkExpr(EField(mkExpr(ETypeExpr("Math"), TTypeRef(TClass("Math", []))), method, true), TFn([{name: "a", ty: retTy, isOptional: false}, {name: "b", ty: retTy, isOptional: false}], retTy)),
+					[a, b]
+				),
+				retTy
+			);
+		};
+		var cls:IrClassDecl = {
+			typeId: 900,
+			name: "MathMaxMinDemo",
+			fullName: "pkg.MathMaxMinDemo",
+			pack: ["pkg"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "maxRightInt",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "x", ty: f64Ty, isOptional: false}, {name: "n", ty: i32Ty, isOptional: false}], f64Ty),
+					kind: IFKMethod({
+						args: [vX, vN],
+						retTy: f64Ty,
+						body: mkExpr(EReturn(makeCall("max", mkExpr(ELocal(vX), f64Ty), mkExpr(ELocal(vN), i32Ty), f64Ty)), f64Ty),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "minLeftInt",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "n", ty: i32Ty, isOptional: false}, {name: "xf", ty: f32Ty, isOptional: false}], f32Ty),
+					kind: IFKMethod({
+						args: [vN, vXf],
+						retTy: f32Ty,
+						body: mkExpr(EReturn(makeCall("min", mkExpr(ELocal(vN), i32Ty), mkExpr(ELocal(vXf), f32Ty), f32Ty)), f32Ty),
+						span: sp
+					}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 0,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "pkg.MathMaxMinDemo",
+			filePath: "src/pkg/MathMaxMinDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var emitted = emitToSink([mod]);
+		var kt = emitted.sink.get("pkg/MathMaxMinDemo.kt");
+		assert(kt != null, "emits pkg/MathMaxMinDemo.kt");
+		if (kt != null) {
+			assert(contains(kt, "kotlin.math.max(x, n.toDouble())"), "max(Double, Int) coerces variable toDouble(): " + kt);
+			assert(contains(kt, "kotlin.math.min(n.toDouble(), xf)"), "min(Int, Double) coerces variable toDouble(): " + kt);
+		}
+		var emittedF32 = emitToSink([mod], [{key: "float-precision", value: "f32"}]);
+		var ktF32 = emittedF32.sink.get("pkg/MathMaxMinDemo.kt");
+		assert(ktF32 != null, "emits pkg/MathMaxMinDemo.kt (f32)");
+		if (ktF32 != null) {
+			assert(contains(ktF32, "kotlin.math.max(x, n.toFloat())"), "max(Float, Int) coerces variable toFloat(): " + ktF32);
+			assert(contains(ktF32, "kotlin.math.min(n.toFloat(), xf)"), "min(Int, Float) coerces variable toFloat(): " + ktF32);
 		}
 	}
 }

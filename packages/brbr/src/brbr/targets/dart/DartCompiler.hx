@@ -228,6 +228,7 @@ class DartCompiler {
 
 		var loweredEntries:Array<{mod:IrModule, route:brbr.pipeline.EmitPlan.ModuleRoute, lowered:brbr.tast.CoreAst.TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>}> = [];
 		var loweredFiles:Array<brbr.tast.CoreAst.TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>> = [];
+		var moduleImportsList:Array<{modName:String, imports:DartImports}> = [];
 		var li = 0;
 		while (li < sortedMods.length) {
 			var mod = sortedMods[li];
@@ -243,8 +244,21 @@ class DartCompiler {
 				li = li + 1;
 				continue;
 			}
+			var modImports = new DartImports(mod.name, ctx);
+			var preRefs:Array<String> = [];
+			collectModuleReferencedModules(mod, view, preRefs);
+			sortStrings(preRefs);
+			for (preMod in preRefs) {
+				if (preMod != mod.name && preMod != "__beep_builtins__" && !DartImports.isResidentModule(preMod) && !DartImports.isTestResidentModule(preMod) && packageDeps.specifier(preMod) == null) {
+					var preRoute = EmitPlanBuilder.routeFor(plan, preMod);
+					if (preRoute != null && (route.isTest || !preRoute.isTest)) {
+						modImports.prefixOf(preMod);
+					}
+				}
+			}
+			moduleImportsList.push({modName: mod.name, imports: modImports});
 			var collidingForMod = computeCollidingNamesForModule(mod, route, view, plan, packageDeps);
-			DartImports.setModuleCollisions(mod.name, collidingForMod);
+			DartImports.setModuleCollisions(mod.name, collidingForMod, modImports);
 			var lowered = DartAstPipeline.lowerModule(mod, view, ownership, plan);
 			DartImports.setModuleCollisions("", []);
 			if (lowered.decls.length == 0 && mod.name != "__beep_builtins__") {
@@ -616,6 +630,12 @@ class DartCompiler {
 							}
 						}
 						var impPrefix = DartImports.importPrefixOf(impMod);
+						for (miEntry in moduleImportsList) {
+							if (miEntry.modName == mod.name) {
+								impPrefix = miEntry.imports.prefixOf(impMod);
+								break;
+							}
+						}
 						var usedPrefixed = false;
 						if (impNames.length == 0) {
 							usedPrefixed = body.indexOf(impPrefix + ".") >= 0;

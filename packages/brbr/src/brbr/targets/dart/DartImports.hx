@@ -56,11 +56,13 @@ class DartImports {
 
 	public static var activeSelfModule:String = "";
 	public static var activeCollidingNames:Array<String> = [];
+	public static var activeImports:Null<DartImports> = null;
 
 	/** Sets the colliding imported symbol names for the module currently being lowered. */
-	public static function setModuleCollisions(selfMod:String, names:Array<String>):Void {
+	public static function setModuleCollisions(selfMod:String, names:Array<String>, ?imports:DartImports):Void {
 		activeSelfModule = selfMod;
 		activeCollidingNames = names;
+		activeImports = imports;
 	}
 
 	/** Returns the import prefix when `symbolName` collides across imported modules. */
@@ -69,6 +71,12 @@ class DartImports {
 			return null;
 		}
 		if (activeCollidingNames.indexOf(symbolName) >= 0) {
+			if (activeImports != null) {
+				var resolved = activeImports.prefixOf(ownerMod);
+				if (resolved != "") {
+					return resolved;
+				}
+			}
 			return importPrefixOf(ownerMod);
 		}
 		return null;

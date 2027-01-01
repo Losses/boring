@@ -402,10 +402,9 @@ class SwiftInoutParams {
 					scanExprForMutations(args[i], params, entryIdx, symtab);
 					i = i + 1;
 				}
-			case EFunction(func):
-				if (func.body != null) {
-					scanExprForMutations(func.body, params, entryIdx, symtab);
-				}
+			case EFunction(_):
+				// Do not propagate mutations inside nested closures to the enclosing function's inout params;
+				// Swift forbids escaping closures from capturing `inout` parameters.
 			case EEnumIndex(inner) | EEnumParameter(inner, _, _, _):
 				scanExprForMutations(inner, params, entryIdx, symtab);
 			case EConst(_) | ELocal(_) | ETypeExpr(_) | EBreak | EContinue:

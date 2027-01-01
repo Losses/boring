@@ -1838,6 +1838,10 @@ class DartLowerExpr {
 			}
 			return CoreAst.mkExpr(ECall(TCTFreeFunc(escapeDartIdent(methodName), null), dArgs), dTy, span);
 		}
+		var ownerPrefix = DartImports.qualifyTypeMemberIfColliding(typeName, resolvedOwner, view);
+		if (ownerPrefix != null) {
+			resolvedOwner = ownerPrefix + "." + resolvedOwner;
+		}
 		if (methodName == "builder" && (resolvedOwner == "SortedMap" || resolvedOwner == "SortedSet")) {
 			switch (dTy) {
 				case TTyNamed(_, _, typeArgs) if (typeArgs.length > 0):

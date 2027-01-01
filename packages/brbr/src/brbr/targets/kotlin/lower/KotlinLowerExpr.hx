@@ -3921,14 +3921,22 @@ class KotlinLowerExpr {
 						var coerced1 = switch (kArgs[1].kind) {
 							case ELit(TLInt(raw, _, _)):
 								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", retBits)), CoreAst.floatType(retBits, FRValue), span);
-							case _: kArgs[1];
+							case _:
+								switch (kArgs[1].ty) {
+									case TTyFloat(w, _) if (w == retBits): kArgs[1];
+									case _: CoreAst.mkExpr(ECall(TCTMethod(kArgs[1], retBits == 32 ? "toFloat" : "toDouble"), []), CoreAst.floatType(retBits, FRValue), span);
+								};
 						};
 						mArgs = [kArgs[0], coerced1];
 					} else if (!isFloat0 && isFloat1) {
 						var coerced0 = switch (kArgs[0].kind) {
 							case ELit(TLInt(raw, _, _)):
 								CoreAst.mkExpr(ELit(TLFloat(raw + ".0", retBits)), CoreAst.floatType(retBits, FRValue), span);
-							case _: kArgs[0];
+							case _:
+								switch (kArgs[0].ty) {
+									case TTyFloat(w, _) if (w == retBits): kArgs[0];
+									case _: CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], retBits == 32 ? "toFloat" : "toDouble"), []), CoreAst.floatType(retBits, FRValue), span);
+								};
 						};
 						mArgs = [coerced0, kArgs[1]];
 					}

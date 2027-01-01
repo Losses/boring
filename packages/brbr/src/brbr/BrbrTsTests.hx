@@ -107,6 +107,7 @@ class BrbrTsTests {
 		testRewriteOrCaseBodyForTagRegressions();
 		testBeepRuntimeHardening();
 		testTypedefComparatorSafetyAndRecursion();
+		testDottedNativeExternBinding();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -5162,5 +5163,76 @@ class BrbrTsTests {
 			assert(contains(ts, "export function compareWithMsg"), "emits compareWithMsg for typedef with comparable payload enum");
 			assert(contains(ts, "switch (a.m.tag) {") && contains(ts, 'case "Val": {') && contains(ts, "(a.m as any).n"), "compareWithMsg compares enum payload fields when tags match");
 		}
+	}
+
+	static function testDottedNativeExternBinding():Void {
+		var sp = span(0, 1);
+		var dottedCls:IrClassDecl = {
+			typeId: 9200,
+			name: "Subtle",
+			fullName: "ext.Subtle",
+			pack: ["ext"],
+			metaFlags: bir.IrTypes.DeclMetaFlags.EXTERN,
+			meta: [{name: ":native", params: ['"crypto.subtle"']}],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 0,
+			span: sp
+		};
+		var plainCls:IrClassDecl = {
+			typeId: 9201,
+			name: "GlobalMath",
+			fullName: "ext.GlobalMath",
+			pack: ["ext"],
+			metaFlags: bir.IrTypes.DeclMetaFlags.EXTERN,
+			meta: [{name: ":native", params: ['"MyMath"']}],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [],
+			declOrder: 1,
+			span: sp
+		};
+		assert(brbr.targets.ts.ExternBindings.referenceName(dottedCls) == "Subtle", "dotted @:native falls back to cls.name as valid TS identifier");
+		assert(brbr.targets.ts.ExternBindings.referenceName(plainCls) == "MyMath", "plain @:native keeps native identifier");
+		var extMod:IrModule = {
+			name: "ext.WebCrypto",
+			filePath: "src/ext/WebCrypto.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(dottedCls), IDClass(plainCls)],
+			dataTables: [],
+			span: sp
+		};
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [extMod],
+			mainModule: null,
+			mainType: null
+		};
+		var view = new IrView(prog);
+		var bindings = new brbr.targets.ts.ExternBindings();
+		bindings.note("ext.WebCrypto", "Subtle");
+		bindings.note("ext.WebCrypto", "MyMath");
+		var ctx = new CompileContext(
+			{targetName: "ts", outDir: "out/ts", sourceRoots: ["src"]},
+			[]
+		);
+		var rendered = bindings.render("ext.WebCrypto", view, ctx);
+		assert(contains(rendered, "export const Subtle = globalThis.crypto.subtle;"), "dotted @:native emits valid export const binding: " + rendered);
+		assert(!contains(rendered, "export const crypto.subtle"), "dotted @:native never emits illegal dotted identifier: " + rendered);
+		assert(contains(rendered, "export const MyMath = globalThis.MyMath;"), "plain @:native emits expected binding: " + rendered);
 	}
 }

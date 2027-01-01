@@ -121,7 +121,7 @@ class ExternBindings {
 	public static function referenceName(cls:IrClassDecl):String {
 		if (metaString(cls.meta, ":jsRequire", 0) == null) {
 			var native = metaString(cls.meta, ":native", 0);
-			if (native != null && native.length > 0) {
+			if (native != null && native.length > 0 && native.indexOf(".") < 0) {
 				return native;
 			}
 		}

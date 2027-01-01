@@ -61,6 +61,7 @@ class SwiftBackendTests {
 		testNoRedundantForceUnwrap();
 		testSilDefiniteInitAndBlockReturn();
 		testRuntimeSafetyClusters();
+		testClosureCapturedParamNotMarkedInout();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1395,5 +1396,104 @@ class SwiftBackendTests {
 		var loweredVoidClosure = recLower(voidClosureIr);
 		var voidClosureText = brbr.targets.swift.ast.SwiftPrinterExpr.printExpr(loweredVoidClosure);
 		assert(contains(voidClosureText, "-> Void in") && !contains(voidClosureText, "return "), "Swift expression-position Void EFunction omits return wrapper: " + voidClosureText);
+	}
+
+	static function testClosureCapturedParamNotMarkedInout():Void {
+		var i32Ty:IrType = TInt(32);
+		var arrTy:IrType = TClass("Array", [i32Ty]);
+		var fnTy:IrType = TFn([], TVoid);
+		var pEsc = mkVar(950, "items", arrTy);
+		var pDir = mkVar(951, "direct", arrTy);
+		var closureBody = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(pEsc), arrTy), "push", false), TFn([{name: "x", ty: i32Ty, isOptional: false}], i32Ty)),
+				[mkExpr(EConst(ICInt(1)), i32Ty)]
+			),
+			i32Ty
+		);
+		var returningClosure:IrField = {
+			name: "makePusher",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "items", ty: arrTy, isOptional: false}], fnTy),
+			kind: IFKMethod({
+				args: [pEsc],
+				retTy: fnTy,
+				body: mkExpr(EReturn(mkExpr(EFunction({args: [], retTy: TVoid, body: closureBody, span: sp()}), fnTy)), fnTy),
+				span: sp()
+			}),
+			init: null,
+			declOrder: 0,
+			span: sp()
+		};
+		var directMutate:IrField = {
+			name: "pushNow",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([{name: "direct", ty: arrTy, isOptional: false}], TVoid),
+			kind: IFKMethod({
+				args: [pDir],
+				retTy: TVoid,
+				body: mkExpr(
+					ECall(
+						mkExpr(EField(mkExpr(ELocal(pDir), arrTy), "push", false), TFn([{name: "x", ty: i32Ty, isOptional: false}], i32Ty)),
+						[mkExpr(EConst(ICInt(2)), i32Ty)]
+					),
+					i32Ty
+				),
+				span: sp()
+			}),
+			init: null,
+			declOrder: 1,
+			span: sp()
+		};
+		var cls:IrClassDecl = {
+			typeId: 950,
+			name: "ClosureInout",
+			fullName: "demo.ClosureInout",
+			pack: ["demo"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [returningClosure, directMutate],
+			declOrder: 0,
+			span: sp()
+		};
+		var mod:IrModule = {
+			name: "demo.ClosureInout",
+			filePath: "src/demo/ClosureInout.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp()
+		};
+		var prog:IrProgram = {
+			formatVersion: 1,
+			modules: [mod],
+			mainModule: null,
+			mainType: null
+		};
+		var inout = new brbr.targets.swift.SwiftInoutParams();
+		inout.collect(new IrView(prog));
+		assert(!inout.isMutatingParam("demo", "ClosureInout", "makePusher", "items", 0), "parameter mutated only inside nested closure is not marked inout");
+		assert(inout.isMutatingParam("demo", "ClosureInout", "pushNow", "direct", 0), "parameter mutated directly in body is still marked inout");
 	}
 }

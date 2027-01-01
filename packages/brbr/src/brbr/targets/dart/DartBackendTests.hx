@@ -64,6 +64,7 @@ class DartBackendTests {
 		testWaveCRuntimeFixes();
 		testWaveDZeroFailures();
 		testAliasAndWidenedNullableScoping();
+		testCollidingPrefixUsesActiveImports();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -1916,6 +1917,134 @@ class DartBackendTests {
 				assert(!contains(parts[1], "x!"), "sibling else branch with non-null-init local x does not get polluted with x!, got:\n" + parts[1]);
 			}
 			assert(contains(emitted, "final Foo a = Foo;") || contains(emitted, "var a = Foo;") || contains(emitted, "final a = Foo;"), "alias to local variable Foo is preserved, got:\n" + emitted);
+		}
+	}
+
+	static function testCollidingPrefixUsesActiveImports():Void {
+		var ctx = mkCtx();
+		var imports = new DartImports("app.Main", ctx);
+		var p1 = imports.prefixOf("a.Util");
+		var p2 = imports.prefixOf("b.Util");
+		assert(p1 == "util", "first module with stem Util gets prefix util, got: " + p1);
+		assert(p2 == "util2", "second module with stem Util gets disambiguated prefix util2, got: " + p2);
+		DartImports.setModuleCollisions("app.Main", ["Helper"], imports);
+		assert(DartImports.qualifyPrefixIfColliding("a.Util", "Helper") == "util", "colliding symbol in a.Util resolves to util");
+		assert(DartImports.qualifyPrefixIfColliding("b.Util", "Helper") == "util2", "colliding symbol in b.Util resolves to disambiguated util2");
+		assert(DartImports.qualifyPrefixIfColliding("b.Util", "Other") == null, "non-colliding symbol returns null");
+		DartImports.setModuleCollisions("", []);
+
+		// End-to-end DartCompiler.emit verification for same-stem modules pkg1.Util and pkg2.Util
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var mkUtilMod = function(typeId:Int, modName:String, pack:Array<String>, val:Int):IrModule {
+			var cls:IrClassDecl = {
+				typeId: typeId,
+				name: "Util",
+				fullName: modName,
+				pack: pack,
+				metaFlags: 0,
+				meta: [],
+				reprRole: RRPlainClass,
+				capFlags: 0,
+				classKind: CKNormal,
+				typeParams: [],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [{
+					name: "foo",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], intTy),
+					kind: IFKMethod({
+						args: [],
+						retTy: intTy,
+						body: mkExpr(EReturn(mkExpr(EConst(ICInt(val)), intTy)), intTy),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}],
+				declOrder: 0,
+				span: sp
+			};
+			return {
+				name: modName,
+				filePath: "src/" + pack.join("/") + "/Util.hx",
+				fileIdx: 0,
+				imports: [],
+				decls: [IDClass(cls)],
+				dataTables: [],
+				span: sp
+			};
+		};
+		var m1 = mkUtilMod(901, "pkg1.Util", ["pkg1"], 1);
+		var m2 = mkUtilMod(902, "pkg2.Util", ["pkg2"], 2);
+		var call1 = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("pkg1.Util"), TTypeRef(TClass("pkg1.Util", []))), "foo", true), TFn([], intTy)), []), intTy);
+		var call2 = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("pkg2.Util"), TTypeRef(TClass("pkg2.Util", []))), "foo", true), TFn([], intTy)), []), intTy);
+		var mainCls:IrClassDecl = {
+			typeId: 903,
+			name: "Main",
+			fullName: "app.Main",
+			pack: ["app"],
+			metaFlags: 0,
+			meta: [],
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "run",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], intTy),
+				kind: IFKMethod({
+					args: [],
+					retTy: intTy,
+					body: mkExpr(EReturn(mkExpr(EBinOp(BOAdd, call1, call2), intTy)), intTy),
+					span: sp
+				}),
+				init: null,
+				declOrder: 0,
+				span: sp
+			}],
+			declOrder: 0,
+			span: sp
+		};
+		var mainMod:IrModule = {
+			name: "app.Main",
+			filePath: "src/app/Main.hx",
+			fileIdx: 0,
+			imports: ["pkg1.Util", "pkg2.Util"],
+			decls: [IDClass(mainCls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([m1, m2, mainMod])), mkCtx("out"), sink);
+		var emittedMain = sink.get("lib/app/main.dart");
+		assert(emittedMain != null, "emits lib/app/main.dart for colliding Util modules");
+		if (emittedMain != null) {
+			assert(contains(emittedMain, "util.Util.foo()"), "e2e colliding import calls util.Util.foo(), got:\n" + emittedMain);
+			assert(contains(emittedMain, "util2.Util.foo()"), "e2e colliding import calls util2.Util.foo(), got:\n" + emittedMain);
+			assert(contains(emittedMain, "as util;"), "e2e colliding import declares alias util, got:\n" + emittedMain);
+			assert(contains(emittedMain, "as util2;"), "e2e colliding import declares alias util2, got:\n" + emittedMain);
 		}
 	}
 }
