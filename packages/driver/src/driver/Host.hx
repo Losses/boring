@@ -303,9 +303,12 @@ class Host {
         final values:Array<std.Process.ProcessEnv> = [];
         for (entry in extra) values.push({name: entry.key, value: entry.value});
         final wrappedArgs = ["-k", "1s", timeoutArg, command].concat(args);
+        final startedAt = Sys.time();
         final result = std.Process.run("timeout", wrappedArgs, cwd, values);
+        final elapsedMs = (Sys.time() - startedAt) * 1000.0;
         final output = result.stdout + result.stderr;
-        if (result.code == 124 || result.code == 137) {
+        final timedOut = result.code == 124 || (result.code == 137 && elapsedMs >= limitMs);
+        if (timedOut) {
             final detail = 'command timed out after ${limitMs}ms: $command';
             return {code: -1, output: output.length == 0 ? detail : detail + "\n" + output, signal: result.code == 137 ? "SIGKILL" : "SIGTERM"};
         }

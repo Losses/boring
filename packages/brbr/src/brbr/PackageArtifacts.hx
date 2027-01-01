@@ -276,8 +276,11 @@ class PackageArtifacts {
 		final ver = version(ctx);
 		final parent = artifactDirectory(ctx.target.outDir);
 		final versionDir = haxe.io.Path.join([parent, "maven", StringTools.replace(groupId, ".", "/"), name, ver]);
-		ensureDir(versionDir);
 		final pomBytes = haxe.io.Bytes.ofString(renderPom(ctx, groupId, name, ver));
+		if (ctx.hasErrors()) {
+			return;
+		}
+		ensureDir(versionDir);
 		final stem = name + "-" + ver;
 		final pomPath = haxe.io.Path.join([versionDir, stem + ".pom"]);
 		if (!checkEnabled) {
@@ -424,7 +427,7 @@ class PackageArtifacts {
 		final kotlincBin = (kotlincDef != null && kotlincDef != "") ? kotlincDef : "kotlinc";
 		final probe = execCapture(kotlincBin, ["-version"]);
 		final combined = probe.stdout + "\n" + probe.stderr;
-		if (KOTLIN_VERSION_PATTERN.match(combined)) {
+		if (probe.exitCode == 0 && KOTLIN_VERSION_PATTERN.match(combined)) {
 			return KOTLIN_VERSION_PATTERN.matched(1);
 		}
 		ctx.fatalError(

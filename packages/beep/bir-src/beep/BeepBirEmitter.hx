@@ -132,6 +132,7 @@ class BeepBirEmitter {
 	var loopScopeDepths:Array<Int>;
 	var currentTypeParams:Array<IrTypeParamInfo>;
 	var currentSelfFullName:Null<String>;
+	var currentFnRetTy:Null<IrType>;
 	var needsArrayDecl:Bool;
 	var needsHashMapDecl:Bool;
 	var hasMainFn:Bool;
@@ -174,6 +175,7 @@ class BeepBirEmitter {
 		this.loopScopeDepths = [];
 		this.currentTypeParams = [];
 		this.currentSelfFullName = null;
+		this.currentFnRetTy = null;
 		this.needsArrayDecl = false;
 		this.needsHashMapDecl = false;
 		this.hasMainFn = false;
@@ -306,6 +308,38 @@ class BeepBirEmitter {
 			i = i + 1;
 		}
 		return null;
+	}
+
+	function isResultEnum(enName:String):Bool {
+		var info = findEnumInfo(enName);
+		if (info == null) return false;
+		return info.ctorNames.length == 2 && info.ctorNames[0] == "Ok" && info.ctorNames[1] == "Err";
+	}
+
+	function isDivergingExpr(e:IrExpr):Bool {
+		return switch (e.kind) {
+			case EReturn(_) | EBreak | EContinue | EThrow(_): true;
+			case EBlock(exprs) if (exprs.length > 0):
+				isDivergingExpr(exprs[exprs.length - 1]);
+			case EIf(_, t, f) if (f != null):
+				isDivergingExpr(t) && isDivergingExpr(f);
+			case ESwitch(_, cases, def, _):
+				var allDiv = true;
+				var i = 0;
+				while (i < cases.length) {
+					if (!isDivergingExpr(cases[i].body)) {
+						allDiv = false;
+						break;
+					}
+					i = i + 1;
+				}
+				allDiv && (def == null || isDivergingExpr(def));
+			case _: false;
+		};
+	}
+
+	function isTerminatorExpr(e:IrExpr):Bool {
+		return isDivergingExpr(e);
 	}
 
 	function findTopStatic(name:String):Null<IrField> {
@@ -1332,7 +1366,9 @@ class BeepBirEmitter {
 	}
 
 	function emitFnBody(body:FnBody, retTy:IrType, sp:IrSpan):IrExpr {
-		return switch (body) {
+		var prevRetTy = currentFnRetTy;
+		currentFnRetTy = retTy;
+		var result = switch (body) {
 			case FExpr(e):
 				var expr = emitExpr(e);
 				if (retTy != TVoid && !isReturnExpr(expr)) {
@@ -1364,6 +1400,8 @@ class BeepBirEmitter {
 				}
 				mkReadExpr(EBlock(irStmts), retTy, sp);
 		};
+		currentFnRetTy = prevRetTy;
+		return result;
 	}
 
 	function isReturnExpr(e:IrExpr):Bool {
@@ -1591,8 +1629,13 @@ class BeepBirEmitter {
 				emitExpr(expr);
 			case SReturn(value, sp):
 				emitReturnWithDefers(value, convSpan(sp));
-			case SBreak(_, sp):
-				emitLoopJumpWithDefers(EBreak, convSpan(sp));
+			case SBreak(value, sp):
+				if (value != null) {
+					addError("UNSUPPORTED_LABELED_BREAK", "break with a value or label is not supported in BIR lowering", sp);
+					mkReadExpr(EConst(ICNull), TVoid, convSpan(sp));
+				} else {
+					emitLoopJumpWithDefers(EBreak, convSpan(sp));
+				}
 			case SContinue(sp):
 				emitLoopJumpWithDefers(EContinue, convSpan(sp));
 			case SDefer(deferStmt, sp):
@@ -1700,7 +1743,9 @@ class BeepBirEmitter {
 			out.push(emitStmt(stmts[i]));
 			i = i + 1;
 		}
-		emitCurrentScopeDefers(out);
+		if (out.length == 0 || !isTerminatorExpr(out[out.length - 1])) {
+			emitCurrentScopeDefers(out);
+		}
 		return mkReadExpr(EBlock(out), TVoid, irSp);
 	}
 
@@ -1952,24 +1997,41 @@ class BeepBirEmitter {
 				var okTy:IrType = TVoid;
 				var errTy:IrType = TVoid;
 				switch (innerExpr.ty) {
-					case TEnum(en, args) if (args.length == 2):
+					case TEnum(en, args) if (args.length == 2 && isResultEnum(en)):
 						enName = en;
 						okTy = args[0];
 						errTy = args[1];
 					case _:
-						addError("INVALID_TRY_OPERAND", "try operator '?' requires a 2-argument enum (e.g. Result<T, E>)", sp);
+						addError("INVALID_TRY_OPERAND", "try operator '?' requires a 2-argument Result enum (Ok at 0, Err at 1)", sp);
 						return mkReadExpr(EConst(ICNull), TVoid, irSp);
 				}
+				var retEn = "";
+				var retOkTy:IrType = TVoid;
+				var retValid = false;
+				if (currentFnRetTy != null) {
+					switch (currentFnRetTy) {
+						case TEnum(rEn, rArgs) if (rArgs.length == 2 && isResultEnum(rEn)):
+							retEn = rEn;
+							retOkTy = rArgs[0];
+							retValid = true;
+						case _:
+					}
+				}
+				if (!retValid) {
+					addError("INVALID_TRY_RETURN", "try operator '?' requires enclosing function to return a compatible Result enum", sp);
+					return mkReadExpr(EConst(ICNull), TVoid, irSp);
+				}
+				var retErrTy = TEnum(retEn, [retOkTy, errTy]);
 				var tmp = mkVar("_try" + Std.string(allocVarId()), innerExpr.ty, false, false, irSp);
 				var tmpRef = mkReadExpr(ELocal(tmp), innerExpr.ty, irSp);
 				var okVal = mkReadExpr(EEnumParameter(tmpRef, enName, "Ok", 0), okTy, irSp);
 				var errVal = mkReadExpr(EEnumParameter(tmpRef, enName, "Err", 0), errTy, irSp);
 				var errCtorRef = mkReadExpr(
-					EField(mkReadExpr(ETypeExpr(enName), TTypeRef(TEnum(enName, [okTy, errTy])), irSp), "Err", true),
-					TFn([{name: "_0", ty: errTy, isOptional: false}], TEnum(enName, [okTy, errTy])),
+					EField(mkReadExpr(ETypeExpr(retEn), TTypeRef(retErrTy), irSp), "Err", true),
+					TFn([{name: "_0", ty: errTy, isOptional: false}], retErrTy),
 					irSp
 				);
-				var errExpr = mkReadExpr(ECall(errCtorRef, [errVal]), TEnum(enName, [okTy, errTy]), irSp);
+				var errExpr = mkReadExpr(ECall(errCtorRef, [errVal]), retErrTy, irSp);
 				var retErr = emitReturnExprWithDefers(errExpr, irSp);
 				var sw = mkReadExpr(
 					ESwitch(
@@ -2025,6 +2087,10 @@ class BeepBirEmitter {
 				var resTy:IrType = if (elseExpr == null) {
 					TVoid;
 				} else if (irTypesSame(thenExpr.ty, elseExpr.ty)) {
+					thenExpr.ty;
+				} else if (isDivergingExpr(thenExpr) && !isDivergingExpr(elseExpr)) {
+					elseExpr.ty;
+				} else if (isDivergingExpr(elseExpr) && !isDivergingExpr(thenExpr)) {
 					thenExpr.ty;
 				} else {
 					addError("TYPE_MISMATCH", "if branch types do not match", sp);
@@ -2142,8 +2208,13 @@ class BeepBirEmitter {
 				mkReadExpr(EBlock(stmts), mapTy, irSp);
 			case EReturn(value, sp):
 				emitReturnWithDefers(value, convSpan(sp));
-			case EBreak(_, sp):
-				emitLoopJumpWithDefers(EBreak, convSpan(sp));
+			case EBreak(value, sp):
+				if (value != null) {
+					addError("UNSUPPORTED_LABELED_BREAK", "break with a value or label is not supported in BIR lowering", sp);
+					mkReadExpr(EConst(ICNull), TVoid, convSpan(sp));
+				} else {
+					emitLoopJumpWithDefers(EBreak, convSpan(sp));
+				}
 			case EContinue(sp):
 				emitLoopJumpWithDefers(EContinue, convSpan(sp));
 			case EAs(inner, ty, sp):

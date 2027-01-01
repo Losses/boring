@@ -2395,6 +2395,7 @@ class Typer implements TypeHierarchy {
 	static function isTyError(ty:Ty):Bool {
 		return switch (TyUtil.followMono(ty)) {
 			case TyError: true;
+			case TyNull(inner): isTyError(inner);
 			case _: false;
 		};
 	}

@@ -434,13 +434,22 @@ class Unifier {
 		// Handle null literals / Null<T>
 		if (isNullType(t1)) {
 			var inner1 = unwrapNull(t1);
-			if (isNullType(t2)) {
-				return wrapNull(commonType(inner1, unwrapNull(t2)));
-			}
-			return wrapNull(commonType(inner1, t2));
+			var innerRes = if (isNullType(t2)) {
+				commonType(inner1, unwrapNull(t2));
+			} else {
+				commonType(inner1, t2);
+			};
+			return switch (TyUtil.followMono(innerRes)) {
+				case TyError: Ty.TyError;
+				case _: wrapNull(innerRes);
+			};
 		}
 		if (isNullType(t2)) {
-			return wrapNull(commonType(t1, unwrapNull(t2)));
+			var innerRes = commonType(t1, unwrapNull(t2));
+			return switch (TyUtil.followMono(innerRes)) {
+				case TyError: Ty.TyError;
+				case _: wrapNull(innerRes);
+			};
 		}
 
 		// Numeric promotion Int + Float -> Float

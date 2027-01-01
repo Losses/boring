@@ -548,6 +548,49 @@ class BeepBirTests {
 		].join("\n");
 		var innerBlkProg = compileAndVerify("src/inner_blk.beep", "InnerBlk", innerBlkSrc);
 		assert(innerBlkProg != null, "outer defer with inner value block verifies");
+
+		// Regression: ETry with mismatched okTy uses enclosing function's Result return type.
+		var tryMismatchOkSrc = [
+			"enum Result<T, E> { Ok(v:T), Err(e:E) }",
+			"pub fn tryMismatchOk(r:Result<Int, Int>) -> Result<String, Int> {",
+			"  let _ = r?",
+			"  return Result.Ok(\"done\")",
+			"}"
+		].join("\n");
+		var tryMismatchOkProg = compileAndVerify("src/try_mismatch_ok.beep", "TryMismatchOk", tryMismatchOkSrc);
+		assert(tryMismatchOkProg != null, "ETry with mismatched okTy verifies against enclosing Result<String, Int>");
+
+		// Regression: ETry on a non-Result 2-arg enum reports INVALID_TRY_OPERAND.
+		var nonResultEnumSrc = [
+			"enum Either<A, B> { Left(a:A), Right(b:B) }",
+			"enum Result<T, E> { Ok(v:T), Err(e:E) }",
+			"pub fn badTryEither(x:Either<Int, Int>) -> Result<Int, Int> {",
+			"  let v = x?",
+			"  return Result.Ok(v)",
+			"}"
+		].join("\n");
+		expectRejected("non_result_try.beep", nonResultEnumSrc, "INVALID_TRY_OPERAND");
+
+		// Regression: break with value/label reports UNSUPPORTED_LABELED_BREAK.
+		var labeledBreakSrc = [
+			"pub fn labeledBreak() -> Int {",
+			"  loop {",
+			"    break 42",
+			"  }",
+			"  return 0",
+			"}"
+		].join("\n");
+		expectRejected("labeled_break.beep", labeledBreakSrc, "UNSUPPORTED_LABELED_BREAK");
+
+		// Regression: diverging if branch unifies to the non-diverging branch type.
+		var divIfSrc = [
+			"pub fn divergingIf(flag:Bool) -> Int {",
+			"  let x = if flag { return 1 } else { 42 }",
+			"  return x",
+			"}"
+		].join("\n");
+		var divIfProg = compileAndVerify("src/div_if.beep", "DivIf", divIfSrc);
+		assert(divIfProg != null, "EIf with diverging then branch verifies");
 	}
 
 	static function exprContainsAssignThenReturn(e:bir.IrAst.IrExpr):Bool {

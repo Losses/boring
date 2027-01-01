@@ -1649,8 +1649,28 @@ class TsAstPasses {
 					for (hs in tailHoisted) combined.push(hs);
 				}
 				if (anyHoisted && newTail != null) {
+					var renames = new haxe.ds.StringMap<String>();
+					var hasRenames = false;
+					var ci = 0;
+					while (ci < combined.length) {
+						switch (combined[ci]) {
+							case SLocal(n, ty, mut, init, sp):
+								var newInit = (init != null && hasRenames) ? renameIdentMapInExpr(init, renames) : init;
+								var fresh = n + "__rp_blk_" + Std.string(swTempCounter);
+								swTempCounter = swTempCounter + 1;
+								combined[ci] = SLocal(fresh, ty, mut, newInit, sp);
+								renames.set(n, fresh);
+								hasRenames = true;
+							case _:
+								if (hasRenames) {
+									combined[ci] = renameIdentMapInStmt(combined[ci], renames);
+								}
+						}
+						ci = ci + 1;
+					}
+					var finalTail = hasRenames ? renameIdentMapInExpr(newTail, renames) : newTail;
 					for (cs in combined) hoisted.push(cs);
-					return newTail;
+					return finalTail;
 				}
 				EBlockExpr(combined, newTail);
 			case _:
@@ -2659,6 +2679,187 @@ class TsAstPasses {
 			};
 			out.push(nextStmt);
 			si = si + 1;
+		}
+		return out;
+	}
+
+	static function renameIdentMapInExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		renames:haxe.ds.StringMap<String>
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		if (!renames.keys().hasNext()) return expr;
+		var kind = switch (expr.kind) {
+			case EIdent(n):
+				renames.exists(n) ? EIdent(renames.get(n)) : expr.kind;
+			case EBinary(op, l, r):
+				EBinary(op, renameIdentMapInExpr(l, renames), renameIdentMapInExpr(r, renames));
+			case EUnary(op, inner):
+				EUnary(op, renameIdentMapInExpr(inner, renames));
+			case ECast(inner, ty, ck):
+				ECast(renameIdentMapInExpr(inner, renames), ty, ck);
+			case EField(recv, field):
+				EField(renameIdentMapInExpr(recv, renames), field);
+			case EIndex(recv, idx):
+				EIndex(renameIdentMapInExpr(recv, renames), renameIdentMapInExpr(idx, renames));
+			case ECond(c, t, e):
+				ECond(renameIdentMapInExpr(c, renames), renameIdentMapInExpr(t, renames), renameIdentMapInExpr(e, renames));
+			case EArrayLit(elems):
+				EArrayLit([for (el in elems) renameIdentMapInExpr(el, renames)]);
+			case ETupleLit(elems):
+				ETupleLit([for (el in elems) renameIdentMapInExpr(el, renames)]);
+			case ERecordLit(typeName, fields):
+				ERecordLit(typeName, [for (f in fields) {name: f.name, value: renameIdentMapInExpr(f.value, renames)}]);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(renameIdentMapInExpr(recv, renames), m);
+					case TCTClosure(callee): TCTClosure(renameIdentMapInExpr(callee, renames));
+					case _: target;
+				};
+				ECall(nt, [for (a in args) renameIdentMapInExpr(a, renames)]);
+			case ELambda(params, retTy, body):
+				var inner = renames.copy();
+				for (p in params) inner.remove(p.name);
+				var nb = switch (body) {
+					case TLBExpr(bx): TLBExpr(renameIdentMapInExpr(bx, inner));
+					case TLBBlock(bs): TLBBlock(renameIdentMapInStmts(bs, inner));
+				};
+				ELambda(params, retTy, nb);
+			case EBlockExpr(stmts, tail):
+				var inner = renames.copy();
+				var ns:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				for (st in stmts) {
+					ns.push(renameIdentMapInStmt(st, inner));
+					switch (st) {
+						case SLocal(n, _, _, _, _):
+							inner.remove(n);
+						case SExt(TSConstDestruct(names, _)):
+							for (dn in names) inner.remove(dn);
+						case _:
+					}
+				}
+				EBlockExpr(ns, tail != null ? renameIdentMapInExpr(tail, inner) : null);
+			case EExt(ext):
+				var next = switch (ext) {
+					case TENonNullAssert(inner): TENonNullAssert(renameIdentMapInExpr(inner, renames));
+					case TETypeof(inner): TETypeof(renameIdentMapInExpr(inner, renames));
+					case TEMathFround(inner): TEMathFround(renameIdentMapInExpr(inner, renames));
+					case TEIncDec(inner, isInc, isPost): TEIncDec(renameIdentMapInExpr(inner, renames), isInc, isPost);
+					case TERelNullEq(inner, neg): TERelNullEq(renameIdentMapInExpr(inner, renames), neg);
+					case TEInstanceOf(l, r): TEInstanceOf(renameIdentMapInExpr(l, renames), renameIdentMapInExpr(r, renames));
+					case TENullishCoalesce(l, r): TENullishCoalesce(renameIdentMapInExpr(l, renames), renameIdentMapInExpr(r, renames));
+					case TEStrictEq(l, r, neg): TEStrictEq(renameIdentMapInExpr(l, renames), renameIdentMapInExpr(r, renames), neg);
+					case TEOptionalChain(recv, path): TEOptionalChain(renameIdentMapInExpr(recv, renames), path);
+					case TEInlineObjectLit(fields):
+						TEInlineObjectLit([for (f in fields) {name: f.name, value: renameIdentMapInExpr(f.value, renames), isShorthand: f.isShorthand}]);
+					case TERuntimeHelperCall(k, args):
+						TERuntimeHelperCall(k, [for (a in args) renameIdentMapInExpr(a, renames)]);
+					case TETemplateLit(parts, args):
+						TETemplateLit(parts, [for (a in args) renameIdentMapInExpr(a, renames)]);
+				};
+				EExt(next);
+			case _: expr.kind;
+		};
+		return {kind: kind, ty: expr.ty, span: expr.span};
+	}
+
+	static function renameIdentMapInStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		renames:haxe.ds.StringMap<String>
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		if (!renames.keys().hasNext()) return stmt;
+		return switch (stmt) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? renameIdentMapInExpr(init, renames) : null, sp);
+			case SReturn(e, sp):
+				SReturn(e != null ? renameIdentMapInExpr(e, renames) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(renameIdentMapInExpr(t, renames), op, renameIdentMapInExpr(v, renames), sp);
+			case SExpr(e, sp):
+				SExpr(renameIdentMapInExpr(e, renames), sp);
+			case SThrow(e, sp):
+				SThrow(renameIdentMapInExpr(e, renames), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(
+					renameIdentMapInExpr(c, renames),
+					renameIdentMapInStmts(tb, renames),
+					eb != null ? renameIdentMapInStmts(eb, renames) : null,
+					sp
+				);
+			case SBlock(b, sp):
+				SBlock(renameIdentMapInStmts(b, renames), sp);
+			case SWhile(c, b, sp):
+				SWhile(renameIdentMapInExpr(c, renames), renameIdentMapInStmts(b, renames), sp);
+			case SDoWhile(b, c, sp):
+				SDoWhile(renameIdentMapInStmts(b, renames), renameIdentMapInExpr(c, renames), sp);
+			case SForIter(n, it, b, sp):
+				var inner = renames.copy();
+				inner.remove(n);
+				SForIter(n, renameIdentMapInExpr(it, renames), renameIdentMapInStmts(b, inner), sp);
+			case SForRange(n, st, en, inc, b, sp):
+				var inner = renames.copy();
+				inner.remove(n);
+				SForRange(n, renameIdentMapInExpr(st, renames), renameIdentMapInExpr(en, renames), inc, renameIdentMapInStmts(b, inner), sp);
+			case SSwitch(subj, arms, def, sp):
+				var nArms = [for (a in arms) {
+					pattern: a.pattern,
+					guard: a.guard != null ? renameIdentMapInExpr(a.guard, renames) : null,
+					body: renameIdentMapInStmts(a.body, renames)
+				}];
+				SSwitch(renameIdentMapInExpr(subj, renames), nArms, def != null ? renameIdentMapInStmts(def, renames) : null, sp);
+			case STryCatch(tb, en, et, cb, fb, sp):
+				var cScope = renames.copy();
+				if (en != null) cScope.remove(en);
+				STryCatch(
+					renameIdentMapInStmts(tb, renames),
+					en,
+					et,
+					renameIdentMapInStmts(cb, cScope),
+					fb != null ? renameIdentMapInStmts(fb, renames) : null,
+					sp
+				);
+			case SExt(ext):
+				switch (ext) {
+					case TSConstDestruct(names, init):
+						SExt(TSConstDestruct(names, renameIdentMapInExpr(init, renames)));
+					case TSTaggedUnionSwitch(subj, tagField, cases, def):
+						var nCases = [for (c in cases) {tag: c.tag, body: renameIdentMapInStmts(c.body, renames)}];
+						SExt(TSTaggedUnionSwitch(
+							renameIdentMapInExpr(subj, renames),
+							tagField,
+							nCases,
+							def != null ? renameIdentMapInStmts(def, renames) : null
+						));
+					case TSForOf(n, it, b):
+						var inner = renames.copy();
+						inner.remove(n);
+						SExt(TSForOf(n, renameIdentMapInExpr(it, renames), renameIdentMapInStmts(b, inner)));
+					case TSStringBufReturnThread(varNames, callExpr):
+						SExt(TSStringBufReturnThread(varNames, renameIdentMapInExpr(callExpr, renames)));
+					case TSLabeledLoop(label, loop):
+						SExt(TSLabeledLoop(label, renameIdentMapInStmt(loop, renames)));
+					case TSLabeledBreak(_):
+						stmt;
+				}
+			case _: stmt;
+		};
+	}
+
+	static function renameIdentMapInStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		renames:haxe.ds.StringMap<String>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (!renames.keys().hasNext()) return stmts;
+		var scope = renames.copy();
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		for (st in stmts) {
+			out.push(renameIdentMapInStmt(st, scope));
+			switch (st) {
+				case SLocal(n, _, _, _, _):
+					scope.remove(n);
+				case SExt(TSConstDestruct(names, _)):
+					for (dn in names) scope.remove(dn);
+				case _:
+			}
 		}
 		return out;
 	}

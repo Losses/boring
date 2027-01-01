@@ -1374,8 +1374,6 @@ class RustCloneElidePass {
 					if (!f.isStatic) {
 						fieldTypes.set(key + "." + f.name, f.ty);
 						fieldTypes.set(key + "." + RustImports.toSnakeCase(f.name), f.ty);
-						fieldTypes.set(sdecl.name + "." + f.name, f.ty);
-						fieldTypes.set(sdecl.name + "." + RustImports.toSnakeCase(f.name), f.ty);
 					}
 				}
 			case DEnum(edecl):
@@ -1406,8 +1404,6 @@ class RustCloneElidePass {
 					if (!f.isStatic) {
 						fieldTypes.set(key + "." + f.name, f.ty);
 						fieldTypes.set(key + "." + RustImports.toSnakeCase(f.name), f.ty);
-						fieldTypes.set(sdecl.name + "." + f.name, f.ty);
-						fieldTypes.set(sdecl.name + "." + RustImports.toSnakeCase(f.name), f.ty);
 					}
 				}
 			case _:
@@ -1482,6 +1478,8 @@ class RustCloneElidePass {
 		};
 	}
 
+	static var currentCopyMod:String = "";
+
 	static function applyCopyDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
 		modName:String,
@@ -1491,7 +1489,11 @@ class RustCloneElidePass {
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var refNames = new Map<String, Bool>();
 		for (k in lazyLockNames.keys()) refNames.set(k, true);
-		return applyCopyDeclInner(decl, modName, copySet, fieldTypes, refNames);
+		var prevMod = currentCopyMod;
+		currentCopyMod = modName;
+		var out = applyCopyDeclInner(decl, modName, copySet, fieldTypes, refNames);
+		currentCopyMod = prevMod;
+		return out;
 	}
 
 	static function applyCopyDeclInner(
@@ -1713,11 +1715,12 @@ class RustCloneElidePass {
 		};
 	}
 
-	static function structNameOfTy(ty:Null<TType<RustTyExt>>):Null<String> {
+	static function structNameOfTy(ty:Null<TType<RustTyExt>>, curMod:String):Null<String> {
 		if (ty == null) return null;
 		return switch (ty) {
-			case TTyNamed(_, localName, []): localName;
-			case TTyExt(RTRef(_, _, inner)): structNameOfTy(inner);
+			case TTyNamed(mod, localName, []):
+				copyTypeKey(null, (mod != null && mod != "") ? mod : curMod, localName);
+			case TTyExt(RTRef(_, _, inner)): structNameOfTy(inner, curMod);
 			case _: null;
 		};
 	}
@@ -1751,7 +1754,7 @@ class RustCloneElidePass {
 				localTypes.exists(name) ? localTypes.get(name) : e.ty;
 			case EField(recv, fname):
 				var rTy = resolveExprTy(recv, fieldTypes, localTypes);
-				var rs = structNameOfTy(rTy);
+				var rs = structNameOfTy(rTy, currentCopyMod);
 				if (rs != null) {
 					var fTy = lookupFieldTy(fieldTypes, rs, fname);
 					if (fTy != null) return fTy;

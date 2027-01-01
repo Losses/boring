@@ -1722,7 +1722,8 @@ class TsCompiler {
 				}
 			}
 		};
-		for (decl in file.decls) {
+		var scanDecl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>->Void = null;
+		scanDecl = function(decl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>):Void {
 			switch (decl) {
 				case DClass(cls):
 					if (cls.superType != null) scanType(cls.superType);
@@ -1780,8 +1781,23 @@ class TsCompiler {
 						scanStmts(h.body);
 					}
 					for (c in cases) scanStmts(c.body);
+				case DExt(ext):
+					switch (ext) {
+						case TDExportModifier(_, inner):
+							scanDecl(inner);
+						case TDTypeAliasExport(_, _, target):
+							scanType(target);
+						case TDTaggedUnionDecl(_, _, variants) | TDGenericEnumCompanion(_, _, variants):
+							for (v in variants) {
+								for (f in v.fields) scanType(f.ty);
+							}
+						case TDRuntimeHelperDecl(_, _) | TDExternBinding(_, _, _):
+					}
 				case _:
 			}
+		};
+		for (decl in file.decls) {
+			scanDecl(decl);
 		}
 		var out = new Array<String>();
 		for (name in wanted) {

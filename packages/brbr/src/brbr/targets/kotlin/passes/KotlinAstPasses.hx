@@ -1612,10 +1612,13 @@ class KotlinAstPasses {
 							widenedFloatVars.set(name, resolvedW);
 							CoreAst.floatType(resolvedW, FRValue);
 						case TTyNullable(_):
+							widenedFloatVars.remove(name);
 							ty;
 						case _ if (ty != null && nextInit != null && isNullableCondExpr(nextInit)):
+							widenedFloatVars.remove(name);
 							TTyNullable(ty);
 						case _:
+							widenedFloatVars.remove(name);
 							ty;
 					};
 					if (nextInit != null && isNullableCondExpr(nextInit)) {
