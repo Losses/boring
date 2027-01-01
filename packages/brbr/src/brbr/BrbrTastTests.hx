@@ -925,8 +925,12 @@ class BrbrTastTests {
 	}
 
 	static function testConstantFoldPass():Void {
-		assert(ConstantFoldPass.outOfRangeLiteral("1.0e-45", true) == FRLeastNonzero, "ConstantFold f32 1.0e-45 -> FRLeastNonzero");
-		assert(ConstantFoldPass.outOfRangeLiteral("1.401298464324817e-45", true) == FRLeastNonzero, "ConstantFold f32 minSubnormal -> FRLeastNonzero");
+		var sub1 = ConstantFoldPass.outOfRangeLiteral("1.0e-45", true);
+		assert(sub1 != null && ConstantFoldPass.foldedRealTag(sub1) == "least_nonzero", "ConstantFold f32 1.0e-45 -> FRLeastNonzero(false)");
+		var sub2 = ConstantFoldPass.outOfRangeLiteral("1.401298464324817e-45", true);
+		assert(sub2 != null && ConstantFoldPass.foldedRealTag(sub2) == "least_nonzero", "ConstantFold f32 minSubnormal -> FRLeastNonzero(false)");
+		var negSub = ConstantFoldPass.outOfRangeLiteral("-1.401298464324817e-45", true);
+		assert(negSub != null && ConstantFoldPass.foldedRealTag(negSub) == "neg_least_nonzero", "ConstantFold f32 -minSubnormal -> FRLeastNonzero(true)");
 		assert(ConstantFoldPass.outOfRangeLiteral("7.006492321624085e-46", true) != null && ConstantFoldPass.foldedRealTag(ConstantFoldPass.outOfRangeLiteral("7.006492321624085e-46", true)) == "pos_zero", "ConstantFold f32 halfMinSubnormal tie-to-even -> +0");
 		assert(ConstantFoldPass.outOfRangeLiteral("-7.0e-46", true) != null && ConstantFoldPass.foldedRealTag(ConstantFoldPass.outOfRangeLiteral("-7.0e-46", true)) == "neg_zero", "ConstantFold f32 -7.0e-46 -> -0");
 		assert(ConstantFoldPass.outOfRangeLiteral("1.5e-45", true) == null, "ConstantFold f32 1.5e-45 in range -> null");

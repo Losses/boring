@@ -244,7 +244,14 @@ class DartLowerExpr {
 			case BOMod:
 				(isIntIrType(lhsTy) && isIntIrType(rhsTy)) || isBeepF32Type(resultTy);
 			case BOShl | BOShr:
-				isInt32Signed(resultTy) || isNullableIrType(lhsTy) || isNullableIrType(rhsTy);
+				isInt32Signed(resultTy)
+					|| isUInt32Type(resultTy)
+					|| isInt64Type(resultTy)
+					|| isInt32Signed(lhsTy)
+					|| isUInt32Type(lhsTy)
+					|| isInt64Type(lhsTy)
+					|| isNullableIrType(lhsTy)
+					|| isNullableIrType(rhsTy);
 			case BOUShr:
 				true;
 			case BOAdd:
@@ -409,17 +416,24 @@ class DartLowerExpr {
 				CoreAst.mkExpr(EBinary(mapBinOp(op), lExpr, rExpr), dTy, span);
 			case BOShl:
 				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var rBit = maskShiftCount(isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr, ty, lhsTy, rExpr.span);
 				var raw = CoreAst.mkExpr(EBinary(TBShl, lBit, rBit), dTy, span);
-				isInt32Signed(ty) ? wrapToSigned32(raw, span) : raw;
+				if (isInt32Signed(ty)) {
+					wrapToSigned32(raw, span);
+				} else if (isUInt32Type(ty)) {
+					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.uint32Type(), span);
+					CoreAst.mkExpr(EBinary(TBBitAnd, raw, mask), dTy, span);
+				} else {
+					raw;
+				}
 			case BOShr:
 				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var rBit = maskShiftCount(isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr, ty, lhsTy, rExpr.span);
 				var lhsShr = isInt32Signed(ty) ? wrapToSigned32(lBit, lExpr.span) : lBit;
 				CoreAst.mkExpr(EBinary(TBShr, lhsShr, rBit), dTy, span);
 			case BOUShr:
 				var lBit = isNullableIrType(lhsTy) ? wrapNullAssertIfNeeded(lExpr, lExpr.span) : lExpr;
-				var rBit = isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr;
+				var rBit = maskShiftCount(isNullableIrType(rhsTy) ? wrapNullAssertIfNeeded(rExpr, rExpr.span) : rExpr, ty, lhsTy, rExpr.span);
 				if (isInt32Signed(ty)) {
 					var mask = CoreAst.mkExpr(ELit(TLInt("4294967295", 64, true)), CoreAst.int32Type(), lExpr.span);
 					var masked = CoreAst.mkExpr(EBinary(TBBitAnd, lBit, mask), dTy, lExpr.span);
@@ -501,6 +515,38 @@ class DartLowerExpr {
 			expr.ty,
 			span
 		);
+	}
+
+	static function isInt64Type(ty:Null<IrType>):Bool {
+		if (!isIntIrType(ty)) {
+			return false;
+		}
+		return intSpecForType(ty).bits == 64;
+	}
+
+	static function maskShiftCount(
+		rExpr:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		resultTy:IrType,
+		lhsTy:IrType,
+		span:IrSpan
+	):TExpr<DartStmtExt, DartExprExt, DartTyExt> {
+		var maskVal = if (isInt32Signed(resultTy) || isUInt32Type(resultTy) || isInt32Signed(lhsTy) || isUInt32Type(lhsTy)) {
+			31;
+		} else if (isInt64Type(resultTy) || isInt64Type(lhsTy)) {
+			63;
+		} else {
+			return rExpr;
+		};
+		switch (rExpr.kind) {
+			case ELit(TLInt(raw, _, _)):
+				var parsed = Std.parseInt(raw);
+				if (parsed != null && parsed >= 0 && parsed <= maskVal) {
+					return rExpr;
+				}
+			case _:
+		}
+		var maskLit = CoreAst.mkExpr(ELit(TLInt(Std.string(maskVal), 32, true)), CoreAst.int32Type(), span);
+		return CoreAst.mkExpr(EBinary(TBBitAnd, rExpr, maskLit), rExpr.ty, span);
 	}
 
 	public static function lowerCast(

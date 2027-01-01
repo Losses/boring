@@ -348,7 +348,10 @@ class BrbrPassesTests {
 		assert(ConstantFoldPass.floatDivision(one, one) == null, "ConstantFoldPass non-zero divisor stays unfolded");
 		assert(ConstantFoldPass.outOfRangeLiteral("1e40", true) == FRPosInfinity, "ConstantFoldPass f32 overflow -> +inf");
 		assert(ConstantFoldPass.outOfRangeLiteral("-1e-50", true) != null, "ConstantFoldPass f32 underflow -> neg zero");
-		assert(ConstantFoldPass.outOfRangeLiteral("1.401298464324817e-45", true) == FRLeastNonzero, "ConstantFoldPass f32 min subnormal");
+		var posSub = ConstantFoldPass.outOfRangeLiteral("1.401298464324817e-45", true);
+		assert(posSub != null && ConstantFoldPass.foldedRealTag(posSub) == "least_nonzero", "ConstantFoldPass f32 min subnormal");
+		var negSub = ConstantFoldPass.outOfRangeLiteral("-1.401298464324817e-45", true);
+		assert(negSub != null && ConstantFoldPass.foldedRealTag(negSub) == "neg_least_nonzero", "ConstantFoldPass f32 neg min subnormal");
 
 		var divExpr = mkExpr(EBinOp(BODiv, one, zero), TFloat(FRValue));
 		var res = ConstantFoldPass.foldExprWithCount(divExpr, true);
@@ -1986,5 +1989,121 @@ class BrbrPassesTests {
 		};
 		assert(ifWrapped, "TailReturnNormPass wraps both EIf branches in tail value position");
 		assert(tryWrapped, "TailReturnNormPass wraps ETry try and catch bodies in tail value position");
+
+		// 8. TailReturnNormPass: traverses EObjectDecl/EArrayDecl/EBinOp etc. to wrap nested EFunction closures
+		var nestedFn = mkExpr(EFunction({
+			args: [],
+			retTy: TInt(32),
+			body: mkExpr(EBlock([mkExpr(EConst(ICInt(42)), TInt(32))]), TInt(32)),
+			span: span(1),
+			resultEscape: REValueResult
+		}), TFn([], TInt(32)));
+		var objWithFn = mkExpr(EObjectDecl(0, [{name: "cb", expr: nestedFn, span: span(1)}]), objTy);
+		var arrWithFn = mkExpr(EArrayDecl([
+			mkExpr(EFunction({
+				args: [],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([mkExpr(EConst(ICInt(7)), TInt(32))]), TInt(32)),
+				span: span(1),
+				resultEscape: REValueResult
+			}), TFn([], TInt(32)))
+		]), TClass("Array", [TFn([], TInt(32))]));
+		var nestedCls:IrClassDecl = {
+			typeId: 13, fullName: "m.TrNested", pack: ["m"], name: "TrNested", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "holder", meta: [], isStatic: true, isPublic: true, isOverride: false,
+					isInline: false, isFinal: false, isExtern: false, ty: TFn([], TVoid),
+					kind: IFKMethod({
+						args: [], retTy: TVoid,
+						body: mkExpr(EBlock([objWithFn, arrWithFn]), TVoid),
+						span: span(1), resultEscape: REValueResult
+					}),
+					init: null, declOrder: 0, span: span(1)
+				}
+			],
+			declOrder: 0, span: span(1)
+		};
+		brbr.passes.TailReturnNormPass.run(new IrView(mkProgramWithClass(nestedCls)), pipeCtx);
+		var nestedWrappedOk = switch (nestedCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([o, a]):
+						var oOk = switch (o.kind) {
+							case EObjectDecl(_, [f]):
+								switch (f.expr.kind) {
+									case EFunction(inner):
+										switch (inner.body.kind) {
+											case EBlock([r]): r.kind.match(EReturn(_));
+											case _: false;
+										}
+									case _: false;
+								}
+							case _: false;
+						};
+						var aOk = switch (a.kind) {
+							case EArrayDecl([el]):
+								switch (el.kind) {
+									case EFunction(inner):
+										switch (inner.body.kind) {
+											case EBlock([r]): r.kind.match(EReturn(_));
+											case _: false;
+										}
+									case _: false;
+								}
+							case _: false;
+						};
+						oOk && aOk;
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(nestedWrappedOk, "TailReturnNormPass wraps nested EFunction inside EObjectDecl and EArrayDecl");
+
+		// 9. PipelineExpandPass: non-array expectedRetTy does not override mapWithIndex result type,
+		// and EFunction recursion passes the closure's own retTy.
+		var arrIntTy = TClass("Array", [TInt(32)]);
+		var pVar = mkVar(50, "x", TInt(32), false);
+		var iVar = mkVar(51, "i", TInt(32), false);
+		var emptySymtab = new IrView(mkProgramWithClass(nestedCls)).symtab;
+		var cbFnTy = TFn([{name: "x", ty: TInt(32), isOptional: false}, {name: "i", ty: TInt(32), isOptional: false}], TInt(32));
+		var mapWithIndexCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(EArrayDecl([mkExpr(EConst(ICInt(1)), TInt(32))]), arrIntTy), "mapWithIndex", false), TFn([{name: "fn", ty: cbFnTy, isOptional: false}], arrIntTy)),
+			[mkExpr(EFunction({
+				args: [pVar, iVar],
+				retTy: TInt(32),
+				body: mkExpr(EBlock([mkExpr(EReturn(mkExpr(ELocal(pVar), TInt(32))), TVoid)]), TInt(32)),
+				span: span(1),
+				resultEscape: REValueResult
+			}), cbFnTy)]
+		), arrIntTy);
+		var retDynamic = mkExpr(EReturn(mapWithIndexCall), TVoid);
+		var pPass = new PipelineExpandPass(100);
+		var nonArrRes = pPass.expandExpr(retDynamic, emptySymtab, objTy);
+		var keptArrTy = switch (nonArrRes.kind) {
+			case EReturn(inner) if (inner != null):
+				ExprNorm.arrayElementType(inner.ty, emptySymtab) != null;
+			case _: false;
+		};
+		assert(keptArrTy, "PipelineExpandPass keeps array type when expectedRetTy is non-array");
+
+		var outerFn = mkExpr(EFunction({
+			args: [],
+			retTy: arrIntTy,
+			body: mkExpr(EBlock([mkExpr(EReturn(mapWithIndexCall), TVoid)]), TVoid),
+			span: span(1),
+			resultEscape: REValueResult
+		}), TFn([], arrIntTy));
+		var fnPass = new PipelineExpandPass(200);
+		var expandedOuter = fnPass.expandExpr(outerFn, emptySymtab, objTy);
+		assert(fnPass.expandedCount == 1, "PipelineExpandPass recurses into EFunction body with fn.retTy");
+		var outerFnPreserved = switch (expandedOuter.kind) {
+			case EFunction(fn): fn.retTy.match(TClass("Array", _));
+			case _: false;
+		};
+		assert(outerFnPreserved, "PipelineExpandPass preserves EFunction metadata when rebuilding");
 	}
 }

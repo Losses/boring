@@ -69,36 +69,61 @@ class RustPrinterStmt {
 		}
 	}
 
-	static function stmtsHaveNonLocalControlFlow(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
-		for (s in stmts) {
-			if (stmtHasNonLocalControlFlow(s)) return true;
-		}
-		return false;
+	static function emptyTryCfFlags():{hasBreak:Bool, hasContinue:Bool, hasReturn:Bool} {
+		return {hasBreak: false, hasContinue: false, hasReturn: false};
 	}
 
-	static function stmtHasNonLocalControlFlow(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
-		return switch (stmt) {
-			case SReturn(_, _) | SBreak(_) | SContinue(_): true;
-			case SBlock(stmts, _): stmtsHaveNonLocalControlFlow(stmts);
-			case SIf(_, thenB, elseB, _):
-				stmtsHaveNonLocalControlFlow(thenB) || (elseB != null && stmtsHaveNonLocalControlFlow(elseB));
-			case SSwitch(_, arms, def, _):
-				var hit = false;
-				for (a in arms) {
-					if (stmtsHaveNonLocalControlFlow(a.body)) { hit = true; break; }
-				}
-				hit || (def != null && stmtsHaveNonLocalControlFlow(def));
-			case STryCatch(tryB, _, _, catchB, finallyB, _):
-				stmtsHaveNonLocalControlFlow(tryB) || stmtsHaveNonLocalControlFlow(catchB) || (finallyB != null && stmtsHaveNonLocalControlFlow(finallyB));
-			case SExt(RSLetElse(_, _, elseB)):
-				stmtsHaveNonLocalControlFlow(elseB);
-			case SWhile(_, _, _) | SDoWhile(_, _, _) | SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _):
-				false;
-			case _: false;
+	static function mergeTryCfFlags(
+		a:{hasBreak:Bool, hasContinue:Bool, hasReturn:Bool},
+		b:{hasBreak:Bool, hasContinue:Bool, hasReturn:Bool}
+	):{hasBreak:Bool, hasContinue:Bool, hasReturn:Bool} {
+		return {
+			hasBreak: a.hasBreak || b.hasBreak,
+			hasContinue: a.hasContinue || b.hasContinue,
+			hasReturn: a.hasReturn || b.hasReturn
 		};
 	}
 
-	static function printTryBodyWithCf(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	static function stmtsHaveNonLocalControlFlow(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):{hasBreak:Bool, hasContinue:Bool, hasReturn:Bool} {
+		var res = emptyTryCfFlags();
+		for (s in stmts) {
+			res = mergeTryCfFlags(res, stmtHasNonLocalControlFlow(s));
+		}
+		return res;
+	}
+
+	static function stmtHasNonLocalControlFlow(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):{hasBreak:Bool, hasContinue:Bool, hasReturn:Bool} {
+		return switch (stmt) {
+			case SReturn(_, _): {hasBreak: false, hasContinue: false, hasReturn: true};
+			case SBreak(_): {hasBreak: true, hasContinue: false, hasReturn: false};
+			case SContinue(_): {hasBreak: false, hasContinue: true, hasReturn: false};
+			case SBlock(stmts, _): stmtsHaveNonLocalControlFlow(stmts);
+			case SIf(_, thenB, elseB, _):
+				var res = stmtsHaveNonLocalControlFlow(thenB);
+				if (elseB != null) res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(elseB));
+				res;
+			case SSwitch(_, arms, def, _):
+				var res = emptyTryCfFlags();
+				for (a in arms) {
+					res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(a.body));
+				}
+				if (def != null) res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(def));
+				res;
+			case STryCatch(tryB, _, _, catchB, finallyB, _):
+				var res = stmtsHaveNonLocalControlFlow(tryB);
+				res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(catchB));
+				if (finallyB != null) res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(finallyB));
+				res;
+			case SExt(RSLetElse(_, _, elseB)):
+				stmtsHaveNonLocalControlFlow(elseB);
+			case SWhile(_, body, _) | SDoWhile(body, _, _) | SForIter(_, _, body, _) | SForRange(_, _, _, _, body, _) | SExt(RSLoop(body)):
+				var inner = stmtsHaveNonLocalControlFlow(body);
+				{hasBreak: false, hasContinue: false, hasReturn: inner.hasReturn};
+			case _: emptyTryCfFlags();
+		};
+	}
+
+	static function printTryBodyWithCf(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, inLoop:Bool = false):Void {
 		for (s in stmts) {
 			switch (s) {
 				case SReturn(val, _):
@@ -107,26 +132,120 @@ class RustPrinterStmt {
 					} else {
 						w.writeln("return __TryCf::Return(());");
 					}
-				case SBreak(_):
+				case SBreak(_) if (!inLoop):
 					w.writeln("return __TryCf::Break;");
-				case SContinue(_):
+				case SContinue(_) if (!inLoop):
 					w.writeln("return __TryCf::Continue;");
 				case SIf(cond, thenB, elseB, _):
 					w.writeln("if " + RustPrinterExpr.printRootExpr(ctx, cond) + " {");
 					w.indent();
-					printTryBodyWithCf(ctx, w, thenB);
+					printTryBodyWithCf(ctx, w, thenB, inLoop);
 					w.dedent();
 					if (elseB != null) {
 						w.writeln("} else {");
 						w.indent();
-						printTryBodyWithCf(ctx, w, elseB);
+						printTryBodyWithCf(ctx, w, elseB, inLoop);
 						w.dedent();
 					}
 					w.writeln("}");
 				case SBlock(inner, _):
 					w.writeln("{");
 					w.indent();
-					printTryBodyWithCf(ctx, w, inner);
+					printTryBodyWithCf(ctx, w, inner, inLoop);
+					w.dedent();
+					w.writeln("}");
+				case SSwitch(subj, arms, defArm, _):
+					w.writeln("match " + RustPrinterExpr.printCondExpr(ctx, subj) + " {");
+					w.indent();
+					for (a in arms) {
+						var patStr = RustPrinterExpr.printPattern(ctx, a.pattern);
+						var guardStr = a.guard != null ? " if " + RustPrinterExpr.printCondExpr(ctx, a.guard) : "";
+						w.writeln(patStr + guardStr + " => {");
+						w.indent();
+						printTryBodyWithCf(ctx, w, a.body, inLoop);
+						w.dedent();
+						w.writeln("}");
+					}
+					if (defArm != null) {
+						w.writeln("_ => {");
+						w.indent();
+						printTryBodyWithCf(ctx, w, defArm, inLoop);
+						w.dedent();
+						w.writeln("}");
+					}
+					w.dedent();
+					w.writeln("}");
+				case SExt(RSLetElse(pattern, init, elseBody)):
+					var patToPrint = pattern;
+					var initIsRef = (init.ty != null && switch (init.ty) {
+						case TTyExt(RTRef(_, _, TTyNullable(_))): true;
+						case _: false;
+					}) || switch (init.kind) {
+						case EIdent(id): ctx.borrowedMutParams.exists(id) || ctx.borrowedImmutParams.exists(id);
+						case _: false;
+					};
+					if (initIsRef) {
+						switch (pattern) {
+							case PEnum(en, vn, [PBind(b, true)]):
+								patToPrint = PEnum(en, vn, [PBind(b, false)]);
+							case _:
+						}
+					}
+					w.writeln("let " + RustPrinterExpr.printPattern(ctx, patToPrint) + " = " + RustPrinterExpr.printRootExpr(ctx, init) + " else {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, elseBody, inLoop);
+					w.dedent();
+					w.writeln("};");
+				case STryCatch(innerTry, errName, catchType, catchBody, finallyBody, _):
+					var errTyStr = catchType == null ? "_" : RustPrinterType.printType(catchType);
+					w.writeln("match (|| -> Result<_, " + errTyStr + "> {");
+					w.indent();
+					printStmts(ctx, w, innerTry);
+					w.writeln("Ok(())");
+					w.dedent();
+					w.writeln("})() {");
+					w.indent();
+					w.writeln("Ok(_) => {}");
+					w.writeln("Err(" + errName + ") => {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, catchBody, inLoop);
+					w.dedent();
+					w.writeln("}");
+					w.dedent();
+					w.writeln("}");
+					if (finallyBody != null && finallyBody.length > 0) {
+						printTryBodyWithCf(ctx, w, finallyBody, inLoop);
+					}
+				case SWhile(cond, body, _) if (stmtsHaveNonLocalControlFlow(body).hasReturn):
+					w.writeln("while " + RustPrinterExpr.printCondExpr(ctx, cond) + " {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, body, true);
+					w.dedent();
+					w.writeln("}");
+				case SDoWhile(body, cond, _) if (stmtsHaveNonLocalControlFlow(body).hasReturn):
+					w.writeln("loop {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, body, true);
+					w.writeln("if !(" + RustPrinterExpr.printCondExpr(ctx, cond) + ") { break; }");
+					w.dedent();
+					w.writeln("}");
+				case SForIter(itemName, iter, body, _) if (stmtsHaveNonLocalControlFlow(body).hasReturn):
+					w.writeln("for " + itemName + " in " + RustPrinterExpr.printRootExpr(ctx, iter) + " {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, body, true);
+					w.dedent();
+					w.writeln("}");
+				case SForRange(itemName, start, end, inclusive, body, _) if (stmtsHaveNonLocalControlFlow(body).hasReturn):
+					var rngOp = inclusive ? "..=" : "..";
+					w.writeln("for " + itemName + " in " + RustPrinterExpr.printRootExpr(ctx, start) + rngOp + RustPrinterExpr.printRootExpr(ctx, end) + " {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, body, true);
+					w.dedent();
+					w.writeln("}");
+				case SExt(RSLoop(body)) if (stmtsHaveNonLocalControlFlow(body).hasReturn):
+					w.writeln("loop {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, body, true);
 					w.dedent();
 					w.writeln("}");
 				case _:
@@ -136,22 +255,24 @@ class RustPrinterStmt {
 	}
 
 	static function printTryCatchCall(ctx:RustPrintContext, w:SourceWriter, tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, catches:Array<{errName:String, errTyStr:String, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}>):Void {
-		if (stmtsHaveNonLocalControlFlow(tryBody)) {
+		var cf = stmtsHaveNonLocalControlFlow(tryBody);
+		if (cf.hasBreak || cf.hasContinue || cf.hasReturn) {
 			var retTyStr = ctx.currentFnRetTy != null ? brbr.targets.rust.ast.RustPrinterType.printType(ctx.currentFnRetTy) : "()";
 			w.writeln("{");
 			w.indent();
-			w.writeln("enum __TryCf { Next, Break, Continue, Return(" + retTyStr + ") }");
+			w.writeln("#[allow(dead_code)] enum __TryCf { Next, Break, Continue, Return(" + retTyStr + ") }");
 			w.writeln("match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
 			w.indent();
-			printTryBodyWithCf(ctx, w, tryBody);
+			printTryBodyWithCf(ctx, w, tryBody, false);
 			w.writeln("__TryCf::Next");
 			w.dedent();
 			w.writeln("})) {");
 			w.indent();
 			w.writeln("Ok(__TryCf::Next) => {}");
-			w.writeln("Ok(__TryCf::Break) => break,");
-			w.writeln("Ok(__TryCf::Continue) => continue,");
-			w.writeln("Ok(__TryCf::Return(__ret)) => return __ret,");
+			if (cf.hasBreak) w.writeln("Ok(__TryCf::Break) => break,");
+			if (cf.hasContinue) w.writeln("Ok(__TryCf::Continue) => continue,");
+			if (cf.hasReturn) w.writeln("Ok(__TryCf::Return(__ret)) => return __ret,");
+			if (!cf.hasBreak || !cf.hasContinue || !cf.hasReturn) w.writeln("Ok(_) => {}");
 			w.writeln("Err(__panic_payload) => {");
 			w.indent();
 			printCatchBranches(ctx, w, catches);

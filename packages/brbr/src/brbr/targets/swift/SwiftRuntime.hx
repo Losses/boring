@@ -968,7 +968,12 @@ extension BoringArray where Element: Equatable {
         return -1
     }
     public func lastIndexOf(_ element: Element, _ from: Int32? = nil) -> Int32 {
-        if let i = items.lastIndex(of: element) { return Int32(items.distance(from: items.startIndex, to: i)) }
+        if items.isEmpty { return -1 }
+        let end = from.map { let raw = Int($0); return raw < 0 ? items.count + raw : raw } ?? (items.count - 1)
+        if end < 0 { return -1 }
+        if let i = items[...Swift.min(end, items.count - 1)].lastIndex(of: element) {
+            return Int32(items.distance(from: items.startIndex, to: i))
+        }
         return -1
     }
     public func contains(_ element: Element) -> Bool { return items.contains(element) }

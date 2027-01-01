@@ -124,6 +124,16 @@ class PipelineExpandPass {
 	public function expandExpr(e:IrExpr, symtab:IrSymtab, ?expectedRetTy:IrType):IrExpr {
 		function rewrite(node:IrExpr):IrExpr {
 			switch (node.kind) {
+				case EFunction(fn):
+					return ExprNorm.cloneExpr(node, EFunction({
+						args: fn.args,
+						retTy: fn.retTy,
+						body: fn.body != null ? expandExpr(fn.body, symtab, fn.retTy) : null,
+						resultEscape: fn.resultEscape,
+						flowFrame: fn.flowFrame,
+						deferStack: fn.deferStack,
+						span: fn.span
+					}));
 				case EReturn(retExpr) if (retExpr != null && expectedRetTy != null && !isUnknownOrDynTy(expectedRetTy) && !expectedRetTy.match(TVoid)):
 					var innerRet = ExprNorm.stripWrap(retExpr);
 					switch (innerRet.kind) {
@@ -132,7 +142,7 @@ class PipelineExpandPass {
 								case EField(target, opName, false) if (opName == "mapWithIndex"):
 									var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
 									var mapLambda = extractTwoArgLambda(args[0]);
-									if (elemTy != null && mapLambda != null && mapLambda.body != null) {
+									if (ExprNorm.arrayElementType(expectedRetTy, symtab) != null && elemTy != null && mapLambda != null && mapLambda.body != null) {
 										var body = unwrapDirectTrailingReturn(unwrapSingleReturnBody(mapLambda.body));
 										if (!containsReturn(body)) {
 											expandedCount = expandedCount + 1;

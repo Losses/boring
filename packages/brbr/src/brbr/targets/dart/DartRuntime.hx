@@ -174,8 +174,8 @@ int compareUnitOrder(String a, String b) {
   return a.compareTo(b);
 }
 
-/// Assigns to a growable List index, expanding with null padding when the
-/// index exceeds the current length (matching dynamic array assignment).
+/// Assigns to a non-nullable growable List index, appending when the index
+/// equals the current length and updating in-bounds elements directly.
 void listSetGrowNonNull<T>(List<T> list, int index, T value) {
   if (index == list.length) {
     list.add(value);

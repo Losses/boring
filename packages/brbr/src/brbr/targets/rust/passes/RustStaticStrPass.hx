@@ -389,14 +389,20 @@ class RustStaticStrPass {
 				scanStmtsForCtors(tb);
 				if (eb != null) scanStmtsForCtors(eb);
 			case SWhile(c, b, _): scanExprForCtors(c); scanStmtsForCtors(b);
+			case SDoWhile(b, c, _): scanStmtsForCtors(b); scanExprForCtors(c);
 			case SForIter(_, it, b, _): scanExprForCtors(it); scanStmtsForCtors(b);
 			case SBlock(b, _): scanStmtsForCtors(b);
-			case SSwitch(subj, arms, _, _):
+			case SSwitch(subj, arms, defArm, _):
 				scanExprForCtors(subj);
 				for (a in arms) {
 					if (a.guard != null) scanExprForCtors(a.guard);
 					scanStmtsForCtors(a.body);
 				}
+				if (defArm != null) scanStmtsForCtors(defArm);
+			case STryCatch(tb, _, _, cb, fb, _):
+				scanStmtsForCtors(tb);
+				scanStmtsForCtors(cb);
+				if (fb != null) scanStmtsForCtors(fb);
 			case SExt(RSLetElse(_, init, eb)): scanExprForCtors(init); scanStmtsForCtors(eb);
 			case SExt(RSMatchArmBlock(_, g, b)): if (g != null) scanExprForCtors(g); scanStmtsForCtors(b);
 			case SExt(RSMutAssign(t, v)): scanExprForCtors(t); scanExprForCtors(v);
@@ -445,6 +451,9 @@ class RustStaticStrPass {
 			case ECast(inner, _, _): scanExprForCtors(inner);
 			case EBlockExpr(stmts, tail): scanStmtsForCtors(stmts); if (tail != null) scanExprForCtors(tail);
 			case ELambda(_, _, TLBBlock(b)): scanStmtsForCtors(b);
+			case ELambda(_, _, TLBExpr(bodyExpr)): scanExprForCtors(bodyExpr);
+			case ECond(c, t, el): scanExprForCtors(c); scanExprForCtors(t); scanExprForCtors(el);
+			case ERecordLit(_, fields): for (f in fields) scanExprForCtors(f.value);
 			case ETupleLit(es) | EArrayLit(es): for (x in es) scanExprForCtors(x);
 			case EExt(RERef(_, inner) | REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
 				scanExprForCtors(inner);
@@ -487,6 +496,15 @@ class RustStaticStrPass {
 				if (sName == null) return null;
 				var key = fieldKey(sName, fName);
 				activeFields.exists(key) ? activeFields.get(key) : null;
+			case _: null;
+		};
+	}
+
+	function staticReadKind(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, strCands:Map<String, Bool>):Null<FieldStrKind> {
+		var sf = isStaticFieldRead(e);
+		if (sf != null) return sf.kind;
+		return switch (e.kind) {
+			case EIdent(id) | EExt(REClone({kind: EIdent(id)})) | EExt(RERef(false, {kind: EIdent(id)})) if (strCands.exists(id)): FSKPlain;
 			case _: null;
 		};
 	}
@@ -624,6 +642,13 @@ class RustStaticStrPass {
 				case SWhile(c, b, _):
 					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
 					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				case SDoWhile(b, c, _):
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+				case STryCatch(tb, _, _, cb, fb, _):
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(cb, curStruct, inCtor, toRemove);
+					if (fb != null) checkStmtsForFieldDisqual(fb, curStruct, inCtor, toRemove);
 				case SForIter(_, it, b, _):
 					checkExprForFieldDisqual(it, curStruct, inCtor, false, toRemove);
 					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
@@ -819,6 +844,14 @@ class RustStaticStrPass {
 				checkExprForFieldDisqual(r, curStruct, inCtor, false, toRemove);
 			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)) | ELambda(_, _, TLBBlock(b)):
 				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+			case ELambda(_, _, TLBExpr(bodyExpr)):
+				checkExprForFieldDisqual(bodyExpr, curStruct, inCtor, false, toRemove);
+			case ECond(c, t, el):
+				checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove);
+			case ERecordLit(_, fields):
+				for (f in fields) checkExprForFieldDisqual(f.value, curStruct, inCtor, true, toRemove);
 			case EExt(REUnsafe(b) | REBlockUnit(b)):
 				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
 			case _:
@@ -1006,7 +1039,21 @@ class RustStaticStrPass {
 		collectLocalCandidates(body, localStrCands, localVecCands);
 		// Disqualify locals that receive dynamic values or escape to owned String/Vec<String> sinks.
 		if (localStrCands.keys().hasNext() || localVecCands.keys().hasNext()) {
-			disqualifyLocalsInStmts(body, localStrCands, localVecCands);
+			var maxIters = 0;
+			for (_ in localStrCands.keys()) maxIters++;
+			for (_ in localVecCands.keys()) maxIters++;
+			var iter = 0;
+			while (iter <= maxIters) {
+				var before = 0;
+				for (_ in localStrCands.keys()) before++;
+				for (_ in localVecCands.keys()) before++;
+				disqualifyLocalsInStmts(body, localStrCands, localVecCands);
+				var after = 0;
+				for (_ in localStrCands.keys()) after++;
+				for (_ in localVecCands.keys()) after++;
+				if (after == before || after == 0) break;
+				iter++;
+			}
 		}
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (st in body) {
@@ -1058,8 +1105,12 @@ class RustStaticStrPass {
 				case SIf(_, tb, eb, _):
 					scanLocalDecls(tb, strCands, vecCands, seenStr, seenVec);
 					if (eb != null) scanLocalDecls(eb, strCands, vecCands, seenStr, seenVec);
-				case SWhile(_, b, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForIter(_, _, b, _) | SForRange(_, _, _, _, b, _) | SBlock(b, _):
 					scanLocalDecls(b, strCands, vecCands, seenStr, seenVec);
+				case STryCatch(tb, _, _, cb, fb, _):
+					scanLocalDecls(tb, strCands, vecCands, seenStr, seenVec);
+					scanLocalDecls(cb, strCands, vecCands, seenStr, seenVec);
+					if (fb != null) scanLocalDecls(fb, strCands, vecCands, seenStr, seenVec);
 				case SSwitch(_, arms, defArm, _):
 					for (a in arms) scanLocalDecls(a.body, strCands, vecCands, seenStr, seenVec);
 					if (defArm != null) scanLocalDecls(defArm, strCands, vecCands, seenStr, seenVec);
@@ -1131,6 +1182,13 @@ class RustStaticStrPass {
 				case SWhile(c, b, _):
 					disqualifyLocalsInExpr(c, strCands, vecCands, false);
 					disqualifyLocalsInStmts(b, strCands, vecCands);
+				case SDoWhile(b, c, _):
+					disqualifyLocalsInStmts(b, strCands, vecCands);
+					disqualifyLocalsInExpr(c, strCands, vecCands, false);
+				case STryCatch(tb, _, _, cb, fb, _):
+					disqualifyLocalsInStmts(tb, strCands, vecCands);
+					disqualifyLocalsInStmts(cb, strCands, vecCands);
+					if (fb != null) disqualifyLocalsInStmts(fb, strCands, vecCands);
 				case SForIter(_, it, b, _):
 					disqualifyLocalsInExpr(it, strCands, vecCands, false);
 					disqualifyLocalsInStmts(b, strCands, vecCands);
@@ -1287,6 +1345,14 @@ class RustStaticStrPass {
 				if (tail != null) disqualifyLocalsInExpr(tail, strCands, vecCands, inOwnedSink);
 			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)) | ELambda(_, _, TLBBlock(b)):
 				disqualifyLocalsInStmts(b, strCands, vecCands);
+			case ELambda(_, _, TLBExpr(bodyExpr)):
+				disqualifyLocalsInExpr(bodyExpr, strCands, vecCands, false);
+			case ECond(c, t, el):
+				disqualifyLocalsInExpr(c, strCands, vecCands, false);
+				disqualifyLocalsInExpr(t, strCands, vecCands, inOwnedSink);
+				disqualifyLocalsInExpr(el, strCands, vecCands, inOwnedSink);
+			case ERecordLit(_, fields):
+				for (f in fields) disqualifyLocalsInExpr(f.value, strCands, vecCands, true);
 			case EExt(REUnsafe(b) | REBlockUnit(b)):
 				disqualifyLocalsInStmts(b, strCands, vecCands);
 			case EExt(REStructLit(_, fields, spread)):
@@ -1408,6 +1474,17 @@ class RustStaticStrPass {
 				);
 			case SWhile(c, b, span):
 				SWhile(rewriteExpr(c, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
+			case SDoWhile(b, c, span):
+				SDoWhile([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], rewriteExpr(c, strCands, vecCands, curStruct, inCtor), span);
+			case STryCatch(tb, en, ct, cb, fb, span):
+				STryCatch(
+					[for (s in tb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					en,
+					ct,
+					[for (s in cb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					fb == null ? null : [for (s in fb) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)],
+					span
+				);
 			case SForIter(itemName, it, b, span):
 				SForIter(itemName, rewriteExpr(it, strCands, vecCands, curStruct, inCtor), [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], span);
 			case SForRange(itemName, start, end, inclusive, b, span):
@@ -1527,7 +1604,20 @@ class RustStaticStrPass {
 						EExt(REClone(rewriteExpr(inner, strCands, vecCands, curStruct, inCtor)));
 				}
 			case EBinary(op, l, r):
-				EBinary(op, rewriteExpr(l, strCands, vecCands, curStruct, inCtor), rewriteExpr(r, strCands, vecCands, curStruct, inCtor));
+				var isCmp = (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq);
+				if (isCmp) {
+					var lKind = staticReadKind(l, strCands);
+					var rKind = staticReadKind(r, strCands);
+					var nl = if (rKind == FSKPlain && lKind == null && isStaticPlainStrExpr(l, strCands)) stripToStr(l, strCands)
+						else if (rKind == FSKOption && lKind == null && isStaticOptStrExpr(l, strCands)) stripToOptStr(l, strCands)
+						else rewriteExpr(l, strCands, vecCands, curStruct, inCtor);
+					var nr = if (lKind == FSKPlain && rKind == null && isStaticPlainStrExpr(r, strCands)) stripToStr(r, strCands)
+						else if (lKind == FSKOption && rKind == null && isStaticOptStrExpr(r, strCands)) stripToOptStr(r, strCands)
+						else rewriteExpr(r, strCands, vecCands, curStruct, inCtor);
+					EBinary(op, nl, nr);
+				} else {
+					EBinary(op, rewriteExpr(l, strCands, vecCands, curStruct, inCtor), rewriteExpr(r, strCands, vecCands, curStruct, inCtor));
+				}
 			case EUnary(op, inner):
 				EUnary(op, rewriteExpr(inner, strCands, vecCands, curStruct, inCtor));
 			case EExt(RERef(isMut, inner)):
@@ -1584,6 +1674,12 @@ class RustStaticStrPass {
 				EBlockExpr([for (s in stmts) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)], tail == null ? null : rewriteExpr(tail, strCands, vecCands, curStruct, inCtor));
 			case ELambda(ps, rt, TLBBlock(b)):
 				ELambda(ps, rt, TLBBlock([for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
+			case ELambda(ps, rt, TLBExpr(bodyExpr)):
+				ELambda(ps, rt, TLBExpr(rewriteExpr(bodyExpr, strCands, vecCands, curStruct, inCtor)));
+			case ECond(c, t, el):
+				ECond(rewriteExpr(c, strCands, vecCands, curStruct, inCtor), rewriteExpr(t, strCands, vecCands, curStruct, inCtor), rewriteExpr(el, strCands, vecCands, curStruct, inCtor));
+			case ERecordLit(tn, fields):
+				ERecordLit(tn, [for (f in fields) {name: f.name, value: rewriteExpr(f.value, strCands, vecCands, curStruct, inCtor)}]);
 			case EExt(REMoveClosure(ps, rt, b)):
 				EExt(REMoveClosure(ps, rt, [for (s in b) rewriteStmt(s, strCands, vecCands, curStruct, inCtor)]));
 			case EExt(REBorrowClosure(ps, rt, b)):

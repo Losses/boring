@@ -780,7 +780,16 @@ class DartAstPasses {
 										}
 									}
 									markAssignedTarget(outT, scope);
-									addAssertedNonNullNames(outT, promoted);
+									switch (outT.kind) {
+										case EIdent(tname):
+											if (op == null && isDefinitelyNonNullExpr(outV, promoted, scope)) {
+												addName(promoted, tname);
+											} else {
+												removeName(promoted, tname);
+											}
+										case _:
+											addAssertedNonNullNames(outT, promoted);
+									}
 									addAssertedNonNullNames(outV, promoted);
 									SAssign(outT, op, outV, asp);
 								case _:
@@ -818,7 +827,27 @@ class DartAstPasses {
 					addAssertedNonNullNames(outCond, elsePromoted);
 					addNullGuards(outCond, elsePromoted);
 					var outElse = elseBranch != null ? transformBlock(elseBranch, scope, elsePromoted) : null;
-					if (outElse == null && blockAlwaysExits(outThen)) {
+					var thenExits = blockAlwaysExits(outThen);
+					var elseExits = outElse != null && blockAlwaysExits(outElse);
+					if (!thenExits) {
+						var pi = promoted.length - 1;
+						while (pi >= 0) {
+							if (thenPromoted.indexOf(promoted[pi]) < 0) {
+								promoted.splice(pi, 1);
+							}
+							pi--;
+						}
+					}
+					if (outElse != null && !elseExits) {
+						var pi = promoted.length - 1;
+						while (pi >= 0) {
+							if (elsePromoted.indexOf(promoted[pi]) < 0) {
+								promoted.splice(pi, 1);
+							}
+							pi--;
+						}
+					}
+					if (outElse == null && thenExits) {
 						addNullGuards(outCond, promoted);
 					} else if (outElse == null) {
 						var nullGuarded = new Array<String>();
@@ -831,55 +860,122 @@ class DartAstPasses {
 					}
 					SIf(outCond, outThen, outElse, span);
 				case SWhile(cond, body, span):
+					var assigned = new Array<String>();
+					collectAssignedLocalsInExpr(cond, assigned);
+					collectAssignedLocalsInStmts(body, assigned);
+					for (a in assigned) {
+						removeName(promoted, a);
+					}
 					var outCond = transformExpr(cond, scope, promoted);
 					var bodyPromoted = promoted.copy();
 					addNonNullGuards(outCond, bodyPromoted);
 					addAssertedNonNullNames(outCond, bodyPromoted);
 					var outBody = transformBlock(body, scope, bodyPromoted);
+					var pi = promoted.length - 1;
+					while (pi >= 0) {
+						if (bodyPromoted.indexOf(promoted[pi]) < 0) {
+							promoted.splice(pi, 1);
+						}
+						pi--;
+					}
 					SWhile(outCond, outBody, span);
 				case SDoWhile(body, cond, span):
 					var outBody = transformBlock(body, scope, new Array<String>());
 					var outCond = transformExpr(cond, scope, new Array<String>());
+					promoted.resize(0);
 					SDoWhile(outBody, outCond, span);
 				case SForIter(itemName, iter, body, span):
 					var outIter = transformExpr(iter, scope, promoted);
+					var assigned = new Array<String>();
+					collectAssignedLocalsInStmts(body, assigned);
+					for (a in assigned) {
+						if (a != itemName) {
+							removeName(promoted, a);
+						}
+					}
 					var loopSaved = scope.length;
 					scope.push({name: itemName, assigned: false});
-					var outBody = transformBlock(body, scope, promoted);
+					var bodyPromoted = promoted.copy();
+					removeName(bodyPromoted, itemName);
+					var outBody = transformBlock(body, scope, bodyPromoted);
+					var pi = promoted.length - 1;
+					while (pi >= 0) {
+						if (promoted[pi] != itemName && bodyPromoted.indexOf(promoted[pi]) < 0) {
+							promoted.splice(pi, 1);
+						}
+						pi--;
+					}
 					popScopeTo(scope, loopSaved);
 					SForIter(itemName, outIter, outBody, span);
 				case SForRange(itemName, start, end, inclusive, body, span):
 					var outStart = transformExpr(start, scope, promoted);
 					var outEnd = transformExpr(end, scope, promoted);
+					var assigned = new Array<String>();
+					collectAssignedLocalsInStmts(body, assigned);
+					for (a in assigned) {
+						if (a != itemName) {
+							removeName(promoted, a);
+						}
+					}
 					var loopSaved = scope.length;
 					scope.push({name: itemName, assigned: false});
-					var outBody = transformBlock(body, scope, promoted);
+					var bodyPromoted = promoted.copy();
+					removeName(bodyPromoted, itemName);
+					var outBody = transformBlock(body, scope, bodyPromoted);
+					var pi = promoted.length - 1;
+					while (pi >= 0) {
+						if (promoted[pi] != itemName && bodyPromoted.indexOf(promoted[pi]) < 0) {
+							promoted.splice(pi, 1);
+						}
+						pi--;
+					}
 					popScopeTo(scope, loopSaved);
 					SForRange(itemName, outStart, outEnd, inclusive, outBody, span);
 				case SSwitch(subject, arms, defaultArm, span):
 					var outSubject = transformExpr(subject, scope, promoted);
+					var basePromoted = promoted.copy();
 					var outArms = new Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>>();
 					for (arm in arms) {
 						var armSaved = scope.length;
+						var armPromoted = basePromoted.copy();
 						var outPat = transformCorePattern(arm.pattern, scope);
-						var outGuard = arm.guard != null ? transformExpr(arm.guard, scope, promoted) : null;
-						var outArmBody = transformBlock(arm.body, scope, promoted);
+						var outGuard = arm.guard != null ? transformExpr(arm.guard, scope, armPromoted) : null;
+						var outArmBody = transformBlock(arm.body, scope, armPromoted);
 						popScopeTo(scope, armSaved);
+						var pi = promoted.length - 1;
+						while (pi >= 0) {
+							if (armPromoted.indexOf(promoted[pi]) < 0) {
+								promoted.splice(pi, 1);
+							}
+							pi--;
+						}
 						outArms.push({
 							pattern: outPat,
 							guard: outGuard,
 							body: outArmBody
 						});
 					}
-					var outDefault = defaultArm != null ? transformBlock(defaultArm, scope, promoted) : null;
+					var defaultPromoted = basePromoted.copy();
+					var outDefault = defaultArm != null ? transformBlock(defaultArm, scope, defaultPromoted) : null;
+					if (defaultArm != null) {
+						var pi = promoted.length - 1;
+						while (pi >= 0) {
+							if (defaultPromoted.indexOf(promoted[pi]) < 0) {
+								promoted.splice(pi, 1);
+							}
+							pi--;
+						}
+					}
 					SSwitch(outSubject, outArms, outDefault, span);
 				case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, span):
-					var outTry = transformBlock(tryBody, scope, promoted);
+					var tryPromoted = promoted.copy();
+					var outTry = transformBlock(tryBody, scope, tryPromoted);
 					var catchSaved = scope.length;
 					scope.push({name: errName, assigned: false});
 					var outCatch = transformBlock(catchBody, scope, new Array<String>());
 					popScopeTo(scope, catchSaved);
 					var outFinally = finallyBody != null ? transformBlock(finallyBody, scope, new Array<String>()) : null;
+					promoted.resize(0);
 					STryCatch(outTry, errName, catchType, outCatch, outFinally, span);
 				case SReturn(value, span):
 					var outVal = value != null ? transformExpr(value, scope, promoted) : null;
@@ -930,20 +1026,39 @@ class DartAstPasses {
 				DSLateVar(name, ty, outInit);
 			case DSSwitchPattern(subject, arms, defaultBody):
 				var outSubject = transformExpr(subject, scope, nonNullVars);
+				var basePromoted = nonNullVars.copy();
 				var outArms = new Array<{pattern:TDartPattern, guard:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>>, body:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>}>();
 				for (arm in arms) {
 					var armSaved = scope.length;
+					var armPromoted = basePromoted.copy();
 					bindDartPattern(arm.pattern, scope);
-					var outGuard = arm.guard != null ? transformExpr(arm.guard, scope, nonNullVars) : null;
-					var outBody = transformBlock(arm.body, scope, nonNullVars);
+					var outGuard = arm.guard != null ? transformExpr(arm.guard, scope, armPromoted) : null;
+					var outBody = transformBlock(arm.body, scope, armPromoted);
 					popScopeTo(scope, armSaved);
+					var pi = nonNullVars.length - 1;
+					while (pi >= 0) {
+						if (armPromoted.indexOf(nonNullVars[pi]) < 0) {
+							nonNullVars.splice(pi, 1);
+						}
+						pi--;
+					}
 					outArms.push({
 						pattern: arm.pattern,
 						guard: outGuard,
 						body: outBody
 					});
 				}
-				var outDefault = defaultBody != null ? transformBlock(defaultBody, scope, nonNullVars) : null;
+				var defaultPromoted = basePromoted.copy();
+				var outDefault = defaultBody != null ? transformBlock(defaultBody, scope, defaultPromoted) : null;
+				if (defaultBody != null) {
+					var pi = nonNullVars.length - 1;
+					while (pi >= 0) {
+						if (defaultPromoted.indexOf(nonNullVars[pi]) < 0) {
+							nonNullVars.splice(pi, 1);
+						}
+						pi--;
+					}
+				}
 				DSSwitchPattern(outSubject, outArms, outDefault);
 		};
 	}
@@ -2415,5 +2530,131 @@ class DartAstPasses {
 			i++;
 		}
 		return out;
+	}
+
+	static function collectAssignedLocalsInStmts(stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>, out:Array<String>):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _):
+					if (init != null) collectAssignedLocalsInExpr(init, out);
+				case SAssign(target, _, value, _):
+					switch (target.kind) {
+						case EIdent(name):
+							addName(out, name);
+						case _:
+							var tk = nullableExprKey(target);
+							if (tk != null) addName(out, tk);
+							collectAssignedLocalsInExpr(target, out);
+					}
+					collectAssignedLocalsInExpr(value, out);
+				case SExpr(expr, _):
+					collectAssignedLocalsInExpr(expr, out);
+				case SIf(cond, thenBranch, elseBranch, _):
+					collectAssignedLocalsInExpr(cond, out);
+					collectAssignedLocalsInStmts(thenBranch, out);
+					if (elseBranch != null) collectAssignedLocalsInStmts(elseBranch, out);
+				case SWhile(cond, body, _):
+					collectAssignedLocalsInExpr(cond, out);
+					collectAssignedLocalsInStmts(body, out);
+				case SDoWhile(body, cond, _):
+					collectAssignedLocalsInStmts(body, out);
+					collectAssignedLocalsInExpr(cond, out);
+				case SForIter(_, iter, body, _):
+					collectAssignedLocalsInExpr(iter, out);
+					collectAssignedLocalsInStmts(body, out);
+				case SForRange(_, start, end, _, body, _):
+					collectAssignedLocalsInExpr(start, out);
+					collectAssignedLocalsInExpr(end, out);
+					collectAssignedLocalsInStmts(body, out);
+				case SSwitch(subject, arms, defaultArm, _):
+					collectAssignedLocalsInExpr(subject, out);
+					for (arm in arms) {
+						if (arm.guard != null) collectAssignedLocalsInExpr(arm.guard, out);
+						collectAssignedLocalsInStmts(arm.body, out);
+					}
+					if (defaultArm != null) collectAssignedLocalsInStmts(defaultArm, out);
+				case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+					collectAssignedLocalsInStmts(tryBody, out);
+					collectAssignedLocalsInStmts(catchBody, out);
+					if (finallyBody != null) collectAssignedLocalsInStmts(finallyBody, out);
+				case SReturn(value, _):
+					if (value != null) collectAssignedLocalsInExpr(value, out);
+				case SThrow(value, _):
+					collectAssignedLocalsInExpr(value, out);
+				case SBlock(inner, _):
+					collectAssignedLocalsInStmts(inner, out);
+				case SExt(ext):
+					switch (ext) {
+						case DSLateVar(_, _, init):
+							if (init != null) collectAssignedLocalsInExpr(init, out);
+						case DSSwitchPattern(subject, arms, defaultBody):
+							collectAssignedLocalsInExpr(subject, out);
+							for (arm in arms) {
+								if (arm.guard != null) collectAssignedLocalsInExpr(arm.guard, out);
+								collectAssignedLocalsInStmts(arm.body, out);
+							}
+							if (defaultBody != null) collectAssignedLocalsInStmts(defaultBody, out);
+					}
+				case SBreak(_) | SContinue(_) | SComment(_):
+			}
+		}
+	}
+
+	static function collectAssignedLocalsInExpr(expr:TExpr<DartStmtExt, DartExprExt, DartTyExt>, out:Array<String>):Void {
+		switch (expr.kind) {
+			case EField(recv, _):
+				collectAssignedLocalsInExpr(recv, out);
+			case EIndex(recv, index):
+				collectAssignedLocalsInExpr(recv, out);
+				collectAssignedLocalsInExpr(index, out);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, _): collectAssignedLocalsInExpr(recv, out);
+					case TCTClosure(callee): collectAssignedLocalsInExpr(callee, out);
+					case _:
+				}
+				for (arg in args) collectAssignedLocalsInExpr(arg, out);
+			case EUnary(_, operand):
+				collectAssignedLocalsInExpr(operand, out);
+			case EBinary(_, left, right):
+				collectAssignedLocalsInExpr(left, out);
+				collectAssignedLocalsInExpr(right, out);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (e in elems) collectAssignedLocalsInExpr(e, out);
+			case ERecordLit(_, fields):
+				for (f in fields) collectAssignedLocalsInExpr(f.value, out);
+			case ECond(cond, thenExpr, elseExpr):
+				collectAssignedLocalsInExpr(cond, out);
+				collectAssignedLocalsInExpr(thenExpr, out);
+				collectAssignedLocalsInExpr(elseExpr, out);
+			case ECast(inner, _, _):
+				collectAssignedLocalsInExpr(inner, out);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(bodyExpr): collectAssignedLocalsInExpr(bodyExpr, out);
+					case TLBBlock(stmts): collectAssignedLocalsInStmts(stmts, out);
+				}
+			case EBlockExpr(stmts, tail):
+				collectAssignedLocalsInStmts(stmts, out);
+				if (tail != null) collectAssignedLocalsInExpr(tail, out);
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(inner) | DEIsCheck(inner, _, _) | DEConstLit(inner):
+						collectAssignedLocalsInExpr(inner, out);
+					case DEIfNull(left, right) | DEIntDiv(left, right):
+						collectAssignedLocalsInExpr(left, out);
+						collectAssignedLocalsInExpr(right, out);
+					case DEConditionalAccess(recv, _):
+						collectAssignedLocalsInExpr(recv, out);
+					case DECascade(recv, ops):
+						collectAssignedLocalsInExpr(recv, out);
+						for (op in ops) collectAssignedLocalsInExpr(op, out);
+					case DESwitchExpr(subject, arms):
+						collectAssignedLocalsInExpr(subject, out);
+						for (a in arms) collectAssignedLocalsInExpr(a.value, out);
+					case DEPrefixedRef(_, _):
+				}
+			case _:
+		}
 	}
 }

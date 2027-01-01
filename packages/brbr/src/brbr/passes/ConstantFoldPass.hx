@@ -20,7 +20,7 @@ enum FoldedReal {
 	FRPosInfinity;
 	FRNegInfinity;
 	FRZero(negative:Bool);
-	FRLeastNonzero;
+	FRLeastNonzero(negative:Bool);
 }
 
 /**
@@ -89,7 +89,7 @@ class ConstantFoldPass {
 				return FRZero(negative);
 			}
 			if (magnitude <= f32MinSubnormal) {
-				return FRLeastNonzero;
+				return FRLeastNonzero(negative);
 			}
 			return null;
 		}
@@ -103,7 +103,7 @@ class ConstantFoldPass {
 			return FRZero(negative);
 		}
 		if (magnitude <= f64MinSubnormal) {
-			return FRLeastNonzero;
+			return FRLeastNonzero(negative);
 		}
 		return null;
 	}
@@ -137,7 +137,7 @@ class ConstantFoldPass {
 			case FRPosInfinity: "pos_inf";
 			case FRNegInfinity: "neg_inf";
 			case FRZero(negative): negative ? "neg_zero" : "pos_zero";
-			case FRLeastNonzero: "least_nonzero";
+			case FRLeastNonzero(negative): negative ? "neg_least_nonzero" : "least_nonzero";
 		};
 	}
 

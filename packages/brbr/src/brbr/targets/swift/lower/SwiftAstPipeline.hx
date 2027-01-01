@@ -1420,7 +1420,7 @@ class SwiftAstPipeline {
 			"",
 			"extension Array where Element: Equatable {",
 			"  @inline(__always) public func indexOf(_ x: Element, _ fromIndex: Int32 = 0) -> Int32 {",
-			"    let start = Swift.max(0, Int(fromIndex))",
+			"    let raw = Int(fromIndex); let start = Swift.max(0, raw < 0 ? self.count + raw : raw)",
 			"    if start >= self.count { return -1 }",
 			"    var i = start",
 			"    while i < self.count {",

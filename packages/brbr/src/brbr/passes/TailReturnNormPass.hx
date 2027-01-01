@@ -217,7 +217,13 @@ class TailReturnNormPass {
 				var ir = normNested(inner, iife);
 				{expr: ir.count > 0 ? mkExpr(expr, EMeta(meta, ir.expr)) : expr, count: ir.count};
 			case _:
-				{expr: expr, count: 0};
+				var changed = 0;
+				var mapped = ExprNorm.mapChildren(expr, function(child) {
+					var r = normNested(child, iife);
+					changed = changed + r.count;
+					return r.expr;
+				});
+				{expr: changed > 0 ? mapped : expr, count: changed};
 		};
 	}
 

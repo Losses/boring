@@ -389,28 +389,126 @@ class KotlinSmartCast {
 	):Void {
 		for (s in stmts) {
 			switch (s) {
-				case SAssign(target, _, _, _):
+				case SAssign(target, _, rhs, _):
 					switch (target.kind) {
 						case EIdent(name):
 							if (out.indexOf(name) < 0) out.push(name);
 						case _:
+							collectAssignedLocalsInExpr(target, out);
 					}
-				case SIf(_, thenB, elseB, _):
+					collectAssignedLocalsInExpr(rhs, out);
+				case SExpr(e, _):
+					collectAssignedLocalsInExpr(e, out);
+				case SLocal(_, _, _, init, _):
+					if (init != null) collectAssignedLocalsInExpr(init, out);
+				case SReturn(e, _):
+					if (e != null) collectAssignedLocalsInExpr(e, out);
+				case SThrow(e, _):
+					collectAssignedLocalsInExpr(e, out);
+				case SIf(cond, thenB, elseB, _):
+					collectAssignedLocalsInExpr(cond, out);
 					collectAssignedLocals(thenB, out);
 					if (elseB != null) collectAssignedLocals(elseB, out);
-				case SWhile(_, body, _) | SDoWhile(body, _, _) | SForIter(_, _, body, _) | SForRange(_, _, _, _, body, _) | SBlock(body, _):
+				case SWhile(cond, body, _):
+					collectAssignedLocalsInExpr(cond, out);
 					collectAssignedLocals(body, out);
-				case SSwitch(_, arms, defArm, _):
-					for (a in arms) collectAssignedLocals(a.body, out);
+				case SDoWhile(body, cond, _):
+					collectAssignedLocals(body, out);
+					collectAssignedLocalsInExpr(cond, out);
+				case SForIter(_, iter, body, _):
+					collectAssignedLocalsInExpr(iter, out);
+					collectAssignedLocals(body, out);
+				case SForRange(_, s, e, _, body, _):
+					collectAssignedLocalsInExpr(s, out);
+					collectAssignedLocalsInExpr(e, out);
+					collectAssignedLocals(body, out);
+				case SBlock(body, _):
+					collectAssignedLocals(body, out);
+				case SSwitch(subj, arms, defArm, _):
+					collectAssignedLocalsInExpr(subj, out);
+					for (a in arms) {
+						if (a.guard != null) collectAssignedLocalsInExpr(a.guard, out);
+						collectAssignedLocals(a.body, out);
+					}
 					if (defArm != null) collectAssignedLocals(defArm, out);
 				case STryCatch(tryB, _, _, catchB, finB, _):
 					collectAssignedLocals(tryB, out);
 					collectAssignedLocals(catchB, out);
 					if (finB != null) collectAssignedLocals(finB, out);
-				case SExt(KSSmartCastGuard(_, _, body)):
-					collectAssignedLocals(body, out);
-				case _:
+				case SExt(ext):
+					switch (ext) {
+						case KSSmartCastGuard(_, _, body):
+							collectAssignedLocals(body, out);
+						case KSDeclStorage(_, _, init, _, _, _):
+							if (init != null) collectAssignedLocalsInExpr(init, out);
+					}
+				case SBreak(_) | SContinue(_) | SComment(_):
 			}
+		}
+	}
+
+	static function collectAssignedLocalsInExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		out:Array<String>
+	):Void {
+		switch (expr.kind) {
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(e):
+						collectAssignedLocalsInExpr(e, out);
+					case TLBBlock(stmts):
+						collectAssignedLocals(stmts, out);
+				}
+			case EField(recv, _) | EUnary(_, recv) | ECast(recv, _, _):
+				collectAssignedLocalsInExpr(recv, out);
+			case EIndex(recv, idx):
+				collectAssignedLocalsInExpr(recv, out);
+				collectAssignedLocalsInExpr(idx, out);
+			case EBinary(_, l, r):
+				collectAssignedLocalsInExpr(l, out);
+				collectAssignedLocalsInExpr(r, out);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, _): collectAssignedLocalsInExpr(recv, out);
+					case TCTClosure(callee): collectAssignedLocalsInExpr(callee, out);
+					case _:
+				}
+				for (a in args) collectAssignedLocalsInExpr(a, out);
+			case ECond(c, t, e):
+				collectAssignedLocalsInExpr(c, out);
+				collectAssignedLocalsInExpr(t, out);
+				collectAssignedLocalsInExpr(e, out);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) collectAssignedLocalsInExpr(el, out);
+			case ERecordLit(_, fields):
+				for (f in fields) collectAssignedLocalsInExpr(f.value, out);
+			case EBlockExpr(stmts, tail):
+				collectAssignedLocals(stmts, out);
+				if (tail != null) collectAssignedLocalsInExpr(tail, out);
+			case EExt(ext):
+				switch (ext) {
+					case KESafeCall(recv, _) | KENotNull(recv) | KEIsCheck(recv, _, _):
+						collectAssignedLocalsInExpr(recv, out);
+					case KEElvis(l, r) | KEArrayGet(l, r):
+						collectAssignedLocalsInExpr(l, out);
+						collectAssignedLocalsInExpr(r, out);
+					case KEWhenExpr(subj, branches, elseE):
+						if (subj != null) collectAssignedLocalsInExpr(subj, out);
+						for (b in branches) {
+							switch (b.cond) {
+								case KWCExpr(expr): collectAssignedLocalsInExpr(expr, out);
+								case KWCIn(rangeOrColl, _): collectAssignedLocalsInExpr(rangeOrColl, out);
+								case KWCIs(_, _):
+							}
+							collectAssignedLocalsInExpr(b.value, out);
+						}
+						if (elseE != null) collectAssignedLocalsInExpr(elseE, out);
+					case KELabeledCall(recv, _, args):
+						if (recv != null) collectAssignedLocalsInExpr(recv, out);
+						for (a in args) collectAssignedLocalsInExpr(a.value, out);
+					case KEClassRef(_):
+				}
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
 		}
 	}
 
@@ -569,6 +667,11 @@ class KotlinSmartCast {
 					var tn = classNameOfType(ty);
 					if (tn == null && nextInit != null) tn = classNameOfType(nextInit.ty);
 					if (tn != null) localTypes.set(name, tn);
+					if (env.dropClause != "rebind" && init != null) {
+						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(init, assigned);
+						for (a in assigned) invalidateRoot(curGuarded, a);
+					}
 					invalidateRoot(curGuarded, name);
 					out.push(SLocal(name, ty, mut, nextInit, span));
 				case SAssign(target, op, value, span):
@@ -580,6 +683,9 @@ class KotlinSmartCast {
 					};
 					var nextValue = rewriteExpr(value, curGuarded, localTypes, closureWritten, env);
 					if (env.dropClause != "rebind") {
+						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(value, assigned);
+						for (a in assigned) invalidateRoot(curGuarded, a);
 						switch (target.kind) {
 							case EIdent(name): invalidateRoot(curGuarded, name);
 							case _:
@@ -588,8 +694,18 @@ class KotlinSmartCast {
 					out.push(SAssign(nextTarget, op, nextValue, span));
 				case SExpr(expr, span):
 					out.push(SExpr(rewriteExpr(expr, curGuarded, localTypes, closureWritten, env), span));
+					if (env.dropClause != "rebind") {
+						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(expr, assigned);
+						for (a in assigned) invalidateRoot(curGuarded, a);
+					}
 				case SIf(cond, thenB, elseB, span):
 					var nextCond = rewriteExpr(cond, curGuarded, localTypes, closureWritten, env);
+					if (env.dropClause != "rebind") {
+						var condAssigned:Array<String> = [];
+						collectAssignedLocalsInExpr(cond, condAssigned);
+						for (a in condAssigned) invalidateRoot(curGuarded, a);
+					}
 					var condForIf = switch (nextCond.ty) {
 						case TTyNullable(TTyScalar(TSBool)):
 							CoreAst.mkExpr(EBinary(TBEq, nextCond, CoreAst.mkExpr(ELit(TLBool(true)), TTyScalar(TSBool), nextCond.span)), TTyScalar(TSBool), nextCond.span);
@@ -645,6 +761,7 @@ class KotlinSmartCast {
 					}
 				case SWhile(cond, body, span):
 					var assigned:Array<String> = [];
+					collectAssignedLocalsInExpr(cond, assigned);
 					collectAssignedLocals(body, assigned);
 					if (env.dropClause != "rebind") {
 						for (a in assigned) invalidateRoot(curGuarded, a);
@@ -655,6 +772,7 @@ class KotlinSmartCast {
 				case SDoWhile(body, cond, span):
 					var assigned:Array<String> = [];
 					collectAssignedLocals(body, assigned);
+					collectAssignedLocalsInExpr(cond, assigned);
 					if (env.dropClause != "rebind") {
 						for (a in assigned) invalidateRoot(curGuarded, a);
 					}
@@ -663,22 +781,29 @@ class KotlinSmartCast {
 					out.push(SDoWhile(nextBody, nextCond, span));
 				case SForIter(item, iter, body, span):
 					var nextIter = rewriteExpr(iter, curGuarded, localTypes, closureWritten, env);
-					var nextBody = rewriteStmts(body, copyMap(curGuarded), copyMap(localTypes), closureWritten, env);
 					if (env.dropClause != "rebind") {
 						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(iter, assigned);
 						collectAssignedLocals(body, assigned);
 						for (a in assigned) invalidateRoot(curGuarded, a);
 					}
+					var bodyGuarded = copyMap(curGuarded);
+					invalidateRoot(bodyGuarded, item);
+					var nextBody = rewriteStmts(body, bodyGuarded, copyMap(localTypes), closureWritten, env);
 					out.push(SForIter(item, nextIter, nextBody, span));
 				case SForRange(item, start, end, incl, body, span):
 					var nextStart = rewriteExpr(start, curGuarded, localTypes, closureWritten, env);
 					var nextEnd = rewriteExpr(end, curGuarded, localTypes, closureWritten, env);
-					var nextBody = rewriteStmts(body, copyMap(curGuarded), copyMap(localTypes), closureWritten, env);
 					if (env.dropClause != "rebind") {
 						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(start, assigned);
+						collectAssignedLocalsInExpr(end, assigned);
 						collectAssignedLocals(body, assigned);
 						for (a in assigned) invalidateRoot(curGuarded, a);
 					}
+					var bodyGuarded = copyMap(curGuarded);
+					invalidateRoot(bodyGuarded, item);
+					var nextBody = rewriteStmts(body, bodyGuarded, copyMap(localTypes), closureWritten, env);
 					out.push(SForRange(item, nextStart, nextEnd, incl, nextBody, span));
 				case SSwitch(subj, arms, defArm, span):
 					var nextSubj = rewriteExpr(subj, curGuarded, localTypes, closureWritten, env);
@@ -693,7 +818,11 @@ class KotlinSmartCast {
 					var nextDef = defArm == null ? null : rewriteStmts(defArm, copyMap(curGuarded), copyMap(localTypes), closureWritten, env);
 					if (env.dropClause != "rebind") {
 						var assigned:Array<String> = [];
-						for (a in arms) collectAssignedLocals(a.body, assigned);
+						collectAssignedLocalsInExpr(subj, assigned);
+						for (a in arms) {
+							if (a.guard != null) collectAssignedLocalsInExpr(a.guard, assigned);
+							collectAssignedLocals(a.body, assigned);
+						}
 						if (defArm != null) collectAssignedLocals(defArm, assigned);
 						for (a in assigned) invalidateRoot(curGuarded, a);
 					}
@@ -712,6 +841,11 @@ class KotlinSmartCast {
 					out.push(STryCatch(nextTry, errName, catchTy, nextCatch, nextFin, span));
 				case SReturn(val, span):
 					var nextVal = val == null ? null : rewriteExpr(val, curGuarded, localTypes, closureWritten, env);
+					if (env.dropClause != "rebind" && val != null) {
+						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(val, assigned);
+						for (a in assigned) invalidateRoot(curGuarded, a);
+					}
 					if (nextVal != null) {
 						switch (nextVal.kind) {
 							case EIdent(name) if (curGuarded.exists("#local:" + name) && !closureWritten.exists(name)):
@@ -726,6 +860,11 @@ class KotlinSmartCast {
 					out.push(SReturn(nextVal, span));
 				case SThrow(val, span):
 					out.push(SThrow(rewriteExpr(val, curGuarded, localTypes, closureWritten, env), span));
+					if (env.dropClause != "rebind") {
+						var assigned:Array<String> = [];
+						collectAssignedLocalsInExpr(val, assigned);
+						for (a in assigned) invalidateRoot(curGuarded, a);
+					}
 				case SBlock(inner, span):
 					var nextInner = rewriteStmts(inner, curGuarded, copyMap(localTypes), closureWritten, env);
 					if (env.dropClause != "rebind") {
