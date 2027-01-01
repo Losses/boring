@@ -244,7 +244,11 @@ class SwiftPrinterExpr {
 						case TTyScalar(TSUInt32) | TTyNamed(_, "UInt32", _): true;
 						case _: false;
 					};
-					if (lIsU32) {
+					var rIsU32 = switch (right.ty) {
+						case TTyScalar(TSUInt32) | TTyNamed(_, "UInt32", _): true;
+						case _: false;
+					};
+					if (lIsU32 && !rIsU32) {
 						var u32Rhs:Null<String> = switch (right.kind) {
 							case ELit(TLInt(v, _, _)): u32LitFromSignedStr(v);
 							case _: null;
@@ -253,6 +257,16 @@ class SwiftPrinterExpr {
 							rightText = u32Rhs;
 						} else if (StringTools.startsWith(rightText, "IntOps.from(")) {
 							rightText = "UInt32(bitPattern: " + rightText + ")";
+						}
+					} else if (rIsU32 && !lIsU32) {
+						var u32Lhs:Null<String> = switch (left.kind) {
+							case ELit(TLInt(v, _, _)): u32LitFromSignedStr(v);
+							case _: null;
+						};
+						if (u32Lhs != null) {
+							leftText = u32Lhs;
+						} else if (StringTools.startsWith(leftText, "IntOps.from(")) {
+							leftText = "UInt32(bitPattern: " + leftText + ")";
 						}
 					}
 				}

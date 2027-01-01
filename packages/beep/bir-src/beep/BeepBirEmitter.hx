@@ -1577,9 +1577,9 @@ class BeepBirEmitter {
 					case TInt(wb): wa == wb;
 					case _: false;
 				}
-			case TFloat(_):
+			case TFloat(ra):
 				switch (b) {
-					case TFloat(_): true;
+					case TFloat(rb): ra == rb;
 					case _: false;
 				}
 			case TNull(ia):
@@ -1639,6 +1639,35 @@ class BeepBirEmitter {
 			case TTypeRef(ta):
 				switch (b) {
 					case TTypeRef(tb): irTypesSame(ta, tb);
+					case _: false;
+				}
+			case TAnon(ida, fa):
+				switch (b) {
+					case TAnon(idb, fb):
+						if (ida != idb || fa.length != fb.length) {
+							false;
+						} else {
+							var same = true;
+							var i = 0;
+							while (i < fa.length) {
+								var af = fa[i];
+								var bf = fb[i];
+								if (af.name != bf.name
+									|| af.isOptional != bf.isOptional
+									|| af.isFinal != bf.isFinal
+									|| !irTypesSame(af.ty, bf.ty)) {
+									same = false;
+									break;
+								}
+								i = i + 1;
+							}
+							same;
+						}
+					case _: false;
+				}
+			case TError:
+				switch (b) {
+					case TError: true;
 					case _: false;
 				}
 			case _: false;

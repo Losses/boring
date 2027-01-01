@@ -1760,6 +1760,16 @@ class VmSlabHeap {
 				this.cfg.effectiveMaxBytes
 			));
 		}
+		if (tag != VmMemory.TAG_HEAP_REF && tag != VmMemory.TAG_UNIT) {
+			return Err(makeError(
+				SLAB_INVALID_REF,
+				"child slot write only permits TAG_HEAP_REF or TAG_UNIT",
+				heapRef,
+				0.0,
+				this.mem.currentBytes(),
+				this.cfg.effectiveMaxBytes
+			));
+		}
 		return switch (this.resolveLiveObject(heapRef)) {
 			case Ok(obj):
 				var flags = this.readObjByte(obj.meta, obj.baseOffset, obj.buf, 5);
@@ -1794,7 +1804,22 @@ class VmSlabHeap {
 						this.cfg.effectiveMaxBytes
 					));
 				}
-				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, HEADER_SIZE + (slotIdx * 4), lo);
+				var newRef = tag == VmMemory.TAG_HEAP_REF ? lo : NULL_HEAP_REF;
+				if (tag == VmMemory.TAG_HEAP_REF && newRef != NULL_HEAP_REF) {
+					switch (this.incRef(newRef)) {
+						case Err(e): return Err(e);
+						case Ok(_):
+					}
+				}
+				var slotOffset = HEADER_SIZE + (slotIdx * 4);
+				var prevRef = this.readObjI32LE(obj.meta, obj.baseOffset, obj.buf, slotOffset);
+				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, slotOffset, newRef);
+				if (prevRef != NULL_HEAP_REF) {
+					switch (this.decRef(prevRef)) {
+						case Err(e): return Err(e);
+						case Ok(_):
+					}
+				}
 				Ok(true);
 			case Err(e): Err(e);
 		};

@@ -40,6 +40,7 @@ private typedef VerifyScope = {
 	strictSpans:Bool,
 	seenVarIds:IntMap<Bool>,
 	seenTrail:Array<Int>,
+	allDeclaredVarIds:IntMap<Bool>,
 	outerSeenVarIds:Null<IntMap<Bool>>,
 	movedVarIds:IntMap<Bool>,
 	movedTrailIds:Array<Int>,
@@ -543,6 +544,7 @@ class BirVerify {
 			strictSpans: strictSpans,
 			seenVarIds: new IntMap<Bool>(),
 			seenTrail: [],
+			allDeclaredVarIds: new IntMap<Bool>(),
 			outerSeenVarIds: outerSeenVarIds,
 			movedVarIds: new IntMap<Bool>(),
 			movedTrailIds: [],
@@ -558,7 +560,7 @@ class BirVerify {
 	}
 
 	static function isVarDeclared(v:IrVar, scope:VerifyScope):Bool {
-		if (v.isCaptured || scope.seenVarIds.exists(v.id)) {
+		if (scope.seenVarIds.exists(v.id)) {
 			return true;
 		}
 		if (scope.outerSeenVarIds != null && scope.outerSeenVarIds.exists(v.id)) {
@@ -581,6 +583,7 @@ class BirVerify {
 	}
 
 	static function addSeenVar(scope:VerifyScope, id:Int):Void {
+		scope.allDeclaredVarIds.set(id, true);
 		if (!scope.seenVarIds.exists(id)) {
 			scope.seenVarIds.set(id, true);
 			scope.seenTrail.push(id);
@@ -854,7 +857,6 @@ class BirVerify {
 
 	static function isWildcardCaseValue(val:IrExpr, subject:IrExpr):Bool {
 		return switch (unwrapCaseValue(val).kind) {
-			case EConst(ICNull): !isSubjectNullable(subject);
 			case ELocal(v): v.name == "_";
 			case _: false;
 		};
@@ -1231,12 +1233,9 @@ class BirVerify {
 				if (!IrQueries.isValidOriginSpan(v.span, scope.strictSpans)) {
 					return Err("RB04: missing or invalid SourceMapOriginSpan on var " + v.name);
 				}
-				if (scope.seenVarIds.exists(v.id)) {
+				if (scope.allDeclaredVarIds.exists(v.id)) {
 					return Err("RB03: duplicate IrVar.id " + Std.string(v.id) + " on var " + v.name);
 				}
-				addSeenVar(scope, v.id);
-				removeMovedVar(scope, v.id);
-				removeDroppedVar(scope, v.id);
 				switch (verifyVarOwnership(v)) {
 					case Err(msg): return Err(msg);
 					case Ok(_):
@@ -1245,7 +1244,27 @@ class BirVerify {
 					case Err(msg): return Err(msg);
 					case Ok(_):
 				}
-				if (init != null) verifyExpr(init, scope, symtab) else Ok(true);
+				var isRecursiveLambda = init != null && switch (init.kind) {
+					case EFunction(_): true;
+					case _: false;
+				};
+				if (isRecursiveLambda) {
+					addSeenVar(scope, v.id);
+					removeMovedVar(scope, v.id);
+					removeDroppedVar(scope, v.id);
+					verifyExpr(init, scope, symtab);
+				} else {
+					if (init != null) {
+						switch (verifyExpr(init, scope, symtab)) {
+							case Err(msg): return Err(msg);
+							case Ok(_):
+						}
+					}
+					addSeenVar(scope, v.id);
+					removeMovedVar(scope, v.id);
+					removeDroppedVar(scope, v.id);
+					Ok(true);
+				}
 			case EBlock(stmts):
 				verifyExprArray(stmts, scope, symtab);
 			case EIf(cond, thenBranch, elseBranch):
@@ -1325,7 +1344,7 @@ class BirVerify {
 				if (!IrQueries.isValidOriginSpan(iterVar.span, scope.strictSpans)) {
 					return Err("RB04: missing or invalid SourceMapOriginSpan on range-for var " + iterVar.name);
 				}
-				if (scope.seenVarIds.exists(iterVar.id)) {
+				if (scope.allDeclaredVarIds.exists(iterVar.id)) {
 					return Err("RB03: duplicate IrVar.id " + Std.string(iterVar.id) + " on range-for var " + iterVar.name);
 				}
 				switch (verifyVarOwnership(iterVar)) {
@@ -1477,7 +1496,17 @@ class BirVerify {
 											switch (patArgs[pai].kind) {
 												case ELocal(bv):
 													if (bv.id >= 0 && IrQueries.isValidOriginSpan(bv.span, scope.strictSpans)) {
+														switch (verifyVarOwnership(bv)) {
+															case Err(msg): return Err(msg);
+															case Ok(_):
+														}
+														switch (verifyTypeRefs(bv.ty, symtab)) {
+															case Err(msg): return Err(msg);
+															case Ok(_):
+														}
 														addSeenVar(scope, bv.id);
+														removeMovedVar(scope, bv.id);
+														removeDroppedVar(scope, bv.id);
 													}
 												case _:
 											}
@@ -1622,6 +1651,16 @@ class BirVerify {
 				var bodyTouchedLifecycle = scope.movedTrailIds.length > movedMark
 					|| scope.droppedTrailIds.length > droppedMark
 					|| scope.flowTrail.length > flowMark;
+				var bodyMovedForCatch:Null<Array<Int>> = null;
+				var bodyDroppedForCatch:Null<Array<Int>> = null;
+				if (bodyTouchedLifecycle) {
+					if (scope.movedTrailIds.length > movedMark) {
+						bodyMovedForCatch = collectAddedKeys(scope.movedVarIds, scope.movedTrailIds, scope.movedTrailPrev, movedMark, bodyMovedForCatch);
+					}
+					if (scope.droppedTrailIds.length > droppedMark) {
+						bodyDroppedForCatch = collectAddedKeys(scope.droppedVarIds, scope.droppedTrailIds, scope.droppedTrailPrev, droppedMark, bodyDroppedForCatch);
+					}
+				}
 				if (bodyTouchedLifecycle && !exprAlwaysTerminates(body, symtab)) {
 					if (scope.movedTrailIds.length > movedMark) {
 						pendingMoved = collectAddedKeys(scope.movedVarIds, scope.movedTrailIds, scope.movedTrailPrev, movedMark, pendingMoved);
@@ -1643,6 +1682,8 @@ class BirVerify {
 				}
 				var ci = 0;
 				while (ci < catches.length) {
+					applyMovedKeys(scope, bodyMovedForCatch);
+					applyDroppedKeys(scope, bodyDroppedForCatch);
 					var catchLocal = catches[ci].local;
 					if (catchLocal.id < 0) {
 						return Err("negative catch local id on " + catchLocal.name);
@@ -1650,7 +1691,7 @@ class BirVerify {
 					if (!IrQueries.isValidOriginSpan(catchLocal.span, scope.strictSpans)) {
 						return Err("RB04: missing or invalid SourceMapOriginSpan on catch local " + catchLocal.name);
 					}
-					if (scope.seenVarIds.exists(catchLocal.id)) {
+					if (scope.allDeclaredVarIds.exists(catchLocal.id)) {
 						return Err("RB03: duplicate IrVar.id " + Std.string(catchLocal.id) + " on catch local " + catchLocal.name);
 					}
 					addSeenVar(scope, catchLocal.id);

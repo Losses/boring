@@ -597,6 +597,45 @@ class RustVecOptPass {
 		};
 	}
 
+	static function isLenCallExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(_, "len" | "size"), args): args.length == 0;
+			case _: false;
+		};
+	}
+
+	static function mkSafeRangeCapacity(
+		start:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		end:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		inclusive:Bool,
+		span:bir.IrAst.IrSpan
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
+		var i64Ty = CoreAst.int64Type();
+		var zeroI64 = CoreAst.mkExpr(ELit(TLInt("0", 64, true)), i64Ty, span);
+		var oneUsize = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), usizeTy, span);
+		var baseCap:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(start)) {
+			var unwrapped = inclusive ? end : unwrapLenCast(end);
+			if (!inclusive && isLenCallExpr(unwrapped)) {
+				unwrapped;
+			} else {
+				var endI64 = CoreAst.mkExpr(ECast(unwrapped, i64Ty, TCNumeric), i64Ty, span);
+				var clamped = CoreAst.mkExpr(ECall(TCTMethod(endI64, "max"), [zeroI64]), i64Ty, span);
+				CoreAst.mkExpr(ECast(clamped, usizeTy, TCNumeric), usizeTy, span);
+			}
+		} else {
+			var endI64 = CoreAst.mkExpr(ECast(end, i64Ty, TCNumeric), i64Ty, span);
+			var startI64 = CoreAst.mkExpr(ECast(start, i64Ty, TCNumeric), i64Ty, span);
+			var diff = CoreAst.mkExpr(ECall(TCTMethod(endI64, "saturating_sub"), [startI64]), i64Ty, span);
+			var clamped = CoreAst.mkExpr(ECall(TCTMethod(diff, "max"), [zeroI64]), i64Ty, span);
+			CoreAst.mkExpr(ECast(clamped, usizeTy, TCNumeric), usizeTy, span);
+		};
+		if (inclusive) {
+			return CoreAst.mkExpr(ECall(TCTMethod(baseCap, "saturating_add"), [oneUsize]), usizeTy, span);
+		}
+		return baseCap;
+	}
+
 	static function tryPromoteCapacity(
 		vecName:String,
 		nextStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
@@ -609,17 +648,7 @@ class RustVecOptPass {
 					&& isPureCapacityExpr(start)
 					&& isPureCapacityExpr(end)
 					&& bodyUnconditionallyPushesTo(body, vecName)) {
-					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(start)) {
-						inclusive ? end : unwrapLenCast(end);
-					} else {
-						CoreAst.mkExpr(EBinary(TBSub, end, start), end.ty, span);
-					};
-					if (inclusive) {
-						var oneLit = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(EBinary(TBAdd, spanLen, oneLit), end.ty, span);
-					} else {
-						spanLen;
-					}
+					mkSafeRangeCapacity(start, end, inclusive, span);
 				} else {
 					tryPromoteNestedFlattenCapacity(vecName, start, end, body, span);
 				}
@@ -695,9 +724,16 @@ class RustVecOptPass {
 		var innerLenExpr = CoreAst.mkExpr(ECall(TCTMethod(fieldExpr, "len"), []), usizeTy, span);
 		var innerLenU64 = CoreAst.mkExpr(ECast(innerLenExpr, u64Ty, TCNumeric), u64Ty, span);
 		var capIdent = CoreAst.mkExpr(EIdent(capName), u64Ty, span);
+		var i64Ty = CoreAst.int64Type();
+		var zeroI64 = CoreAst.mkExpr(ELit(TLInt("0", 64, true)), i64Ty, span);
+		var outerEndI64 = CoreAst.mkExpr(ECast(outerEnd, i64Ty, TCNumeric), i64Ty, span);
+		var outerEndClamped = CoreAst.mkExpr(ECall(TCTMethod(outerEndI64, "max"), [zeroI64]), i64Ty, span);
+		var outerEndUsize = CoreAst.mkExpr(ECast(outerEndClamped, usizeTy, TCNumeric), usizeTy, span);
+		var outerSrcLen = CoreAst.mkExpr(ECall(TCTMethod(outerSrc, "len"), []), usizeTy, span);
+		var safeOuterEnd = CoreAst.mkExpr(ECall(TCTMethod(outerEndUsize, "min"), [outerSrcLen]), usizeTy, span);
 		return CoreAst.mkExpr(EBlockExpr([
 			SLocal(capName, u64Ty, TMVar, zeroLit, span),
-			SForRange(idxName, outerStart, outerEnd, false, [
+			SForRange(idxName, outerStart, safeOuterEnd, false, [
 				SAssign(capIdent, TBAdd, innerLenU64, span)
 			], span)
 		], capIdent), u64Ty, span);
@@ -785,17 +821,7 @@ class RustVecOptPass {
 					|| !bodyIncrementsCounterByOne(body, counterName)) {
 					null;
 				} else {
-					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(startExpr)) {
-						bound.inclusive ? bound.end : unwrapLenCast(bound.end);
-					} else {
-						CoreAst.mkExpr(EBinary(TBSub, bound.end, startExpr), bound.end.ty, span);
-					};
-					if (bound.inclusive) {
-						var oneLit = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(EBinary(TBAdd, spanLen, oneLit), bound.end.ty, span);
-					} else {
-						spanLen;
-					}
+					mkSafeRangeCapacity(startExpr, bound.end, bound.inclusive, span);
 				}
 			case _:
 				null;

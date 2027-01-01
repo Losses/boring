@@ -2828,7 +2828,7 @@ class RustBackendTests {
 		var r38IncFor = SForRange("i", r38Zero, r38End, true, [r38Push], null);
 		var r38VecForOut = brbr.targets.rust.passes.RustVecOptPass.runStmts([SLocal("v", r38VecTy, TMVar, r38EmptyVec, null), r38IncFor]);
 		var r38VecForStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r38VecForOut);
-		assert(contains(r38VecForStr, "Vec::with_capacity(") && (contains(r38VecForStr, "+ 1") || contains(r38VecForStr, "wrapping_add(end, 1)")), "inclusive SForRange promotes with_capacity(end + 1): " + r38VecForStr);
+		assert(contains(r38VecForStr, "Vec::with_capacity(") && (contains(r38VecForStr, "saturating_add(1)") || contains(r38VecForStr, "+ 1") || contains(r38VecForStr, "wrapping_add(end, 1)")), "inclusive SForRange promotes with_capacity(end + 1): " + r38VecForStr);
 
 		var r38WhileCond = CoreAst.mkExpr(EBinary(TBLtEq, CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), r38End), r37BoolTy, null);
 		var r38WhileInc = SAssign(CoreAst.mkExpr(EIdent("i"), r38I32Ty, null), TBAdd, r38One, null);
@@ -2838,7 +2838,7 @@ class RustBackendTests {
 			SWhile(r38WhileCond, [r38Push, r38WhileInc], null)
 		]);
 		var r38WhileStr = RustPrinterStmt.printBlockToString(RustPrintContext.create(), r38WhileOut);
-		assert(contains(r38WhileStr, "Vec::with_capacity(") && (contains(r38WhileStr, "+ 1") || contains(r38WhileStr, "wrapping_add(end, 1)")), "while i <= end promotes with_capacity(end + 1): " + r38WhileStr);
+		assert(contains(r38WhileStr, "Vec::with_capacity(") && (contains(r38WhileStr, "saturating_add(1)") || contains(r38WhileStr, "+ 1") || contains(r38WhileStr, "wrapping_add(end, 1)")), "while i <= end promotes with_capacity(end + 1): " + r38WhileStr);
 
 		var r38UnwrapMatch = CoreAst.mkExpr(EExt(REMatchArm(
 			CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("opt"), r38OptTy, null))), r38OptTy, null),

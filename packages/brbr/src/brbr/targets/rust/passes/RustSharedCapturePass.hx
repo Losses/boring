@@ -710,7 +710,8 @@ class RustSharedCapturePass {
 							SAssign(lhs, op, rv, sp);
 						}
 					case _:
-						SAssign(rewriteExpr(t, active), op, rewriteExpr(v, active), sp);
+						var mutLhs = rewriteLValueRoot(t, active);
+						SAssign(mutLhs != null ? mutLhs : rewriteExpr(t, active), op, rewriteExpr(v, active), sp);
 				};
 			case SExpr(e, sp):
 				SExpr(rewriteExpr(e, active), sp);
@@ -772,7 +773,8 @@ class RustSharedCapturePass {
 							SExt(RSMutAssign(lhs, rv));
 						}
 					case _:
-						SExt(RSMutAssign(rewriteExpr(t, active), rewriteExpr(v, active)));
+						var mutLhs = rewriteLValueRoot(t, active);
+						SExt(RSMutAssign(mutLhs != null ? mutLhs : rewriteExpr(t, active), rewriteExpr(v, active)));
 				};
 			case SExt(RSLoop(b)):
 				SExt(RSLoop(rewriteStmts(b, active)));
@@ -780,6 +782,28 @@ class RustSharedCapturePass {
 				SExt(RSExprTail(rewriteExpr(e, active)));
 			case _:
 				s;
+		};
+	}
+
+	function rewriteLValueRoot(
+		t:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		active:Map<String, TType<RustTyExt>>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		return switch (t.kind) {
+			case EIdent(name) if (active.exists(name)):
+				var innerTy = active.get(name);
+				mkBorrow(name, innerTy, true, t.span);
+			case EField(base, f):
+				var rBase = rewriteLValueRoot(base, active);
+				rBase != null ? CoreAst.mkExpr(EField(rBase, f), t.ty, t.span) : null;
+			case EIndex(base, idx):
+				var rBase = rewriteLValueRoot(base, active);
+				rBase != null ? CoreAst.mkExpr(EIndex(rBase, rewriteExpr(idx, active)), t.ty, t.span) : null;
+			case EExt(REDeref(inner)):
+				var rInner = rewriteLValueRoot(inner, active);
+				rInner != null ? CoreAst.mkExpr(EExt(REDeref(rInner)), t.ty, t.span) : null;
+			case _:
+				null;
 		};
 	}
 

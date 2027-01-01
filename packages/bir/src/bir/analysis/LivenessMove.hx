@@ -301,6 +301,9 @@ class LivenessMove {
 		?symtab:IrSymtab,
 		?receiverType:IrType
 	):Bool {
+		if (receiverType == null) {
+			return isReadOnlyStringMethod(name) || isReadOnlyArrayMethod(name) || isReadOnlyMapMethod(name);
+		}
 		return isReadOnlyBuiltinReceiverMethod(name, symtab, receiverType);
 	}
 
@@ -335,16 +338,20 @@ class LivenessMove {
 					}
 					walk(target);
 					return;
-				case ECall({kind: EField(subj, fieldName, _)}, args):
-					if (placeRootLocalId(host, subj) == rootId) {
-						if (!isPurePlaceChain(host, subj) || !isReadOnlyRootMethod(fieldName, host.symtab, subj.ty)) {
-							found = true;
-							return;
-						}
-						for (a in args) {
-							walk(a);
-						}
-						return;
+				case ECall(callee, args):
+					switch (host.stripWrap(callee).kind) {
+						case EField(subj, fieldName, _):
+							if (placeRootLocalId(host, subj) == rootId) {
+								if (!isPurePlaceChain(host, subj) || !isReadOnlyRootMethod(fieldName, host.symtab, subj.ty)) {
+									found = true;
+									return;
+								}
+								for (a in args) {
+									walk(a);
+								}
+								return;
+							}
+						case _:
 					}
 				case EField(subj, _, _):
 					if (isPurePlaceChain(host, subj) && placeRootLocalId(host, subj) == rootId) {
@@ -1358,24 +1365,21 @@ class LivenessMove {
 					replaceWith(curMoved, joined);
 					return;
 				case EWhile(cond, body, isDoWhile):
-					final pass1 = curMoved.copy();
-					if (isDoWhile) {
-						walkWith(body, pass1);
-						walkWith(cond, pass1);
-					} else {
-						walkWith(cond, pass1);
-						walkWith(body, pass1);
+					while (true) {
+						final prevLen = curMoved.length;
+						final pass = curMoved.copy();
+						if (isDoWhile) {
+							walkWith(body, pass);
+							walkWith(cond, pass);
+						} else {
+							walkWith(cond, pass);
+							walkWith(body, pass);
+						}
+						unionInto(curMoved, pass);
+						if (curMoved.length == prevLen) {
+							break;
+						}
 					}
-					unionInto(curMoved, pass1);
-					final pass2 = curMoved.copy();
-					if (isDoWhile) {
-						walkWith(body, pass2);
-						walkWith(cond, pass2);
-					} else {
-						walkWith(cond, pass2);
-						walkWith(body, pass2);
-					}
-					unionInto(curMoved, pass2);
 					return;
 				case ERangeFor(_, startExpr, endExpr, body):
 					walkWith(startExpr, curMoved);

@@ -958,7 +958,8 @@ class RustPrinterExpr {
 								&& (name == "find" || name == "rfind" || name == "contains" || name == "starts_with" || name == "ends_with"
 									|| name == "trim" || name == "trim_start" || name == "trim_end" || name == "to_lowercase" || name == "to_uppercase"
 									|| name == "is_empty" || name == "len" || name == "bytes" || name == "chars" || name == "encode_utf16"
-									|| name == "as_str" || name == "as_bytes")
+									|| name == "as_str" || name == "as_bytes" || name == "eq_ignore_ascii_case" || name == "is_ascii"
+									|| name == "split" || name == "split_once" || name == "strip_prefix" || name == "strip_suffix" || name == "lines")
 							):
 								var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
 								printExprExt(ctx, REPathCall(["crate", "boring_rt", viewName], innerArgs), effRecv.ty);
@@ -1068,7 +1069,7 @@ class RustPrinterExpr {
 						} else if (name == "to_lower_case" && args.length == 0) {
 							recvStr + ".to_lowercase()";
 						} else if ((name == "starts_with" || name == "ends_with") && args.length == 1 && !StringTools.startsWith(argStrs[0], "&") && !(StringTools.startsWith(argStrs[0], "\"") && StringTools.endsWith(argStrs[0], "\""))) {
-							recvStr + "." + name + "(&(" + argStrs[0] + "))";
+							recvStr + "." + name + "(" + printStrRefArg(ctx, args[0], argStrs[0]) + ")";
 						} else if (name == "as_str" && args.length == 0 && StringTools.startsWith(recvStr, "\"") && StringTools.endsWith(recvStr, "\".to_string()")) {
 							recvStr.substr(0, recvStr.length - ".to_string()".length);
 						} else if (name == "as_str" && args.length == 0 && (switch (recv.kind) {
@@ -1407,23 +1408,23 @@ class RustPrinterExpr {
 						} else if (typeName == "StringTools" && name == "hex") {
 							args.length == 1 ? ("crate::boring_rt::string_tools_hex(" + argStrs[0] + ", 0)") : ("crate::boring_rt::string_tools_hex(" + joined + ")");
 						} else if (typeName == "StringTools" && name == "starts_with" && args.length == 2) {
-							"crate::boring_rt::string_tools_starts_with(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
+							"crate::boring_rt::string_tools_starts_with(" + printStrRefArg(ctx, args[0], argStrs[0]) + ", " + printStrRefArg(ctx, args[1], argStrs[1]) + ")";
 						} else if (typeName == "StringTools" && name == "ends_with" && args.length == 2) {
-							"crate::boring_rt::string_tools_ends_with(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
+							"crate::boring_rt::string_tools_ends_with(" + printStrRefArg(ctx, args[0], argStrs[0]) + ", " + printStrRefArg(ctx, args[1], argStrs[1]) + ")";
 						} else if (typeName == "StringTools" && name == "lpad" && args.length == 3) {
-							"crate::boring_rt::string_tools_lpad(&(" + argStrs[0] + "), &(" + argStrs[1] + "), " + argStrs[2] + ")";
+							"crate::boring_rt::string_tools_lpad(" + printStrRefArg(ctx, args[0], argStrs[0]) + ", " + printStrRefArg(ctx, args[1], argStrs[1]) + ", " + argStrs[2] + ")";
 						} else if (typeName == "StringTools" && name == "ltrim" && args.length == 1) {
-							"crate::boring_rt::string_tools_ltrim(&(" + argStrs[0] + "))";
+							"crate::boring_rt::string_tools_ltrim(" + printStrRefArg(ctx, args[0], argStrs[0]) + ")";
 						} else if (typeName == "StringTools" && name == "rtrim" && args.length == 1) {
-							"crate::boring_rt::string_tools_rtrim(&(" + argStrs[0] + "))";
+							"crate::boring_rt::string_tools_rtrim(" + printStrRefArg(ctx, args[0], argStrs[0]) + ")";
 						} else if (typeName == "Bytes" && name == "concat" && args.length == 2) {
 							"crate::boring_rt::bytes_concat(&(" + argStrs[0] + "), &(" + argStrs[1] + "))";
 						} else if (typeName == "StringTools" && name == "trim" && args.length == 1) {
-							"crate::boring_rt::string_tools_trim(&(" + argStrs[0] + "))";
+							"crate::boring_rt::string_tools_trim(" + printStrRefArg(ctx, args[0], argStrs[0]) + ")";
 						} else if (typeName == "StringTools" && name == "replace" && args.length == 3) {
-							"crate::boring_rt::string_tools_replace(&(" + argStrs[0] + "), &(" + argStrs[1] + "), &(" + argStrs[2] + "))";
+							"crate::boring_rt::string_tools_replace(" + printStrRefArg(ctx, args[0], argStrs[0]) + ", " + printStrRefArg(ctx, args[1], argStrs[1]) + ", " + printStrRefArg(ctx, args[2], argStrs[2]) + ")";
 						} else if (typeName == "StringTools" && name == "is_space" && args.length == 2) {
-							"crate::boring_rt::string_tools_is_space(&(" + argStrs[0] + "), " + argStrs[1] + ")";
+							"crate::boring_rt::string_tools_is_space(" + printStrRefArg(ctx, args[0], argStrs[0]) + ", " + argStrs[1] + ")";
 						} else if (typeName == "Sha256" && name == "make" && args.length == 1 && ctx.currentStructName != "Sha256") {
 							var a0 = args[0];
 							var isRef = switch (a0.kind) {
@@ -2047,16 +2048,8 @@ class RustPrinterExpr {
 					}
 				}
 				if (op == TBEq || op == TBNotEq) {
-					var leftIsStr = left.ty != null && switch (left.ty) {
-						case TTyScalar(TSString): true;
-						case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
-						case _: false;
-					};
-					var rightIsStr = right.ty != null && switch (right.ty) {
-						case TTyScalar(TSString): true;
-						case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
-						case _: false;
-					};
+					var leftIsStr = isStrCmpExpr(left);
+					var rightIsStr = isStrCmpExpr(right);
 					if (leftIsStr && rightIsStr) {
 						var leftLooksOpt = leftStr.indexOf("Some(") >= 0 || leftStr.indexOf("None") >= 0;
 						var rightLooksOpt = rightStr.indexOf("Some(") >= 0 || rightStr.indexOf("None") >= 0;
@@ -3573,6 +3566,8 @@ class RustPrinterExpr {
 										}
 									} else if (isBoxedField) {
 										unboxStmts.push("let " + mutPrefix + escBind + " = (**" + escBind + ").clone();");
+									} else if (fTyBorrow != null && !isKnownNonCopyType(fTyBorrow)) {
+										unboxStmts.push("let " + mutPrefix + escBind + " = *" + escBind + ";");
 									} else {
 										unboxStmts.push("let " + mutPrefix + escBind + " = " + escBind + ".clone();");
 									}
@@ -4953,7 +4948,17 @@ class RustPrinterExpr {
 				true;
 			case ECall(target, args):
 				var targetOk = switch (target) {
-					case TCTMethod(recv, mName) if (mName == "is_none" || mName == "is_some" || mName == "len" || mName == "is_empty" || mName == "get_width" || mName == "has" || mName == "get" || mName == "clone" || mName == "cloned" || mName == "borrow" || mName == "as_ref" || mName == "as_deref" || mName == "as_str"):
+					case TCTMethod(recv, mName) if (
+						mName == "is_none" || mName == "is_some" || mName == "len" || mName == "is_empty"
+						|| mName == "get_width" || mName == "has" || mName == "get" || mName == "clone"
+						|| mName == "cloned" || mName == "borrow" || mName == "as_ref" || mName == "as_deref"
+						|| mName == "as_str" || mName == "as_bytes" || mName == "starts_with" || mName == "ends_with"
+						|| mName == "contains" || mName == "contains_key" || mName == "find" || mName == "rfind"
+						|| mName == "trim" || mName == "trim_start" || mName == "trim_end" || mName == "chars"
+						|| mName == "bytes" || mName == "encode_utf16" || mName == "to_lowercase" || mName == "to_uppercase"
+						|| mName == "to_string" || mName == "iter" || mName == "size" || mName == "at"
+						|| mName == "key_at" || mName == "value_at" || mName == "eq_ignore_ascii_case" || mName == "is_ascii"
+					):
 						isReadOnlyBorrowReceiver(recv, name);
 					case TCTMethod(recv, _): exprOnlyUsesIdentByImmutRef(recv, name);
 					case TCTFreeFunc(_, _): true;
@@ -4966,10 +4971,28 @@ class RustPrinterExpr {
 					if (!exprOnlyUsesIdentByImmutRef(a, name)) return false;
 				}
 				true;
-			case EBinary(_, l, r): exprOnlyUsesIdentByImmutRef(l, name) && exprOnlyUsesIdentByImmutRef(r, name);
+			case EBinary(op, l, r):
+				if ((op == TBEq || op == TBNotEq) && isStrCmpExpr(l) && isStrCmpExpr(r)) {
+					isReadOnlyBorrowReceiver(l, name) && isReadOnlyBorrowReceiver(r, name);
+				} else {
+					exprOnlyUsesIdentByImmutRef(l, name) && exprOnlyUsesIdentByImmutRef(r, name);
+				}
 			case EUnary(_, inner): exprOnlyUsesIdentByImmutRef(inner, name);
 			case ECast(inner, _, _): exprOnlyUsesIdentByImmutRef(inner, name);
 			case ECond(c, t, e) | EExt(REIfExpr(c, t, e)): exprOnlyUsesIdentByImmutRef(c, name) && exprOnlyUsesIdentByImmutRef(t, name) && exprOnlyUsesIdentByImmutRef(e, name);
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (!exprOnlyUsesIdentByImmutRef(subj, name)) return false;
+				for (a in arms) {
+					var shadowed = false;
+					for (f in a.fields) {
+						if (f.bind == name) {
+							shadowed = true;
+							break;
+						}
+					}
+					if (!shadowed && !exprOnlyUsesIdentByImmutRef(a.value, name)) return false;
+				}
+				true;
 			case EExt(REMatchArm(subj, arms)):
 				if (!exprOnlyUsesIdentByImmutRef(subj, name)) return false;
 				for (a in arms) {
@@ -5063,6 +5086,44 @@ class RustPrinterExpr {
 			case _:
 				false;
 		};
+	}
+
+	static function isStrCmpExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		if (e.ty != null) {
+			switch (e.ty) {
+				case TTyScalar(TSString): return true;
+				case TTyNamed(_, "String", []): return true;
+				case TTyExt(RTRef(_, _, TTyScalar(TSString) | TTyNamed("str", _, []) | TTyNamed(_, "String", []))): return true;
+				case _:
+			}
+		}
+		return switch (e.kind) {
+			case ELit(TLString(_)): true;
+			case EExt(REPathCall(segs, _)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at" || segs[2] == "str_substring_view" || segs[2] == "str_char_at_view")): true;
+			case _: false;
+		};
+	}
+
+	static function printStrRefArg(
+		ctx:RustPrintContext,
+		expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		printed:String
+	):String {
+		switch (expr.kind) {
+			case ELit(TLString(v)):
+				return escapeRustString(v);
+			case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
+				return printRootExpr(ctx, r);
+			case EExt(REPathCall(segs, innerArgs)) if (segs.length == 3 && segs[0] == "crate" && segs[1] == "boring_rt" && (segs[2] == "str_substring" || segs[2] == "str_char_at")):
+				var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
+				return printExprExt(ctx, REPathCall(["crate", "boring_rt", viewName], innerArgs), expr.ty);
+			case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
+				return "(" + printRootExpr(ctx, e0) + ").__enum_constructor_str()";
+			case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _) | EIdent(_): true; case _: false; })):
+				return "&(" + printLValueExpr(ctx, inner) + ")";
+			case _:
+		}
+		return "&(" + printed + ")";
 	}
 
 	static function isStringLitOrToString(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {

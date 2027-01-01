@@ -4138,8 +4138,20 @@ class RustBorrowRewritePass {
 		return switch (ty) {
 			case TTyExt(RTRef(false, _, TTyNullable(inner))) if (isNonCopyCandidateType(inner)):
 				inner;
+			case TTyNullable(inner) if (isNonCopyCandidateType(inner)):
+				inner;
 			case _:
 				null;
+		};
+	}
+
+	function orIsOwnedOptionTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNullable(inner): isNonCopyCandidateType(inner);
+			case _: false;
 		};
 	}
 
@@ -4184,7 +4196,9 @@ class RustBorrowRewritePass {
 		while (i < fn.params.length) {
 			var p = fn.params[i];
 			if (!p.isMutable && !p.isInout && orOptionRefInner(p.ty) != null) {
-				params.push(i);
+				if (!orIsOwnedOptionTy(p.ty) || isInternalVisibility(fn.visibility)) {
+					params.push(i);
+				}
 			}
 			i = i + 1;
 		}
@@ -4439,6 +4453,8 @@ class RustBorrowRewritePass {
 		return switch (e.kind) {
 			case EIdent(n): n == name;
 			case EExt(REDeref(inner)) | EExt(REClone(inner)):
+				orIsParamOrUnwrappedScrutinee(inner, name);
+			case ECall(TCTMethod(inner, "as_ref"), []):
 				orIsParamOrUnwrappedScrutinee(inner, name);
 			case _:
 				false;
@@ -4836,7 +4852,7 @@ class RustBorrowRewritePass {
 		optRefParams:Array<String>
 	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
 		return switch (e.kind) {
-			case EExt(REDeref(inner)) | EExt(REClone(inner)):
+			case EExt(REDeref(inner)) | EExt(REClone(inner)) | ECall(TCTMethod(inner, "as_ref"), []):
 				switch (inner.kind) {
 					case EIdent(n) if (optRefParams.indexOf(n) >= 0):
 						inner;
@@ -4890,7 +4906,12 @@ class RustBorrowRewritePass {
 		?borrowedBindings:Array<String>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var unwrapped = switch (arg.kind) {
-			case EExt(RERef(false, inner)): inner;
+			case EExt(RERef(false, inner)):
+				switch (inner.kind) {
+					case EExt(REClone(ci)): ci;
+					case _: inner;
+				};
+			case EExt(REClone(ci)): ci;
 			case _: arg;
 		};
 		switch (unwrapped.kind) {
@@ -5069,6 +5090,12 @@ class RustBorrowRewritePass {
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var nk:TExprKind<RustStmtExt, RustExprExt, RustTyExt> = switch (e.kind) {
 			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(r, "as_ref") if (args.length == 0):
+						var rr = orRewriteExpr(r, moduleName, entries, optRefParams, borrowedBindings);
+						if (orIsOptRefIdent(rr, optRefParams)) return rr;
+					case _:
+				}
 				var nt = switch (target) {
 					case TCTMethod(r, m): TCTMethod(orRewriteExpr(r, moduleName, entries, optRefParams, borrowedBindings), m);
 					case TCTClosure(c): TCTClosure(orRewriteExpr(c, moduleName, entries, optRefParams, borrowedBindings));

@@ -346,11 +346,30 @@ class ResultPropagatePass {
 				var init2 = hoistPropagateFromExpr(init, hoisted, fnRetTy, bump);
 				mkExpr(EVar(v, init2), stmt.ty, stmt.span);
 			case EBinOp(BOAssign, l, r):
+				var l2 = hoistPropagateFromExpr(l, hoisted, fnRetTy, bump);
 				var r2 = hoistPropagateFromExpr(r, hoisted, fnRetTy, bump);
-				mkExpr(EBinOp(BOAssign, l, r2), stmt.ty, stmt.span);
+				mkExpr(EBinOp(BOAssign, l2, r2), stmt.ty, stmt.span);
 			case EReturn(v) if (v != null):
 				var v2 = hoistPropagateFromExpr(v, hoisted, fnRetTy, bump);
 				mkExpr(EReturn(v2), stmt.ty, stmt.span);
+			case EIf(cond, thenB, elseB):
+				var cond2 = hoistPropagateFromExpr(cond, hoisted, fnRetTy, bump);
+				mkExpr(EIf(cond2, thenB, elseB), stmt.ty, stmt.span);
+			case EWhile(cond, body, isDoWhile):
+				var cond2 = hoistPropagateFromExpr(cond, hoisted, fnRetTy, bump);
+				mkExpr(EWhile(cond2, body, isDoWhile), stmt.ty, stmt.span);
+			case ECall(c, args):
+				var c2 = hoistPropagateFromExpr(c, hoisted, fnRetTy, bump);
+				var a2:Array<IrExpr> = [];
+				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, fnRetTy, bump));
+				mkExpr(ECall(c2, a2), stmt.ty, stmt.span);
+			case ESwitch(subj, cases, def, isExh):
+				var subj2 = hoistPropagateFromExpr(subj, hoisted, fnRetTy, bump);
+				mkExpr(ESwitch(subj2, cases, def, isExh), stmt.ty, stmt.span);
+			case ERangeFor(iv, startExpr, endExpr, body):
+				var s2 = hoistPropagateFromExpr(startExpr, hoisted, fnRetTy, bump);
+				var e2 = hoistPropagateFromExpr(endExpr, hoisted, fnRetTy, bump);
+				mkExpr(ERangeFor(iv, s2, e2, body), stmt.ty, stmt.span);
 			case _:
 				stmt;
 		};
@@ -411,14 +430,30 @@ class ResultPropagatePass {
 				}
 			case EMeta(m, inner):
 				mkExpr(EMeta(m, hoistPropagateFromExpr(inner, hoisted, fnRetTy, bump)), expr.ty, expr.span);
+			case EBinOp(op, l, r) if (op == BOBoolAnd || op == BOBoolOr):
+				var l2 = hoistPropagateFromExpr(l, hoisted, fnRetTy, bump);
+				var rHoisted:Array<IrExpr> = [];
+				var r2 = hoistPropagateFromExpr(r, rHoisted, fnRetTy, bump);
+				if (rHoisted.length > 0) {
+					rHoisted.push(r2);
+					var rBlock = mkExpr(EBlock(rHoisted), TBool, r.span);
+					if (op == BOBoolAnd) {
+						mkExpr(EIf(l2, rBlock, mkExpr(EConst(ICBool(false)), TBool, expr.span)), TBool, expr.span);
+					} else {
+						mkExpr(EIf(l2, mkExpr(EConst(ICBool(true)), TBool, expr.span), rBlock), TBool, expr.span);
+					}
+				} else {
+					mkExpr(EBinOp(op, l2, r2), expr.ty, expr.span);
+				}
 			case EBinOp(op, l, r):
 				var l2 = hoistPropagateFromExpr(l, hoisted, fnRetTy, bump);
 				var r2 = hoistPropagateFromExpr(r, hoisted, fnRetTy, bump);
 				mkExpr(EBinOp(op, l2, r2), expr.ty, expr.span);
 			case ECall(c, args):
+				var c2 = hoistPropagateFromExpr(c, hoisted, fnRetTy, bump);
 				var a2:Array<IrExpr> = [];
 				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, fnRetTy, bump));
-				mkExpr(ECall(c, a2), expr.ty, expr.span);
+				mkExpr(ECall(c2, a2), expr.ty, expr.span);
 			case ENew(cls, typeParams, args):
 				var a2:Array<IrExpr> = [];
 				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, fnRetTy, bump));
@@ -429,6 +464,7 @@ class ResultPropagatePass {
 	}
 
 	static function rewriteEnumParamTargetTy(expr:IrExpr, targetId:Int, newTy:IrType):IrExpr {
+		if (expr == null) return expr;
 		return switch (expr.kind) {
 			case EEnumParameter(t, en, ct, pi):
 				switch (t.kind) {
@@ -448,10 +484,14 @@ class ResultPropagatePass {
 						};
 						mkExpr(EEnumParameter(mkExpr(ELocal(v2), newTy, t.span), en, ct, pi), expr.ty, expr.span);
 					case _:
-						expr;
+						ExprNorm.mapChildren(expr, function(child) {
+							return rewriteEnumParamTargetTy(child, targetId, newTy);
+						});
 				}
 			case _:
-				expr;
+				ExprNorm.mapChildren(expr, function(child) {
+					return rewriteEnumParamTargetTy(child, targetId, newTy);
+				});
 		};
 	}
 
@@ -473,6 +513,10 @@ class ResultPropagatePass {
 			case _: false;
 		};
 		if (rName == null || !outerIsResult) return thenExpr;
+		var rTypeArgs:Array<IrType> = switch (fnRetTy) {
+			case TEnum(_, ea) if (ea.length > 0): ea;
+			case _: switch (v.ty) { case TEnum(_, ea): ea; case _: []; };
+		};
 		return switch (thenExpr.kind) {
 			case EBlock(stmts):
 				var out:Array<IrExpr> = [];
@@ -483,7 +527,7 @@ class ResultPropagatePass {
 					case ELocal(rv) if (rv.id == v.id):
 						var errParam = mkExpr(EEnumParameter(mkExpr(ELocal(v), v.ty, retVal.span), rName, "Err", 0), innerErrTy, retVal.span);
 						var errCtor = mkExpr(
-							EField(mkExpr(ETypeExpr(rName), TEnum(rName, []), retVal.span), "Err", true),
+							EField(mkExpr(ETypeExpr(rName), TEnum(rName, rTypeArgs), retVal.span), "Err", true),
 							TFn([{name: "e", ty: innerErrTy, isOptional: false}], fnRetTy),
 							retVal.span
 						);
