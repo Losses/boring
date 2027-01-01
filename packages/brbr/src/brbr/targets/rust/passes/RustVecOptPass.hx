@@ -894,7 +894,7 @@ class RustVecOptPass {
 			case _:
 				return null;
 		}
-		if (outerSrc == null || elemName == null) return null;
+		if (outerSrc == null || elemName == null || !isPureCapacityExpr(outerSrc)) return null;
 		var innerFieldName:Null<String> = null;
 		switch (body[1]) {
 			case SForRange(_, innerStart, innerEnd, false, innerBody, _) if (isZeroIntLit(innerStart) && bodyUnconditionallyPushesTo(innerBody, vecName)):

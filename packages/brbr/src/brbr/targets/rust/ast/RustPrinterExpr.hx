@@ -2167,18 +2167,7 @@ class RustPrinterExpr {
 					}
 				}
 				if (op == TBUShr) {
-					var isU32 = left.ty != null && RustPrinterType.printType(left.ty) == "u32";
-					var isI32 = switch (left.ty) {
-						case TTyScalar(TSInt32): true;
-						case _: false;
-					};
-					if (isU32) {
-						"((" + leftStr + ") >> ((" + rightStr + ") & 31))";
-					} else if (isI32) {
-						"((((" + leftStr + ") as u32) >> ((" + rightStr + ") & 31)) as i32)";
-					} else {
-						"((((" + leftStr + ") as u64) >> ((" + rightStr + ") & 63)) as i32)";
-					}
+					formatUShrExpr(left.ty, leftStr, rightStr);
 				} else if ((op == TBAdd || op == TBSub || op == TBMul) && left.ty != null && right.ty != null && (switch (left.ty) {
 					case TTyScalar(TSInt32 | TSInt64): true;
 					case _: false;
@@ -3731,10 +3720,6 @@ class RustPrinterExpr {
 					for (bn in addedArmBorrowed) {
 						ctx.borrowedImmutParams.remove(bn);
 					}
-					if (arm.enumName != "" && armValStr.indexOf(arm.enumName + "::First { value: __p, .. } => __p, _ => unreachable!()") >= 0 && arm.variantName == "Second") {
-						patStr = arm.enumName + "::First { value: payload, .. } | " + patStr;
-						armValStr = ~/match [^;]+First \{ value: __p, \.\. \} => __p, _ => unreachable!\(\) \};\s*/.replace(armValStr, "");
-					}
 					if (isUnitMatch) {
 						var armIsResult = arm.value.ty != null && switch (arm.value.ty) { case TTyResult(_, _): true; case _: false; };
 						var stripped = StringTools.trim(armValStr);
@@ -4361,6 +4346,28 @@ class RustPrinterExpr {
 		};
 	}
 
+	public static function formatUShrExpr(lhsTy:Null<TType<RustTyExt>>, lhsStr:String, rhsStr:String):String {
+		var unwrapped = lhsTy;
+		while (unwrapped != null) {
+			switch (unwrapped) {
+				case TTyExt(RTRef(_, _, inner)): unwrapped = inner;
+				case _: break;
+			}
+		}
+		var tyStr = unwrapped != null ? RustPrinterType.printType(unwrapped) : "";
+		return if (tyStr == "u32") {
+			"((" + lhsStr + ") >> ((" + rhsStr + ") & 31))";
+		} else if (tyStr == "i32") {
+			"((((" + lhsStr + ") as u32) >> ((" + rhsStr + ") & 31)) as i32)";
+		} else if (tyStr == "u64") {
+			"(((" + lhsStr + ") as u64) >> ((" + rhsStr + ") & 63))";
+		} else if (tyStr == "i64") {
+			"((((" + lhsStr + ") as u64) >> ((" + rhsStr + ") & 63)) as i64)";
+		} else {
+			"((((" + lhsStr + ") as u64) >> ((" + rhsStr + ") & 63)) as i64)";
+		};
+	}
+
 	public static function printBinOp(op:TBinOp):String {
 		return switch (op) {
 			case TBAdd: "+";
@@ -4381,7 +4388,7 @@ class RustPrinterExpr {
 			case TBBitXor: "^";
 			case TBShl: "<<";
 			case TBShr: ">>";
-			case TBUShr: ">>";
+			case TBUShr: throw "TBUShr requires typed logical shift lowering";
 		};
 	}
 

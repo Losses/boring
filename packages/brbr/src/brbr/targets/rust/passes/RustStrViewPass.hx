@@ -473,47 +473,97 @@ class RustStrViewPass {
 
 	function exprMutatesRoot(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, roots:Map<String, Bool>):Bool {
 		return switch (e.kind) {
-			case EExt(RERef(true, inner)):
-				var r = rootIdentOf(inner);
-				(r != null && roots.exists(r)) || exprMutatesRoot(inner, roots);
-			case EExt(REBorrowCall(recv, true)):
-				var r = rootIdentOf(recv);
-				(r != null && roots.exists(r)) || exprMutatesRoot(recv, roots);
-			case ECall(TCTMethod(recv, m), args):
-				if (m == "push" || m == "push_str" || m == "pop" || m == "insert" || m == "remove" || m == "clear" || m == "truncate" || m == "retain" || m == "sort" || m == "borrow_mut") {
-					var r = rootIdentOf(recv);
-					if (r != null && roots.exists(r)) return true;
-				}
-				for (a in args) {
-					if (exprMutatesRoot(a, roots)) return true;
-				}
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+				false;
+			case EField(recv, _):
 				exprMutatesRoot(recv, roots);
-			case ECall(_, args):
+			case EIndex(recv, idx):
+				exprMutatesRoot(recv, roots) || exprMutatesRoot(idx, roots);
+			case ECall(target, args):
 				for (a in args) {
 					if (exprMutatesRoot(a, roots)) return true;
 				}
-				false;
-			case EExt(REPathCall(_, args)):
-				for (a in args) {
-					if (exprMutatesRoot(a, roots)) return true;
+				switch (target) {
+					case TCTMethod(recv, m):
+						if (m == "push" || m == "push_str" || m == "pop" || m == "insert" || m == "remove" || m == "clear" || m == "truncate" || m == "retain" || m == "sort" || m == "borrow_mut") {
+							var r = rootIdentOf(recv);
+							if (r != null && roots.exists(r)) return true;
+						}
+						exprMutatesRoot(recv, roots);
+					case TCTClosure(callee):
+						exprMutatesRoot(callee, roots);
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _):
+						false;
 				}
-				false;
+			case EUnary(_, operand):
+				exprMutatesRoot(operand, roots);
 			case EBinary(_, l, r):
 				exprMutatesRoot(l, roots) || exprMutatesRoot(r, roots);
-			case ECond(c, t, el):
-				exprMutatesRoot(c, roots) || exprMutatesRoot(t, roots) || exprMutatesRoot(el, roots);
-			case EExt(REIfExpr(c, t, el)):
-				exprMutatesRoot(c, roots) || exprMutatesRoot(t, roots) || exprMutatesRoot(el, roots);
-			case EExt(REMatchArm(subj, arms)):
-				if (exprMutatesRoot(subj, roots)) return true;
-				for (a in arms) {
-					if ((a.guard != null && exprMutatesRoot(a.guard, roots)) || exprMutatesRoot(a.value, roots)) return true;
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) {
+					if (exprMutatesRoot(el, roots)) return true;
 				}
 				false;
+			case ERecordLit(_, fields):
+				for (f in fields) {
+					if (exprMutatesRoot(f.value, roots)) return true;
+				}
+				false;
+			case ECond(c, t, el):
+				exprMutatesRoot(c, roots) || exprMutatesRoot(t, roots) || exprMutatesRoot(el, roots);
+			case ECast(inner, _, _):
+				exprMutatesRoot(inner, roots);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprMutatesRoot(be, roots);
+					case TLBBlock(ss): stmtsMutateRoot(ss, roots);
+				}
 			case EBlockExpr(ss, tail):
 				stmtsMutateRoot(ss, roots) || (tail != null && exprMutatesRoot(tail, roots));
-			case _:
-				false;
+			case EExt(ext):
+				switch (ext) {
+					case RERef(isMut, inner):
+						var r = rootIdentOf(inner);
+						(isMut && r != null && roots.exists(r)) || exprMutatesRoot(inner, roots);
+					case REBorrowCall(recv, isMut):
+						var r = rootIdentOf(recv);
+						(isMut && r != null && roots.exists(r)) || exprMutatesRoot(recv, roots);
+					case REDeref(inner) | REClone(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REVecWithCapacity(inner) | REStaticMutexSet(_, inner):
+						exprMutatesRoot(inner, roots);
+					case REStaticMutexGet(_):
+						false;
+					case REVecMacro(elems) | RESliceLit(elems):
+						for (el in elems) {
+							if (exprMutatesRoot(el, roots)) return true;
+						}
+						false;
+					case REFormatMacro(_, args) | REPathCall(_, args):
+						for (a in args) {
+							if (exprMutatesRoot(a, roots)) return true;
+						}
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) {
+							if (exprMutatesRoot(f.value, roots)) return true;
+						}
+						spread != null && exprMutatesRoot(spread, roots);
+					case REIfExpr(c, t, el):
+						exprMutatesRoot(c, roots) || exprMutatesRoot(t, roots) || exprMutatesRoot(el, roots);
+					case REMatchArm(subj, arms):
+						if (exprMutatesRoot(subj, roots)) return true;
+						for (a in arms) {
+							if ((a.guard != null && exprMutatesRoot(a.guard, roots)) || exprMutatesRoot(a.value, roots)) return true;
+						}
+						false;
+					case REStructEnumMatch(subj, arms):
+						if (exprMutatesRoot(subj, roots)) return true;
+						for (a in arms) {
+							if (exprMutatesRoot(a.value, roots)) return true;
+						}
+						false;
+					case REBlockUnit(ss) | REUnsafe(ss) | REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss):
+						stmtsMutateRoot(ss, roots);
+				}
 		};
 	}
 

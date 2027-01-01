@@ -4393,5 +4393,101 @@ class RustBackendTests {
 		assert(contains(osBorrowOutSrc, "-> Option<&str>"), "OsBorrow promotes first_char return to Option<&str>: " + osBorrowOutSrc);
 		assert(contains(osBorrowOutSrc, "&first_char(s).map("), "OsBorrow wraps &first_char(s) passed to unpromoted &Option<String> param: " + osBorrowOutSrc);
 
+		// Regression: RustVecOptPass skips nested flatten capacity promotion for impure outerSrc
+		var impureRowTy:TType<RustTyExt> = TTyNamed("", "Row", []);
+		var impureRowsTy:TType<RustTyExt> = TTyArray(impureRowTy, false);
+		var impureOuterCall = CoreAst.mkExpr(ECall(TCTFreeFunc("get_rows", null), []), impureRowsTy, null);
+		var impureVecDecl:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SLocal("out", CoreAst.arrayType(CoreAst.int32Type(), false), TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), CoreAst.arrayType(CoreAst.int32Type(), false), null), null);
+		var impureLoop:TStmt<RustStmtExt, RustExprExt, RustTyExt> = SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null), CoreAst.mkExpr(ELit(TLInt("2", 32, true)), rvIntTy, null), false, [
+			SLocal("row", impureRowTy, TMLet, CoreAst.mkExpr(EIndex(impureOuterCall, CoreAst.mkExpr(EIdent("i"), rvIntTy, null)), impureRowTy, null), null),
+			SForRange("j", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null), CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("row"), impureRowTy, null), "items"), CoreAst.arrayType(CoreAst.int32Type(), false), null), "len"), []), CoreAst.uint64Type(), null), false, [
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("out"), CoreAst.arrayType(CoreAst.int32Type(), false), null), "push"), [
+					CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rvIntTy, null)
+				]), CoreAst.unitType(), null), null)
+			], null)
+		], null);
+		var impureVecFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "flatten_impure",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: CoreAst.arrayType(CoreAst.int32Type(), false),
+			body: [impureVecDecl, impureLoop, SReturn(CoreAst.mkExpr(EIdent("out"), CoreAst.arrayType(CoreAst.int32Type(), false), null), null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var impureVecProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.ImpureFlatten",
+				outputPath: "src/demo/impure_flatten.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(impureVecFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var impureVecOutProg = brbr.targets.rust.passes.RustVecOptPass.run(impureVecProg);
+		var impureVecOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), impureVecOutProg.files[0]);
+		assert(!contains(impureVecOutSrc, "__brbr_cap_out"), "ImpureFlatten does not duplicate get_rows() in capacity prepass: " + impureVecOutSrc);
+
+		// Regression: RustStrViewPass detects mutation inside REVecMacro
+		var strMutTy = CoreAst.stringType();
+		var strMutFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "str_mut_in_vec_macro",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: strMutTy,
+			body: [
+				SLocal("buf", strMutTy, TMVar, CoreAst.mkExpr(ELit(TLString("a")), strMutTy, null), null),
+				SLocal("view", strMutTy, TMLet, CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "str_substring"], [
+					CoreAst.mkExpr(EIdent("buf"), strMutTy, null),
+					CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null),
+					CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rvIntTy, null)
+				])), strMutTy, null), null),
+				SExpr(CoreAst.mkExpr(EExt(REVecMacro([
+					CoreAst.mkExpr(EExt(REBlockUnit([
+						SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("buf"), strMutTy, null), "push_str"), [
+							CoreAst.mkExpr(ELit(TLString("b")), strMutTy, null)
+						]), CoreAst.unitType(), null), null)
+					])), CoreAst.unitType(), null)
+				])), CoreAst.unitType(), null), null),
+				SReturn(CoreAst.mkExpr(EIdent("view"), strMutTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var strMutProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.StrMutVec",
+				outputPath: "src/demo/str_mut_vec.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(strMutFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var strMutOutProg = brbr.targets.rust.passes.RustStrViewPass.run(strMutProg);
+		var strMutOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), strMutOutProg.files[0]);
+		assert(!contains(strMutOutSrc, "str_substring_view"), "StrMutVec keeps owned str_substring when buf mutates inside REVecMacro: " + strMutOutSrc);
+
 	}
 }

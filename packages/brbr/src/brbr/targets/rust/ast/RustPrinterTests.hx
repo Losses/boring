@@ -247,6 +247,66 @@ class RustPrinterTests {
 		has(c, out, "loop {", "loop");
 		has(c, out, "match (|| -> Result<_, String> {", "try catch");
 		has(c, out, "Err(err) => {", "try catch err");
+
+		// TBUShr binary expressions keep 64-bit widths intact
+		var u64Expr = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBUShr, CoreAst.mkExpr(EIdent("a"), CoreAst.uint64Type(), CoreAst.emptySpan()), intLit("4")), CoreAst.uint64Type(), CoreAst.emptySpan()));
+		var i64Expr = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBUShr, CoreAst.mkExpr(EIdent("a"), CoreAst.int64Type(), CoreAst.emptySpan()), intLit("4")), CoreAst.int64Type(), CoreAst.emptySpan()));
+		var u32Expr = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBUShr, CoreAst.mkExpr(EIdent("a"), CoreAst.uint32Type(), CoreAst.emptySpan()), intLit("4")), CoreAst.uint32Type(), CoreAst.emptySpan()));
+		var i32Expr = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EBinary(TBUShr, CoreAst.mkExpr(EIdent("a"), CoreAst.int32Type(), CoreAst.emptySpan()), intLit("4")), CoreAst.int32Type(), CoreAst.emptySpan()));
+		eq(c, u64Expr, "(((a) as u64) >> ((4) & 63))", "tbushr u64");
+		eq(c, i64Expr, "((((a) as u64) >> ((4) & 63)) as i64)", "tbushr i64");
+		eq(c, u32Expr, "((a) >> ((4) & 31))", "tbushr u32");
+		eq(c, i32Expr, "((((a) as u32) >> ((4) & 31)) as i32)", "tbushr i32");
+
+		// printBinOp rejects TBUShr so signed >> is never emitted
+		var threwOnUShr = false;
+		try {
+			RustPrinterExpr.printBinOp(TBUShr);
+		} catch (_:String) {
+			threwOnUShr = true;
+		}
+		eq(c, threwOnUShr ? "threw" : "returned", "threw", "printBinOp rejects TBUShr");
+
+		// SAssign with TBUShr emits logical shift and hoists index for single evaluation
+		var wu = new SourceWriter("    ");
+		var u64Target = CoreAst.mkExpr(EIdent("v"), CoreAst.uint64Type(), CoreAst.emptySpan());
+		var i64Target = CoreAst.mkExpr(EIdent("s"), CoreAst.int64Type(), CoreAst.emptySpan());
+		var arrTy = CoreAst.arrayType(CoreAst.int32Type(), false);
+		var idxTarget = CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), arrTy, CoreAst.emptySpan()), CoreAst.mkExpr(ECall(TCTFreeFunc("next_idx", null), []), CoreAst.int32Type(), CoreAst.emptySpan())), CoreAst.int32Type(), CoreAst.emptySpan());
+		RustPrinterStmt.printStmt(RustPrintContext.create(), wu, SAssign(u64Target, TBUShr, intLit("1"), CoreAst.emptySpan()));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), wu, SAssign(i64Target, TBUShr, intLit("2"), CoreAst.emptySpan()));
+		RustPrinterStmt.printStmt(RustPrintContext.create(), wu, SAssign(idxTarget, TBUShr, intLit("3"), CoreAst.emptySpan()));
+		var uOut = wu.finish();
+		has(c, uOut, "v = (((v) as u64) >> ((1) & 63));", "sassign tbushr u64");
+		has(c, uOut, "s = ((((s) as u64) >> ((2) & 63)) as i64);", "sassign tbushr i64");
+		has(c, uOut, "let __assign_idx = next_idx();", "sassign tbushr index hoisted");
+		has(c, uOut, "*__lhs_slot = ((((*__lhs_slot) as u32) >> ((__rhs) & 31)) as i32);", "sassign tbushr index logical shift");
+
+		// stmtMutatesIdent covers RSThrowPanic, RSTryCatchPanic, RSTryCatchMultiPanic, RSRecFn with shadowing
+		var mutX = SAssign(id("x"), null, intLit("1"), CoreAst.emptySpan());
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSThrowPanic(CoreAst.mkExpr(EExt(REBlockUnit([mutX])), CoreAst.unitType(), CoreAst.emptySpan()))), "x") ? "t" : "f", "t", "mutates in RSThrowPanic");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSTryCatchPanic([mutX], "e", null, [])), "x") ? "t" : "f", "t", "mutates in RSTryCatchPanic try");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSTryCatchPanic([], "e", null, [mutX])), "x") ? "t" : "f", "t", "mutates in RSTryCatchPanic catch");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSTryCatchPanic([], "x", null, [mutX])), "x") ? "t" : "f", "f", "shadowed in RSTryCatchPanic catch");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSTryCatchMultiPanic([], [{errName: "e", catchType: null, body: [mutX]}])), "x") ? "t" : "f", "t", "mutates in RSTryCatchMultiPanic catch");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSTryCatchMultiPanic([], [{errName: "x", catchType: null, body: [mutX]}])), "x") ? "t" : "f", "f", "shadowed in RSTryCatchMultiPanic catch");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSRecFn("helper", [], null, [mutX])), "x") ? "t" : "f", "t", "mutates in RSRecFn body");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSRecFn("x", [], null, [mutX])), "x") ? "t" : "f", "f", "shadowed by RSRecFn name");
+		eq(c, RustPrinterStmt.stmtMutatesIdent(SExt(RSRecFn("helper", [{name: "x", label: null, ty: CoreAst.int32Type(), isMutable: true, isOptional: false, isInout: false, span: null, defaultExpr: null}], null, [mutX])), "x") ? "t" : "f", "f", "shadowed by RSRecFn param");
+
+		// REStructEnumMatch preserves user First/Second variants verbatim without regex rewriting
+		var userEnumMatch = RustPrinterExpr.printRootExpr(RustPrintContext.create(), CoreAst.mkExpr(EExt(REStructEnumMatch(id("e"), [
+			{enumName: "Pair", variantName: "Second", fields: [{name: "value", bind: "v"}], isWildcard: false, value: CoreAst.mkExpr(EExt(REBlockUnit([
+				SLocal("z", CoreAst.int32Type(), TMLet, CoreAst.mkExpr(EExt(REStructEnumMatch(id("other"), [
+					{enumName: "Pair", variantName: "First", fields: [{name: "value", bind: "__p"}], isWildcard: false, value: id("__p")},
+					{enumName: "", variantName: "", fields: [], isWildcard: true, value: CoreAst.mkExpr(ECall(TCTFreeFunc("unreachable!", null), []), CoreAst.int32Type(), CoreAst.emptySpan())}
+				])), CoreAst.int32Type(), CoreAst.emptySpan()), CoreAst.emptySpan()),
+				SReturn(id("z"), CoreAst.emptySpan())
+			])), CoreAst.int32Type(), CoreAst.emptySpan())}
+		])), CoreAst.int32Type(), CoreAst.emptySpan()));
+		has(c, userEnumMatch, "Pair::Second { value: v, .. } =>", "enum match keeps Second arm");
+		has(c, userEnumMatch, "Pair::First { value: __p, .. } =>", "enum match preserves inner First match");
+		eq(c, userEnumMatch.indexOf("Pair::First { value: payload") >= 0 ? "rewritten" : "intact", "intact", "enum match has no payload rewrite");
 	}
 
 	static function testDeclAndExt(c:RustTestCounts):Void {

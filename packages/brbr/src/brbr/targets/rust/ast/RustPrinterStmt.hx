@@ -1351,7 +1351,8 @@ class RustPrinterStmt {
 				w.writeln(kw + name + tyStr + initStr + ";");
 
 			case SAssign(target, op, value, _span):
-				var opStr = op == null ? "=" : RustPrinterExpr.printBinOp(op) + "=";
+				var isUShrAssign = op == TBUShr;
+				var opStr = (op == null || isUShrAssign) ? "=" : RustPrinterExpr.printBinOp(op) + "=";
 				var isWrapIntAssign = (op == TBAdd || op == TBSub || op == TBMul) && target.ty != null && (switch (target.ty) {
 					case TTyScalar(TSInt32 | TSInt64): true;
 					case _: false;
@@ -1365,11 +1366,15 @@ class RustPrinterStmt {
 						var wty = switch (target.ty) { case TTyScalar(TSInt64): "i64"; case _: "i32"; };
 						var wfn = op == TBAdd ? "wrapping_add" : (op == TBSub ? "wrapping_sub" : "wrapping_mul");
 						if (ctx.threadLocalStatics.exists(smName)) {
-							if (isWrapIntAssign) {
+							if (isUShrAssign) {
+								w.writeln("{ let __rhs = " + rhsStr + "; " + smName + ".with(|__s| { let mut __g = __s.borrow_mut(); *__g = " + RustPrinterExpr.formatUShrExpr(target.ty, "*__g", "__rhs") + "; }); }");
+							} else if (isWrapIntAssign) {
 								w.writeln("{ let __rhs = " + rhsStr + "; " + smName + ".with(|__s| { let mut __g = __s.borrow_mut(); *__g = " + wty + "::" + wfn + "(*__g, __rhs); }); }");
 							} else {
 								w.writeln("{ let __rhs = " + rhsStr + "; " + smName + ".with(|__s| { *__s.borrow_mut() " + opStr + " __rhs; }); }");
 							}
+						} else if (isUShrAssign) {
+							w.writeln("{ let __rhs = " + rhsStr + "; let mut __g = crate::boring_rt::lock_guard(&" + smName + "); *__g = " + RustPrinterExpr.formatUShrExpr(target.ty, "*__g", "__rhs") + "; }");
 						} else if (isWrapIntAssign) {
 							w.writeln("{ let __rhs = " + rhsStr + "; let mut __g = crate::boring_rt::lock_guard(&" + smName + "); *__g = " + wty + "::" + wfn + "(*__g, __rhs); }");
 						} else {
@@ -1435,7 +1440,25 @@ class RustPrinterStmt {
 					}
 				}
 				var hoistedIdx = false;
-				switch (target.kind) {
+				if (isUShrAssign) {
+					switch (target.kind) {
+						case EIndex(recv, idx):
+							var recvStr = RustPrinterExpr.printLValueExpr(ctx, recv);
+							var idxStr = RustPrinterExpr.printRootExpr(ctx, idx);
+							w.writeln("{ let __assign_idx = " + idxStr + "; let __rhs = " + valStr + "; let __lhs_slot = &mut " + recvStr + "[__assign_idx]; *__lhs_slot = " + RustPrinterExpr.formatUShrExpr(target.ty, "*__lhs_slot", "__rhs") + "; }");
+						case EField(_, _):
+							w.writeln("{ let __rhs = " + valStr + "; let __lhs_slot = &mut " + lhsStr + "; *__lhs_slot = " + RustPrinterExpr.formatUShrExpr(target.ty, "*__lhs_slot", "__rhs") + "; }");
+						case _:
+							if (lhsStr.indexOf(".borrow_mut()") >= 0) {
+								var readLhs = StringTools.replace(lhsStr, ".borrow_mut()", ".borrow()");
+								w.writeln("{ let __cur = " + readLhs + ".clone(); let __rhs = " + valStr + "; " + lhsStr + " = " + RustPrinterExpr.formatUShrExpr(target.ty, "__cur", "__rhs") + "; }");
+							} else {
+								w.writeln(lhsStr + " = " + RustPrinterExpr.formatUShrExpr(target.ty, lhsStr, valStr) + ";");
+							}
+					}
+					hoistedIdx = true;
+				}
+				if (!hoistedIdx) switch (target.kind) {
 					case EIndex(recv, idx):
 						var elemTy = vecElementType(recv.ty);
 						if (op == null && elemTy != null) {
@@ -4906,6 +4929,26 @@ class RustPrinterStmt {
 			case SExt(RSLoop(b)): stmtsMutateIdent(b, name, mutSelfMap);
 			case SExt(RSMatchArmBlock(_, g, b)): (g != null && RustPrinterExpr.exprMutatesIdent(g, name, mutSelfMap)) || stmtsMutateIdent(b, name, mutSelfMap);
 			case SExt(RSExprTail(e)): RustPrinterExpr.exprMutatesIdent(e, name, mutSelfMap);
+			case SExt(RSThrowPanic(val)): RustPrinterExpr.exprMutatesIdent(val, name, mutSelfMap);
+			case SExt(RSTryCatchPanic(tryBody, errName, _, catchBody)):
+				stmtsMutateIdent(tryBody, name, mutSelfMap) || (errName != name && stmtsMutateIdent(catchBody, name, mutSelfMap));
+			case SExt(RSTryCatchMultiPanic(tryBody, catches)):
+				if (stmtsMutateIdent(tryBody, name, mutSelfMap)) return true;
+				for (c in catches) {
+					if (c.errName != name && stmtsMutateIdent(c.body, name, mutSelfMap)) return true;
+				}
+				false;
+			case SExt(RSRecFn(fnName, params, _, body)):
+				var shadowed = fnName == name;
+				if (!shadowed) {
+					for (p in params) {
+						if (p.name == name) {
+							shadowed = true;
+							break;
+						}
+					}
+				}
+				!shadowed && stmtsMutateIdent(body, name, mutSelfMap);
 			case _: false;
 		};
 	}
