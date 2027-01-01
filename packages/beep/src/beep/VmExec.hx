@@ -3274,6 +3274,9 @@ class VmExec {
 						if (isTail && faultStack.length > 0 && faultStack[faultStack.length - 1].callDepth == callStack.length) {
 							isTail = false;
 						}
+						if (isTail && deferStack != null && deferStack.countForFrame(callStack.length) > 0) {
+							isTail = false;
+						}
 						if (!isTail && callStack.length + 1 >= maxCallDepth) {
 							VmExecCallFrame.releaseArgs(closureCaps, frameSlices, heap);
 							VmExecCallFrame.releaseArgs(rawArgs, frameSlices, heap);
@@ -3448,7 +3451,7 @@ class VmExec {
 						case Ok(_):
 					}
 				case BbcWriter.OP_INTERFACE_CALL:
-					if (slots.top < 1) {
+					if (slots.top - curStackBase < 1) {
 						return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "interface_call requires dyn receiver", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
 					var dynSlot = VmExecCallFrame.readSlot(slots, slots.top - 1);
@@ -3492,7 +3495,7 @@ class VmExec {
 						VmExecCallFrame.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
 						return unwindAndFail(makeErr(VM_EXEC_TYPE_ERROR, "interface_call does not support inout parameters (inoutMask=" + icCalleeFn.inoutMask + ")", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
-					if (mEntry.argCount < 0 || slots.top < mEntry.argCount) {
+					if (mEntry.argCount < 0 || slots.top - curStackBase < mEntry.argCount) {
 						VmExecCallFrame.releaseSlotRaw(dynSlot.tag, dynSlot.lo, frameSlices, heap);
 						return unwindAndFail(makeErr(VM_EXEC_STACK_UNDERFLOW, "interface_call argument underflow", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
@@ -3569,7 +3572,7 @@ class VmExec {
 					continue;
 				case BbcWriter.OP_PANIC:
 					var panicMsg = "panic";
-					if (slots.top > 0) {
+					if (slots.top > curStackBase) {
 						var reasonSlot = VmExecCallFrame.readSlot(slots, slots.top - 1);
 						slots.top = slots.top - 1;
 						panicMsg = VmExecDyn.readPanicReason(reasonSlot, heap);

@@ -177,6 +177,7 @@ class RustAstPipeline {
 		p = RustSharedCapturePass.fixMutBorrowOfIndexedClone(p);
 		p = RustMutInferPass.run(p, st, true);
 		p = RustRecClosurePass.run(p);
+		p = RustCloneElidePass.addCopyDerivesAndElide(p);
 		p = RustDeadStorePass.run(p);
 		return p;
 	}
@@ -189,7 +190,16 @@ class RustAstPipeline {
 		f = RustCloneElidePass.runFile(f);
 		f = RustVecOptPass.runFile(f);
 		f = RustConstPromotePass.runFile(f);
-		return f;
+		var singleProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [f],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		return RustCloneElidePass.addCopyDerivesAndElide(singleProg).files[0];
 	}
 
 	public static function emitModuleToString(
@@ -1255,6 +1265,22 @@ class RustAstPipeline {
 		};
 	}
 
+	static function isSortedMapTypeName(fullName:String):Bool {
+		return fullName == "std.SortedMap"
+			|| fullName == "SortedMap"
+			|| fullName == "runtime.SortedMapTable"
+			|| fullName == "SortedMapTable"
+			|| StringTools.endsWith(fullName, ".SortedMapTable");
+	}
+
+	static function isSortedSetTypeName(fullName:String):Bool {
+		return fullName == "std.SortedSet"
+			|| fullName == "SortedSet"
+			|| fullName == "runtime.SortedSetTable"
+			|| fullName == "SortedSetTable"
+			|| StringTools.endsWith(fullName, ".SortedSetTable");
+	}
+
 	static function isHashWithFloatBitsIrType(ty:IrType, view:IrView, visiting:Array<String>):Bool {
 		return switch (ty) {
 			case TInt(_) | TFloat(_) | TBool | TString: true;
@@ -1262,13 +1288,13 @@ class RustAstPipeline {
 			case TAbstract(fullName, params, underlying):
 				if ((fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isHashWithFloatBitsIrType(params[0], view, visiting);
-				} else if ((fullName == "std.SortedMap" || fullName == "SortedMap" || fullName == "runtime.SortedMapTable" || fullName == "org.tiqian.runtime.SortedMapTable" || fullName == "SortedMapTable") && params.length == 2) {
+				} else if (isSortedMapTypeName(fullName) && params.length == 2) {
 					isOrdIrType(params[0], view, visiting) && (isOrdIrType(params[1], view, visiting) || switch (params[1]) {
-						case TClass(vName, vParams) if ((vName == "std.SortedSet" || vName == "SortedSet" || vName == "runtime.SortedSetTable" || vName == "org.tiqian.runtime.SortedSetTable" || vName == "SortedSetTable") && vParams.length == 1):
+						case TClass(vName, vParams) if (isSortedSetTypeName(vName) && vParams.length == 1):
 							isOrdIrType(vParams[0], view, visiting);
 						case _: false;
 					});
-				} else if ((fullName == "std.SortedSet" || fullName == "SortedSet" || fullName == "runtime.SortedSetTable" || fullName == "org.tiqian.runtime.SortedSetTable" || fullName == "SortedSetTable") && params.length == 1) {
+				} else if (isSortedSetTypeName(fullName) && params.length == 1) {
 					isOrdIrType(params[0], view, visiting);
 				} else if (params.length == 0) {
 					isHashWithFloatBitsIrType(underlying, view, visiting);
@@ -1280,13 +1306,13 @@ class RustAstPipeline {
 			case TClass(fullName, params):
 				if ((fullName == "Array" || fullName == "std.Array" || fullName == "ReadOnlyArray" || fullName == "std.ReadOnlyArray" || fullName == "haxe.ds.ReadOnlyArray") && params.length == 1) {
 					isHashWithFloatBitsIrType(params[0], view, visiting);
-				} else if ((fullName == "std.SortedMap" || fullName == "SortedMap" || fullName == "runtime.SortedMapTable" || fullName == "org.tiqian.runtime.SortedMapTable" || fullName == "SortedMapTable") && params.length == 2) {
+				} else if (isSortedMapTypeName(fullName) && params.length == 2) {
 					isOrdIrType(params[0], view, visiting) && (isOrdIrType(params[1], view, visiting) || switch (params[1]) {
-						case TClass(vName, vParams) if ((vName == "std.SortedSet" || vName == "SortedSet" || vName == "runtime.SortedSetTable" || vName == "org.tiqian.runtime.SortedSetTable" || vName == "SortedSetTable") && vParams.length == 1):
+						case TClass(vName, vParams) if (isSortedSetTypeName(vName) && vParams.length == 1):
 							isOrdIrType(vParams[0], view, visiting);
 						case _: false;
 					});
-				} else if ((fullName == "std.SortedSet" || fullName == "SortedSet" || fullName == "runtime.SortedSetTable" || fullName == "org.tiqian.runtime.SortedSetTable" || fullName == "SortedSetTable") && params.length == 1) {
+				} else if (isSortedSetTypeName(fullName) && params.length == 1) {
 					isOrdIrType(params[0], view, visiting);
 				} else if (params.length > 0 || visiting.indexOf(fullName) >= 0) {
 					false;

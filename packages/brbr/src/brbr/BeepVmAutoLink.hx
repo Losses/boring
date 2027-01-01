@@ -261,7 +261,23 @@ class BeepVmAutoLink {
 		}
 	}
 
-	static function addSymbolOwners(symToModule:Map<String, String>, mod:IrModule):Void {
+	static function addShortOwner(shortToModules:Map<String, Array<String>>, shortName:String, modName:String):Void {
+		if (shortName == "") {
+			return;
+		}
+		var owners = shortToModules.get(shortName);
+		if (owners == null) {
+			shortToModules.set(shortName, [modName]);
+		} else if (owners.indexOf(modName) < 0) {
+			owners.push(modName);
+		}
+	}
+
+	static function addSymbolOwners(
+		symToModule:Map<String, String>,
+		shortToModules:Map<String, Array<String>>,
+		mod:IrModule
+	):Void {
 		if (mod.name == "__extern__") {
 			return;
 		}
@@ -271,37 +287,47 @@ class BeepVmAutoLink {
 			switch (mod.decls[di]) {
 				case IDClass(c) | IDInterface(c):
 					if (c.fullName != "") symToModule.set(c.fullName, mod.name);
-					if (c.name != "" && !symToModule.exists(c.name)) symToModule.set(c.name, mod.name);
+					addShortOwner(shortToModules, c.name, mod.name);
 				case IDEnum(e):
 					if (e.fullName != "") symToModule.set(e.fullName, mod.name);
-					if (e.name != "" && !symToModule.exists(e.name)) symToModule.set(e.name, mod.name);
+					addShortOwner(shortToModules, e.name, mod.name);
 				case IDTypedef(t):
 					if (t.fullName != "") symToModule.set(t.fullName, mod.name);
-					if (t.name != "" && !symToModule.exists(t.name)) symToModule.set(t.name, mod.name);
+					addShortOwner(shortToModules, t.name, mod.name);
 				case IDAbstract(a):
 					if (a.fullName != "") symToModule.set(a.fullName, mod.name);
-					if (a.name != "" && !symToModule.exists(a.name)) symToModule.set(a.name, mod.name);
+					addShortOwner(shortToModules, a.name, mod.name);
 			}
 			di = di + 1;
 		}
 	}
 
-	static function resolveOwnerModule(symToModule:Map<String, String>, refName:String):Null<String> {
+	static function resolveOwnerModule(
+		symToModule:Map<String, String>,
+		shortToModules:Map<String, Array<String>>,
+		refName:String
+	):BirResult<Null<String>, String> {
 		if (symToModule.exists(refName)) {
-			return symToModule.get(refName);
+			return Ok(symToModule.get(refName));
 		}
 		var dot = refName.lastIndexOf(".");
 		if (dot >= 0) {
 			var prefix = refName.substr(0, dot);
 			if (symToModule.exists(prefix)) {
-				return symToModule.get(prefix);
+				return Ok(symToModule.get(prefix));
 			}
 			var shortName = refName.substr(dot + 1);
-			if (symToModule.exists(shortName)) {
-				return symToModule.get(shortName);
+			var owners = shortToModules.get(shortName);
+			if (owners != null) {
+				if (owners.length == 1) {
+					return Ok(owners[0]);
+				}
+				if (owners.length > 1) {
+					return Err("BeepVmAutoLink ambiguous short symbol '" + refName + "' matches multiple modules: " + owners.join(", "));
+				}
 			}
 		}
-		return null;
+		return Ok(null);
 	}
 
 	public static function maybeLink(
@@ -360,12 +386,13 @@ class BeepVmAutoLink {
 
 		var libByName:Map<String, IrModule> = new Map();
 		var symToModule:Map<String, String> = new Map();
+		var shortToModules:Map<String, Array<String>> = new Map();
 		var li = 0;
 		while (li < libProg.modules.length) {
 			var lm = libProg.modules[li];
 			if (lm != null) {
 				libByName.set(lm.name, lm);
-				addSymbolOwners(symToModule, lm);
+				addSymbolOwners(symToModule, shortToModules, lm);
 			}
 			li = li + 1;
 		}
@@ -385,7 +412,10 @@ class BeepVmAutoLink {
 		while (ri < userRefs.length) {
 			var rName = userRefs[ri];
 			if (!existingDecls.exists(rName) && !existing.exists(rName)) {
-				var owner = resolveOwnerModule(symToModule, rName);
+				var owner = switch (resolveOwnerModule(symToModule, shortToModules, rName)) {
+					case Err(msg): return Err(msg);
+					case Ok(o): o;
+				};
 				if (owner != null && !existing.exists(owner) && !needed.exists(owner)) {
 					needed.set(owner, true);
 					queue.push(owner);
@@ -408,7 +438,10 @@ class BeepVmAutoLink {
 			while (mri < modRefs.length) {
 				var mr = modRefs[mri];
 				if (!existingDecls.exists(mr) && !existing.exists(mr)) {
-					var depOwner = resolveOwnerModule(symToModule, mr);
+					var depOwner = switch (resolveOwnerModule(symToModule, shortToModules, mr)) {
+						case Err(msg): return Err(msg);
+						case Ok(o): o;
+					};
 					if (depOwner != null && !existing.exists(depOwner) && !needed.exists(depOwner)) {
 						needed.set(depOwner, true);
 						queue.push(depOwner);
@@ -549,11 +582,11 @@ class BeepVmAutoLink {
 			modules: merged,
 			mainModule: program.mainModule,
 			mainType: program.mainType,
-			ownership: program.ownership,
-			resultEscape: program.resultEscape,
-			nonEscapingMut: program.nonEscapingMut,
-			containsCowContainer: program.containsCowContainer,
-			originTag: program.originTag
+			ownership: program.ownership != null ? program.ownership : libProg.ownership,
+			resultEscape: program.resultEscape != null ? program.resultEscape : libProg.resultEscape,
+			nonEscapingMut: (program.nonEscapingMut == true || libProg.nonEscapingMut == true) ? true : (program.nonEscapingMut != null ? program.nonEscapingMut : libProg.nonEscapingMut),
+			containsCowContainer: (program.containsCowContainer == true || libProg.containsCowContainer == true) ? true : (program.containsCowContainer != null ? program.containsCowContainer : libProg.containsCowContainer),
+			originTag: program.originTag != null ? program.originTag : libProg.originTag
 		};
 		return Ok({program: outProg, linkedCount: linked});
 	}
@@ -840,7 +873,9 @@ class BeepVmAutoLink {
 			fields: outFields,
 			statics: outStatics,
 			declOrder: cls.declOrder,
-			span: cls.span
+			span: cls.span,
+			containsCowContainer: cls.containsCowContainer,
+			originTag: cls.originTag
 		};
 	}
 

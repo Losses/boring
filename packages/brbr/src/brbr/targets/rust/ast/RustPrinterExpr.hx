@@ -537,6 +537,18 @@ class RustPrinterExpr {
 		};
 	}
 
+	public static function isKnownNonCopyTypeCtx(ctx:RustPrintContext, ty:TType<RustTyExt>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNamed(_, name, args):
+				if (args.length == 0 && ctx != null && ctx.copyTypes.exists(name)) false else isKnownNonCopyType(ty);
+			case TTyNullable(inner): isKnownNonCopyTypeCtx(ctx, inner);
+			case _: isKnownNonCopyType(ty);
+		};
+	}
+
 	static function printIfExpr(ctx:RustPrintContext, 
 		cond:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		thenExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
@@ -705,7 +717,7 @@ class RustPrinterExpr {
 						case EExt(REStaticMutexGet(smName)):
 							var escName = RustImports.escapeFieldName(name);
 							var isBoxed = isBoxedSelfField(ctx, structNameOfType(effRecv.ty), name);
-							var proj = "." + escName + (isBoxed ? ".as_deref().cloned()" : (isKnownNonCopyType(expr.ty) ? ".clone()" : ""));
+							var proj = "." + escName + (isBoxed ? ".as_deref().cloned()" : (isKnownNonCopyTypeCtx(ctx, expr.ty) ? ".clone()" : ""));
 							ctx.inLValue = prevLV;
 							if (ctx.hoistedStaticReads.exists(smName)) {
 								var hName = ctx.hoistedStaticReads.get(smName);
@@ -730,7 +742,7 @@ class RustPrinterExpr {
 				}
 				if (!prevLV && !isArrLen && !isBufLen && !isBoxedSelfField(ctx, structNameOfType(effRecv.ty), name)) {
 					var escName = RustImports.escapeFieldName(name);
-					var needsCloneF = isKnownNonCopyType(expr.ty);
+					var needsCloneF = isKnownNonCopyTypeCtx(ctx, expr.ty);
 					var fieldMatch = tryBorrowStructEnumProjExpr(ctx, effRecv, "." + escName + (needsCloneF ? ".clone()" : ""), true);
 					if (fieldMatch != null) {
 						ctx.inLValue = prevLV;
@@ -785,7 +797,7 @@ class RustPrinterExpr {
 						case EIdent(sn) if (ctx.lazyLockStatics.exists(sn)): true;
 						case _: false;
 					};
-					var needsCloneField = isKnownNonCopyType(expr.ty) || (isLazyStaticRecv && expr.ty == null) || (isLazyStaticRecv && switch (expr.ty) {
+					var needsCloneField = isKnownNonCopyTypeCtx(ctx, expr.ty) || (isLazyStaticRecv && expr.ty == null) || (isLazyStaticRecv && switch (expr.ty) {
 						case TTyScalar(TSInt32 | TSInt64 | TSBool) | TTyFloat(_, _): false;
 						case _: true;
 					});
@@ -801,7 +813,7 @@ class RustPrinterExpr {
 					case TTyParam(_): true;
 					case _: false;
 				};
-				var cloneSuffix = (!prevLV && (isKnownNonCopyType(expr.ty) || isGenericElem)) ? ".clone()" : "";
+				var cloneSuffix = (!prevLV && (isKnownNonCopyTypeCtx(ctx, expr.ty) || isGenericElem)) ? ".clone()" : "";
 				if (!prevLV) {
 					switch (effRecv.kind) {
 						case EExt(REStaticMutexGet(smName)):
@@ -958,16 +970,6 @@ class RustPrinterExpr {
 							recvStr = recvStr + ".ok_or(ArithErr::Overflow)";
 						}
 						recv = effRecv;
-						if ((name == "push" || name == "pop" || name == "insert" || name == "remove" || name == "clear"
-							|| name == "splice" || name == "put" || name == "set" || name == "add" || name == "delete"
-							|| name == "push_str" || name == "extend" || name == "resize_with")
-							&& !StringTools.endsWith(recvStr, ".clone()")) {
-							var ci1 = recvStr.indexOf(".clone() { Some(v) => v, None => unreachable!() }");
-							if (ci1 > 0) recvStr = recvStr.substr(0, ci1) + ".as_mut()" + recvStr.substr(ci1 + 8);
-							var ci2 = recvStr.indexOf(".clone() { Option::Some(__opt_val) => __opt_val");
-							if (ci2 > 0) recvStr = recvStr.substr(0, ci2) + ".as_mut()" + recvStr.substr(ci2 + 8);
-							if (recvStr.indexOf(".borrow()[") > 0) recvStr = StringTools.replace(recvStr, ".borrow()[", ".borrow_mut()[");
-						}
 						if (name == "is_some" && args.length == 0 && ctx.i32CharCodeLocals.exists(recvStr)) {
 							return "(" + recvStr + " >= 0)";
 						}
@@ -978,11 +980,19 @@ class RustPrinterExpr {
 							}
 						}
 						if (name == "build" && args.length == 0) {
-							if (recvStr == "crate::runtime::sorted_table::SortedMapTable::builder()") {
-								return "crate::runtime::sorted_table::SortedMapTable::default()";
-							}
-							if (recvStr == "crate::runtime::sorted_table::SortedSetTable::builder()") {
-								return "crate::runtime::sorted_table::SortedSetTable::default()";
+							switch (effRecv.kind) {
+								case ECall(TCTStaticMethod("SortedMap" | "SortedMapTable" | "runtime.SortedMapTable", "builder"), []):
+									return "crate::runtime::sorted_table::SortedMapTable::default()";
+								case ECall(TCTStaticMethod("SortedSet" | "SortedSetTable" | "runtime.SortedSetTable", "builder"), []):
+									return "crate::runtime::sorted_table::SortedSetTable::default()";
+								case EExt(REPathCall(segs, [])) if (segs.length >= 2 && segs[segs.length - 1] == "builder"):
+									var ownerSeg = segs[segs.length - 2];
+									if (ownerSeg == "SortedMapTable") {
+										return "crate::runtime::sorted_table::SortedMapTable::default()";
+									} else if (ownerSeg == "SortedSetTable") {
+										return "crate::runtime::sorted_table::SortedSetTable::default()";
+									}
+								case _:
 							}
 						}
 						if (name == "blit" && args.length == 4 && recv.ty != null && switch (recv.ty) {
@@ -1176,15 +1186,24 @@ class RustPrinterExpr {
 								} else if (!isRef) {
 									newArgs[0] = "&(" + argStrs[0] + ")";
 								}
-							} else if (!isRef && !(switch (a0.kind) {
-								case EIdent(id) if (ctx.borrowedStrParams.exists(id)): true;
-								case ELit(TLString(_)): true;
-								case _: a0.ty != null && switch (a0.ty) {
-									case TTyExt(RTRef(_, _, _)): true;
-									case _: false;
+							} else if (!isRef) {
+								var innerA0Lit = switch (a0.kind) {
+									case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): r;
+									case ELit(TLString(_)): a0;
+									case _: null;
 								};
-							})) {
-								newArgs[0] = "&(" + argStrs[0] + ")";
+								if (innerA0Lit != null && (name == "get" || name == "has" || name == "contains_key" || name == "remove" || name == "delete")) {
+									newArgs[0] = printRootExpr(ctx, innerA0Lit);
+								} else if (!(switch (a0.kind) {
+									case EIdent(id) if (ctx.borrowedStrParams.exists(id)): true;
+									case ELit(TLString(_)): true;
+									case _: a0.ty != null && switch (a0.ty) {
+										case TTyExt(RTRef(_, _, _)): true;
+										case _: false;
+									};
+								})) {
+									newArgs[0] = "&(" + argStrs[0] + ")";
+								}
 							}
 							if (isSortedTable && name == "put" && newArgs.length == 2) {
 								var a1 = args[1];
@@ -1277,7 +1296,13 @@ class RustPrinterExpr {
 						} else if (name == "get_double" && args.length == 1) {
 							"crate::boring_rt::bytes_get_double(&(" + recvStr + "), " + argStrs[0] + ")";
 						} else if (name == "exists" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyNamed(mod, rn, _) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case TTyExt(RTRef(_, _, TTyNamed(mod, rn, _))) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case _: false; }) {
-							recvStr + ".contains_key(&(" + argStrs[0] + "))";
+							var existsArg = switch (args[0].kind) {
+								case ELit(TLString(_)): printRootExpr(ctx, args[0]);
+								case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): printRootExpr(ctx, r);
+								case EExt(RERef(false, inner)): printExpr(ctx, args[0], PSRoot, POAtomic, null);
+								case _: "&(" + argStrs[0] + ")";
+							};
+							recvStr + ".contains_key(" + existsArg + ")";
 						} else {
 							var isBorrowMutRecv = switch (recv.kind) {
 								case EExt(REBorrowCall(_, true)): true;
@@ -2734,6 +2759,14 @@ class RustPrinterExpr {
 					} else {
 						var fmtArgStr = switch (a.kind) {
 							case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }):
+								printRootExpr(ctx, r);
+							case ECall(TCTMethod(r, "to_string"), []) if (r.ty != null && switch (r.ty) {
+								case TTyScalar(TSString | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSBool | TSChar): true;
+								case TTyNamed(_, rn, []) if (rn != "Map" && rn != "HashMap" && rn != "HashSet" && rn != "Option" && rn != "Result" && rn != "Vec"): true;
+								case TTyExt(RTRef(_, _, TTyScalar(TSString | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSBool | TSChar))): true;
+								case TTyExt(RTRef(_, _, TTyNamed(_, rn, []))) if (rn != "Map" && rn != "HashMap" && rn != "HashSet" && rn != "Option" && rn != "Result" && rn != "Vec"): true;
+								case _: false;
+							}):
 								printRootExpr(ctx, r);
 							case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _): true; case _: false; })):
 								printLValueExpr(ctx, inner);

@@ -24,4 +24,21 @@ class FloatPrecision {
 		ctx.error("float-precision accepts f64 or f32");
 		return false;
 	}
+
+	/** Validates that the active target supports the selected float-precision mode. */
+	public static function checkTarget(ctx:CompileContext):Bool {
+		if (!ctx.needsFloatPrecisionCheck()) {
+			return true;
+		}
+		if (isF32(ctx)) {
+			final label = switch (ctx.target.targetName) {
+				case "dart": "Dart";
+				case "ts": "TypeScript";
+				case other: other;
+			};
+			ctx.error(label + " target does not support -D float-precision=f32; use f64 (double)");
+			return false;
+		}
+		return true;
+	}
 }

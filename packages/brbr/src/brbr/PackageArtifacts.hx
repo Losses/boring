@@ -162,6 +162,9 @@ class PackageArtifacts {
 		excluded:Array<String>
 	):Void {
 		final checkEnabled = compileCheckEnabled(ctx);
+		if (ctx.hasErrors()) {
+			return;
+		}
 		final tsc = checkEnabled ? requiredTool(
 			ctx,
 			"package-tsc",
@@ -186,10 +189,12 @@ class PackageArtifacts {
 			switch (tarFromEntries("package/", packed)) {
 				case Err(msg):
 					ctx.fatalError(msg, CompileContext.emptySpan());
+					return;
 				case Ok(tar):
 					switch (gzipBytes(tar)) {
 						case Err(msg):
 							ctx.fatalError(msg, CompileContext.emptySpan());
+							return;
 						case Ok(gz):
 							saveBytes(tgzPath, gz);
 					}
@@ -258,7 +263,23 @@ class PackageArtifacts {
 	 * tree: `maven/<groupId path>/<name>/<version>/` containing jar, pom, and sha1.
 	 */
 	public static function emitMaven(ctx:CompileContext, files:Array<EmittedFile>):Void {
-		if (!compileCheckEnabled(ctx)) {
+		final checkEnabled = compileCheckEnabled(ctx);
+		if (ctx.hasErrors()) {
+			return;
+		}
+		final groupDefine = ctx.definedValue("package-group");
+		final groupId = (groupDefine != null && groupDefine != "") ? groupDefine : packageName(ctx);
+		final name = artifactStem(ctx);
+		final ver = version(ctx);
+		final parent = artifactDirectory(ctx.target.outDir);
+		final versionDir = haxe.io.Path.join([parent, "maven", StringTools.replace(groupId, ".", "/"), name, ver]);
+		ensureDir(versionDir);
+		final pomBytes = haxe.io.Bytes.ofString(renderPom(ctx, groupId, name, ver));
+		final stem = name + "-" + ver;
+		final pomPath = haxe.io.Path.join([versionDir, stem + ".pom"]);
+		if (!checkEnabled) {
+			saveBytes(pomPath, pomBytes);
+			saveText(pomPath + ".sha1", haxe.crypto.Sha1.make(pomBytes).toHex());
 			return;
 		}
 		final kotlinc = requiredTool(
@@ -270,13 +291,6 @@ class PackageArtifacts {
 		if (kotlinc == null) {
 			return;
 		}
-		final groupDefine = ctx.definedValue("package-group");
-		final groupId = (groupDefine != null && groupDefine != "") ? groupDefine : packageName(ctx);
-		final name = artifactStem(ctx);
-		final ver = version(ctx);
-		final parent = artifactDirectory(ctx.target.outDir);
-		final versionDir = haxe.io.Path.join([parent, "maven", StringTools.replace(groupId, ".", "/"), name, ver]);
-		ensureDir(versionDir);
 
 		final srcStage = haxe.io.Path.join([parent, ".package-kotlinc-src"]);
 		final classes = haxe.io.Path.join([parent, ".package-kotlinc-classes"]);
@@ -309,10 +323,7 @@ class PackageArtifacts {
 		}
 		sortByteFiles(jarFiles);
 		final jarBytes = zipFromEntries(jarFiles);
-		final pomBytes = haxe.io.Bytes.ofString(renderPom(ctx, groupId, name, ver));
-		final stem = name + "-" + ver;
 		final jarPath = haxe.io.Path.join([versionDir, stem + ".jar"]);
-		final pomPath = haxe.io.Path.join([versionDir, stem + ".pom"]);
 		saveBytes(jarPath, jarBytes);
 		saveBytes(pomPath, pomBytes);
 		saveText(jarPath + ".sha1", haxe.crypto.Sha1.make(jarBytes).toHex());
@@ -326,38 +337,35 @@ class PackageArtifacts {
 	 * by retargeting `./<path>.ts` exports to `{ types: "./dist/<path>.d.ts", default: "./dist/<path>.js" }`.
 	 */
 	public static function retargetNpmManifest(sourceManifest:String):String {
-		final lines = sourceManifest.split("\n");
-		final out:Array<String> = [];
-		final exportEntry = ~/^(\s*)"([^"]+)":\s*"\.\/([^"]+)\.ts"(,?)$/;
-		var inExports = false;
-		for (line in lines) {
-			if (StringTools.trim(line) == '"exports": {') {
-				inExports = true;
-				out.push(line);
-				continue;
-			}
-			if (inExports) {
-				final trimmed = StringTools.trim(line);
-				if (trimmed == "}," || trimmed == "}") {
-					inExports = false;
-					out.push(line);
-					continue;
-				}
-				if (exportEntry.match(line)) {
-					final indent = exportEntry.matched(1);
-					final key = exportEntry.matched(2);
-					final rel = exportEntry.matched(3);
-					final comma = exportEntry.matched(4);
-					out.push(indent + '"' + key + '": {');
-					out.push(indent + '  "types": "./dist/' + rel + '.d.ts",');
-					out.push(indent + '  "default": "./dist/' + rel + '.js"');
-					out.push(indent + "}" + comma);
-					continue;
-				}
-			}
-			out.push(line);
+		var parsed:haxe.DynamicAccess<Any>;
+		try {
+			parsed = haxe.Json.parse(sourceManifest);
+		} catch (_:Any) {
+			return sourceManifest;
 		}
-		return out.join("\n");
+		if (parsed == null || !parsed.exists("exports")) {
+			return sourceManifest;
+		}
+		final rawExports:Any = parsed.get("exports");
+		if (rawExports == null || Std.isOfType(rawExports, String) || Std.isOfType(rawExports, Array)) {
+			return sourceManifest;
+		}
+		final exportsObj:haxe.DynamicAccess<Any> = rawExports;
+		for (key in exportsObj.keys()) {
+			final entry:Any = exportsObj.get(key);
+			if (Std.isOfType(entry, String)) {
+				final target:String = entry;
+				if (StringTools.startsWith(target, "./") && StringTools.endsWith(target, ".ts")) {
+					final rel = target.substr(2, target.length - 5);
+					final rewritten:haxe.DynamicAccess<String> = {};
+					rewritten.set("types", "./dist/" + rel + ".d.ts");
+					rewritten.set("default", "./dist/" + rel + ".js");
+					exportsObj.set(key, rewritten);
+				}
+			}
+		}
+		final trailingNewline = StringTools.endsWith(sourceManifest, "\n") ? "\n" : "";
+		return haxe.Json.stringify(parsed, null, "  ") + trailingNewline;
 	}
 
 	static function renderPom(ctx:CompileContext, groupId:String, name:String, ver:String):String {

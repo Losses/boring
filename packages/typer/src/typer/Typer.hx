@@ -2097,6 +2097,7 @@ class Typer implements TypeHierarchy {
 			if (name == "Int") return Ty.TyInt;
 			if (name == "Float") return Ty.TyFloat;
 			if (name == "String") return Ty.TyString;
+			if (name == "__Error__") return Ty.TyError;
 			if (name == "Dynamic") {
 				return resolvedParams.length == 1 ? Ty.TyDynamic(resolvedParams[0]) : Ty.TyDynamic(null);
 			}

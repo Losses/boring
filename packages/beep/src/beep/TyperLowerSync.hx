@@ -131,6 +131,7 @@ class TyperLowerSync {
 	var hasNonEscapingMutInProgram:Bool;
 	var knownTypeNames:HashMap<String, String>;
 	var knownEnumNames:HashMap<String, Bool>;
+	var knownEnumRecordTypes:HashMap<String, Bool>;
 	var knownInterfaceNames:HashMap<String, Bool>;
 	var privateTypeNames:HashMap<String, Bool>;
 	var knownEnumDecls:HashMap<String, EnumDecl>;
@@ -169,6 +170,8 @@ class TyperLowerSync {
 	var activeModTopStatics:Null<Array<IrField>>;
 	var activeModPack:Array<String>;
 	var activeModHasStructDeriveCodec:Bool;
+	var activeStructDeriveIfaceFq:Null<String>;
+	var activeStructDeriveErrFq:Null<String>;
 
 	function new(symbols:SymbolTable, typed:TypedProgram) {
 		this.symbols = symbols;
@@ -192,6 +195,8 @@ class TyperLowerSync {
 		this.activeModTopStatics = null;
 		this.activeModPack = [];
 		this.activeModHasStructDeriveCodec = false;
+		this.activeStructDeriveIfaceFq = null;
+		this.activeStructDeriveErrFq = null;
 		this.nextTypeId = 1;
 		this.nextVarId = 1;
 		this.nextDeferId = 1;
@@ -211,6 +216,7 @@ class TyperLowerSync {
 		this.hasNonEscapingMutInProgram = false;
 		this.knownTypeNames = new HashMap<String, String>();
 		this.knownEnumNames = new HashMap<String, Bool>();
+		this.knownEnumRecordTypes = new HashMap<String, Bool>();
 		this.knownInterfaceNames = new HashMap<String, Bool>();
 		this.privateTypeNames = new HashMap<String, Bool>();
 		this.knownEnumDecls = new HashMap<String, EnumDecl>();
@@ -563,31 +569,13 @@ class TyperLowerSync {
 							var fq = fullTypeName(modName, ta.name);
 							knownTypeNames.set(fq, fq);
 							knownTypeNames.set(ta.name, fq);
-							var hasCodec = false;
-							var hasStructDerive = false;
-							var hasCodecErr = false;
-							var cdi = 0;
-							while (cdi < symMod.ast.decls.length) {
-								switch (symMod.ast.decls[cdi]) {
-									case DInterface(ifc) if (ifc.name == "Codec"):
-										hasCodec = true;
-									case DEnum(en) if (en.name == "CodecErr"):
-										hasCodecErr = true;
-									case DImpl(imp):
-										var ai = 0;
-										while (ai < imp.attrs.length) {
-											if (imp.attrs[ai].name == "structuralDerive") {
-												hasStructDerive = true;
-											}
-											ai = ai + 1;
-										}
-									case _:
-								}
-								cdi = cdi + 1;
+							if (isEnumRecordAliasTarget(ta.target)) {
+								knownEnumRecordTypes.set(fq, true);
+								knownEnumRecordTypes.set(ta.name, true);
 							}
-							if (hasCodec && hasStructDerive && hasCodecErr) {
-								var codecErrFq = fullTypeName(modName, "CodecErr");
-								var resTy = TEnum("Result", [IrType.TString, TEnum(codecErrFq, [])]);
+							var sdiInfo = findStructuralDeriveInfo(modName, symMod.ast.decls);
+							if (sdiInfo != null && sdiInfo.errFq != null) {
+								var resTy = TEnum("Result", [IrType.TString, TEnum(sdiInfo.errFq, [])]);
 								var ejTy = TFn([], resTy);
 								knownFnTypes.set(fq + ".encodeJson", ejTy);
 								knownFnTypes.set(ta.name + ".encodeJson", ejTy);
@@ -1163,8 +1151,7 @@ class TyperLowerSync {
 				|| impPath == "std.text"
 				|| impPath == "std.time"
 				|| impPath == "std.unicode"
-				|| impPath == "beep.vm"
-				|| impPath == "router.errors";
+				|| impPath == "beep.vm";
 			if (!isBuiltinOnly) {
 				var targetSym = symbols.modules.get(impPath);
 				if (targetSym != null) {
@@ -1178,22 +1165,17 @@ class TyperLowerSync {
 		activeModTopStatics = topStatics;
 		activeModPack = modPack;
 		activeModHasStructDeriveCodec = false;
-		var codecFqMod = fullTypeName(symMod.moduleName, "Codec");
-		var hasCodecDeclMod = false;
-		var hasStructDeriveMod = false;
+		activeStructDeriveIfaceFq = null;
+		activeStructDeriveErrFq = null;
+		var modSdi = findStructuralDeriveInfo(symMod.moduleName, symMod.ast.decls);
+		if (modSdi != null && knownInterfaceNames.exists(modSdi.ifaceFq)) {
+			activeModHasStructDeriveCodec = true;
+			activeStructDeriveIfaceFq = modSdi.ifaceFq;
+			activeStructDeriveErrFq = modSdi.errFq;
+		}
 		var psi = 0;
 		while (psi < symMod.ast.decls.length) {
 			switch (symMod.ast.decls[psi]) {
-				case DInterface(ifc) if (ifc.name == "Codec"):
-					hasCodecDeclMod = true;
-				case DImpl(imp):
-					var ai = 0;
-					while (ai < imp.attrs.length) {
-						if (imp.attrs[ai].name == "structuralDerive") {
-							hasStructDeriveMod = true;
-						}
-						ai = ai + 1;
-					}
 				case DTypeAlias(ta) if (ta.typeParams.length > 0):
 					if (typeExprContainsTyPlus(ta.target)) {
 						var taFq = fullTypeName(symMod.moduleName, ta.name);
@@ -1209,7 +1191,6 @@ class TyperLowerSync {
 			}
 			psi = psi + 1;
 		}
-		activeModHasStructDeriveCodec = hasCodecDeclMod && hasStructDeriveMod && knownInterfaceNames.exists(codecFqMod);
 
 		psi = 0;
 		while (psi < symMod.ast.decls.length) {
@@ -1282,32 +1263,13 @@ class TyperLowerSync {
 					var ts = typedMod.typeSchemes.get(ta.name);
 					if (!isCompileTimeTypeAlias(ta, ts)) {
 						var td = lowerTypeAliasDecl(symMod.moduleName, modPack, ta, ts, declOrder);
-						var codecFq = fullTypeName(symMod.moduleName, "Codec");
-						var codecErrFq = fullTypeName(symMod.moduleName, "CodecErr");
+						var codecFq = activeStructDeriveIfaceFq != null ? activeStructDeriveIfaceFq : fullTypeName(symMod.moduleName, "Codec");
+						var codecErrFq = activeStructDeriveErrFq != null ? activeStructDeriveErrFq : fullTypeName(symMod.moduleName, "CodecErr");
 						var isAnonTarget = switch (td.target) {
 							case TAnon(_, _): true;
 							case _: false;
 						};
-						var hasStructDeriveCodec = false;
-						if (isAnonTarget && knownInterfaceNames.exists(codecFq)) {
-							var sdi = 0;
-							while (sdi < symMod.ast.decls.length) {
-								switch (symMod.ast.decls[sdi]) {
-									case DImpl(imp):
-										var ai = 0;
-										while (ai < imp.attrs.length) {
-											if (imp.attrs[ai].name == "structuralDerive") {
-												hasStructDeriveCodec = true;
-												break;
-											}
-											ai = ai + 1;
-										}
-									case _:
-								}
-								if (hasStructDeriveCodec) break;
-								sdi = sdi + 1;
-							}
-						}
+						var hasStructDeriveCodec = isAnonTarget && activeModHasStructDeriveCodec && activeStructDeriveIfaceFq != null && knownInterfaceNames.exists(codecFq);
 						if (hasStructDeriveCodec) {
 							var anonFields:Array<bir.IrTypes.IrAnonField> = switch (td.target) {
 								case TAnon(_, afs): afs;
@@ -2844,9 +2806,9 @@ class TyperLowerSync {
 		knownRecordFieldKeys.set(specFull, clsFieldOrder.copy());
 		knownClassFieldOrder.set(specFull, clsFieldOrder);
 		var ifaces:Array<IrType> = [];
-		var codecFq = fullTypeName(currentModName, "Codec");
-		var codecErrFq = fullTypeName(currentModName, "CodecErr");
-		if (activeModHasStructDeriveCodec && knownInterfaceNames.exists(codecFq)) {
+		var codecFq = activeStructDeriveIfaceFq != null ? activeStructDeriveIfaceFq : "";
+		var codecErrFq = activeStructDeriveErrFq != null ? activeStructDeriveErrFq : "";
+		if (activeModHasStructDeriveCodec && codecFq.length > 0 && codecErrFq.length > 0 && knownInterfaceNames.exists(codecFq)) {
 			ifaces.push(TInterface(codecFq, []));
 			recordBuiltinIfNeeded("Result");
 			var resTy = TEnum("Result", [IrType.TString, TEnum(codecErrFq, [])]);
@@ -6886,10 +6848,8 @@ class TyperLowerSync {
 							seenTags.set(tagName, true);
 							if (hadTag || hasNestedPatternCond(posPats, namedPats)) {
 								canUseSwitch = false;
-							} else {
-								if (scrutEnSw == "std.bytes.ReadError") {
-									canUseSwitch = false;
-								}
+							} else if (builtinEnumHasMultiArgCtor(scrutEnSw)) {
+								canUseSwitch = false;
 							}
 						case PTuple(_, _), PRecord(_, _, _, _), POr(_, _, _):
 							canUseSwitch = false;
@@ -7976,15 +7936,91 @@ class TyperLowerSync {
 		return makeExpr(EFunction(closureFunc), TFn(fnArgs, rTy), span);
 	}
 
+	function isEnumRecordAliasTarget(ty:TypeExpr):Bool {
+		return switch (ty) {
+			case TyCall("recordFromKeys", _, _): true;
+			case TyCall("recordOf", _, _): true;
+			case TyNamed(p, _, _):
+				var n = p.join(".");
+				n == "std.EnumRecord" || n == "EnumRecord" || knownEnumRecordTypes.exists(n);
+			case _: false;
+		};
+	}
+
+	function findStructuralDeriveInfo(modName:String, decls:Array<TopDecl>):Null<{ ifaceFq:String, errFq:Null<String> }> {
+		var di = 0;
+		while (di < decls.length) {
+			switch (decls[di]) {
+				case DImpl(imp):
+					var isStructDerive = false;
+					var ai = 0;
+					while (ai < imp.attrs.length) {
+						if (imp.attrs[ai].name == "structuralDerive") {
+							isStructDerive = true;
+							break;
+						}
+						ai = ai + 1;
+					}
+					if (isStructDerive && imp.iface != null) {
+						var ifaceName = switch (imp.iface) {
+							case TyNamed(p, _, _): p.length > 0 ? p[p.length - 1] : "";
+							case _: "";
+						};
+						if (ifaceName.length > 0 && TyperTraits.isCanonicalStructuralTrait(ifaceName)) {
+							var ifaceFq = fullTypeName(modName, ifaceName);
+							var errFq:Null<String> = null;
+							var ci = 0;
+							while (ci < decls.length && errFq == null) {
+								switch (decls[ci]) {
+									case DInterface(ifc) if (ifc.name == ifaceName):
+										var mi = 0;
+										while (mi < ifc.methods.length && errFq == null) {
+											var m = ifc.methods[mi];
+											if (m.name == "encodeJson" && m.retType != null) {
+												switch (m.retType) {
+													case TyNamed(rp, rArgs, _) if (rp.length > 0 && rp[rp.length - 1] == "Result" && rArgs.length == 2):
+														switch (rArgs[1]) {
+															case TyNamed(ep, _, _) if (ep.length > 0):
+																errFq = fullTypeName(modName, ep.join("."));
+															case _:
+														}
+													case _:
+												}
+											}
+											mi = mi + 1;
+										}
+									case _:
+								}
+								ci = ci + 1;
+							}
+							return { ifaceFq: ifaceFq, errFq: errFq };
+						}
+					}
+				case _:
+			}
+			di = di + 1;
+		}
+		return null;
+	}
+
+	function builtinEnumHasMultiArgCtor(enumFull:String):Bool {
+		var cached = builtinEnumDeclCache.get(enumFull);
+		if (cached == null) return false;
+		var decl:IrEnumDecl = cached;
+		var ci = 0;
+		while (ci < decl.ctors.length) {
+			if (decl.ctors[ci].args.length > 1) return true;
+			ci = ci + 1;
+		}
+		return false;
+	}
+
 	function isEnumRecordType(ty:IrType):Bool {
 		return switch (ty) {
 			case TClass(tn, _) if (
 				tn == "std.EnumRecord"
 				|| tn == "EnumRecord"
-				|| tn == "Labels"
-				|| tn == "PartialLabels"
-				|| StringTools.endsWith(tn, ".Labels")
-				|| StringTools.endsWith(tn, ".PartialLabels")
+				|| knownEnumRecordTypes.exists(tn)
 			): true;
 			case _: false;
 		};

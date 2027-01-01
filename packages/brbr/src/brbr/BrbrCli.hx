@@ -8,8 +8,8 @@ import brbr.pipeline.CompileContext;
 import brbr.pipeline.CompileContext.DefineEntry;
 import brbr.pipeline.Pipeline;
 import brbr.pipeline.Pipeline.TargetBackend;
+import brbr.policy.FloatPrecision;
 import brbr.targets.dart.DartCompiler;
-import brbr.targets.dart.lower.DartLowerType;
 import brbr.targets.kotlin.KotlinCompiler;
 import brbr.targets.rust.RustCompiler;
 import brbr.targets.swift.SwiftCompiler;
@@ -168,14 +168,16 @@ class BrbrCli {
 			}
 			li = li + 1;
 		}
-		BeepSessionAdapters.rewriteCalls(program);
+		if (linkBirPaths.length > 0 || hasBeepVmModule(program)) {
+			BeepSessionAdapters.rewriteCalls(program);
+		}
 
 		var ctx = new CompileContext(
 			CompileContext.forTarget(targetName, outDir, sourceRoots),
 			defines
 		);
 
-		if (ctx.needsFloatPrecisionCheck() && !DartLowerType.checkFloatPrecision(ctx)) {
+		if (!FloatPrecision.checkTarget(ctx)) {
 			var di0 = 0;
 			while (di0 < ctx.diagnostics.length) {
 				var d0 = ctx.diagnostics[di0];
@@ -247,5 +249,17 @@ class BrbrCli {
 			+ " warnings=" + Std.string(result.warningCount)
 		);
 		return 0;
+	}
+
+	static function hasBeepVmModule(program:bir.IrModule.IrProgram):Bool {
+		if (program == null || program.modules == null) {
+			return false;
+		}
+		for (mod in program.modules) {
+			if (mod != null && (mod.name == "beep.BeepVm" || StringTools.endsWith(mod.name, ".BeepVm") || mod.name == "BeepVm")) {
+				return true;
+			}
+		}
+		return false;
 	}
 }

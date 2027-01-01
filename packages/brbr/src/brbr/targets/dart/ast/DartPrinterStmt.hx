@@ -80,7 +80,11 @@ class DartPrinterStmt {
 					}
 					if (ty != null) {
 						var tyStr = DartPrinterType.printType(ty);
-						if (tyStr != "void" && tyStr != "dynamic" && tyStr != "Object?" && tyStr != "Object" && StringTools.startsWith(initText, "(() {") && StringTools.endsWith(initText, "})()")) {
+						var isBlockIife = switch (effectiveInit.kind) {
+							case EBlockExpr(_, _): true;
+							case _: false;
+						};
+						if (tyStr != "void" && tyStr != "dynamic" && tyStr != "Object?" && tyStr != "Object" && isBlockIife) {
 							initText = "((" + tyStr + " Function() _f) => _f())" + initText.substr(0, initText.length - 2);
 						}
 					}
@@ -93,12 +97,20 @@ class DartPrinterStmt {
 							}
 						case _: false;
 					};
-					if (ty != null && DartPrinterType.printType(ty) == "fixnum.Int64" && (isIntLit || StringTools.startsWith(initText, "IntOps.from("))) {
+					var isIntOpsFrom = switch (init.kind) {
+						case ECall(TCTStaticMethod("IntOps", "from"), _): true;
+						case ECall(TCTMethod(recv, "from"), _) if (switch (recv.kind) {
+							case EIdent("IntOps"): true;
+							case _: false;
+						}): true;
+						case _: false;
+					};
+					if (ty != null && DartPrinterType.printType(ty) == "fixnum.Int64" && (isIntLit || isIntOpsFrom)) {
 						initText = "fixnum.Int64(" + initText + ")";
 					}
 					if (ty != null && !StringTools.endsWith(DartPrinterType.printType(ty), "?")) {
 						switch (init.kind) {
-							case EIdent(inm) if (narrowedNonNullVars.indexOf(inm) >= 0 && !StringTools.endsWith(initText, "!")):
+							case EIdent(inm) if (narrowedNonNullVars.indexOf(inm) >= 0 && effectiveInit == init):
 								initText = initText + "!";
 							case _:
 						}

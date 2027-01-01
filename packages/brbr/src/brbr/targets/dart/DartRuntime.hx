@@ -110,8 +110,8 @@ sealed class BoringResult<T, E> {
   int get index => this is BoringOk<T, E> ? 0 : 1;
   T get arg0 => (this as BoringOk<T, E>).value;
   E get err0 => (this as BoringErr<T, E>).error;
-  dynamic get value => (this as BoringOk<T, E>).value;
-  dynamic get error => (this as BoringErr<T, E>).error;
+  T get value => (this as BoringOk<T, E>).value;
+  E get error => (this as BoringErr<T, E>).error;
 }
 
 final class BoringOk<T, E> extends BoringResult<T, E> {

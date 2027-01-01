@@ -178,14 +178,33 @@ open class BoringException: Error, @unchecked Sendable {
     }
 }
 
-nonisolated(unsafe) public var boringCaptureStack: Bool = false
+private final class _BoringStackConfig: @unchecked Sendable {
+    private let lock = NSLock()
+    private var capture: Bool = false
+    static let shared = _BoringStackConfig()
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return capture
+    }
+    func set(_ enabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        capture = enabled
+    }
+}
+
+public var boringCaptureStack: Bool {
+    get { return _BoringStackConfig.shared.get() }
+    set { _BoringStackConfig.shared.set(newValue) }
+}
 
 public func setBoringCaptureStack(_ enabled: Bool) {
-    boringCaptureStack = enabled
+    _BoringStackConfig.shared.set(enabled)
 }
 
 public func getBoringCaptureStack() -> Bool {
-    return boringCaptureStack
+    return _BoringStackConfig.shared.get()
 }
 
 public final class BoringThrownErr: Error, @unchecked Sendable {

@@ -51,6 +51,7 @@ class RustPrintContext {
 	public var partialEqTypes:Map<String, Bool> = new Map();
 	public var partialEqTypesInitialized:Bool = false;
 	public var displayTypes:Map<String, Bool> = new Map();
+	public var copyTypes:Map<String, Bool> = new Map();
 	public var defaultTypes:Map<String, Bool> = new Map();
 	public var unionTypeAliases:Map<String, Bool> = new Map();
 	public var threadLocalStatics:Map<String, Bool> = new Map();
@@ -76,6 +77,7 @@ class RustPrintContext {
 		partialEqTypes = new Map();
 		partialEqTypesInitialized = false;
 		displayTypes = new Map();
+		copyTypes = new Map();
 		structFieldTypes = new Map();
 		enumVariantCounts = new Map();
 		enumBoxedFields = new Map();

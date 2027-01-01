@@ -511,7 +511,7 @@ class Unifier {
 		if (unify(t1, t2)) {
 			return TyUtil.followMono(t1);
 		}
-		return t1;
+		return Ty.TyError;
 	}
 
 	function findCommonSuperClass(c1:String, c2:String):Null<Ty> {

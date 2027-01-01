@@ -52,6 +52,7 @@ class TyperTests {
 		testLexer();
 		testParser();
 		testUnifier();
+		testUnifierCommonTypeMismatchReturnsError();
 		testTyperAndPatternChecker();
 		testBuiltinMacrosAndDataClassToString();
 		testForIntervalInlineAndMacroSignatures();
@@ -4025,5 +4026,16 @@ class TyperTests {
 		assertTrue(loader.moduleCount() == 1, "module-loader: deduplicates identical normalized file across classpaths");
 		assertTrue(second.fileIdx == first.fileIdx, "module-loader: returns existing entry when file path matches");
 		assertTrue(second.modulePath == "haxe.crypto.Sha256", "module-loader: preserves first registered modulePath");
+	}
+
+	static function testUnifierCommonTypeMismatchReturnsError():Void {
+		var scope = new Scope();
+		var unifier = new Unifier(scope);
+		var merged = unifier.commonType(Ty.TyInt, Ty.TyString);
+		var isErr = switch (merged) {
+			case TyError: true;
+			case _: false;
+		};
+		assertTrue(isErr, "unifier commonType returns TyError on incompatible Int vs String");
 	}
 }

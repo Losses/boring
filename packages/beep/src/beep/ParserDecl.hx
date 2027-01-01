@@ -2016,7 +2016,8 @@ class ParserDecl {
 					pr.eatKind(TColon);
 					var _perr39:Null<ParseError> = pr.errOf(ParserTypes.parseTypeExpr(pr));
 					if (_perr39 != null) return Err(_perr39);
-					skipPortSuffix(pr);
+					var _perrHostPs:Null<ParseError> = skipPortSuffix(pr);
+					if (_perrHostPs != null) return Err(_perrHostPs);
 				} else {
 					var _pe118:Null<ParseError> = null;
 					switch (ParserExpr.parseStmt(pr)) {

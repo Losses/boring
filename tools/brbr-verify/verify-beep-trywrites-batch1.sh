@@ -1129,7 +1129,7 @@ if (tbl && Array.isArray(tbl.head) && Array.isArray(tbl.body) && tbl2 && tbl3 &&
   console.log("ERR:" + JSON.stringify({ tbl, tbl2, tbl3, tblA }));
 }
 EOF
-  TS_25="$(bun "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" 2>&1 | tail -n1 || true)"
+  TS_25="$(bun "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" 2>&1 | tail -n1)"
 
   # Kotlin
   cat > "$TMPDIR/gen/kotlin/25-generic-grid/ParityDriver25.kt" << 'EOF'
@@ -1156,7 +1156,7 @@ fun main() {
 EOF
   KT_25="ERR"
   if kotlinc -include-runtime -Xallow-kotlin-package $(find "$TMPDIR/gen/kotlin/25-generic-grid" -name '*.kt' | sort) -d "$TMPDIR/parity/kt_25.jar" >"$TMPDIR/parity/kt_25.log" 2>&1; then
-    KT_25="$(java -jar "$TMPDIR/parity/kt_25.jar" 2>&1 | tail -n1 || true)"
+    KT_25="$(java -jar "$TMPDIR/parity/kt_25.jar" 2>&1 | tail -n1)"
   else
     KT_25="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/kt_25.log" || head -n1 "$TMPDIR/parity/kt_25.log")"
   fi
@@ -1192,7 +1192,7 @@ mod parity_25_mod {
 EOF
   RS_25="ERR"
   if cargo test --offline --quiet --manifest-path "$TMPDIR/parity/rs_25_crate/Cargo.toml" --lib parity_25_mod::run_parity_25 -- --nocapture >"$TMPDIR/parity/rs_25.log" 2>&1; then
-    RS_25="$(grep -m1 '^PARITY_OUT:' "$TMPDIR/parity/rs_25.log" | sed 's/^PARITY_OUT://' || true)"
+    RS_25="$(grep -m1 '^PARITY_OUT:' "$TMPDIR/parity/rs_25.log" | sed 's/^PARITY_OUT://')"
   else
     RS_25="COMPILE_ERR: $(grep -m1 '^error' "$TMPDIR/parity/rs_25.log" || head -n1 "$TMPDIR/parity/rs_25.log")"
   fi
@@ -1219,7 +1219,7 @@ if tbl.head.count == tbl2.head.count && tbl2.body.count == rows.count && tbl3.bo
 EOF
   SW_25="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/25-generic-grid" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_25_src/main.swift" -o "$TMPDIR/parity/sw_25" >"$TMPDIR/parity/sw_25.log" 2>&1; then
-    SW_25="$("$TMPDIR/parity/sw_25" 2>&1 | tail -n1 || true)"
+    SW_25="$("$TMPDIR/parity/sw_25" 2>&1 | tail -n1)"
   else
     SW_25="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_25.log" || head -n1 "$TMPDIR/parity/sw_25.log")"
   fi

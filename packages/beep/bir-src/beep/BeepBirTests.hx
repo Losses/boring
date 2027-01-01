@@ -37,6 +37,7 @@ class BeepBirTests {
 		checkInterfacesImplsAndAliases();
 		checkLoopsArraysAndStrings();
 		checkCastsClosuresAndExterns();
+		checkDeferTryAndMapLowering();
 		checkAsyncFlowDiagnosticsRejected();
 		checkIslandAndGraphDiagnosticsRejected();
 		checkFiveTargetEmissionAndTsDiskOutput();
@@ -359,6 +360,60 @@ class BeepBirTests {
 				assert(diskRes.ok && diskRes.flushedCount > 0, "ts flushed to /tmp/brbr-beep-bir (" + Std.string(diskRes.flushedCount) + " files)");
 			}
 			ti = ti + 1;
+		}
+	}
+
+	static function checkDeferTryAndMapLowering():Void {
+		var src = [
+			"enum Result<T, E> { Ok(v:T), Err(e:E) }",
+			"pub fn withDefer(flag:Bool) -> Int {",
+			"  var x = 1",
+			"  defer x = x + 10",
+			"  if flag {",
+			"    return x + 1",
+			"  }",
+			"  return x + 2",
+			"}",
+			"pub fn withTry(r:Result<Int, Int>) -> Result<Int, Int> {",
+			"  let v = r?",
+			"  return Result.Ok(v + 1)",
+			"}"
+		].join("\n");
+		var prog = compileAndVerify("src/defer_try.beep", "DeferTry", src);
+		assert(prog != null, "defer and try non-async BIR lowering succeeded and verified");
+
+		var sp:beep.Ast.Span = { file: "src/map_lit.beep", start: 0, end: 0, line: 1, col: 1 };
+		var mapMod:ModuleDecl = {
+			name: ["MapLit"],
+			imports: [],
+			decls: [
+				DFn({
+					vis: VPublic,
+					attrs: [],
+					name: "makeMap",
+					typeParams: [],
+					params: [],
+					retType: TyNamed(["std", "HashMap"], [TyNamed(["String"], [], sp), TyNamed(["Int"], [], sp)], sp),
+					whereBounds: null,
+					effect: null,
+					isFlow: false,
+					isExtern: false,
+					fromParam: null,
+					body: FExpr(EMap([
+						{ key: EString("a", false, sp), value: EInt("1", SNone, sp) },
+						{ key: EString("b", false, sp), value: EInt("2", SNone, sp) }
+					], sp)),
+					span: sp
+				})
+			],
+			span: sp
+		};
+		var mapEmit = BeepBirEmitter.emitModuleNamed(mapMod, "MapLit", "src/map_lit.beep");
+		assert(mapEmit.errors.length == 0, "EMap non-async BIR lowering emits zero errors");
+		switch (BirVerify.verifyProgram(mapEmit.program)) {
+			case Ok(_): assert(true, "EMap non-async BIR lowering passes BirVerify");
+			case Err(es):
+				assert(false, "EMap non-async BIR lowering failed BirVerify: " + es);
 		}
 	}
 }

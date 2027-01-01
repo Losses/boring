@@ -1238,4 +1238,670 @@ class RustCloneElidePass {
 		}
 		return out;
 	}
+
+	/**
+	 * Infers non-generic plain-value structs and enums whose fields are all Copy
+	 * (fixed point), adds `Copy` to their `#[derive(Clone, ...)]` attributes, and
+	 * elides redundant `.clone()` calls on owned Copy values and Copy struct fields.
+	 */
+	public static function addCopyDerivesAndElide(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var structCounts = new Map<String, Int>();
+		var enumCounts = new Map<String, Int>();
+		var dropTypes = new Map<String, Bool>();
+		var rcTypes = new Map<String, Bool>();
+		var lazyLockNames = new Map<String, Bool>();
+		var structDefs = new Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>();
+		var structDerives = new Map<String, Array<String>>();
+		var enumDefs = new Map<String, TEnumDecl<RustTyExt>>();
+		var enumDerives = new Map<String, Array<String>>();
+		var fieldTypes = new Map<String, TType<RustTyExt>>();
+
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				collectCopyInfo(decl, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, null);
+			}
+		}
+
+		var copySet = new Map<String, Bool>();
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (name in enumDefs.keys()) {
+				if (copySet.exists(name)) continue;
+				if (enumCounts.get(name) != 1 || dropTypes.exists(name) || rcTypes.exists(name)) continue;
+				var ed = enumDefs.get(name);
+				if (ed == null || ed.typeParams.length > 0) continue;
+				var der = enumDerives.get(name);
+				if (der == null || der.indexOf("Clone") < 0) continue;
+				var allCopy = true;
+				for (v in ed.variants) {
+					for (ft in v.fields) {
+						if (!isCopyType(ft.ty, copySet)) {
+							allCopy = false;
+							break;
+						}
+					}
+					if (!allCopy) break;
+				}
+				if (allCopy) {
+					copySet.set(name, true);
+					changed = true;
+				}
+			}
+			for (name in structDefs.keys()) {
+				if (copySet.exists(name)) continue;
+				if (structCounts.get(name) != 1 || dropTypes.exists(name) || rcTypes.exists(name)) continue;
+				var sd = structDefs.get(name);
+				if (sd == null || sd.typeParams.length > 0 || sd.superType != null) continue;
+				var der = structDerives.get(name);
+				if (der == null || der.indexOf("Clone") < 0) continue;
+				var allCopy = true;
+				for (f in sd.fields) {
+					if (f.isStatic) continue;
+					if (!isCopyType(f.ty, copySet)) {
+						allCopy = false;
+						break;
+					}
+				}
+				if (allCopy) {
+					copySet.set(name, true);
+					changed = true;
+				}
+			}
+		}
+
+		var outFiles = new Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>();
+		for (file in prog.files) {
+			var outDecls = new Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>();
+			for (decl in file.decls) {
+				outDecls.push(applyCopyDecl(decl, copySet, fieldTypes, lazyLockNames));
+			}
+			outFiles.push({
+				moduleName: file.moduleName,
+				outputPath: file.outputPath,
+				isTest: file.isTest,
+				headerComments: file.headerComments,
+				imports: file.imports,
+				requiredHelpers: file.requiredHelpers,
+				decls: outDecls
+			});
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	static function collectCopyInfo(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		structCounts:Map<String, Int>,
+		enumCounts:Map<String, Int>,
+		dropTypes:Map<String, Bool>,
+		rcTypes:Map<String, Bool>,
+		lazyLockNames:Map<String, Bool>,
+		structDefs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		structDerives:Map<String, Array<String>>,
+		enumDefs:Map<String, TEnumDecl<RustTyExt>>,
+		enumDerives:Map<String, Array<String>>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		activeDerives:Null<Array<String>>
+	):Void {
+		switch (decl) {
+			case DClass(sdecl):
+				var prev = structCounts.exists(sdecl.name) ? structCounts.get(sdecl.name) : 0;
+				structCounts.set(sdecl.name, (prev == null ? 0 : prev) + 1);
+				structDefs.set(sdecl.name, sdecl);
+				if (activeDerives != null) structDerives.set(sdecl.name, activeDerives);
+				for (f in sdecl.fields) {
+					if (!f.isStatic) {
+						fieldTypes.set(sdecl.name + "." + f.name, f.ty);
+						fieldTypes.set(sdecl.name + "." + RustImports.toSnakeCase(f.name), f.ty);
+					}
+				}
+			case DEnum(edecl):
+				var prev = enumCounts.exists(edecl.name) ? enumCounts.get(edecl.name) : 0;
+				enumCounts.set(edecl.name, (prev == null ? 0 : prev) + 1);
+				enumDefs.set(edecl.name, edecl);
+				if (activeDerives != null) enumDerives.set(edecl.name, activeDerives);
+			case DExt(RDAttr(attr, inner)):
+				var nextDer = activeDerives;
+				switch (attr) {
+					case RADerive(traits): nextDer = traits;
+					case _:
+				}
+				collectCopyInfo(inner, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, nextDer);
+			case DExt(RDStaticLazyLock(name, _, _, _, _)):
+				lazyLockNames.set(name, true);
+			case DExt(RDTraitImpl(traitName, typeName, _, _)):
+				if (traitName == "Drop" || StringTools.endsWith(traitName, "::Drop")) {
+					dropTypes.set(typeName, true);
+				}
+			case DExt(RDImmutableRcStruct(sdecl, _, _)):
+				rcTypes.set(sdecl.name, true);
+				for (f in sdecl.fields) {
+					if (!f.isStatic) {
+						fieldTypes.set(sdecl.name + "." + f.name, f.ty);
+						fieldTypes.set(sdecl.name + "." + RustImports.toSnakeCase(f.name), f.ty);
+					}
+				}
+			case _:
+		}
+	}
+
+	static function isCopyType(ty:Null<TType<RustTyExt>>, copySet:Map<String, Bool>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSUnit): true;
+			case TTyFloat(_, _): true;
+			case TTyNamed(_, localName, args):
+				args.length == 0 && copySet.exists(localName);
+			case TTyNullable(inner):
+				isCopyType(inner, copySet);
+			case TTyTuple(elems):
+				var ok = true;
+				for (el in elems) {
+					if (!isCopyType(el, copySet)) {
+						ok = false;
+						break;
+					}
+				}
+				ok;
+			case TTyExt(RTRef(false, _, _)): true;
+			case _: false;
+		};
+	}
+
+	static function isOwnedValueCopyType(ty:Null<TType<RustTyExt>>, copySet:Map<String, Bool>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, _)): false;
+			case _: isCopyType(ty, copySet);
+		};
+	}
+
+	static function isRefLikeType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, _) | RTRcRefCell(_) | RTArcMutex(_)): true;
+			case _: false;
+		};
+	}
+
+	static function withCopyDerive(traits:Array<String>):Array<String> {
+		if (traits.indexOf("Copy") >= 0) return traits;
+		var out = new Array<String>();
+		var inserted = false;
+		for (t in traits) {
+			out.push(t);
+			if (t == "Clone" && !inserted) {
+				out.push("Copy");
+				inserted = true;
+			}
+		}
+		if (!inserted) out.push("Copy");
+		return out;
+	}
+
+	static function applyCopyDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		lazyLockNames:Map<String, Bool>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var refNames = new Map<String, Bool>();
+		for (k in lazyLockNames.keys()) refNames.set(k, true);
+		return applyCopyDeclInner(decl, copySet, fieldTypes, refNames);
+	}
+
+	static function applyCopyDeclInner(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		baseRefs:Map<String, Bool>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DExt(RDAttr(RADerive(traits), DClass(sd))) if (copySet.exists(sd.name)):
+				DExt(RDAttr(RADerive(withCopyDerive(traits)), applyCopyDeclInner(DClass(sd), copySet, fieldTypes, baseRefs)));
+			case DExt(RDAttr(RADerive(traits), DEnum(ed))) if (copySet.exists(ed.name)):
+				DExt(RDAttr(RADerive(withCopyDerive(traits)), DEnum(ed)));
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, applyCopyDeclInner(inner, copySet, fieldTypes, baseRefs)));
+			case DClass(s):
+				DClass({
+					fullName: s.fullName,
+					name: s.name,
+					visibility: s.visibility,
+					isValueType: s.isValueType,
+					isDataClass: s.isDataClass,
+					isFinal: s.isFinal,
+					typeParams: s.typeParams,
+					superType: s.superType,
+					interfaces: s.interfaces,
+					ctor: s.ctor != null ? applyCopyFunc(s.ctor, copySet, fieldTypes, baseRefs) : null,
+					fields: s.fields,
+					methods: [for (m in s.methods) applyCopyFunc(m, copySet, fieldTypes, baseRefs)],
+					statics: s.statics,
+					staticMethods: [for (sm in s.staticMethods) applyCopyFunc(sm, copySet, fieldTypes, baseRefs)],
+					span: s.span
+				});
+			case DFunc(fn):
+				DFunc(applyCopyFunc(fn, copySet, fieldTypes, baseRefs));
+			case DExt(RDImplBlock(typeName, typeParams, methods, consts)):
+				DExt(RDImplBlock(typeName, typeParams, [for (m in methods) applyCopyFunc(m, copySet, fieldTypes, baseRefs)], consts));
+			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)):
+				DExt(RDTraitImpl(traitName, typeName, typeParams, [for (m in methods) applyCopyFunc(m, copySet, fieldTypes, baseRefs)]));
+			case DExt(RDImmutableRcStruct(s, derives, useArc)):
+				DExt(RDImmutableRcStruct({
+					fullName: s.fullName,
+					name: s.name,
+					visibility: s.visibility,
+					isValueType: s.isValueType,
+					isDataClass: s.isDataClass,
+					isFinal: s.isFinal,
+					typeParams: s.typeParams,
+					superType: s.superType,
+					interfaces: s.interfaces,
+					ctor: s.ctor != null ? applyCopyFunc(s.ctor, copySet, fieldTypes, baseRefs) : null,
+					fields: s.fields,
+					methods: [for (m in s.methods) applyCopyFunc(m, copySet, fieldTypes, baseRefs)],
+					statics: s.statics,
+					staticMethods: [for (sm in s.staticMethods) applyCopyFunc(sm, copySet, fieldTypes, baseRefs)],
+					span: s.span
+				}, derives, useArc));
+			case _: decl;
+		};
+	}
+
+	static function applyCopyFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		baseRefs:Map<String, Bool>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null) return fn;
+		var localTypes = new Map<String, TType<RustTyExt>>();
+		var refNames = copyMap(baseRefs);
+		for (p in fn.params) {
+			localTypes.set(p.name, p.ty);
+			if (isRefLikeType(p.ty)) {
+				refNames.set(p.name, true);
+			}
+		}
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: applyCopyStmts(fn.body, copySet, fieldTypes, localTypes, refNames),
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			span: fn.span
+		};
+	}
+
+	static function copyMap<T>(src:Map<String, T>):Map<String, T> {
+		var dst = new Map<String, T>();
+		for (k in src.keys()) dst.set(k, src.get(k));
+		return dst;
+	}
+
+	static function applyCopyStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		localTypes:Map<String, TType<RustTyExt>>,
+		refNames:Map<String, Bool>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var curTypes = copyMap(localTypes);
+		var curRefs = copyMap(refNames);
+		var out = new Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>();
+		for (s in stmts) {
+			out.push(applyCopyStmt(s, copySet, fieldTypes, curTypes, curRefs));
+		}
+		return out;
+	}
+
+	static function applyCopyStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		localTypes:Map<String, TType<RustTyExt>>,
+		refNames:Map<String, Bool>
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(name, ty, mut, init, span):
+				var ni = init != null ? applyCopyExpr(init, copySet, fieldTypes, localTypes, refNames, false) : null;
+				var resolvedTy = ty != null ? ty : (ni != null ? ni.ty : null);
+				if (resolvedTy != null) {
+					localTypes.set(name, resolvedTy);
+					if (isRefLikeType(resolvedTy)) refNames.set(name, true) else refNames.remove(name);
+				} else {
+					localTypes.remove(name);
+					refNames.set(name, true);
+				}
+				SLocal(name, ty, mut, ni, span);
+			case SAssign(lhs, op, rhs, span):
+				SAssign(
+					applyCopyExpr(lhs, copySet, fieldTypes, localTypes, refNames, true),
+					op,
+					applyCopyExpr(rhs, copySet, fieldTypes, localTypes, refNames, false),
+					span
+				);
+			case SExpr(e, span):
+				SExpr(applyCopyExpr(e, copySet, fieldTypes, localTypes, refNames, false), span);
+			case SReturn(e, span):
+				SReturn(e != null ? applyCopyExpr(e, copySet, fieldTypes, localTypes, refNames, false) : null, span);
+			case SIf(cond, thenB, elseB, span):
+				SIf(
+					applyCopyExpr(cond, copySet, fieldTypes, localTypes, refNames, false),
+					applyCopyStmts(thenB, copySet, fieldTypes, localTypes, refNames),
+					elseB != null ? applyCopyStmts(elseB, copySet, fieldTypes, localTypes, refNames) : null,
+					span
+				);
+			case SWhile(cond, body, span):
+				SWhile(
+					applyCopyExpr(cond, copySet, fieldTypes, localTypes, refNames, false),
+					applyCopyStmts(body, copySet, fieldTypes, localTypes, refNames),
+					span
+				);
+			case SForIter(item, iter, body, span):
+				var bRefs = copyMap(refNames);
+				var bTypes = copyMap(localTypes);
+				bRefs.set(item, true);
+				bTypes.remove(item);
+				SForIter(item, applyCopyExpr(iter, copySet, fieldTypes, localTypes, refNames, false), applyCopyStmts(body, copySet, fieldTypes, bTypes, bRefs), span);
+			case SForRange(item, startE, endE, inclusive, body, span):
+				var bRefs = copyMap(refNames);
+				var bTypes = copyMap(localTypes);
+				bRefs.set(item, true);
+				bTypes.remove(item);
+				SForRange(item, applyCopyExpr(startE, copySet, fieldTypes, localTypes, refNames, false), applyCopyExpr(endE, copySet, fieldTypes, localTypes, refNames, false), inclusive, applyCopyStmts(body, copySet, fieldTypes, bTypes, bRefs), span);
+			case SSwitch(subj, arms, defArm, span):
+				var ns = applyCopyExpr(subj, copySet, fieldTypes, localTypes, refNames, false);
+				var na = [];
+				for (a in arms) {
+					var aRefs = copyMap(refNames);
+					var aTypes = copyMap(localTypes);
+					var bNames:Array<String> = [];
+					RustPatternUtil.collectPatternBindings(a.pattern, bNames);
+					for (bn in bNames) {
+						aRefs.set(bn, true);
+						aTypes.remove(bn);
+					}
+					na.push({
+						pattern: a.pattern,
+						guard: a.guard != null ? applyCopyExpr(a.guard, copySet, fieldTypes, aTypes, aRefs, false) : null,
+						body: applyCopyStmts(a.body, copySet, fieldTypes, aTypes, aRefs)
+					});
+				}
+				var nd = defArm != null ? applyCopyStmts(defArm, copySet, fieldTypes, localTypes, refNames) : null;
+				SSwitch(ns, na, nd, span);
+			case SBlock(body, span):
+				SBlock(applyCopyStmts(body, copySet, fieldTypes, localTypes, refNames), span);
+			case SExt(RSLetElse(pat, init, elseBody)):
+				var ni = applyCopyExpr(init, copySet, fieldTypes, localTypes, refNames, false);
+				var bNames:Array<String> = [];
+				RustPatternUtil.collectPatternBindings(pat, bNames);
+				for (bn in bNames) {
+					refNames.set(bn, true);
+					localTypes.remove(bn);
+				}
+				SExt(RSLetElse(pat, ni, applyCopyStmts(elseBody, copySet, fieldTypes, localTypes, refNames)));
+			case SExt(RSMatchArmBlock(pat, guard, body)):
+				var bRefs = copyMap(refNames);
+				var bTypes = copyMap(localTypes);
+				var bNames:Array<String> = [];
+				RustPatternUtil.collectPatternBindings(pat, bNames);
+				for (bn in bNames) {
+					bRefs.set(bn, true);
+					bTypes.remove(bn);
+				}
+				SExt(RSMatchArmBlock(pat, guard != null ? applyCopyExpr(guard, copySet, fieldTypes, bTypes, bRefs, false) : null, applyCopyStmts(body, copySet, fieldTypes, bTypes, bRefs)));
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(applyCopyExpr(t, copySet, fieldTypes, localTypes, refNames, true), applyCopyExpr(v, copySet, fieldTypes, localTypes, refNames, false)));
+			case SExt(RSLoop(body)):
+				SExt(RSLoop(applyCopyStmts(body, copySet, fieldTypes, localTypes, refNames)));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(applyCopyExpr(e, copySet, fieldTypes, localTypes, refNames, false)));
+			case SExt(RSThrowPanic(v)):
+				SExt(RSThrowPanic(applyCopyExpr(v, copySet, fieldTypes, localTypes, refNames, false)));
+			case _: s;
+		};
+	}
+
+	static function structNameOfTy(ty:Null<TType<RustTyExt>>):Null<String> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyNamed(_, localName, []): localName;
+			case TTyExt(RTRef(_, _, inner)): structNameOfTy(inner);
+			case _: null;
+		};
+	}
+
+	static function elemTyOfTy(ty:Null<TType<RustTyExt>>):Null<TType<RustTyExt>> {
+		if (ty == null) return null;
+		return switch (ty) {
+			case TTyArray(elem, _): elem;
+			case TTyExt(RTSlice(_, elem)): elem;
+			case TTyExt(RTRef(_, _, inner)): elemTyOfTy(inner);
+			case _: null;
+		};
+	}
+
+	static function lookupFieldTy(fieldTypes:Map<String, TType<RustTyExt>>, structName:String, fname:String):Null<TType<RustTyExt>> {
+		var k1 = structName + "." + fname;
+		if (fieldTypes.exists(k1)) return fieldTypes.get(k1);
+		var k2 = structName + "." + RustImports.toSnakeCase(fname);
+		if (fieldTypes.exists(k2)) return fieldTypes.get(k2);
+		return null;
+	}
+
+	static function resolveExprTy(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		localTypes:Map<String, TType<RustTyExt>>
+	):Null<TType<RustTyExt>> {
+		if (e == null) return null;
+		return switch (e.kind) {
+			case EIdent(name):
+				localTypes.exists(name) ? localTypes.get(name) : e.ty;
+			case EField(recv, fname):
+				var rTy = resolveExprTy(recv, fieldTypes, localTypes);
+				var rs = structNameOfTy(rTy);
+				if (rs != null) {
+					var fTy = lookupFieldTy(fieldTypes, rs, fname);
+					if (fTy != null) return fTy;
+				}
+				e.ty;
+			case EIndex(arr, _):
+				var aTy = resolveExprTy(arr, fieldTypes, localTypes);
+				var elTy = elemTyOfTy(aTy);
+				elTy != null ? elTy : e.ty;
+			case EExt(REDeref(inner)):
+				var iTy = resolveExprTy(inner, fieldTypes, localTypes);
+				if (iTy != null) {
+					switch (iTy) {
+						case TTyExt(RTRef(_, _, innerTy)): innerTy;
+						case _: e.ty;
+					}
+				} else e.ty;
+			case _:
+				e.ty;
+		};
+	}
+
+	static function canElideCopyClone(
+		inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		outerTy:Null<TType<RustTyExt>>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		localTypes:Map<String, TType<RustTyExt>>,
+		refNames:Map<String, Bool>,
+		inMutRef:Bool
+	):Bool {
+		if (inMutRef) return false;
+		return switch (inner.kind) {
+			case EIdent(name):
+				if (refNames.exists(name)) return false;
+				var ty = localTypes.exists(name) ? localTypes.get(name) : (inner.ty != null ? inner.ty : outerTy);
+				isOwnedValueCopyType(ty, copySet);
+			case EField(_, _):
+				var fTy = resolveExprTy(inner, fieldTypes, localTypes);
+				if (isOwnedValueCopyType(fTy, copySet)) true else isOwnedValueCopyType(outerTy, copySet);
+			case EIndex(_, _):
+				var elTy = resolveExprTy(inner, fieldTypes, localTypes);
+				isOwnedValueCopyType(elTy != null ? elTy : outerTy, copySet);
+			case ELit(_):
+				true;
+			case EQualifiedIdent(_, _):
+				isOwnedValueCopyType(inner.ty != null ? inner.ty : outerTy, copySet);
+			case _:
+				false;
+		};
+	}
+
+	static function applyCopyExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		copySet:Map<String, Bool>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		localTypes:Map<String, TType<RustTyExt>>,
+		refNames:Map<String, Bool>,
+		inMutRef:Bool
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		if (e == null) return e;
+		return switch (e.kind) {
+			case EExt(REClone(inner)):
+				if (canElideCopyClone(inner, e.ty, copySet, fieldTypes, localTypes, refNames, inMutRef)) {
+					applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, inMutRef);
+				} else {
+					CoreAst.mkExpr(EExt(REClone(applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, false))), e.ty, e.span);
+				}
+			case ECall(TCTMethod(recv, "clone"), []) if (canElideCopyClone(recv, e.ty, copySet, fieldTypes, localTypes, refNames, inMutRef)):
+				applyCopyExpr(recv, copySet, fieldTypes, localTypes, refNames, inMutRef);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(r, m): TCTMethod(applyCopyExpr(r, copySet, fieldTypes, localTypes, refNames, false), m);
+					case TCTClosure(fn): TCTClosure(applyCopyExpr(fn, copySet, fieldTypes, localTypes, refNames, false));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nt, [for (a in args) applyCopyExpr(a, copySet, fieldTypes, localTypes, refNames, false)]), e.ty, e.span);
+			case EField(r, n):
+				CoreAst.mkExpr(EField(applyCopyExpr(r, copySet, fieldTypes, localTypes, refNames, inMutRef), n), e.ty, e.span);
+			case EIndex(r, idx):
+				CoreAst.mkExpr(EIndex(applyCopyExpr(r, copySet, fieldTypes, localTypes, refNames, inMutRef), applyCopyExpr(idx, copySet, fieldTypes, localTypes, refNames, false)), e.ty, e.span);
+			case EUnary(op, o):
+				CoreAst.mkExpr(EUnary(op, applyCopyExpr(o, copySet, fieldTypes, localTypes, refNames, inMutRef)), e.ty, e.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, applyCopyExpr(l, copySet, fieldTypes, localTypes, refNames, false), applyCopyExpr(r, copySet, fieldTypes, localTypes, refNames, false)), e.ty, e.span);
+			case EArrayLit(elems):
+				CoreAst.mkExpr(EArrayLit([for (el in elems) applyCopyExpr(el, copySet, fieldTypes, localTypes, refNames, false)]), e.ty, e.span);
+			case ETupleLit(elems):
+				CoreAst.mkExpr(ETupleLit([for (el in elems) applyCopyExpr(el, copySet, fieldTypes, localTypes, refNames, false)]), e.ty, e.span);
+			case ERecordLit(tn, fields):
+				CoreAst.mkExpr(ERecordLit(tn, [for (f in fields) {name: f.name, value: applyCopyExpr(f.value, copySet, fieldTypes, localTypes, refNames, false)}]), e.ty, e.span);
+			case ECond(c, t, el):
+				CoreAst.mkExpr(ECond(
+					applyCopyExpr(c, copySet, fieldTypes, localTypes, refNames, false),
+					applyCopyExpr(t, copySet, fieldTypes, localTypes, refNames, false),
+					applyCopyExpr(el, copySet, fieldTypes, localTypes, refNames, false)
+				), e.ty, e.span);
+			case ECast(x, tt, ck):
+				CoreAst.mkExpr(ECast(applyCopyExpr(x, copySet, fieldTypes, localTypes, refNames, false), tt, ck), e.ty, e.span);
+			case EBlockExpr(stmts, tail):
+				var bTypes = copyMap(localTypes);
+				var bRefs = copyMap(refNames);
+				var ns = applyCopyStmts(stmts, copySet, fieldTypes, bTypes, bRefs);
+				var nt = tail != null ? applyCopyExpr(tail, copySet, fieldTypes, bTypes, bRefs, false) : null;
+				CoreAst.mkExpr(EBlockExpr(ns, nt), e.ty, e.span);
+			case EExt(RERef(isMut, inner)):
+				CoreAst.mkExpr(EExt(RERef(isMut, applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, isMut))), e.ty, e.span);
+			case EExt(REDeref(inner)):
+				CoreAst.mkExpr(EExt(REDeref(applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, inMutRef))), e.ty, e.span);
+			case EExt(RETryOp(inner)):
+				CoreAst.mkExpr(EExt(RETryOp(applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, false))), e.ty, e.span);
+			case EExt(REVecMacro(elems)):
+				CoreAst.mkExpr(EExt(REVecMacro([for (el in elems) applyCopyExpr(el, copySet, fieldTypes, localTypes, refNames, false)])), e.ty, e.span);
+			case EExt(RESliceLit(elems)):
+				CoreAst.mkExpr(EExt(RESliceLit([for (el in elems) applyCopyExpr(el, copySet, fieldTypes, localTypes, refNames, false)])), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, args)):
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, [for (a in args) applyCopyExpr(a, copySet, fieldTypes, localTypes, refNames, false)])), e.ty, e.span);
+			case EExt(REIfExpr(c, t, el)):
+				CoreAst.mkExpr(EExt(REIfExpr(
+					applyCopyExpr(c, copySet, fieldTypes, localTypes, refNames, false),
+					applyCopyExpr(t, copySet, fieldTypes, localTypes, refNames, false),
+					applyCopyExpr(el, copySet, fieldTypes, localTypes, refNames, false)
+				)), e.ty, e.span);
+			case EExt(REMatchArm(subj, arms)):
+				var ns = applyCopyExpr(subj, copySet, fieldTypes, localTypes, refNames, false);
+				var na = [];
+				for (a in arms) {
+					var aRefs = copyMap(refNames);
+					var aTypes = copyMap(localTypes);
+					var bNames:Array<String> = [];
+					RustPatternUtil.collectPatternBindings(a.pat, bNames);
+					for (bn in bNames) {
+						aRefs.set(bn, true);
+						aTypes.remove(bn);
+					}
+					na.push({
+						pat: a.pat,
+						guard: a.guard != null ? applyCopyExpr(a.guard, copySet, fieldTypes, aTypes, aRefs, false) : null,
+						value: applyCopyExpr(a.value, copySet, fieldTypes, aTypes, aRefs, false)
+					});
+				}
+				CoreAst.mkExpr(EExt(REMatchArm(ns, na)), e.ty, e.span);
+			case EExt(REStructLit(tn, fields, spread)):
+				CoreAst.mkExpr(EExt(REStructLit(
+					tn,
+					[for (f in fields) {name: f.name, value: applyCopyExpr(f.value, copySet, fieldTypes, localTypes, refNames, false)}],
+					spread != null ? applyCopyExpr(spread, copySet, fieldTypes, localTypes, refNames, false) : null
+				)), e.ty, e.span);
+			case EExt(REPathCall(segs, args)):
+				CoreAst.mkExpr(EExt(REPathCall(segs, [for (a in args) applyCopyExpr(a, copySet, fieldTypes, localTypes, refNames, false)])), e.ty, e.span);
+			case EExt(REBoxNew(inner)):
+				CoreAst.mkExpr(EExt(REBoxNew(applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, false))), e.ty, e.span);
+			case EExt(RERcRefCellNew(inner)):
+				CoreAst.mkExpr(EExt(RERcRefCellNew(applyCopyExpr(inner, copySet, fieldTypes, localTypes, refNames, false))), e.ty, e.span);
+			case EExt(REBorrowCall(recv, isMut)):
+				CoreAst.mkExpr(EExt(REBorrowCall(applyCopyExpr(recv, copySet, fieldTypes, localTypes, refNames, isMut), isMut)), e.ty, e.span);
+			case EExt(REMoveClosure(params, retType, body)):
+				var cTypes = copyMap(localTypes);
+				var cRefs = copyMap(refNames);
+				for (p in params) {
+					cTypes.set(p.name, p.ty);
+					if (isRefLikeType(p.ty)) cRefs.set(p.name, true) else cRefs.remove(p.name);
+				}
+				CoreAst.mkExpr(EExt(REMoveClosure(params, retType, applyCopyStmts(body, copySet, fieldTypes, cTypes, cRefs))), e.ty, e.span);
+			case EExt(REBorrowClosure(params, retType, body)):
+				var cTypes = copyMap(localTypes);
+				var cRefs = copyMap(refNames);
+				for (p in params) {
+					cTypes.set(p.name, p.ty);
+					if (isRefLikeType(p.ty)) cRefs.set(p.name, true) else cRefs.remove(p.name);
+				}
+				CoreAst.mkExpr(EExt(REBorrowClosure(params, retType, applyCopyStmts(body, copySet, fieldTypes, cTypes, cRefs))), e.ty, e.span);
+			case ELambda(params, retType, body):
+				var cTypes = copyMap(localTypes);
+				var cRefs = copyMap(refNames);
+				for (p in params) {
+					cTypes.set(p.name, p.ty);
+					if (isRefLikeType(p.ty)) cRefs.set(p.name, true) else cRefs.remove(p.name);
+				}
+				var nb:TLambdaBody<RustStmtExt, RustExprExt, RustTyExt> = switch (body) {
+					case TLBExpr(bx): TLBExpr(applyCopyExpr(bx, copySet, fieldTypes, cTypes, cRefs, false));
+					case TLBBlock(bs): TLBBlock(applyCopyStmts(bs, copySet, fieldTypes, cTypes, cRefs));
+				};
+				CoreAst.mkExpr(ELambda(params, retType, nb), e.ty, e.span);
+			case _: e;
+		};
+	}
 }

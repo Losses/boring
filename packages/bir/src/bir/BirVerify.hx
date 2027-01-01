@@ -1377,7 +1377,7 @@ class BirVerify {
 						break;
 					}
 					if (pass >= 16) {
-						break;
+						return Err("LIFECYCLE_FIXPOINT_LIMIT: range-for lifecycle verification did not converge within 16 passes");
 					}
 				}
 				Ok(true);
@@ -1433,7 +1433,7 @@ class BirVerify {
 						break;
 					}
 					if (pass >= 16) {
-						break;
+						return Err("LIFECYCLE_FIXPOINT_LIMIT: while-loop lifecycle verification did not converge within 16 passes");
 					}
 				}
 				Ok(true);

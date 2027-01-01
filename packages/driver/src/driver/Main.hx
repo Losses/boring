@@ -888,13 +888,19 @@ class Main {
         return candidate;
     }
 
-    static function runPackCompileCheck(project:Project, bundle:BundleSpec, generated:String):Void {
+    static function runPackCompileCheck(project:Project, bundle:BundleSpec, generated:String, noCompileCheck:Bool = false):Void {
+        if (noCompileCheck) {
+            return;
+        }
         final buildEnv:Array<EnvVar> = bundle.build.env;
         final buildArgs:Array<String> = bundle.build.args;
         switch (bundle.target) {
             case "ts" | "kotlin":
                 // TypeScript compiles inside emitNpmTarGz (package-tsc); Kotlin
                 // compiles inside emitMaven (package-kotlinc) or kmp/maven publication.
+                if (!exists(generated)) {
+                    fail('bundle "${bundle.id}": generated output directory missing before pack check: $generated');
+                }
             case "swift":
                 final swiftBin = resolvePackTool("BORING_PACKAGE_SWIFT", "swift", bundle);
                 final scratchDir = packTempDir("boring-swift-build", bundle.id);
@@ -1012,8 +1018,8 @@ class Main {
                     publicationArguments(publication.args, mavenDir, bundle.packageVersion), publicationEnv, null);
                 if (publicationFailure != null) exit(1);
             }
-            if (pack && !noCompileCheck) {
-                runPackCompileCheck(project, bundle, generated);
+            if (pack) {
+                runPackCompileCheck(project, bundle, generated, noCompileCheck);
             }
         }
         if (pack && packRegistry != null) {

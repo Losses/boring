@@ -1337,7 +1337,11 @@ class SwiftAstPasses {
 		}
 		var changed = true;
 		var iters = 0;
-		while (changed && iters < 8) {
+		var maxIters = 1024;
+		while (changed) {
+			if (iters >= maxIters) {
+				throw "collectArrayInoutParams failed to reach fixpoint after " + maxIters + " iterations";
+			}
 			changed = false;
 			iters++;
 			for (file in prog.files) {
@@ -2819,13 +2823,13 @@ class SwiftAstPasses {
 		var mi = 0;
 		while (mi < expanded.length) {
 			var cur = expanded[mi];
-			var steps = 0;
-			while (aliasTargets.exists(cur) && steps < 16) {
+			var visited = new Array<String>();
+			while (aliasTargets.exists(cur) && visited.indexOf(cur) < 0) {
+				visited.push(cur);
 				var next = aliasTargets.get(cur);
 				if (next == null) break;
 				if (expanded.indexOf(next) < 0) expanded.push(next);
 				cur = next;
-				steps++;
 			}
 			mi++;
 		}

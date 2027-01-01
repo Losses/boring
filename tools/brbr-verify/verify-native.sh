@@ -5,15 +5,23 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
 SELFHOST_ALL=0
+REQUIRE_SWIFT="${REQUIRE_SWIFT:-0}"
+if [ "${CI:-}" = "true" ] || [ "${CI:-}" = "1" ]; then
+  REQUIRE_SWIFT=1
+fi
 for arg in "$@"; do
   case "$arg" in
     --selfhost-all)
       SELFHOST_ALL=1
       ;;
+    --require-swift)
+      REQUIRE_SWIFT=1
+      ;;
     --help|-h)
-      echo "usage: $0 [--selfhost-all]"
+      echo "usage: $0 [--selfhost-all] [--require-swift]"
       echo "env:"
       echo "  VERIFY_SWIFT_SSH=<host>  Run swiftc remotely over ssh (cleans up remote temp dir on EXIT)"
+      echo "  REQUIRE_SWIFT=1          Fail instead of skipping when swiftc is unavailable"
       echo "  CARGO_TARGET_DIR=<dir>   Override Cargo target directory"
       echo "  KEEP_WORK_DIR=1          Keep local temporary directory after exit"
       exit 0
@@ -284,7 +292,12 @@ for tgt in ts dart kotlin rust swift; do
     swift) err_count="$(check_swift "$out_dir" "$log_file")" || rc=$? ;;
   esac
   if [ "$err_count" = "SKIPPED" ]; then
-    echo "  [$tgt] SKIPPED (no local swiftc and VERIFY_SWIFT_SSH not set)"
+    if [ "$REQUIRE_SWIFT" -eq 1 ]; then
+      echo "  [$tgt] FAIL (swiftc unavailable and --require-swift/CI mode is active)"
+      FAILED=1
+    else
+      echo "  [$tgt] SKIPPED (no local swiftc and VERIFY_SWIFT_SSH not set)"
+    fi
   elif [ "$rc" -eq 0 ] && [ "$err_count" = "0" ]; then
     warn_note=""
     if [ "$tgt" = "dart" ]; then

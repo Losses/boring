@@ -92,6 +92,9 @@ class RustPrinterDecl {
 				if (sdecl.typeParams.length == 0 && derives.indexOf("Default") >= 0) {
 					ctx.defaultTypes.set(sdecl.name, true);
 				}
+				if (sdecl.typeParams.length == 0 && derives.indexOf("Copy") >= 0) {
+					ctx.copyTypes.set(sdecl.name, true);
+				}
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(sdecl.name, true);
 				} else if (derives.indexOf("Debug") < 0 && sdecl.typeParams.length == 0 && sdecl.fields.length > 0) {
@@ -102,6 +105,9 @@ class RustPrinterDecl {
 				if (edecl.typeParams.length == 0 && edecl.variants.length > 0) {
 					displaySet.set(edecl.name, true);
 					if (isAllUnitEnum(edecl)) ctx.defaultTypes.set(edecl.name, true);
+				}
+				if (edecl.typeParams.length == 0 && derives.indexOf("Copy") >= 0) {
+					ctx.copyTypes.set(edecl.name, true);
 				}
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(edecl.name, true);

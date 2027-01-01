@@ -1054,7 +1054,12 @@ class Parser {
 					var k = 0;
 					while (k < params.length) {
 						var p = params[k];
-						var pt = if (p.ty != null) p.ty else makePathType("Dynamic", p.span);
+						var pt = if (p.ty != null) {
+							p.ty;
+						} else {
+							reportExpected("parameter type annotation");
+							makePathType("__Error__", p.span);
+						};
 						fnArgs.push(pt);
 						fnNames.push(p.name);
 						k = k + 1;
@@ -1115,7 +1120,7 @@ class Parser {
 			}
 		} else {
 			reportExpected("type");
-			return makePathType("Dynamic", start);
+			return makePathType("__Error__", start);
 		}
 
 		var pack:Array<String> = [];
@@ -2251,9 +2256,12 @@ class Parser {
 			var cStart = curSpan();
 			expectKind(TKLParen, "'('");
 			var name = readIdentName();
-			var ty = makePathType("Dynamic", curSpan());
+			var ty:TypeRef;
 			if (matchKind(TKColon)) {
 				ty = parseTypeRef();
+			} else {
+				reportExpected("catch type annotation");
+				ty = makePathType("__Error__", curSpan());
 			}
 			expectKind(TKRParen, "')'");
 			var cBody = parseExpr();

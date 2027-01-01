@@ -297,10 +297,19 @@ class Host {
         final code = proc.status == null ? -1 : (proc.status:Int);
         return {code: code, output: output, signal: signal};
         #else
+        final limitMs = timeoutMs();
+        final limitSec = Math.ceil(limitMs / 1000.0);
+        final timeoutArg = (limitSec <= 0 ? 1 : limitSec) + "s";
         final values:Array<std.Process.ProcessEnv> = [];
         for (entry in extra) values.push({name: entry.key, value: entry.value});
-        final result = std.Process.run(command, args, cwd, values);
-        return {code: result.code, output: result.stdout + result.stderr, signal: null};
+        final wrappedArgs = ["-k", "1s", timeoutArg, command].concat(args);
+        final result = std.Process.run("timeout", wrappedArgs, cwd, values);
+        final output = result.stdout + result.stderr;
+        if (result.code == 124 || result.code == 137) {
+            final detail = 'command timed out after ${limitMs}ms: $command';
+            return {code: -1, output: output.length == 0 ? detail : detail + "\n" + output, signal: result.code == 137 ? "SIGKILL" : "SIGTERM"};
+        }
+        return {code: result.code, output: output, signal: null};
         #end
     }
 }

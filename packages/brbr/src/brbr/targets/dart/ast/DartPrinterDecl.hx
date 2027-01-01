@@ -386,15 +386,28 @@ class DartPrinterDecl {
 				var ai = 0;
 				while (ai < maxArgs) {
 					var argArms = new Array<String>();
+					var commonTy:Null<String> = null;
+					var uniform = true;
+					var hasMissing = false;
 					for (variant in en.variants) {
 						if (ai < variant.fields.length) {
 							var fname = variant.fields[ai].name;
+							var fty = DartPrinterType.printType(variant.fields[ai].ty);
+							if (commonTy == null) {
+								commonTy = fty;
+							} else if (commonTy != fty) {
+								uniform = false;
+							}
 							argArms.push(variant.name + tp + "(" + fname + ": final _v) => _v");
 						} else {
+							hasMissing = true;
 							argArms.push(variant.name + tp + "() => null");
 						}
 					}
-					w.writeln("dynamic get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
+					var getterTy = (uniform && commonTy != null && commonTy != "dynamic")
+						? ((hasMissing && !StringTools.endsWith(commonTy, "?")) ? (commonTy + "?") : commonTy)
+						: "Object?";
+					w.writeln(getterTy + " get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
 					ai = ai + 1;
 				}
 			}
@@ -832,15 +845,28 @@ class DartPrinterDecl {
 					var ai = 0;
 					while (ai < maxArgs) {
 						var argArms = new Array<String>();
+						var commonTy:Null<String> = null;
+						var uniform = true;
+						var hasMissing = false;
 						for (variant in variants) {
 							if (ai < variant.fields.length) {
 								var fname = variant.fields[ai].name;
+								var fty = DartPrinterType.printType(variant.fields[ai].ty);
+								if (commonTy == null) {
+									commonTy = fty;
+								} else if (commonTy != fty) {
+									uniform = false;
+								}
 								argArms.push(variant.name + tp + "(" + fname + ": final _v) => _v");
 							} else {
+								hasMissing = true;
 								argArms.push(variant.name + tp + "() => null");
 							}
 						}
-						w.writeln("dynamic get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
+						var getterTy = (uniform && commonTy != null && commonTy != "dynamic")
+							? ((hasMissing && !StringTools.endsWith(commonTy, "?")) ? (commonTy + "?") : commonTy)
+							: "Object?";
+						w.writeln(getterTy + " get arg" + Std.string(ai) + " => switch (this) { " + joinStrings(argArms, ", ") + " };");
 						ai = ai + 1;
 					}
 					var fieldNames = new Array<String>();

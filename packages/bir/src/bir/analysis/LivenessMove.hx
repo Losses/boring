@@ -1387,6 +1387,12 @@ class LivenessMove {
 					walkWith(body, pass2);
 					unionInto(curMoved, pass2);
 					return;
+				case EFunction(func):
+					if (func.body != null) {
+						final closureMoved = curMoved.copy();
+						walkWith(func.body, closureMoved);
+					}
+					return;
 				case _:
 			}
 			iterChildren(unwrapped, function(child:IrExpr):Void {

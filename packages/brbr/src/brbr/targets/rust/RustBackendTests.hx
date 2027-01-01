@@ -521,7 +521,7 @@ class RustBackendTests {
 		assert(contains(code, "pub x: i32"), "RustAstPipeline emits pub x: i32");
 		assert(contains(code, "pub y: i32"), "RustAstPipeline emits pub y: i32");
 		assert(contains(code, "PartialEq"), "DATA_CLASS derives PartialEq");
-		assert(contains(code, "Clone, Debug"), "DATA_CLASS derives Clone, Debug");
+		assert(contains(code, "Clone") && contains(code, "Debug") && contains(code, "Copy"), "DATA_CLASS derives Clone, Copy, Debug");
 	}
 
 	static function testExprEmission():Void {

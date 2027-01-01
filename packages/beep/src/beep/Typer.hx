@@ -2766,17 +2766,6 @@ class Typer {
 				}
 			default:
 		}
-		if (bound.ifaceName == "Codec" && bound.args.length == 0) {
-			return TyperTraits.typeSatisfiesStructuralTrait(
-				resolved,
-				"Codec",
-				ctx.currentModule.moduleName,
-				ctx.subst,
-				function(m, n) return lookupTypeScheme(ctx, m, n),
-				depth + 1,
-				new HashMap<String, Bool>()
-			);
-		}
 		return false;
 	}
 
@@ -4843,11 +4832,36 @@ class Typer {
 							if (methodTy != null) {
 								methodTy;
 							} else if (ts != null && ts.isAlias) {
-								var codecMethod = lookupInterfaceMethodType(ctx, modName, "Codec", field);
-								if (codecMethod != null) {
-									codecMethod;
+								var derivedMethod:Null<BeepType> = null;
+								var impls = ctx.program.impls;
+								var di = 0;
+								while (di < impls.length && derivedMethod == null) {
+									var imp = impls[di];
+									if (imp.isStructuralDerive
+										&& TyperTraits.isCanonicalStructuralTrait(imp.ifaceName)
+										&& satisfiesBound(ctx, objTy, { moduleName: imp.ifaceModule, ifaceName: imp.ifaceName, args: [], span: span }, 0)) {
+										derivedMethod = lookupInterfaceMethodType(ctx, imp.ifaceModule, imp.ifaceName, field);
+									}
+									di = di + 1;
+								}
+								if (derivedMethod != null) {
+									derivedMethod;
 								} else {
-									freshTypeVar(ctx, span);
+									var foundAliasField:Null<BeepType> = null;
+									var fi = 0;
+									while (fi < ts.fields.length) {
+										if (ts.fields[fi].name == field) {
+											foundAliasField = ts.fields[fi].ty;
+											break;
+										}
+										fi = fi + 1;
+									}
+									if (foundAliasField != null) {
+										foundAliasField;
+									} else {
+										pushErr(ctx, TEInvalidFieldAccess, "unknown field '" + field + "' on type alias '" + recName + "'", span);
+										freshTypeVar(ctx, span);
+									}
 								}
 							} else {
 								switch (TyperSymbols.checkFieldAccess(ctx.symbols, ctx.currentModule.moduleName, modName, recName, field, span)) {

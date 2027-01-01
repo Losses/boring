@@ -17,6 +17,16 @@ import brbr.pipeline.Pipeline.TargetBackend;
 import brbr.pipeline.SymbolOwnershipTable;
 import brbr.policy.FloatPrecision;
 import brbr.tast.CoreAst.TTarget;
+import brbr.tast.CoreAst.TFile;
+import brbr.tast.CoreAst.TDecl;
+import brbr.tast.CoreAst.TStmt;
+import brbr.tast.CoreAst.TExpr;
+import brbr.tast.CoreAst.TType;
+import brbr.tast.CoreAst.TCallTarget;
+import brbr.targets.ts.ast.TsExt.TsDeclExt;
+import brbr.targets.ts.ast.TsExt.TsStmtExt;
+import brbr.targets.ts.ast.TsExt.TsExprExt;
+import brbr.targets.ts.ast.TsExt.TsTyExt;
 import brbr.targets.ts.TsTestHelper.TsTestFlushEntry;
 import brbr.targets.ts.TsTestHelper.TsTestMainEntry;
 import brbr.targets.ts.ast.TsPrinterDecl;
@@ -215,10 +225,7 @@ class TsCompiler {
 				var fromAbs = ModulePathResolver.canonicalize(plan.rootOutDir, file.outputPath);
 				var toAbs = ModulePathResolver.canonicalize(plan.rootOutDir, beepBuiltinsOutPath);
 				var relBb = ModulePathResolver.relativeFromTo(ModulePathResolver.dirname(fromAbs), toAbs);
-				var bbSyms:Array<String> = [];
-				if (rendered.indexOf("BeepVm") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bBeepVm\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("BeepVm");
-				if (rendered.indexOf("CompiledModule") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bCompiledModule\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("CompiledModule");
-				if (rendered.indexOf("VmFuel") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bVmFuel\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("VmFuel");
+				var bbSyms = collectMissingBeepBuiltinsImports(file);
 				if (bbSyms.length > 0) {
 					rendered = 'import { ' + bbSyms.join(", ") + ' } from "' + relBb + '";\n' + rendered;
 				} else {
@@ -606,7 +613,8 @@ class TsCompiler {
 				"  };",
 				"}",
 				"if (_g.CodePoint === undefined) {",
-				"  _g.CodePoint = class { readonly value: number; constructor(v: number) { this.value = v >>> 0; } static tryFrom(raw: number) { return raw >= 0 && raw <= 0x10FFFF ? new (globalThis as any).CodePoint(raw) : null; } };",
+				"  class _CodePoint { readonly value: number; constructor(v: number) { this.value = v >>> 0; } static tryFrom(raw: number) { return Number.isInteger(raw) && raw >= 0 && raw <= 0x10FFFF ? new _CodePoint(raw) : null; } }",
+				"  _g.CodePoint = _CodePoint;",
 				"}",
 				"if (_g.Utf16Offset === undefined) {",
 				"  _g.Utf16Offset = class { readonly value: number; constructor(v: number) { this.value = v | 0; } };",
@@ -1531,6 +1539,218 @@ class TsCompiler {
 			outVals[b + 1] = curVal;
 			a = a + 1;
 		}
+	}
+
+	static function collectMissingBeepBuiltinsImports(file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>):Array<String> {
+		var wanted = ["BeepVm", "CompiledModule", "VmFuel"];
+		var alreadyImported = new Array<String>();
+		for (imp in file.imports) {
+			switch (imp.kind) {
+				case TIKNamed(names) | TIKTypeOnly(names):
+					for (item in names) {
+						var sym = item.alias != null ? item.alias : item.name;
+						if (alreadyImported.indexOf(sym) < 0) alreadyImported.push(sym);
+					}
+				case _:
+			}
+		}
+		var referenced = new Array<String>();
+		var recordSym = function(name:String):Void {
+			if (wanted.indexOf(name) >= 0 && referenced.indexOf(name) < 0) {
+				referenced.push(name);
+			}
+			var dot = name.lastIndexOf(".");
+			if (dot >= 0) {
+				var tail = name.substr(dot + 1);
+				if (wanted.indexOf(tail) >= 0 && referenced.indexOf(tail) < 0) {
+					referenced.push(tail);
+				}
+			}
+		};
+		var scanType:TType<TsTyExt>->Void = null;
+		scanType = function(ty:TType<TsTyExt>):Void {
+			if (ty == null) return;
+			switch (ty) {
+				case TTyNamed(fullName, localName, typeArgs):
+					recordSym(localName);
+					recordSym(fullName);
+					for (a in typeArgs) scanType(a);
+				case TTyNullable(inner) | TTyArray(inner, _):
+					scanType(inner);
+				case TTyTuple(elems):
+					for (e in elems) scanType(e);
+				case TTyFn(params, ret):
+					for (p in params) scanType(p.ty);
+					scanType(ret);
+				case TTyResult(ok, err):
+					scanType(ok);
+					scanType(err);
+				case TTyExt(ext):
+					switch (ext) {
+						case TTUnion(members):
+							for (m in members) scanType(m);
+						case _:
+					}
+				case _:
+			}
+		};
+		var scanExpr:TExpr<TsStmtExt, TsExprExt, TsTyExt>->Void = null;
+		var scanStmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>->Void = null;
+		scanExpr = function(e:TExpr<TsStmtExt, TsExprExt, TsTyExt>):Void {
+			if (e == null) return;
+			scanType(e.ty);
+			switch (e.kind) {
+				case EIdent(n):
+					recordSym(n);
+				case EQualifiedIdent(q, n):
+					recordSym(q);
+					recordSym(n);
+				case ECall(target, args):
+					switch (target) {
+						case TCTFreeFunc(name, _): recordSym(name);
+						case TCTMethod(recv, _): scanExpr(recv);
+						case TCTStaticMethod(typeName, _): recordSym(typeName);
+						case TCTClosure(callee): scanExpr(callee);
+						case TCTNew(typeName, typeArgs):
+							recordSym(typeName);
+							for (ta in typeArgs) scanType(ta);
+					}
+					for (a in args) scanExpr(a);
+				case EField(recv, _): scanExpr(recv);
+				case EIndex(recv, idx): scanExpr(recv); scanExpr(idx);
+				case EBinary(_, l, r): scanExpr(l); scanExpr(r);
+				case EUnary(_, x): scanExpr(x);
+				case ECond(c, t, f): scanExpr(c); scanExpr(t); scanExpr(f);
+				case ECast(x, toTy, _): scanExpr(x); scanType(toTy);
+				case EArrayLit(elems) | ETupleLit(elems): for (el in elems) scanExpr(el);
+				case ERecordLit(typeName, fields):
+					if (typeName != null) recordSym(typeName);
+					for (f in fields) scanExpr(f.value);
+				case ELambda(params, retType, body):
+					for (p in params) scanType(p.ty);
+					scanType(retType);
+					switch (body) {
+						case TLBExpr(bx): scanExpr(bx);
+						case TLBBlock(bs): scanStmts(bs);
+					}
+				case EBlockExpr(stmts, tail):
+					scanStmts(stmts);
+					if (tail != null) scanExpr(tail);
+				case _:
+			}
+		};
+		scanStmts = function(stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Void {
+			if (stmts == null) return;
+			for (s in stmts) {
+				switch (s) {
+					case SLocal(_, ty, _, init, _):
+						if (ty != null) scanType(ty);
+						scanExpr(init);
+					case SAssign(t, _, v, _):
+						scanExpr(t);
+						scanExpr(v);
+					case SExpr(e, _): scanExpr(e);
+					case SReturn(e, _): scanExpr(e);
+					case SIf(c, tb, eb, _):
+						scanExpr(c);
+						scanStmts(tb);
+						scanStmts(eb);
+					case SWhile(c, b, _) | SDoWhile(b, c, _):
+						scanExpr(c);
+						scanStmts(b);
+					case SForRange(_, start, end, _, body, _):
+						scanExpr(start);
+						scanExpr(end);
+						scanStmts(body);
+					case SForIter(_, iter, body, _):
+						scanExpr(iter);
+						scanStmts(body);
+					case SSwitch(subj, arms, def, _):
+						scanExpr(subj);
+						for (a in arms) {
+							if (a.guard != null) scanExpr(a.guard);
+							scanStmts(a.body);
+						}
+						scanStmts(def);
+					case STryCatch(tb, _, ct, cb, fb, _):
+						scanStmts(tb);
+						if (ct != null) scanType(ct);
+						scanStmts(cb);
+						scanStmts(fb);
+					case SThrow(e, _): scanExpr(e);
+					case SBlock(b, _): scanStmts(b);
+					case _:
+				}
+			}
+		};
+		for (decl in file.decls) {
+			switch (decl) {
+				case DClass(cls):
+					if (cls.superType != null) scanType(cls.superType);
+					for (i in cls.interfaces) scanType(i);
+					for (f in cls.fields) {
+						scanType(f.ty);
+						scanExpr(f.init);
+					}
+					for (f in cls.statics) {
+						scanType(f.ty);
+						scanExpr(f.init);
+					}
+					if (cls.ctor != null) {
+						for (p in cls.ctor.params) scanType(p.ty);
+						scanStmts(cls.ctor.body);
+					}
+					for (m in cls.methods) {
+						for (p in m.params) scanType(p.ty);
+						scanType(m.retType);
+						scanStmts(m.body);
+					}
+					for (m in cls.staticMethods) {
+						for (p in m.params) scanType(p.ty);
+						scanType(m.retType);
+						scanStmts(m.body);
+					}
+				case DFunc(fn):
+					for (p in fn.params) scanType(p.ty);
+					scanType(fn.retType);
+					scanStmts(fn.body);
+				case DConst(field):
+					scanType(field.ty);
+					scanExpr(field.init);
+				case DTypeAlias(_, _, _, targetTy, _):
+					scanType(targetTy);
+				case DEnum(en):
+					for (v in en.variants) {
+						for (f in v.fields) scanType(f.ty);
+					}
+				case DInterface(iface):
+					for (i in iface.superInterfaces) scanType(i);
+					for (m in iface.methods) {
+						for (p in m.params) scanType(p.ty);
+						scanType(m.retType);
+					}
+				case DTestSuite(_, helpers, staticHelpers, cases, _):
+					for (h in helpers) {
+						for (p in h.params) scanType(p.ty);
+						scanType(h.retType);
+						scanStmts(h.body);
+					}
+					for (h in staticHelpers) {
+						for (p in h.params) scanType(p.ty);
+						scanType(h.retType);
+						scanStmts(h.body);
+					}
+					for (c in cases) scanStmts(c.body);
+				case _:
+			}
+		}
+		var out = new Array<String>();
+		for (name in wanted) {
+			if (referenced.indexOf(name) >= 0 && alreadyImported.indexOf(name) < 0) {
+				out.push(name);
+			}
+		}
+		return out;
 	}
 
 	static function jsonString(value:String):String {
