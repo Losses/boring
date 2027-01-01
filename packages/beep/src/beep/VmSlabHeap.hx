@@ -1598,134 +1598,141 @@ class VmSlabHeap {
 		if (!useLocal) {
 			this.decRefActive = true;
 		}
-		var wl = useLocal ? [] : this.worklist;
-		var wlTop = 0;
-		var freeList = useLocal ? [] : this.decFreeList;
-		var freeTop = 0;
-		var rRefs = useLocal ? [] : this.decRollbackRefs;
-		var rRcs = useLocal ? [] : this.decRollbackRcs;
-		var rbTop = 0;
+		try {
+			var wl = useLocal ? [] : this.worklist;
+			var wlTop = 0;
+			var freeList = useLocal ? [] : this.decFreeList;
+			var freeTop = 0;
+			var rRefs = useLocal ? [] : this.decRollbackRefs;
+			var rRcs = useLocal ? [] : this.decRollbackRcs;
+			var rbTop = 0;
 
-		if (wlTop < wl.length) {
-			wl[wlTop] = rootRef;
-		} else {
-			wl.push(rootRef);
-		}
-		wlTop = wlTop + 1;
-
-		// Validate every reachable node and tentatively decrement refCounts without freeing.
-		var isRoot = true;
-		while (wlTop > 0) {
-			wlTop = wlTop - 1;
-			var curRef = wl[wlTop];
-			var obj = if (isRoot) {
-				isRoot = false;
-				firstObj;
+			if (wlTop < wl.length) {
+				wl[wlTop] = rootRef;
 			} else {
-				switch (this.resolveLiveObject(curRef)) {
-					case Ok(o): o;
-					case Err(e):
-						this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
-						if (!useLocal) {
-							this.decRefActive = false;
-						}
-						return Err(e);
-				}
-			};
-			var rc = this.readObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0);
-			if (rc == RC_IMMORTAL) {
-				continue;
+				wl.push(rootRef);
 			}
-			if (rc == 0) {
-				this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
-				if (!useLocal) {
-					this.decRefActive = false;
-				}
-				return Err(makeError(
-					SLAB_DOUBLE_FREE,
-					"Slab object refCount is 0 during decRef",
-					curRef,
-					0.0,
-					this.mem.currentBytes(),
-					this.cfg.effectiveMaxBytes
-				));
-			}
-			if (rbTop < rRefs.length) {
-				rRefs[rbTop] = curRef;
-				rRcs[rbTop] = rc;
-			} else {
-				rRefs.push(curRef);
-				rRcs.push(rc);
-			}
-			rbTop = rbTop + 1;
+			wlTop = wlTop + 1;
 
-			if (rc != 1) {
-				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, rc - 1);
-				continue;
-			}
-			this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, 0);
-
-			var flags = this.readObjByte(obj.meta, obj.baseOffset, obj.buf, 5);
-			if ((flags & FLAG_HAS_CHILD_REFS) != 0) {
-				var childCount = this.readObjU16(obj.meta, obj.baseOffset, obj.buf, 6);
-				if ((childCount * 1.0) * 4.0 > obj.payloadLen * 1.0) {
+			// Validate every reachable node and tentatively decrement refCounts without freeing.
+			var isRoot = true;
+			while (wlTop > 0) {
+				wlTop = wlTop - 1;
+				var curRef = wl[wlTop];
+				var obj = if (isRoot) {
+					isRoot = false;
+					firstObj;
+				} else {
+					switch (this.resolveLiveObject(curRef)) {
+						case Ok(o): o;
+						case Err(e):
+							this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
+							if (!useLocal) {
+								this.decRefActive = false;
+							}
+							return Err(e);
+					}
+				};
+				var rc = this.readObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0);
+				if (rc == RC_IMMORTAL) {
+					continue;
+				}
+				if (rc == 0) {
 					this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
 					if (!useLocal) {
 						this.decRefActive = false;
 					}
 					return Err(makeError(
-						SLAB_OOB_ACCESS,
-						"composite childCount exceeds object payloadLen",
+						SLAB_DOUBLE_FREE,
+						"Slab object refCount is 0 during decRef",
 						curRef,
-						(childCount * 1.0) * 4.0,
-						obj.payloadLen * 1.0,
+						0.0,
+						this.mem.currentBytes(),
 						this.cfg.effectiveMaxBytes
 					));
 				}
-				var c = 0;
-				while (c < childCount) {
-					var relOff = HEADER_SIZE + (c * 4);
-					var childRef = this.readObjI32LE(obj.meta, obj.baseOffset, obj.buf, relOff);
-					if (childRef != NULL_HEAP_REF) {
-						if (wlTop < wl.length) {
-							wl[wlTop] = childRef;
-						} else {
-							wl.push(childRef);
-						}
-						wlTop = wlTop + 1;
-					}
-					c = c + 1;
+				if (rbTop < rRefs.length) {
+					rRefs[rbTop] = curRef;
+					rRcs[rbTop] = rc;
+				} else {
+					rRefs.push(curRef);
+					rRcs.push(rc);
 				}
-			}
-			if (freeTop < freeList.length) {
-				freeList[freeTop] = curRef;
-			} else {
-				freeList.push(curRef);
-			}
-			freeTop = freeTop + 1;
-		}
+				rbTop = rbTop + 1;
 
-		// All reachable nodes are validated; now free nodes whose refCount reached 0.
-		var freedCount = 0;
-		var f = 0;
-		while (f < freeTop) {
-			var fRef = freeList[f];
-			switch (this.resolveObjectAllowZeroRc(fRef)) {
-				case Ok(fObj):
-					this.freeResolvedImmediate(fRef, fObj.meta, fObj.slotIdx, fObj.baseOffset, fObj.buf);
-					freedCount = freedCount + 1;
-				case Err(e):
-					if (!useLocal) {
-						this.decRefActive = false;
+				if (rc != 1) {
+					this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, rc - 1);
+					continue;
+				}
+				this.writeObjI32LE(obj.meta, obj.baseOffset, obj.buf, 0, 0);
+
+				var flags = this.readObjByte(obj.meta, obj.baseOffset, obj.buf, 5);
+				if ((flags & FLAG_HAS_CHILD_REFS) != 0) {
+					var childCount = this.readObjU16(obj.meta, obj.baseOffset, obj.buf, 6);
+					if ((childCount * 1.0) * 4.0 > obj.payloadLen * 1.0) {
+						this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
+						if (!useLocal) {
+							this.decRefActive = false;
+						}
+						return Err(makeError(
+							SLAB_OOB_ACCESS,
+							"composite childCount exceeds object payloadLen",
+							curRef,
+							(childCount * 1.0) * 4.0,
+							obj.payloadLen * 1.0,
+							this.cfg.effectiveMaxBytes
+						));
 					}
-					return Err(e);
+					var c = 0;
+					while (c < childCount) {
+						var relOff = HEADER_SIZE + (c * 4);
+						var childRef = this.readObjI32LE(obj.meta, obj.baseOffset, obj.buf, relOff);
+						if (childRef != NULL_HEAP_REF) {
+							if (wlTop < wl.length) {
+								wl[wlTop] = childRef;
+							} else {
+								wl.push(childRef);
+							}
+							wlTop = wlTop + 1;
+						}
+						c = c + 1;
+					}
+				}
+				if (freeTop < freeList.length) {
+					freeList[freeTop] = curRef;
+				} else {
+					freeList.push(curRef);
+				}
+				freeTop = freeTop + 1;
 			}
-			f = f + 1;
+
+			// All reachable nodes are validated; now free nodes whose refCount reached 0.
+			var freedCount = 0;
+			var f = 0;
+			while (f < freeTop) {
+				var fRef = freeList[f];
+				switch (this.resolveObjectAllowZeroRc(fRef)) {
+					case Ok(fObj):
+						this.freeResolvedImmediate(fRef, fObj.meta, fObj.slotIdx, fObj.baseOffset, fObj.buf);
+						freedCount = freedCount + 1;
+					case Err(e):
+						if (!useLocal) {
+							this.decRefActive = false;
+						}
+						return Err(e);
+				}
+				f = f + 1;
+			}
+			if (!useLocal) {
+				this.decRefActive = false;
+			}
+			return Ok(freedCount);
+		} catch (e:haxe.Exception) {
+			if (!useLocal) {
+				this.decRefActive = false;
+			}
+			throw e;
 		}
-		if (!useLocal) {
-			this.decRefActive = false;
-		}
-		return Ok(freedCount);
 	}
 
 	/**

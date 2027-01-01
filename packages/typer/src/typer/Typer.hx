@@ -2392,6 +2392,21 @@ class Typer implements TypeHierarchy {
 		));
 	}
 
+	static function isTyError(ty:Ty):Bool {
+		return switch (TyUtil.followMono(ty)) {
+			case TyError: true;
+			case _: false;
+		};
+	}
+
+	function commonTypeOrReport(a:Ty, b:Ty, span:Span, context:String):Ty {
+		var res = this.unifier.commonType(a, b);
+		if (isTyError(res) && !isTyError(a) && !isTyError(b)) {
+			reportTyMismatch(a, b, span, context);
+		}
+		return res;
+	}
+
 	function unifyOrReportMismatch(expected:Ty, actual:Ty, span:Span, context:String):Bool {
 		var ok = this.unifier.unify(expected, actual);
 		if (!ok) {
@@ -2772,7 +2787,7 @@ class Typer implements TypeHierarchy {
 				var tc = inferExpr(cond, Ty.TyBool);
 				var tt = inferArrayCompExpr(thenBranch, expectedElem);
 				var te:Null<TypedExpr> = elseBranch != null ? inferArrayCompExpr(elseBranch, expectedElem) : null;
-				var branchTy = te != null ? this.unifier.commonType(tt.ty, te.ty) : tt.ty;
+				var branchTy = te != null ? commonTypeOrReport(tt.ty, te.ty, expr.span, "if branches") : tt.ty;
 				res = mkExpr(TypedExprKind.TIf(tc, tt, te), branchTy, expr.span);
 			case EBlock(stmts):
 				this.scope.pushBlock();
@@ -2815,7 +2830,7 @@ class Typer implements TypeHierarchy {
 			if (i == 0 && expectedElem == null) {
 				elemTy = te.ty;
 			} else {
-				elemTy = this.unifier.commonType(elemTy, te.ty);
+				elemTy = commonTypeOrReport(elemTy, te.ty, te.span, "array element");
 			}
 			typedElems.push(te);
 			i = i + 1;
@@ -2831,8 +2846,8 @@ class Typer implements TypeHierarchy {
 		while (i < entries.length) {
 			var tk = inferExpr(entries[i].key, null);
 			var tv = inferExpr(entries[i].value, null);
-			kTy = i == 0 ? tk.ty : this.unifier.commonType(kTy, tk.ty);
-			vTy = i == 0 ? tv.ty : this.unifier.commonType(vTy, tv.ty);
+			kTy = i == 0 ? tk.ty : commonTypeOrReport(kTy, tk.ty, tk.span, "map key");
+			vTy = i == 0 ? tv.ty : commonTypeOrReport(vTy, tv.ty, tv.span, "map value");
 			stmts.push(tk);
 			stmts.push(tv);
 			i = i + 1;
@@ -3557,7 +3572,7 @@ class Typer implements TypeHierarchy {
 			}
 		}
 		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, elseExpected) : null;
-		var resTy = te != null ? coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty)) : Ty.TyVoid;
+		var resTy = te != null ? coerceNullToExpected(expected, commonTypeOrReport(tt.ty, te.ty, sp, "if branches")) : Ty.TyVoid;
 		return mkExpr(TypedExprKind.TIf(tc, tt, te), resTy, sp);
 	}
 
@@ -3696,7 +3711,7 @@ class Typer implements TypeHierarchy {
 				unifyMapTypeParams(te.ty, ttInner, tt.span);
 			}
 		}
-		var resTy = coerceNullToExpected(expected, this.unifier.commonType(tt.ty, te.ty));
+		var resTy = coerceNullToExpected(expected, commonTypeOrReport(tt.ty, te.ty, sp, "ternary branches"));
 		if (expected != null) {
 			var ef = TyUtil.follow(expected);
 			if (isReadOnlyArrayTy(ef)) {
@@ -3806,7 +3821,7 @@ class Typer implements TypeHierarchy {
 				caseBody = mkExpr(TypedExprKind.TBlock(bindings), tb.ty, sc.span);
 			}
 			if (!exprAlwaysExits(caseBody)) {
-				resTy = resTy == null ? caseBody.ty : this.unifier.commonType(resTy, caseBody.ty);
+				resTy = resTy == null ? caseBody.ty : commonTypeOrReport(resTy, caseBody.ty, sc.span, "switch branch");
 			}
 			typedCases.push({values: vals, body: caseBody, span: sc.span});
 			this.scope.popScope();
@@ -3818,7 +3833,7 @@ class Typer implements TypeHierarchy {
 			var defExpected = switchArmExpected(expected, resTy, defaultBody);
 			typedDef = inferExpr(defaultBody, defExpected);
 			if (!exprAlwaysExits(typedDef)) {
-				resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+				resTy = resTy == null ? typedDef.ty : commonTypeOrReport(resTy, typedDef.ty, typedDef.span, "switch default branch");
 			}
 			this.scope.popScope();
 		}
@@ -4345,7 +4360,7 @@ class Typer implements TypeHierarchy {
 			var armExpected = switchArmExpected(expected, resTy, sc.body);
 			var tb = inferExpr(sc.body, armExpected);
 			if (!exprAlwaysExits(tb)) {
-				resTy = resTy == null ? tb.ty : this.unifier.commonType(resTy, tb.ty);
+				resTy = resTy == null ? tb.ty : commonTypeOrReport(resTy, tb.ty, sc.span, "switch branch");
 			}
 			compiledArms.push({cond: finalCond, bindings: bindings, body: tb, span: sc.span});
 			this.scope.popScope();
@@ -4358,7 +4373,7 @@ class Typer implements TypeHierarchy {
 			var defExpected = switchArmExpected(expected, resTy, defaultBody);
 			typedDef = inferExpr(defaultBody, defExpected);
 			if (!exprAlwaysExits(typedDef)) {
-				resTy = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+				resTy = resTy == null ? typedDef.ty : commonTypeOrReport(resTy, typedDef.ty, typedDef.span, "switch default branch");
 			}
 			this.scope.popScope();
 		}
@@ -4601,7 +4616,7 @@ class Typer implements TypeHierarchy {
 			var cv = this.scope.allocVar(cc.name, cTy, false, FloatRole.FRNone, cc.span);
 			this.scope.defineLocal(cv);
 			var cBody = inferExpr(cc.body, expected);
-			resTy = this.unifier.commonType(resTy, cBody.ty);
+			resTy = commonTypeOrReport(resTy, cBody.ty, cc.span, "try/catch branch");
 			typedCatches.push({local: cv, body: cBody, span: cc.span});
 			this.scope.popScope();
 			ci = ci + 1;

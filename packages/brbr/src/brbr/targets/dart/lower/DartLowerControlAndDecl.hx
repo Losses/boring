@@ -1,5 +1,6 @@
 package brbr.targets.dart.lower;
 
+import bir.BirMeta;
 import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrCatch;
 import bir.IrAst.IrClassDecl;
@@ -3242,7 +3243,7 @@ class DartLowerControlAndDecl {
 				out[lastIdx] = SIf(c, promoteTailReturn(tb, retTy), promoteTailReturn(eb, retTy), sp);
 			case SBlock(inner, sp) if (inner.length > 0):
 				out[lastIdx] = SBlock(promoteTailReturn(inner, retTy), sp);
-			case SLocal(n, ty, mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+			case SLocal(n, ty, mut, init, sp) if (BirMeta.isPerceusRetTemp(n)):
 				var fixedTy = switch (ty) {
 					case TTyNamed(_, "Option", []) if (retTy != null):
 						switch (retTy) {

@@ -542,8 +542,8 @@ class RustPrinterExpr {
 			return false;
 		}
 		return switch (ty) {
-			case TTyNamed(_, name, args):
-				if (args.length == 0 && ctx != null && ctx.copyTypes.exists(name)) false else isKnownNonCopyType(ty);
+			case TTyNamed(mod, name, args):
+				if (args.length == 0 && ctx != null && ctx.isCopyType(mod, name)) false else isKnownNonCopyType(ty);
 			case TTyNullable(inner): isKnownNonCopyTypeCtx(ctx, inner);
 			case _: isKnownNonCopyType(ty);
 		};
@@ -2020,19 +2020,29 @@ class RustPrinterExpr {
 						}
 						return null;
 					};
+					var formatIsEmptyRecv = function(raw:String):String {
+						var r = StringTools.trim(raw);
+						if (StringTools.startsWith(r, "*")) {
+							var derefTarget = r.substr(1);
+							return ctx.lazyLockStatics.exists(derefTarget) ? derefTarget : "(" + r + ")";
+						}
+						return r;
+					};
 					var rTrim = StringTools.trim(rightStr);
 					var lTrim = StringTools.trim(leftStr);
 					if (rTrim == "0" || rTrim == "0i32" || rTrim == "0usize") {
 						var recv = extractUtf16CountRecv(leftStr);
 						if (recv != null) {
-							if (op == TBEq || op == TBLtEq) return recv + ".is_empty()";
-							if (op == TBNotEq || op == TBGt) return "!" + recv + ".is_empty()";
+							var mRecv = formatIsEmptyRecv(recv);
+							if (op == TBEq || op == TBLtEq) return mRecv + ".is_empty()";
+							if (op == TBNotEq || op == TBGt) return "!" + mRecv + ".is_empty()";
 						}
 					} else if (lTrim == "0" || lTrim == "0i32" || lTrim == "0usize") {
 						var recv = extractUtf16CountRecv(rightStr);
 						if (recv != null) {
-							if (op == TBEq || op == TBGtEq) return recv + ".is_empty()";
-							if (op == TBNotEq || op == TBLt) return "!" + recv + ".is_empty()";
+							var mRecv = formatIsEmptyRecv(recv);
+							if (op == TBEq || op == TBGtEq) return mRecv + ".is_empty()";
+							if (op == TBNotEq || op == TBLt) return "!" + mRecv + ".is_empty()";
 						}
 					}
 				}
@@ -2762,9 +2772,11 @@ class RustPrinterExpr {
 								printRootExpr(ctx, r);
 							case ECall(TCTMethod(r, "to_string"), []) if (r.ty != null && switch (r.ty) {
 								case TTyScalar(TSString | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSBool | TSChar): true;
-								case TTyNamed(_, rn, []) if (rn != "Map" && rn != "HashMap" && rn != "HashSet" && rn != "Option" && rn != "Result" && rn != "Vec"): true;
+								case TTyFloat(_, _): true;
+								case TTyNamed(_, rn, []) if (ctx.displayTypes.exists(rn) || rn == "str" || rn == "String" || rn == "i8" || rn == "i16" || rn == "i32" || rn == "i64" || rn == "i128" || rn == "isize" || rn == "u8" || rn == "u16" || rn == "u32" || rn == "u64" || rn == "u128" || rn == "usize" || rn == "f32" || rn == "f64" || rn == "bool" || rn == "char"): true;
 								case TTyExt(RTRef(_, _, TTyScalar(TSString | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSBool | TSChar))): true;
-								case TTyExt(RTRef(_, _, TTyNamed(_, rn, []))) if (rn != "Map" && rn != "HashMap" && rn != "HashSet" && rn != "Option" && rn != "Result" && rn != "Vec"): true;
+								case TTyExt(RTRef(_, _, TTyFloat(_, _))): true;
+								case TTyExt(RTRef(_, _, TTyNamed(_, rn, []))) if (ctx.displayTypes.exists(rn) || rn == "str" || rn == "String" || rn == "i8" || rn == "i16" || rn == "i32" || rn == "i64" || rn == "i128" || rn == "isize" || rn == "u8" || rn == "u16" || rn == "u32" || rn == "u64" || rn == "u128" || rn == "usize" || rn == "f32" || rn == "f64" || rn == "bool" || rn == "char"): true;
 								case _: false;
 							}):
 								printRootExpr(ctx, r);

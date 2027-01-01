@@ -93,7 +93,8 @@ class RustPrinterDecl {
 					ctx.defaultTypes.set(sdecl.name, true);
 				}
 				if (sdecl.typeParams.length == 0 && derives.indexOf("Copy") >= 0) {
-					ctx.copyTypes.set(sdecl.name, true);
+					var copyKey = (sdecl.fullName != null && sdecl.fullName != "") ? sdecl.fullName : sdecl.name;
+					ctx.copyTypes.set(copyKey, true);
 				}
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(sdecl.name, true);
@@ -107,7 +108,8 @@ class RustPrinterDecl {
 					if (isAllUnitEnum(edecl)) ctx.defaultTypes.set(edecl.name, true);
 				}
 				if (edecl.typeParams.length == 0 && derives.indexOf("Copy") >= 0) {
-					ctx.copyTypes.set(edecl.name, true);
+					var copyKey = (edecl.fullName != null && edecl.fullName != "") ? edecl.fullName : edecl.name;
+					ctx.copyTypes.set(copyKey, true);
 				}
 				if (derives.indexOf("PartialEq") >= 0) {
 					eqSet.set(edecl.name, true);
@@ -476,6 +478,7 @@ class RustPrinterDecl {
 	}
 
 	public static function printFile(ctx:RustPrintContext, file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):String {
+		ctx.currentModuleName = file.moduleName;
 		ctx.emptyStructs = new Map();
 		if (!ctx.partialEqTypesInitialized) {
 			computePartialEqTypes(ctx, [file]);

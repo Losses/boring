@@ -637,10 +637,6 @@ class SwiftAstPasses {
 		rval:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		targetTy:TType<SwiftTyExt>
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
-		var def = defaultValueForSwiftType(targetTy, rval.span);
-		if (def != null) {
-			return CoreAst.mkExpr(EExt(SENilCoalesce(rval, def)), targetTy, rval.span);
-		}
 		return CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), targetTy, rval.span);
 	}
 

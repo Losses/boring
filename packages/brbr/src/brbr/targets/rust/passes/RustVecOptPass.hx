@@ -578,8 +578,22 @@ class RustVecOptPass {
 				isPureCapacityExpr(recv);
 			case EExt(REDeref(inner) | RERef(_, inner) | REClone(inner)):
 				isPureCapacityExpr(inner);
+			case ECast(inner, _, _):
+				isPureCapacityExpr(inner);
 			case _:
 				false;
+		};
+	}
+
+	static function unwrapLenCast(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case ECast(inner, _, _) if (switch (inner.kind) {
+				case ECall(TCTMethod(_, "len" | "size"), args): args.length == 0;
+				case _: false;
+			}):
+				inner;
+			case _:
+				e;
 		};
 	}
 
@@ -596,7 +610,7 @@ class RustVecOptPass {
 					&& isPureCapacityExpr(end)
 					&& bodyUnconditionallyPushesTo(body, vecName)) {
 					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(start)) {
-						end;
+						inclusive ? end : unwrapLenCast(end);
 					} else {
 						CoreAst.mkExpr(EBinary(TBSub, end, start), end.ty, span);
 					};
@@ -695,6 +709,60 @@ class RustVecOptPass {
 		startIdx:Int,
 		span:bir.IrAst.IrSpan
 	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		// Unwrap SBlock emitted for Haxe `for (x in arr)` loops:
+		// { let mut _g = 0; let _g1 = &arr; while _g < _g1.len() as i32 { ... } }
+		if (startIdx < stmts.length) {
+			switch (stmts[startIdx]) {
+				case SBlock(inner, _):
+					if (inner.length == 3) {
+						var counterName:Null<String> = null;
+						var startExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+						var arrName:Null<String> = null;
+						var arrExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+						switch (inner[0]) {
+							case SLocal(n, _, _, init, _) if (n != vecName && init != null && !exprMentionsIdent(init, vecName)):
+								counterName = n;
+								startExpr = init;
+							case _:
+						}
+						switch (inner[1]) {
+							case SLocal(n, _, _, init, _) if (n != vecName && init != null && !exprMentionsIdent(init, vecName)):
+								var unwrapped = switch (init.kind) {
+									case EExt(RERef(false, innerInit)): innerInit;
+									case _: init;
+								};
+								if (isPureCapacityExpr(unwrapped)) {
+									arrName = n;
+									arrExpr = unwrapped;
+								}
+							case _:
+						}
+						if (counterName != null && arrName != null && arrExpr != null && startExpr != null) {
+							switch (inner[2]) {
+								case SWhile(cond, body, _):
+									var bound = matchWhileCounterBound(cond, counterName);
+									if (bound != null
+										&& !exprMentionsIdent(bound.end, vecName)
+										&& !exprMentionsIdent(bound.end, counterName)
+										&& bodyUnconditionallyPushesTo(body, vecName)
+										&& bodyIncrementsCounterByOne(body, counterName)) {
+										var endExpr = unwrapLenCast(bound.end);
+										switch (endExpr.kind) {
+											case ECall(TCTMethod(recv, "len" | "size"), args) if (args.length == 0 && isIdentExpr(recv, arrName)):
+												var lenCall = CoreAst.mkExpr(ECall(TCTMethod(arrExpr, "len"), []), CoreAst.uint64Type(), span);
+												if (isZeroIntLit(startExpr) && !bound.inclusive) {
+													return lenCall;
+												}
+											case _:
+										}
+									}
+								case _:
+							}
+						}
+					}
+				case _:
+			}
+		}
 		if (startIdx + 1 >= stmts.length) {
 			return null;
 		}
@@ -718,7 +786,7 @@ class RustVecOptPass {
 					null;
 				} else {
 					var spanLen:TExpr<RustStmtExt, RustExprExt, RustTyExt> = if (isZeroIntLit(startExpr)) {
-						bound.end;
+						bound.inclusive ? bound.end : unwrapLenCast(bound.end);
 					} else {
 						CoreAst.mkExpr(EBinary(TBSub, bound.end, startExpr), bound.end.ty, span);
 					};

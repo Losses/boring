@@ -1587,9 +1587,13 @@ class TsCompiler {
 					scanType(err);
 				case TTyExt(ext):
 					switch (ext) {
-						case TTUnion(members):
+						case TTUnion(members) | TTIntersection(members):
 							for (m in members) scanType(m);
-						case _:
+						case TTReadonly(inner):
+							scanType(inner);
+						case TTRecordType(fields):
+							for (f in fields) scanType(f.ty);
+						case TTLiteralStr(_) | TTUnknown | TTVoid:
 					}
 				case _:
 			}
@@ -1636,6 +1640,24 @@ class TsCompiler {
 				case EBlockExpr(stmts, tail):
 					scanStmts(stmts);
 					if (tail != null) scanExpr(tail);
+				case EExt(ext):
+					switch (ext) {
+						case TENonNullAssert(inner) | TETypeof(inner) | TEMathFround(inner) | TERelNullEq(inner, _):
+							scanExpr(inner);
+						case TEInlineObjectLit(fields):
+							for (f in fields) scanExpr(f.value);
+						case TERuntimeHelperCall(_, args):
+							for (a in args) scanExpr(a);
+						case TEOptionalChain(recv, _):
+							scanExpr(recv);
+						case TENullishCoalesce(left, right) | TEStrictEq(left, right, _) | TEInstanceOf(left, right):
+							scanExpr(left);
+							scanExpr(right);
+						case TETemplateLit(_, exprs):
+							for (tx in exprs) scanExpr(tx);
+						case TEIncDec(operand, _, _):
+							scanExpr(operand);
+					}
 				case _:
 			}
 		};
@@ -1679,6 +1701,23 @@ class TsCompiler {
 						scanStmts(fb);
 					case SThrow(e, _): scanExpr(e);
 					case SBlock(b, _): scanStmts(b);
+					case SExt(ext):
+						switch (ext) {
+							case TSConstDestruct(_, init):
+								scanExpr(init);
+							case TSTaggedUnionSwitch(subject, _, cases, defaultBody):
+								scanExpr(subject);
+								for (c in cases) scanStmts(c.body);
+								scanStmts(defaultBody);
+							case TSForOf(_, iter, body):
+								scanExpr(iter);
+								scanStmts(body);
+							case TSStringBufReturnThread(_, callExpr):
+								scanExpr(callExpr);
+							case TSLabeledLoop(_, loop):
+								scanStmts([loop]);
+							case TSLabeledBreak(_):
+						}
 					case _:
 				}
 			}

@@ -3985,7 +3985,7 @@ class TyperLowerSync {
 			if (pendingDrops.length > 0 && isLast) {
 				switch (stmt.kind) {
 					case EReturn(retVal) if (retVal != null && !isVoidType(retVal.ty)):
-						var retTmp = allocVar("__perceus_ret_" + Std.string(nextVarId), retVal.ty, false, false, zeroSpan());
+						var retTmp = allocVar(BirMeta.makePerceusRetName(nextVarId), retVal.ty, false, false, zeroSpan());
 						out.push({ kind: EVar(retTmp, retVal), ty: TVoid, span: stmt.span, floatRole: FRNone, useMode: UMRead });
 						for (dv in pendingDrops) {
 							out.push(makeDropLocalMeta(dv, stmt.span));
@@ -4004,7 +4004,7 @@ class TyperLowerSync {
 						}
 						out.push(stmt);
 					case _ if (!isVoidType(stmt.ty) && !isAlwaysTerminatingIrExpr(stmt)):
-						var tailTmp = allocVar("__perceus_ret_" + Std.string(nextVarId), stmt.ty, false, false, zeroSpan());
+						var tailTmp = allocVar(BirMeta.makePerceusRetName(nextVarId), stmt.ty, false, false, zeroSpan());
 						out.push({ kind: EVar(tailTmp, stmt), ty: TVoid, span: stmt.span, floatRole: FRNone, useMode: UMRead });
 						for (dv in pendingDrops) {
 							out.push(makeDropLocalMeta(dv, stmt.span));
@@ -4019,7 +4019,7 @@ class TyperLowerSync {
 			} else if (pendingDrops.length > 0 && isAlwaysTerminatingIrExpr(stmt)) {
 				switch (stmt.kind) {
 					case EReturn(retVal) if (retVal != null && !isVoidType(retVal.ty)):
-						var retTmp = allocVar("__perceus_ret_" + Std.string(nextVarId), retVal.ty, false, false, zeroSpan());
+						var retTmp = allocVar(BirMeta.makePerceusRetName(nextVarId), retVal.ty, false, false, zeroSpan());
 						out.push({ kind: EVar(retTmp, retVal), ty: TVoid, span: stmt.span, floatRole: FRNone, useMode: UMRead });
 						for (dv in pendingDrops) {
 							out.push(makeDropLocalMeta(dv, stmt.span));

@@ -1,5 +1,6 @@
 package brbr.targets.swift.ast;
 
+import bir.BirMeta;
 import bir.IrAst;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
@@ -959,7 +960,7 @@ class SwiftPrinterDecl {
 		};
 		if (!isFullOption) return stmts;
 		return [for (st in stmts) switch (st) {
-			case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+			case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (BirMeta.isPerceusRetTemp(n)):
 				SLocal(n, retTy, mut, init, sp);
 			case SBlock(inner, sp):
 				SBlock(fixBareOptionPerceusRet(inner, retTy), sp);

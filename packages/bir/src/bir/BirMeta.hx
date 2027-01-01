@@ -28,4 +28,15 @@ class BirMeta {
 	// Trait registration metadata names on declarations.
 	public static inline var IMPL:String = "beep.impl";
 	public static inline var IMPL_IFACE:String = "beep.impl_iface";
+
+	// Canonical prefix and helpers for synthetic Perceus return/tail temps.
+	public static inline var PERCEUS_RET_PREFIX:String = "__perceus_ret_";
+
+	public static inline function makePerceusRetName(id:Int):String {
+		return PERCEUS_RET_PREFIX + Std.string(id);
+	}
+
+	public static inline function isPerceusRetTemp(name:String):Bool {
+		return name != null && StringTools.startsWith(name, PERCEUS_RET_PREFIX);
+	}
 }

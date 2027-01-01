@@ -1,5 +1,6 @@
 package brbr.targets.kotlin.lower;
 
+import bir.BirMeta;
 import bir.IrAst.IrAbstractDecl;
 import bir.IrAst.IrCatch;
 import bir.IrAst.IrClassDecl;
@@ -2978,7 +2979,7 @@ class KotlinLowerControlAndDecl {
 				var out = stmts.copy();
 				out[lastIdx] = SBlock(ensureTailReturn(inner, irRetTy, tRetTy), sp);
 				return out;
-			case SLocal(n, ty, mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+			case SLocal(n, ty, mut, init, sp) if (BirMeta.isPerceusRetTemp(n)):
 				var fixedTy = switch (ty) {
 					case TTyNamed(_, "Option", []):
 						switch (tRetTy) {
@@ -3872,7 +3873,7 @@ class KotlinLowerControlAndDecl {
 				}
 			case SLocal(name, ty, mut, init, sp):
 				var effTy = switch (ty) {
-					case TTyNamed(optPkg, "Option", []) if (StringTools.startsWith(name, "__perceus_ret_")):
+					case TTyNamed(optPkg, "Option", []) if (BirMeta.isPerceusRetTemp(name)):
 						var fromRet:Null<TType<KotlinTyExt>> = switch (retTy) {
 							case TTyNamed(_, "Option", args) if (args.length > 0): retTy;
 							case _: null;

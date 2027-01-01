@@ -213,11 +213,14 @@ class SwiftPrinterStmt {
 				w.write(SwiftNameEscape.escape(name));
 				if (ty != null) {
 					var declTy = ty;
-					if (init != null && isMathFloatCallExpr(init)) {
-						switch (ty) {
-							case TTyScalar(TSInt32):
-								declTy = TTyFloat(64, FRNone);
-							case _:
+					if (init != null) {
+						var mathTy = mathFloatCallType(init);
+						if (mathTy != null) {
+							switch (ty) {
+								case TTyScalar(TSInt32):
+									declTy = mathTy;
+								case _:
+							}
 						}
 					}
 					w.write(": ");
@@ -928,11 +931,34 @@ class SwiftPrinterStmt {
 		w.newline();
 	}
 
-	static function isMathFloatCallExpr(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+	static function mathFloatCallType(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Null<TType<SwiftTyExt>> {
 		return switch (expr.kind) {
-			case ECall(TCTFreeFunc("floor" | "ceil", _), _): true;
-			case ECond(_, t, f): isMathFloatCallExpr(t) && isMathFloatCallExpr(f);
-			case _: false;
+			case ECall(TCTFreeFunc("floor" | "ceil", _), args):
+				var isF32 = args.length == 1 && isFloat32Expr(args[0]);
+				isF32 ? TTyFloat(32, FRNone) : TTyFloat(64, FRNone);
+			case ECond(_, t, f):
+				var tt = mathFloatCallType(t);
+				var ft = mathFloatCallType(f);
+				if (tt != null && ft != null) {
+					switch [tt, ft] {
+						case [TTyFloat(32, _), TTyFloat(32, _)]: TTyFloat(32, FRNone);
+						case _: TTyFloat(64, FRNone);
+					}
+				} else null;
+			case _: null;
+		};
+	}
+
+	static function isFloat32Expr(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+		return switch (expr.ty) {
+			case TTyFloat(32, _): true;
+			case TTyFloat(64, _): false;
+			case _:
+				switch (expr.kind) {
+					case EBinary(_, l, r): isFloat32Expr(l) || isFloat32Expr(r);
+					case EUnary(_, operand): isFloat32Expr(operand);
+					case _: false;
+				};
 		};
 	}
 

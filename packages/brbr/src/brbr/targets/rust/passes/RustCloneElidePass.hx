@@ -1260,7 +1260,7 @@ class RustCloneElidePass {
 
 		for (file in prog.files) {
 			for (decl in file.decls) {
-				collectCopyInfo(decl, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, null);
+				collectCopyInfo(decl, file.moduleName, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, null);
 			}
 		}
 
@@ -1316,7 +1316,7 @@ class RustCloneElidePass {
 		for (file in prog.files) {
 			var outDecls = new Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>>();
 			for (decl in file.decls) {
-				outDecls.push(applyCopyDecl(decl, copySet, fieldTypes, lazyLockNames));
+				outDecls.push(applyCopyDecl(decl, file.moduleName, copySet, fieldTypes, lazyLockNames));
 			}
 			outFiles.push({
 				moduleName: file.moduleName,
@@ -1339,8 +1339,18 @@ class RustCloneElidePass {
 		};
 	}
 
+	static function copyTypeKey(fullName:Null<String>, modName:Null<String>, shortName:String):String {
+		if (fullName != null && fullName != "") return fullName;
+		if (modName != null && modName != "") {
+			if (modName == shortName || StringTools.endsWith(modName, "." + shortName)) return modName;
+			return modName + "." + shortName;
+		}
+		return shortName;
+	}
+
 	static function collectCopyInfo(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		modName:String,
 		structCounts:Map<String, Int>,
 		enumCounts:Map<String, Int>,
 		dropTypes:Map<String, Bool>,
@@ -1355,38 +1365,47 @@ class RustCloneElidePass {
 	):Void {
 		switch (decl) {
 			case DClass(sdecl):
-				var prev = structCounts.exists(sdecl.name) ? structCounts.get(sdecl.name) : 0;
-				structCounts.set(sdecl.name, (prev == null ? 0 : prev) + 1);
-				structDefs.set(sdecl.name, sdecl);
-				if (activeDerives != null) structDerives.set(sdecl.name, activeDerives);
+				var key = copyTypeKey(sdecl.fullName, modName, sdecl.name);
+				var prev = structCounts.exists(key) ? structCounts.get(key) : 0;
+				structCounts.set(key, (prev == null ? 0 : prev) + 1);
+				structDefs.set(key, sdecl);
+				if (activeDerives != null) structDerives.set(key, activeDerives);
 				for (f in sdecl.fields) {
 					if (!f.isStatic) {
+						fieldTypes.set(key + "." + f.name, f.ty);
+						fieldTypes.set(key + "." + RustImports.toSnakeCase(f.name), f.ty);
 						fieldTypes.set(sdecl.name + "." + f.name, f.ty);
 						fieldTypes.set(sdecl.name + "." + RustImports.toSnakeCase(f.name), f.ty);
 					}
 				}
 			case DEnum(edecl):
-				var prev = enumCounts.exists(edecl.name) ? enumCounts.get(edecl.name) : 0;
-				enumCounts.set(edecl.name, (prev == null ? 0 : prev) + 1);
-				enumDefs.set(edecl.name, edecl);
-				if (activeDerives != null) enumDerives.set(edecl.name, activeDerives);
+				var key = copyTypeKey(edecl.fullName, modName, edecl.name);
+				var prev = enumCounts.exists(key) ? enumCounts.get(key) : 0;
+				enumCounts.set(key, (prev == null ? 0 : prev) + 1);
+				enumDefs.set(key, edecl);
+				if (activeDerives != null) enumDerives.set(key, activeDerives);
 			case DExt(RDAttr(attr, inner)):
 				var nextDer = activeDerives;
 				switch (attr) {
 					case RADerive(traits): nextDer = traits;
 					case _:
 				}
-				collectCopyInfo(inner, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, nextDer);
+				collectCopyInfo(inner, modName, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, nextDer);
 			case DExt(RDStaticLazyLock(name, _, _, _, _)):
 				lazyLockNames.set(name, true);
 			case DExt(RDTraitImpl(traitName, typeName, _, _)):
 				if (traitName == "Drop" || StringTools.endsWith(traitName, "::Drop")) {
+					dropTypes.set(copyTypeKey(null, modName, typeName), true);
 					dropTypes.set(typeName, true);
 				}
 			case DExt(RDImmutableRcStruct(sdecl, _, _)):
+				var key = copyTypeKey(sdecl.fullName, modName, sdecl.name);
+				rcTypes.set(key, true);
 				rcTypes.set(sdecl.name, true);
 				for (f in sdecl.fields) {
 					if (!f.isStatic) {
+						fieldTypes.set(key + "." + f.name, f.ty);
+						fieldTypes.set(key + "." + RustImports.toSnakeCase(f.name), f.ty);
 						fieldTypes.set(sdecl.name + "." + f.name, f.ty);
 						fieldTypes.set(sdecl.name + "." + RustImports.toSnakeCase(f.name), f.ty);
 					}
@@ -1400,8 +1419,10 @@ class RustCloneElidePass {
 		return switch (ty) {
 			case TTyScalar(TSVoid | TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSUnit): true;
 			case TTyFloat(_, _): true;
-			case TTyNamed(_, localName, args):
-				args.length == 0 && copySet.exists(localName);
+			case TTyNamed(mod, localName, args):
+				if (args.length != 0) return false;
+				var key = copyTypeKey(null, mod, localName);
+				if (mod != null && mod != "") copySet.exists(key) else copySet.exists(localName);
 			case TTyNullable(inner):
 				isCopyType(inner, copySet);
 			case TTyTuple(elems):
@@ -1449,30 +1470,44 @@ class RustCloneElidePass {
 		return out;
 	}
 
+	static function copyDeclTargetKey(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		modName:String
+	):Null<String> {
+		return switch (decl) {
+			case DClass(sd): copyTypeKey(sd.fullName, modName, sd.name);
+			case DEnum(ed): copyTypeKey(ed.fullName, modName, ed.name);
+			case DExt(RDAttr(_, inner)): copyDeclTargetKey(inner, modName);
+			case _: null;
+		};
+	}
+
 	static function applyCopyDecl(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		modName:String,
 		copySet:Map<String, Bool>,
 		fieldTypes:Map<String, TType<RustTyExt>>,
 		lazyLockNames:Map<String, Bool>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var refNames = new Map<String, Bool>();
 		for (k in lazyLockNames.keys()) refNames.set(k, true);
-		return applyCopyDeclInner(decl, copySet, fieldTypes, refNames);
+		return applyCopyDeclInner(decl, modName, copySet, fieldTypes, refNames);
 	}
 
 	static function applyCopyDeclInner(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		modName:String,
 		copySet:Map<String, Bool>,
 		fieldTypes:Map<String, TType<RustTyExt>>,
 		baseRefs:Map<String, Bool>
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (decl) {
-			case DExt(RDAttr(RADerive(traits), DClass(sd))) if (copySet.exists(sd.name)):
-				DExt(RDAttr(RADerive(withCopyDerive(traits)), applyCopyDeclInner(DClass(sd), copySet, fieldTypes, baseRefs)));
-			case DExt(RDAttr(RADerive(traits), DEnum(ed))) if (copySet.exists(ed.name)):
-				DExt(RDAttr(RADerive(withCopyDerive(traits)), DEnum(ed)));
+			case DExt(RDAttr(RADerive(traits), inner)):
+				var targetKey = copyDeclTargetKey(inner, modName);
+				var nextTraits = (targetKey != null && copySet.exists(targetKey)) ? withCopyDerive(traits) : traits;
+				DExt(RDAttr(RADerive(nextTraits), applyCopyDeclInner(inner, modName, copySet, fieldTypes, baseRefs)));
 			case DExt(RDAttr(attr, inner)):
-				DExt(RDAttr(attr, applyCopyDeclInner(inner, copySet, fieldTypes, baseRefs)));
+				DExt(RDAttr(attr, applyCopyDeclInner(inner, modName, copySet, fieldTypes, baseRefs)));
 			case DClass(s):
 				DClass({
 					fullName: s.fullName,
@@ -1756,7 +1791,7 @@ class RustCloneElidePass {
 				isOwnedValueCopyType(ty, copySet);
 			case EField(_, _):
 				var fTy = resolveExprTy(inner, fieldTypes, localTypes);
-				if (isOwnedValueCopyType(fTy, copySet)) true else isOwnedValueCopyType(outerTy, copySet);
+				fTy != null ? isOwnedValueCopyType(fTy, copySet) : isOwnedValueCopyType(outerTy, copySet);
 			case EIndex(_, _):
 				var elTy = resolveExprTy(inner, fieldTypes, localTypes);
 				isOwnedValueCopyType(elTy != null ? elTy : outerTy, copySet);

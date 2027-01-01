@@ -1,5 +1,6 @@
 package brbr.targets.ts.ast;
 
+import bir.BirMeta;
 import brbr.passes.DefaultArgPass;
 import brbr.passes.DefaultArgPass.DefaultArgValue;
 import brbr.printer.SourceWriter;
@@ -371,7 +372,7 @@ class TsPrinterDecl {
 		};
 		if (!isFullOption) return stmts;
 		return [for (st in stmts) switch (st) {
-			case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+			case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (BirMeta.isPerceusRetTemp(n)):
 				SLocal(n, retTy, mut, init, sp);
 			case SBlock(inner, sp):
 				SBlock(fixBareOptionPerceusRet(inner, retTy), sp);

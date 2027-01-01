@@ -129,6 +129,7 @@ class BeepBirEmitter {
 	var topStaticOrder:Int;
 	var scopes:Array<Array<LocalBinding>>;
 	var scopeDefers:Array<Array<Stmt>>;
+	var loopScopeDepths:Array<Int>;
 	var currentTypeParams:Array<IrTypeParamInfo>;
 	var currentSelfFullName:Null<String>;
 	var needsArrayDecl:Bool;
@@ -170,6 +171,7 @@ class BeepBirEmitter {
 		this.topStaticOrder = 0;
 		this.scopes = [];
 		this.scopeDefers = [];
+		this.loopScopeDepths = [];
 		this.currentTypeParams = [];
 		this.currentSelfFullName = null;
 		this.needsArrayDecl = false;
@@ -340,6 +342,11 @@ class BeepBirEmitter {
 		return false;
 	}
 
+	function currentScopeHasDefers():Bool {
+		if (scopeDefers.length == 0) return false;
+		return scopeDefers[scopeDefers.length - 1].length > 0;
+	}
+
 	function emitCurrentScopeDefers(out:Array<IrExpr>):Void {
 		if (scopeDefers.length == 0) return;
 		var cur = scopeDefers[scopeDefers.length - 1];
@@ -352,15 +359,37 @@ class BeepBirEmitter {
 		}
 	}
 
-	function emitReturnWithDefers(value:Null<Expr>, irSp:IrSpan):IrExpr {
+	function emitLoopJumpWithDefers(jumpKind:IrExprKind, irSp:IrSpan):IrExpr {
+		var jumpExpr = mkReadExpr(jumpKind, TVoid, irSp);
+		if (loopScopeDepths.length == 0) {
+			return jumpExpr;
+		}
+		var targetDepth = loopScopeDepths[loopScopeDepths.length - 1];
+		var out:Array<IrExpr> = [];
+		var si = scopeDefers.length - 1;
+		while (si >= targetDepth) {
+			var defers = scopeDefers[si];
+			var di = defers.length - 1;
+			while (di >= 0) {
+				out.push(emitStmt(defers[di]));
+				di = di - 1;
+			}
+			si = si - 1;
+		}
+		if (out.length == 0) {
+			return jumpExpr;
+		}
+		out.push(jumpExpr);
+		return mkReadExpr(EBlock(out), TVoid, irSp);
+	}
+
+	function emitReturnExprWithDefers(evalExpr:Null<IrExpr>, irSp:IrSpan):IrExpr {
 		if (!hasActiveDefers()) {
-			var valExpr:Null<IrExpr> = value != null ? emitExpr(value) : null;
-			return mkReadExpr(EReturn(valExpr), TVoid, irSp);
+			return mkReadExpr(EReturn(evalExpr), TVoid, irSp);
 		}
 		var out:Array<IrExpr> = [];
 		var retValExpr:Null<IrExpr> = null;
-		if (value != null) {
-			var evalExpr = emitExpr(value);
+		if (evalExpr != null) {
 			if (!irTypesSame(evalExpr.ty, TVoid)) {
 				var tmp = mkVar("_ret" + Std.string(allocVarId()), evalExpr.ty, false, false, irSp);
 				out.push(mkReadExpr(EVar(tmp, evalExpr), TVoid, irSp));
@@ -381,6 +410,11 @@ class BeepBirEmitter {
 		}
 		out.push(mkReadExpr(EReturn(retValExpr), TVoid, irSp));
 		return mkReadExpr(EBlock(out), TVoid, irSp);
+	}
+
+	function emitReturnWithDefers(value:Null<Expr>, irSp:IrSpan):IrExpr {
+		var evalExpr:Null<IrExpr> = value != null ? emitExpr(value) : null;
+		return emitReturnExprWithDefers(evalExpr, irSp);
 	}
 
 	function bindLocal(name:String, irVar:IrVar):Void {
@@ -1558,9 +1592,9 @@ class BeepBirEmitter {
 			case SReturn(value, sp):
 				emitReturnWithDefers(value, convSpan(sp));
 			case SBreak(_, sp):
-				mkReadExpr(EBreak, TVoid, convSpan(sp));
+				emitLoopJumpWithDefers(EBreak, convSpan(sp));
 			case SContinue(sp):
-				mkReadExpr(EContinue, TVoid, convSpan(sp));
+				emitLoopJumpWithDefers(EContinue, convSpan(sp));
 			case SDefer(deferStmt, sp):
 				if (scopeDefers.length == 0) {
 					pushScope();
@@ -1571,14 +1605,18 @@ class BeepBirEmitter {
 				var irSp = convSpan(sp);
 				var condExpr = emitExpr(cond);
 				pushScope();
+				loopScopeDepths.push(scopeDefers.length - 1);
 				var bodyExpr = emitStmtListBlock(body, irSp);
+				loopScopeDepths.pop();
 				popScope();
 				mkReadExpr(EWhile(condExpr, bodyExpr, false), TVoid, irSp);
 			case SLoop(body, sp):
 				var irSp = convSpan(sp);
 				var trueExpr = mkReadExpr(EConst(ICBool(true)), TBool, irSp);
 				pushScope();
+				loopScopeDepths.push(scopeDefers.length - 1);
 				var bodyExpr = emitStmtListBlock(body, irSp);
+				loopScopeDepths.pop();
 				popScope();
 				mkReadExpr(EWhile(trueExpr, bodyExpr, false), TVoid, irSp);
 			case SFor(pat, iter, body, sp):
@@ -1603,8 +1641,10 @@ class BeepBirEmitter {
 				var eExpr = emitExpr(end);
 				var iv = mkVar(iterName, TInt(32), false, false, irSp);
 				pushScope();
+				loopScopeDepths.push(scopeDefers.length - 1);
 				bindLocal(iterName, iv);
 				var bExpr = emitStmtListBlock(body, irSp);
+				loopScopeDepths.pop();
 				popScope();
 				return mkReadExpr(ERangeFor(iv, sExpr, eExpr, bExpr), TVoid, irSp);
 			case EBinary(OpRangeEq, start, end, _):
@@ -1613,8 +1653,10 @@ class BeepBirEmitter {
 				var eExpr = mkReadExpr(EBinOp(BOAdd, eRaw, mkReadExpr(EConst(ICInt(1)), TInt(32), irSp)), TInt(32), irSp);
 				var iv = mkVar(iterName, TInt(32), false, false, irSp);
 				pushScope();
+				loopScopeDepths.push(scopeDefers.length - 1);
 				bindLocal(iterName, iv);
 				var bExpr = emitStmtListBlock(body, irSp);
+				loopScopeDepths.pop();
 				popScope();
 				return mkReadExpr(ERangeFor(iv, sExpr, eExpr, bExpr), TVoid, irSp);
 			case _:
@@ -1624,6 +1666,7 @@ class BeepBirEmitter {
 				var lenExpr = mkReadExpr(EField(mkReadExpr(ELocal(arrVar), arrVar.ty, irSp), "length", false), TInt(32), irSp);
 				var condExpr = mkReadExpr(EBinOp(BOLt, mkReadExpr(ELocal(idxVar), TInt(32), irSp), lenExpr), TBool, irSp);
 				pushScope();
+				loopScopeDepths.push(scopeDefers.length - 1);
 				var elemTy:IrType = switch (arrExpr.ty) {
 					case TClass(_, params) if (params.length > 0): params[0];
 					case _: TInt(32);
@@ -1638,6 +1681,8 @@ class BeepBirEmitter {
 					bi = bi + 1;
 				}
 				bStmts.push(mkReadExpr(EUnOp(UOIncrement, true, mkReadExpr(ELocal(idxVar), TInt(32), irSp)), TInt(32), irSp));
+				emitCurrentScopeDefers(bStmts);
+				loopScopeDepths.pop();
 				popScope();
 				var loopExpr = mkReadExpr(EWhile(condExpr, mkReadExpr(EBlock(bStmts), TVoid, irSp), false), TVoid, irSp);
 				return mkReadExpr(EBlock([
@@ -1903,17 +1948,17 @@ class BeepBirEmitter {
 			case ETry(operand, sp):
 				var irSp = convSpan(sp);
 				var innerExpr = emitExpr(operand);
-				var enName = "Result";
-				var okTy:IrType = TInt(32);
-				var errTy:IrType = TInt(32);
+				var enName = "";
+				var okTy:IrType = TVoid;
+				var errTy:IrType = TVoid;
 				switch (innerExpr.ty) {
 					case TEnum(en, args) if (args.length == 2):
 						enName = en;
 						okTy = args[0];
 						errTy = args[1];
-					case TEnum(en, _):
-						enName = en;
 					case _:
+						addError("INVALID_TRY_OPERAND", "try operator '?' requires a 2-argument enum (e.g. Result<T, E>)", sp);
+						return mkReadExpr(EConst(ICNull), TVoid, irSp);
 				}
 				var tmp = mkVar("_try" + Std.string(allocVarId()), innerExpr.ty, false, false, irSp);
 				var tmpRef = mkReadExpr(ELocal(tmp), innerExpr.ty, irSp);
@@ -1924,7 +1969,8 @@ class BeepBirEmitter {
 					TFn([{name: "_0", ty: errTy, isOptional: false}], TEnum(enName, [okTy, errTy])),
 					irSp
 				);
-				var retErr = mkReadExpr(EReturn(mkReadExpr(ECall(errCtorRef, [errVal]), TEnum(enName, [okTy, errTy]), irSp)), TVoid, irSp);
+				var errExpr = mkReadExpr(ECall(errCtorRef, [errVal]), TEnum(enName, [okTy, errTy]), irSp);
+				var retErr = emitReturnExprWithDefers(errExpr, irSp);
 				var sw = mkReadExpr(
 					ESwitch(
 						mkReadExpr(EEnumIndex(tmpRef), TInt(32), irSp),
@@ -1955,7 +2001,7 @@ class BeepBirEmitter {
 				if (tail != null) {
 					var tExpr = emitExpr(tail);
 					resTy = tExpr.ty;
-					if (hasActiveDefers() && !irTypesSame(resTy, TVoid)) {
+					if (currentScopeHasDefers() && !irTypesSame(resTy, TVoid)) {
 						var tailTmp = mkVar("_blk" + Std.string(allocVarId()), resTy, false, false, irSp);
 						out.push(mkReadExpr(EVar(tailTmp, tExpr), TVoid, irSp));
 						emitCurrentScopeDefers(out);
@@ -2045,9 +2091,13 @@ class BeepBirEmitter {
 				mkReadExpr(EObjectDecl(tid, objFields), TAnon(tid, anonFields), irSp);
 			case EMap(entries, sp):
 				var irSp = convSpan(sp);
+				if (entries.length == 0) {
+					addError("UNTYPED_EMPTY_MAP", "empty map literal requires an explicit expected type", sp);
+					return mkReadExpr(EConst(ICNull), TVoid, irSp);
+				}
 				needsHashMapDecl = true;
-				var kTy:IrType = TString;
-				var vTy:IrType = TInt(32);
+				var kTy:IrType = TVoid;
+				var vTy:IrType = TVoid;
 				var keyExprs:Array<IrExpr> = [];
 				var valExprs:Array<IrExpr> = [];
 				var i = 0;
@@ -2057,6 +2107,13 @@ class BeepBirEmitter {
 					if (i == 0) {
 						kTy = ke.ty;
 						vTy = ve.ty;
+					} else {
+						if (!irTypesSame(ke.ty, kTy)) {
+							addError("TYPE_MISMATCH", "map entry key type does not match first entry", sp);
+						}
+						if (!irTypesSame(ve.ty, vTy)) {
+							addError("TYPE_MISMATCH", "map entry value type does not match first entry", sp);
+						}
 					}
 					keyExprs.push(ke);
 					valExprs.push(ve);
@@ -2086,9 +2143,9 @@ class BeepBirEmitter {
 			case EReturn(value, sp):
 				emitReturnWithDefers(value, convSpan(sp));
 			case EBreak(_, sp):
-				mkReadExpr(EBreak, TVoid, convSpan(sp));
+				emitLoopJumpWithDefers(EBreak, convSpan(sp));
 			case EContinue(sp):
-				mkReadExpr(EContinue, TVoid, convSpan(sp));
+				emitLoopJumpWithDefers(EContinue, convSpan(sp));
 			case EAs(inner, ty, sp):
 				var irSp = convSpan(sp);
 				var innerExpr = emitExpr(inner);
@@ -2121,7 +2178,7 @@ class BeepBirEmitter {
 			var se = emitStmt(stmts[i]);
 			if (i == stmts.length - 1) {
 				resTy = se.ty;
-				if (hasActiveDefers() && !irTypesSame(resTy, TVoid)) {
+				if (currentScopeHasDefers() && !irTypesSame(resTy, TVoid)) {
 					var valTmp = mkVar("_val" + Std.string(allocVarId()), resTy, false, false, irSp);
 					out.push(mkReadExpr(EVar(valTmp, se), TVoid, irSp));
 					emitCurrentScopeDefers(out);

@@ -415,5 +415,166 @@ class BeepBirTests {
 			case Err(es):
 				assert(false, "EMap non-async BIR lowering failed BirVerify: " + es);
 		}
+
+		// Regression: ETry on non-2-arg enum reports INVALID_TRY_OPERAND.
+		expectRejected(
+			"bad_try_operand.beep",
+			"pub fn badTry(x:Int) -> Int { return x? }",
+			"INVALID_TRY_OPERAND"
+		);
+
+		// Regression: ETry runs active defer on Err early return.
+		var tryDeferSrc = [
+			"enum Result<T, E> { Ok(v:T), Err(e:E) }",
+			"pub fn tryWithDefer(r:Result<Int, Int>) -> Result<Int, Int> {",
+			"  var closed = 0",
+			"  defer closed = 1",
+			"  let v = r?",
+			"  return Result.Ok(v + closed)",
+			"}"
+		].join("\n");
+		var tryDeferProg = compileAndVerify("src/try_defer.beep", "TryDefer", tryDeferSrc);
+		assert(tryDeferProg != null, "try with active defer verifies");
+		if (tryDeferProg != null) {
+			var foundErrDefer = false;
+			for (m in tryDeferProg.modules) {
+				for (td in m.decls) {
+					switch (td) {
+						case IDClass(cls):
+							for (sm in cls.statics) {
+								if (sm.name == "tryWithDefer") {
+									switch (sm.kind) {
+										case IFKMethod(fn):
+											if (fn.body != null) {
+												foundErrDefer = exprContainsAssignThenReturn(fn.body);
+											}
+										case _:
+									}
+								}
+							}
+						case _:
+					}
+				}
+			}
+			assert(foundErrDefer, "ETry Err branch runs active defer before returning");
+		}
+
+		// Regression: break and continue flush loop-body defers.
+		var loopDeferSrc = [
+			"pub fn loopWithDefer(n:Int) -> Int {",
+			"  var acc = 0",
+			"  for i in 0..n {",
+			"    defer acc = acc + 1",
+			"    if i == 1 { continue }",
+			"    if i == 2 { break }",
+			"  }",
+			"  return acc",
+			"}"
+		].join("\n");
+		var loopDeferProg = compileAndVerify("src/loop_defer.beep", "LoopDefer", loopDeferSrc);
+		assert(loopDeferProg != null, "loop with defer break/continue verifies");
+
+		// Regression: empty untyped EMap reports UNTYPED_EMPTY_MAP.
+		var emptyMapMod:ModuleDecl = {
+			name: ["EmptyMap"],
+			imports: [],
+			decls: [
+				DFn({
+					vis: VPublic,
+					attrs: [],
+					name: "makeEmpty",
+					typeParams: [],
+					params: [],
+					retType: TyNamed(["std", "HashMap"], [TyNamed(["String"], [], sp), TyNamed(["Int"], [], sp)], sp),
+					whereBounds: null,
+					effect: null,
+					isFlow: false,
+					isExtern: false,
+					fromParam: null,
+					body: FExpr(EMap([], sp)),
+					span: sp
+				})
+			],
+			span: sp
+		};
+		var emptyMapEmit = BeepBirEmitter.emitModuleNamed(emptyMapMod, "EmptyMap", "src/empty_map.beep");
+		var hasEmptyMapErr = false;
+		for (d in emptyMapEmit.diagnostics) {
+			if (d.code == "UNTYPED_EMPTY_MAP") hasEmptyMapErr = true;
+		}
+		assert(hasEmptyMapErr, "empty EMap reports UNTYPED_EMPTY_MAP");
+
+		// Regression: mismatched EMap entry types report TYPE_MISMATCH.
+		var mismatchMapMod:ModuleDecl = {
+			name: ["MismatchMap"],
+			imports: [],
+			decls: [
+				DFn({
+					vis: VPublic,
+					attrs: [],
+					name: "makeBad",
+					typeParams: [],
+					params: [],
+					retType: TyNamed(["std", "HashMap"], [TyNamed(["String"], [], sp), TyNamed(["Int"], [], sp)], sp),
+					whereBounds: null,
+					effect: null,
+					isFlow: false,
+					isExtern: false,
+					fromParam: null,
+					body: FExpr(EMap([
+						{ key: EString("a", false, sp), value: EInt("1", SNone, sp) },
+						{ key: EInt("2", SNone, sp), value: EString("b", false, sp) }
+					], sp)),
+					span: sp
+				})
+			],
+			span: sp
+		};
+		var mismatchMapEmit = BeepBirEmitter.emitModuleNamed(mismatchMapMod, "MismatchMap", "src/mismatch_map.beep");
+		var mismatchCount = 0;
+		for (d in mismatchMapEmit.diagnostics) {
+			if (d.code == "TYPE_MISMATCH") mismatchCount = mismatchCount + 1;
+		}
+		assert(mismatchCount >= 2, "mismatched EMap key and value types report TYPE_MISMATCH");
+
+		// Regression: inner block without defers does not create _blk temp when only outer scope has defer.
+		var innerBlkSrc = [
+			"pub fn outerDeferInnerBlock() -> Int {",
+			"  var c = 0",
+			"  defer c = 1",
+			"  let x = { let y = 2; y + 3 }",
+			"  return x + c",
+			"}"
+		].join("\n");
+		var innerBlkProg = compileAndVerify("src/inner_blk.beep", "InnerBlk", innerBlkSrc);
+		assert(innerBlkProg != null, "outer defer with inner value block verifies");
+	}
+
+	static function exprContainsAssignThenReturn(e:bir.IrAst.IrExpr):Bool {
+		return switch (e.kind) {
+			case EBlock(exprs):
+				var sawRet = false;
+				var sawBinOp = false;
+				var sawSelfMatch = false;
+				for (item in exprs) {
+					switch (item.kind) {
+						case EBinOp(BOAssign, _, _): sawBinOp = true;
+						case EReturn(_): sawRet = true;
+						case _:
+					}
+					if (exprContainsAssignThenReturn(item)) sawSelfMatch = true;
+				}
+				(sawBinOp && sawRet) || sawSelfMatch;
+			case EVar(_, init): init != null && exprContainsAssignThenReturn(init);
+			case ESwitch(_, cases, def, _):
+				var hit = false;
+				for (c in cases) {
+					if (exprContainsAssignThenReturn(c.body)) hit = true;
+				}
+				if (def != null && exprContainsAssignThenReturn(def)) hit = true;
+				hit;
+			case EIf(_, t, f): exprContainsAssignThenReturn(t) || (f != null && exprContainsAssignThenReturn(f));
+			case _: false;
+		};
 	}
 }

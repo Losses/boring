@@ -1,5 +1,6 @@
 package brbr.targets.dart.ast;
 
+import bir.BirMeta;
 import brbr.printer.PrecedenceTable;
 import brbr.printer.PrecedenceTable.PrecEntry;
 import brbr.printer.PrecedenceTable.PrecOp;
@@ -522,7 +523,7 @@ class DartPrinterExpr {
 		var out:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = [];
 		for (s in stmts) {
 			out.push(switch (s) {
-				case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+				case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (BirMeta.isPerceusRetTemp(n)):
 					SLocal(n, optTy, mut, init, sp);
 				case SBlock(inner, sp):
 					SBlock(refinePerceusOptionStmts(inner, optTy), sp);

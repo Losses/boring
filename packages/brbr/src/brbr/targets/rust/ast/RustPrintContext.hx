@@ -52,6 +52,7 @@ class RustPrintContext {
 	public var partialEqTypesInitialized:Bool = false;
 	public var displayTypes:Map<String, Bool> = new Map();
 	public var copyTypes:Map<String, Bool> = new Map();
+	public var currentModuleName:String = "";
 	public var defaultTypes:Map<String, Bool> = new Map();
 	public var unionTypeAliases:Map<String, Bool> = new Map();
 	public var threadLocalStatics:Map<String, Bool> = new Map();
@@ -89,6 +90,19 @@ class RustPrintContext {
 
 	public function isPartialEqType(name:String):Bool {
 		return partialEqTypes.exists(name);
+	}
+
+	public function isCopyType(mod:String, name:String):Bool {
+		if (mod != null && mod != "") {
+			if (mod == name || StringTools.endsWith(mod, "." + name)) {
+				return copyTypes.exists(mod);
+			}
+			return copyTypes.exists(mod + "." + name);
+		}
+		if (currentModuleName != "" && copyTypes.exists(currentModuleName + "." + name)) {
+			return true;
+		}
+		return copyTypes.exists(name);
 	}
 
 	public function pushNarrowedOptions(names:Array<String>):Array<String> {

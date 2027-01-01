@@ -1709,10 +1709,55 @@ class RustPrinterStmt {
 						case TTyScalar(TSUnit | TSVoid): true;
 						case _: false;
 					};
+					var fnIsNullable = ctx.currentFnRetTy != null && switch (ctx.currentFnRetTy) {
+						case TTyNullable(_): true;
+						case _: false;
+					};
 					var valIsUnit = effectiveVal.ty != null && switch (effectiveVal.ty) {
 						case TTyScalar(TSUnit | TSVoid): true;
 						case _: false;
 					};
+					if (!fnIsVoid && !fnIsNullable && ctx.currentFnRetTy != null && retStr != "" && retStr.indexOf("Option::Some(__v) => __v") < 0 && retStr.indexOf("Some(v) => v, None => unreachable!()") < 0) {
+						var isUnnarrowedOptLocal = function(id:String):Bool {
+							return ctx.optLocals.exists(id) && !ctx.narrowedOptionNames.exists(id) && !ctx.nonNullLocals.exists(id) && !ctx.unwrappedOptLocals.exists(id);
+						};
+						var isOptExpr = function(ex:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+							if (ex == null) return false;
+							return switch (ex.kind) {
+								case EIdent(id): isUnnarrowedOptLocal(id);
+								case EExt(REClone({kind: EIdent(id)})): isUnnarrowedOptLocal(id);
+								case ELit(TLNull): true;
+								case ECond(_, t, el):
+									(switch (t.kind) {
+										case EIdent(id): isUnnarrowedOptLocal(id);
+										case EExt(REClone({kind: EIdent(id)})): isUnnarrowedOptLocal(id);
+										case ELit(TLNull): true;
+										case _: false;
+									}) || (el != null && switch (el.kind) {
+										case EIdent(id): isUnnarrowedOptLocal(id);
+										case EExt(REClone({kind: EIdent(id)})): isUnnarrowedOptLocal(id);
+										case ELit(TLNull): true;
+										case _: false;
+									});
+								case EExt(REIfExpr(_, t, el)):
+									(switch (t.kind) {
+										case EIdent(id): isUnnarrowedOptLocal(id);
+										case EExt(REClone({kind: EIdent(id)})): isUnnarrowedOptLocal(id);
+										case ELit(TLNull): true;
+										case _: false;
+									}) || (el != null && switch (el.kind) {
+										case EIdent(id): isUnnarrowedOptLocal(id);
+										case EExt(REClone({kind: EIdent(id)})): isUnnarrowedOptLocal(id);
+										case ELit(TLNull): true;
+										case _: false;
+									});
+								case _: false;
+							};
+						};
+						if (isOptExpr(effectiveVal)) {
+							retStr = "match (" + retStr + ") { Option::Some(__v) => __v, Option::None => unreachable!() }";
+						}
+					}
 					if (fnIsVoid && !valIsUnit && retStr != "()" && retStr != "" && StringTools.endsWith(retStr, ".pop()")) {
 						w.writeln(retStr + ";");
 						for (wb in activeMutOptWbs) {

@@ -400,7 +400,6 @@ class PackageArtifacts {
 		return lines.join("\n") + "\n";
 	}
 
-	static final DEFAULT_KOTLIN_STDLIB_VERSION = "2.1.0";
 	static final KOTLIN_VERSION_PATTERN = ~/([0-9]+\.[0-9]+\.[0-9]+)/;
 	static var tempFileCounter:Int = 0;
 
@@ -428,7 +427,11 @@ class PackageArtifacts {
 		if (KOTLIN_VERSION_PATTERN.match(combined)) {
 			return KOTLIN_VERSION_PATTERN.matched(1);
 		}
-		return DEFAULT_KOTLIN_STDLIB_VERSION;
+		ctx.fatalError(
+			"cannot resolve Kotlin stdlib version for Maven POM; pass -D kotlin-stdlib-version=<ver>, set KOTLIN_STDLIB_VERSION, or ensure '" + kotlincBin + " -version' succeeds",
+			CompileContext.emptySpan()
+		);
+		return "";
 	}
 
 	static function readEnv(name:String):Null<String> {
