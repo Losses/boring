@@ -129,7 +129,7 @@ elif [ -n "$(find "$REPO_ROOT/packages/beep/src" -name '*.hx' -newer "$BEEP_BIR"
   NEED_BEEP_REBUILD=1
 fi
 if [ "$NEED_BEEP_REBUILD" -eq 1 ]; then
-  bash "$REPO_ROOT/tools/brbr-verify/build-beep-vm-bir.sh"
+  TYPER_CLI="$TYPER_CLI" bash "$REPO_ROOT/tools/brbr-verify/build-beep-vm-bir.sh"
 fi
 BEEP_OUT="$(bun "$TMPDIR/run_gate.ts" --bir "$BEEP_BIR" --name beep_vm --run-sha256 --expect-hex "$NATIVE_SHA256_ABC")"
 assert_gate_metrics "beep_vm" "$BEEP_OUT" "1"
