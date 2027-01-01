@@ -594,8 +594,8 @@ class TyperSymbolsAssertTest {
 			DExtern({vis: VPublic, attrs: [], inner: DDomain({name: "PubDom", members: [], span: sp(capFile)}), span: sp(capFile)}),
 			DSlot({name: "PrivSlot", ty: TyNamed(["Int"], [], sp(capFile)), span: sp(capFile)}),
 			DExtern({vis: VPackage, attrs: [], inner: DSlot({name: "PkgSlot", ty: TyNamed(["Int"], [], sp(capFile)), span: sp(capFile)}), span: sp(capFile)}),
-			DAdapter({name: "PrivAdp", contractArgs: [], members: [], span: sp(capFile)}),
-			DExtern({vis: VPublic, attrs: [], inner: DAdapter({name: "PubAdp", contractArgs: [], members: [], span: sp(capFile)}), span: sp(capFile)}),
+			DAdapter({name: "PrivAdp", contractArgs: [], routes: [], members: [], span: sp(capFile)}),
+			DExtern({vis: VPublic, attrs: [], inner: DAdapter({name: "PubAdp", contractArgs: [], routes: [], members: [], span: sp(capFile)}), span: sp(capFile)}),
 			DPlugin({name: "PrivPlg", ty: TyNamed(["Int"], [], sp(capFile)), members: [], span: sp(capFile)}),
 			DExtern({vis: VPackage, attrs: [], inner: DPlugin({name: "PkgPlg", ty: TyNamed(["Int"], [], sp(capFile)), members: [], span: sp(capFile)}), span: sp(capFile)})
 		]);

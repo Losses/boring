@@ -357,9 +357,17 @@ typedef DomainDecl = {
 
 typedef SlotDecl = AssocTypeBinding;
 
+typedef AdapterRoute = {
+	directive:String,
+	sourcePort:String,
+	targetPort:String,
+	span:Span
+}
+
 typedef AdapterDecl = {
 	name:String,
 	contractArgs:Array<Expr>,
+	routes:Array<AdapterRoute>,
 	members:Array<IslandMember>,
 	span:Span
 }

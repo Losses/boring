@@ -612,21 +612,54 @@ class SwiftAstPasses {
 		};
 	}
 
+	static function defaultValueForSwiftType(
+		ty:TType<SwiftTyExt>,
+		span:IrSpan
+	):Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		return switch (ty) {
+			case TTyScalar(TSInt8): CoreAst.mkExpr(ELit(TLInt("0", 8, true)), ty, span);
+			case TTyScalar(TSInt16): CoreAst.mkExpr(ELit(TLInt("0", 16, true)), ty, span);
+			case TTyScalar(TSInt32): CoreAst.mkExpr(ELit(TLInt("0", 32, true)), ty, span);
+			case TTyScalar(TSInt64): CoreAst.mkExpr(ELit(TLInt("0", 64, true)), ty, span);
+			case TTyScalar(TSUInt8): CoreAst.mkExpr(ELit(TLInt("0", 8, false)), ty, span);
+			case TTyScalar(TSUInt16): CoreAst.mkExpr(ELit(TLInt("0", 16, false)), ty, span);
+			case TTyScalar(TSUInt32): CoreAst.mkExpr(ELit(TLInt("0", 32, false)), ty, span);
+			case TTyScalar(TSUInt64): CoreAst.mkExpr(ELit(TLInt("0", 64, false)), ty, span);
+			case TTyFloat(bits, _): CoreAst.mkExpr(ELit(TLFloat("0.0", bits)), ty, span);
+			case TTyScalar(TSBool): CoreAst.mkExpr(ELit(TLBool(false)), ty, span);
+			case TTyScalar(TSString): CoreAst.mkExpr(ELit(TLString("")), ty, span);
+			case TTyArray(_, _): CoreAst.mkExpr(EArrayLit([]), ty, span);
+			case _: null;
+		};
+	}
+
+	static function unwrapRecordFieldExpr(
+		rval:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		targetTy:TType<SwiftTyExt>
+	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var def = defaultValueForSwiftType(targetTy, rval.span);
+		if (def != null) {
+			return CoreAst.mkExpr(EExt(SENilCoalesce(rval, def)), targetTy, rval.span);
+		}
+		return CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), targetTy, rval.span);
+	}
+
 	static function ensureUnwrapped(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		switch (expr.kind) {
-			case EExt(SEForceUnwrap(_)): return expr;
+			case EExt(SEForceUnwrap(_)) | EExt(SENilCoalesce(_, _)): return expr;
 			case _:
 		}
 		var innerTy = switch (expr.ty) {
 			case TTyNullable(inner): inner;
 			case _: expr.ty;
 		};
-		var unwrapped = CoreAst.mkExpr(EExt(SEForceUnwrap(expr)), innerTy, expr.span);
 		switch (expr.kind) {
 			case EExt(SEOptionalChain(_, m)) if ((m == "utf16.count" || m == "count") && isInt32ScalarTy(innerTy)):
-				return CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [unwrapped]), innerTy, expr.span);
+				var coalesced = CoreAst.mkExpr(EExt(SENilCoalesce(expr, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), innerTy, expr.span))), innerTy, expr.span);
+				return CoreAst.mkExpr(ECall(TCTFreeFunc("Int32", null), [coalesced]), innerTy, expr.span);
 			case _:
 		}
+		var unwrapped = CoreAst.mkExpr(EExt(SEForceUnwrap(expr)), innerTy, expr.span);
 		return unwrapped;
 	}
 	static var narrowedNames:Array<String> = [];
@@ -1821,12 +1854,14 @@ class SwiftAstPasses {
 
 	static function findBestRealClassForFields(
 		fieldNames:Array<String>,
-		requireNullableExtras:Bool = true,
-		fieldTypes:Null<Array<TType<SwiftTyExt>>> = null
+		requireNullableExtras:Bool,
+		fieldTypes:Array<TType<SwiftTyExt>>
 	):Null<String> {
+		if (fieldTypes.length != fieldNames.length) return null;
 		var bestName:Null<String> = null;
 		var bestExtra = 999999;
 		var bestTypeMatches = -1;
+		var bestAmbiguous = false;
 		var normInput = [for (fn in fieldNames) stripTicks(fn)];
 		for (entry in structFieldOrders) {
 			if (isAnonStructName(entry.name)) continue;
@@ -1841,7 +1876,7 @@ class SwiftAstPasses {
 					allMatch = false;
 					break;
 				}
-				if (fieldTypes != null && ii < fieldTypes.length && ej < entry.types.length) {
+				if (ii < fieldTypes.length && ej < entry.types.length) {
 					var inTy = stripTestImportPrefix(brbr.targets.swift.ast.SwiftPrinterType.printType(fieldTypes[ii]));
 					var enTy = stripTestImportPrefix(brbr.targets.swift.ast.SwiftPrinterType.printType(entry.types[ej]));
 					if (inTy == enTy) {
@@ -1876,9 +1911,12 @@ class SwiftAstPasses {
 				bestExtra = extra;
 				bestTypeMatches = typeMatches;
 				bestName = entry.name;
+				bestAmbiguous = false;
+			} else if (extra == bestExtra && typeMatches == bestTypeMatches && entry.name != bestName) {
+				bestAmbiguous = true;
 			}
 		}
-		return bestName;
+		return bestAmbiguous ? null : bestName;
 	}
 
 	static function collectMissingAnonInExpr(
@@ -1894,9 +1932,6 @@ class SwiftAstPasses {
 						var fnames = [for (rf in rfields) rf.name];
 						var ftypes = [for (rf in rfields) rf.value.ty];
 						var match = findBestRealClassForFields(fnames, true, ftypes);
-						if (match == null) {
-							match = findBestRealClassForFields(fnames, true, null);
-						}
 						if (match != null) {
 							anonAliases.set(key, match);
 						}
@@ -2503,11 +2538,11 @@ class SwiftAstPasses {
 						}
 						if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
 							var isNullLit = switch (rval.kind) {
-								case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
+								case ELit(TLNull) | EExt(SEForceUnwrap(_)) | EExt(SENilCoalesce(_, _)): true;
 								case _: false;
 							};
 							if (!isNullLit && !isTernaryWithNullBranch(rval)) {
-								rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
+								rval = unwrapRecordFieldExpr(rval, dTy);
 							}
 						}
 						unwrapped.push({name: rf.name, value: rval});
@@ -2543,11 +2578,11 @@ class SwiftAstPasses {
 								}
 								if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
 									var isNullLit = switch (rval.kind) {
-										case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
+										case ELit(TLNull) | EExt(SEForceUnwrap(_)) | EExt(SENilCoalesce(_, _)): true;
 										case _: false;
 									};
 									if (!isNullLit && !isTernaryWithNullBranch(rval)) {
-										rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
+										rval = unwrapRecordFieldExpr(rval, dTy);
 									}
 								}
 								filled.push({name: fn, value: rval});
@@ -2589,11 +2624,11 @@ class SwiftAstPasses {
 					}
 					if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
 						var isNullLit = switch (rval.kind) {
-							case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
+							case ELit(TLNull) | EExt(SEForceUnwrap(_)) | EExt(SENilCoalesce(_, _)): true;
 							case _: false;
 						};
 						if (!isNullLit && !isTernaryWithNullBranch(rval)) {
-							rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
+							rval = unwrapRecordFieldExpr(rval, dTy);
 							didUnwrap = true;
 						}
 					}

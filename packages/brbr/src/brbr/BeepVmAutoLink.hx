@@ -422,6 +422,8 @@ class BeepVmAutoLink {
 			return Ok({program: program, linkedCount: 0});
 		}
 
+		var userResultDecl = findPopulatedEnumDecl(program.modules, "std.Result");
+		var libResultDecl = findPopulatedEnumDecl(libProg.modules, "std.Result");
 		var tidOffset = maxTypeId;
 		var linked = 0;
 		var j = 0;
@@ -429,7 +431,14 @@ class BeepVmAutoLink {
 			var lm2 = libProg.modules[j];
 			if (lm2 != null && (lm2.name == "__extern__" || (!existing.exists(lm2.name) && needed.exists(lm2.name)))) {
 				if (lm2.name == "__extern__" && existing.exists("__extern__")) {
-					var shiftedExt = tidOffset > 0 ? remapModuleTypeIds(lm2, tidOffset) : lm2;
+					var shiftedExt = if (tidOffset > 0) {
+						switch (remapModuleTypeIds(lm2, tidOffset, userResultDecl, libResultDecl, linkBirPath)) {
+							case Ok(m): m;
+							case Err(msg): return Err(msg);
+						}
+					} else {
+						lm2;
+					};
 					var targetIdx = -1;
 					var mi = 0;
 					while (mi < merged.length) {
@@ -488,7 +497,14 @@ class BeepVmAutoLink {
 					continue;
 				}
 				existing.set(lm2.name, true);
-				var shifted = tidOffset > 0 ? remapModuleTypeIds(lm2, tidOffset) : lm2;
+				var shifted = if (tidOffset > 0) {
+					switch (remapModuleTypeIds(lm2, tidOffset, userResultDecl, libResultDecl, linkBirPath)) {
+						case Ok(m): m;
+						case Err(msg): return Err(msg);
+					}
+				} else {
+					lm2;
+				};
 				if (lm2.name == "__extern__") {
 					var filteredDecls:Array<IrTypeDecl> = [];
 					var di = 0;
@@ -723,16 +739,12 @@ class BeepVmAutoLink {
 			case _:
 				e.kind;
 		};
-		var nextUseMode = switch (e.kind) {
-			case ELocal(_): e.useMode == bir.IrTypes.UseMode.UMMove ? bir.IrTypes.UseMode.UMRead : e.useMode;
-			case _: e.useMode;
-		};
 		return {
 			kind: nextKind,
 			ty: remapType(e.ty, offset),
 			span: e.span,
 			floatRole: e.floatRole,
-			useMode: nextUseMode
+			useMode: e.useMode
 		};
 	}
 
@@ -832,7 +844,50 @@ class BeepVmAutoLink {
 		};
 	}
 
-	static function remapModuleTypeIds(m:IrModule, offset:Int):IrModule {
+	static function findPopulatedEnumDecl(modules:Array<IrModule>, fullName:String):Null<bir.IrAst.IrEnumDecl> {
+		var i = 0;
+		while (i < modules.length) {
+			var m = modules[i];
+			if (m != null) {
+				var di = 0;
+				while (di < m.decls.length) {
+					switch (m.decls[di]) {
+						case IDEnum(en) if (en.fullName == fullName && en.ctors.length > 0):
+							return en;
+						case _:
+					}
+					di = di + 1;
+				}
+			}
+			i = i + 1;
+		}
+		return null;
+	}
+
+	static function remapEnumCtors(ctors:Array<bir.IrAst.IrEnumCtor>, offset:Int):Array<bir.IrAst.IrEnumCtor> {
+		var outCtors:Array<bir.IrAst.IrEnumCtor> = [];
+		var ci = 0;
+		while (ci < ctors.length) {
+			var c = ctors[ci];
+			var outArgs:Array<bir.IrAst.IrVar> = [];
+			var ai = 0;
+			while (ai < c.args.length) {
+				outArgs.push(remapVar(c.args[ai], offset));
+				ai = ai + 1;
+			}
+			outCtors.push({name: c.name, index: c.index, args: outArgs, ty: remapType(c.ty, offset), declOrder: c.declOrder, span: c.span});
+			ci = ci + 1;
+		}
+		return outCtors;
+	}
+
+	static function remapModuleTypeIds(
+		m:IrModule,
+		offset:Int,
+		userResultDecl:Null<bir.IrAst.IrEnumDecl>,
+		libResultDecl:Null<bir.IrAst.IrEnumDecl>,
+		linkBirPath:String
+	):BirResult<IrModule, String> {
 		var outDecls:Array<IrTypeDecl> = [];
 		var i = 0;
 		while (i < m.decls.length) {
@@ -841,60 +896,19 @@ class BeepVmAutoLink {
 				case IDClass(cls): IDClass(remapClassDecl(cls, offset));
 				case IDInterface(cls): IDInterface(remapClassDecl(cls, offset));
 				case IDEnum(en):
-					var outCtors:Array<bir.IrAst.IrEnumCtor> = [];
-					var ci = 0;
-					while (ci < en.ctors.length) {
-						var c = en.ctors[ci];
-						var outArgs:Array<bir.IrAst.IrVar> = [];
-						var ai = 0;
-						while (ai < c.args.length) {
-							outArgs.push(remapVar(c.args[ai], offset));
-							ai = ai + 1;
-						}
-						outCtors.push({name: c.name, index: c.index, args: outArgs, ty: remapType(c.ty, offset), declOrder: c.declOrder, span: c.span});
-						ci = ci + 1;
-					}
+					var outCtors = remapEnumCtors(en.ctors, offset);
 					var outTypeParams = en.typeParams;
 					var shiftedTid = shiftTid(en.typeId, offset);
 					if (en.fullName == "std.Result" && outCtors.length == 0) {
-						var tpT:bir.IrTypes.IrTypeParamInfo = {name: "T", ownerId: shiftedTid, constraints: []};
-						var tpE:bir.IrTypes.IrTypeParamInfo = {name: "E", ownerId: shiftedTid, constraints: []};
-						outTypeParams = [tpT, tpE];
-						var retTy = bir.IrTypes.IrType.TEnum("std.Result", [TParam(tpT), TParam(tpE)]);
-						var okArg:bir.IrAst.IrVar = {
-							id: 1,
-							name: "value",
-							ty: TParam(tpT),
-							isMutable: false,
-							isInout: false,
-							isCaptured: false,
-							floatRole: FRNone,
-							useMode: UMRead,
-							span: en.span,
-							isOptional: false,
-							defaultExpr: null,
-							ownership: OKOwned,
-							nonEscapingMut: false
-						};
-						var errArg:bir.IrAst.IrVar = {
-							id: 2,
-							name: "error",
-							ty: TParam(tpE),
-							isMutable: false,
-							isInout: false,
-							isCaptured: false,
-							floatRole: FRNone,
-							useMode: UMRead,
-							span: en.span,
-							isOptional: false,
-							defaultExpr: null,
-							ownership: OKOwned,
-							nonEscapingMut: false
-						};
-						outCtors = [
-							{name: "Ok", index: 0, args: [okArg], ty: TFn([{name: "value", ty: TParam(tpT), isOptional: false}], retTy), declOrder: 0, span: en.span},
-							{name: "Err", index: 1, args: [errArg], ty: TFn([{name: "error", ty: TParam(tpE), isOptional: false}], retTy), declOrder: 1, span: en.span}
-						];
+						if (userResultDecl != null) {
+							outTypeParams = userResultDecl.typeParams;
+							outCtors = userResultDecl.ctors.copy();
+						} else if (libResultDecl != null) {
+							outTypeParams = libResultDecl.typeParams;
+							outCtors = remapEnumCtors(libResultDecl.ctors, offset);
+						} else {
+							return Err("BeepVmAutoLink: enum std.Result in module " + m.name + " has no constructors and no populated std.Result declaration was found in program or " + linkBirPath);
+						}
 					}
 					IDEnum({
 						typeId: shiftedTid,
@@ -960,7 +974,7 @@ class BeepVmAutoLink {
 			outDecls.push(nd);
 			i = i + 1;
 		}
-		return {
+		return Ok({
 			name: m.name,
 			fileIdx: m.fileIdx,
 			filePath: m.filePath,
@@ -968,6 +982,6 @@ class BeepVmAutoLink {
 			decls: outDecls,
 			dataTables: m.dataTables,
 			span: m.span
-		};
+		});
 	}
 }

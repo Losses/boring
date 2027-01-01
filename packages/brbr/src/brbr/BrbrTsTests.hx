@@ -105,6 +105,7 @@ class BrbrTsTests {
 		testTsRuntimeImportsAndUniqueNanTemps();
 		testWaveBTsFixes();
 		testRewriteOrCaseBodyForTagRegressions();
+		testBeepRuntimeHardening();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -4852,6 +4853,74 @@ class BrbrTsTests {
 				}
 			case _:
 				assert(false, "rewrittenNestedOnly should remain EBlock");
+		}
+	}
+
+	static function testBeepRuntimeHardening():Void {
+		var i32 = TInt(32);
+		var fn:IrField = {
+			name: "run",
+			meta: [],
+			isPublic: true,
+			isStatic: true,
+			isFinal: false,
+			isInline: false,
+			isOverride: false,
+			isExtern: false,
+			ty: TFn([], i32),
+			kind: IFKMethod({args: [], retTy: i32, body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), i32)), TVoid), span: span(0, 2)}),
+			init: null,
+			declOrder: 0,
+			span: span(0, 2)
+		};
+		var cls:IrClassDecl = {
+			typeId: 990,
+			fullName: "beep.Demo",
+			pack: ["beep"],
+			name: "Demo",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [fn],
+			declOrder: 0,
+			span: span(0, 1)
+		};
+		var prog = mkBaseProgram("__beep_builtins__", [IDClass(cls)]);
+		var out = emitProgram(prog);
+		assert(out.res.ok, "beep builtins pipeline succeeds: " + out.res.failureReason);
+		var beepTs = out.sink.get("beep_builtins.ts");
+		assert(beepTs != null, "emits beep_builtins.ts for __beep_builtins__");
+		if (beepTs != null) {
+			// No built-in prototype monkey-patching.
+			assert(beepTs.indexOf("Uint8Array.prototype") < 0, "no Uint8Array.prototype monkey-patch");
+			assert(beepTs.indexOf("String.prototype") < 0, "no String.prototype monkey-patch");
+			assert(beepTs.indexOf("Number.prototype") < 0, "no Number.prototype monkey-patch");
+			assert(beepTs.indexOf("BigInt.prototype") < 0, "no BigInt.prototype monkey-patch");
+			assert(beepTs.indexOf("Set.prototype") < 0, "no Set.prototype monkey-patch");
+			assert(beepTs.indexOf("Map.prototype") < 0, "no Map.prototype monkey-patch");
+			assert(beepTs.indexOf("(Set as any).new") < 0, "no Set.new monkey-patch");
+			assert(beepTs.indexOf("(Map as any).new") < 0, "no Map.new monkey-patch");
+
+			// Unsigned u32le and u32leAt preserve values >= 0x80000000.
+			assert(beepTs.indexOf("getUint32(0, true) >>> 0") >= 0, "u32le/u32leAt use unsigned >>> 0");
+			assert(beepTs.indexOf("getUint32(0, true) | 0") < 0, "u32le/u32leAt do not truncate with | 0");
+
+			// IntOps.tryFrom and Int64Ops.tryFrom enforce upper bounds.
+			assert(beepTs.indexOf("v >= 0 && v <= 2147483647") >= 0, "IntOps.tryFrom checks upper bound 2147483647");
+			assert(beepTs.indexOf("v >= 0n && v <= 9223372036854775807n") >= 0, "Int64Ops.tryFrom checks upper bound");
+
+			// IntOps.from and Int64Ops.from do not silently return 0 on invalid inputs.
+			assert(beepTs.indexOf("throw new RangeError(\"IntOps.from:") >= 0, "IntOps.from rejects out-of-range/NaN");
+			assert(beepTs.indexOf("throw new TypeError(\"IntOps.from:") >= 0, "IntOps.from rejects non-numeric");
+			assert(beepTs.indexOf("throw new RangeError(\"Int64Ops.from:") >= 0, "Int64Ops.from rejects out-of-range");
+			assert(beepTs.indexOf("throw new TypeError(\"Int64Ops.from:") >= 0, "Int64Ops.from rejects non-numeric");
 		}
 	}
 }

@@ -127,8 +127,12 @@ class TsPrinterExpr {
 			case EQualifiedIdent(qualifier, name):
 				qualifier + "." + name;
 			case EField(recv, name):
-				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
-				printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer) + "." + name;
+				if (name == "length" && isSetType(recv.ty)) {
+					"__beepOps.setLength(" + printExprInner(recv, writer) + ")";
+				} else {
+					var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
+					printExprWithParent(recv, parent, POPostfix, PSReceiver, null, writer) + "." + name;
+				}
 			case EIndex(recv, index):
 				var parent = PrecedenceTable.lookup(TTTypeScript, POPostfix);
 				var recvBang = switch (recv.ty) {
@@ -354,6 +358,106 @@ class TsPrinterExpr {
 		return "<" + parts.join(", ") + ">";
 	}
 
+	static function isBigIntType(ty:Null<TType<TsTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyScalar(TSInt64 | TSUInt64): true;
+			case TTyNamed(_, "bigint", _): true;
+			case _: false;
+		};
+	}
+
+	static function isDecimal128Type(ty:Null<TType<TsTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNamed(_, "Decimal128", _): true;
+			case _: false;
+		};
+	}
+
+	static function isSetType(ty:Null<TType<TsTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNamed(_, "Set", _): true;
+			case _: false;
+		};
+	}
+
+	static function isMapType(ty:Null<TType<TsTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNamed(_, "Map", _): true;
+			case _: false;
+		};
+	}
+
+	static function printBeepOpsCall(
+		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
+		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
+		writer:Null<SourceWriter>
+	):Null<String> {
+		return switch (target) {
+			case TCTStaticMethod("Set", "new") if (args.length == 0):
+				"new Set()";
+			case TCTStaticMethod("Map", "new") if (args.length == 0):
+				"new Map()";
+			case TCTMethod(recv, name):
+				var r = () -> printExprInner(recv, writer);
+				switch (name) {
+					case "sliceView" if (args.length == 2):
+						"__beepOps.sliceView(" + r() + ", " + joinExprs(args, writer) + ")";
+					case "sliceCopy" if (args.length == 2):
+						"__beepOps.sliceCopy(" + r() + ", " + joinExprs(args, writer) + ")";
+					case "u32leAt" if (args.length == 1):
+						"__beepOps.u32leAt(" + r() + ", " + joinExprs(args, writer) + ")";
+					case "toLowerAscii" if (args.length == 0):
+						"__beepOps.toLowerAscii(" + r() + ")";
+					case "utf8ByteLength" if (args.length == 0):
+						"__beepOps.utf8ByteLength(" + r() + ")";
+					case "utf16ToCodePointOffset" if (args.length == 1):
+						"__beepOps.utf16ToCodePointOffset(" + r() + ", " + joinExprs(args, writer) + ")";
+					case "toF32" if (args.length == 0):
+						"__beepOps.toF32(" + r() + ")";
+					case "toF64" if (args.length == 0):
+						"__beepOps.toF64(" + r() + ")";
+					case "toI32Checked" if (args.length == 0):
+						(isBigIntType(recv.ty) ? "__beepOps.toI32CheckedBig(" : "__beepOps.toI32Checked(") + r() + ")";
+					case "checkedAdd" | "checkedSub" | "checkedMul" | "checkedDiv" | "checkedRem" | "checkedMod" if (args.length == 1):
+						if (isDecimal128Type(recv.ty)) {
+							null;
+						} else {
+							var helper = isBigIntType(recv.ty) ? name + "Big" : name;
+							"__beepOps." + helper + "(" + r() + ", " + joinExprs(args, writer) + ")";
+						}
+					case "checkedNeg" if (args.length == 0):
+						if (isDecimal128Type(recv.ty)) {
+							null;
+						} else {
+							var helper = isBigIntType(recv.ty) ? "checkedNegBig" : "checkedNeg";
+							"__beepOps." + helper + "(" + r() + ")";
+						}
+					case "contains" if (args.length == 1 && isSetType(recv.ty)):
+						"__beepOps.setContains(" + r() + ", " + joinExprs(args, writer) + ")";
+					case "insert" if (args.length == 1 && isSetType(recv.ty)):
+						"__beepOps.setInsert(" + r() + ", " + joinExprs(args, writer) + ")";
+					case "insert" if (args.length == 2 && isMapType(recv.ty)):
+						"__beepOps.mapInsert(" + r() + ", " + joinExprs(args, writer) + ")";
+					case _:
+						null;
+				}
+			case _:
+				null;
+		};
+	}
+
 	public static function printCall(
 		target:TCallTarget<TsStmtExt, TsExprExt, TsTyExt>,
 		args:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>,
@@ -362,6 +466,10 @@ class TsPrinterExpr {
 		var foldedEmpty = printEmptySortedTableBuild(target, args, writer);
 		if (foldedEmpty != null) {
 			return foldedEmpty;
+		}
+		var beepOpsCall = printBeepOpsCall(target, args, writer);
+		if (beepOpsCall != null) {
+			return beepOpsCall;
 		}
 		var argsText = joinExprs(args, writer);
 		var postParent = PrecedenceTable.lookup(TTTypeScript, POPostfix);

@@ -1526,6 +1526,113 @@ class TyperLowerSyncAssertTest {
 		}
 	}
 
+	static function testOkOrMapErrAndUnknownField():Void {
+		// Option.okOr preserves the concrete error type (String)
+		var okOrSrc = [
+			"pub fn opt_to_res(x: Option<Int>) -> Result<Int, String> {",
+			"  return x.okOr(\"missing\")",
+			"}"
+		].join("\n");
+		switch (checkAndLower(okOrSrc, "ls_ok_or_err")) {
+			case Ok(prog):
+				var f = findTopFn(prog, "opt_to_res");
+				assertTrue("okor_fn_exists", f != null && f.body != null, "expected lowered opt_to_res");
+				if (f != null && f.body != null) {
+					var okOrTyOk = false;
+					var calleeTyOk = false;
+					function scanOkOr(e:IrExpr):Void {
+						if (e == null) return;
+						switch (e.kind) {
+							case ECall(c, _) if (switch (c.kind) { case EField(_, "okOr", false): true; default: false; }):
+								switch (e.ty) {
+									case TEnum("Result" | "std.Result", [TInt(32), TString]): okOrTyOk = true;
+									default:
+								}
+								switch (c.ty) {
+									case TFn([p], TEnum("Result" | "std.Result", [TInt(32), TString])) if (p.ty == TString): calleeTyOk = true;
+									default:
+								}
+							case EBlock(ss): for (s in ss) scanOkOr(s);
+							case EReturn(v) if (v != null): scanOkOr(v);
+							default:
+						}
+					}
+					scanOkOr(f.body);
+					assertTrue("okor_preserves_err_type", okOrTyOk, "expected Result<Int, String> return type on okOr call");
+					assertTrue("okor_callee_preserves_err_type", calleeTyOk, "expected okOr callee arg and return err type to be String");
+				}
+			case Err(errs):
+				assertTrue("okor_lowers_ok", false, TyperLowerSync.formatError(errs[0]));
+		}
+
+		// Result.mapErr preserves input and output error types (String -> Int)
+		var mapErrSrc = [
+			"pub fn remap_err(r: Result<Int, String>) -> Result<Int, Int> {",
+			"  return r.mapErr(fn(e: String) -> Int { return 42 })",
+			"}"
+		].join("\n");
+		switch (checkAndLower(mapErrSrc, "ls_map_err")) {
+			case Ok(prog):
+				var f = findTopFn(prog, "remap_err");
+				assertTrue("maperr_fn_exists", f != null && f.body != null, "expected lowered remap_err");
+				if (f != null && f.body != null) {
+					var mapErrTyOk = false;
+					var mapErrCalleeOk = false;
+					function scanMapErr(e:IrExpr):Void {
+						if (e == null) return;
+						switch (e.kind) {
+							case ECall(c, _) if (switch (c.kind) { case EField(_, "mapErr", false): true; default: false; }):
+								switch (e.ty) {
+									case TEnum("Result" | "std.Result", [TInt(32), TInt(32)]): mapErrTyOk = true;
+									default:
+								}
+								switch (c.ty) {
+									case TFn([p], TEnum("Result" | "std.Result", [TInt(32), TInt(32)])):
+										switch (p.ty) {
+											case TFn([ep], TInt(32)) if (ep.ty == TString): mapErrCalleeOk = true;
+											default:
+										}
+									default:
+								}
+							case EBlock(ss): for (s in ss) scanMapErr(s);
+							case EReturn(v) if (v != null): scanMapErr(v);
+							default:
+						}
+					}
+					scanMapErr(f.body);
+					assertTrue("maperr_preserves_err_type", mapErrTyOk, "expected Result<Int, Int> return type on mapErr call");
+					assertTrue("maperr_callee_preserves_err_types", mapErrCalleeOk, "expected mapErr callee fn(String)->Int");
+				}
+			case Err(errs):
+				assertTrue("maperr_lowers_ok", false, TyperLowerSync.formatError(errs[0]));
+		}
+
+		// Unknown field access on closed record emits diagnostic (Typer or LowerSync)
+		var badFieldSrc = [
+			"record Point { x: Int, y: Int }",
+			"pub fn bad_access(p: Point) -> Int {",
+			"  return p.missingField",
+			"}"
+		].join("\n");
+		var bfMod = parseMod(badFieldSrc, "ls_bad_field.beep");
+		if (bfMod != null) {
+			switch (TyperSymbols.build([{ file: "ls_bad_field.beep", packageName: "ls_bad_field", moduleName: "ls_bad_field", ast: bfMod }])) {
+				case Err(e):
+					assertTrue("unknown_field_rejected", false, "unexpected symbols err: " + (e.length > 0 ? e[0].message : ""));
+				case Ok(syms):
+					switch (Typer.typeCheck(syms)) {
+						case Err(errs):
+							assertTrue("unknown_field_rejected", errs.length > 0, "expected error for unknown field");
+						case Ok(typed):
+							switch (TyperLowerSync.lowerProgram(syms, typed, null)) {
+								case Ok(_): assertTrue("unknown_field_rejected", false, "expected LSLoweringError for unknown field");
+								case Err(errs): assertTrue("unknown_field_rejected", errs.length > 0 && errs[0].code == LSLoweringError, "unexpected err: " + TyperLowerSync.formatError(errs[0]));
+							}
+					}
+			}
+		}
+	}
+
 	static function runSuite():Void {
 		passed = 0;
 		failed = 0;
@@ -1545,6 +1652,7 @@ class TyperLowerSyncAssertTest {
 		testQcRound2Regressions();
 		testRm16aTypeExprLowering();
 		testLowerSyncSoundnessRegressions();
+		testOkOrMapErrAndUnknownField();
 		testRealSyncTrywrites();
 		Console.log("TyperLowerSyncAssertTest: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 	}

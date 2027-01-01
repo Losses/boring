@@ -851,6 +851,49 @@ class ParserAssertTest {
 		// Structural and negative tests
 		runV2Tests();
 
+		// Structural adapter route tests
+		var adpSrc = "adapter TextPlugin contract(errorAs, fault, abort text -> abort) {}\nadapter CustomPlugin contract(forward, retry req -> retryQ) {}";
+		switch (Lexer.tokenize("adapter_routes.beep", adpSrc)) {
+			case Err(le):
+				failures++;
+				Console.log("FAIL [ADAPTER ROUTE LEX]: " + le.message);
+			case Ok(adpToks):
+				switch (Parser.parse(adpToks, "adapter_routes.beep")) {
+					case Err(pe):
+						failures++;
+						Console.log("FAIL [ADAPTER ROUTE PARSE]: " + pe.message);
+					case Ok(adpMod):
+						var foundText = false;
+						var foundCustom = false;
+						for (d in adpMod.decls) {
+							switch (d) {
+								case DAdapter(ad) if (ad.name == "TextPlugin"):
+									foundText = true;
+									assertTrue(ad.contractArgs.length == 2, "TextPlugin contractArgs excludes route (got " + ad.contractArgs.length + ")");
+									assertTrue(ad.routes.length == 1, "TextPlugin has 1 structured route (got " + ad.routes.length + ")");
+									if (ad.routes.length == 1) {
+										var r = ad.routes[0];
+										assertTrue(r.directive == "abort" && r.sourcePort == "text" && r.targetPort == "abort", "TextPlugin route fields match");
+									}
+									for (ca in ad.contractArgs) {
+										var isFakeSub = switch (ca) { case EBinary(OpSub, _, _, _): true; default: false; };
+										assertTrue(!isFakeSub, "TextPlugin contractArgs contains no fake EBinary(OpSub)");
+									}
+								case DAdapter(ad) if (ad.name == "CustomPlugin"):
+									foundCustom = true;
+									assertTrue(ad.contractArgs.length == 1, "CustomPlugin contractArgs excludes route (got " + ad.contractArgs.length + ")");
+									assertTrue(ad.routes.length == 1, "CustomPlugin has 1 structured route (got " + ad.routes.length + ")");
+									if (ad.routes.length == 1) {
+										var r = ad.routes[0];
+										assertTrue(r.directive == "retry" && r.sourcePort == "req" && r.targetPort == "retryQ", "CustomPlugin route fields match");
+									}
+								default:
+							}
+						}
+						assertTrue(foundText && foundCustom, "Both adapter declarations parsed");
+				}
+		}
+
 		// Negative tests
 		assertParseErr("bad_garbage_header", "island Bad garbage_xyz { }");
 		assertParseErr("bad_numeric_header", "island Bad 999 { }");

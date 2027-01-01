@@ -581,5 +581,51 @@ class TsPrinterTests {
 		assertContains(c, tdzNestedTailOut, "const b: number = v;\n  {\n    const v: number = b;\n    return v;\n  }", "R91A nested EBlockExpr tail TDZ wrapped");
 
 		assertContains(c, pointOut, "this.y = y;", "TS auto-ctor init y");
+
+		// Beep runtime helper routing (no built-in prototype monkey-patching).
+		var i32Ty = TTyScalar(TSInt32);
+		var i64Ty = TTyScalar(TSInt64);
+		var strTy = CoreAst.stringType();
+		var setTy = TTyNamed("Set", "Set", [i32Ty]);
+		var mapTy = TTyNamed("Map", "Map", [strTy, i32Ty]);
+		var decTy = TTyNamed("Decimal128", "Decimal128", []);
+
+		var typed = (k:TExprKind<TsStmtExt, TsExprExt, TsTyExt>, t:TType<TsTyExt>) -> CoreAst.mkExpr(k, t, sp);
+
+		var u32AtExpr = mkExpr(ECall(TCTMethod(mkExpr(EIdent("buf")), "u32leAt"), [mkExpr(ELit(TLInt("0", 32, true)))]));
+		assertEq(c, TsPrinterExpr.printExpr(u32AtExpr), "__beepOps.u32leAt(buf, 0)", "beepOps u32leAt");
+
+		var addI32 = mkExpr(ECall(TCTMethod(typed(EIdent("a"), i32Ty), "checkedAdd"), [typed(EIdent("b"), i32Ty)]));
+		assertEq(c, TsPrinterExpr.printExpr(addI32), "__beepOps.checkedAdd(a, b)", "beepOps checkedAdd i32");
+
+		var addI64 = mkExpr(ECall(TCTMethod(typed(EIdent("a"), i64Ty), "checkedAdd"), [typed(EIdent("b"), i64Ty)]));
+		assertEq(c, TsPrinterExpr.printExpr(addI64), "__beepOps.checkedAddBig(a, b)", "beepOps checkedAddBig i64");
+
+		var addDec = mkExpr(ECall(TCTMethod(typed(EIdent("d"), decTy), "checkedAdd"), [typed(EIdent("e"), decTy)]));
+		assertEq(c, TsPrinterExpr.printExpr(addDec), "d.checkedAdd(e)", "Decimal128.checkedAdd stays method call");
+
+		var lowerExpr = mkExpr(ECall(TCTMethod(typed(EIdent("s"), strTy), "toLowerAscii"), []));
+		assertEq(c, TsPrinterExpr.printExpr(lowerExpr), "__beepOps.toLowerAscii(s)", "beepOps toLowerAscii");
+
+		var toF32Expr = mkExpr(ECall(TCTMethod(typed(EIdent("x"), numTy), "toF32"), []));
+		assertEq(c, TsPrinterExpr.printExpr(toF32Expr), "__beepOps.toF32(x)", "beepOps toF32");
+
+		var setNewExpr = mkExpr(ECall(TCTStaticMethod("Set", "new"), []));
+		assertEq(c, TsPrinterExpr.printExpr(setNewExpr), "new Set()", "Set.new lowered to new Set()");
+
+		var mapNewExpr = mkExpr(ECall(TCTStaticMethod("Map", "new"), []));
+		assertEq(c, TsPrinterExpr.printExpr(mapNewExpr), "new Map()", "Map.new lowered to new Map()");
+
+		var setContainsExpr = mkExpr(ECall(TCTMethod(typed(EIdent("st"), setTy), "contains"), [typed(EIdent("v"), i32Ty)]));
+		assertEq(c, TsPrinterExpr.printExpr(setContainsExpr), "__beepOps.setContains(st, v)", "beepOps setContains");
+
+		var setInsertExpr = mkExpr(ECall(TCTMethod(typed(EIdent("st"), setTy), "insert"), [typed(EIdent("v"), i32Ty)]));
+		assertEq(c, TsPrinterExpr.printExpr(setInsertExpr), "__beepOps.setInsert(st, v)", "beepOps setInsert");
+
+		var setLenExpr = mkExpr(EField(typed(EIdent("st"), setTy), "length"));
+		assertEq(c, TsPrinterExpr.printExpr(setLenExpr), "__beepOps.setLength(st)", "beepOps setLength");
+
+		var mapInsertExpr = mkExpr(ECall(TCTMethod(typed(EIdent("mp"), mapTy), "insert"), [typed(EIdent("k"), strTy), typed(EIdent("v"), i32Ty)]));
+		assertEq(c, TsPrinterExpr.printExpr(mapInsertExpr), "__beepOps.mapInsert(mp, k, v)", "beepOps mapInsert");
 	}
 }

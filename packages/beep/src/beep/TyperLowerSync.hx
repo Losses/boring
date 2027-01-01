@@ -4690,11 +4690,16 @@ class TyperLowerSync {
 				TVoid;
 			case TEnum(enFull, enArgs):
 				if ((enFull == "Option" || enFull == "std.Option") && fieldName == "okOr") {
+					recordBuiltinIfNeeded("Result");
 					var okTy:IrType = enArgs.length > 0 ? enArgs[0] : TVoid;
-					TFn([{ name: "err", ty: TVoid, isOptional: false }], TEnum("Result", [okTy, TVoid]));
+					var errParam:IrType = TParam({ name: "E", constraints: [] });
+					TFn([{ name: "err", ty: errParam, isOptional: false }], TEnum("Result", [okTy, errParam]));
 				} else if ((enFull == "Result" || enFull == "std.Result") && fieldName == "mapErr") {
+					recordBuiltinIfNeeded("Result");
 					var okTy:IrType = enArgs.length > 0 ? enArgs[0] : TVoid;
-					TFn([{ name: "f", ty: TVoid, isOptional: false }], TEnum("Result", [okTy, TVoid]));
+					var inErrTy:IrType = enArgs.length > 1 ? enArgs[1] : TParam({ name: "E", constraints: [] });
+					var outErrTy:IrType = TParam({ name: "F", constraints: [] });
+					TFn([{ name: "f", ty: TFn([{ name: "e", ty: inErrTy, isOptional: false }], outErrTy), isOptional: false }], TEnum("Result", [okTy, outErrTy]));
 				} else {
 					TVoid;
 				}
@@ -5953,6 +5958,10 @@ class TyperLowerSync {
 							if (resolveEnumCtorIndex(enFull, field) >= 0) {
 								fTy = lo.ty;
 							}
+						case TAnon(_, _):
+							addError(LSLoweringError, "Unknown field '" + field + "' on anonymous record type", span);
+						case TClass(fullName, _) if (knownRecordFields.exists(fullName)):
+							addError(LSLoweringError, "Unknown field '" + field + "' on record '" + fullName + "'", span);
 						default:
 					}
 				}
@@ -6323,24 +6332,30 @@ class TyperLowerSync {
 						case TEnum(enFull, enArgs): TEnum(enFull, enArgs);
 						case _: TVoid;
 					};
-					// Refine Result<T, TVoid> returned by Option.okOr(err) and Result.mapErr(f)
+					// Refine Result<T, E> returned by Option.okOr(err) and Result.mapErr(f)
 					switch (lc.kind) {
 						case EField(_, "okOr", false) if (la.length == 1):
 							switch (callRetTy) {
-								case TEnum(rName, [okTy, TVoid]):
+								case TEnum(rName, [okTy, TVoid | TParam(_)]):
 									callRetTy = TEnum(rName, [okTy, la[0].ty]);
+									lc = makeExpr(lc.kind, TFn([{ name: "err", ty: la[0].ty, isOptional: false }], callRetTy), span);
 								case _:
 							}
-						case EField(_, "mapErr", false) if (la.length == 1):
+						case EField(recv, "mapErr", false) if (la.length == 1):
 							switch (callRetTy) {
-								case TEnum(rName, [okTy, TVoid]):
+								case TEnum(rName, [okTy, TVoid | TParam(_)]):
+									var inErrTy:IrType = switch (recv.ty) {
+										case TEnum(_, [_, recvErrTy]): recvErrTy;
+										case _: TParam({ name: "E", constraints: [] });
+									};
 									var newErrTy:IrType = switch (la[0].ty) {
 										case TFn(_, r): r;
 										case TEnum(enFull, enArgs): TEnum(enFull, enArgs);
 										case _: TVoid;
 									};
-									if (newErrTy != TVoid) {
+									if (!isVoidType(newErrTy)) {
 										callRetTy = TEnum(rName, [okTy, newErrTy]);
+										lc = makeExpr(lc.kind, TFn([{ name: "f", ty: TFn([{ name: "e", ty: inErrTy, isOptional: false }], newErrTy), isOptional: false }], callRetTy), span);
 									}
 								case _:
 							}

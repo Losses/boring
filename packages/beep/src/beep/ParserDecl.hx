@@ -2175,26 +2175,34 @@ class ParserDecl {
 		}
 		if (_pe129 != null) return Err(_pe129);
 		var contractArgs:Array<Expr> = [];
+		var routes:Array<AdapterRoute> = [];
 		if (pr.eatKind(KContract) && pr.eatKind(TLParen)) {
 			while (!pr.isAtEnd() && !Parser.kindEq(pr.peek().kind, TRParen)) {
-				var _pe130:Null<ParseError> = null;
-				switch (ParserExpr.parseExpr(pr)) {
-					case Ok(ex): contractArgs.push(ex);
-					case Err(e): _pe130 = e;
-				}
-				if (_pe130 != null) return Err(_pe130);
-				// Structured `abort text -> abort` clause inside adapter signature
-				if (pr.matchIdentWord("text") || (contractArgs.length > 0 && (switch (contractArgs[contractArgs.length - 1]) { case EIdent("abort", _): true; default: false; }))) {
-					if (pr.getNameLike(pr.peek()) != null && Parser.kindEq(pr.peekAt(1).kind, TArrow)) {
-						var aSrc = pr.advance();
-						pr.advance(); // ->
-						var _peCt:Null<ParseError> = null;
-						switch (pr.expectIdent("target port after '->' in contract")) {
-							case Ok(id): contractArgs.push(EBinary(OpSub, EIdent(aSrc.lexeme, aSrc.span), EIdent(id.name, id.span), pr.spanFrom(aSrc.span, id.span)));
-							case Err(e): _peCt = e;
-						}
-						if (_peCt != null) return Err(_peCt);
+				var dirName = pr.getNameLike(pr.peek());
+				var srcPortName = pr.getNameLike(pr.peekAt(1));
+				if (dirName != null && srcPortName != null && Parser.kindEq(pr.peekAt(2).kind, TArrow)) {
+					var dirTok = pr.advance();
+					var srcTok = pr.advance();
+					pr.advance(); // ->
+					var _peCt:Null<ParseError> = null;
+					switch (pr.expectIdent("target port after '->' in contract")) {
+						case Ok(id):
+							routes.push({
+								directive: dirName,
+								sourcePort: srcPortName,
+								targetPort: id.name,
+								span: pr.spanFrom(dirTok.span, id.span)
+							});
+						case Err(e): _peCt = e;
 					}
+					if (_peCt != null) return Err(_peCt);
+				} else {
+					var _pe130:Null<ParseError> = null;
+					switch (ParserExpr.parseExpr(pr)) {
+						case Ok(ex): contractArgs.push(ex);
+						case Err(e): _pe130 = e;
+					}
+					if (_pe130 != null) return Err(_pe130);
 				}
 				if (!Parser.kindEq(pr.peek().kind, TComma) && !Parser.kindEq(pr.peek().kind, TRParen)) {
 					return pr.fail("Unexpected token '" + pr.peek().lexeme + "' in adapter contract(...)", pr.peek().span);
@@ -2216,7 +2224,7 @@ class ParserDecl {
 			if (_perr47 != null) return Err(_perr47);
 		}
 		pr.eatStmtSep();
-		return Ok(DAdapter({name: name, contractArgs: contractArgs, members: members, span: pr.spanFrom(start, pr.prev().span)}));
+		return Ok(DAdapter({name: name, contractArgs: contractArgs, routes: routes, members: members, span: pr.spanFrom(start, pr.prev().span)}));
 	}
 
 	public static function parsePluginDecl(pr:Parser):Result<TopDecl, ParseError> {
