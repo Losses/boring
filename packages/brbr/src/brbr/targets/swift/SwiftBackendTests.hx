@@ -1852,5 +1852,37 @@ class SwiftBackendTests {
 			}
 		}
 		assert(dupCount == 1, "transformBlock does not emit duplicate SLocal when existing != null && outInit == null");
+
+		// 7. Public typedef aliasing a private type downgrades to TVInternal
+		var privCtx:brbr.targets.swift.lower.SwiftLowerControlAndDecl.SwiftLowerCtx = {
+			lowerType: function(t:IrType):TType<SwiftTyExt> {
+				return switch (t) {
+					case TClass(n, _): CoreAst.namedType(n, n, []);
+					case _: CoreAst.int32Type();
+				};
+			},
+			lowerExpr: function(_):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+				return CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, s);
+			},
+			ownership: null,
+			isPrivateType: function(name:String):Bool { return name == "RawSourceSet"; }
+		};
+		var aliasDecl = brbr.targets.swift.lower.SwiftLowerControlAndDecl.lowerTypedef({
+			typeId: 999,
+			fullName: "pkg.SourceSet",
+			name: "SourceSet",
+			pack: ["pkg"],
+			declOrder: 0,
+			meta: [],
+			metaFlags: 0,
+			typeParams: [],
+			target: TClass("RawSourceSet", []),
+			span: s
+		}, privCtx);
+		var aliasVis = switch (aliasDecl) {
+			case DTypeAlias(_, v, _, _, _): v;
+			case _: null;
+		};
+		assert(aliasVis == TVInternal, "public typealias referencing private type downgrades to internal");
 	}
 }

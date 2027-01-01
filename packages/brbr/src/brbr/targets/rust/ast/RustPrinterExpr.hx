@@ -9,6 +9,25 @@ import brbr.targets.rust.ast.RustPrintContext;
 
 class RustPrinterExpr {
 
+	static function isIdentWordChar(code:Int):Bool {
+		return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95;
+	}
+
+	/** Checks whether `ident` appears in `haystack` bounded on both sides by non-identifier characters. */
+	static function containsIdentWord(haystack:String, ident:String):Bool {
+		if (haystack == null || ident == null || ident.length == 0) return false;
+		var start = 0;
+		while (true) {
+			var idx = haystack.indexOf(ident, start);
+			if (idx < 0) return false;
+			var beforeOk = idx == 0 || !isIdentWordChar(StringTools.fastCodeAt(haystack, idx - 1));
+			var endIdx = idx + ident.length;
+			var afterOk = endIdx >= haystack.length || !isIdentWordChar(StringTools.fastCodeAt(haystack, endIdx));
+			if (beforeOk && afterOk) return true;
+			start = idx + 1;
+		}
+		return false;
+	}
 
 	static function isOwnedLocalStructField(ctx:RustPrintContext, e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (e.kind) {
@@ -1861,9 +1880,8 @@ class RustPrinterExpr {
 						};
 						var closureHoists:Array<String> = [];
 						if (calleeIdent != null && closureArgStrs.length > 0) {
-							var reSelfCallee = new EReg("(^|[^A-Za-z0-9_])" + calleeIdent + "([^A-Za-z0-9_]|$)", "");
 							for (hi in 0...closureArgStrs.length) {
-								if (reSelfCallee.match(closureArgStrs[hi])) {
+								if (containsIdentWord(closureArgStrs[hi], calleeIdent)) {
 									var hTmp = "__arg_hoist_" + hi;
 									closureHoists.push("let " + hTmp + " = " + closureArgStrs[hi] + ";");
 									closureArgStrs[hi] = hTmp;
@@ -2722,8 +2740,7 @@ class RustPrinterExpr {
 									var fv = sf.value;
 									switch (fv.kind) {
 										case EIdent(id) if (!isKnownCopyScalar(fv.ty)):
-											var reId = new EReg("(^|[^A-Za-z0-9_])" + id + "([^A-Za-z0-9_]|$)", "");
-											if (reId.match(laterJoined)) {
+											if (containsIdentWord(laterJoined, id)) {
 												fv = CoreAst.mkExpr(EExt(REClone(fv)), fv.ty, fv.span);
 												changed = true;
 											}
@@ -2743,9 +2760,8 @@ class RustPrinterExpr {
 					var needsSeqHoist = false;
 					for (pName in ctx.borrowedMutParams.keys()) {
 						var hits = 0;
-						var reMut = new EReg("(^|[^A-Za-z0-9_])" + pName + "([^A-Za-z0-9_]|$)", "");
 						for (ps in parts) {
-							if (ps.indexOf("(") >= 0 && reMut.match(ps)) {
+							if (ps.indexOf("(") >= 0 && containsIdentWord(ps, pName)) {
 								hits = hits + 1;
 							}
 						}
@@ -4156,11 +4172,10 @@ class RustPrinterExpr {
 				null;
 			};
 			if (mutRoot != null) {
-				var reMutUse = new EReg("[^A-Za-z0-9_]" + mutRoot + "([^A-Za-z0-9_]|$)", "");
 				for (j in (i + 1)...argStrs.length) {
 					var b = outArgs[j];
 					if (b == "__arg_hoist_" + j) continue;
-					if (b.indexOf("(") >= 0 && (reMutUse.match(b) || StringTools.startsWith(b, mutRoot + ".") || StringTools.startsWith(b, mutRoot + ",") || StringTools.startsWith(b, mutRoot + ")"))) {
+					if (b.indexOf("(") >= 0 && containsIdentWord(b, mutRoot)) {
 						var tmpJ = "__arg_hoist_" + j;
 						hoists.push("let " + tmpJ + " = " + b + ";");
 						outArgs[j] = tmpJ;

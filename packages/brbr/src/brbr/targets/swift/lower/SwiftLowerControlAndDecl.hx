@@ -340,11 +340,13 @@ class SwiftLowerControlAndDecl {
 				var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
 				var existingCanon = canonicalStructTypedefs.get(sig);
 				if (existingCanon != null && existingCanon != def.name) {
+					var aliasTarget = CoreAst.namedType(existingCanon, existingCanon, []);
+					var aliasVis = (vis == TVPublic && typeUsesPrivateType(aliasTarget, ctx.isPrivateType)) ? TVInternal : vis;
 					return DTypeAlias(
 						def.name,
-						vis,
+						aliasVis,
 						typeParams,
-						CoreAst.namedType(existingCanon, existingCanon, []),
+						aliasTarget,
 						def.span
 					);
 				}
@@ -401,7 +403,9 @@ class SwiftLowerControlAndDecl {
 					span: def.span
 				});
 			case _:
-				return DTypeAlias(def.name, vis, typeParams, ctx.lowerType(def.target), def.span);
+				var aliasTarget = ctx.lowerType(def.target);
+				var aliasVis = (vis == TVPublic && typeUsesPrivateType(aliasTarget, ctx.isPrivateType)) ? TVInternal : vis;
+				return DTypeAlias(def.name, aliasVis, typeParams, aliasTarget, def.span);
 		}
 	}
 
@@ -1226,7 +1230,9 @@ class SwiftLowerControlAndDecl {
 		}
 		var vis:TVisibility = IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE) ? TVInternal : TVPublic;
 		var typeParams = lowerTypeParams(abs.typeParams, ctx);
-		return [DTypeAlias(abs.name, vis, typeParams, ctx.lowerType(abs.underlying), abs.span)];
+		var aliasTarget = ctx.lowerType(abs.underlying);
+		var aliasVis = (vis == TVPublic && typeUsesPrivateType(aliasTarget, ctx.isPrivateType)) ? TVInternal : vis;
+		return [DTypeAlias(abs.name, aliasVis, typeParams, aliasTarget, abs.span)];
 	}
 
 	static function lowerTopLevelClass(

@@ -380,5 +380,11 @@ class RustPrinterTests {
 		has(c, out, "fn it_works()", "test case plain");
 		has(c, out, "fn it_result()", "test case result");
 		has(c, out, "Err(e) => panic!(\"{:?}\", e),", "test case result match");
+
+		// Regression: callee identifier containing regex metacharacters (parentheses) must not throw EReg exception.
+		var trickyCallee = CoreAst.mkExpr(EIdent("(*cb)"), TTyExt(RTRcRefCell(TTyFn([{name: null, ty: CoreAst.int32Type(), isOptional: false}], CoreAst.int32Type()))), CoreAst.emptySpan());
+		var trickyCall = CoreAst.mkExpr(ECall(TCTClosure(trickyCallee), [CoreAst.mkExpr(EIdent("(*cb)"), CoreAst.int32Type(), CoreAst.emptySpan())]), CoreAst.int32Type(), CoreAst.emptySpan());
+		var trickyOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), trickyCall);
+		has(c, trickyOut, "__arg_hoist_0", "special-char callee hoists self-referential arg without EReg error");
 	}
 }
