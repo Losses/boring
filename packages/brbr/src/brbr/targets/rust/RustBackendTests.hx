@@ -4687,5 +4687,68 @@ class RustBackendTests {
 		var sumSliceOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), sumSliceOutProg.files[0]);
 		assert(contains(sumSliceOutSrc, "let k: &[f32] = &["), "SumSlice preserves &[f32] annotation on downgraded read-only Vec<f32>: " + sumSliceOutSrc);
 
+		// Regression 6: RustStaticStrPass must not count Self { ... } inside a struct's own ctor as an external ctor call
+		var strTy:TType<RustTyExt> = CoreAst.stringType();
+		var selfCtorItemDecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.UncalledItem",
+			name: "UncalledItem",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: true,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			fields: [
+				{name: "value", ty: rvIntTy, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null},
+				{name: "tag", ty: strTy, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null}
+			],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [
+					{name: "value", label: null, ty: rvIntTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null},
+					{name: "tag", label: null, ty: strTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}
+				],
+				retType: TTyNamed("Self", "Self", []),
+				body: [
+					SReturn(CoreAst.mkExpr(EExt(REStructLit("Self", [
+						{name: "value", value: CoreAst.mkExpr(EIdent("value"), rvIntTy, null)},
+						{name: "tag", value: CoreAst.mkExpr(EIdent("tag"), strTy, null)}
+					], null)), TTyNamed("Self", "Self", []), null), null)
+				],
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			},
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var selfCtorProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.SelfCtorStaticStr",
+				outputPath: "src/demo/self_ctor_static_str.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DClass(selfCtorItemDecl)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var selfCtorOutProg = brbr.targets.rust.passes.RustStaticStrPass.run(selfCtorProg);
+		var selfCtorOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), selfCtorOutProg.files[0]);
+		assert(!contains(selfCtorOutSrc, "&'static str"), "StaticStr skips promotion when only Self { ... } inside own ctor exists: " + selfCtorOutSrc);
+		assert(contains(selfCtorOutSrc, "pub tag: String"), "StaticStr keeps String field when struct has no external ctor calls: " + selfCtorOutSrc);
+
 	}
 }
