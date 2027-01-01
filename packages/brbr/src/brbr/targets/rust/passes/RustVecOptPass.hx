@@ -215,6 +215,18 @@ class RustVecOptPass {
 					}
 					updateMinLenForInit(minLen, name, nextInit);
 					out.push(SLocal(name, ty, mutability, nextInit, span));
+					if (nextInit != null && isSortedTableBuilderInit(nextInit) && i + 1 < stmts.length) {
+						var bCap = tryPromoteSortedBuilderReserve(name, stmts, i + 1, span);
+						if (bCap != null) {
+							var bIdent = CoreAst.mkExpr(EIdent(name), ty, span);
+							var reserveCall = CoreAst.mkExpr(
+								ECall(TCTMethod(bIdent, "reserve"), [bCap]),
+								CoreAst.voidType(),
+								span
+							);
+							out.push(SExpr(reserveCall, span));
+						}
+					}
 				case SAssign(target, op, value, span):
 					var nextTarget = rewriteExpr(target, minLen);
 					var nextValue = rewriteExpr(value, minLen);
@@ -885,6 +897,26 @@ class RustVecOptPass {
 		};
 	}
 
+	static function isAddOneExpr(
+		value:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		counterName:String
+	):Bool {
+		return switch (value.kind) {
+			case EBinary(TBAdd, l, r):
+				(isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
+			case ECall(TCTStaticMethod(tyName, "wrapping_add"), [l, r])
+				if (tyName == "i32" || tyName == "i64" || tyName == "isize" || tyName == "usize" || tyName == "u32" || tyName == "u64"):
+				(isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
+			case EExt(REPathCall(segs, [l, r]))
+				if (segs.length == 2 && segs[1] == "wrapping_add"
+					&& (segs[0] == "i32" || segs[0] == "i64" || segs[0] == "isize" || segs[0] == "usize" || segs[0] == "u32" || segs[0] == "u64")):
+				(isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
+			case ECall(TCTMethod(recv, "wrapping_add"), [r]):
+				isIdentExpr(recv, counterName) && isOneIntLit(r);
+			case _: false;
+		};
+	}
+
 	static function bodyIncrementsCounterByOne(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		counterName:String
@@ -897,18 +929,11 @@ class RustVecOptPass {
 			switch (s) {
 				case SAssign(target, op, value, _) if (isIdentExpr(target, counterName)):
 					var isAddOne = (op == TBAdd && isOneIntLit(value))
-						|| (op == null && switch (value.kind) {
-							case EBinary(TBAdd, l, r): (isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
-							case _: false;
-						});
+						|| (op == null && isAddOneExpr(value, counterName));
 					if (!isAddOne) return false;
 					sawInc = true;
 				case SExt(RSMutAssign(target, value)) if (isIdentExpr(target, counterName)):
-					var isAddOne = switch (value.kind) {
-						case EBinary(TBAdd, l, r): (isIdentExpr(l, counterName) && isOneIntLit(r)) || (isOneIntLit(l) && isIdentExpr(r, counterName));
-						case _: false;
-					};
-					if (!isAddOne) return false;
+					if (!isAddOneExpr(value, counterName)) return false;
 					sawInc = true;
 				case SExpr(e, _):
 					switch (e.kind) {
@@ -920,7 +945,15 @@ class RustVecOptPass {
 					if (bodyMentionsAssignTo(thenB, counterName) || (elseB != null && bodyMentionsAssignTo(elseB, counterName))) {
 						return false;
 					}
-				case SWhile(_, inner, _) | SDoWhile(inner, _, _) | SForIter(_, _, inner, _) | SForRange(_, _, _, _, inner, _) | SBlock(inner, _):
+				case SBlock(inner, _):
+					if (bodyMentionsAssignTo(inner, counterName)) {
+						if (!sawInc && bodyIncrementsCounterByOne(inner, counterName)) {
+							sawInc = true;
+						} else {
+							return false;
+						}
+					}
+				case SWhile(_, inner, _) | SDoWhile(inner, _, _) | SForIter(_, _, inner, _) | SForRange(_, _, _, _, inner, _):
 					if (bodyMentionsAssignTo(inner, counterName)) {
 						return false;
 					}
@@ -1153,6 +1186,135 @@ class RustVecOptPass {
 			}
 		}
 		return sawPush;
+	}
+
+	static function isSortedTableBuilderInit(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case ECall(TCTStaticMethod(cls, "builder"), args) if (args.length == 0):
+				StringTools.endsWith(cls, "SortedMapTable") || StringTools.endsWith(cls, "SortedSetTable");
+			case EExt(REPathCall(segs, args)) if (args.length == 0 && segs.length >= 2 && segs[segs.length - 1] == "builder"):
+				var cls = segs[segs.length - 2];
+				cls == "SortedMapTable" || cls == "SortedSetTable";
+			case _:
+				false;
+		};
+	}
+
+	static function tryPromoteSortedBuilderReserve(
+		builderName:String,
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		startIdx:Int,
+		span:bir.IrAst.IrSpan
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (startIdx >= stmts.length) return null;
+		var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
+		return switch (stmts[startIdx]) {
+			case SForRange(_, start, end, inclusive, body, _):
+				if (!exprMentionsIdent(start, builderName)
+					&& !exprMentionsIdent(end, builderName)
+					&& isPureCapacityExpr(start)
+					&& isPureCapacityExpr(end)
+					&& bodyUnconditionallyPutsTo(body, builderName)) {
+					mkSafeRangeCapacity(start, end, inclusive, span);
+				} else {
+					null;
+				}
+			case SForIter(_, src, body, _):
+				if (!exprMentionsIdent(src, builderName) && isPureCapacityExpr(src) && bodyUnconditionallyPutsTo(body, builderName)) {
+					CoreAst.mkExpr(ECall(TCTMethod(src, "len"), []), usizeTy, span);
+				} else {
+					null;
+				}
+			case SBlock(inner, _) if (inner.length == 3):
+				var counterName:Null<String> = null;
+				var startExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+				var arrName:Null<String> = null;
+				var arrExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+				switch (inner[0]) {
+					case SLocal(n, _, _, init, _) if (n != builderName && init != null && !exprMentionsIdent(init, builderName)):
+						counterName = n;
+						startExpr = init;
+					case _:
+				}
+				switch (inner[1]) {
+					case SLocal(n, _, _, init, _) if (n != builderName && init != null && !exprMentionsIdent(init, builderName)):
+						var unwrapped = switch (init.kind) {
+							case EExt(RERef(false, innerInit)): innerInit;
+							case _: init;
+						};
+						if (isPureCapacityExpr(unwrapped)) {
+							arrName = n;
+							arrExpr = unwrapped;
+						}
+					case _:
+				}
+				if (counterName != null && arrName != null && arrExpr != null && startExpr != null) {
+					switch (inner[2]) {
+						case SWhile(cond, body, _):
+							var bound = matchWhileCounterBound(cond, counterName);
+							if (bound != null
+								&& !exprMentionsIdent(bound.end, builderName)
+								&& !exprMentionsIdent(bound.end, counterName)
+								&& bodyUnconditionallyPutsTo(body, builderName)
+								&& bodyIncrementsCounterByOne(body, counterName)) {
+								var endExpr = unwrapLenCast(bound.end);
+								switch (endExpr.kind) {
+									case ECall(TCTMethod(recv, "len" | "size"), args) if (args.length == 0 && isIdentExpr(recv, arrName)):
+										if (isZeroIntLit(startExpr) && !bound.inclusive) {
+											CoreAst.mkExpr(ECall(TCTMethod(arrExpr, "len"), []), usizeTy, span);
+										} else {
+											null;
+										}
+									case _: null;
+								}
+							} else {
+								null;
+							}
+						case _: null;
+					}
+				} else {
+					null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	static function bodyUnconditionallyPutsTo(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, builderName:String):Bool {
+		var sawPut = false;
+		for (s in body) {
+			switch (s) {
+				case SExpr(e, _):
+					if (isPutCallOn(e, builderName)) {
+						sawPut = true;
+					}
+				case SAssign(target, _, _, _) | SExt(RSMutAssign(target, _)):
+					if (isIdentExpr(target, builderName)) return false;
+				case SBreak(_) | SContinue(_) | SReturn(_, _) | SThrow(_, _):
+					if (!sawPut) return false;
+				case SIf(_, thenBranch, elseBranch, _):
+					if (elseBranch != null
+						&& bodyUnconditionallyPutsTo(thenBranch, builderName)
+						&& bodyUnconditionallyPutsTo(elseBranch, builderName)) {
+						sawPut = true;
+					}
+				case SBlock(inner, _):
+					if (bodyUnconditionallyPutsTo(inner, builderName)) {
+						sawPut = true;
+					}
+				case _:
+			}
+		}
+		return sawPut;
+	}
+
+	static function isPutCallOn(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, builderName:String):Bool {
+		return switch (e.kind) {
+			case ECall(TCTMethod(recv, "put"), _):
+				isIdentExpr(recv, builderName);
+			case _:
+				false;
+		};
 	}
 
 	static function isPushCallOn(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, vecName:String):Bool {

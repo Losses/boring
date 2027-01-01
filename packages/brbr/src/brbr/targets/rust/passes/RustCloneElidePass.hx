@@ -1435,10 +1435,21 @@ class RustCloneElidePass {
 		};
 	}
 
+	static function isStaticStrType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(false, lt, TTyScalar(TSString))) if (lt == "'static" || lt == "static"): true;
+			case TTyExt(RTRef(false, lt, TTyNamed(_, "str", []))) if (lt == "'static" || lt == "static"): true;
+			case TTyNullable(inner): isStaticStrType(inner);
+			case TTyNamed(_, "Option", [inner]): isStaticStrType(inner);
+			case _: false;
+		};
+	}
+
 	static function isOwnedValueCopyType(ty:Null<TType<RustTyExt>>, copySet:Map<String, Bool>):Bool {
 		if (ty == null) return false;
 		return switch (ty) {
-			case TTyExt(RTRef(_, _, _)): false;
+			case TTyExt(RTRef(_, _, _)): isStaticStrType(ty);
 			case _: isCopyType(ty, copySet);
 		};
 	}

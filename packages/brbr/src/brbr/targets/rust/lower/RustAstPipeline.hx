@@ -29,6 +29,7 @@ import brbr.targets.rust.passes.RustImmutableRcPass;
 import brbr.targets.rust.passes.RustMutInferPass;
 import brbr.targets.rust.passes.RustNullableParamPass;
 import brbr.targets.rust.passes.RustPassState;
+import brbr.targets.rust.passes.RustRcStrPass;
 import brbr.targets.rust.passes.RustRecClosurePass;
 import brbr.targets.rust.passes.RustSharedCapturePass;
 import brbr.targets.rust.passes.RustSharedCellPass;
@@ -174,6 +175,7 @@ class RustAstPipeline {
 		p = RustSharedCellPass.run(p, st);
 		p = RustStaticStrPass.run(p, st);
 		p = RustImmutableRcPass.run(p, st);
+		p = RustRcStrPass.run(p, st);
 		p = RustSharedCapturePass.run(p, st);
 		p = RustSharedLocalPass.run(p, st);
 		p = RustBorrowRewritePass.run(p, st);

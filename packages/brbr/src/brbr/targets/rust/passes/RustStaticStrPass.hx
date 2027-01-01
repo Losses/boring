@@ -533,7 +533,7 @@ class RustStaticStrPass {
 		if (unwrapStrLit(e) != null) return true;
 		return switch (e.kind) {
 			case EIdent(id) if (staticLocals != null && staticLocals.exists(id)): true;
-			case EExt(REClone(inner)): isStaticPlainStrExpr(inner, staticLocals);
+			case EExt(REClone(inner)) | ECall(TCTMethod(inner, "clone"), []): isStaticPlainStrExpr(inner, staticLocals);
 			case EExt(REIfExpr(_, t, el)): isStaticPlainStrExpr(t, staticLocals) && isStaticPlainStrExpr(el, staticLocals);
 			case EExt(REMatchArm(_, arms)):
 				var ok = arms.length > 0;
@@ -565,7 +565,7 @@ class RustStaticStrPass {
 			case EExt(REPathCall(["Option", "None"], [])) | EExt(REPathCall(["None"], [])): true;
 			case ECall(TCTFreeFunc("Some", _), [a]): isStaticPlainStrExpr(a, staticLocals);
 			case EExt(REPathCall(["Some"], [a])) | EExt(REPathCall(["Option", "Some"], [a])): isStaticPlainStrExpr(a, staticLocals);
-			case EExt(REClone(inner)): isStaticOptStrExpr(inner, staticLocals);
+			case EExt(REClone(inner)) | ECall(TCTMethod(inner, "clone"), []): isStaticOptStrExpr(inner, staticLocals);
 			case EExt(REIfExpr(_, t, el)): isStaticOptStrExpr(t, staticLocals) && isStaticOptStrExpr(el, staticLocals);
 			case EExt(REMatchArm(_, arms)):
 				var ok = arms.length > 0;
@@ -596,22 +596,40 @@ class RustStaticStrPass {
 	):Void {
 		switch (decl) {
 			case DClass(sdecl):
-				if (sdecl.ctor != null && sdecl.ctor.body != null) checkStmtsForFieldDisqual(sdecl.ctor.body, sdecl.name, true, toRemove);
-				for (m in sdecl.methods) if (m.body != null) checkStmtsForFieldDisqual(m.body, sdecl.name, false, toRemove);
-				for (m in sdecl.staticMethods) if (m.body != null) checkStmtsForFieldDisqual(m.body, sdecl.name, false, toRemove);
-				for (f in sdecl.statics) if (f.init != null) checkExprForFieldDisqual(f.init, sdecl.name, false, true, toRemove);
+				if (sdecl.ctor != null && sdecl.ctor.body != null) {
+					var ls = analyzeLocalStaticStrs(sdecl.ctor.body, sdecl.ctor.params);
+					checkStmtsForFieldDisqual(sdecl.ctor.body, sdecl.name, true, toRemove, ls);
+				}
+				for (m in sdecl.methods) if (m.body != null) {
+					var ls = analyzeLocalStaticStrs(m.body, m.params);
+					checkStmtsForFieldDisqual(m.body, sdecl.name, false, toRemove, ls);
+				}
+				for (m in sdecl.staticMethods) if (m.body != null) {
+					var ls = analyzeLocalStaticStrs(m.body, m.params);
+					checkStmtsForFieldDisqual(m.body, sdecl.name, false, toRemove, ls);
+				}
+				for (f in sdecl.statics) if (f.init != null) checkExprForFieldDisqual(f.init, sdecl.name, false, true, toRemove, null);
 			case DFunc(fn):
-				if (fn.body != null) checkStmtsForFieldDisqual(fn.body, "", false, toRemove);
+				if (fn.body != null) {
+					var ls = analyzeLocalStaticStrs(fn.body, fn.params);
+					checkStmtsForFieldDisqual(fn.body, "", false, toRemove, ls);
+				}
 			case DExt(RDAttr(_, inner)):
 				checkDeclForFieldDisqual(inner, toRemove);
 			case DExt(RDImplBlock(tName, _, methods, _)):
-				for (m in methods) if (m.body != null) checkStmtsForFieldDisqual(m.body, tName, false, toRemove);
+				for (m in methods) if (m.body != null) {
+					var ls = analyzeLocalStaticStrs(m.body, m.params);
+					checkStmtsForFieldDisqual(m.body, tName, false, toRemove, ls);
+				}
 			case DExt(RDTraitImpl(_, tName, _, methods)):
-				for (m in methods) if (m.body != null) checkStmtsForFieldDisqual(m.body, tName, false, toRemove);
+				for (m in methods) if (m.body != null) {
+					var ls = analyzeLocalStaticStrs(m.body, m.params);
+					checkStmtsForFieldDisqual(m.body, tName, false, toRemove, ls);
+				}
 			case DExt(RDConstDecl(_, _, val, _)):
-				checkExprForFieldDisqual(val, "", false, true, toRemove);
+				checkExprForFieldDisqual(val, "", false, true, toRemove, null);
 			case DExt(RDStaticLazyLock(_, _, init, _, _)):
-				checkExprForFieldDisqual(init, "", false, true, toRemove);
+				checkExprForFieldDisqual(init, "", false, true, toRemove, null);
 			case _:
 		}
 	}
@@ -620,19 +638,20 @@ class RustStaticStrPass {
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		curStruct:String,
 		inCtor:Bool,
-		toRemove:Map<StaticFieldKey, Bool>
+		toRemove:Map<StaticFieldKey, Bool>,
+		?localStaticStrs:Map<String, Bool>
 	):Void {
 		for (st in stmts) {
 			switch (st) {
 				case SLocal(_, ty, _, init, _):
 					if (init != null) {
 						var sinkOwned = isPlainStringTy(ty) || isOptStringTy(ty) || !isAnyStrRefOrStatic(ty) && !isOptStrRefOrStatic(ty);
-						checkExprForFieldDisqual(init, curStruct, inCtor, sinkOwned, toRemove);
+						checkExprForFieldDisqual(init, curStruct, inCtor, sinkOwned, toRemove, localStaticStrs);
 					}
 				case SExpr(e, _):
-					checkExprForFieldDisqual(e, curStruct, inCtor, false, toRemove);
+					checkExprForFieldDisqual(e, curStruct, inCtor, false, toRemove, localStaticStrs);
 				case SReturn(e, _):
-					if (e != null) checkExprForFieldDisqual(e, curStruct, inCtor, true, toRemove);
+					if (e != null) checkExprForFieldDisqual(e, curStruct, inCtor, true, toRemove, localStaticStrs);
 				case SAssign(t, _, v, _) | SExt(RSMutAssign(t, v)):
 					switch (t.kind) {
 						case EField(recv, fName):
@@ -643,31 +662,31 @@ class RustStaticStrPass {
 							}
 						case _:
 					}
-					checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove);
-					checkExprForFieldDisqual(v, curStruct, inCtor, true, toRemove);
+					checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkExprForFieldDisqual(v, curStruct, inCtor, true, toRemove, localStaticStrs);
 				case SIf(c, tb, eb, _):
-					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
-					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
-					if (eb != null) checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove);
+					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove, localStaticStrs);
+					if (eb != null) checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove, localStaticStrs);
 				case SWhile(c, b, _):
-					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 				case SDoWhile(b, c, _):
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
-					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
+					checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove, localStaticStrs);
 				case STryCatch(tb, _, _, cb, fb, _):
-					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
-					checkStmtsForFieldDisqual(cb, curStruct, inCtor, toRemove);
-					if (fb != null) checkStmtsForFieldDisqual(fb, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(cb, curStruct, inCtor, toRemove, localStaticStrs);
+					if (fb != null) checkStmtsForFieldDisqual(fb, curStruct, inCtor, toRemove, localStaticStrs);
 				case SForIter(_, it, b, _):
-					checkExprForFieldDisqual(it, curStruct, inCtor, false, toRemove);
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					checkExprForFieldDisqual(it, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 				case SForRange(_, start, end, _, b, _):
-					checkExprForFieldDisqual(start, curStruct, inCtor, false, toRemove);
-					checkExprForFieldDisqual(end, curStruct, inCtor, false, toRemove);
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					checkExprForFieldDisqual(start, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkExprForFieldDisqual(end, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 				case SBlock(b, _):
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 				case SSwitch(subj, arms, defArm, _):
 					var subjBinds = false;
 					for (a in arms) {
@@ -676,36 +695,41 @@ class RustStaticStrPass {
 							break;
 						}
 					}
-					checkExprForFieldDisqual(subj, curStruct, inCtor, subjBinds, toRemove);
+					checkExprForFieldDisqual(subj, curStruct, inCtor, subjBinds, toRemove, localStaticStrs);
 					for (a in arms) {
-						if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove);
-						checkStmtsForFieldDisqual(a.body, curStruct, inCtor, toRemove);
+						if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove, localStaticStrs);
+						checkStmtsForFieldDisqual(a.body, curStruct, inCtor, toRemove, localStaticStrs);
 					}
-					if (defArm != null) checkStmtsForFieldDisqual(defArm, curStruct, inCtor, toRemove);
+					if (defArm != null) checkStmtsForFieldDisqual(defArm, curStruct, inCtor, toRemove, localStaticStrs);
 				case SExt(RSLetElse(pat, init, eb)):
-					checkExprForFieldDisqual(init, curStruct, inCtor, patternHasBinding(pat), toRemove);
-					checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove);
+					checkExprForFieldDisqual(init, curStruct, inCtor, patternHasBinding(pat), toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(eb, curStruct, inCtor, toRemove, localStaticStrs);
 				case SExt(RSMatchArmBlock(_, g, b)):
-					if (g != null) checkExprForFieldDisqual(g, curStruct, inCtor, false, toRemove);
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					if (g != null) checkExprForFieldDisqual(g, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 				case SExt(RSLoop(b)) | SExt(RSRecFn(_, _, _, b)):
-					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 				case SExt(RSExprTail(e)):
-					checkExprForFieldDisqual(e, curStruct, inCtor, true, toRemove);
+					checkExprForFieldDisqual(e, curStruct, inCtor, true, toRemove, localStaticStrs);
 				case SExt(RSThrowPanic(v)):
-					checkExprForFieldDisqual(v, curStruct, inCtor, true, toRemove);
+					checkExprForFieldDisqual(v, curStruct, inCtor, true, toRemove, localStaticStrs);
 				case SExt(RSTryCatchPanic(tb, _, _, cb)):
-					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
-					checkStmtsForFieldDisqual(cb, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove, localStaticStrs);
+					checkStmtsForFieldDisqual(cb, curStruct, inCtor, toRemove, localStaticStrs);
 				case SExt(RSTryCatchMultiPanic(tb, cs)):
-					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove);
-					for (c in cs) checkStmtsForFieldDisqual(c.body, curStruct, inCtor, toRemove);
+					checkStmtsForFieldDisqual(tb, curStruct, inCtor, toRemove, localStaticStrs);
+					for (c in cs) checkStmtsForFieldDisqual(c.body, curStruct, inCtor, toRemove, localStaticStrs);
 				case _:
 			}
 		}
 	}
 
-	function checkCtorArgs(sName:String, args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, toRemove:Map<StaticFieldKey, Bool>):Array<Bool> {
+	function checkCtorArgs(
+		sName:String,
+		args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+		toRemove:Map<StaticFieldKey, Bool>,
+		?localStaticStrs:Map<String, Bool>
+	):Array<Bool> {
 		var argConsumedByStatic:Array<Bool> = [for (_ in 0...args.length) false];
 		var sdecl = allStructs.get(sName);
 		if (sdecl == null || sdecl.ctor == null) return argConsumedByStatic;
@@ -718,7 +742,7 @@ class RustStaticStrPass {
 				continue;
 			}
 			var a = args[info.ctorParamIdx];
-			var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(a) : isStaticOptStrExpr(a);
+			var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(a, localStaticStrs) : isStaticOptStrExpr(a, localStaticStrs);
 			if (!ok) {
 				toRemove.set(key, true);
 			} else {
@@ -733,7 +757,8 @@ class RustStaticStrPass {
 		curStruct:String,
 		inCtor:Bool,
 		inOwnedSink:Bool,
-		toRemove:Map<StaticFieldKey, Bool>
+		toRemove:Map<StaticFieldKey, Bool>,
+		?localStaticStrs:Map<String, Bool>
 	):Void {
 		// If a promoted field is read directly inside an owned non-static sink, disqualify it.
 		if (inOwnedSink) {
@@ -755,20 +780,20 @@ class RustStaticStrPass {
 							if (sfMut != null) toRemove.set(fieldKey(sfMut.structName, sfMut.fieldName), true);
 						}
 						var recvSafe = readOnlyStrMethods.exists(mName) || mName == "clone" || mName == "is_some" || mName == "is_none";
-						checkExprForFieldDisqual(r, curStruct, inCtor, !recvSafe, toRemove);
+						checkExprForFieldDisqual(r, curStruct, inCtor, !recvSafe, toRemove, localStaticStrs);
 					case TCTClosure(c):
-						checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
+						checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove, localStaticStrs);
 					case _:
 				}
 				if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
-					var handled = checkCtorArgs(ctorCls, args, toRemove);
+					var handled = checkCtorArgs(ctorCls, args, toRemove, localStaticStrs);
 					for (i in 0...args.length) {
-						if (!handled[i]) checkExprForFieldDisqual(args[i], curStruct, inCtor, true, toRemove);
+						if (!handled[i]) checkExprForFieldDisqual(args[i], curStruct, inCtor, true, toRemove, localStaticStrs);
 					}
 				} else {
 					for (a in args) {
-						checkExprForFieldDisqual(a, curStruct, inCtor, true, toRemove);
+						checkExprForFieldDisqual(a, curStruct, inCtor, true, toRemove, localStaticStrs);
 					}
 				}
 			case EExt(REPathCall(segs, args)):
@@ -778,13 +803,13 @@ class RustStaticStrPass {
 				}
 				if (ctorCls == "Self" && curStruct != "") ctorCls = curStruct;
 				if (ctorCls != null && allStructs.exists(ctorCls)) {
-					var handled = checkCtorArgs(ctorCls, args, toRemove);
+					var handled = checkCtorArgs(ctorCls, args, toRemove, localStaticStrs);
 					for (i in 0...args.length) {
-						if (!handled[i]) checkExprForFieldDisqual(args[i], curStruct, inCtor, true, toRemove);
+						if (!handled[i]) checkExprForFieldDisqual(args[i], curStruct, inCtor, true, toRemove, localStaticStrs);
 					}
 				} else {
 					for (a in args) {
-						checkExprForFieldDisqual(a, curStruct, inCtor, true, toRemove);
+						checkExprForFieldDisqual(a, curStruct, inCtor, true, toRemove, localStaticStrs);
 					}
 				}
 			case EExt(REStructLit(tn, fields, spread)):
@@ -808,45 +833,45 @@ class RustStaticStrPass {
 							// Direct pass-through of tracked ctor param in S::new; allowed.
 							continue;
 						}
-						var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(f.value) : isStaticOptStrExpr(f.value);
+						var ok = info.kind == FSKPlain ? isStaticPlainStrExpr(f.value, localStaticStrs) : isStaticOptStrExpr(f.value, localStaticStrs);
 						if (!ok) toRemove.set(key, true);
 					} else {
-						checkExprForFieldDisqual(f.value, curStruct, inCtor, true, toRemove);
+						checkExprForFieldDisqual(f.value, curStruct, inCtor, true, toRemove, localStaticStrs);
 					}
 				}
-				if (spread != null) checkExprForFieldDisqual(spread, curStruct, inCtor, false, toRemove);
+				if (spread != null) checkExprForFieldDisqual(spread, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EBinary(op, l, r):
 				var isCmp = (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq);
 				if (isCmp) {
 					var lf = isStaticFieldRead(l);
 					var rf = isStaticFieldRead(r);
 					if (lf != null) {
-						var ok = lf.kind == FSKPlain ? isStaticPlainStrExpr(r) : isStaticOptStrExpr(r);
+						var ok = lf.kind == FSKPlain ? isStaticPlainStrExpr(r, localStaticStrs) : isStaticOptStrExpr(r, localStaticStrs);
 						if (!ok) toRemove.set(fieldKey(lf.structName, lf.fieldName), true);
 					}
 					if (rf != null) {
-						var ok = rf.kind == FSKPlain ? isStaticPlainStrExpr(l) : isStaticOptStrExpr(l);
+						var ok = rf.kind == FSKPlain ? isStaticPlainStrExpr(l, localStaticStrs) : isStaticOptStrExpr(l, localStaticStrs);
 						if (!ok) toRemove.set(fieldKey(rf.structName, rf.fieldName), true);
 					}
 				}
-				checkExprForFieldDisqual(l, curStruct, inCtor, !isCmp, toRemove);
-				checkExprForFieldDisqual(r, curStruct, inCtor, !isCmp, toRemove);
+				checkExprForFieldDisqual(l, curStruct, inCtor, !isCmp, toRemove, localStaticStrs);
+				checkExprForFieldDisqual(r, curStruct, inCtor, !isCmp, toRemove, localStaticStrs);
 			case EUnary(_, inner):
-				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EExt(RERef(true, inner)):
 				var sf = isStaticFieldRead(inner);
 				if (sf != null) toRemove.set(fieldKey(sf.structName, sf.fieldName), true);
-				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EExt(RERef(false, inner)):
-				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(inner, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EExt(REClone(inner)):
-				checkExprForFieldDisqual(inner, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(inner, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 			case EExt(REFormatMacro(_, args)):
-				for (a in args) checkExprForFieldDisqual(a, curStruct, inCtor, false, toRemove);
+				for (a in args) checkExprForFieldDisqual(a, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EExt(REIfExpr(c, t, el)):
-				checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
-				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove);
-				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove, localStaticStrs);
+				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
+				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 			case EExt(REMatchArm(subj, arms)):
 				var subjBinds = false;
 				for (a in arms) {
@@ -855,42 +880,42 @@ class RustStaticStrPass {
 						break;
 					}
 				}
-				checkExprForFieldDisqual(subj, curStruct, inCtor, subjBinds, toRemove);
+				checkExprForFieldDisqual(subj, curStruct, inCtor, subjBinds, toRemove, localStaticStrs);
 				for (a in arms) {
-					if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove);
-					checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove);
+					if (a.guard != null) checkExprForFieldDisqual(a.guard, curStruct, inCtor, false, toRemove, localStaticStrs);
+					checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 				}
 			case EExt(REStructEnumMatch(subj, arms)):
-				checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove);
-				for (a in arms) checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(subj, curStruct, inCtor, false, toRemove, localStaticStrs);
+				for (a in arms) checkExprForFieldDisqual(a.value, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 			case EExt(REVecMacro(es) | RESliceLit(es)):
-				for (x in es) checkExprForFieldDisqual(x, curStruct, inCtor, true, toRemove);
+				for (x in es) checkExprForFieldDisqual(x, curStruct, inCtor, true, toRemove, localStaticStrs);
 			case EBlockExpr(stmts, tail):
-				checkStmtsForFieldDisqual(stmts, curStruct, inCtor, toRemove);
-				if (tail != null) checkExprForFieldDisqual(tail, curStruct, inCtor, inOwnedSink, toRemove);
+				checkStmtsForFieldDisqual(stmts, curStruct, inCtor, toRemove, localStaticStrs);
+				if (tail != null) checkExprForFieldDisqual(tail, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 			case ETupleLit(es) | EArrayLit(es):
-				for (x in es) checkExprForFieldDisqual(x, curStruct, inCtor, true, toRemove);
+				for (x in es) checkExprForFieldDisqual(x, curStruct, inCtor, true, toRemove, localStaticStrs);
 			case EIndex(t, idx):
-				checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove);
-				checkExprForFieldDisqual(idx, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove, localStaticStrs);
+				checkExprForFieldDisqual(idx, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EField(t, _):
-				checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(t, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EExt(REDeref(inner) | RETryOp(inner) | RERcRefCellNew(inner) | REBoxNew(inner) | REStaticMutexSet(_, inner)):
-				checkExprForFieldDisqual(inner, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(inner, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 			case EExt(REBorrowCall(r, _)):
-				checkExprForFieldDisqual(r, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(r, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case EExt(REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)) | ELambda(_, _, TLBBlock(b)):
-				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 			case ELambda(_, _, TLBExpr(bodyExpr)):
-				checkExprForFieldDisqual(bodyExpr, curStruct, inCtor, false, toRemove);
+				checkExprForFieldDisqual(bodyExpr, curStruct, inCtor, false, toRemove, localStaticStrs);
 			case ECond(c, t, el):
-				checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove);
-				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove);
-				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove);
+				checkExprForFieldDisqual(c, curStruct, inCtor, false, toRemove, localStaticStrs);
+				checkExprForFieldDisqual(t, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
+				checkExprForFieldDisqual(el, curStruct, inCtor, inOwnedSink, toRemove, localStaticStrs);
 			case ERecordLit(_, fields):
-				for (f in fields) checkExprForFieldDisqual(f.value, curStruct, inCtor, true, toRemove);
+				for (f in fields) checkExprForFieldDisqual(f.value, curStruct, inCtor, true, toRemove, localStaticStrs);
 			case EExt(REUnsafe(b) | REBlockUnit(b)):
-				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove);
+				checkStmtsForFieldDisqual(b, curStruct, inCtor, toRemove, localStaticStrs);
 			case _:
 		}
 	}
@@ -1065,6 +1090,53 @@ class RustStaticStrPass {
 		};
 	}
 
+	function analyzeLocalStaticStrs(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		params:Array<TParam<RustTyExt>>
+	):Map<String, Bool> {
+		var localStrCands = new Map<String, Bool>();
+		var localVecCands = new Map<String, Bool>();
+		var seenAny = new Map<String, Int>();
+		collectLocalCandidates(body, params, localStrCands, localVecCands, seenAny);
+		var vecRefAliases = new Map<String, String>();
+		collectVecRefAliases(body, seenAny, localVecCands, vecRefAliases);
+		runLocalDisqualFixedPoint(body, localStrCands, localVecCands, vecRefAliases);
+		return localStrCands;
+	}
+
+	function runLocalDisqualFixedPoint(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		localStrCands:Map<String, Bool>,
+		localVecCands:Map<String, Bool>,
+		vecRefAliases:Map<String, String>
+	):Void {
+		if (!localStrCands.keys().hasNext() && !localVecCands.keys().hasNext()) return;
+		var maxIters = 0;
+		for (_ in localStrCands.keys()) maxIters++;
+		for (_ in localVecCands.keys()) maxIters++;
+		for (_ in vecRefAliases.keys()) maxIters++;
+		var iter = 0;
+		while (iter <= maxIters) {
+			var before = 0;
+			for (_ in localStrCands.keys()) before++;
+			for (_ in localVecCands.keys()) before++;
+			for (_ in vecRefAliases.keys()) before++;
+			disqualifyLocalsInStmts(body, localStrCands, localVecCands, vecRefAliases);
+			var deadAliases:Array<String> = [];
+			for (a in vecRefAliases.keys()) {
+				var tgt = vecRefAliases.get(a);
+				if (tgt == null || !localVecCands.exists(tgt)) deadAliases.push(a);
+			}
+			for (a in deadAliases) vecRefAliases.remove(a);
+			var after = 0;
+			for (_ in localStrCands.keys()) after++;
+			for (_ in localVecCands.keys()) after++;
+			for (_ in vecRefAliases.keys()) after++;
+			if (after == before || after == 0) break;
+			iter++;
+		}
+	}
+
 	function rewriteFuncBody(
 		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		params:Array<TParam<RustTyExt>>,
@@ -1079,32 +1151,7 @@ class RustStaticStrPass {
 		var vecRefAliases = new Map<String, String>();
 		collectVecRefAliases(body, seenAny, localVecCands, vecRefAliases);
 		// Disqualify locals that receive dynamic values or escape to owned String/Vec<String> sinks.
-		if (localStrCands.keys().hasNext() || localVecCands.keys().hasNext()) {
-			var maxIters = 0;
-			for (_ in localStrCands.keys()) maxIters++;
-			for (_ in localVecCands.keys()) maxIters++;
-			for (_ in vecRefAliases.keys()) maxIters++;
-			var iter = 0;
-			while (iter <= maxIters) {
-				var before = 0;
-				for (_ in localStrCands.keys()) before++;
-				for (_ in localVecCands.keys()) before++;
-				for (_ in vecRefAliases.keys()) before++;
-				disqualifyLocalsInStmts(body, localStrCands, localVecCands, vecRefAliases);
-				var deadAliases:Array<String> = [];
-				for (a in vecRefAliases.keys()) {
-					var tgt = vecRefAliases.get(a);
-					if (tgt == null || !localVecCands.exists(tgt)) deadAliases.push(a);
-				}
-				for (a in deadAliases) vecRefAliases.remove(a);
-				var after = 0;
-				for (_ in localStrCands.keys()) after++;
-				for (_ in localVecCands.keys()) after++;
-				for (_ in vecRefAliases.keys()) after++;
-				if (after == before || after == 0) break;
-				iter++;
-			}
-		}
+		runLocalDisqualFixedPoint(body, localStrCands, localVecCands, vecRefAliases);
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		for (st in body) {
 			out.push(rewriteStmt(st, localStrCands, localVecCands, vecRefAliases, curStruct, inCtor));
@@ -1679,13 +1726,14 @@ class RustStaticStrPass {
 				{kind: ELit(TLString("")), ty: staticStrType(), span: e.span};
 			case ELit(TLString(_)):
 				{kind: e.kind, ty: staticStrType(), span: e.span};
-			case EExt(REClone(inner)):
+			case EExt(REClone(inner)) | ECall(TCTMethod(inner, "clone"), []):
 				var u = stripToStr(inner, strCands);
 				switch (u.kind) {
-					case EIdent(id) if (strCands.exists(id)): u;
+					case EIdent(id) if (strCands.exists(id)):
+						{kind: u.kind, ty: staticStrType(), span: u.span};
 					case EField(recv, fName):
 						var sName = structNameOfType(recv.ty);
-						if (sName != null && activeFields.exists(fieldKey(sName, fName))) u else {kind: EExt(REClone(u)), ty: e.ty, span: e.span};
+						if (sName != null && activeFields.exists(fieldKey(sName, fName))) {kind: u.kind, ty: staticStrType(), span: u.span} else {kind: e.kind, ty: e.ty, span: e.span};
 					case _: u;
 				}
 			case EExt(REIfExpr(c, t, el)):
@@ -1708,12 +1756,12 @@ class RustStaticStrPass {
 				{kind: EExt(REPathCall(["Some"], [stripToStr(a, strCands)])), ty: staticOptStrType(), span: e.span};
 			case EExt(REPathCall(["Option", "Some"], [a])):
 				{kind: EExt(REPathCall(["Option", "Some"], [stripToStr(a, strCands)])), ty: staticOptStrType(), span: e.span};
-			case EExt(REClone(inner)):
+			case EExt(REClone(inner)) | ECall(TCTMethod(inner, "clone"), []):
 				var u = stripToOptStr(inner, strCands);
 				switch (u.kind) {
 					case EField(recv, fName):
 						var sName = structNameOfType(recv.ty);
-						if (sName != null && activeFields.exists(fieldKey(sName, fName))) u else {kind: EExt(REClone(u)), ty: e.ty, span: e.span};
+						if (sName != null && activeFields.exists(fieldKey(sName, fName))) {kind: u.kind, ty: staticOptStrType(), span: u.span} else {kind: e.kind, ty: e.ty, span: e.span};
 					case _: u;
 				}
 			case EExt(REIfExpr(c, t, el)):
@@ -1864,6 +1912,14 @@ class RustStaticStrPass {
 						var isLocalStr = switch (r.kind) { case EIdent(id): strCands.exists(id); case _: false; };
 						if ((sf != null && sf.kind == FSKPlain) || isLocalStr) {
 							return rewriteExpr(r, strCands, vecCands, curStruct, inCtor);
+						}
+					case TCTMethod(r, "clone") if (args.length == 0):
+						var sf = isStaticFieldRead(r);
+						var isLocalStr = switch (r.kind) { case EIdent(id): strCands.exists(id); case _: false; };
+						if (sf != null || isLocalStr) {
+							var rw = rewriteExpr(r, strCands, vecCands, curStruct, inCtor);
+							var ty = sf != null ? (sf.kind == FSKPlain ? staticStrType() : staticOptStrType()) : staticStrType();
+							return {kind: rw.kind, ty: ty, span: e.span};
 						}
 					case TCTMethod(r, "push") if (args.length == 1 && (switch (r.kind) { case EIdent(id): vecCands.exists(id); case _: false; })):
 						return {kind: ECall(TCTMethod(r, "push"), [stripToStr(args[0], strCands)]), ty: e.ty, span: e.span};

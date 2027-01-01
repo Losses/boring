@@ -3895,5 +3895,78 @@ class RustBackendTests {
 		assert(contains(nestedCaptureOutSrc, "vec![*count.borrow() + 1]") || contains(nestedCaptureOutSrc, "vec![i32::wrapping_add(*count.borrow(), 1)]"), "SharedCaptureNested rewrites count inside nested REVecMacro/EBinary: " + nestedCaptureOutSrc);
 		assert(contains(nestedCaptureOutSrc, "if true { *count.borrow() } else { 1 }"), "SharedCaptureNested rewrites count inside nested REIfExpr: " + nestedCaptureOutSrc);
 
+		// RustStaticStrPass strips redundant .clone() method calls on promoted &'static str fields
+		var staticCloneStrTy = CoreAst.stringType();
+		var staticCloneItemTy = TTyNamed("", "StaticCloneItem", []);
+		var staticCloneStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.StaticCloneItem",
+			name: "StaticCloneItem",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: true,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [{name: "tag", label: null, ty: staticCloneStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+				retType: staticCloneItemTy,
+				body: [
+					SReturn(CoreAst.mkExpr(EExt(REStructLit("StaticCloneItem", [{name: "tag", value: CoreAst.mkExpr(EIdent("tag"), staticCloneStrTy, null)}], null)), staticCloneItemTy, null), null)
+				],
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			},
+			fields: [{name: "tag", ty: staticCloneStrTy, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null}],
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var staticCloneItemIdent = CoreAst.mkExpr(EIdent("item"), staticCloneItemTy, null);
+		var staticCloneTagRead = CoreAst.mkExpr(EField(staticCloneItemIdent, "tag"), staticCloneStrTy, null);
+		var staticCloneTagCall = CoreAst.mkExpr(ECall(TCTMethod(staticCloneTagRead, "clone"), []), staticCloneStrTy, null);
+		var staticCloneFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "copy_item",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: staticCloneItemTy,
+			body: [
+				SLocal("item", staticCloneItemTy, TMLet, CoreAst.mkExpr(ECall(TCTStaticMethod("StaticCloneItem", "new"), [CoreAst.mkExpr(ELit(TLString("alpha")), staticCloneStrTy, null)]), staticCloneItemTy, null), null),
+				SReturn(CoreAst.mkExpr(ECall(TCTStaticMethod("StaticCloneItem", "new"), [staticCloneTagCall]), staticCloneItemTy, null), null)
+			],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var staticCloneProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.StaticClone",
+				outputPath: "src/demo/static_clone.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DClass(staticCloneStruct), DFunc(staticCloneFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var staticCloneOutProg = brbr.targets.rust.passes.RustStaticStrPass.run(staticCloneProg);
+		var staticCloneOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), staticCloneOutProg.files[0]);
+		assert(contains(staticCloneOutSrc, "pub tag: &'static str"), "StaticClone promotes tag field to &'static str: " + staticCloneOutSrc);
+		assert(!contains(staticCloneOutSrc, "item.tag.clone()"), "StaticClone strips redundant .clone() on &'static str field: " + staticCloneOutSrc);
+
 	}
 }
