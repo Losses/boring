@@ -80,14 +80,14 @@ class RustNullableParamPass {
 	static function receiverTypeName(recv:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		if (recv.ty == null) return null;
 		return switch (recv.ty) {
-			case TTyNamed(_, n, _): n;
+			case TTyNamed(full, n, _): full != "" ? full : n;
 			case TTyExt(RTRef(_, _, inner)):
 				switch (inner) {
-					case TTyNamed(_, n, _): n;
-					case TTyExt(RTRcRefCell(TTyNamed(_, n, _))): n;
+					case TTyNamed(full, n, _): full != "" ? full : n;
+					case TTyExt(RTRcRefCell(TTyNamed(full, n, _))): full != "" ? full : n;
 					case _: null;
 				}
-			case TTyExt(RTRcRefCell(TTyNamed(_, n, _))): n;
+			case TTyExt(RTRcRefCell(TTyNamed(full, n, _))): full != "" ? full : n;
 			case _: null;
 		};
 	}
@@ -305,11 +305,12 @@ class RustNullableParamPass {
 	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (d) {
 			case DClass(sdecl):
-				var ctor = sdecl.ctor == null ? null : promoteFunc(sdecl.ctor, sdecl.name + "::new", staticNullArgs);
+				var clsKey = (sdecl.fullName != null && sdecl.fullName != "") ? sdecl.fullName : sdecl.name;
+				var ctor = sdecl.ctor == null ? null : promoteFunc(sdecl.ctor, clsKey + "::new", staticNullArgs);
 				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
-				for (m in sdecl.methods) methods.push(promoteFunc(m, sdecl.name + "." + m.name, methodNullArgs));
+				for (m in sdecl.methods) methods.push(promoteFunc(m, clsKey + "." + m.name, methodNullArgs));
 				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
-				for (m in sdecl.staticMethods) staticMethods.push(promoteFunc(m, sdecl.name + "::" + m.name, staticNullArgs));
+				for (m in sdecl.staticMethods) staticMethods.push(promoteFunc(m, clsKey + "::" + m.name, staticNullArgs));
 				DClass({
 					fullName: sdecl.fullName,
 					name: sdecl.name,
@@ -337,14 +338,8 @@ class RustNullableParamPass {
 					rm.push(promoteFunc(m, key, map));
 				}
 				DExt(RDImplBlock(typeName, typeParams, rm, consts));
-			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)):
-				var rm:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
-				for (m in methods) {
-					var key = m.isStatic ? (typeName + "::" + m.name) : (typeName + "." + m.name);
-					var map = m.isStatic ? staticNullArgs : methodNullArgs;
-					rm.push(promoteFunc(m, key, map));
-				}
-				DExt(RDTraitImpl(traitName, typeName, typeParams, rm));
+			case DExt(RDTraitImpl(_, _, _, _)):
+				d;
 			case _:
 				d;
 		};

@@ -108,7 +108,12 @@ class TsPrinterExpr {
 			} else if (ch == "\t") {
 				out = out + "\\t";
 			} else {
-				out = out + ch;
+				var code = value.charCodeAt(i);
+				if (code != null && (code < 32 || code == 0x2028 || code == 0x2029)) {
+					out = out + "\\u" + StringTools.hex(code, 4).toLowerCase();
+				} else {
+					out = out + ch;
+				}
 			}
 			i = i + 1;
 		}
@@ -161,7 +166,7 @@ class TsPrinterExpr {
 				var pop = PrecedenceTable.binOpToPrecOp(op);
 				var parent = PrecedenceTable.lookup(TTTypeScript, pop);
 				var isBigIntExpr = (e:TExpr<TsStmtExt, TsExprExt, TsTyExt>) -> e.ty != null && switch (e.ty) {
-					case TTyScalar(TSInt64): true;
+					case TTyScalar(TSInt64 | TSUInt64): true;
 					case _: false;
 				};
 				var coerceBigIntLit = (e:TExpr<TsStmtExt, TsExprExt, TsTyExt>) -> switch (e.kind) {

@@ -2673,16 +2673,69 @@ class RustSharedCellPass {
 			case SExt(RSMutAssign(t, v)):
 				exprRootIdent(t) == name || (switch (v.kind) { case EIdent(n): n == name; case _: false; });
 			case SLocal(_, _, _, init, _):
-				init != null && (switch (init.kind) { case EIdent(n): n == name; case _: false; });
-			case SIf(_, tb, eb, _):
+				init != null && ((switch (init.kind) { case EIdent(n): n == name; case _: false; }) || exprMutatesOrMutBorrowsIdent(init, name));
+			case SExpr(e, _) | SThrow(e, _):
+				exprMutatesOrMutBorrowsIdent(e, name);
+			case SReturn(e, _):
+				e != null && ((switch (e.kind) { case EIdent(n): n == name; case _: false; }) || exprMutatesOrMutBorrowsIdent(e, name));
+			case SIf(c, tb, eb, _):
+				if (exprMutatesOrMutBorrowsIdent(c, name)) return true;
 				for (x in tb) if (stmtMutatesOrMovesIdent(x, name)) return true;
 				if (eb != null) for (x in eb) if (stmtMutatesOrMovesIdent(x, name)) return true;
 				false;
-			case SSwitch(_, arms, def, _):
-				for (a in arms) for (x in a.body) if (stmtMutatesOrMovesIdent(x, name)) return true;
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
+				if (exprMutatesOrMutBorrowsIdent(c, name)) return true;
+				for (x in b) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SForIter(_, it, b, _):
+				if (exprMutatesOrMutBorrowsIdent(it, name)) return true;
+				for (x in b) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SForRange(_, st, en, _, b, _):
+				if (exprMutatesOrMutBorrowsIdent(st, name) || exprMutatesOrMutBorrowsIdent(en, name)) return true;
+				for (x in b) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (x in tb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				for (x in cb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				if (fb != null) for (x in fb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SBlock(b, _):
+				for (x in b) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SSwitch(subj, arms, def, _):
+				if (exprMutatesOrMutBorrowsIdent(subj, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMutatesOrMutBorrowsIdent(a.guard, name)) return true;
+					for (x in a.body) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				}
 				if (def != null) for (x in def) if (stmtMutatesOrMovesIdent(x, name)) return true;
 				false;
-			case _: false;
+			case SExt(RSLetElse(_, init, eb)):
+				if (exprMutatesOrMutBorrowsIdent(init, name)) return true;
+				for (x in eb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SExt(RSMatchArmBlock(_, g, b)):
+				if (g != null && exprMutatesOrMutBorrowsIdent(g, name)) return true;
+				for (x in b) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SExt(RSLoop(b)):
+				for (x in b) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
+				exprMutatesOrMutBorrowsIdent(e, name);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)):
+				for (x in tb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				for (x in cb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				for (x in tb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				for (c in cs) for (x in c.body) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, rb)):
+				for (x in rb) if (stmtMutatesOrMovesIdent(x, name)) return true;
+				false;
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -3042,8 +3095,28 @@ class RustSharedCellPass {
 			case SWhile(c, b, _) | SDoWhile(b, c, _): exprMentionsPlaceKey(c, key) || stmtsMentionPlaceKey(b, key);
 			case SForRange(_, st, en, _, b, _): exprMentionsPlaceKey(st, key) || exprMentionsPlaceKey(en, key) || stmtsMentionPlaceKey(b, key);
 			case SForIter(_, it, b, _): exprMentionsPlaceKey(it, key) || stmtsMentionPlaceKey(b, key);
+			case SSwitch(subj, arms, def, _):
+				if (exprMentionsPlaceKey(subj, key)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMentionsPlaceKey(a.guard, key)) return true;
+					if (stmtsMentionPlaceKey(a.body, key)) return true;
+				}
+				def != null && stmtsMentionPlaceKey(def, key);
+			case STryCatch(tb, _, _, cb, fb, _):
+				stmtsMentionPlaceKey(tb, key) || stmtsMentionPlaceKey(cb, key) || (fb != null && stmtsMentionPlaceKey(fb, key));
 			case SBlock(b, _): stmtsMentionPlaceKey(b, key);
-			case _: false;
+			case SExt(RSLetElse(_, init, eb)): exprMentionsPlaceKey(init, key) || stmtsMentionPlaceKey(eb, key);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprMentionsPlaceKey(g, key)) || stmtsMentionPlaceKey(b, key);
+			case SExt(RSMutAssign(t, v)): exprMentionsPlaceKey(t, key) || exprMentionsPlaceKey(v, key);
+			case SExt(RSLoop(b)): stmtsMentionPlaceKey(b, key);
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): exprMentionsPlaceKey(e, key);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)): stmtsMentionPlaceKey(tb, key) || stmtsMentionPlaceKey(cb, key);
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				if (stmtsMentionPlaceKey(tb, key)) return true;
+				for (c in cs) if (stmtsMentionPlaceKey(c.body, key)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, rb)): stmtsMentionPlaceKey(rb, key);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -3056,24 +3129,60 @@ class RustSharedCellPass {
 		var ek = exprPlaceKey(e);
 		if (ek == key) return true;
 		return switch (e.kind) {
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
 			case EField(r, _): exprMentionsPlaceKey(r, key);
 			case EIndex(r, idx): exprMentionsPlaceKey(r, key) || exprMentionsPlaceKey(idx, key);
 			case ECall(t, args):
 				var hit = switch (t) {
 					case TCTMethod(r, _): exprMentionsPlaceKey(r, key);
 					case TCTClosure(c): exprMentionsPlaceKey(c, key);
-					case _: false;
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): false;
 				};
 				if (hit) return true;
 				for (a in args) if (exprMentionsPlaceKey(a, key)) return true;
 				false;
 			case EBinary(_, l, r): exprMentionsPlaceKey(l, key) || exprMentionsPlaceKey(r, key);
 			case EUnary(_, x) | ECast(x, _, _): exprMentionsPlaceKey(x, key);
+			case EArrayLit(els) | ETupleLit(els):
+				for (el in els) if (exprMentionsPlaceKey(el, key)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprMentionsPlaceKey(f.value, key)) return true;
+				false;
 			case ECond(c, t, f): exprMentionsPlaceKey(c, key) || exprMentionsPlaceKey(t, key) || exprMentionsPlaceKey(f, key);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprMentionsPlaceKey(be, key);
+					case TLBBlock(bs): stmtsMentionPlaceKey(bs, key);
+				};
 			case EBlockExpr(st, tail): stmtsMentionPlaceKey(st, key) || (tail != null && exprMentionsPlaceKey(tail, key));
-			case EExt(RERef(_, x) | REDeref(x) | REClone(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x)):
-				exprMentionsPlaceKey(x, key);
-			case _: false;
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, x) | REDeref(x) | REClone(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
+						exprMentionsPlaceKey(x, key);
+					case REVecMacro(els) | RESliceLit(els) | REFormatMacro(_, els) | REPathCall(_, els):
+						for (el in els) if (exprMentionsPlaceKey(el, key)) return true;
+						false;
+					case REIfExpr(c, t, f):
+						exprMentionsPlaceKey(c, key) || exprMentionsPlaceKey(t, key) || exprMentionsPlaceKey(f, key);
+					case REMatchArm(subj, arms):
+						if (exprMentionsPlaceKey(subj, key)) return true;
+						for (a in arms) {
+							if (a.guard != null && exprMentionsPlaceKey(a.guard, key)) return true;
+							if (exprMentionsPlaceKey(a.value, key)) return true;
+						}
+						false;
+					case REStructEnumMatch(subj, arms):
+						if (exprMentionsPlaceKey(subj, key)) return true;
+						for (a in arms) if (exprMentionsPlaceKey(a.value, key)) return true;
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprMentionsPlaceKey(f.value, key)) return true;
+						spread != null && exprMentionsPlaceKey(spread, key);
+					case REMoveClosure(_, _, b) | REBorrowClosure(_, _, b) | REUnsafe(b) | REBlockUnit(b):
+						stmtsMentionPlaceKey(b, key);
+					case REStaticMutexGet(_): false;
+				};
 		};
 	}
 
@@ -3178,11 +3287,28 @@ class RustSharedCellPass {
 				exprBorrowMutsCell(st, cellKey) || exprBorrowMutsCell(en, cellKey) || stmtsBorrowMutCell(b, cellKey);
 			case SForIter(_, it, b, _):
 				exprBorrowMutsCell(it, cellKey) || stmtsBorrowMutCell(b, cellKey);
+			case SSwitch(subj, arms, def, _):
+				if (exprBorrowMutsCell(subj, cellKey)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprBorrowMutsCell(a.guard, cellKey)) return true;
+					if (stmtsBorrowMutCell(a.body, cellKey)) return true;
+				}
+				def != null && stmtsBorrowMutCell(def, cellKey);
+			case STryCatch(tb, _, _, cb, fb, _):
+				stmtsBorrowMutCell(tb, cellKey) || stmtsBorrowMutCell(cb, cellKey) || (fb != null && stmtsBorrowMutCell(fb, cellKey));
 			case SBlock(b, _): stmtsBorrowMutCell(b, cellKey);
+			case SExt(RSLetElse(_, init, eb)): exprBorrowMutsCell(init, cellKey) || stmtsBorrowMutCell(eb, cellKey);
+			case SExt(RSMatchArmBlock(_, g, b)): (g != null && exprBorrowMutsCell(g, cellKey)) || stmtsBorrowMutCell(b, cellKey);
 			case SExt(RSMutAssign(t, v)): exprBorrowMutsCell(t, cellKey) || exprBorrowMutsCell(v, cellKey);
 			case SExt(RSLoop(b)): stmtsBorrowMutCell(b, cellKey);
-			case SExt(RSExprTail(e)): exprBorrowMutsCell(e, cellKey);
-			case _: false;
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): exprBorrowMutsCell(e, cellKey);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)): stmtsBorrowMutCell(tb, cellKey) || stmtsBorrowMutCell(cb, cellKey);
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				if (stmtsBorrowMutCell(tb, cellKey)) return true;
+				for (c in cs) if (stmtsBorrowMutCell(c.body, cellKey)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, rb)): stmtsBorrowMutCell(rb, cellKey);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -3193,29 +3319,63 @@ class RustSharedCellPass {
 
 	function exprBorrowMutsCell(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, cellKey:String):Bool {
 		return switch (e.kind) {
-			case EExt(REBorrowCall(recv, true)):
-				exprPlaceKey(recv) == cellKey || exprBorrowMutsCell(recv, cellKey);
-			case EExt(RERef(_, x) | REDeref(x) | REClone(x) | REBorrowCall(x, false) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x) | REStaticMutexSet(_, x)):
-				exprBorrowMutsCell(x, cellKey);
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
+			case EField(r, _): exprBorrowMutsCell(r, cellKey);
+			case EIndex(r, idx): exprBorrowMutsCell(r, cellKey) || exprBorrowMutsCell(idx, cellKey);
+			case EUnary(_, x) | ECast(x, _, _): exprBorrowMutsCell(x, cellKey);
+			case EBinary(_, l, r): exprBorrowMutsCell(l, cellKey) || exprBorrowMutsCell(r, cellKey);
+			case EArrayLit(els) | ETupleLit(els):
+				for (el in els) if (exprBorrowMutsCell(el, cellKey)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprBorrowMutsCell(f.value, cellKey)) return true;
+				false;
+			case ECond(c, t, f):
+				exprBorrowMutsCell(c, cellKey) || exprBorrowMutsCell(t, cellKey) || exprBorrowMutsCell(f, cellKey);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprBorrowMutsCell(be, cellKey);
+					case TLBBlock(bs): stmtsBorrowMutCell(bs, cellKey);
+				};
 			case ECall(t, args):
 				var hit = switch (t) {
 					case TCTMethod(r, _): exprBorrowMutsCell(r, cellKey);
 					case TCTClosure(c): exprBorrowMutsCell(c, cellKey);
-					case _: false;
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): false;
 				};
 				if (hit) return true;
 				for (a in args) if (exprBorrowMutsCell(a, cellKey)) return true;
 				false;
 			case EBlockExpr(st, tail): stmtsBorrowMutCell(st, cellKey) || (tail != null && exprBorrowMutsCell(tail, cellKey));
-			case EExt(REMatchArm(subj, arms)):
-				if (exprBorrowMutsCell(subj, cellKey)) return true;
-				for (a in arms) if (exprBorrowMutsCell(a.value, cellKey)) return true;
-				false;
-			case EExt(REIfExpr(c, t, f)):
-				exprBorrowMutsCell(c, cellKey) || exprBorrowMutsCell(t, cellKey) || exprBorrowMutsCell(f, cellKey);
-			case EExt(REBlockUnit(b) | REUnsafe(b) | REMoveClosure(_, _, b) | REBorrowClosure(_, _, b)):
-				stmtsBorrowMutCell(b, cellKey);
-			case _: false;
+			case EExt(ext):
+				switch (ext) {
+					case REBorrowCall(recv, true):
+						exprPlaceKey(recv) == cellKey || exprBorrowMutsCell(recv, cellKey);
+					case RERef(_, x) | REDeref(x) | REClone(x) | REBorrowCall(x, false) | RERcRefCellNew(x) | REBoxNew(x) | RETryOp(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
+						exprBorrowMutsCell(x, cellKey);
+					case REVecMacro(els) | RESliceLit(els) | REFormatMacro(_, els) | REPathCall(_, els):
+						for (el in els) if (exprBorrowMutsCell(el, cellKey)) return true;
+						false;
+					case REMatchArm(subj, arms):
+						if (exprBorrowMutsCell(subj, cellKey)) return true;
+						for (a in arms) {
+							if (a.guard != null && exprBorrowMutsCell(a.guard, cellKey)) return true;
+							if (exprBorrowMutsCell(a.value, cellKey)) return true;
+						}
+						false;
+					case REStructEnumMatch(subj, arms):
+						if (exprBorrowMutsCell(subj, cellKey)) return true;
+						for (a in arms) if (exprBorrowMutsCell(a.value, cellKey)) return true;
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprBorrowMutsCell(f.value, cellKey)) return true;
+						spread != null && exprBorrowMutsCell(spread, cellKey);
+					case REIfExpr(c, t, f):
+						exprBorrowMutsCell(c, cellKey) || exprBorrowMutsCell(t, cellKey) || exprBorrowMutsCell(f, cellKey);
+					case REBlockUnit(b) | REUnsafe(b) | REMoveClosure(_, _, b) | REBorrowClosure(_, _, b):
+						stmtsBorrowMutCell(b, cellKey);
+					case REStaticMutexGet(_): false;
+				};
 		};
 	}
 
@@ -3577,7 +3737,19 @@ class RustSharedCellPass {
 				(g != null && exprRequiresMutSelf(g, className, siblings, relaxed)) || stmtsRequireMutSelf(b, className, siblings, relaxed);
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)):
 				exprRequiresMutSelf(e, className, siblings, relaxed);
-			case _: false;
+			case SExt(RSTryCatchPanic(tb, _, _, cb)):
+				stmtsRequireMutSelf(tb, className, siblings, relaxed) || stmtsRequireMutSelf(cb, className, siblings, relaxed);
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				if (stmtsRequireMutSelf(tb, className, siblings, relaxed)) return true;
+				for (c in cs) if (stmtsRequireMutSelf(c.body, className, siblings, relaxed)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, rb)):
+				stmtsRequireMutSelf(rb, className, siblings, relaxed);
+			case STryCatch(tb, _, _, cb, fb, _):
+				stmtsRequireMutSelf(tb, className, siblings, relaxed)
+				|| stmtsRequireMutSelf(cb, className, siblings, relaxed)
+				|| (fb != null && stmtsRequireMutSelf(fb, className, siblings, relaxed));
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -3663,7 +3835,21 @@ class RustSharedCellPass {
 					if (exprRequiresMutSelf(a.value, className, siblings, relaxed)) return true;
 				}
 				false;
-			case _: false;
+			case EExt(REVecWithCapacity(inner)):
+				exprRequiresMutSelf(inner, className, siblings, relaxed);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) {
+					if (exprRequiresMutSelf(el, className, siblings, relaxed)) return true;
+				}
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) {
+					if (exprRequiresMutSelf(f.value, className, siblings, relaxed)) return true;
+				}
+				false;
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | EExt(REStaticMutexGet(_)):
+				false;
+			case _: true;
 		};
 	}
 

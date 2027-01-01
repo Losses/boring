@@ -1481,17 +1481,57 @@ class RustAutoClonePass {
 				SExpr(substSelfInExpr(e, target), sp);
 			case SReturn(e, sp):
 				SReturn(e != null ? substSelfInExpr(e, target) : null, sp);
+			case SThrow(e, sp):
+				SThrow(substSelfInExpr(e, target), sp);
 			case SAssign(lhs, op, rhs, sp):
 				SAssign(substSelfInExpr(lhs, target), op, substSelfInExpr(rhs, target), sp);
 			case SIf(c, tb, eb, sp):
 				SIf(substSelfInExpr(c, target), substSelfInStmts(tb, target), eb != null ? substSelfInStmts(eb, target) : null, sp);
 			case SWhile(c, body, sp):
 				SWhile(substSelfInExpr(c, target), substSelfInStmts(body, target), sp);
+			case SDoWhile(body, c, sp):
+				SDoWhile(substSelfInStmts(body, target), substSelfInExpr(c, target), sp);
+			case SForIter(itN, iter, body, sp):
+				SForIter(itN, substSelfInExpr(iter, target), substSelfInStmts(body, target), sp);
+			case SForRange(itN, st, en, inc, body, sp):
+				SForRange(itN, substSelfInExpr(st, target), substSelfInExpr(en, target), inc, substSelfInStmts(body, target), sp);
+			case SSwitch(subj, arms, def, sp):
+				var na:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [
+					for (a in arms) {
+						pattern: a.pattern,
+						guard: a.guard != null ? substSelfInExpr(a.guard, target) : null,
+						body: substSelfInStmts(a.body, target)
+					}
+				];
+				SSwitch(substSelfInExpr(subj, target), na, def != null ? substSelfInStmts(def, target) : null, sp);
+			case STryCatch(tb, en, ct, cb, fb, sp):
+				STryCatch(substSelfInStmts(tb, target), en, ct, substSelfInStmts(cb, target), fb != null ? substSelfInStmts(fb, target) : null, sp);
 			case SBlock(body, sp):
 				SBlock(substSelfInStmts(body, target), sp);
-			case SExt(RSExprTail(e)):
-				SExt(RSExprTail(substSelfInExpr(e, target)));
-			case _: s;
+			case SExt(ext):
+				SExt(switch (ext) {
+					case RSLetElse(pat, init, elseBody):
+						RSLetElse(pat, substSelfInExpr(init, target), substSelfInStmts(elseBody, target));
+					case RSMatchArmBlock(pat, guard, body):
+						RSMatchArmBlock(pat, guard != null ? substSelfInExpr(guard, target) : null, substSelfInStmts(body, target));
+					case RSMutAssign(lhs, rhs):
+						RSMutAssign(substSelfInExpr(lhs, target), substSelfInExpr(rhs, target));
+					case RSLoop(body):
+						RSLoop(substSelfInStmts(body, target));
+					case RSExprTail(e):
+						RSExprTail(substSelfInExpr(e, target));
+					case RSThrowPanic(v):
+						RSThrowPanic(substSelfInExpr(v, target));
+					case RSTryCatchPanic(tb, en, ct, cb):
+						RSTryCatchPanic(substSelfInStmts(tb, target), en, ct, substSelfInStmts(cb, target));
+					case RSTryCatchMultiPanic(tb, catches):
+						RSTryCatchMultiPanic(substSelfInStmts(tb, target), [
+							for (c in catches) { errName: c.errName, catchType: c.catchType, body: substSelfInStmts(c.body, target) }
+						]);
+					case RSRecFn(fnName, ps, rt, body):
+						RSRecFn(fnName, ps, rt, substSelfInStmts(body, target));
+				});
+			case SBreak(_) | SContinue(_) | SComment(_): s;
 		};
 	}
 
@@ -1509,21 +1549,48 @@ class RustAutoClonePass {
 			case EBinary(op, l, r): EBinary(op, substSelfInExpr(l, target), substSelfInExpr(r, target));
 			case EUnary(op, inner): EUnary(op, substSelfInExpr(inner, target));
 			case EIndex(arr, idx): EIndex(substSelfInExpr(arr, target), substSelfInExpr(idx, target));
+			case EArrayLit(elems): EArrayLit([for (el in elems) substSelfInExpr(el, target)]);
+			case ETupleLit(elems): ETupleLit([for (el in elems) substSelfInExpr(el, target)]);
+			case ERecordLit(tn, fields): ERecordLit(tn, [for (f in fields) { name: f.name, value: substSelfInExpr(f.value, target) }]);
 			case ECond(c, t, f): ECond(substSelfInExpr(c, target), substSelfInExpr(t, target), substSelfInExpr(f, target));
 			case ECast(inner, ty, ck): ECast(substSelfInExpr(inner, target), ty, ck);
+			case ELambda(ps, rt, body):
+				ELambda(ps, rt, switch (body) {
+					case TLBExpr(be): TLBExpr(substSelfInExpr(be, target));
+					case TLBBlock(bs): TLBBlock(substSelfInStmts(bs, target));
+				});
 			case EBlockExpr(stmts, tail): EBlockExpr(substSelfInStmts(stmts, target), tail != null ? substSelfInExpr(tail, target) : null);
 			case EExt(ext):
 				var re = switch (ext) {
 					case RERef(isMut, inner): RERef(isMut, substSelfInExpr(inner, target));
 					case REDeref(inner): REDeref(substSelfInExpr(inner, target));
 					case REClone(inner): REClone(substSelfInExpr(inner, target));
+					case RETryOp(inner): RETryOp(substSelfInExpr(inner, target));
 					case REBorrowCall(inner, m): REBorrowCall(substSelfInExpr(inner, target), m);
 					case RERcRefCellNew(inner): RERcRefCellNew(substSelfInExpr(inner, target));
+					case REBoxNew(inner): REBoxNew(substSelfInExpr(inner, target));
+					case REVecWithCapacity(cap): REVecWithCapacity(substSelfInExpr(cap, target));
+					case REVecMacro(elems): REVecMacro([for (el in elems) substSelfInExpr(el, target)]);
+					case RESliceLit(elems): RESliceLit([for (el in elems) substSelfInExpr(el, target)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) substSelfInExpr(a, target)]);
 					case REPathCall(p, args): REPathCall(p, [for (a in args) substSelfInExpr(a, target)]);
 					case REIfExpr(c, t, f): REIfExpr(substSelfInExpr(c, target), substSelfInExpr(t, target), substSelfInExpr(f, target));
+					case REMatchArm(subj, arms):
+						REMatchArm(substSelfInExpr(subj, target), [
+							for (a in arms) { pat: a.pat, guard: a.guard != null ? substSelfInExpr(a.guard, target) : null, value: substSelfInExpr(a.value, target) }
+						]);
+					case REStructLit(tn, fields, spread):
+						REStructLit(tn, [for (f in fields) { name: f.name, value: substSelfInExpr(f.value, target) }], spread != null ? substSelfInExpr(spread, target) : null);
+					case REStructEnumMatch(subj, arms):
+						REStructEnumMatch(substSelfInExpr(subj, target), [
+							for (a in arms) { enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: substSelfInExpr(a.value, target) }
+						]);
 					case REMoveClosure(ps, rt, body): REMoveClosure(ps, rt, substSelfInStmts(body, target));
 					case REBorrowClosure(ps, rt, body): REBorrowClosure(ps, rt, substSelfInStmts(body, target));
-					case other: other;
+					case REUnsafe(body): REUnsafe(substSelfInStmts(body, target));
+					case REBlockUnit(body): REBlockUnit(substSelfInStmts(body, target));
+					case REStaticMutexSet(n, v): REStaticMutexSet(n, substSelfInExpr(v, target));
+					case REStaticMutexGet(_): ext;
 				};
 				EExt(re);
 			case other: other;
@@ -1556,7 +1623,7 @@ class RustAutoClonePass {
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var wrapArg = function(a:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 			return switch (a.kind) {
-				case EIdent(id) if (id == name):
+				case EIdent(id) if (id == name && switch (a.ty) { case TTyExt(RTRef(true, _, _)): true; case _: false; }):
 					CoreAst.mkExpr(EExt(RERef(true, a)), a.ty, a.span);
 				case _:
 					reborrowMutRefArgInExpr(a, name);
@@ -1576,6 +1643,19 @@ class RustAutoClonePass {
 				EExt(switch (ext) {
 					case REPathCall(p, args): REPathCall(p, [for (a in args) wrapArg(a)]);
 					case REIfExpr(c, t, f): REIfExpr(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInExpr(t, name), reborrowMutRefArgInExpr(f, name));
+					case REMatchArm(subj, arms):
+						REMatchArm(reborrowMutRefArgInExpr(subj, name), [
+							for (a in arms) {
+								var binds:Array<String> = [];
+								RustPatternUtil.collectPatternBindings(a.pat, binds);
+								var shadowed = binds.indexOf(name) >= 0;
+								{
+									pat: a.pat,
+									guard: (!shadowed && a.guard != null) ? reborrowMutRefArgInExpr(a.guard, name) : a.guard,
+									value: shadowed ? a.value : reborrowMutRefArgInExpr(a.value, name)
+								};
+							}
+						]);
 					case other: other;
 				});
 			case other: other;

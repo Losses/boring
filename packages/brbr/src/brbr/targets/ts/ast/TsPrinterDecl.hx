@@ -241,7 +241,7 @@ class TsPrinterDecl {
 		var staticKw = (isStatic || field.isStatic) ? "static " : "";
 		var roKw = (field.mutability == TMConst || field.mutability == TMFinal) ? "readonly " : "";
 		var initText = if (field.init != null) {
-			var isBigIntTy = switch (field.ty) { case TTyScalar(TSInt64): true; case _: false; };
+			var isBigIntTy = switch (field.ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; };
 			var coercedInit = if (isBigIntTy) switch (field.init.kind) {
 				case ELit(TLInt(v, bits, signed)) if (bits != 64):
 					CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), field.init.ty, field.init.span);
@@ -409,7 +409,7 @@ class TsPrinterDecl {
 	):Void {
 		var kw = field.mutability == TMVar ? "let" : "const";
 		var initText = if (field.init != null) {
-			var isBigIntTy = switch (field.ty) { case TTyScalar(TSInt64): true; case _: false; };
+			var isBigIntTy = switch (field.ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; };
 			var coercedInit = if (isBigIntTy) switch (field.init.kind) {
 				case ELit(TLInt(v, bits, signed)) if (bits != 64):
 					CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), field.init.ty, field.init.span);

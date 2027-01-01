@@ -114,16 +114,23 @@ class TestCollectorPass {
 		}
 	}
 
+	public static function isResultReturnType(retTy:bir.IrTypes.IrType, view:IrView):Bool {
+		return switch (IrQueries.follow(retTy, view.symtab)) {
+			case TEnum(fullName, params):
+				(fullName == "std.Result" || fullName == "std.Result.Result") && params.length == 2;
+			case TAbstract(fullName, params, _):
+				(fullName == "std.Result" || fullName == "std.Result.Result") && params.length == 2;
+			case _:
+				false;
+		};
+	}
+
 	static function isValidTestReturn(retTy:bir.IrTypes.IrType, view:IrView):Bool {
 		return switch (IrQueries.follow(retTy, view.symtab)) {
 			case TVoid:
 				true;
-			case TEnum(fullName, params):
-				fullName == "std.Result" && params.length == 2;
-			case TAbstract(fullName, params, _):
-				fullName == "std.Result" && params.length == 2;
 			case _:
-				false;
+				isResultReturnType(retTy, view);
 		};
 	}
 

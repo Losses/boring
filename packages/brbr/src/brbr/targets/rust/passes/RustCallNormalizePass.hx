@@ -4588,10 +4588,14 @@ class RustCallNormalizePass {
 				SIf(substFieldInExpr(c, objName, fieldName, toName), substFieldInStmts(tb, objName, fieldName, toName), eb == null ? null : substFieldInStmts(eb, objName, fieldName, toName), sp);
 			case SWhile(c, b, sp):
 				SWhile(substFieldInExpr(c, objName, fieldName, toName), substFieldInStmts(b, objName, fieldName, toName), sp);
+			case SDoWhile(b, c, sp):
+				SDoWhile(substFieldInStmts(b, objName, fieldName, toName), substFieldInExpr(c, objName, fieldName, toName), sp);
 			case SForIter(itN, it, b, sp):
 				SForIter(itN, substFieldInExpr(it, objName, fieldName, toName), substFieldInStmts(b, objName, fieldName, toName), sp);
 			case SForRange(itN, st, en, inc, b, sp):
 				SForRange(itN, substFieldInExpr(st, objName, fieldName, toName), substFieldInExpr(en, objName, fieldName, toName), inc, substFieldInStmts(b, objName, fieldName, toName), sp);
+			case STryCatch(tb, en, ct, cb, fb, sp):
+				STryCatch(substFieldInStmts(tb, objName, fieldName, toName), en, ct, substFieldInStmts(cb, objName, fieldName, toName), fb == null ? null : substFieldInStmts(fb, objName, fieldName, toName), sp);
 			case SReturn(v, sp):
 				SReturn(v == null ? null : substFieldInExpr(v, objName, fieldName, toName), sp);
 			case SThrow(v, sp):
@@ -4602,11 +4606,20 @@ class RustCallNormalizePass {
 				var rc:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (cs in cases) rc.push({pattern: cs.pattern, guard: cs.guard == null ? null : substFieldInExpr(cs.guard, objName, fieldName, toName), body: substFieldInStmts(cs.body, objName, fieldName, toName)});
 				SSwitch(substFieldInExpr(subj, objName, fieldName, toName), rc, def == null ? null : substFieldInStmts(def, objName, fieldName, toName), sp);
-			case SExt(RSMutAssign(t, v)):
-				SExt(RSMutAssign(t, substFieldInExpr(v, objName, fieldName, toName)));
-			case SExt(RSExprTail(e)):
-				SExt(RSExprTail(substFieldInExpr(e, objName, fieldName, toName)));
-			case _: s;
+			case SExt(ext):
+				SExt(switch (ext) {
+					case RSLetElse(p, init, eb): RSLetElse(p, substFieldInExpr(init, objName, fieldName, toName), substFieldInStmts(eb, objName, fieldName, toName));
+					case RSMatchArmBlock(p, g, b): RSMatchArmBlock(p, g == null ? null : substFieldInExpr(g, objName, fieldName, toName), substFieldInStmts(b, objName, fieldName, toName));
+					case RSMutAssign(t, v): RSMutAssign(t, substFieldInExpr(v, objName, fieldName, toName));
+					case RSLoop(b): RSLoop(substFieldInStmts(b, objName, fieldName, toName));
+					case RSExprTail(e): RSExprTail(substFieldInExpr(e, objName, fieldName, toName));
+					case RSThrowPanic(v): RSThrowPanic(substFieldInExpr(v, objName, fieldName, toName));
+					case RSTryCatchPanic(tb, en, ct, cb): RSTryCatchPanic(substFieldInStmts(tb, objName, fieldName, toName), en, ct, substFieldInStmts(cb, objName, fieldName, toName));
+					case RSTryCatchMultiPanic(tb, cs):
+						RSTryCatchMultiPanic(substFieldInStmts(tb, objName, fieldName, toName), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: substFieldInStmts(c.body, objName, fieldName, toName)}]);
+					case RSRecFn(rn, rp, rr, rb): RSRecFn(rn, rp, rr, substFieldInStmts(rb, objName, fieldName, toName));
+				});
+			case SBreak(_) | SContinue(_) | SComment(_): s;
 		};
 	}
 
@@ -4682,6 +4695,31 @@ class RustCallNormalizePass {
 				var ra:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
 				for (a in arms) ra.push({pat: a.pat, guard: a.guard == null ? null : substFieldInExpr(a.guard, objName, fieldName, toName), value: substFieldInExpr(a.value, objName, fieldName, toName)});
 				EExt(REMatchArm(substFieldInExpr(subj, objName, fieldName, toName), ra));
+			case EExt(REStructEnumMatch(subj, arms)):
+				EExt(REStructEnumMatch(substFieldInExpr(subj, objName, fieldName, toName), [
+					for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: substFieldInExpr(a.value, objName, fieldName, toName)}
+				]));
+			case EExt(REDeref(inner)): EExt(REDeref(substFieldInExpr(inner, objName, fieldName, toName)));
+			case EExt(RETryOp(inner)): EExt(RETryOp(substFieldInExpr(inner, objName, fieldName, toName)));
+			case EExt(REBoxNew(inner)): EExt(REBoxNew(substFieldInExpr(inner, objName, fieldName, toName)));
+			case EExt(RERcRefCellNew(inner)): EExt(RERcRefCellNew(substFieldInExpr(inner, objName, fieldName, toName)));
+			case EExt(REBorrowCall(inner, m)): EExt(REBorrowCall(substFieldInExpr(inner, objName, fieldName, toName), m));
+			case EExt(REVecWithCapacity(inner)): EExt(REVecWithCapacity(substFieldInExpr(inner, objName, fieldName, toName)));
+			case EExt(RESliceLit(elems)): EExt(RESliceLit([for (el in elems) substFieldInExpr(el, objName, fieldName, toName)]));
+			case EExt(REPathCall(segs, pArgs)): EExt(REPathCall(segs, [for (a in pArgs) substFieldInExpr(a, objName, fieldName, toName)]));
+			case EExt(REBlockUnit(stmts)): EExt(REBlockUnit(substFieldInStmts(stmts, objName, fieldName, toName)));
+			case EExt(REUnsafe(stmts)): EExt(REUnsafe(substFieldInStmts(stmts, objName, fieldName, toName)));
+			case EExt(REMoveClosure(ps, rt, body)): EExt(REMoveClosure(ps, rt, substFieldInStmts(body, objName, fieldName, toName)));
+			case EExt(REBorrowClosure(ps, rt, body)): EExt(REBorrowClosure(ps, rt, substFieldInStmts(body, objName, fieldName, toName)));
+			case EExt(REStaticMutexSet(n, v)): EExt(REStaticMutexSet(n, substFieldInExpr(v, objName, fieldName, toName)));
+			case EBlockExpr(stmts, tail): EBlockExpr(substFieldInStmts(stmts, objName, fieldName, toName), tail == null ? null : substFieldInExpr(tail, objName, fieldName, toName));
+			case ELambda(ps, rt, body):
+				ELambda(ps, rt, switch (body) {
+					case TLBExpr(be): TLBExpr(substFieldInExpr(be, objName, fieldName, toName));
+					case TLBBlock(bs): TLBBlock(substFieldInStmts(bs, objName, fieldName, toName));
+				});
+			case ERecordLit(tn, fields):
+				ERecordLit(tn, [for (f in fields) {name: f.name, value: substFieldInExpr(f.value, objName, fieldName, toName)}]);
 			case other: other;
 		};
 		return {kind: kind, ty: e.ty, span: e.span};
@@ -4850,7 +4888,31 @@ class RustCallNormalizePass {
 					scanExprForStaticMutation(v);
 				case SBlock(inner, _):
 					scanStmtsForStaticMutation(inner);
-				case _:
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(_, init, eb):
+							scanExprForStaticMutation(init);
+							scanStmtsForStaticMutation(eb);
+						case RSMatchArmBlock(_, g, b):
+							if (g != null) scanExprForStaticMutation(g);
+							scanStmtsForStaticMutation(b);
+						case RSMutAssign(t, v):
+							scanExprForStaticMutation(t);
+							scanExprForStaticMutation(v);
+						case RSLoop(b):
+							scanStmtsForStaticMutation(b);
+						case RSExprTail(e) | RSThrowPanic(e):
+							scanExprForStaticMutation(e);
+						case RSTryCatchPanic(tb, _, _, cb):
+							scanStmtsForStaticMutation(tb);
+							scanStmtsForStaticMutation(cb);
+						case RSTryCatchMultiPanic(tb, cs):
+							scanStmtsForStaticMutation(tb);
+							for (c in cs) scanStmtsForStaticMutation(c.body);
+						case RSRecFn(_, _, _, rb):
+							scanStmtsForStaticMutation(rb);
+					}
+				case SBreak(_) | SContinue(_) | SComment(_):
 			}
 		}
 	}
@@ -4908,7 +4970,21 @@ class RustCallNormalizePass {
 					if (a.guard != null) scanExprForStaticMutation(a.guard);
 					scanExprForStaticMutation(a.value);
 				}
-			case _:
+			case EExt(REStructEnumMatch(subj, arms)):
+				scanExprForStaticMutation(subj);
+				for (a in arms) scanExprForStaticMutation(a.value);
+			case EExt(REIfExpr(c, t, f)):
+				scanExprForStaticMutation(c);
+				scanExprForStaticMutation(t);
+				scanExprForStaticMutation(f);
+			case EExt(RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | REBoxNew(x) | RERcRefCellNew(x) | REBorrowCall(x, _) | REVecWithCapacity(x) | REStaticMutexSet(_, x)):
+				scanExprForStaticMutation(x);
+			case EExt(REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es) | REPathCall(_, es)):
+				for (el in es) scanExprForStaticMutation(el);
+			case EExt(REStructLit(_, fs, sp)):
+				for (f in fs) scanExprForStaticMutation(f.value);
+				if (sp != null) scanExprForStaticMutation(sp);
+			case EExt(REStaticMutexGet(_)) | ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
 		}
 	}
 }

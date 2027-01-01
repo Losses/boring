@@ -91,7 +91,7 @@ class TsPrinterStmt {
 					var bangText = needsBang ? "!" : "";
 					var tyText = ty != null ? ": " + TsPrinterType.printType(ty) : "";
 					var initText = if (init != null) {
-						var isBigIntTy = ty != null && switch (ty) { case TTyScalar(TSInt64): true; case _: false; };
+						var isBigIntTy = ty != null && switch (ty) { case TTyScalar(TSInt64 | TSUInt64): true; case _: false; };
 						var coercedInit = if (isBigIntTy) switch (init.kind) {
 							case ELit(TLInt(v, bits, signed)) if (bits != 64):
 								CoreAst.mkExpr(ELit(TLInt(v, 64, signed)), init.ty, init.span);
@@ -127,15 +127,52 @@ class TsPrinterStmt {
 				}
 				if (!flattenedAssign) {
 					if (op != null && (bareTarget != target || isBareIndex(target))) {
-						var readLhs = bareTarget != target
-							? target
-							: CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, sp);
-						var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
-						writer.writeln(
-							TsPrinterExpr.printExpr(bareTarget, writer)
-							+ " = "
-							+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
-						);
+						var idxPair:Null<{recv:TExpr<TsStmtExt, TsExprExt, TsTyExt>, idx:TExpr<TsStmtExt, TsExprExt, TsTyExt>}> = switch (bareTarget.kind) {
+							case EIndex(r, ix): {recv: r, idx: ix};
+							case _: null;
+						};
+						var needsRecvTmp = idxPair != null && switch (idxPair.recv.kind) {
+							case EIdent(_) | ELit(_): false;
+							case _: true;
+						};
+						var needsIdxTmp = idxPair != null && switch (idxPair.idx.kind) {
+							case EIdent(_) | ELit(_): false;
+							case _: true;
+						};
+						if (idxPair != null && (needsRecvTmp || needsIdxTmp)) {
+							writer.writeln("{");
+							writer.indent();
+							var effRecv = idxPair.recv;
+							var effIdx = idxPair.idx;
+							if (needsRecvTmp) {
+								writer.writeln("const _cidx_r = " + TsPrinterExpr.printExpr(idxPair.recv, writer) + ";");
+								effRecv = CoreAst.mkExpr(EIdent("_cidx_r"), idxPair.recv.ty, sp);
+							}
+							if (needsIdxTmp) {
+								writer.writeln("const _cidx_k = " + TsPrinterExpr.printExpr(idxPair.idx, writer) + ";");
+								effIdx = CoreAst.mkExpr(EIdent("_cidx_k"), idxPair.idx.ty, sp);
+							}
+							var cachedBare = CoreAst.mkExpr(EIndex(effRecv, effIdx), bareTarget.ty, sp);
+							var readLhs = CoreAst.mkExpr(EExt(TENonNullAssert(cachedBare)), target.ty, sp);
+							var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
+							writer.writeln(
+								TsPrinterExpr.printExpr(cachedBare, writer)
+								+ " = "
+								+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
+							);
+							writer.dedent();
+							writer.writeln("}");
+						} else {
+							var readLhs = bareTarget != target
+								? target
+								: CoreAst.mkExpr(EExt(TENonNullAssert(target)), target.ty, sp);
+							var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
+							writer.writeln(
+								TsPrinterExpr.printExpr(bareTarget, writer)
+								+ " = "
+								+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
+							);
+						}
 					} else {
 						var opStr = op != null ? TsPrinterExpr.binOpText(op) + "=" : "=";
 						writer.writeln(
@@ -205,7 +242,11 @@ class TsPrinterStmt {
 				var cmp = inclusive ? "<=" : "<";
 				var startText = TsPrinterExpr.printExpr(start, writer);
 				var endText = TsPrinterExpr.printExpr(end, writer);
-				if (endText.indexOf(".") >= 0) {
+				var isSimpleBound = switch (end.kind) {
+					case ELit(_) | EIdent(_): true;
+					case _: false;
+				};
+				if (!isSimpleBound) {
 					var boundName = "_" + itemName + "_bound";
 					writer.writeln(
 						"for (let " + itemName + " = " + startText + ", " + boundName + " = " + endText
@@ -229,7 +270,12 @@ class TsPrinterStmt {
 				var i = 0;
 				while (i < arms.length) {
 					var arm = arms[i];
-					writer.writeln("case " + printPatternLabel(arm.pattern, writer) + ": {");
+					switch (arm.pattern) {
+						case PWildcard:
+							writer.writeln("default: {");
+						case _:
+							writer.writeln("case " + printPatternLabel(arm.pattern, writer) + ": {");
+					}
 					writer.indent();
 					printStmts(arm.body, writer);
 					if (!endsWithTerminator(arm.body)) {

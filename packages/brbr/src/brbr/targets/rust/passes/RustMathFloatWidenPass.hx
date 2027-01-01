@@ -3,6 +3,7 @@ package brbr.targets.rust.passes;
 import brbr.tast.CoreAst;
 import brbr.targets.rust.ast.RustExt.RustDeclExt;
 import brbr.targets.rust.ast.RustExt.RustExprExt;
+import brbr.targets.rust.ast.RustExt.RustPatternUtil;
 import brbr.targets.rust.ast.RustExt.RustStmtExt;
 import brbr.targets.rust.ast.RustExt.RustTyExt;
 
@@ -455,7 +456,43 @@ class RustMathFloatWidenPass {
 					if (hasDisqualifyingUseInList(tb, name)) return true;
 					if (en != name && hasDisqualifyingUseInList(cb, name)) return true;
 					if (fb != null && hasDisqualifyingUseInList(fb, name)) return true;
-				case SBreak(_) | SContinue(_) | SComment(_) | SExt(_):
+				case SBreak(_) | SContinue(_) | SComment(_):
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(pat, init, elseBody):
+							if (hasDisqualifyingUseInExpr(init, name)) return true;
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(pat, binds);
+							if (binds.indexOf(name) >= 0) return true;
+							if (hasDisqualifyingUseInList(elseBody, name)) return true;
+						case RSMatchArmBlock(pat, guard, body):
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(pat, binds);
+							if (binds.indexOf(name) < 0) {
+								if (guard != null && hasDisqualifyingUseInExpr(guard, name)) return true;
+								if (hasDisqualifyingUseInList(body, name)) return true;
+							}
+						case RSMutAssign(target, value):
+							if (hasDisqualifyingUseInExpr(target, name) || hasDisqualifyingUseInExpr(value, name)) return true;
+						case RSLoop(body):
+							if (hasDisqualifyingUseInList(body, name)) return true;
+						case RSExprTail(expr):
+							if (hasDisqualifyingUseInExpr(expr, name)) return true;
+						case RSThrowPanic(value):
+							if (hasDisqualifyingUseInExpr(value, name)) return true;
+						case RSTryCatchPanic(tryBody, errName, _, catchBody):
+							if (hasDisqualifyingUseInList(tryBody, name)) return true;
+							if (errName != name && hasDisqualifyingUseInList(catchBody, name)) return true;
+						case RSTryCatchMultiPanic(tryBody, catches):
+							if (hasDisqualifyingUseInList(tryBody, name)) return true;
+							for (c in catches) {
+								if (c.errName != name && hasDisqualifyingUseInList(c.body, name)) return true;
+							}
+						case RSRecFn(fnName, params, _, body):
+							var shadowed = fnName == name;
+							if (!shadowed) for (p in params) if (p.name == name) { shadowed = true; break; }
+							if (!shadowed && hasDisqualifyingUseInList(body, name)) return true;
+					}
 			}
 		}
 		return false;
@@ -505,7 +542,45 @@ class RustMathFloatWidenPass {
 				hasDisqualifyingUseInList(stmts, name) || (tail != null && hasDisqualifyingUseInExpr(tail, name));
 			case EExt(REIfExpr(c, t, f)):
 				hasDisqualifyingUseInExpr(c, name) || hasDisqualifyingUseInExpr(t, name) || hasDisqualifyingUseInExpr(f, name);
-			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | EExt(_): false;
+			case EExt(REStaticMutexGet(_)):
+				false;
+			case EExt(RETryOp(inner) | REBoxNew(inner) | RERcRefCellNew(inner) | REVecWithCapacity(inner) | REStaticMutexSet(_, inner)):
+				hasDisqualifyingUseInExpr(inner, name);
+			case EExt(REBorrowCall(recv, _)):
+				switch (recv.kind) {
+					case EIdent(n): n == name;
+					case _: hasDisqualifyingUseInExpr(recv, name);
+				};
+			case EExt(REMoveClosure(params, _, body) | REBorrowClosure(params, _, body)):
+				for (p in params) if (p.name == name) return false;
+				hasDisqualifyingUseInList(body, name);
+			case EExt(REVecMacro(elems) | RESliceLit(elems) | REFormatMacro(_, elems) | REPathCall(_, elems)):
+				for (el in elems) if (hasDisqualifyingUseInExpr(el, name)) return true;
+				false;
+			case EExt(REMatchArm(subj, arms)):
+				if (hasDisqualifyingUseInExpr(subj, name)) return true;
+				for (a in arms) {
+					var binds:Array<String> = [];
+					RustPatternUtil.collectPatternBindings(a.pat, binds);
+					if (binds.indexOf(name) >= 0) continue;
+					if (a.guard != null && hasDisqualifyingUseInExpr(a.guard, name)) return true;
+					if (hasDisqualifyingUseInExpr(a.value, name)) return true;
+				}
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (hasDisqualifyingUseInExpr(f.value, name)) return true;
+				spread != null && hasDisqualifyingUseInExpr(spread, name);
+			case EExt(REUnsafe(body) | REBlockUnit(body)):
+				hasDisqualifyingUseInList(body, name);
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (hasDisqualifyingUseInExpr(subj, name)) return true;
+				for (a in arms) {
+					var shadowed = false;
+					for (f in a.fields) if (f.bind == name) { shadowed = true; break; }
+					if (!shadowed && hasDisqualifyingUseInExpr(a.value, name)) return true;
+				}
+				false;
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
 		};
 	}
 
@@ -551,7 +626,43 @@ class RustMathFloatWidenPass {
 					if (hasFloatCastUseInList(tb, name)) return true;
 					if (en != name && hasFloatCastUseInList(cb, name)) return true;
 					if (fb != null && hasFloatCastUseInList(fb, name)) return true;
-				case SBreak(_) | SContinue(_) | SComment(_) | SExt(_):
+				case SBreak(_) | SContinue(_) | SComment(_):
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(pat, init, elseBody):
+							if (hasFloatCastUseInExpr(init, name)) return true;
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(pat, binds);
+							if (binds.indexOf(name) >= 0) return false;
+							if (hasFloatCastUseInList(elseBody, name)) return true;
+						case RSMatchArmBlock(pat, guard, body):
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(pat, binds);
+							if (binds.indexOf(name) < 0) {
+								if (guard != null && hasFloatCastUseInExpr(guard, name)) return true;
+								if (hasFloatCastUseInList(body, name)) return true;
+							}
+						case RSMutAssign(target, value):
+							if (hasFloatCastUseInExpr(target, name) || hasFloatCastUseInExpr(value, name)) return true;
+						case RSLoop(body):
+							if (hasFloatCastUseInList(body, name)) return true;
+						case RSExprTail(expr):
+							if (hasFloatCastUseInExpr(expr, name)) return true;
+						case RSThrowPanic(value):
+							if (hasFloatCastUseInExpr(value, name)) return true;
+						case RSTryCatchPanic(tryBody, errName, _, catchBody):
+							if (hasFloatCastUseInList(tryBody, name)) return true;
+							if (errName != name && hasFloatCastUseInList(catchBody, name)) return true;
+						case RSTryCatchMultiPanic(tryBody, catches):
+							if (hasFloatCastUseInList(tryBody, name)) return true;
+							for (c in catches) {
+								if (c.errName != name && hasFloatCastUseInList(c.body, name)) return true;
+							}
+						case RSRecFn(fnName, params, _, body):
+							var shadowed = fnName == name;
+							if (!shadowed) for (p in params) if (p.name == name) { shadowed = true; break; }
+							if (!shadowed && hasFloatCastUseInList(body, name)) return true;
+					}
 			}
 		}
 		return false;
@@ -605,11 +716,40 @@ class RustMathFloatWidenPass {
 				};
 			case EBlockExpr(stmts, tail):
 				hasFloatCastUseInList(stmts, name) || (tail != null && hasFloatCastUseInExpr(tail, name));
-			case EExt(RERef(_, i) | REDeref(i) | REClone(i)):
+			case EExt(RERef(_, i) | REDeref(i) | REClone(i) | RETryOp(i) | REBoxNew(i) | RERcRefCellNew(i) | REBorrowCall(i, _) | REVecWithCapacity(i) | REStaticMutexSet(_, i)):
 				hasFloatCastUseInExpr(i, name);
 			case EExt(REIfExpr(c, t, f)):
 				hasFloatCastUseInExpr(c, name) || hasFloatCastUseInExpr(t, name) || hasFloatCastUseInExpr(f, name);
-			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | EExt(_): false;
+			case EExt(REMoveClosure(params, _, body) | REBorrowClosure(params, _, body)):
+				for (p in params) if (p.name == name) return false;
+				hasFloatCastUseInList(body, name);
+			case EExt(REVecMacro(elems) | RESliceLit(elems) | REFormatMacro(_, elems) | REPathCall(_, elems)):
+				for (el in elems) if (hasFloatCastUseInExpr(el, name)) return true;
+				false;
+			case EExt(REMatchArm(subj, arms)):
+				if (hasFloatCastUseInExpr(subj, name)) return true;
+				for (a in arms) {
+					var binds:Array<String> = [];
+					RustPatternUtil.collectPatternBindings(a.pat, binds);
+					if (binds.indexOf(name) >= 0) continue;
+					if (a.guard != null && hasFloatCastUseInExpr(a.guard, name)) return true;
+					if (hasFloatCastUseInExpr(a.value, name)) return true;
+				}
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (hasFloatCastUseInExpr(f.value, name)) return true;
+				spread != null && hasFloatCastUseInExpr(spread, name);
+			case EExt(REUnsafe(body) | REBlockUnit(body)):
+				hasFloatCastUseInList(body, name);
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (hasFloatCastUseInExpr(subj, name)) return true;
+				for (a in arms) {
+					var shadowed = false;
+					for (f in a.fields) if (f.bind == name) { shadowed = true; break; }
+					if (!shadowed && hasFloatCastUseInExpr(a.value, name)) return true;
+				}
+				false;
+			case EExt(REStaticMutexGet(_)) | ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
 		};
 	}
 

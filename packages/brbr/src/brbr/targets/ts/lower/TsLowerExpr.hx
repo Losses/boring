@@ -905,24 +905,24 @@ class TsLowerExpr {
 					var one = f32
 						? CoreAst.mkExpr(ELit(TLFloat("1", 32)), tsTy, span)
 						: CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", intSpecForType(ty).bits, intSpecForType(ty).isSigned)), tsTy, span);
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedLvalue = cacheLvalueOnce(lowered, cachePre, span);
 					var assignStmt = if (f32) {
-						var nextVal = wrapFround(CoreAst.mkExpr(EBinary(binOp, lowered, one), tsTy, span), tsTy, span);
-						SAssign(lowered, null, nextVal, span);
+						var nextVal = wrapFround(CoreAst.mkExpr(EBinary(binOp, cachedLvalue, one), tsTy, span), tsTy, span);
+						SAssign(cachedLvalue, null, nextVal, span);
 					} else {
-						SAssign(lowered, binOp, one, span);
+						SAssign(cachedLvalue, binOp, one, span);
 					};
 					if (isPostfix) {
 						var prevName = "__prev_" + Std.string(prevTmpCounter);
 						prevTmpCounter = prevTmpCounter + 1;
 						var prevIdent = CoreAst.mkExpr(EIdent(prevName), tsTy, span);
-						CoreAst.mkExpr(EBlockExpr([
-							SLocal(prevName, tsTy, TMConst, lowered, span),
-							assignStmt
-						], prevIdent), tsTy, span);
+						cachePre.push(SLocal(prevName, tsTy, TMConst, cachedLvalue, span));
+						cachePre.push(assignStmt);
+						CoreAst.mkExpr(EBlockExpr(cachePre, prevIdent), tsTy, span);
 					} else {
-						CoreAst.mkExpr(EBlockExpr([
-							assignStmt
-						], lowered), tsTy, span);
+						cachePre.push(assignStmt);
+						CoreAst.mkExpr(EBlockExpr(cachePre, cachedLvalue), tsTy, span);
 					}
 				}
 			case UOSpread:
@@ -1067,11 +1067,15 @@ class TsLowerExpr {
 			case BOAssignOp(innerOp):
 				var mappedInner = mapBinOp(innerOp);
 				var f32Assign = isFloat32(lhs.ty, floatRole) || isFloat32(ty, floatRole);
-				var rhsVal = (f32Assign && isFloatArithOp(innerOp))
-					? maybeWrapFround(CoreAst.mkExpr(EBinary(mappedInner != null ? mappedInner : TBAdd, lExpr, rExpr), tsTy, span), tsTy, span)
-					: rExpr;
-				var assignOp = (f32Assign && isFloatArithOp(innerOp)) ? null : mappedInner;
-				CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, assignOp, rhsVal, span)], lExpr), tsTy, span);
+				if (f32Assign && isFloatArithOp(innerOp)) {
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedLhs = cacheLvalueOnce(lExpr, cachePre, span);
+					var rhsVal = maybeWrapFround(CoreAst.mkExpr(EBinary(mappedInner != null ? mappedInner : TBAdd, cachedLhs, rExpr), tsTy, span), tsTy, span);
+					cachePre.push(SAssign(cachedLhs, null, rhsVal, span));
+					CoreAst.mkExpr(EBlockExpr(cachePre, cachedLhs), tsTy, span);
+				} else {
+					CoreAst.mkExpr(EBlockExpr([SAssign(lExpr, mappedInner, rExpr, span)], lExpr), tsTy, span);
+				}
 			case BOInterval:
 				CoreAst.mkExpr(
 					EExt(TEInlineObjectLit([
@@ -1308,7 +1312,8 @@ class TsLowerExpr {
 		switch (callee.kind) {
 			case EField(recvIr, "codePointAt", false) if (loweredArgs.length == 1):
 				var recvTs = lowerExpr(recvIr);
-				var tmpName = "_cp_raw";
+				var tmpName = "_cp_raw_" + Std.string(prevTmpCounter);
+				prevTmpCounter = prevTmpCounter + 1;
 				var tmpRef = CoreAst.mkExpr(EIdent(tmpName), TTyExt(TTUnknown), span);
 				var callDom = CoreAst.mkExpr(ECall(TCTMethod(recvTs, "codePointAt"), [loweredArgs[0]]), TTyExt(TTUnknown), span);
 				var isUndef = CoreAst.mkExpr(EExt(TERelNullEq(tmpRef, false)), CoreAst.boolType(), span);
@@ -1317,7 +1322,8 @@ class TsLowerExpr {
 				return CoreAst.mkExpr(EBlockExpr([SLocal(tmpName, null, TMConst, callDom, span)], CoreAst.mkExpr(ECond(isUndef, undefExpr, cpWrap), outTy, span)), outTy, span);
 			case EField(recvIr, "okOr", false) if (loweredArgs.length == 1):
 				var recvTs = lowerExpr(recvIr);
-				var tmpName = "_opt_ok";
+				var tmpName = "_opt_ok_" + Std.string(prevTmpCounter);
+				prevTmpCounter = prevTmpCounter + 1;
 				var tmpRef = CoreAst.mkExpr(EIdent(tmpName), recvTs.ty, span);
 				var okObj = CoreAst.mkExpr(EExt(TEInlineObjectLit([
 					{name: "ok", value: CoreAst.mkExpr(ELit(TLBool(true)), CoreAst.boolType(), span), isShorthand: false},
@@ -1331,7 +1337,8 @@ class TsLowerExpr {
 				return CoreAst.mkExpr(EBlockExpr([SLocal(tmpName, null, TMConst, recvTs, span)], CoreAst.mkExpr(ECond(cond, okObj, errObj), outTy, span)), outTy, span);
 			case EField(recvIr, "mapErr", false) if (loweredArgs.length == 1):
 				var recvTs = lowerExpr(recvIr);
-				var tmpName = "_res_me";
+				var tmpName = "_res_me_" + Std.string(prevTmpCounter);
+				prevTmpCounter = prevTmpCounter + 1;
 				var tmpRef = CoreAst.mkExpr(EIdent(tmpName), recvTs.ty, span);
 				var okField = CoreAst.mkExpr(EField(tmpRef, "ok"), CoreAst.boolType(), span);
 				var errField = CoreAst.mkExpr(EField(tmpRef, "error"), TTyExt(TTUnknown), span);
@@ -3563,24 +3570,62 @@ class TsLowerExpr {
 			case _: false;
 		};
 		if (isVoid) {
-			preStmts.push(SExpr(callExpr, span));
-			var pi = 0;
-			while (pi < postStmts.length) {
-				preStmts.push(postStmts[pi]);
-				pi = pi + 1;
-			}
+			var errName = "__inout_err_" + Std.string(inoutSlotCounter);
+			inoutSlotCounter = inoutSlotCounter + 1;
+			var errIdent = CoreAst.mkExpr(EIdent(errName), TTyExt(TTUnknown), span);
+			preStmts.push(STryCatch([SExpr(callExpr, span)], errName, null, [SThrow(errIdent, span)], postStmts, span));
 			return CoreAst.mkExpr(EBlockExpr(preStmts, null), outTy, span);
 		}
 		var resName = "__inout_res_" + Std.string(inoutSlotCounter);
+		var errName = "__inout_err_" + Std.string(inoutSlotCounter);
 		inoutSlotCounter = inoutSlotCounter + 1;
-		preStmts.push(SLocal(resName, outTy, TMConst, callExpr, span));
-		var pi = 0;
-		while (pi < postStmts.length) {
-			preStmts.push(postStmts[pi]);
-			pi = pi + 1;
-		}
 		var resIdent = CoreAst.mkExpr(EIdent(resName), outTy, span);
+		var errIdent = CoreAst.mkExpr(EIdent(errName), TTyExt(TTUnknown), span);
+		preStmts.push(SLocal(resName, outTy, TMVar, null, span));
+		preStmts.push(STryCatch([SAssign(resIdent, null, callExpr, span)], errName, null, [SThrow(errIdent, span)], postStmts, span));
 		return CoreAst.mkExpr(EBlockExpr(preStmts, resIdent), outTy, span);
+	}
+
+	static function cacheLvalueOnce(
+		lv:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		pre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		span:IrSpan
+	):TExpr<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (lv.kind) {
+			case EIndex(base, idx):
+				var effBase = base;
+				var effIdx = idx;
+				switch (base.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var bn = "__lv_b_" + Std.string(prevTmpCounter);
+						prevTmpCounter = prevTmpCounter + 1;
+						pre.push(SLocal(bn, base.ty, TMConst, base, span));
+						effBase = CoreAst.mkExpr(EIdent(bn), base.ty, span);
+				}
+				switch (idx.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var ixn = "__lv_i_" + Std.string(prevTmpCounter);
+						prevTmpCounter = prevTmpCounter + 1;
+						pre.push(SLocal(ixn, idx.ty, TMConst, idx, span));
+						effIdx = CoreAst.mkExpr(EIdent(ixn), idx.ty, span);
+				}
+				CoreAst.mkExpr(EIndex(effBase, effIdx), lv.ty, span);
+			case EField(base, fName):
+				var effBase = base;
+				switch (base.kind) {
+					case EIdent(_) | ELit(_):
+					case _:
+						var bn = "__lv_b_" + Std.string(prevTmpCounter);
+						prevTmpCounter = prevTmpCounter + 1;
+						pre.push(SLocal(bn, base.ty, TMConst, base, span));
+						effBase = CoreAst.mkExpr(EIdent(bn), base.ty, span);
+				}
+				CoreAst.mkExpr(EField(effBase, fName), lv.ty, span);
+			case _:
+				lv;
+		};
 	}
 
 	static function isDecimal128IrType(ty:IrType):Bool {

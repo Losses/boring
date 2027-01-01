@@ -1695,7 +1695,22 @@ class TsLowerControlAndDecl {
 							SBlock([], optSpan);
 						}
 					} else {
-						SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+						var isNullableEnum = switch (optTy) {
+							case TNull(_): true;
+							case TAbstract("Null" | "StdTypes.Null", _, _): true;
+							case _: false;
+						};
+						var swNode = SExt(TSTaggedUnionSwitch(tagSubj, "tag", tagCases, defaultStmts));
+						if (isNullableEnum) {
+							var notNullChk = CoreAst.mkExpr(
+								EBinary(TBNotEq, tagSubj, CoreAst.mkExpr(ELit(TLNull), TTyExt(TTUnknown), subj.span)),
+								CoreAst.boolType(),
+								subj.span
+							);
+							SIf(notNullChk, [swNode], defaultStmts, subj.span);
+						} else {
+							swNode;
+						}
 					}
 				} else {
 					var arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [];
@@ -2422,22 +2437,61 @@ class TsLowerControlAndDecl {
 		if (catches.length == 0) {
 			return SBlock(tryStmts, span);
 		}
-		var firstCatch = catches[0];
-		var catchStmts = lowerBlockStmts(firstCatch.body, ctx);
-		var catchVar = firstCatch.local;
-		var isStringCatch = switch (catchVar.ty) {
-			case TString: true;
-			case TClass(fn, _): fn == "String";
-			case _: false;
-		};
-		if (isStringCatch) {
-			var rawName = "__raw_" + catchVar.name;
-			var rawIdent = CoreAst.mkExpr(EIdent(rawName), TTyExt(TTUnknown), span);
-			var coerced = CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), [rawIdent]), CoreAst.stringType(), span);
-			catchStmts.unshift(SLocal(catchVar.name, CoreAst.stringType(), TMConst, coerced, span));
-			return STryCatch(tryStmts, rawName, null, catchStmts, null, span);
+		if (catches.length == 1) {
+			var firstCatch = catches[0];
+			var catchStmts = lowerBlockStmts(firstCatch.body, ctx);
+			var catchVar = firstCatch.local;
+			var isStringCatch = switch (catchVar.ty) {
+				case TString: true;
+				case TClass(fn, _): fn == "String";
+				case _: false;
+			};
+			if (isStringCatch) {
+				var rawName = "__raw_" + catchVar.name;
+				var rawIdent = CoreAst.mkExpr(EIdent(rawName), TTyExt(TTUnknown), span);
+				var coerced = CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), [rawIdent]), CoreAst.stringType(), span);
+				catchStmts.unshift(SLocal(catchVar.name, CoreAst.stringType(), TMConst, coerced, span));
+				return STryCatch(tryStmts, rawName, null, catchStmts, null, span);
+			}
+			return STryCatch(tryStmts, catchVar.name, null, catchStmts, null, span);
 		}
-		return STryCatch(tryStmts, catchVar.name, null, catchStmts, null, span);
+		var errName = "__catch_err";
+		var errIdent = CoreAst.mkExpr(EIdent(errName), TTyExt(TTUnknown), span);
+		var tail:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [SThrow(errIdent, span)];
+		var ci = catches.length - 1;
+		while (ci >= 0) {
+			var c = catches[ci];
+			var cVar = c.local;
+			var cStmts = lowerBlockStmts(c.body, ctx);
+			var cond:Null<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = switch (cVar.ty) {
+				case TString:
+					var typeofE = CoreAst.mkExpr(EExt(TETypeof(errIdent)), CoreAst.stringType(), span);
+					cStmts.unshift(SLocal(cVar.name, CoreAst.stringType(), TMConst, CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), [errIdent]), CoreAst.stringType(), span), span));
+					CoreAst.mkExpr(EExt(TEStrictEq(typeofE, CoreAst.mkExpr(ELit(TLString("string")), CoreAst.stringType(), span), false)), CoreAst.boolType(), span);
+				case TClass(fn, _) if (fn == "String"):
+					var typeofE = CoreAst.mkExpr(EExt(TETypeof(errIdent)), CoreAst.stringType(), span);
+					cStmts.unshift(SLocal(cVar.name, CoreAst.stringType(), TMConst, CoreAst.mkExpr(ECall(TCTFreeFunc("String", null), [errIdent]), CoreAst.stringType(), span), span));
+					CoreAst.mkExpr(EExt(TEStrictEq(typeofE, CoreAst.mkExpr(ELit(TLString("string")), CoreAst.stringType(), span), false)), CoreAst.boolType(), span);
+				case TClass(fn, _):
+					var shortName = fn.indexOf(".") >= 0 ? fn.substr(fn.lastIndexOf(".") + 1) : fn;
+					cStmts.unshift(SLocal(cVar.name, ctx.lowerType(cVar.ty), TMConst, errIdent, span));
+					if (shortName == "Dynamic" || shortName == "Any" || shortName == "Exception") {
+						null;
+					} else {
+						CoreAst.mkExpr(EExt(TEInstanceOf(errIdent, CoreAst.mkExpr(EIdent(shortName), TTyExt(TTUnknown), span))), CoreAst.boolType(), span);
+					}
+				case _:
+					cStmts.unshift(SLocal(cVar.name, ctx.lowerType(cVar.ty), TMConst, errIdent, span));
+					null;
+			};
+			if (cond == null) {
+				tail = cStmts;
+			} else {
+				tail = [SIf(cond, cStmts, tail, span)];
+			}
+			ci = ci - 1;
+		}
+		return STryCatch(tryStmts, errName, null, tail, null, span);
 	}
 
 	public static function lowerFunctionExpr(
@@ -2675,6 +2729,8 @@ class TsLowerControlAndDecl {
 		var prevRetType = activeRetType;
 		var prevRetIrType = activeRetIrType;
 		var prevWidened = TsLowerExpr.getWidenedLocals();
+		var prevWidenedArrays = widenedArrayLocals;
+		widenedArrayLocals = new haxe.ds.StringMap<Bool>();
 		var prevInout = TsLowerExpr.getInoutLocals();
 		var prevInoutIds = TsLowerExpr.getInoutIds();
 		var prevShadowed = TsLowerExpr.getShadowedInoutNames();
@@ -2717,6 +2773,7 @@ class TsLowerControlAndDecl {
 		activeRetType = prevRetType;
 		activeRetIrType = prevRetIrType;
 		TsLowerExpr.setWidenedLocals(prevWidened);
+		widenedArrayLocals = prevWidenedArrays;
 		TsLowerExpr.setInoutLocals(prevInout);
 		TsLowerExpr.setInoutIds(prevInoutIds);
 		TsLowerExpr.setShadowedInoutNames(prevShadowed);
@@ -2929,6 +2986,33 @@ class TsLowerControlAndDecl {
 		if (superIdx <= 0) {
 			return body;
 		}
+		var definedBefore = new haxe.ds.StringMap<Bool>();
+		var bi = 0;
+		while (bi < superIdx) {
+			switch (body[bi]) {
+				case SLocal(n, _, _, _, _):
+					definedBefore.set(n, true);
+				case SExt(TSConstDestruct(names, _)):
+					for (dn in names) definedBefore.set(dn, true);
+				case _:
+			}
+			bi = bi + 1;
+		}
+		var superArgs:Null<Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>>> = switch (body[superIdx]) {
+			case SExpr(e, _):
+				switch (e.kind) {
+					case ECall(_, a): a;
+					case _: null;
+				}
+			case _: null;
+		};
+		if (superArgs != null) {
+			for (sa in superArgs) {
+				if (exprReferencesAny(sa, definedBefore)) {
+					return body;
+				}
+			}
+		}
 		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [body[superIdx]];
 		var j = 0;
 		while (j < body.length) {
@@ -2938,6 +3022,53 @@ class TsLowerControlAndDecl {
 			j = j + 1;
 		}
 		return out;
+	}
+
+	static function exprReferencesAny(
+		e:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		names:haxe.ds.StringMap<Bool>
+	):Bool {
+		return switch (e.kind) {
+			case EIdent(n): names.exists(n);
+			case EField(r, _): exprReferencesAny(r, names);
+			case EIndex(r, ix): exprReferencesAny(r, names) || exprReferencesAny(ix, names);
+			case EBinary(_, l, r): exprReferencesAny(l, names) || exprReferencesAny(r, names);
+			case EUnary(_, inner): exprReferencesAny(inner, names);
+			case ECast(inner, _, _): exprReferencesAny(inner, names);
+			case ECond(c, t, el): exprReferencesAny(c, names) || exprReferencesAny(t, names) || exprReferencesAny(el, names);
+			case EArrayLit(elems) | ETupleLit(elems):
+				var hit = false;
+				for (el in elems) if (exprReferencesAny(el, names)) { hit = true; break; }
+				hit;
+			case ERecordLit(_, fields):
+				var hit = false;
+				for (f in fields) if (exprReferencesAny(f.value, names)) { hit = true; break; }
+				hit;
+			case ECall(target, args):
+				var hit = switch (target) {
+					case TCTMethod(r, _): exprReferencesAny(r, names);
+					case TCTClosure(c): exprReferencesAny(c, names);
+					case _: false;
+				};
+				if (!hit) for (a in args) if (exprReferencesAny(a, names)) { hit = true; break; }
+				hit;
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(i) | TETypeof(i) | TEMathFround(i) | TEIncDec(i, _, _) | TERelNullEq(i, _) | TEOptionalChain(i, _):
+						exprReferencesAny(i, names);
+					case TENullishCoalesce(l, r) | TEStrictEq(l, r, _) | TEInstanceOf(l, r):
+						exprReferencesAny(l, names) || exprReferencesAny(r, names);
+					case TEInlineObjectLit(fields):
+						var hit = false;
+						for (f in fields) if (exprReferencesAny(f.value, names)) { hit = true; break; }
+						hit;
+					case TERuntimeHelperCall(_, args) | TETemplateLit(_, args):
+						var hit = false;
+						for (a in args) if (exprReferencesAny(a, names)) { hit = true; break; }
+						hit;
+				}
+			case _: false;
+		};
 	}
 
 	static function lowerTypeParams(

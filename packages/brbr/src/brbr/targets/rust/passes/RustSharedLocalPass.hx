@@ -1008,6 +1008,7 @@ class RustSharedLocalPass {
 			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
 			case SExpr(e, _): exprMentionsIdent(e, name);
 			case SReturn(e, _): e != null && exprMentionsIdent(e, name);
+			case SThrow(e, _): exprMentionsIdent(e, name);
 			case SAssign(l, _, r, _): exprMentionsIdent(l, name) || exprMentionsIdent(r, name);
 			case SIf(c, tb, eb, _):
 				if (exprMentionsIdent(c, name)) return true;
@@ -1017,6 +1018,30 @@ class RustSharedLocalPass {
 			case SWhile(c, wb, _):
 				if (exprMentionsIdent(c, name)) return true;
 				for (s in wb) if (stmtMentionsIdent(s, name)) return true;
+				false;
+			case SDoWhile(wb, c, _):
+				for (s in wb) if (stmtMentionsIdent(s, name)) return true;
+				exprMentionsIdent(c, name);
+			case SForIter(_, iter, wb, _):
+				if (exprMentionsIdent(iter, name)) return true;
+				for (s in wb) if (stmtMentionsIdent(s, name)) return true;
+				false;
+			case SForRange(_, st, en, _, wb, _):
+				if (exprMentionsIdent(st, name) || exprMentionsIdent(en, name)) return true;
+				for (s in wb) if (stmtMentionsIdent(s, name)) return true;
+				false;
+			case SSwitch(subj, arms, def, _):
+				if (exprMentionsIdent(subj, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMentionsIdent(a.guard, name)) return true;
+					for (s in a.body) if (stmtMentionsIdent(s, name)) return true;
+				}
+				if (def != null) for (s in def) if (stmtMentionsIdent(s, name)) return true;
+				false;
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (s in tb) if (stmtMentionsIdent(s, name)) return true;
+				for (s in cb) if (stmtMentionsIdent(s, name)) return true;
+				if (fb != null) for (s in fb) if (stmtMentionsIdent(s, name)) return true;
 				false;
 			case SBlock(bs, _):
 				for (s in bs) if (stmtMentionsIdent(s, name)) return true;
@@ -1043,7 +1068,10 @@ class RustSharedLocalPass {
 				for (s in tb) if (stmtMentionsIdent(s, name)) return true;
 				for (c in cs) for (s in c.body) if (stmtMentionsIdent(s, name)) return true;
 				false;
-			case _: false;
+			case SExt(RSRecFn(_, _, _, bs)):
+				for (s in bs) if (stmtMentionsIdent(s, name)) return true;
+				false;
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -1055,6 +1083,19 @@ class RustSharedLocalPass {
 			case EBinary(_, l, r): exprMentionsIdent(l, name) || exprMentionsIdent(r, name);
 			case EUnary(_, x) | ECast(x, _, _): exprMentionsIdent(x, name);
 			case ECond(c, t, f): exprMentionsIdent(c, name) || exprMentionsIdent(t, name) || exprMentionsIdent(f, name);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (exprMentionsIdent(el, name)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprMentionsIdent(f.value, name)) return true;
+				false;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprMentionsIdent(be, name);
+					case TLBBlock(bs):
+						for (s in bs) if (stmtMentionsIdent(s, name)) return true;
+						false;
+				};
 			case ECall(t, args):
 				var hit = switch (t) {
 					case TCTClosure(callee): exprMentionsIdent(callee, name);
@@ -1093,9 +1134,9 @@ class RustSharedLocalPass {
 					case REBlockUnit(stmts) | REUnsafe(stmts) | REMoveClosure(_, _, stmts) | REBorrowClosure(_, _, stmts):
 						for (s in stmts) if (stmtMentionsIdent(s, name)) return true;
 						false;
-					case _: false;
+					case REStaticMutexGet(_): false;
 				}
-			case _: false;
+			case ELit(_) | EQualifiedIdent(_, _): false;
 		};
 	}
 
@@ -2208,10 +2249,30 @@ class RustSharedLocalPass {
 	function stmtCallsSelfMethod(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
 		return switch (s) {
 			case SExpr(e, _) | SReturn(e, _): e != null && exprCallsSelfMethod(e);
+			case SThrow(e, _): exprCallsSelfMethod(e);
 			case SLocal(_, _, _, init, _): init != null && exprCallsSelfMethod(init);
-			case SAssign(_, _, rhs, _): exprCallsSelfMethod(rhs);
-			case SExt(RSMutAssign(_, rhs)): exprCallsSelfMethod(rhs);
+			case SAssign(t, _, rhs, _): exprCallsSelfMethod(t) || exprCallsSelfMethod(rhs);
+			case SExt(RSMutAssign(t, rhs)): exprCallsSelfMethod(t) || exprCallsSelfMethod(rhs);
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): exprCallsSelfMethod(e);
+			case SExt(RSLetElse(_, init, eb)):
+				if (exprCallsSelfMethod(init)) return true;
+				for (es in eb) if (stmtCallsSelfMethod(es)) return true;
+				false;
+			case SExt(RSMatchArmBlock(_, g, bs)):
+				if (g != null && exprCallsSelfMethod(g)) return true;
+				for (bsItem in bs) if (stmtCallsSelfMethod(bsItem)) return true;
+				false;
+			case SExt(RSTryCatchPanic(tb, _, _, cb)):
+				for (ts in tb) if (stmtCallsSelfMethod(ts)) return true;
+				for (cs in cb) if (stmtCallsSelfMethod(cs)) return true;
+				false;
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				for (ts in tb) if (stmtCallsSelfMethod(ts)) return true;
+				for (c in catches) for (cs in c.body) if (stmtCallsSelfMethod(cs)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, bs)):
+				for (bsItem in bs) if (stmtCallsSelfMethod(bsItem)) return true;
+				false;
 			case SIf(c, tb, eb, _):
 				if (exprCallsSelfMethod(c)) return true;
 				for (ts in tb) if (stmtCallsSelfMethod(ts)) return true;
@@ -2221,13 +2282,37 @@ class RustSharedLocalPass {
 				if (exprCallsSelfMethod(c)) return true;
 				for (bs in b) if (stmtCallsSelfMethod(bs)) return true;
 				false;
+			case SDoWhile(b, c, _):
+				for (bs in b) if (stmtCallsSelfMethod(bs)) return true;
+				exprCallsSelfMethod(c);
+			case SForIter(_, iter, b, _):
+				if (exprCallsSelfMethod(iter)) return true;
+				for (bs in b) if (stmtCallsSelfMethod(bs)) return true;
+				false;
+			case SForRange(_, st, en, _, b, _):
+				if (exprCallsSelfMethod(st) || exprCallsSelfMethod(en)) return true;
+				for (bs in b) if (stmtCallsSelfMethod(bs)) return true;
+				false;
+			case SSwitch(subj, arms, def, _):
+				if (exprCallsSelfMethod(subj)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprCallsSelfMethod(a.guard)) return true;
+					for (bs in a.body) if (stmtCallsSelfMethod(bs)) return true;
+				}
+				if (def != null) for (bs in def) if (stmtCallsSelfMethod(bs)) return true;
+				false;
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (ts in tb) if (stmtCallsSelfMethod(ts)) return true;
+				for (cs in cb) if (stmtCallsSelfMethod(cs)) return true;
+				if (fb != null) for (fs in fb) if (stmtCallsSelfMethod(fs)) return true;
+				false;
 			case SBlock(bs, _):
 				for (bsItem in bs) if (stmtCallsSelfMethod(bsItem)) return true;
 				false;
 			case SExt(RSLoop(bs)):
 				for (bsItem in bs) if (stmtCallsSelfMethod(bsItem)) return true;
 				false;
-			case _: false;
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -2238,26 +2323,63 @@ class RustSharedLocalPass {
 				if (exprCallsSelfMethod(r)) return true;
 				for (a in args) if (exprCallsSelfMethod(a)) return true;
 				false;
+			case ECall(TCTClosure(cal), args):
+				if (exprCallsSelfMethod(cal)) return true;
+				for (a in args) if (exprCallsSelfMethod(a)) return true;
+				false;
 			case ECall(_, args):
 				for (a in args) if (exprCallsSelfMethod(a)) return true;
 				false;
+			case EField(r, _): exprCallsSelfMethod(r);
+			case EIndex(r, i): exprCallsSelfMethod(r) || exprCallsSelfMethod(i);
+			case EUnary(_, x) | ECast(x, _, _): exprCallsSelfMethod(x);
+			case EBinary(_, l, r): exprCallsSelfMethod(l) || exprCallsSelfMethod(r);
+			case ECond(c, t, f): exprCallsSelfMethod(c) || exprCallsSelfMethod(t) || exprCallsSelfMethod(f);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (exprCallsSelfMethod(el)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprCallsSelfMethod(f.value)) return true;
+				false;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprCallsSelfMethod(be);
+					case TLBBlock(bs):
+						for (s in bs) if (stmtCallsSelfMethod(s)) return true;
+						false;
+				};
 			case EBlockExpr(bs, tail):
 				for (s in bs) if (stmtCallsSelfMethod(s)) return true;
 				tail != null && exprCallsSelfMethod(tail);
-			case EExt(REBlockUnit(bs)):
-				for (s in bs) if (stmtCallsSelfMethod(s)) return true;
-				false;
-			case EExt(REMatchArm(subj, arms)):
-				if (exprCallsSelfMethod(subj)) return true;
-				for (a in arms) if (exprCallsSelfMethod(a.value)) return true;
-				false;
-			case EExt(REIfExpr(c, t, f)):
-				exprCallsSelfMethod(c) || exprCallsSelfMethod(t) || exprCallsSelfMethod(f);
-			case EExt(REStructEnumMatch(subj, arms)):
-				if (exprCallsSelfMethod(subj)) return true;
-				for (a in arms) if (exprCallsSelfMethod(a.value)) return true;
-				false;
-			case _: false;
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | REBoxNew(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
+						exprCallsSelfMethod(x);
+					case REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args) | REPathCall(_, args):
+						for (a in args) if (exprCallsSelfMethod(a)) return true;
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprCallsSelfMethod(f.value)) return true;
+						spread != null && exprCallsSelfMethod(spread);
+					case REBlockUnit(bs) | REUnsafe(bs) | REMoveClosure(_, _, bs) | REBorrowClosure(_, _, bs):
+						for (s in bs) if (stmtCallsSelfMethod(s)) return true;
+						false;
+					case REMatchArm(subj, arms):
+						if (exprCallsSelfMethod(subj)) return true;
+						for (a in arms) {
+							if (a.guard != null && exprCallsSelfMethod(a.guard)) return true;
+							if (exprCallsSelfMethod(a.value)) return true;
+						}
+						false;
+					case REIfExpr(c, t, f):
+						exprCallsSelfMethod(c) || exprCallsSelfMethod(t) || exprCallsSelfMethod(f);
+					case REStructEnumMatch(subj, arms):
+						if (exprCallsSelfMethod(subj)) return true;
+						for (a in arms) if (exprCallsSelfMethod(a.value)) return true;
+						false;
+					case REStaticMutexGet(_): false;
+				};
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
 		};
 	}
 

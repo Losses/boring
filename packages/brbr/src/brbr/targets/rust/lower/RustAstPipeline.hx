@@ -565,8 +565,8 @@ class RustAstPipeline {
 						case TTyNullable(_) if (!(switch (inner.ty) { case TNull(TEnum(_, _)): true; case _: false; })):
 							CoreAst.mkExpr(
 								EExt(REMatchArm(loweredInner, [
-									{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), e.span)},
-									{pat: PEnum("Option", "Some", [PWildcard]), guard: null, value: CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), e.span)}
+									{pat: PEnum("Option", "Some", [PWildcard]), guard: null, value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), CoreAst.int32Type(), e.span)},
+									{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), e.span)}
 								])),
 								CoreAst.int32Type(),
 								e.span
@@ -1135,23 +1135,33 @@ class RustAstPipeline {
 		return out;
 	}
 
+	static function isThisRootedLValue(e:IrExpr):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case EConst(ICThis): true;
+			case ELocal(v): v.name == "this" || v.name == "self";
+			case EField(target, _, false): isThisRootedLValue(target);
+			case EArray(target, _): isThisRootedLValue(target);
+			case ECast(inner, _, _) | EMeta(_, inner): isThisRootedLValue(inner);
+			case _: false;
+		};
+	}
+
 	static function exprMutatesThis(e:IrExpr):Bool {
 		if (e == null) {
 			return false;
 		}
 		return switch (e.kind) {
-			case EBinOp(BOAssign, lhs, rhs):
+			case EBinOp(BOAssign | BOAssignOp(_), lhs, rhs):
 				var writesThis = switch (lhs.kind) {
-					case EField(target, _, false):
-						switch (target.kind) {
-							case EConst(ICThis): true;
-							case ELocal(v): v.name == "this" || v.name == "self";
-							case _: false;
-						}
+					case EField(target, _, false) | EArray(target, _):
+						isThisRootedLValue(target);
 					case _: false;
 				};
 				writesThis || exprMutatesThis(lhs) || exprMutatesThis(rhs);
 			case EBinOp(_, lhs, rhs): exprMutatesThis(lhs) || exprMutatesThis(rhs);
+			case EUnOp(UOIncrement | UODecrement, _, operand):
+				isThisRootedLValue(operand) || exprMutatesThis(operand);
 			case EUnOp(_, _, operand): exprMutatesThis(operand);
 			case EBlock(stmts):
 				for (s in stmts) {
@@ -1179,8 +1189,15 @@ class RustAstPipeline {
 			case EVar(_, init): init != null && exprMutatesThis(init);
 			case EReturn(val) | EThrow(val): val != null && exprMutatesThis(val);
 			case EMeta(_, inner) | ECast(inner, _, _) | EField(inner, _, _): exprMutatesThis(inner);
+			case EArray(target, index): exprMutatesThis(target) || exprMutatesThis(index);
 			case ECall(callee, args):
-				if (exprMutatesThis(callee)) return true;
+				var mutCallOnThis = switch (callee.kind) {
+					case EField(target, fName, false):
+						var isMut = fName == "push" || fName == "pop" || fName == "shift" || fName == "unshift" || fName == "splice" || fName == "insert" || fName == "remove" || fName == "sort" || fName == "reverse" || fName == "set" || fName == "clear" || fName == "add" || fName == "delete";
+						isMut && isThisRootedLValue(target);
+					case _: false;
+				};
+				if (mutCallOnThis || exprMutatesThis(callee)) return true;
 				for (a in args) {
 					if (exprMutatesThis(a)) return true;
 				}
@@ -1386,8 +1403,8 @@ class RustAstPipeline {
 		};
 	}
 
-	static function collectMutableStaticVars(view:IrView):Array<String> {
-		var out:Array<String> = [];
+	static function collectMutableStaticVars(view:IrView):Map<String, String> {
+		var out = new Map<String, String>();
 		for (mod in view.program.modules) {
 			for (decl in mod.decls) {
 				switch (decl) {
@@ -1396,10 +1413,9 @@ class RustAstPipeline {
 							switch (sf.kind) {
 								case IFKVar(isFinal, isConst):
 									if (!sf.isFinal && !sf.isInline && !isFinal && !isConst) {
-										var key = RustImports.toScreamingSnakeCase(cls.name) + "_" + RustImports.toScreamingSnakeCase(sf.name);
-										if (out.indexOf(key) < 0) {
-											out.push(key);
-										}
+										var canonKey = cls.fullName + "::" + sf.name;
+										var emitKey = RustImports.toScreamingSnakeCase(cls.name) + "_" + RustImports.toScreamingSnakeCase(sf.name);
+										out.set(canonKey, emitKey);
 									}
 								case IFKMethod(_):
 							}
@@ -1433,16 +1449,15 @@ class RustAstPipeline {
 		return false;
 	}
 
-	static function resolveMutableStaticKey(expr:IrExpr, mutableStatics:Array<String>):Null<String> {
+	static function resolveMutableStaticKey(expr:IrExpr, mutableStatics:Map<String, String>):Null<String> {
 		return switch (expr.kind) {
 			case EField(target, fieldName, true):
-				var owner = switch (target.kind) {
-					case ETypeExpr(fullName): RustLowerType.shortNameOf(fullName);
+				var fullOwner = switch (target.kind) {
+					case ETypeExpr(fullName): fullName;
 					case _: "";
 				};
-				if (owner.length > 0) {
-					var key = RustImports.toScreamingSnakeCase(owner) + "_" + RustImports.toScreamingSnakeCase(fieldName);
-					mutableStatics.indexOf(key) >= 0 ? key : null;
+				if (fullOwner.length > 0) {
+					mutableStatics.get(fullOwner + "::" + fieldName);
 				} else {
 					null;
 				}
@@ -1564,8 +1579,8 @@ class RustAstPipeline {
 	static function irExprDirectlyMutatesArrayVar(expr:IrExpr, varId:Int):Bool {
 		if (expr == null) return false;
 		return switch (expr.kind) {
-			case EFunction(_):
-				false;
+			case EFunction(func):
+				func != null && func.body != null && irExprDirectlyMutatesArrayVar(func.body, varId);
 			case ECall(callee, args):
 				var hit = switch (callee.kind) {
 					case EField(target, fName, false):
@@ -1593,7 +1608,7 @@ class RustAstPipeline {
 					if (irExprDirectlyMutatesArrayVar(s, varId)) { found = true; break; }
 				}
 				found;
-			case EBinOp(BOAssign, lhs, rhs):
+			case EBinOp(BOAssign | BOAssignOp(_), lhs, rhs):
 				var lhsHit = switch (lhs.kind) {
 					case EArray(arr, _):
 						switch (arr.kind) {
@@ -1605,13 +1620,51 @@ class RustAstPipeline {
 				lhsHit || irExprDirectlyMutatesArrayVar(lhs, varId) || irExprDirectlyMutatesArrayVar(rhs, varId);
 			case EBinOp(_, lhs, rhs):
 				irExprDirectlyMutatesArrayVar(lhs, varId) || irExprDirectlyMutatesArrayVar(rhs, varId);
+			case EUnOp(_, _, operand):
+				irExprDirectlyMutatesArrayVar(operand, varId);
 			case EIf(cond, thenB, elseB):
 				irExprDirectlyMutatesArrayVar(cond, varId) || irExprDirectlyMutatesArrayVar(thenB, varId) || (elseB != null && irExprDirectlyMutatesArrayVar(elseB, varId));
 			case EWhile(cond, body, _):
 				irExprDirectlyMutatesArrayVar(cond, varId) || irExprDirectlyMutatesArrayVar(body, varId);
+			case ERangeFor(_, startE, endE, body):
+				irExprDirectlyMutatesArrayVar(startE, varId) || irExprDirectlyMutatesArrayVar(endE, varId) || irExprDirectlyMutatesArrayVar(body, varId);
+			case ESwitch(subj, cases, def, _):
+				if (irExprDirectlyMutatesArrayVar(subj, varId)) return true;
+				for (c in cases) {
+					if (irExprDirectlyMutatesArrayVar(c.body, varId)) return true;
+				}
+				def != null && irExprDirectlyMutatesArrayVar(def, varId);
+			case ETry(body, catches):
+				if (irExprDirectlyMutatesArrayVar(body, varId)) return true;
+				for (c in catches) {
+					if (irExprDirectlyMutatesArrayVar(c.body, varId)) return true;
+				}
+				false;
+			case ECast(inner, _, _) | EMeta(_, inner) | EField(inner, _, _):
+				irExprDirectlyMutatesArrayVar(inner, varId);
+			case EArray(target, index):
+				irExprDirectlyMutatesArrayVar(target, varId) || irExprDirectlyMutatesArrayVar(index, varId);
+			case ENew(_, _, args):
+				var found = false;
+				for (a in args) {
+					if (irExprDirectlyMutatesArrayVar(a, varId)) { found = true; break; }
+				}
+				found;
+			case EArrayDecl(elements):
+				var found = false;
+				for (el in elements) {
+					if (irExprDirectlyMutatesArrayVar(el, varId)) { found = true; break; }
+				}
+				found;
+			case EObjectDecl(_, fields):
+				var found = false;
+				for (f in fields) {
+					if (irExprDirectlyMutatesArrayVar(f.expr, varId)) { found = true; break; }
+				}
+				found;
 			case EVar(_, init):
 				init != null && irExprDirectlyMutatesArrayVar(init, varId);
-			case EReturn(val):
+			case EReturn(val) | EThrow(val):
 				val != null && irExprDirectlyMutatesArrayVar(val, varId);
 			case _:
 				false;

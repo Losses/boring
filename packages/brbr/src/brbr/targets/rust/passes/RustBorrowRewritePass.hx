@@ -34,6 +34,7 @@ private typedef DisqualState = {
 class RustBorrowRewritePass {
 	public var lastRewrittenCount:Int = 0;
 	var activeTraitMethodNames:Map<String, Bool> = new Map();
+	var instanceMethodNameCounts:Map<String, Int> = new Map();
 
 	var passState:RustPassState;
 	var populateByValBeforeFilter:Bool = false;
@@ -102,6 +103,7 @@ class RustBorrowRewritePass {
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		activeTraitMethodNames = collectTraitMethodNames(prog);
+		populateInstanceMethodCounts(prog);
 		var entries:Array<RewriteEntry> = [];
 		var i = 0;
 		while (i < prog.files.length) {
@@ -132,9 +134,24 @@ class RustBorrowRewritePass {
 	public function runFileImpl(
 		file:TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		instanceMethodNameCounts = new Map();
+		for (d in file.decls) {
+			countInstanceMethodsInDecl(d, instanceMethodNameCounts);
+		}
 		var entries:Array<RewriteEntry> = [];
 		collectFileCandidates(file, entries);
 		return rewriteFile(file, entries);
+	}
+
+	function populateInstanceMethodCounts(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):Void {
+		instanceMethodNameCounts = new Map();
+		for (f in prog.files) {
+			for (d in f.decls) {
+				countInstanceMethodsInDecl(d, instanceMethodNameCounts);
+			}
+		}
 	}
 
 	function isInternalVisibility(vis:TVisibility):Bool {
@@ -1081,6 +1098,9 @@ class RustBorrowRewritePass {
 		entries:Array<RewriteEntry>,
 		name:String
 	):Null<RewriteEntry> {
+		if (instanceMethodNameCounts.exists(name) && instanceMethodNameCounts.get(name) > 1) {
+			return null;
+		}
 		var found:Null<RewriteEntry> = null;
 		var i = 0;
 		while (i < entries.length) {
@@ -1729,6 +1749,7 @@ class RustBorrowRewritePass {
 	function rewriteMutRefParams(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		populateInstanceMethodCounts(prog);
 		var entries:Array<RewriteEntry> = [];
 		var fi = 0;
 		while (fi < prog.files.length) {
@@ -3282,17 +3303,63 @@ class RustBorrowRewritePass {
 				SExpr(renameIdentInExpr(e, fromName, toName), sp);
 			case SReturn(e, sp):
 				SReturn(e != null ? renameIdentInExpr(e, fromName, toName) : null, sp);
+			case SThrow(e, sp):
+				SThrow(renameIdentInExpr(e, fromName, toName), sp);
 			case SAssign(lhs, op, rhs, sp):
 				SAssign(renameIdentInExpr(lhs, fromName, toName), op, renameIdentInExpr(rhs, fromName, toName), sp);
 			case SIf(c, tb, eb, sp):
 				SIf(renameIdentInExpr(c, fromName, toName), renameIdentInStmts(tb, fromName, toName), eb != null ? renameIdentInStmts(eb, fromName, toName) : null, sp);
 			case SWhile(c, body, sp):
 				SWhile(renameIdentInExpr(c, fromName, toName), renameIdentInStmts(body, fromName, toName), sp);
+			case SDoWhile(body, c, sp):
+				SDoWhile(renameIdentInStmts(body, fromName, toName), renameIdentInExpr(c, fromName, toName), sp);
+			case SForIter(n, it, body, sp):
+				SForIter(n, renameIdentInExpr(it, fromName, toName), n == fromName ? body : renameIdentInStmts(body, fromName, toName), sp);
+			case SForRange(n, st, en, inc, body, sp):
+				SForRange(n, renameIdentInExpr(st, fromName, toName), renameIdentInExpr(en, fromName, toName), inc, n == fromName ? body : renameIdentInStmts(body, fromName, toName), sp);
+			case SSwitch(subj, arms, def, sp):
+				var outArms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in arms) {
+					var bound = orPatternBinds(a.pattern, fromName);
+					outArms.push({
+						pattern: a.pattern,
+						guard: bound || a.guard == null ? a.guard : renameIdentInExpr(a.guard, fromName, toName),
+						body: bound ? a.body : renameIdentInStmts(a.body, fromName, toName)
+					});
+				}
+				SSwitch(renameIdentInExpr(subj, fromName, toName), outArms, def != null ? renameIdentInStmts(def, fromName, toName) : null, sp);
+			case STryCatch(tb, en, et, cb, fin, sp):
+				STryCatch(renameIdentInStmts(tb, fromName, toName), en, et, en == fromName ? cb : renameIdentInStmts(cb, fromName, toName), fin != null ? renameIdentInStmts(fin, fromName, toName) : null, sp);
 			case SBlock(body, sp):
 				SBlock(renameIdentInStmts(body, fromName, toName), sp);
+			case SBreak(_) | SContinue(_) | SComment(_): s;
+			case SExt(RSLetElse(pat, init, eb)):
+				SExt(RSLetElse(pat, renameIdentInExpr(init, fromName, toName), renameIdentInStmts(eb, fromName, toName)));
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				var bound = orPatternBinds(pat, fromName);
+				SExt(RSMatchArmBlock(pat, bound || g == null ? g : renameIdentInExpr(g, fromName, toName), bound ? b : renameIdentInStmts(b, fromName, toName)));
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(renameIdentInExpr(t, fromName, toName), renameIdentInExpr(v, fromName, toName)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop(renameIdentInStmts(b, fromName, toName)));
 			case SExt(RSExprTail(e)):
 				SExt(RSExprTail(renameIdentInExpr(e, fromName, toName)));
-			case other: other;
+			case SExt(RSThrowPanic(e)):
+				SExt(RSThrowPanic(renameIdentInExpr(e, fromName, toName)));
+			case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+				SExt(RSTryCatchPanic(renameIdentInStmts(tb, fromName, toName), en, ct, en == fromName ? cb : renameIdentInStmts(cb, fromName, toName)));
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				var nc:Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}> = [];
+				for (c in catches) {
+					nc.push({errName: c.errName, catchType: c.catchType, body: c.errName == fromName ? c.body : renameIdentInStmts(c.body, fromName, toName)});
+				}
+				SExt(RSTryCatchMultiPanic(renameIdentInStmts(tb, fromName, toName), nc));
+			case SExt(RSRecFn(fnName, params, retTy, body)):
+				var shadowed = fnName == fromName;
+				if (!shadowed) {
+					for (p in params) if (p.name == fromName) shadowed = true;
+				}
+				SExt(RSRecFn(fnName, params, retTy, shadowed ? body : renameIdentInStmts(body, fromName, toName)));
 		};
 	}
 
@@ -3314,21 +3381,72 @@ class RustBorrowRewritePass {
 			case EBinary(op, l, r): EBinary(op, renameIdentInExpr(l, fromName, toName), renameIdentInExpr(r, fromName, toName));
 			case EUnary(op, inner): EUnary(op, renameIdentInExpr(inner, fromName, toName));
 			case EIndex(arr, idx): EIndex(renameIdentInExpr(arr, fromName, toName), renameIdentInExpr(idx, fromName, toName));
+			case EArrayLit(elems): EArrayLit([for (el in elems) renameIdentInExpr(el, fromName, toName)]);
+			case ETupleLit(elems): ETupleLit([for (el in elems) renameIdentInExpr(el, fromName, toName)]);
+			case ERecordLit(tn, fields):
+				var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) nf.push({name: f.name, value: renameIdentInExpr(f.value, fromName, toName)});
+				ERecordLit(tn, nf);
 			case ECond(c, t, f): ECond(renameIdentInExpr(c, fromName, toName), renameIdentInExpr(t, fromName, toName), renameIdentInExpr(f, fromName, toName));
 			case ECast(inner, ty, ck): ECast(renameIdentInExpr(inner, fromName, toName), ty, ck);
+			case ELambda(ps, rt, body):
+				var shadowed = false;
+				for (p in ps) if (p.name == fromName) shadowed = true;
+				if (shadowed) e.kind else ELambda(ps, rt, switch (body) {
+					case TLBExpr(be): TLBExpr(renameIdentInExpr(be, fromName, toName));
+					case TLBBlock(bs): TLBBlock(renameIdentInStmts(bs, fromName, toName));
+				});
 			case EBlockExpr(ss, tail): EBlockExpr(renameIdentInStmts(ss, fromName, toName), tail != null ? renameIdentInExpr(tail, fromName, toName) : null);
 			case EExt(ext):
 				EExt(switch (ext) {
 					case RERef(isMut, inner): RERef(isMut, renameIdentInExpr(inner, fromName, toName));
 					case REDeref(inner): REDeref(renameIdentInExpr(inner, fromName, toName));
 					case REClone(inner): REClone(renameIdentInExpr(inner, fromName, toName));
+					case RETryOp(inner): RETryOp(renameIdentInExpr(inner, fromName, toName));
 					case REBorrowCall(inner, m): REBorrowCall(renameIdentInExpr(inner, fromName, toName), m);
 					case RERcRefCellNew(inner): RERcRefCellNew(renameIdentInExpr(inner, fromName, toName));
+					case REBoxNew(inner): REBoxNew(renameIdentInExpr(inner, fromName, toName));
+					case REVecWithCapacity(inner): REVecWithCapacity(renameIdentInExpr(inner, fromName, toName));
+					case REVecMacro(elems): REVecMacro([for (el in elems) renameIdentInExpr(el, fromName, toName)]);
+					case RESliceLit(elems): RESliceLit([for (el in elems) renameIdentInExpr(el, fromName, toName)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) renameIdentInExpr(a, fromName, toName)]);
 					case REPathCall(p, args): REPathCall(p, [for (a in args) renameIdentInExpr(a, fromName, toName)]);
+					case REStructLit(sn, fields, spread):
+						var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						for (f in fields) nf.push({name: f.name, value: renameIdentInExpr(f.value, fromName, toName)});
+						REStructLit(sn, nf, spread != null ? renameIdentInExpr(spread, fromName, toName) : null);
+					case REMatchArm(subj, arms):
+						var na:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+						for (a in arms) {
+							var bound = orPatternBinds(a.pat, fromName);
+							na.push({
+								pat: a.pat,
+								guard: bound || a.guard == null ? a.guard : renameIdentInExpr(a.guard, fromName, toName),
+								value: bound ? a.value : renameIdentInExpr(a.value, fromName, toName)
+							});
+						}
+						REMatchArm(renameIdentInExpr(subj, fromName, toName), na);
+					case REStructEnumMatch(subj, arms):
+						var na:Array<brbr.targets.rust.ast.RustExt.RustStructEnumArm> = [];
+						for (a in arms) {
+							var bound = false;
+							for (f in a.fields) if (f.bind == fromName) bound = true;
+							na.push({enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: bound ? a.value : renameIdentInExpr(a.value, fromName, toName)});
+						}
+						REStructEnumMatch(renameIdentInExpr(subj, fromName, toName), na);
 					case REIfExpr(c, t, f): REIfExpr(renameIdentInExpr(c, fromName, toName), renameIdentInExpr(t, fromName, toName), renameIdentInExpr(f, fromName, toName));
-					case REMoveClosure(ps, rt, body): REMoveClosure(ps, rt, renameIdentInStmts(body, fromName, toName));
-					case REBorrowClosure(ps, rt, body): REBorrowClosure(ps, rt, renameIdentInStmts(body, fromName, toName));
-					case other: other;
+					case REMoveClosure(ps, rt, body):
+						var shadowed = false;
+						for (p in ps) if (p.name == fromName) shadowed = true;
+						REMoveClosure(ps, rt, shadowed ? body : renameIdentInStmts(body, fromName, toName));
+					case REBorrowClosure(ps, rt, body):
+						var shadowed = false;
+						for (p in ps) if (p.name == fromName) shadowed = true;
+						REBorrowClosure(ps, rt, shadowed ? body : renameIdentInStmts(body, fromName, toName));
+					case REUnsafe(body): REUnsafe(renameIdentInStmts(body, fromName, toName));
+					case REBlockUnit(body): REBlockUnit(renameIdentInStmts(body, fromName, toName));
+					case REStaticMutexSet(n, v): REStaticMutexSet(n, renameIdentInExpr(v, fromName, toName));
+					case REStaticMutexGet(_): ext;
 				});
 			case other: other;
 		};
@@ -3546,7 +3664,18 @@ class RustBorrowRewritePass {
 				exprRootIdent(t) == root || lbIsRootMutatedInExpr(t, root) || lbIsRootMutatedInExpr(v, root);
 			case SExt(RSLoop(b)): lbIsRootMutatedInStmts(b, root);
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): lbIsRootMutatedInExpr(e, root);
-			case _: false;
+			case STryCatch(tb, _, _, cb, fin, _):
+				lbIsRootMutatedInStmts(tb, root) || lbIsRootMutatedInStmts(cb, root) || (fin != null && lbIsRootMutatedInStmts(fin, root));
+			case SExt(RSTryCatchPanic(tb, _, _, cb)):
+				lbIsRootMutatedInStmts(tb, root) || lbIsRootMutatedInStmts(cb, root);
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				if (lbIsRootMutatedInStmts(tb, root)) return true;
+				for (c in catches) if (lbIsRootMutatedInStmts(c.body, root)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, b)):
+				lbIsRootMutatedInStmts(b, root);
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case _: true;
 		};
 	}
 
@@ -3953,6 +4082,16 @@ class RustBorrowRewritePass {
 			case SExt(RSMutAssign(t, v)): SExt(RSMutAssign(lbRewriteBorrowUsesInExpr(t, name, refTy), lbRewriteBorrowUsesInExpr(v, name, refTy)));
 			case SExt(RSExprTail(e)): SExt(RSExprTail(lbRewriteBorrowUsesInExpr(e, name, refTy)));
 			case SExt(RSThrowPanic(e)): SExt(RSThrowPanic(lbRewriteBorrowUsesInExpr(e, name, refTy)));
+			case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+				SExt(RSTryCatchPanic(lbRewriteBorrowUsesInStmts(tb, name, refTy), en, ct, en == name ? cb : lbRewriteBorrowUsesInStmts(cb, name, refTy)));
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				var nc:Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}> = [];
+				for (c in catches) nc.push({errName: c.errName, catchType: c.catchType, body: c.errName == name ? c.body : lbRewriteBorrowUsesInStmts(c.body, name, refTy)});
+				SExt(RSTryCatchMultiPanic(lbRewriteBorrowUsesInStmts(tb, name, refTy), nc));
+			case SExt(RSRecFn(fnName, params, retTy, b)):
+				var shadowed = fnName == name;
+				if (!shadowed) for (p in params) if (p.name == name) shadowed = true;
+				SExt(RSRecFn(fnName, params, retTy, shadowed ? b : lbRewriteBorrowUsesInStmts(b, name, refTy)));
 			case _: s;
 		};
 	}
@@ -4054,6 +4193,37 @@ class RustBorrowRewritePass {
 					na.push({ enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: bound ? a.value : lbRewriteBorrowUsesInExpr(a.value, name, refTy) });
 				}
 				EExt(REStructEnumMatch(lbRewriteBorrowUsesInExpr(subj, name, refTy), na));
+			case ERecordLit(tn, fields):
+				var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) nf.push({ name: f.name, value: lbRewriteBorrowUsesInExpr(f.value, name, refTy) });
+				ERecordLit(tn, nf);
+			case ELambda(ps, rt, body):
+				var shadowed = false;
+				for (p in ps) if (p.name == name) shadowed = true;
+				if (shadowed) e.kind else ELambda(ps, rt, switch (body) {
+					case TLBExpr(be): TLBExpr(lbRewriteBorrowUsesInExpr(be, name, refTy));
+					case TLBBlock(bs): TLBBlock(lbRewriteBorrowUsesInStmts(bs, name, refTy));
+				});
+			case EExt(RETryOp(inner)): EExt(RETryOp(lbRewriteBorrowUsesInExpr(inner, name, refTy)));
+			case EExt(RERcRefCellNew(inner)): EExt(RERcRefCellNew(lbRewriteBorrowUsesInExpr(inner, name, refTy)));
+			case EExt(REBoxNew(inner)): EExt(REBoxNew(lbRewriteBorrowUsesInExpr(inner, name, refTy)));
+			case EExt(REVecWithCapacity(inner)): EExt(REVecWithCapacity(lbRewriteBorrowUsesInExpr(inner, name, refTy)));
+			case EExt(REBorrowCall(r, m)): EExt(REBorrowCall(lbRewriteBorrowUsesInExpr(r, name, refTy), m));
+			case EExt(RESliceLit(elems)):
+				var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (x in elems) ne.push(lbRewriteBorrowUsesInExpr(x, name, refTy));
+				EExt(RESliceLit(ne));
+			case EExt(REMoveClosure(ps, rt, b)):
+				var shadowed = false;
+				for (p in ps) if (p.name == name) shadowed = true;
+				EExt(REMoveClosure(ps, rt, shadowed ? b : lbRewriteBorrowUsesInStmts(b, name, refTy)));
+			case EExt(REBorrowClosure(ps, rt, b)):
+				var shadowed = false;
+				for (p in ps) if (p.name == name) shadowed = true;
+				EExt(REBorrowClosure(ps, rt, shadowed ? b : lbRewriteBorrowUsesInStmts(b, name, refTy)));
+			case EExt(REUnsafe(b)): EExt(REUnsafe(lbRewriteBorrowUsesInStmts(b, name, refTy)));
+			case EExt(REBlockUnit(b)): EExt(REBlockUnit(lbRewriteBorrowUsesInStmts(b, name, refTy)));
+			case EExt(REStaticMutexSet(n, v)): EExt(REStaticMutexSet(n, lbRewriteBorrowUsesInExpr(v, name, refTy)));
 			case _: e.kind;
 		};
 		return { kind: nk, ty: e.ty, span: e.span };
@@ -4073,6 +4243,7 @@ class RustBorrowRewritePass {
 	public function rewriteOptionRefParamsImpl(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		populateInstanceMethodCounts(prog);
 		var entries:Array<RewriteEntry> = [];
 		for (f in prog.files) {
 			for (d in f.decls) {
@@ -4580,8 +4751,16 @@ class RustBorrowRewritePass {
 			case SExt(RSLetElse(_, init, elseBody)):
 				(orIsParamOrUnwrappedScrutinee(init, name) || orExprAllowsOptionRef(init, name, moduleName, entries, false))
 				&& orStmtsAllowOptionRef(elseBody, name, moduleName, entries);
-			case _:
+			case SExt(RSThrowPanic(expr)):
+				orExprAllowsOptionRef(expr, name, moduleName, entries, false);
+			case SExt(RSRecFn(fnName, params, _, body)):
+				if (fnName == name) return true;
+				for (p in params) if (p.name == name) return true;
+				orStmtsAllowOptionRef(body, name, moduleName, entries);
+			case SBreak(_) | SContinue(_) | SComment(_):
 				true;
+			case _:
+				false;
 		};
 	}
 
@@ -4981,6 +5160,15 @@ class RustBorrowRewritePass {
 						curBorrowed = orAddBorrowed(curBorrowed, pat);
 					} else if (curBorrowed != null && curBorrowed.length > 0) {
 						curBorrowed = orShadowNames(curBorrowed, pat);
+					}
+				case SLocal(n, ty, m, init, sp):
+					var rInit = init != null ? orRewriteExpr(init, moduleName, entries, curParams, curBorrowed) : null;
+					out.push(SLocal(n, ty, m, rInit, sp));
+					if (curParams.indexOf(n) >= 0) {
+						curParams = [for (p in curParams) if (p != n) p];
+					}
+					if (curBorrowed != null && curBorrowed.indexOf(n) >= 0) {
+						curBorrowed = [for (b in curBorrowed) if (b != n) b];
 					}
 				case _:
 					out.push(orRewriteStmt(s, moduleName, entries, curParams, curBorrowed));
@@ -5652,6 +5840,15 @@ class RustBorrowRewritePass {
 				SExt(RSTryCatchMultiPanic(tvRewriteStmts(tb, entries, borrowedNames), nc));
 			case STryCatch(tb, en, et, cb, fin, sp):
 				STryCatch(tvRewriteStmts(tb, entries, borrowedNames), en, et, tvRewriteStmts(cb, entries, borrowedNames), fin != null ? tvRewriteStmts(fin, entries, borrowedNames) : null, sp);
+			case SExt(RSThrowPanic(e)):
+				SExt(RSThrowPanic(tvRewriteExpr(e, entries, borrowedNames)));
+			case SExt(RSRecFn(fnName, params, retTy, b)):
+				var nextBorrowed = borrowedNames.filter(function(n) {
+					if (n == fnName) return false;
+					for (p in params) if (p.name == n) return false;
+					return true;
+				});
+				SExt(RSRecFn(fnName, params, retTy, tvRewriteStmts(b, entries, nextBorrowed)));
 			case _: s;
 		};
 	}
@@ -5746,6 +5943,20 @@ class RustBorrowRewritePass {
 				EBlockExpr(tvRewriteStmts(st, entries, borrowedNames), tail != null ? tvRewriteExpr(tail, entries, borrowedNames) : null);
 			case EArrayLit(elems): EArrayLit([for (el in elems) tvRewriteExpr(el, entries, borrowedNames)]);
 			case ETupleLit(elems): ETupleLit([for (el in elems) tvRewriteExpr(el, entries, borrowedNames)]);
+			case ERecordLit(tn, fields):
+				var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) nf.push({name: f.name, value: tvRewriteExpr(f.value, entries, borrowedNames)});
+				ERecordLit(tn, nf);
+			case ELambda(ps, rt, body):
+				var nextBorrowed = borrowedNames.filter(function(n) {
+					for (p in ps) if (p.name == n) return false;
+					return true;
+				});
+				ELambda(ps, rt, switch (body) {
+					case TLBExpr(be): TLBExpr(tvRewriteExpr(be, entries, nextBorrowed));
+					case TLBBlock(bs): TLBBlock(tvRewriteStmts(bs, entries, nextBorrowed));
+				});
+			case EExt(REStaticMutexGet(_)): e.kind;
 			case _: e.kind;
 		};
 		return {kind: nk, ty: e.ty, span: e.span};

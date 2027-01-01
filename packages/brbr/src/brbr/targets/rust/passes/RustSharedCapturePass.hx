@@ -513,7 +513,7 @@ class RustSharedCapturePass {
 		}
 	}
 
-	function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+	static function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
 		for (s in stmts) {
 			switch (s) {
 				case SLocal(n, _, _, init, _) if (n == name):
@@ -525,7 +525,7 @@ class RustSharedCapturePass {
 		return false;
 	}
 
-	function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	static function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (s) {
 			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
 			case SAssign(t, _, v, _): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
@@ -552,7 +552,7 @@ class RustSharedCapturePass {
 		};
 	}
 
-	function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+	static function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
 		return switch (e.kind) {
 			case EIdent(id): id == name;
 			case EField(r, _): exprMentionsIdent(r, name);
@@ -1688,6 +1688,7 @@ class RustSharedCapturePass {
 					out.push(SLocal(name, cellTy, TMLet, wrapped, sp));
 				case SLocal(name, ty, mut, init, sp):
 					var rInit = init != null ? rwExpr(init) : null;
+					if (active.exists(name)) active.remove(name);
 					out.push(SLocal(name, ty, mut, rInit, sp));
 				case SAssign(t, op, v, sp):
 					out.push(SAssign(rwExpr(t), op, rwExpr(v), sp));
@@ -1990,8 +1991,9 @@ class RustSharedCapturePass {
 		fnName:String,
 		paramIdx:Int,
 		wantNames:Map<String, Bool>,
-		active:Map<String, TType<RustTyExt>>
+		outerActive:Map<String, TType<RustTyExt>>
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var active = cloneMap(outerActive);
 		function makeRcCloneExpr(varName:String, innerTy:TType<RustTyExt>, sp:bir.IrAst.IrSpan):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 			var cellTy:TType<RustTyExt> = TTyExt(RTRcRefCell(innerTy));
 			return CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent(varName), cellTy, sp), "clone"), []), cellTy, sp);
@@ -2097,7 +2099,9 @@ class RustSharedCapturePass {
 					lastPromotedCount = lastPromotedCount + 1;
 					out.push(SLocal(name, cellTy, TMLet, wrapped, sp));
 				case SLocal(name, ty, mut, init, sp):
-					out.push(SLocal(name, ty, mut, init != null ? rwExpr(init) : null, sp));
+					var rInit = init != null ? rwExpr(init) : null;
+					if (active.exists(name)) active.remove(name);
+					out.push(SLocal(name, ty, mut, rInit, sp));
 				case SAssign(t, op, v, sp):
 					out.push(SAssign(rwExpr(t), op, rwExpr(v), sp));
 				case SExpr(e, sp):
@@ -2296,10 +2300,19 @@ class RustSharedCapturePass {
 							nArms.push({pattern: a.pattern, guard: a.guard, body: syncStmts(a.body, wbStmts)});
 						}
 						out.push(SSwitch(subj, nArms, def != null ? syncStmts(def, wbStmts) : null, sp));
+					case STryCatch(tb, en, ct, cb, fb, sp):
+						out.push(STryCatch(syncStmts(tb, wbStmts), en, ct, syncStmts(cb, wbStmts), fb != null ? syncStmts(fb, wbStmts) : null, sp));
 					case SExt(RSLoop(b)):
 						out.push(SExt(RSLoop(syncStmts(b, wbStmts))));
 					case SExt(RSMatchArmBlock(p, g, b)):
 						out.push(SExt(RSMatchArmBlock(p, g, syncStmts(b, wbStmts))));
+					case SExt(RSLetElse(p, init, eb)):
+						out.push(SExt(RSLetElse(p, init, syncStmts(eb, wbStmts))));
+					case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+						out.push(SExt(RSTryCatchPanic(syncStmts(tb, wbStmts), en, ct, syncStmts(cb, wbStmts))));
+					case SExt(RSTryCatchMultiPanic(tb, cs)):
+						var ncs = [for (c in cs) {errName: c.errName, catchType: c.catchType, body: syncStmts(c.body, wbStmts)}];
+						out.push(SExt(RSTryCatchMultiPanic(syncStmts(tb, wbStmts), ncs)));
 					case other:
 						out.push(other);
 				}
@@ -2544,6 +2557,59 @@ class RustSharedCapturePass {
 	public static function fixMutBorrowOfIndexedClone(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		function cellNameOfMutBorrow(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+			if (e == null) return null;
+			var mutRefInner = switch (e.kind) {
+				case EExt(RERef(true, x)): x;
+				case _: null;
+			};
+			if (mutRefInner == null) return null;
+			var clonedInner = mutRefInner;
+			while (clonedInner != null) {
+				switch (clonedInner.kind) {
+					case EExt(REClone(x)): clonedInner = x;
+					case ECall(TCTMethod(x, "clone"), []): clonedInner = x;
+					case ECast(x, _, _): clonedInner = x;
+					case _: break;
+				}
+			}
+			if (clonedInner == null) return null;
+			return switch (clonedInner.kind) {
+				case EIndex(arr, _):
+					var cellExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (arr.kind) {
+						case EExt(REBorrowCall(r, _)): r;
+						case ECall(TCTMethod(r, "borrow" | "borrow_mut"), []): r;
+						case EExt(REDeref({kind: EExt(REBorrowCall(r, _))})): r;
+						case EExt(REDeref({kind: ECall(TCTMethod(r, "borrow" | "borrow_mut"), [])})): r;
+						case _: null;
+					};
+					if (cellExpr == null) null else switch (cellExpr.kind) {
+						case EIdent(cn): cn;
+						case _: null;
+					};
+				case _: null;
+			};
+		}
+
+		function callHasCellConflict(
+			target:TCallTarget<RustStmtExt, RustExprExt, RustTyExt>,
+			args:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>,
+			selfIdx:Int,
+			cellName:String
+		):Bool {
+			switch (target) {
+				case TCTMethod(r, _) if (exprMentionsIdent(r, cellName)): return true;
+				case TCTClosure(c) if (exprMentionsIdent(c, cellName)): return true;
+				case _:
+			}
+			var j = 0;
+			while (j < args.length) {
+				if (j != selfIdx && exprMentionsIdent(args[j], cellName)) return true;
+				j++;
+			}
+			return false;
+		}
+
 		function tryUnwrapMutRefIndexedBorrowClone(
 			e:TExpr<RustStmtExt, RustExprExt, RustTyExt>
 		):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
@@ -2638,14 +2704,15 @@ class RustSharedCapturePass {
 					switch (nextTail != null ? nextTail.kind : null) {
 						case ECall(target, args):
 							var fixedByLocal = new Map<String, TExpr<RustStmtExt, RustExprExt, RustTyExt>>();
-							var localCount = new Map<String, Int>();
+							var cellByLocal = new Map<String, String>();
 							for (st in nextSs) {
 								switch (st) {
 									case SLocal(ln, _, _, init, _) if (init != null && StringTools.startsWith(ln, "__arg")):
 										var fixed = tryUnwrapMutRefIndexedBorrowClone(init);
-										if (fixed != null) {
+										var cell = cellNameOfMutBorrow(init);
+										if (fixed != null && cell != null) {
 											fixedByLocal.set(ln, fixed);
-											localCount.set(ln, 0);
+											cellByLocal.set(ln, cell);
 										}
 									case _:
 								}
@@ -2653,17 +2720,31 @@ class RustSharedCapturePass {
 							if (fixedByLocal.iterator().hasNext()) {
 								var usedIdxs = new Map<String, Bool>();
 								var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
-								for (a in args) {
+								var ai = 0;
+								while (ai < args.length) {
+									var a = args[ai];
 									var matchedName:Null<String> = switch (a.kind) {
 										case EIdent(an) if (fixedByLocal.exists(an)): an;
 										case _: null;
 									};
-									if (matchedName != null && !usedIdxs.exists(matchedName)) {
+									var canReplace = matchedName != null && !usedIdxs.exists(matchedName);
+									if (canReplace) {
+										var cell = cellByLocal.get(matchedName);
+										if (callHasCellConflict(target, args, ai, cell)) canReplace = false;
+										if (canReplace) {
+											for (st in nextSs) {
+												var isSelfDecl = switch (st) { case SLocal(ln, _, _, _, _): ln == matchedName; case _: false; };
+												if (!isSelfDecl && stmtMentionsIdent(st, matchedName)) { canReplace = false; break; }
+											}
+										}
+									}
+									if (canReplace) {
 										usedIdxs.set(matchedName, true);
 										newArgs.push(fixedByLocal.get(matchedName));
 									} else {
 										newArgs.push(a);
 									}
+									ai++;
 								}
 								if (usedIdxs.iterator().hasNext()) {
 									var filteredSs:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -2686,9 +2767,17 @@ class RustSharedCapturePass {
 						case other: other;
 					};
 					var na:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
-					for (a in args) {
+					var ai = 0;
+					while (ai < args.length) {
+						var a = args[ai];
 						var fixed = tryUnwrapMutRefIndexedBorrowClone(a);
-						na.push(fixed != null ? fixed : rwExpr(a));
+						var cell = cellNameOfMutBorrow(a);
+						if (fixed != null && cell != null && !callHasCellConflict(target, args, ai, cell)) {
+							na.push(fixed);
+						} else {
+							na.push(rwExpr(a));
+						}
+						ai++;
 					}
 					CoreAst.mkExpr(ECall(nt, na), e.ty, e.span);
 				case EExt(REMoveClosure(ps, rt, b)):

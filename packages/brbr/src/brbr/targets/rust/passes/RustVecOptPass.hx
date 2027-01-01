@@ -2185,6 +2185,8 @@ class RustStaticStrVecOpt {
 				CoreAst.mkExpr(EExt(REClone(rewriteExpr(inner, vecName, elemAliases))), e.ty, e.span);
 			case EExt(RERef(isMut, inner)):
 				CoreAst.mkExpr(EExt(RERef(isMut, rewriteExpr(inner, vecName, elemAliases))), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, args)):
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, [for (a in args) rewriteExpr(a, vecName, elemAliases)])), e.ty, e.span);
 			case _:
 				e;
 		};

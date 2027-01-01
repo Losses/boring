@@ -1156,6 +1156,12 @@ class RustClosureBorrowPass {
 		return free;
 	}
 
+	function cloneStrBoolMap(m:Map<String, Bool>):Map<String, Bool> {
+		var out = new Map<String, Bool>();
+		for (k in m.keys()) out.set(k, m.get(k));
+		return out;
+	}
+
 	function collectReadsAndDecls(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		reads:Map<String, Bool>,
@@ -1173,73 +1179,80 @@ class RustClosureBorrowPass {
 					collectReadsInExpr(e, reads, declared);
 				case SIf(c, t, e, _):
 					collectReadsInExpr(c, reads, declared);
-					collectReadsAndDecls(t, reads, declared);
-					if (e != null) collectReadsAndDecls(e, reads, declared);
+					collectReadsAndDecls(t, reads, cloneStrBoolMap(declared));
+					if (e != null) collectReadsAndDecls(e, reads, cloneStrBoolMap(declared));
 				case SWhile(c, b, _):
 					collectReadsInExpr(c, reads, declared);
-					collectReadsAndDecls(b, reads, declared);
+					collectReadsAndDecls(b, reads, cloneStrBoolMap(declared));
 				case SDoWhile(b, c, _):
-					collectReadsAndDecls(b, reads, declared);
+					collectReadsAndDecls(b, reads, cloneStrBoolMap(declared));
 					collectReadsInExpr(c, reads, declared);
 				case SForIter(v, it, b, _):
 					collectReadsInExpr(it, reads, declared);
-					declared.set(v, true);
-					collectReadsAndDecls(b, reads, declared);
+					var inner = cloneStrBoolMap(declared);
+					inner.set(v, true);
+					collectReadsAndDecls(b, reads, inner);
 				case SForRange(v, st, en, _, b, _):
 					collectReadsInExpr(st, reads, declared);
 					collectReadsInExpr(en, reads, declared);
-					declared.set(v, true);
-					collectReadsAndDecls(b, reads, declared);
+					var inner = cloneStrBoolMap(declared);
+					inner.set(v, true);
+					collectReadsAndDecls(b, reads, inner);
 				case SSwitch(subj, arms, def, _):
 					collectReadsInExpr(subj, reads, declared);
 					for (a in arms) {
-						collectPatternBinds(a.pattern, declared);
-						if (a.guard != null) collectReadsInExpr(a.guard, reads, declared);
-						collectReadsAndDecls(a.body, reads, declared);
+						var inner = cloneStrBoolMap(declared);
+						collectPatternBinds(a.pattern, inner);
+						if (a.guard != null) collectReadsInExpr(a.guard, reads, inner);
+						collectReadsAndDecls(a.body, reads, inner);
 					}
-					if (def != null) collectReadsAndDecls(def, reads, declared);
+					if (def != null) collectReadsAndDecls(def, reads, cloneStrBoolMap(declared));
 				case STryCatch(tb, ev, _, cb, fb, _):
-					collectReadsAndDecls(tb, reads, declared);
-					declared.set(ev, true);
-					collectReadsAndDecls(cb, reads, declared);
-					if (fb != null) collectReadsAndDecls(fb, reads, declared);
+					collectReadsAndDecls(tb, reads, cloneStrBoolMap(declared));
+					var cInner = cloneStrBoolMap(declared);
+					cInner.set(ev, true);
+					collectReadsAndDecls(cb, reads, cInner);
+					if (fb != null) collectReadsAndDecls(fb, reads, cloneStrBoolMap(declared));
 				case SReturn(v, _):
 					if (v != null) collectReadsInExpr(v, reads, declared);
 				case SThrow(v, _):
 					collectReadsInExpr(v, reads, declared);
 				case SBlock(b, _):
-					collectReadsAndDecls(b, reads, declared);
+					collectReadsAndDecls(b, reads, cloneStrBoolMap(declared));
 				case SBreak(_) | SContinue(_) | SComment(_):
 				case SExt(ext):
 					switch (ext) {
 						case RSLetElse(pat, init, eb):
 							collectReadsInExpr(init, reads, declared);
+							collectReadsAndDecls(eb, reads, cloneStrBoolMap(declared));
 							collectPatternBinds(pat, declared);
-							collectReadsAndDecls(eb, reads, declared);
 						case RSMatchArmBlock(pat, g, b):
-							collectPatternBinds(pat, declared);
-							if (g != null) collectReadsInExpr(g, reads, declared);
-							collectReadsAndDecls(b, reads, declared);
+							var inner = cloneStrBoolMap(declared);
+							collectPatternBinds(pat, inner);
+							if (g != null) collectReadsInExpr(g, reads, inner);
+							collectReadsAndDecls(b, reads, inner);
 						case RSMutAssign(t, v):
 							collectReadsInExpr(t, reads, declared);
 							collectReadsInExpr(v, reads, declared);
 						case RSLoop(b):
-							collectReadsAndDecls(b, reads, declared);
+							collectReadsAndDecls(b, reads, cloneStrBoolMap(declared));
 						case RSExprTail(e) | RSThrowPanic(e):
 							collectReadsInExpr(e, reads, declared);
 						case RSTryCatchPanic(tb, ev, _, cb):
-							collectReadsAndDecls(tb, reads, declared);
-							declared.set(ev, true);
-							collectReadsAndDecls(cb, reads, declared);
+							collectReadsAndDecls(tb, reads, cloneStrBoolMap(declared));
+							var cInner = cloneStrBoolMap(declared);
+							cInner.set(ev, true);
+							collectReadsAndDecls(cb, reads, cInner);
 						case RSTryCatchMultiPanic(tb, catches):
-							collectReadsAndDecls(tb, reads, declared);
+							collectReadsAndDecls(tb, reads, cloneStrBoolMap(declared));
 							for (c in catches) {
-								declared.set(c.errName, true);
-								collectReadsAndDecls(c.body, reads, declared);
+								var cInner = cloneStrBoolMap(declared);
+								cInner.set(c.errName, true);
+								collectReadsAndDecls(c.body, reads, cInner);
 							}
 						case RSRecFn(rn, _, _, b):
 							declared.set(rn, true);
-							collectReadsAndDecls(b, reads, declared);
+							collectReadsAndDecls(b, reads, cloneStrBoolMap(declared));
 					};
 			}
 		}
@@ -2417,8 +2430,14 @@ class RustClosureBorrowPass {
 					case REMatchArm(subj, arms): REMatchArm(wrapSharedVecExpr(subj, names), [for (a in arms) {pat: a.pat, guard: a.guard != null ? wrapSharedVecExpr(a.guard, names) : null, value: wrapSharedVecExpr(a.value, names)}]);
 					case REStructEnumMatch(subj, arms): REStructEnumMatch(wrapSharedVecExpr(subj, names), [for (a in arms) {enumName: a.enumName, variantName: a.variantName, fields: a.fields, isWildcard: a.isWildcard, value: wrapSharedVecExpr(a.value, names)}]);
 					case REIfExpr(c, t, f): REIfExpr(wrapSharedVecExpr(c, names), wrapSharedVecExpr(t, names), wrapSharedVecExpr(f, names));
-					case REMoveClosure(ps, rt, b): REMoveClosure(ps, rt, wrapSharedMutVecCaptures(b, names));
-					case REBorrowClosure(ps, rt, b): REBorrowClosure(ps, rt, wrapSharedMutVecCaptures(b, names));
+					case REMoveClosure(ps, rt, b):
+						var innerNames = cloneStrBoolMap(names);
+						for (p in ps) innerNames.remove(p.name);
+						REMoveClosure(ps, rt, wrapSharedMutVecCaptures(b, innerNames));
+					case REBorrowClosure(ps, rt, b):
+						var innerNames = cloneStrBoolMap(names);
+						for (p in ps) innerNames.remove(p.name);
+						REBorrowClosure(ps, rt, wrapSharedMutVecCaptures(b, innerNames));
 					case REBlockUnit(b): REBlockUnit(wrapSharedMutVecCaptures(b, names));
 					case _: ext;
 				};

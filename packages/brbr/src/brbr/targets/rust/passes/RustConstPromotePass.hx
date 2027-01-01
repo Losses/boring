@@ -102,14 +102,27 @@ class RustConstPromotePass {
 					case TLNull:
 						false;
 				};
-			case EUnary(_, operand):
-				isConstExpr(operand);
-			case EBinary(_, left, right):
-				isConstExpr(left) && isConstExpr(right);
+			case EUnary(op, operand):
+				switch (op) {
+					case TUNeg | TUNot | TUBitNot:
+						isConstExpr(operand);
+					case TUPlus:
+						false;
+				};
+			case EBinary(op, left, right):
+				switch (op) {
+					case TBAdd | TBSub | TBMul
+						| TBEq | TBNotEq | TBLt | TBLtEq | TBGt | TBGtEq
+						| TBBoolAnd | TBBoolOr
+						| TBBitAnd | TBBitOr | TBBitXor:
+						isConstExpr(left) && isConstExpr(right);
+					case TBDiv | TBMod | TBShl | TBShr | TBUShr:
+						false;
+				};
 			case ECast(expr, targetType, castKind):
 				switch (castKind) {
 					case TCNumeric:
-						isConstType(targetType) && isConstExpr(expr);
+						isConstNumericCastTarget(targetType) && isConstExpr(expr);
 					case TCUpcast | TCDowncast | TCSafeCast | TCForceCast | TCTypeAssert:
 						false;
 				};
@@ -126,6 +139,31 @@ class RustConstPromotePass {
 				| ELambda(_, _, _)
 				| EBlockExpr(_, _)
 				| EExt(_):
+				false;
+		};
+	}
+
+	static function isConstNumericCastTarget(ty:TType<RustTyExt>):Bool {
+		return switch (ty) {
+			case TTyScalar(scalar):
+				switch (scalar) {
+					case TSBool
+						| TSInt8
+						| TSInt16
+						| TSInt32
+						| TSInt64
+						| TSUInt8
+						| TSUInt16
+						| TSUInt32
+						| TSUInt64
+						| TSChar:
+						true;
+					case TSVoid | TSUnit | TSString | TSBytes | TSNever:
+						false;
+				};
+			case TTyFloat(_, _):
+				true;
+			case _:
 				false;
 		};
 	}

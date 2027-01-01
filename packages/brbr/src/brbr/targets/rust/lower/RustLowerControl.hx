@@ -269,17 +269,21 @@ class RustLowerControl {
 		span:IrSpan,
 		cb:RustControlCallbacks
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
-		var nullCheck = tryExtractNullCheckLocal(cond);
+		var nullCheck = tryExtractNullCheckLocal(cond, cb);
 		if (nullCheck != null && elseBranch != null) {
-			var optExpr = cb.lowerExpr(nullCheck.target);
-			var bindName = RustImports.toSnakeCase(nullCheck.name);
-			var someVal = nullCheck.isNotNull ? branchToExpr(thenBranch, cb) : branchToExpr(elseBranch, cb);
-			var noneVal = nullCheck.isNotNull ? branchToExpr(elseBranch, cb) : branchToExpr(thenBranch, cb);
-			var arms = [
-				{pat: PEnum("Option", "Some", [PBind(bindName, false)]), guard: null, value: someVal},
-				{pat: PWildcard, guard: null, value: noneVal}
-			];
-			return CoreAst.mkExpr(EExt(REMatchArm(optExpr, arms)), cb.lowerType(resultTy), span);
+			var someBranch = nullCheck.isNotNull ? thenBranch : elseBranch;
+			var noneBranch = nullCheck.isNotNull ? elseBranch : thenBranch;
+			if (!irExprMutatesLocal(someBranch, nullCheck.varId) && !irExprMutatesLocal(noneBranch, nullCheck.varId)) {
+				var optExpr = cb.lowerExpr(nullCheck.target);
+				var bindName = RustImports.toSnakeCase(nullCheck.name);
+				var someVal = branchToExpr(someBranch, cb);
+				var noneVal = branchToExpr(noneBranch, cb);
+				var arms = [
+					{pat: PEnum("Option", "Some", [PBind(bindName, false)]), guard: null, value: someVal},
+					{pat: PWildcard, guard: null, value: noneVal}
+				];
+				return CoreAst.mkExpr(EExt(REMatchArm(optExpr, arms)), cb.lowerType(resultTy), span);
+			}
 		}
 		var loweredCond = cb.lowerExpr(cond);
 		var loweredThen = branchToExpr(thenBranch, cb);
@@ -290,17 +294,96 @@ class RustLowerControl {
 		return CoreAst.mkExpr(EExt(REIfExpr(loweredCond, loweredThen, loweredElse)), ty, span);
 	}
 
-	static function tryExtractNullCheckLocal(cond:IrExpr):Null<{target:IrExpr, name:String, isNotNull:Bool}> {
+	static function isOptionIrType(ty:Null<IrType>, cb:RustControlCallbacks):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TNull(_): true;
+			case TEnum(fn, _) if (fn == "Option" || fn == "std.Option"): true;
+			case TAbstract(fn, _, _) if (fn == "Null" || fn == "StdTypes.Null"): true;
+			case _:
+				var lowered = cb.lowerType(ty);
+				switch (lowered) {
+					case TTyNullable(_): true;
+					case _: false;
+				}
+		};
+	}
+
+	static function irExprMutatesLocal(expr:Null<IrExpr>, varId:Int):Bool {
+		if (expr == null) return false;
+		return switch (expr.kind) {
+			case EBinOp(BOAssign | BOAssignOp(_), lhs, rhs):
+				var hits = switch (lhs.kind) {
+					case ELocal(v): v.id == varId;
+					case _: false;
+				};
+				hits || irExprMutatesLocal(lhs, varId) || irExprMutatesLocal(rhs, varId);
+			case EUnOp(UOIncrement | UODecrement, _, operand):
+				var hits = switch (operand.kind) {
+					case ELocal(v): v.id == varId;
+					case _: false;
+				};
+				hits || irExprMutatesLocal(operand, varId);
+			case EBinOp(_, lhs, rhs):
+				irExprMutatesLocal(lhs, varId) || irExprMutatesLocal(rhs, varId);
+			case EUnOp(_, _, operand):
+				irExprMutatesLocal(operand, varId);
+			case EBlock(stmts):
+				var hit = false;
+				for (s in stmts) {
+					if (irExprMutatesLocal(s, varId)) { hit = true; break; }
+				}
+				hit;
+			case EIf(cond, thenB, elseB):
+				irExprMutatesLocal(cond, varId) || irExprMutatesLocal(thenB, varId) || (elseB != null && irExprMutatesLocal(elseB, varId));
+			case EWhile(cond, body, _):
+				irExprMutatesLocal(cond, varId) || irExprMutatesLocal(body, varId);
+			case ERangeFor(_, s, e, b):
+				irExprMutatesLocal(s, varId) || irExprMutatesLocal(e, varId) || irExprMutatesLocal(b, varId);
+			case ESwitch(subj, cases, def, _):
+				if (irExprMutatesLocal(subj, varId)) return true;
+				for (c in cases) {
+					if (irExprMutatesLocal(c.body, varId)) return true;
+				}
+				def != null && irExprMutatesLocal(def, varId);
+			case ETry(body, catches):
+				if (irExprMutatesLocal(body, varId)) return true;
+				for (c in catches) {
+					if (irExprMutatesLocal(c.body, varId)) return true;
+				}
+				false;
+			case ECall(callee, args):
+				if (irExprMutatesLocal(callee, varId)) return true;
+				for (a in args) {
+					if (irExprMutatesLocal(a, varId)) return true;
+				}
+				false;
+			case EVar(_, init):
+				init != null && irExprMutatesLocal(init, varId);
+			case EReturn(val) | EThrow(val):
+				val != null && irExprMutatesLocal(val, varId);
+			case ECast(inner, _, _) | EMeta(_, inner) | EField(inner, _, _):
+				irExprMutatesLocal(inner, varId);
+			case EArray(target, index):
+				irExprMutatesLocal(target, varId) || irExprMutatesLocal(index, varId);
+			case EFunction(func):
+				func != null && func.body != null && irExprMutatesLocal(func.body, varId);
+			case _:
+				false;
+		};
+	}
+
+	static function tryExtractNullCheckLocal(cond:IrExpr, cb:RustControlCallbacks):Null<{target:IrExpr, name:String, varId:Int, isNotNull:Bool}> {
 		return switch (cond.kind) {
 			case EBinOp(BONotEq, lhs, rhs):
 				if (RustLowerLitAndOp.isNullConst(rhs)) {
 					switch (lhs.kind) {
-						case ELocal(v): {target: lhs, name: v.name, isNotNull: true};
+						case ELocal(v) if (isOptionIrType(v.ty, cb) && !v.isMutable): {target: lhs, name: v.name, varId: v.id, isNotNull: true};
 						case _: null;
 					}
 				} else if (RustLowerLitAndOp.isNullConst(lhs)) {
 					switch (rhs.kind) {
-						case ELocal(v): {target: rhs, name: v.name, isNotNull: true};
+						case ELocal(v) if (isOptionIrType(v.ty, cb) && !v.isMutable): {target: rhs, name: v.name, varId: v.id, isNotNull: true};
 						case _: null;
 					}
 				} else {
@@ -309,12 +392,12 @@ class RustLowerControl {
 			case EBinOp(BOEq, lhs, rhs):
 				if (RustLowerLitAndOp.isNullConst(rhs)) {
 					switch (lhs.kind) {
-						case ELocal(v): {target: lhs, name: v.name, isNotNull: false};
+						case ELocal(v) if (isOptionIrType(v.ty, cb) && !v.isMutable): {target: lhs, name: v.name, varId: v.id, isNotNull: false};
 						case _: null;
 					}
 				} else if (RustLowerLitAndOp.isNullConst(lhs)) {
 					switch (rhs.kind) {
-						case ELocal(v): {target: rhs, name: v.name, isNotNull: false};
+						case ELocal(v) if (isOptionIrType(v.ty, cb) && !v.isMutable): {target: rhs, name: v.name, varId: v.id, isNotNull: false};
 						case _: null;
 					}
 				} else {
@@ -684,7 +767,7 @@ class RustLowerControl {
 					variantName: "",
 					fields: [],
 					isWildcard: true,
-					value: CoreAst.mkExpr(EExt(REPathCall(["Default", "default"], [])), outTy, span)
+					value: CoreAst.mkExpr(ECall(TCTFreeFunc("unreachable!", null), []), outTy, span)
 				});
 			}
 		}

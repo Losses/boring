@@ -67,7 +67,16 @@ export function boringToString(v: unknown): string {
       }
       return out + ")";
     }
-    if (v instanceof Map) return "{}";
+    if (v instanceof Map) {
+      let out = "{";
+      let first = true;
+      for (const [mk, mv] of v.entries()) {
+        if (!first) out += ", ";
+        first = false;
+        out += boringToString(mk) + " => " + boringToString(mv);
+      }
+      return out + "}";
+    }
     if (Array.isArray(v)) {
       let out = "[";
       const len = v.length;

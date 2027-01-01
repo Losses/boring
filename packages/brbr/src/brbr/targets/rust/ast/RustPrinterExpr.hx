@@ -998,6 +998,12 @@ class RustPrinterExpr {
 						if (name == "is_some" && args.length == 0 && ctx.i32CharCodeLocals.exists(recvStr)) {
 							return "(" + recvStr + " >= 0)";
 						}
+						if (name == "is_some" && args.length == 0 && (ctx.unwrappedOptLocals.exists(recvStr) || ctx.narrowedOptionNames.exists(recvStr))) {
+							return "true";
+						}
+						if (name == "is_none" && args.length == 0 && (ctx.unwrappedOptLocals.exists(recvStr) || ctx.narrowedOptionNames.exists(recvStr))) {
+							return "false";
+						}
 						if ((name == "len" || name == "is_empty" || name == "size" || name == "is_some" || name == "is_none") && args.length == 0) {
 							var enumMethodProj = tryBorrowStructEnumProjExpr(ctx, effRecv, "." + name + "()", true);
 							if (enumMethodProj != null) {

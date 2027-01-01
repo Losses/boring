@@ -1027,17 +1027,7 @@ class TsAstPasses {
 		g:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		init:TExpr<TsStmtExt, TsExprExt, TsTyExt>
 	):Bool {
-		if (exprEq(init, g)) return true;
-		return switch ([g.kind, init.kind]) {
-			case [ECall(TCTMethod(rg, mg), ag), ECall(TCTMethod(ri, mi), ai)]
-				if (mg == mi && ag.length == 1 && ai.length == 1 && exprEq(rg, ri)):
-				var isAdvance = switch (ai[0].kind) {
-					case ECall(TCTMethod(ra, "advance"), []) if (exprEq(ra, rg)): true;
-					case _: false;
-				};
-				isAdvance;
-			case _: false;
-		};
+		return exprEq(init, g);
 	}
 
 	static function applyNonNullGuards(
@@ -1238,38 +1228,198 @@ class TsAstPasses {
 					case TCTClosure(c): TCTClosure(renameIdentExpr(c, oldName, newName));
 					case _: target;
 				};
-				var na:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
-				for (a in args) {
-					na.push(renameIdentExpr(a, oldName, newName));
-				}
-				ECall(nt, na);
+				ECall(nt, [for (a in args) renameIdentExpr(a, oldName, newName)]);
 			case EField(obj, fName):
 				EField(renameIdentExpr(obj, oldName, newName), fName);
 			case EIndex(obj, idx):
 				EIndex(renameIdentExpr(obj, oldName, newName), renameIdentExpr(idx, oldName, newName));
 			case EArrayLit(elems):
-				var ne:Array<TExpr<TsStmtExt, TsExprExt, TsTyExt>> = [];
-				for (el in elems) {
-					ne.push(renameIdentExpr(el, oldName, newName));
-				}
-				EArrayLit(ne);
+				EArrayLit([for (el in elems) renameIdentExpr(el, oldName, newName)]);
+			case ETupleLit(elems):
+				ETupleLit([for (el in elems) renameIdentExpr(el, oldName, newName)]);
+			case ERecordLit(typeName, fields):
+				ERecordLit(typeName, [for (f in fields) {name: f.name, value: renameIdentExpr(f.value, oldName, newName)}]);
 			case EBinary(op, lhs, rhs):
 				EBinary(op, renameIdentExpr(lhs, oldName, newName), renameIdentExpr(rhs, oldName, newName));
 			case EUnary(op, inner):
 				EUnary(op, renameIdentExpr(inner, oldName, newName));
+			case ECast(inner, ty, k):
+				ECast(renameIdentExpr(inner, oldName, newName), ty, k);
 			case ECond(cond, thenE, elseE):
 				ECond(renameIdentExpr(cond, oldName, newName), renameIdentExpr(thenE, oldName, newName), renameIdentExpr(elseE, oldName, newName));
-			case EExt(TEInlineObjectLit(fields)):
-				var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
-				for (f in fields) {
-					var nv = renameIdentExpr(f.value, oldName, newName);
-					nf.push({name: f.name, value: nv, isShorthand: f.isShorthand && f.name == newName});
+			case EBlockExpr(stmts, tail):
+				var renamedStmts = renameIdentStmts(stmts, oldName, newName);
+				var shadowed = stmtsShadowName(stmts, oldName);
+				EBlockExpr(renamedStmts, tail != null ? (shadowed ? tail : renameIdentExpr(tail, oldName, newName)) : null);
+			case ELambda(params, retTy, body):
+				var shadowed = false;
+				for (p in params) {
+					if (p.name == oldName) {
+						shadowed = true;
+						break;
+					}
 				}
-				EExt(TEInlineObjectLit(nf));
+				if (shadowed) {
+					e.kind;
+				} else {
+					var nb = switch (body) {
+						case TLBExpr(be): TLBExpr(renameIdentExpr(be, oldName, newName));
+						case TLBBlock(bs): TLBBlock(renameIdentStmts(bs, oldName, newName));
+					};
+					ELambda(params, retTy, nb);
+				}
+			case EExt(ext):
+				switch (ext) {
+					case TEInlineObjectLit(fields):
+						var nf:Array<{name:String, value:TExpr<TsStmtExt, TsExprExt, TsTyExt>, isShorthand:Bool}> = [];
+						for (f in fields) {
+							var nv = renameIdentExpr(f.value, oldName, newName);
+							nf.push({name: f.name, value: nv, isShorthand: f.isShorthand && f.name == newName});
+						}
+						EExt(TEInlineObjectLit(nf));
+					case TENonNullAssert(inner):
+						EExt(TENonNullAssert(renameIdentExpr(inner, oldName, newName)));
+					case TETypeof(inner):
+						EExt(TETypeof(renameIdentExpr(inner, oldName, newName)));
+					case TEMathFround(inner):
+						EExt(TEMathFround(renameIdentExpr(inner, oldName, newName)));
+					case TEIncDec(inner, inc, post):
+						EExt(TEIncDec(renameIdentExpr(inner, oldName, newName), inc, post));
+					case TERelNullEq(inner, neg):
+						EExt(TERelNullEq(renameIdentExpr(inner, oldName, newName), neg));
+					case TENullishCoalesce(l, r):
+						EExt(TENullishCoalesce(renameIdentExpr(l, oldName, newName), renameIdentExpr(r, oldName, newName)));
+					case TEStrictEq(l, r, neg):
+						EExt(TEStrictEq(renameIdentExpr(l, oldName, newName), renameIdentExpr(r, oldName, newName), neg));
+					case TEInstanceOf(l, r):
+						EExt(TEInstanceOf(renameIdentExpr(l, oldName, newName), renameIdentExpr(r, oldName, newName)));
+					case TEOptionalChain(recv, mem):
+						EExt(TEOptionalChain(renameIdentExpr(recv, oldName, newName), mem));
+					case TERuntimeHelperCall(k, args):
+						EExt(TERuntimeHelperCall(k, [for (a in args) renameIdentExpr(a, oldName, newName)]));
+					case TETemplateLit(parts, args):
+						EExt(TETemplateLit(parts, [for (a in args) renameIdentExpr(a, oldName, newName)]));
+				}
 			case _:
 				e.kind;
 		};
 		return {kind: nk, ty: e.ty, span: e.span};
+	}
+
+	static function stmtsShadowName(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(n, _, _, _, _) if (n == name):
+					return true;
+				case SExt(TSConstDestruct(names, _)) if (names.indexOf(name) >= 0):
+					return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function renameIdentStmts(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>,
+		oldName:String,
+		newName:String
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		var out:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+		var shadowed = false;
+		for (s in stmts) {
+			if (shadowed) {
+				out.push(s);
+				continue;
+			}
+			out.push(renameIdentStmt(s, oldName, newName));
+			switch (s) {
+				case SLocal(n, _, _, _, _) if (n == oldName):
+					shadowed = true;
+				case SExt(TSConstDestruct(names, _)) if (names.indexOf(oldName) >= 0):
+					shadowed = true;
+				case _:
+			}
+		}
+		return out;
+	}
+
+	static function renameIdentStmt(
+		s:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		oldName:String,
+		newName:String
+	):TStmt<TsStmtExt, TsExprExt, TsTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? renameIdentExpr(init, oldName, newName) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(renameIdentExpr(t, oldName, newName), op, renameIdentExpr(v, oldName, newName), sp);
+			case SExpr(e, sp):
+				SExpr(renameIdentExpr(e, oldName, newName), sp);
+			case SReturn(e, sp):
+				SReturn(e != null ? renameIdentExpr(e, oldName, newName) : null, sp);
+			case SThrow(e, sp):
+				SThrow(renameIdentExpr(e, oldName, newName), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(
+					renameIdentExpr(c, oldName, newName),
+					renameIdentStmts(tb, oldName, newName),
+					eb != null ? renameIdentStmts(eb, oldName, newName) : null,
+					sp
+				);
+			case SWhile(c, b, sp):
+				SWhile(renameIdentExpr(c, oldName, newName), renameIdentStmts(b, oldName, newName), sp);
+			case SDoWhile(b, c, sp):
+				SDoWhile(renameIdentStmts(b, oldName, newName), renameIdentExpr(c, oldName, newName), sp);
+			case SForIter(n, it, b, sp):
+				SForIter(n, renameIdentExpr(it, oldName, newName), n == oldName ? b : renameIdentStmts(b, oldName, newName), sp);
+			case SForRange(n, st, en, inc, b, sp):
+				SForRange(
+					n,
+					renameIdentExpr(st, oldName, newName),
+					renameIdentExpr(en, oldName, newName),
+					inc,
+					n == oldName ? b : renameIdentStmts(b, oldName, newName),
+					sp
+				);
+			case SBlock(b, sp):
+				SBlock(renameIdentStmts(b, oldName, newName), sp);
+			case STryCatch(tb, en, et, cb, fb, sp):
+				STryCatch(
+					renameIdentStmts(tb, oldName, newName),
+					en,
+					et,
+					en == oldName ? cb : renameIdentStmts(cb, oldName, newName),
+					fb != null ? renameIdentStmts(fb, oldName, newName) : null,
+					sp
+				);
+			case SSwitch(subj, arms, def, sp):
+				var na:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>> = [
+					for (a in arms) {
+						pattern: a.pattern,
+						guard: a.guard != null ? renameIdentExpr(a.guard, oldName, newName) : null,
+						body: renameIdentStmts(a.body, oldName, newName)
+					}
+				];
+				SSwitch(renameIdentExpr(subj, oldName, newName), na, def != null ? renameIdentStmts(def, oldName, newName) : null, sp);
+			case SExt(TSConstDestruct(names, init)):
+				SExt(TSConstDestruct(names, renameIdentExpr(init, oldName, newName)));
+			case SExt(TSTaggedUnionSwitch(subj, tf, cases, def)):
+				var nc = [for (c in cases) {tag: c.tag, body: renameIdentStmts(c.body, oldName, newName)}];
+				SExt(TSTaggedUnionSwitch(renameIdentExpr(subj, oldName, newName), tf, nc, def != null ? renameIdentStmts(def, oldName, newName) : null));
+			case SExt(TSForOf(n, it, b)):
+				SExt(TSForOf(n, renameIdentExpr(it, oldName, newName), n == oldName ? b : renameIdentStmts(b, oldName, newName)));
+			case SExt(TSStringBufReturnThread(vns, callE)):
+				SExt(TSStringBufReturnThread(vns, renameIdentExpr(callE, oldName, newName)));
+			case SExt(TSLabeledLoop(lbl, lp)):
+				SExt(TSLabeledLoop(lbl, renameIdentStmt(lp, oldName, newName)));
+			case SExt(TSLabeledBreak(_)):
+				s;
+			case SBreak(_) | SContinue(_) | SComment(_):
+				s;
+		};
 	}
 
 	static function tryHoistResultPropBlock(
@@ -1952,8 +2102,150 @@ class TsAstPasses {
 				case _:
 					out.push(opted);
 			}
+			if (guardedNonEmptyArrays.length > 0) {
+				invalidateGuardedArraysInStmt(opted, guardedNonEmptyArrays);
+			}
 		}
 		return out;
+	}
+
+	static function invalidateGuardedArraysInStmt(
+		stmt:TStmt<TsStmtExt, TsExprExt, TsTyExt>,
+		guarded:Array<String>
+	):Void {
+		switch (stmt) {
+			case SLocal(_, _, _, init, _) if (init != null):
+				invalidateGuardedArraysInExpr(init, guarded);
+			case SAssign(target, _, value, _):
+				switch (target.kind) {
+					case EIdent(n):
+						guarded.remove(n);
+					case _:
+				}
+				invalidateGuardedArraysInExpr(target, guarded);
+				invalidateGuardedArraysInExpr(value, guarded);
+			case SExpr(e, _):
+				invalidateGuardedArraysInExpr(e, guarded);
+			case SReturn(e, _) if (e != null):
+				invalidateGuardedArraysInExpr(e, guarded);
+			case SThrow(e, _):
+				invalidateGuardedArraysInExpr(e, guarded);
+			case SIf(c, tb, eb, _):
+				invalidateGuardedArraysInExpr(c, guarded);
+				for (st in tb) invalidateGuardedArraysInStmt(st, guarded);
+				if (eb != null) for (st in eb) invalidateGuardedArraysInStmt(st, guarded);
+			case SWhile(c, b, _):
+				invalidateGuardedArraysInExpr(c, guarded);
+				for (st in b) invalidateGuardedArraysInStmt(st, guarded);
+			case SDoWhile(b, c, _):
+				for (st in b) invalidateGuardedArraysInStmt(st, guarded);
+				invalidateGuardedArraysInExpr(c, guarded);
+			case SForIter(_, it, b, _):
+				invalidateGuardedArraysInExpr(it, guarded);
+				for (st in b) invalidateGuardedArraysInStmt(st, guarded);
+			case SForRange(_, st, en, _, b, _):
+				invalidateGuardedArraysInExpr(st, guarded);
+				invalidateGuardedArraysInExpr(en, guarded);
+				for (s2 in b) invalidateGuardedArraysInStmt(s2, guarded);
+			case SBlock(b, _):
+				for (st in b) invalidateGuardedArraysInStmt(st, guarded);
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (st in tb) invalidateGuardedArraysInStmt(st, guarded);
+				for (st in cb) invalidateGuardedArraysInStmt(st, guarded);
+				if (fb != null) for (st in fb) invalidateGuardedArraysInStmt(st, guarded);
+			case SSwitch(subj, arms, def, _):
+				invalidateGuardedArraysInExpr(subj, guarded);
+				for (a in arms) {
+					if (a.guard != null) invalidateGuardedArraysInExpr(a.guard, guarded);
+					for (st in a.body) invalidateGuardedArraysInStmt(st, guarded);
+				}
+				if (def != null) for (st in def) invalidateGuardedArraysInStmt(st, guarded);
+			case SExt(TSConstDestruct(_, init)):
+				invalidateGuardedArraysInExpr(init, guarded);
+			case SExt(TSTaggedUnionSwitch(subj, _, cases, def)):
+				invalidateGuardedArraysInExpr(subj, guarded);
+				for (c in cases) for (st in c.body) invalidateGuardedArraysInStmt(st, guarded);
+				if (def != null) for (st in def) invalidateGuardedArraysInStmt(st, guarded);
+			case SExt(TSForOf(_, it, b)):
+				invalidateGuardedArraysInExpr(it, guarded);
+				for (st in b) invalidateGuardedArraysInStmt(st, guarded);
+			case SExt(TSStringBufReturnThread(_, callE)):
+				invalidateGuardedArraysInExpr(callE, guarded);
+			case SExt(TSLabeledLoop(_, lp)):
+				invalidateGuardedArraysInStmt(lp, guarded);
+			case _:
+		}
+	}
+
+	static function invalidateGuardedArraysInExpr(
+		expr:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		guarded:Array<String>
+	):Void {
+		if (guarded.length == 0) return;
+		switch (expr.kind) {
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, m):
+						switch (recv.kind) {
+							case EIdent(n) if (m == "pop" || m == "shift" || m == "splice" || m == "clear" || m == "resize"):
+								guarded.remove(n);
+							case _:
+						}
+						invalidateGuardedArraysInExpr(recv, guarded);
+					case TCTClosure(c):
+						invalidateGuardedArraysInExpr(c, guarded);
+					case _:
+				}
+				for (a in args) {
+					switch (a.kind) {
+						case EIdent(n):
+							guarded.remove(n);
+						case _:
+					}
+					invalidateGuardedArraysInExpr(a, guarded);
+				}
+			case EBinary(_, l, r):
+				invalidateGuardedArraysInExpr(l, guarded);
+				invalidateGuardedArraysInExpr(r, guarded);
+			case EUnary(_, inner):
+				invalidateGuardedArraysInExpr(inner, guarded);
+			case ECast(inner, _, _):
+				invalidateGuardedArraysInExpr(inner, guarded);
+			case EField(recv, _):
+				invalidateGuardedArraysInExpr(recv, guarded);
+			case EIndex(recv, idx):
+				invalidateGuardedArraysInExpr(recv, guarded);
+				invalidateGuardedArraysInExpr(idx, guarded);
+			case ECond(c, t, e):
+				invalidateGuardedArraysInExpr(c, guarded);
+				invalidateGuardedArraysInExpr(t, guarded);
+				invalidateGuardedArraysInExpr(e, guarded);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) invalidateGuardedArraysInExpr(el, guarded);
+			case ERecordLit(_, fields):
+				for (f in fields) invalidateGuardedArraysInExpr(f.value, guarded);
+			case EBlockExpr(stmts, tail):
+				for (st in stmts) invalidateGuardedArraysInStmt(st, guarded);
+				if (tail != null) invalidateGuardedArraysInExpr(tail, guarded);
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): invalidateGuardedArraysInExpr(be, guarded);
+					case TLBBlock(bs): for (st in bs) invalidateGuardedArraysInStmt(st, guarded);
+				}
+			case EExt(ext):
+				switch (ext) {
+					case TENonNullAssert(i) | TETypeof(i) | TEMathFround(i) | TEIncDec(i, _, _) | TERelNullEq(i, _) | TEOptionalChain(i, _):
+						invalidateGuardedArraysInExpr(i, guarded);
+					case TENullishCoalesce(l, r) | TEStrictEq(l, r, _) | TEInstanceOf(l, r):
+						invalidateGuardedArraysInExpr(l, guarded);
+						invalidateGuardedArraysInExpr(r, guarded);
+					case TEInlineObjectLit(fields):
+						for (f in fields) invalidateGuardedArraysInExpr(f.value, guarded);
+					case TERuntimeHelperCall(_, args) | TETemplateLit(_, args):
+						for (a in args) invalidateGuardedArraysInExpr(a, guarded);
+				}
+			case _:
+		}
 	}
 
 	static function optStmt(

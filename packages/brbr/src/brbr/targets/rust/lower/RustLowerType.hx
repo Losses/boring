@@ -104,7 +104,7 @@ class RustLowerType {
 						}
 					}
 					var aStr = switch (aTy) {
-						case TTyScalar(TSVoid | TSUnit): "String";
+						case TTyScalar(TSVoid | TSUnit): "()";
 						case _: brbr.targets.rust.ast.RustPrinterType.printType(aTy);
 					};
 					argTyStrs.push(aStr);
@@ -452,7 +452,7 @@ class RustLowerType {
 		env:Array<LowerTypeParamBinding>
 	):Bool {
 		if (depth > 16) {
-			return false;
+			return true;
 		}
 		var cur = substituteTypeParams(t, env);
 		return switch (cur) {

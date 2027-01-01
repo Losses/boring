@@ -2112,7 +2112,21 @@ class TsAstPipeline {
 			case SSwitch(subj, arms, def, sp):
 				var na = [for (a in arms) {pattern: a.pattern, guard: a.guard != null ? rewriteIfaceExpr(a.guard, ifaceImpls) : null, body: rewriteIfaceStmts(a.body, ifaceImpls)}];
 				SSwitch(rewriteIfaceExpr(subj, ifaceImpls), na, def != null ? rewriteIfaceStmts(def, ifaceImpls) : null, sp);
-			case _: stmt;
+			case SExt(TSConstDestruct(names, init)):
+				SExt(TSConstDestruct(names, rewriteIfaceExpr(init, ifaceImpls)));
+			case SExt(TSTaggedUnionSwitch(subj, tf, cases, def)):
+				var nc = [for (c in cases) {tag: c.tag, body: rewriteIfaceStmts(c.body, ifaceImpls)}];
+				SExt(TSTaggedUnionSwitch(rewriteIfaceExpr(subj, ifaceImpls), tf, nc, def != null ? rewriteIfaceStmts(def, ifaceImpls) : null));
+			case SExt(TSForOf(n, it, b)):
+				SExt(TSForOf(n, rewriteIfaceExpr(it, ifaceImpls), rewriteIfaceStmts(b, ifaceImpls)));
+			case SExt(TSStringBufReturnThread(vns, callE)):
+				SExt(TSStringBufReturnThread(vns, rewriteIfaceExpr(callE, ifaceImpls)));
+			case SExt(TSLabeledLoop(lbl, lp)):
+				SExt(TSLabeledLoop(lbl, rewriteIfaceStmt(lp, ifaceImpls)));
+			case SExt(TSLabeledBreak(_)):
+				stmt;
+			case SBreak(_) | SContinue(_) | SComment(_):
+				stmt;
 		};
 	}
 
@@ -2128,6 +2142,14 @@ class TsAstPipeline {
 			case EIndex(recv, idx): EIndex(rewriteIfaceExpr(recv, ifaceImpls), rewriteIfaceExpr(idx, ifaceImpls));
 			case ECond(c, t, e): ECond(rewriteIfaceExpr(c, ifaceImpls), rewriteIfaceExpr(t, ifaceImpls), rewriteIfaceExpr(e, ifaceImpls));
 			case EArrayLit(elems): EArrayLit([for (el in elems) rewriteIfaceExpr(el, ifaceImpls)]);
+			case ETupleLit(elems): ETupleLit([for (el in elems) rewriteIfaceExpr(el, ifaceImpls)]);
+			case ERecordLit(typeName, fields): ERecordLit(typeName, [for (f in fields) {name: f.name, value: rewriteIfaceExpr(f.value, ifaceImpls)}]);
+			case ELambda(params, retTy, body):
+				var nb = switch (body) {
+					case TLBExpr(be): TLBExpr(rewriteIfaceExpr(be, ifaceImpls));
+					case TLBBlock(bs): TLBBlock(rewriteIfaceStmts(bs, ifaceImpls));
+				};
+				ELambda(params, retTy, nb);
 			case ECall(target, args):
 				var nt = switch (target) {
 					case TCTMethod(recv, m): TCTMethod(rewriteIfaceExpr(recv, ifaceImpls), m);

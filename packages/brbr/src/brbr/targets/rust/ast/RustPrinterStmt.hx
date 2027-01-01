@@ -7,17 +7,7 @@ import brbr.targets.rust.ast.RustPrintContext;
 
 class RustPrinterStmt {
 	static function formatCatchArg(ctx:RustPrintContext, arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>):String {
-		var rendered = RustPrinterExpr.printRootExpr(ctx, arg);
-		if (StringTools.startsWith(rendered, "&")) {
-			switch (arg.ty) {
-				case TTyScalar(TSString):
-					return "(" + rendered + ").as_str()";
-				case TTyExt(RTRef(_, _, TTyScalar(TSString))):
-					return "(" + rendered + ").as_str()";
-				case _:
-			}
-		}
-		return rendered;
+		return RustPrinterExpr.printRootExpr(ctx, arg);
 	}
 
 	static function extractSingleDirectCall(ctx:RustPrintContext, tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Null<{target:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, callee:String, args:Array<String>}> {
@@ -42,11 +32,11 @@ class RustPrinterStmt {
 			return null;
 		}
 		return switch (callExpr.kind) {
-			case ECall(TCTStaticMethod(owner, methodName), args) if (args.length <= 3):
+			case ECall(TCTStaticMethod(owner, methodName), args) if (args.length <= 3 && !StringTools.endsWith(methodName, "!")):
 				{target: target, callee: owner + "::" + methodName, args: [for (a in args) formatCatchArg(ctx, a)]};
-			case ECall(TCTFreeFunc(fnName, _), args) if (args.length <= 3):
+			case ECall(TCTFreeFunc(fnName, _), args) if (args.length <= 3 && !StringTools.endsWith(fnName, "!")):
 				{target: target, callee: fnName, args: [for (a in args) formatCatchArg(ctx, a)]};
-			case EExt(REPathCall(segs, args)) if (args.length <= 3 && segs.length > 0):
+			case EExt(REPathCall(segs, args)) if (args.length <= 3 && segs.length > 0 && !StringTools.endsWith(segs[segs.length - 1], "!")):
 				{target: target, callee: segs.join("::"), args: [for (a in args) formatCatchArg(ctx, a)]};
 			case _:
 				null;
@@ -58,7 +48,11 @@ class RustPrinterStmt {
 		while (ci < catches.length) {
 			var c = catches[ci];
 			var prefix = ci == 0 ? "if " : "} else if ";
-			w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<" + c.errTyStr + ">().cloned() {");
+			if (c.errTyStr == "String") {
+				w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<String>().cloned().or_else(|| __panic_payload.downcast_ref::<&'static str>().map(|s| (*s).to_string())) {");
+			} else {
+				w.writeln(prefix + "let Some(" + c.errName + ") = __panic_payload.downcast_ref::<" + c.errTyStr + ">().cloned() {");
+			}
 			w.indent();
 			printStmts(ctx, w, c.body);
 			w.dedent();
@@ -75,7 +69,100 @@ class RustPrinterStmt {
 		}
 	}
 
+	static function stmtsHaveNonLocalControlFlow(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		for (s in stmts) {
+			if (stmtHasNonLocalControlFlow(s)) return true;
+		}
+		return false;
+	}
+
+	static function stmtHasNonLocalControlFlow(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (stmt) {
+			case SReturn(_, _) | SBreak(_) | SContinue(_): true;
+			case SBlock(stmts, _): stmtsHaveNonLocalControlFlow(stmts);
+			case SIf(_, thenB, elseB, _):
+				stmtsHaveNonLocalControlFlow(thenB) || (elseB != null && stmtsHaveNonLocalControlFlow(elseB));
+			case SSwitch(_, arms, def, _):
+				var hit = false;
+				for (a in arms) {
+					if (stmtsHaveNonLocalControlFlow(a.body)) { hit = true; break; }
+				}
+				hit || (def != null && stmtsHaveNonLocalControlFlow(def));
+			case STryCatch(tryB, _, _, catchB, finallyB, _):
+				stmtsHaveNonLocalControlFlow(tryB) || stmtsHaveNonLocalControlFlow(catchB) || (finallyB != null && stmtsHaveNonLocalControlFlow(finallyB));
+			case SExt(RSLetElse(_, _, elseB)):
+				stmtsHaveNonLocalControlFlow(elseB);
+			case SWhile(_, _, _) | SDoWhile(_, _, _) | SForIter(_, _, _, _) | SForRange(_, _, _, _, _, _):
+				false;
+			case _: false;
+		};
+	}
+
+	static function printTryBodyWithCf(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+		for (s in stmts) {
+			switch (s) {
+				case SReturn(val, _):
+					if (val != null) {
+						w.writeln("return __TryCf::Return(" + RustPrinterExpr.printRootExpr(ctx, val) + ");");
+					} else {
+						w.writeln("return __TryCf::Return(());");
+					}
+				case SBreak(_):
+					w.writeln("return __TryCf::Break;");
+				case SContinue(_):
+					w.writeln("return __TryCf::Continue;");
+				case SIf(cond, thenB, elseB, _):
+					w.writeln("if " + RustPrinterExpr.printRootExpr(ctx, cond) + " {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, thenB);
+					w.dedent();
+					if (elseB != null) {
+						w.writeln("} else {");
+						w.indent();
+						printTryBodyWithCf(ctx, w, elseB);
+						w.dedent();
+					}
+					w.writeln("}");
+				case SBlock(inner, _):
+					w.writeln("{");
+					w.indent();
+					printTryBodyWithCf(ctx, w, inner);
+					w.dedent();
+					w.writeln("}");
+				case _:
+					printStmt(ctx, w, s);
+			}
+		}
+	}
+
 	static function printTryCatchCall(ctx:RustPrintContext, w:SourceWriter, tryBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, catches:Array<{errName:String, errTyStr:String, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}>):Void {
+		if (stmtsHaveNonLocalControlFlow(tryBody)) {
+			var retTyStr = ctx.currentFnRetTy != null ? brbr.targets.rust.ast.RustPrinterType.printType(ctx.currentFnRetTy) : "()";
+			w.writeln("{");
+			w.indent();
+			w.writeln("enum __TryCf { Next, Break, Continue, Return(" + retTyStr + ") }");
+			w.writeln("match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {");
+			w.indent();
+			printTryBodyWithCf(ctx, w, tryBody);
+			w.writeln("__TryCf::Next");
+			w.dedent();
+			w.writeln("})) {");
+			w.indent();
+			w.writeln("Ok(__TryCf::Next) => {}");
+			w.writeln("Ok(__TryCf::Break) => break,");
+			w.writeln("Ok(__TryCf::Continue) => continue,");
+			w.writeln("Ok(__TryCf::Return(__ret)) => return __ret,");
+			w.writeln("Err(__panic_payload) => {");
+			w.indent();
+			printCatchBranches(ctx, w, catches);
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+			w.dedent();
+			w.writeln("}");
+			return;
+		}
 		var direct = extractSingleDirectCall(ctx, tryBody);
 		if (direct != null) {
 			var callArgs = [direct.callee].concat(direct.args).join(", ");

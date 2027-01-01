@@ -108,8 +108,8 @@ class RustDeadStorePass {
 			case EIdent(id): allowIdents || isConstLikeIdent(id);
 			case EQualifiedIdent(_, _): true;
 			case EField(recv, _): allowIdents && isPureExpr(recv, true);
-			case EUnary(_, inner): isPureExpr(inner, allowIdents);
-			case EBinary(_, l, r): isPureExpr(l, allowIdents) && isPureExpr(r, allowIdents);
+			case EUnary(op, inner): op != TUNeg && isPureExpr(inner, allowIdents);
+			case EBinary(op, l, r): op != TBDiv && op != TBMod && isPureExpr(l, allowIdents) && isPureExpr(r, allowIdents);
 			case ECast(inner, _, _): isPureExpr(inner, allowIdents);
 			case ETupleLit(es) | EArrayLit(es):
 				for (el in es) {
@@ -574,13 +574,15 @@ class RustDeadStorePass {
 				var hasOk = false;
 				var hasErr = false;
 				for (a in arms) {
-					switch (a.pattern) {
-						case PWildcard | PBind(_, _): hasCatchAll = true;
-						case PEnum(_, "Some", _): hasSome = true;
-						case PEnum(_, "None", _): hasNone = true;
-						case PEnum(_, "Ok", _): hasOk = true;
-						case PEnum(_, "Err", _): hasErr = true;
-						case _:
+					if (a.guard == null) {
+						switch (a.pattern) {
+							case PWildcard | PBind(_, _): hasCatchAll = true;
+							case PEnum(_, "Some", _): hasSome = true;
+							case PEnum(_, "None", _): hasNone = true;
+							case PEnum(_, "Ok", _): hasOk = true;
+							case PEnum(_, "Err", _): hasErr = true;
+							case _:
+						}
 					}
 					var binds:Array<String> = [];
 					RustPatternUtil.collectPatternBindings(a.pattern, binds);
@@ -781,7 +783,7 @@ class RustDeadStorePass {
 					var bodyDecls:Map<String, Bool> = new Map();
 					collectTopLevelDecls(body, bodyDecls);
 					for (bd in bodyDecls.keys()) {
-						if (!live.exists(bd)) headerLive.remove(bd);
+						if (!live.exists(bd) && !declared.exists(bd)) headerLive.remove(bd);
 					}
 					var bRes = elimDeadStoresStmts(body, headerLive, live, headerLive, declared, disqualified, false);
 					live = headerLive;
@@ -792,7 +794,7 @@ class RustDeadStorePass {
 					var bodyDecls:Map<String, Bool> = new Map();
 					collectTopLevelDecls(body, bodyDecls);
 					for (bd in bodyDecls.keys()) {
-						if (!live.exists(bd)) headerLive.remove(bd);
+						if (!live.exists(bd) && !declared.exists(bd)) headerLive.remove(bd);
 					}
 					var bRes = elimDeadStoresStmts(body, headerLive, live, headerLive, declared, disqualified, false);
 					live = headerLive;
@@ -800,11 +802,11 @@ class RustDeadStorePass {
 				case SForIter(n, iter, body, span):
 					var headerLive = cloneLive(live);
 					markReadsStmts(body, headerLive);
-					headerLive.remove(n);
+					if (!live.exists(n)) headerLive.remove(n);
 					var bodyDecls:Map<String, Bool> = new Map();
 					collectTopLevelDecls(body, bodyDecls);
 					for (bd in bodyDecls.keys()) {
-						if (!live.exists(bd)) headerLive.remove(bd);
+						if (!live.exists(bd) && !declared.exists(bd)) headerLive.remove(bd);
 					}
 					var bRes = elimDeadStoresStmts(body, headerLive, live, headerLive, declared, disqualified, false);
 					markReadsExpr(iter, headerLive);

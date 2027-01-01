@@ -590,7 +590,7 @@ class TsImports {
 	function runtimeSpecifierFrom(fromDir:String, toRoot:String, test:Bool):String {
 		var emitDir = runtimeEmitDir();
 		if (emitDir != null) {
-			var entry = test ? emitPath(emitDir, "runtime/test.ts") : emitPath(emitDir, "runtime.ts");
+			var entry = test ? emitPath(emitDir, "test.ts") : emitPath(emitDir, "runtime.ts");
 			return computeRelativePath(fromDir, toRoot == "" ? entry : toRoot + "/" + entry);
 		}
 		var name = ctx.definedValue("runtime-import");

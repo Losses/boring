@@ -1219,14 +1219,7 @@ class TsCompiler {
 								if (field.name == fieldName) {
 									return switch (field.kind) {
 										case IFKMethod(func):
-											switch (IrQueries.follow(func.retTy, view.symtab)) {
-												case TEnum(fullName, params):
-													fullName == "std.Result" && params.length == 2;
-												case TAbstract(fullName, params, _):
-													fullName == "std.Result" && params.length == 2;
-												case _:
-													false;
-											}
+											brbr.passes.TestCollectorPass.isResultReturnType(func.retTy, view);
 										case _:
 											false;
 									};
@@ -1824,6 +1817,8 @@ class TsCompiler {
 				out.add("\\r");
 			} else if (c == 9) {
 				out.add("\\t");
+			} else if (c != null && c < 32) {
+				out.add("\\u00" + StringTools.hex(c, 2).toLowerCase());
 			} else if (c != null) {
 				out.addChar(c);
 			}

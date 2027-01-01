@@ -182,7 +182,7 @@ class LoopCounterGuard {
 	static function counterDecl(stmt:IrExpr):Null<IrVar> {
 		return switch (stmt.kind) {
 			case EVar(v, init) if (init != null):
-				switch (init.kind) {
+				switch (PolicyQueries.stripWrap(init).kind) {
 					case EConst(ICInt(0)): v;
 					case _: null;
 				}

@@ -37,11 +37,12 @@ class DeadInitializerMatchFusion {
 							continue;
 						}
 						final match = switch (unwrap(following).kind) {
-							case ESwitch(subj, cases, def, _) if (def == null && !readsLocal(subj, v.id)):
+							case ESwitch(subj, cases, def, isExhaustive) if (def == null && !readsLocal(subj, v.id)):
 								final fused = fusedCases(cases, v.id, unwrap);
 								fused == null ? null : {
 									subj: subj,
 									cases: fused,
+									isExhaustive: isExhaustive,
 									ty: v.ty,
 									span: following.span,
 									floatRole: following.floatRole,
@@ -51,7 +52,7 @@ class DeadInitializerMatchFusion {
 						};
 						if (match != null) {
 							final switchExpr:IrExpr = {
-								kind: ESwitch(match.subj, match.cases, null, true),
+								kind: ESwitch(match.subj, match.cases, null, match.isExhaustive),
 								ty: match.ty,
 								span: match.span,
 								floatRole: match.floatRole,
@@ -76,7 +77,7 @@ class DeadInitializerMatchFusion {
 								if (k == forward.index) {
 									out.push({
 										kind: EVar(v, forward.rhs),
-										ty: stmts[k].ty,
+										ty: declaration.ty,
 										span: stmts[k].span,
 										floatRole: stmts[k].floatRole,
 										useMode: stmts[k].useMode
@@ -154,11 +155,15 @@ class DeadInitializerMatchFusion {
 					case EMeta(_, inner):
 						visit(inner);
 					case EVar(_, init) if (init != null):
-						switch (unwrap(init).kind) {
-							case EEnumParameter(_, _, _, _) | ELocal(_):
-								payload.push(s);
-							case _:
-								state.valid = false;
+						if (state.value != null || readsLocal(init, id)) {
+							state.valid = false;
+						} else {
+							switch (unwrap(init).kind) {
+								case EEnumParameter(_, _, _, _) | ELocal(_):
+									payload.push(s);
+								case _:
+									state.valid = false;
+							}
 						}
 					case _:
 						final assigned = assignmentTo(s, id, unwrap);

@@ -1515,6 +1515,9 @@ class ExprNorm {
 					args: func.args,
 					retTy: func.retTy,
 					body: func.body != null ? fn(func.body) : null,
+					resultEscape: func.resultEscape,
+					flowFrame: func.flowFrame,
+					deferStack: func.deferStack,
 					span: func.span
 				});
 			case EVar(v, init):

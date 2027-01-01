@@ -776,18 +776,34 @@ class RustMutInferPass {
 			case SExpr(e, _): exprCallsSelfMethod(e, mutNames);
 			case SIf(c, tb, eb, _): exprCallsSelfMethod(c, mutNames) || stmtsCallSelfMethod(tb, mutNames) || (eb != null && stmtsCallSelfMethod(eb, mutNames));
 			case SWhile(c, b, _): exprCallsSelfMethod(c, mutNames) || stmtsCallSelfMethod(b, mutNames);
+			case SDoWhile(b, c, _): stmtsCallSelfMethod(b, mutNames) || exprCallsSelfMethod(c, mutNames);
 			case SForIter(_, it, b, _): exprCallsSelfMethod(it, mutNames) || stmtsCallSelfMethod(b, mutNames);
 			case SForRange(_, start, end, _, b, _): exprCallsSelfMethod(start, mutNames) || exprCallsSelfMethod(end, mutNames) || stmtsCallSelfMethod(b, mutNames);
 			case SReturn(v, _): v != null && exprCallsSelfMethod(v, mutNames);
 			case SBlock(b, _): stmtsCallSelfMethod(b, mutNames);
 			case SThrow(v, _): exprCallsSelfMethod(v, mutNames);
+			case STryCatch(tb, _, _, cb, fb, _): stmtsCallSelfMethod(tb, mutNames) || stmtsCallSelfMethod(cb, mutNames) || (fb != null && stmtsCallSelfMethod(fb, mutNames));
 			case SSwitch(subj, cases, def, _):
 				if (exprCallsSelfMethod(subj, mutNames)) return true;
 				for (cs in cases) {
 					if ((cs.guard != null && exprCallsSelfMethod(cs.guard, mutNames)) || stmtsCallSelfMethod(cs.body, mutNames)) return true;
 				}
 				def != null && stmtsCallSelfMethod(def, mutNames);
-			case _: false;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, eb): exprCallsSelfMethod(init, mutNames) || stmtsCallSelfMethod(eb, mutNames);
+					case RSMatchArmBlock(_, g, b): (g != null && exprCallsSelfMethod(g, mutNames)) || stmtsCallSelfMethod(b, mutNames);
+					case RSMutAssign(t, v): exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(v, mutNames);
+					case RSLoop(b): stmtsCallSelfMethod(b, mutNames);
+					case RSExprTail(e) | RSThrowPanic(e): exprCallsSelfMethod(e, mutNames);
+					case RSTryCatchPanic(tb, _, _, cb): stmtsCallSelfMethod(tb, mutNames) || stmtsCallSelfMethod(cb, mutNames);
+					case RSTryCatchMultiPanic(tb, catches):
+						if (stmtsCallSelfMethod(tb, mutNames)) return true;
+						for (c in catches) if (stmtsCallSelfMethod(c.body, mutNames)) return true;
+						false;
+					case RSRecFn(_, _, _, b): stmtsCallSelfMethod(b, mutNames);
+				};
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
@@ -817,6 +833,17 @@ class RustMutInferPass {
 			case ECond(c, t, f): exprCallsSelfMethod(c, mutNames) || exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(f, mutNames);
 			case EField(r, _): exprCallsSelfMethod(r, mutNames);
 			case EIndex(r, i): exprCallsSelfMethod(r, mutNames) || exprCallsSelfMethod(i, mutNames);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) if (exprCallsSelfMethod(el, mutNames)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprCallsSelfMethod(f.value, mutNames)) return true;
+				false;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(be): exprCallsSelfMethod(be, mutNames);
+					case TLBBlock(bs): stmtsCallSelfMethod(bs, mutNames);
+				};
 			case EBlockExpr(stmts, tail):
 				stmtsCallSelfMethod(stmts, mutNames) || (tail != null && exprCallsSelfMethod(tail, mutNames));
 			case EExt(ext):
@@ -833,13 +860,19 @@ class RustMutInferPass {
 						false;
 					case REIfExpr(c, t, el):
 						exprCallsSelfMethod(c, mutNames) || exprCallsSelfMethod(t, mutNames) || exprCallsSelfMethod(el, mutNames);
-					case REBlockUnit(ss) | REUnsafe(ss):
+					case REBlockUnit(ss) | REUnsafe(ss) | REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss):
 						stmtsCallSelfMethod(ss, mutNames);
-					case REClone(x) | RERef(_, x) | REDeref(x) | REBoxNew(x) | RETryOp(x) | REBorrowCall(x, _):
+					case REClone(x) | RERef(_, x) | REDeref(x) | REBoxNew(x) | RETryOp(x) | REBorrowCall(x, _) | RERcRefCellNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
 						exprCallsSelfMethod(x, mutNames);
-					case _: false;
-				}
-			case _: false;
+					case REVecMacro(elems) | RESliceLit(elems) | REFormatMacro(_, elems) | REPathCall(_, elems):
+						for (el in elems) if (exprCallsSelfMethod(el, mutNames)) return true;
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprCallsSelfMethod(f.value, mutNames)) return true;
+						spread != null && exprCallsSelfMethod(spread, mutNames);
+					case REStaticMutexGet(_): false;
+				};
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
 		};
 	}
 
@@ -1817,11 +1850,10 @@ class RustMutInferPass {
 			case DClass(sdecl):
 				for (m in sdecl.methods) {
 					var off = (m.params.length > 0 && m.params[0].name == "self") ? 1 : 0;
-					record(m.name, m, off);
-					record(sdecl.name + "." + m.name, m, off);
+					record(sdecl.name + "::" + m.name, m, off);
 				}
 				for (sm in sdecl.staticMethods) {
-					record(sdecl.name + "." + sm.name, sm, 0);
+					record(sdecl.name + "::" + sm.name, sm, 0);
 				}
 			case DFunc(fn):
 				record(fn.name, fn, 0);
@@ -1830,14 +1862,12 @@ class RustMutInferPass {
 			case DExt(RDImplBlock(typeName, _, methods, _)):
 				for (m in methods) {
 					var off = (m.params.length > 0 && m.params[0].name == "self") ? 1 : 0;
-					record(m.name, m, off);
-					record(typeName + "." + m.name, m, off);
+					record(typeName + "::" + m.name, m, off);
 				}
 			case DExt(RDTraitImpl(_, typeName, _, methods)):
 				for (m in methods) {
 					var off = (m.params.length > 0 && m.params[0].name == "self") ? 1 : 0;
-					record(m.name, m, off);
-					record(typeName + "." + m.name, m, off);
+					record(typeName + "::" + m.name, m, off);
 				}
 			case _:
 		}
@@ -1854,8 +1884,15 @@ class RustMutInferPass {
 				case ECall(target, args):
 					var nArgs = args.map(upExpr);
 					var key:Null<String> = switch (target) {
-						case TCTStaticMethod(tn, mn): tn + "." + mn;
-						case TCTMethod(_, mn): mn;
+						case TCTStaticMethod(tn, mn): tn + "::" + mn;
+						case TCTMethod(recv, mn):
+							var rName:Null<String> = recv.ty != null ? switch (recv.ty) {
+								case TTyNamed(_, n, _): n;
+								case TTyExt(RTRef(_, _, TTyNamed(_, n, _))): n;
+								case TTyExt(RTRcRefCell(TTyNamed(_, n, _))): n;
+								case _: null;
+							} : null;
+							rName != null ? (rName + "::" + mn) : null;
 						case TCTFreeFunc(mn, _): mn;
 						case _: null;
 					};

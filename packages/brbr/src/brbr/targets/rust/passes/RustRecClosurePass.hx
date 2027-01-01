@@ -1542,20 +1542,32 @@ class RustRecClosurePass {
 			case SReturn(v, _): v != null && exprMutBorrowIdent(v, name);
 			case SIf(c, t, f, _): exprMutBorrowIdent(c, name) || stmtsMutBorrowIdent(t, name) || (f != null && stmtsMutBorrowIdent(f, name));
 			case SWhile(c, b, _): exprMutBorrowIdent(c, name) || stmtsMutBorrowIdent(b, name);
+			case SDoWhile(b, c, _): stmtsMutBorrowIdent(b, name) || exprMutBorrowIdent(c, name);
 			case SForIter(_, it, b, _): exprMutBorrowIdent(it, name) || stmtsMutBorrowIdent(b, name);
 			case SForRange(_, st, en, _, b, _): exprMutBorrowIdent(st, name) || exprMutBorrowIdent(en, name) || stmtsMutBorrowIdent(b, name);
+			case SThrow(v, _): exprMutBorrowIdent(v, name);
+			case STryCatch(tb, _, _, cb, fb, _): stmtsMutBorrowIdent(tb, name) || stmtsMutBorrowIdent(cb, name) || (fb != null && stmtsMutBorrowIdent(fb, name));
 			case SBlock(b, _): stmtsMutBorrowIdent(b, name);
 			case SSwitch(subj, cases, def, _):
 				if (exprMutBorrowIdent(subj, name)) return true;
 				for (cs in cases) {
+					if (cs.guard != null && exprMutBorrowIdent(cs.guard, name)) return true;
 					if (stmtsMutBorrowIdent(cs.body, name)) return true;
 				}
 				def != null && stmtsMutBorrowIdent(def, name);
 			case SExt(RSRecFn(_, _, _, b)): stmtsMutBorrowIdent(b, name);
 			case SExt(RSLetElse(_, init, elseBody)): exprMutBorrowIdent(init, name) || stmtsMutBorrowIdent(elseBody, name);
 			case SExt(RSMatchArmBlock(_, guard, b)): (guard != null && exprMutBorrowIdent(guard, name)) || stmtsMutBorrowIdent(b, name);
+			case SExt(RSMutAssign(t, v)): exprMutBorrowIdent(t, name) || exprMutBorrowIdent(v, name);
+			case SExt(RSLoop(b)): stmtsMutBorrowIdent(b, name);
 			case SExt(RSExprTail(e)): exprMutBorrowIdent(e, name);
-			case _: false;
+			case SExt(RSThrowPanic(v)): exprMutBorrowIdent(v, name);
+			case SExt(RSTryCatchPanic(tb, _, _, cb)): stmtsMutBorrowIdent(tb, name) || stmtsMutBorrowIdent(cb, name);
+			case SExt(RSTryCatchMultiPanic(tb, catches)):
+				if (stmtsMutBorrowIdent(tb, name)) return true;
+				for (c in catches) if (stmtsMutBorrowIdent(c.body, name)) return true;
+				false;
+			case SBreak(_) | SContinue(_) | SComment(_): false;
 		};
 	}
 
