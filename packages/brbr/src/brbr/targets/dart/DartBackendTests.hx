@@ -433,7 +433,7 @@ class DartBackendTests {
 			TEnum("std.Result.Result", [intTy, TString])
 		);
 		var okText = DartPrinterExpr.printExpr(lExpr(okCall));
-		assert(okText == "runtime.BoringOk(42)", "Result.Ok lowers to runtime.BoringOk(42), got: " + okText);
+		assert(okText == "runtime.BoringOk<int, String>(42)", "Result.Ok lowers to runtime.BoringOk<int, String>(42), got: " + okText);
 	}
 
 	static function testStdlibLowerings():Void {

@@ -2578,6 +2578,12 @@ class SwiftAstPipeline {
 			while (di < mod.decls.length) {
 				switch (mod.decls[di]) {
 					case IDClass(cls) if (containsStr(keyNames, cls.name)):
+						if (IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.DATA_CLASS)
+							&& cls.superClass == null
+							&& cls.typeParams.length == 0) {
+							di = di + 1;
+							continue;
+						}
 						var stored:Array<String> = [];
 						var allOk = true;
 						var fi = 0;

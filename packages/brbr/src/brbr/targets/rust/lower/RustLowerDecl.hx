@@ -412,6 +412,22 @@ class RustLowerDecl {
 
 		var allFieldsOrd = !needsBorrowLock && (fields.length == 0 || (fields.length > 0 && ctx.isOrdType != null));
 		if (allFieldsOrd && fields.length > 0) {
+			if (cls.superClass != null && ctx.getSuperFields != null) {
+				var sFieldsOrd = ctx.getSuperFields(cls.fullName);
+				for (sf in sFieldsOrd) {
+					if (!sf.isExtern) {
+						switch (sf.kind) {
+							case IFKVar(_, _):
+								if (!ctx.isOrdType(sf.ty)) {
+									allFieldsOrd = false;
+								}
+							case IFKMethod(_):
+						}
+					}
+				}
+			} else if (cls.superClass != null) {
+				allFieldsOrd = false;
+			}
 			var oi = 0;
 			while (oi < cls.fields.length) {
 				var of = cls.fields[oi];
@@ -461,9 +477,7 @@ class RustLowerDecl {
 			derives.push("Eq");
 			derives.push("PartialOrd");
 			derives.push("Ord");
-			if (isValueType || isDataClass) {
-				derives.push("Hash");
-			}
+			derives.push("Hash");
 		}
 		out.push(DExt(RDAttr(RADerive(derives), DClass(structDecl))));
 		for (tlm in topLevelMethods) {
@@ -535,7 +549,11 @@ class RustLowerDecl {
 			ti = ti + 1;
 		}
 
-		var assocConsts:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var emittedAssocConsts = new Map<String, Bool>();
+		for (ac in assocConsts) {
+			emittedAssocConsts.set(ac.name, true);
+		}
+		var promotedAssocConsts:Array<TField<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var svi = 0;
 		while (svi < staticVars.length) {
 			var sv = staticVars[svi];
@@ -543,8 +561,9 @@ class RustLowerDecl {
 			out.push(loweredDecl);
 			switch (loweredDecl) {
 				case DExt(RDStaticLazyLock(_, cTy, cInit, RSMImmutableLazy, _))
-					if (sv.init != null && RustConstPromotePass.isConstType(cTy) && RustConstPromotePass.isConstExpr(cInit)):
-					assocConsts.push({
+					if (!emittedAssocConsts.exists(sv.name) && sv.init != null && RustConstPromotePass.isConstType(cTy) && RustConstPromotePass.isConstExpr(cInit)):
+					emittedAssocConsts.set(sv.name, true);
+					promotedAssocConsts.push({
 						name: sv.name,
 						ty: cTy,
 						init: cInit,
@@ -557,8 +576,8 @@ class RustLowerDecl {
 			}
 			svi = svi + 1;
 		}
-		if (assocConsts.length > 0 && typeParams.length == 0) {
-			out.push(DExt(RDImplBlock(cls.name, [], [], assocConsts)));
+		if (promotedAssocConsts.length > 0 && typeParams.length == 0) {
+			out.push(DExt(RDImplBlock(cls.name, [], [], promotedAssocConsts)));
 		}
 		return out;
 	}

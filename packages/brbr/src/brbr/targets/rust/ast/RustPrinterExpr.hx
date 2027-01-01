@@ -1775,6 +1775,23 @@ class RustPrinterExpr {
 								s;
 							}
 						];
+						var calleeIdent:Null<String> = switch (callee.kind) {
+							case EIdent(id): id;
+							case EExt(REClone({kind: EIdent(id)})): id;
+							case EExt(REDeref({kind: EIdent(id)})): id;
+							case _: null;
+						};
+						var closureHoists:Array<String> = [];
+						if (calleeIdent != null && closureArgStrs.length > 0) {
+							var reSelfCallee = new EReg("(^|[^A-Za-z0-9_])" + calleeIdent + "([^A-Za-z0-9_]|$)", "");
+							for (hi in 0...closureArgStrs.length) {
+								if (reSelfCallee.match(closureArgStrs[hi])) {
+									var hTmp = "__arg_hoist_" + hi;
+									closureHoists.push("let " + hTmp + " = " + closureArgStrs[hi] + ";");
+									closureArgStrs[hi] = hTmp;
+								}
+							}
+						}
 						var closureJoined = closureArgStrs.join(", ");
 						var cStr = printExpr(ctx, callee, PSCallee, POPostfix, null);
 						var isOptRcFn = callee.ty != null && switch (callee.ty) {
@@ -1791,7 +1808,7 @@ class RustPrinterExpr {
 							case EIdent(id) if (StringTools.startsWith(id, "__fn_guard")): true;
 							case _: false;
 						};
-						if (isOptRcFn && !isAlreadyGuard) {
+						var closureCallExpr = if (isOptRcFn && !isAlreadyGuard) {
 							var isUnitCall = expr.ty == null || switch (expr.ty) {
 								case TTyScalar(TSUnit): true;
 								case _: false;
@@ -1805,6 +1822,11 @@ class RustPrinterExpr {
 								case EField(_, _) | EExt(REBorrowCall(_, _)): "(" + cStr + ")(" + closureJoined + ")";
 								case _: cStr + "(" + closureJoined + ")";
 							}
+						};
+						if (closureHoists.length > 0) {
+							"{ " + closureHoists.join(" ") + " " + closureCallExpr + " }";
+						} else {
+							closureCallExpr;
 						}
 					case TCTNew(typeName, typeArgs):
 						var qualNew = switch (typeName) {
@@ -4816,6 +4838,7 @@ class RustPrinterExpr {
 		return switch (ty) {
 			case TTyScalar(TSString): false;
 			case TTyScalar(_): true;
+			case TTyNullable(TTyExt(RTRef(false, _, _))): true;
 			case TTyNullable(inner): isCopyScalarOrOptTy(inner);
 			case _: false;
 		};
@@ -4926,8 +4949,74 @@ class RustPrinterExpr {
 				}
 				true;
 			case EIndex(a, idx): exprOnlyUsesIdentByImmutRef(a, name) && exprOnlyUsesIdentByImmutRef(idx, name);
-			case EBlockExpr([], tail) if (tail != null): exprOnlyUsesIdentByImmutRef(tail, name);
+			case EBlockExpr(stmts, tail):
+				var shadowed = false;
+				for (st in stmts) {
+					switch (st) {
+						case SLocal(localName, _, _, init, _):
+							if (init != null && !exprOnlyUsesIdentByImmutRef(init, name)) return false;
+							if (localName == name) {
+								shadowed = true;
+								break;
+							}
+						case _:
+							if (!stmtOnlyUsesIdentByImmutRef(st, name)) return false;
+					}
+				}
+				if (shadowed) true else (tail == null || exprOnlyUsesIdentByImmutRef(tail, name));
+			case EExt(REBlockUnit(stmts)):
+				stmtsOnlyUseIdentByImmutRef(stmts, name);
 			case _: false;
+		};
+	}
+
+	static function stmtsOnlyUseIdentByImmutRef(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (st in stmts) {
+			switch (st) {
+				case SLocal(localName, _, _, init, _):
+					if (init != null && !exprOnlyUsesIdentByImmutRef(init, name)) return false;
+					if (localName == name) return true;
+				case _:
+					if (!stmtOnlyUsesIdentByImmutRef(st, name)) return false;
+			}
+		}
+		return true;
+	}
+
+	static function stmtOnlyUsesIdentByImmutRef(
+		stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (stmt) {
+			case SLocal(_, _, _, init, _):
+				init == null || exprOnlyUsesIdentByImmutRef(init, name);
+			case SAssign(target, _, value, _):
+				!isRootIdent(target, name)
+					&& exprOnlyUsesIdentByImmutRef(target, name)
+					&& exprOnlyUsesIdentByImmutRef(value, name);
+			case SExpr(e, _):
+				exprOnlyUsesIdentByImmutRef(e, name);
+			case SIf(c, thenB, elseB, _):
+				exprOnlyUsesIdentByImmutRef(c, name)
+					&& stmtsOnlyUseIdentByImmutRef(thenB, name)
+					&& (elseB == null || stmtsOnlyUseIdentByImmutRef(elseB, name));
+			case SWhile(c, body, _):
+				exprOnlyUsesIdentByImmutRef(c, name) && stmtsOnlyUseIdentByImmutRef(body, name);
+			case SDoWhile(body, c, _):
+				stmtsOnlyUseIdentByImmutRef(body, name) && exprOnlyUsesIdentByImmutRef(c, name);
+			case SBlock(inner, _):
+				stmtsOnlyUseIdentByImmutRef(inner, name);
+			case SReturn(v, _):
+				v == null || exprOnlyUsesIdentByImmutRef(v, name);
+			case SComment(_) | SBreak(_) | SContinue(_):
+				true;
+			case SExt(RSExprTail(e)):
+				exprOnlyUsesIdentByImmutRef(e, name);
+			case _:
+				false;
 		};
 	}
 

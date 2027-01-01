@@ -1025,11 +1025,12 @@ class RustAutoClonePass {
 					var binds:Array<String> = [];
 					brbr.targets.rust.ast.RustExt.RustPatternUtil.collectPatternBindings(cs.pattern, binds);
 					var subjEffTy = effectiveOwnedType(subj);
+					var subjIsCopyOrRef = subjEffTy != null && isCopyOrRefType(subjEffTy);
 					for (b in binds) {
 						lc.remove(b);
-						var usedNonCopy = false;
-						for (st in cs.body) if (stmtUsesIdentAsNonCopy(st, b)) { usedNonCopy = true; break; }
-						if (!armNonCopy.exists(b) && (usedNonCopy || subjEffTy == null || !isCopyOrRefType(subjEffTy))) {
+						if (subjIsCopyOrRef) {
+							armNonCopy.remove(b);
+						} else if (!armNonCopy.exists(b)) {
 							armNonCopy.set(b, true);
 						}
 					}

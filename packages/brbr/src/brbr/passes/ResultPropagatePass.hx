@@ -399,7 +399,15 @@ class ResultPropagatePass {
 								expr;
 						}
 					case _:
-						expr;
+						var innerHoisted:Array<IrExpr> = [];
+						var s1 = hoistPropagateFromExpr(stmts[1], innerHoisted, fnRetTy, bump);
+						if (innerHoisted.length > 0) {
+							hoisted.push(stmts[0]);
+							for (h in innerHoisted) hoisted.push(h);
+							s1;
+						} else {
+							expr;
+						}
 				}
 			case EMeta(m, inner):
 				mkExpr(EMeta(m, hoistPropagateFromExpr(inner, hoisted, fnRetTy, bump)), expr.ty, expr.span);
@@ -411,6 +419,10 @@ class ResultPropagatePass {
 				var a2:Array<IrExpr> = [];
 				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, fnRetTy, bump));
 				mkExpr(ECall(c, a2), expr.ty, expr.span);
+			case ENew(cls, typeParams, args):
+				var a2:Array<IrExpr> = [];
+				for (a in args) a2.push(hoistPropagateFromExpr(a, hoisted, fnRetTy, bump));
+				mkExpr(ENew(cls, typeParams, a2), expr.ty, expr.span);
 			case _:
 				expr;
 		};

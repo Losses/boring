@@ -597,12 +597,18 @@ class BbcReader {
 				if (lKind > BbcWriter.LAMBDA_CLOSURE) {
 					return {code: "INVALID_LAMBDA_KIND", message: "lambda kind must be 0 or 1, got " + lKind, offset: baseOffset + pc};
 				}
-				var lamFnIdx = readU32LE(code, pc + 1);
-				if (isU32HighBitSet(code, pc + 1) || lamFnIdx < 0) {
-					return {code: "LAMBDA_FN_INDEX_OOB", message: "lambda fnIdx invalid: " + lamFnIdx, offset: baseOffset + pc + 1};
-				}
-				if (fnCount >= 0 && lamFnIdx >= fnCount) {
-					return {code: "LAMBDA_FN_INDEX_OOB", message: "lambda fnIdx out of bounds: " + lamFnIdx + " (fnCount=" + fnCount + ")", offset: baseOffset + pc + 1};
+				var lamVal = readU32LE(code, pc + 1);
+				if (lKind == BbcWriter.LAMBDA_FN_REF) {
+					if (isU32HighBitSet(code, pc + 1) || lamVal < 0) {
+						return {code: "LAMBDA_FN_INDEX_OOB", message: "lambda fnIdx invalid: " + lamVal, offset: baseOffset + pc + 1};
+					}
+					if (fnCount >= 0 && lamVal >= fnCount) {
+						return {code: "LAMBDA_FN_INDEX_OOB", message: "lambda fnIdx out of bounds: " + lamVal + " (fnCount=" + fnCount + ")", offset: baseOffset + pc + 1};
+					}
+				} else {
+					if (isU32HighBitSet(code, pc + 1) || lamVal < 0 || lamVal > VmSlabHeap.MAX_CHILD_REFS_U16) {
+						return {code: "INVALID_LAMBDA_CAPTURE_COUNT", message: "lambda closure captureCount invalid: " + lamVal, offset: baseOffset + pc + 1};
+					}
 				}
 				pc = pc + 5;
 			} else if (op == BbcWriter.OP_FIELD_GET || op == BbcWriter.OP_FIELD_SET || op == BbcWriter.OP_INTERFACE_CALL) {
@@ -649,9 +655,9 @@ class BbcReader {
 				if (isU32HighBitSet(code, pc + 1) || isU32HighBitSet(code, pc + 5)) {
 					return {code: "INVALID_CALL_OPERAND", message: "call operand reserved high bit set", offset: baseOffset + pc + 1};
 				}
-				var callFnIdx = readU32LE(code, pc + 1);
-				if ((callKind == BbcWriter.CALL_DIRECT || callKind == BbcWriter.CALL_TAIL) && fnCount >= 0 && (callFnIdx < 0 || callFnIdx >= fnCount)) {
-					return {code: "CALL_FN_INDEX_OUT_OF_RANGE", message: "call fnIdx out of bounds: " + callFnIdx + " (fnCount=" + fnCount + ")", offset: baseOffset + pc + 1};
+				var callAux = readU32LE(code, pc + 5);
+				if (callKind != BbcWriter.CALL_HOST && callAux != 0) {
+					return {code: "INVALID_CALL_OPERAND", message: "call aux operand must be 0 for callKind " + callKind + ": " + callAux, offset: baseOffset + pc + 5};
 				}
 				pc = pc + 9;
 			} else if (op == BbcWriter.OP_RECORD_NEW || op == BbcWriter.OP_TUPLE_NEW) {

@@ -249,8 +249,8 @@ class VmPerfBench {
 		emitLocalGet(b, 0);                       // 20 (5B)
 		emitConstI32(b, iterations);              // 25 (5B)
 		emitBinop(b, BbcWriter.BINOP_LE);         // 30 (2B)
-		var exitOff = 32 + 5 + 5 + 5 + 2 + 5 + 5 + 5 + 2 + 5 + 2 + 5; // 78
-		emitWhileLoop(b, exitOff);                // 32 (5B) -> 78
+		var exitOff = 32 + 5 + 5 + 5 + 2 + 5 + 5 + 5 + 2 + 5 + 6; // 77
+		emitWhileLoop(b, exitOff);                // 32 (5B) -> 77
 		emitLocalGet(b, 1);                       // 37 (5B)
 		emitLocalGet(b, 0);                       // 42 (5B)
 		emitBinop(b, BbcWriter.BINOP_ADD);        // 47 (2B)
@@ -259,10 +259,9 @@ class VmPerfBench {
 		emitConstI32(b, 1);                       // 59 (5B)
 		emitBinop(b, BbcWriter.BINOP_ADD);        // 64 (2B)
 		emitLocalSet(b, 0);                       // 66 (5B)
-		emitConstBool(b, true);                   // 71 (2B)
-		emitWhileLoop(b, hdrOff);                 // 73 (5B) -> 20
-		emitLocalGet(b, 1);                       // 78 (5B)
-		b.addByte(BbcWriter.OP_RETURN_EXPR);      // 83 (1B)
+		emitIfExpr(b, BbcWriter.IF_JUMP, hdrOff); // 71 (6B) -> 20
+		emitLocalGet(b, 1);                       // 77 (5B)
+		b.addByte(BbcWriter.OP_RETURN_EXPR);      // 82 (1B)
 		return b.getBytes();
 	}
 
@@ -283,8 +282,8 @@ class VmPerfBench {
 		emitLocalGet(b, 0);                       // 38 (5B)
 		emitConstI32(b, iterations);              // 43 (5B)
 		emitBinop(b, BbcWriter.BINOP_LT);         // 48 (2B)
-		var exitOff = 50 + 5 + 5 + 5 + 2 + 5 + 5 + 5 + 2 + 5 + 2 + 5; // 96
-		emitWhileLoop(b, exitOff);                // 50 (5B) -> 96
+		var exitOff = 50 + 5 + 5 + 5 + 2 + 5 + 5 + 5 + 2 + 5 + 6; // 95
+		emitWhileLoop(b, exitOff);                // 50 (5B) -> 95
 		emitLocalGet(b, 1);                       // 55 (5B)
 		emitLocalGet(b, 2);                       // 60 (5B)
 		emitBinop(b, BbcWriter.BINOP_MUL);        // 65 (2B)
@@ -293,10 +292,9 @@ class VmPerfBench {
 		emitConstI32(b, 1);                       // 77 (5B)
 		emitBinop(b, BbcWriter.BINOP_ADD);        // 82 (2B)
 		emitLocalSet(b, 0);                       // 84 (5B)
-		emitConstBool(b, true);                   // 89 (2B)
-		emitWhileLoop(b, hdrOff);                 // 91 (5B) -> 38
-		emitLocalGet(b, 1);                       // 96 (5B)
-		b.addByte(BbcWriter.OP_RETURN_EXPR);      // 101 (1B)
+		emitIfExpr(b, BbcWriter.IF_JUMP, hdrOff); // 89 (6B) -> 38
+		emitLocalGet(b, 1);                       // 95 (5B)
+		b.addByte(BbcWriter.OP_RETURN_EXPR);      // 100 (1B)
 		return b.getBytes();
 	}
 

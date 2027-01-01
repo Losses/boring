@@ -1063,16 +1063,26 @@ class RustCallNormalizePass {
 								var xt = effectiveTypeOfExpr(x);
 								return xt != null && switch (unwrapRefType(xt).inner) { case TTyNullable(_): true; case _: false; };
 							};
+							var syncLocalNonNullTy = function(x:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+								return switch (x.kind) {
+									case EIdent(nm) if (localTypes.exists(nm)):
+										var lt = localTypes.get(nm);
+										var ltIsOpt = lt != null && switch (unwrapRefType(lt).inner) { case TTyNullable(_): true; case _: false; };
+										var xtIsOpt = x.ty != null && switch (x.ty) { case TTyNullable(_): true; case _: false; };
+										if (!ltIsOpt && xtIsOpt) CoreAst.mkExpr(x.kind, lt, x.span) else x;
+									case _: x;
+								};
+							};
 							switch (rv.kind) {
 								case ECond(c, t, f):
-									var nt = switch (t.kind) { case ECall(TCTFreeFunc("Some", _), [si]) if (isOptOrEff(si)): si; case _: t; };
-									var nf = switch (f.kind) { case ECall(TCTFreeFunc("Some", _), [si]) if (isOptOrEff(si)): si; case _: f; };
+									var nt = syncLocalNonNullTy(switch (t.kind) { case ECall(TCTFreeFunc("Some", _), [si]): si; case _: t; });
+									var nf = syncLocalNonNullTy(switch (f.kind) { case ECall(TCTFreeFunc("Some", _), [si]): si; case _: f; });
 									if (nt != t || nf != f) {
 										rv = CoreAst.mkExpr(ECond(c, nt, nf), rv.ty, rv.span);
 									}
 								case EExt(REIfExpr(c, t, f)):
-									var nt = switch (t.kind) { case ECall(TCTFreeFunc("Some", _), [si]) if (isOptOrEff(si)): si; case _: t; };
-									var nf = f == null ? null : switch (f.kind) { case ECall(TCTFreeFunc("Some", _), [si]) if (isOptOrEff(si)): si; case _: f; };
+									var nt = syncLocalNonNullTy(switch (t.kind) { case ECall(TCTFreeFunc("Some", _), [si]): si; case _: t; });
+									var nf = f == null ? null : syncLocalNonNullTy(switch (f.kind) { case ECall(TCTFreeFunc("Some", _), [si]): si; case _: f; });
 									if (nf != null && (nt != t || nf != f)) {
 										rv = CoreAst.mkExpr(EExt(REIfExpr(c, nt, nf)), rv.ty, rv.span);
 									}

@@ -729,7 +729,7 @@ class DartPrinterDecl {
 			printFunc(w, h, true);
 		}
 		for (tc in cases) {
-			var retStr = tc.returnsResult ? "BoringResult<void, String>" : "void";
+			var retStr = tc.returnsResult ? inferTestResultType(tc.body) : "void";
 			w.writeln("static " + retStr + " " + tc.name + "() {");
 			w.indent();
 			DartPrinterStmt.printStmts(w, tc.body);
@@ -738,6 +738,65 @@ class DartPrinterDecl {
 		}
 		w.dedent();
 		w.writeln("}");
+	}
+
+	static function inferTestResultType(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):String {
+		var found = scanTestResultType(stmts);
+		return found != null ? found : "BoringResult<void, String>";
+	}
+
+	static function scanTestResultType(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Null<String> {
+		for (s in stmts) {
+			switch (s) {
+				case SReturn(re, _) if (re != null && re.ty != null):
+					switch (re.ty) {
+						case TTyResult(okTy, errTy):
+							return "BoringResult<"
+								+ DartPrinterType.printType(okTy)
+								+ ", "
+								+ DartPrinterType.printType(errTy)
+								+ ">";
+						case TTyNamed(_, "BoringResult", params) if (params.length == 2):
+							return "BoringResult<"
+								+ DartPrinterType.printType(params[0])
+								+ ", "
+								+ DartPrinterType.printType(params[1])
+								+ ">";
+						case _:
+					}
+				case SIf(_, tb, eb, _):
+					var t = scanTestResultType(tb);
+					if (t != null) return t;
+					if (eb != null) {
+						var e = scanTestResultType(eb);
+						if (e != null) return e;
+					}
+				case SBlock(inner, _):
+					var b = scanTestResultType(inner);
+					if (b != null) return b;
+				case SWhile(_, body, _):
+					var wb = scanTestResultType(body);
+					if (wb != null) return wb;
+				case SForRange(_, _, _, _, body, _):
+					var fb = scanTestResultType(body);
+					if (fb != null) return fb;
+				case SSwitch(_, arms, def, _):
+					for (a in arms) {
+						var ab = scanTestResultType(a.body);
+						if (ab != null) return ab;
+					}
+					if (def != null) {
+						var db = scanTestResultType(def);
+						if (db != null) return db;
+					}
+				case _:
+			}
+		}
+		return null;
 	}
 
 	static function printExtDecl(w:SourceWriter, ext:DartDeclExt):Void {

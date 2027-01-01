@@ -1466,6 +1466,27 @@ class BirVerify {
 					var vi = 0;
 					while (vi < c.values.length) {
 						var val = c.values[vi];
+						if (matchedEnum != null) {
+							var patUnwrapped = unwrapCaseValue(val);
+							switch (patUnwrapped.kind) {
+								case ECall(callee, patArgs):
+									var patCtorName = extractEnumCtorName(callee, matchedEnum.fullName);
+									if (patCtorName != null && IrQueries.findEnumCtor(matchedEnum, patCtorName) != null) {
+										var pai = 0;
+										while (pai < patArgs.length) {
+											switch (patArgs[pai].kind) {
+												case ELocal(bv):
+													if (bv.id >= 0 && IrQueries.isValidOriginSpan(bv.span, scope.strictSpans)) {
+														addSeenVar(scope, bv.id);
+													}
+												case _:
+											}
+											pai = pai + 1;
+										}
+									}
+								case _:
+							}
+						}
 						switch (verifyExpr(val, scope, symtab)) {
 							case Err(msg): return Err(msg);
 							case Ok(_):

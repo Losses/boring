@@ -2611,8 +2611,22 @@ class RustBorrowRewritePass {
 			case ECall(target, args):
 				var found = switch (target) {
 					case TCTMethod(r, mn):
+						var recvName:Null<String> = r.ty == null ? null : switch (r.ty) {
+							case TTyNamed(_, n, _): n;
+							case TTyExt(RTRef(_, _, TTyNamed(_, n, _))): n;
+							case _: null;
+						};
+						var isMutMethod = if (recvName == "SortedMapTable" || recvName == "SortedSetTable") {
+							false;
+						} else if (recvName != null && (passState.mutSelfMethods == null || !passState.mutSelfMethods.exists(recvName + "." + mn))) {
+							RustMutInferPass.isMutatingMethod(mn);
+						} else if (recvName != null) {
+							true;
+						} else {
+							RustMutInferPass.isAnyMutSelfMethodName(mn, passState.mutSelfMethods);
+						};
 						exprMutRefBorrowsIdent(r, name) || (
-							RustMutInferPass.isAnyMutSelfMethodName(mn, passState.mutSelfMethods)
+							isMutMethod
 							&& exprIsMutTargetOfIdent(r, name)
 						);
 					case TCTClosure(c): exprMutRefBorrowsIdent(c, name);
@@ -2694,7 +2708,8 @@ class RustBorrowRewritePass {
 							| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat"
 							| "String" | "Vec" | "Option" | "Result"
 							| "Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "Box"
-							| "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet":
+							| "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet"
+							| "SortedMapTable" | "SortedSetTable":
 							false;
 						case _: true;
 					};
@@ -2899,7 +2914,13 @@ class RustBorrowRewritePass {
 		var outParams:Array<TParam<RustTyExt>> = [];
 		for (p in fn.params) {
 			switch (p.ty) {
-				case TTyExt(RTRef(false, lt, inner)) if (stmtsMutRefBorrowIdent(fn.body, p.name)):
+				case TTyExt(RTRef(false, lt, inner)) if (
+					(switch (inner) {
+						case TTyNamed(_, "SortedMapTable" | "SortedSetTable", _): false;
+						case _: true;
+					})
+					&& stmtsMutRefBorrowIdent(fn.body, p.name)
+				):
 					changed = true;
 					outParams.push({
 						name: p.name,
@@ -4770,6 +4791,8 @@ class RustBorrowRewritePass {
 		};
 	}
 
+	var curOptRefTypes:Map<String, TType<RustTyExt>> = new Map();
+
 	function orRewriteFunc(
 		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>,
 		entry:Null<RewriteEntry>,
@@ -4778,6 +4801,8 @@ class RustBorrowRewritePass {
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		var outParams:Array<TParam<RustTyExt>> = [];
 		var optRefParams:Array<String> = [];
+		var prevOptRefTypes = curOptRefTypes;
+		curOptRefTypes = new Map();
 		var i = 0;
 		while (i < fn.params.length) {
 			var p = fn.params[i];
@@ -4787,6 +4812,7 @@ class RustBorrowRewritePass {
 				if (inner != null) {
 					newTy = TTyNullable(TTyExt(RTRef(false, null, inner)));
 					optRefParams.push(p.name);
+					curOptRefTypes.set(p.name, newTy);
 				}
 			}
 			outParams.push({
@@ -4795,10 +4821,12 @@ class RustBorrowRewritePass {
 			});
 			i = i + 1;
 		}
+		var body = fn.body != null ? orRewriteStmts(fn.body, moduleName, entries, optRefParams) : null;
+		curOptRefTypes = prevOptRefTypes;
 		return {
 			name: fn.name, visibility: fn.visibility, typeParams: fn.typeParams,
 			params: outParams, retType: fn.retType,
-			body: fn.body != null ? orRewriteStmts(fn.body, moduleName, entries, optRefParams) : null,
+			body: body,
 			isStatic: fn.isStatic, isAsync: fn.isAsync, isOverride: fn.isOverride, span: fn.span
 		};
 	}
@@ -4971,7 +4999,7 @@ class RustBorrowRewritePass {
 			case SSwitch(subj, cases, def, sp):
 				var rSubj = orRewriteExpr(subj, moduleName, entries, optRefParams, borrowedBindings);
 				var unwrapped = orUnwrapScrutinee(rSubj, optRefParams);
-				if (unwrapped != null) rSubj = unwrapped;
+				if (unwrapped != null) rSubj = orRewriteExpr(unwrapped, moduleName, entries, optRefParams, borrowedBindings);
 				var isOptRef = orIsOptRefIdent(rSubj, optRefParams);
 				var outCases:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (c in cases) {
@@ -5064,7 +5092,7 @@ class RustBorrowRewritePass {
 			case EExt(REMatchArm(subj, arms)):
 				var rSubj = orRewriteExpr(subj, moduleName, entries, optRefParams, borrowedBindings);
 				var unwrapped = orUnwrapScrutinee(rSubj, optRefParams);
-				if (unwrapped != null) rSubj = unwrapped;
+				if (unwrapped != null) rSubj = orRewriteExpr(unwrapped, moduleName, entries, optRefParams, borrowedBindings);
 				var isOptRef = orIsOptRefIdent(rSubj, optRefParams);
 				var outArms:Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
 				for (a in arms) {
@@ -5135,6 +5163,8 @@ class RustBorrowRewritePass {
 				var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (el in elems) ne.push(orRewriteExpr(el, moduleName, entries, optRefParams, borrowedBindings));
 				ETupleLit(ne);
+			case EIdent(n) if (optRefParams != null && optRefParams.indexOf(n) >= 0 && curOptRefTypes.exists(n)):
+				return { kind: e.kind, ty: curOptRefTypes.get(n), span: e.span };
 			case _: e.kind;
 		};
 		return { kind: nk, ty: e.ty, span: e.span };

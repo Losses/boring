@@ -81,7 +81,7 @@ for target in "${TARGETS[@]}"; do
   echo "--- [$target] brbr emit ---"
   extra=()
   if [ "$target" = "kotlin" ]; then
-    extra=(-D runtime-import=boring.runtime)
+    extra=(-D runtime-import=boring.runtime -D runtime-emit=boring/runtime)
   elif [ "$target" = "ts" ] || [ "$target" = "dart" ]; then
     extra=(-D runtime-import=./runtime -D runtime-emit=.)
   elif [ "$target" = "rust" ]; then

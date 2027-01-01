@@ -405,7 +405,7 @@ class BrbrTastTests {
 		);
 
 		// TypeScript
-		assertEqInt(PrecedenceTable.lookup(TTTypeScript, POCast).prec, 8, "Prec TS POCast=8");
+		assertEqInt(PrecedenceTable.lookup(TTTypeScript, POCast).prec, 11, "Prec TS POCast=11");
 		assertEqInt(PrecedenceTable.lookup(TTTypeScript, POAddSub).prec, 13, "Prec TS POAddSub=13");
 		assertEqBool(
 			PrecedenceTable.needsParens(

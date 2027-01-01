@@ -230,6 +230,10 @@ class KotlinAstPipeline {
 				while (di < m.decls.length) {
 					switch (m.decls[di]) {
 						case IDAbstract(abs):
+							var absImpLine = "import " + mPkg + "." + abs.name;
+							if (source.indexOf(absImpLine + "\n") < 0 && hasIdentToken(source, abs.name)) {
+								extra.push(absImpLine);
+							}
 							var implName = abs.name + "_Impl_";
 							var impLine = "import " + mPkg + "." + implName;
 							if (source.indexOf(impLine) < 0 && hasIdentToken(source, implName)) {

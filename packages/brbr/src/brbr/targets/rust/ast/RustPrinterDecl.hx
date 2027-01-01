@@ -1111,7 +1111,9 @@ class RustPrinterDecl {
 			if (phantoms.length > 0) {
 				ctx.structPhantomFields.set(sdecl.name, phantoms);
 			}
-			ctx.structFieldOrder.set(sdecl.name, fieldOrder);
+			if (sdecl.ctor == null) {
+				ctx.structFieldOrder.set(sdecl.name, fieldOrder);
+			}
 			w.dedent();
 			w.writeln("}");
 		}

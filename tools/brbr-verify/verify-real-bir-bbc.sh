@@ -121,10 +121,17 @@ BORING_OUT="$(bun "$TMPDIR/run_gate.ts" --bir "$TMPDIR/boring_core.bir.jsonl" --
 assert_gate_metrics "boring_core" "$BORING_OUT" "1"
 
 echo "=== [4/5] Sample 2: beep_vm (full BeepVM BIR) ==="
-if [ ! -s "$REPO_ROOT/out/beep/beep_vm.bir.jsonl" ]; then
+BEEP_BIR="$REPO_ROOT/out/beep/beep_vm.bir.jsonl"
+NEED_BEEP_REBUILD=0
+if [ ! -s "$BEEP_BIR" ] || [ "$TYPER_CLI" -nt "$BEEP_BIR" ]; then
+  NEED_BEEP_REBUILD=1
+elif [ -n "$(find "$REPO_ROOT/packages/beep/src" -name '*.hx' -newer "$BEEP_BIR" -print -quit 2>/dev/null || true)" ]; then
+  NEED_BEEP_REBUILD=1
+fi
+if [ "$NEED_BEEP_REBUILD" -eq 1 ]; then
   bash "$REPO_ROOT/tools/brbr-verify/build-beep-vm-bir.sh"
 fi
-BEEP_OUT="$(bun "$TMPDIR/run_gate.ts" --bir "$REPO_ROOT/out/beep/beep_vm.bir.jsonl" --name beep_vm --run-sha256 --expect-hex "$NATIVE_SHA256_ABC")"
+BEEP_OUT="$(bun "$TMPDIR/run_gate.ts" --bir "$BEEP_BIR" --name beep_vm --run-sha256 --expect-hex "$NATIVE_SHA256_ABC")"
 assert_gate_metrics "beep_vm" "$BEEP_OUT" "1"
 
 echo "=== [5/5] Sample 3: tiqian_core (org.tiqian.clreq.BopomofoParser) ==="

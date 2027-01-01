@@ -1459,7 +1459,8 @@ class RustMutInferPass {
 				switch (name) {
 					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
 						| "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-						| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat": false;
+						| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat"
+						| "SortedMapTable" | "SortedSetTable": false;
 					case _: true;
 				};
 			case _: false;

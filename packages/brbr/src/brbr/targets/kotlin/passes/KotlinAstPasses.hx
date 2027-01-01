@@ -1319,6 +1319,32 @@ class KotlinAstPasses {
 		};
 	}
 
+	private static function isNullableCondExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
+	):Bool {
+		return switch (expr.kind) {
+			case ECond(_, t, e):
+				switch (t.kind) {
+					case ELit(TLNull): true;
+					case _:
+						switch (e.kind) {
+							case ELit(TLNull): true;
+							case _: false;
+						}
+				}
+			case _: false;
+		};
+	}
+
+	private static function floatWidthOf(
+		ty:Null<TType<KotlinTyExt>>
+	):Null<Int> {
+		return switch (ty) {
+			case TTyFloat(w, _): w;
+			case _: null;
+		};
+	}
+
 	private static function collapseStmt(
 		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
 	):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
@@ -1327,10 +1353,23 @@ class KotlinAstPasses {
 				var nextInit = init == null ? null : optimizeExpr(init);
 				var nextTy = switch (ty) {
 					case TTyScalar(TSInt32) if (nextInit != null && isDoubleFloorOrCeilExpr(nextInit)):
-						CoreAst.floatType(64, FRValue);
+						var fw = floatWidthOf(nextInit.ty);
+						CoreAst.floatType(fw != null ? fw : 64, FRValue);
+					case TTyNullable(_):
+						ty;
+					case _ if (ty != null && nextInit != null && isNullableCondExpr(nextInit)):
+						TTyNullable(ty);
 					case _:
 						ty;
 				};
+				if (nextInit != null && isNullableCondExpr(nextInit)) {
+					switch (nextInit.ty) {
+						case TTyNullable(_):
+						case _ if (nextInit.ty != null):
+							nextInit = CoreAst.mkExpr(nextInit.kind, CoreAst.nullableType(nextInit.ty), nextInit.span);
+						case _:
+					}
+				}
 				SLocal(name, nextTy, mutability, nextInit, span);
 			case SAssign(target, op, value, span):
 				SAssign(optimizeExpr(target), op, optimizeExpr(value), span);
@@ -1380,7 +1419,13 @@ class KotlinAstPasses {
 					case KSSmartCastGuard(localName, targetType, body):
 						KSSmartCastGuard(localName, targetType, collapseStmts(body));
 					case KSDeclStorage(name, ty, init, nullInitialized, extractsAtDecl, nullInitExtract):
-						KSDeclStorage(name, ty, init == null ? null : optimizeExpr(init), nullInitialized, extractsAtDecl, nullInitExtract);
+						var nextInit = init == null ? null : optimizeExpr(init);
+						var nextTy = switch (ty) {
+							case TTyNullable(_): ty;
+							case _ if (nextInit != null && isNullableCondExpr(nextInit)): TTyNullable(ty);
+							case _: ty;
+						};
+						KSDeclStorage(name, nextTy, nextInit, nullInitialized, extractsAtDecl, nullInitExtract);
 				});
 		};
 	}
@@ -1549,8 +1594,12 @@ class KotlinAstPasses {
 		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
 		nonNullVars:haxe.ds.StringMap<Bool>,
 		finalVars:haxe.ds.StringMap<Bool>,
-		okSmartCast:haxe.ds.StringMap<Bool>
+		okSmartCast:haxe.ds.StringMap<Bool>,
+		?widenedFloatVars:haxe.ds.StringMap<Int>
 	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		if (widenedFloatVars == null) {
+			widenedFloatVars = new haxe.ds.StringMap<Int>();
+		}
 		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
 		for (s in stmts) {
 			var next = switch (s) {
@@ -1558,10 +1607,25 @@ class KotlinAstPasses {
 					var nextInit = init == null ? null : stripRedundantNullOps(init, nonNullVars, finalVars, okSmartCast);
 					var nextTy = switch (ty) {
 						case TTyScalar(TSInt32) if (nextInit != null && isDoubleFloorOrCeilExpr(nextInit)):
-							CoreAst.floatType(64, FRValue);
+							var fw = floatWidthOf(nextInit.ty);
+							var resolvedW = fw != null ? fw : 64;
+							widenedFloatVars.set(name, resolvedW);
+							CoreAst.floatType(resolvedW, FRValue);
+						case TTyNullable(_):
+							ty;
+						case _ if (ty != null && nextInit != null && isNullableCondExpr(nextInit)):
+							TTyNullable(ty);
 						case _:
 							ty;
 					};
+					if (nextInit != null && isNullableCondExpr(nextInit)) {
+						switch (nextInit.ty) {
+							case TTyNullable(_):
+							case _ if (nextInit.ty != null):
+								nextInit = CoreAst.mkExpr(nextInit.kind, CoreAst.nullableType(nextInit.ty), nextInit.span);
+							case _:
+						}
+					}
 					var isFinal = mutability == TMFinal || mutability == TMLet || mutability == TMConst;
 					var initNonNull = nextInit != null && isNonNullableLocalType(nextInit.ty);
 					if (isFinal) finalVars.set(name, true) else finalVars.remove(name);
@@ -1569,36 +1633,46 @@ class KotlinAstPasses {
 					SLocal(name, nextTy, mutability, nextInit, span);
 				case SAssign(target, op, value, span):
 					var nextVal = stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast);
+					switch (target.kind) {
+						case EIdent(tn) if (widenedFloatVars.exists(tn)):
+							var fw = widenedFloatVars.get(tn);
+							switch (nextVal.kind) {
+								case ELit(TLInt(iv, _)):
+									nextVal = CoreAst.mkExpr(ELit(TLFloat(Std.string(iv) + ".0", fw)), CoreAst.floatType(fw, FRValue), nextVal.span);
+								case _:
+							}
+						case _:
+					}
 					SAssign(stripRedundantNullOps(target, nonNullVars, finalVars, okSmartCast), op, nextVal, span);
 				case SExpr(expr, span):
 					SExpr(stripRedundantNullOps(expr, nonNullVars, finalVars, okSmartCast), span);
 				case SIf(cond, thenBranch, elseBranch, span):
 					var nextCond = stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast);
-					var nextThen = stripStmtsWithState(thenBranch, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy());
-					var nextElse = elseBranch == null ? null : stripStmtsWithState(elseBranch, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy());
+					var nextThen = stripStmtsWithState(thenBranch, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy(), widenedFloatVars.copy());
+					var nextElse = elseBranch == null ? null : stripStmtsWithState(elseBranch, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy(), widenedFloatVars.copy());
 					var guarded = nullGuardIdent(nextCond);
 					if (guarded != null && finalVars.exists(guarded) && stmtsAlwaysExit(nextThen)) {
 						nonNullVars.set(guarded, true);
 					}
 					SIf(nextCond, nextThen, nextElse, span);
 				case SWhile(cond, body, span):
-					SWhile(stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast), stripStmtsWithState(body, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy()), span);
+					SWhile(stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast), stripStmtsWithState(body, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy(), widenedFloatVars.copy()), span);
 				case SDoWhile(body, cond, span):
-					SDoWhile(stripStmtsWithState(body, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy()), stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast), span);
+					SDoWhile(stripStmtsWithState(body, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy(), widenedFloatVars.copy()), stripRedundantNullOps(cond, nonNullVars, finalVars, okSmartCast), span);
 				case SForIter(itemName, iter, body, span):
 					var bNN = nonNullVars.copy(); bNN.remove(itemName);
 					var bF = finalVars.copy(); bF.remove(itemName);
-					SForIter(itemName, stripRedundantNullOps(iter, nonNullVars, finalVars, okSmartCast), stripStmtsWithState(body, bNN, bF, okSmartCast.copy()), span);
+					SForIter(itemName, stripRedundantNullOps(iter, nonNullVars, finalVars, okSmartCast), stripStmtsWithState(body, bNN, bF, okSmartCast.copy(), widenedFloatVars.copy()), span);
 				case SForRange(itemName, start, end, inclusive, body, span):
 					var bNN = nonNullVars.copy(); bNN.set(itemName, true);
 					var bF = finalVars.copy(); bF.set(itemName, true);
-					SForRange(itemName, stripRedundantNullOps(start, nonNullVars, finalVars, okSmartCast), stripRedundantNullOps(end, nonNullVars, finalVars, okSmartCast), inclusive, stripStmtsWithState(body, bNN, bF, okSmartCast.copy()), span);
+					SForRange(itemName, stripRedundantNullOps(start, nonNullVars, finalVars, okSmartCast), stripRedundantNullOps(end, nonNullVars, finalVars, okSmartCast), inclusive, stripStmtsWithState(body, bNN, bF, okSmartCast.copy(), widenedFloatVars.copy()), span);
 				case SReturn(value, span):
 					SReturn(value == null ? null : stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast), span);
 				case SThrow(value, span):
 					SThrow(stripRedundantNullOps(value, nonNullVars, finalVars, okSmartCast), span);
 				case SBlock(inner, span):
-					SBlock(stripStmtsWithState(inner, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy()), span);
+					SBlock(stripStmtsWithState(inner, nonNullVars.copy(), finalVars.copy(), okSmartCast.copy(), widenedFloatVars.copy()), span);
 				case _:
 					collapseStmt(s);
 			};
@@ -1973,6 +2047,14 @@ class KotlinAstPasses {
 										case TTyNullable(_):
 										case _: nextTy = CoreAst.nullableType(nextTy);
 									}
+									if (nextInit != null) {
+										switch (nextInit.ty) {
+											case TTyNullable(_):
+											case _ if (nextInit.ty != null):
+												nextInit = CoreAst.mkExpr(nextInit.kind, CoreAst.nullableType(nextInit.ty), nextInit.span);
+											case _:
+										}
+									}
 								}
 						}
 					}
@@ -2090,6 +2172,7 @@ class KotlinAstPasses {
 							KSSmartCastGuard(localName, targetType, narrowNullSafetyStmts(body, narrowed, localNullInits, localForced, closureWritten));
 						case KSDeclStorage(name, ty, init, nullInitialized, extractsAtDecl, nullInitExtract):
 							var nextInit = init == null ? null : narrowNullSafetyExpr(init, narrowed, localNullInits, localForced, closureWritten);
+							var nextTy = ty;
 							var fIdx = localForced.indexOf(name);
 							if (fIdx >= 0) localForced.splice(fIdx, 1);
 							if (nullInitialized) {
@@ -2097,11 +2180,17 @@ class KotlinAstPasses {
 							} else {
 								var nIdx = localNullInits.indexOf(name);
 								if (nIdx >= 0) localNullInits.splice(nIdx, 1);
-								if (nextInit != null && (isKotlinNonNullTy(ty) || isGuaranteedNonNullExpr(nextInit, narrowed))) {
+								if (nextInit != null && exprHasNullBranch(nextInit)) {
+									switch (nextTy) {
+										case TTyNullable(_):
+										case _: nextTy = CoreAst.nullableType(nextTy);
+									}
+								}
+								if (nextInit != null && (isKotlinNonNullTy(nextTy) || isGuaranteedNonNullExpr(nextInit, narrowed))) {
 									if (narrowed.indexOf(name) < 0) narrowed.push(name);
 								}
 							}
-							KSDeclStorage(name, ty, nextInit, nullInitialized, extractsAtDecl, nullInitExtract);
+							KSDeclStorage(name, nextTy, nextInit, nullInitialized, extractsAtDecl, nullInitExtract);
 					}));
 			}
 		}

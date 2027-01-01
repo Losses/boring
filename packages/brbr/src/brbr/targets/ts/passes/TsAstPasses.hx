@@ -1630,6 +1630,29 @@ class TsAstPasses {
 					case _:
 						expr.kind;
 				}
+			case EBlockExpr(stmts, tail):
+				var combined:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var anyHoisted = false;
+				for (s in stmts) {
+					var sHoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var ns = hoistResultPropFromStmt(s, sHoisted);
+					if (sHoisted.length > 0) {
+						anyHoisted = true;
+						for (hs in sHoisted) combined.push(hs);
+					}
+					combined.push(ns);
+				}
+				var tailHoisted:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+				var newTail = tail != null ? hoistResultPropFromExpr(tail, tailHoisted) : null;
+				if (tailHoisted.length > 0) {
+					anyHoisted = true;
+					for (hs in tailHoisted) combined.push(hs);
+				}
+				if (anyHoisted && newTail != null) {
+					for (cs in combined) hoisted.push(cs);
+					return newTail;
+				}
+				EBlockExpr(combined, newTail);
 			case _:
 				expr.kind;
 		};
