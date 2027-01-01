@@ -680,7 +680,7 @@ class TsPrinterDecl {
 		return switch (val) {
 			case DAVInt(v): Std.string(v);
 			case DAVFloat(s): s;
-			case DAVString(s): '"' + StringTools.replace(StringTools.replace(s, "\\", "\\\\"), '"', '\\"') + '"';
+			case DAVString(s): TsPrinterExpr.quoteString(s);
 			case DAVBool(b): b ? "true" : "false";
 			case DAVNull: "null";
 			case DAVEnum(_, ctorName, _): '{ tag: "' + ctorName + '" as const }';

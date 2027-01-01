@@ -190,8 +190,6 @@ class TsPrinterExpr {
 					effLeft = coerceBigIntLit(left);
 					effRight = coerceBigIntLit(right);
 				}
-				var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
-				var rightText = printExprWithParent(effRight, parent, pop, PSRight, null, writer);
 				var isNumBin = switch (op) {
 					case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: true;
 					case _: false;
@@ -201,7 +199,7 @@ class TsPrinterExpr {
 						case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)):
 							switch (effLeft.kind) {
 								case EExt(TENonNullAssert(_)):
-								case _: leftText = leftText + "!";
+								case _: effLeft = { kind: EExt(TENonNullAssert(effLeft)), ty: effLeft.ty, span: effLeft.span };
 							}
 						case _:
 					}
@@ -209,11 +207,13 @@ class TsPrinterExpr {
 						case TTyNullable(TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64)):
 							switch (effRight.kind) {
 								case EExt(TENonNullAssert(_)):
-								case _: rightText = rightText + "!";
+								case _: effRight = { kind: EExt(TENonNullAssert(effRight)), ty: effRight.ty, span: effRight.span };
 							}
 						case _:
 					}
 				}
+				var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
+				var rightText = printExprWithParent(effRight, parent, pop, PSRight, null, writer);
 				if (op == TBAdd) {
 					var folded = tryFoldStringConcat(effLeft, effRight);
 					if (folded != null) {

@@ -541,6 +541,18 @@ class DartPrinterStmt {
 		};
 	}
 
+	static function stripTrailingBreak(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		if (stmts.length == 0) {
+			return stmts;
+		}
+		return switch (stmts[stmts.length - 1]) {
+			case SBreak(_): stmts.slice(0, stmts.length - 1);
+			case _: stmts;
+		};
+	}
+
 	static function printSwitchAsIfChain(
 		w:SourceWriter,
 		subject:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
@@ -568,16 +580,17 @@ class DartPrinterStmt {
 			first = false;
 			w.writeln(prefix + cond + ") {");
 			w.indent();
-			printStmts(w, arm.body);
+			printStmts(w, stripTrailingBreak(arm.body));
 			w.dedent();
 		}
 		if (defaultArm != null) {
+			var cleanDefault = stripTrailingBreak(defaultArm);
 			if (first) {
-				printStmts(w, defaultArm);
+				printStmts(w, cleanDefault);
 			} else {
 				w.writeln("} else {");
 				w.indent();
-				printStmts(w, defaultArm);
+				printStmts(w, cleanDefault);
 				w.dedent();
 				w.writeln("}");
 			}

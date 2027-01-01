@@ -510,9 +510,30 @@ class KotlinPrinterDecl {
 		var vis = e.visibility == TVPrivate ? "internal" : printVisibility(e.visibility);
 		var prefix = vis.length > 0 ? vis + " " : "";
 		if (e.isSealed) {
-			var tpHeader = (e.name == "Option" && e.typeParams.length == 1 && e.typeParams[0].bounds.length == 0)
-				? "<out " + e.typeParams[0].name + ">"
-				: printTypeParamsHeader(e.typeParams);
+			var hasZeroArg = false;
+			for (v in e.variants) {
+				if (v.fields.length == 0) {
+					hasZeroArg = true;
+					break;
+				}
+			}
+			var useCovariantOut = e.typeParams.length > 0 && (
+				(e.name == "Option" && e.typeParams.length == 1 && e.typeParams[0].bounds.length == 0)
+				|| hasZeroArg
+			);
+			var tpHeader = if (useCovariantOut) {
+				var parts:Array<String> = [];
+				for (p in e.typeParams) {
+					if (p.bounds.length == 1) {
+						parts.push("out " + p.name + " : " + KotlinPrinterType.printType(p.bounds[0]));
+					} else {
+						parts.push("out " + p.name);
+					}
+				}
+				"<" + parts.join(", ") + ">";
+			} else {
+				printTypeParamsHeader(e.typeParams);
+			};
 			var header = prefix + "sealed class " + e.name + tpHeader;
 			var whereStr = printWhereClause(e.typeParams);
 			if (whereStr.length > 0) {
@@ -520,6 +541,9 @@ class KotlinPrinterDecl {
 			}
 			w.writeln(header + " {");
 			w.withIndent(function() {
+				var variantTpHeader = printTypeParamsHeader(e.typeParams);
+				var variantWhere = printWhereClause(e.typeParams);
+				var variantTpUse = printTypeParamsUse(e.typeParams);
 				for (v in e.variants) {
 					if (v.fields.length == 0) {
 						w.writeln("data object " + v.name + " : " + e.name + (e.typeParams.length > 0 ? "<" + repeatNothing(e.typeParams.length) + ">" : "") + "()");
@@ -528,7 +552,11 @@ class KotlinPrinterDecl {
 						for (f in v.fields) {
 							fParts.push("val " + f.name + ": " + KotlinPrinterType.printType(f.ty));
 						}
-						w.writeln("data class " + v.name + "(" + fParts.join(", ") + ") : " + e.name + printTypeParamsUse(e.typeParams) + "()");
+						var vLine = "data class " + v.name + variantTpHeader + "(" + fParts.join(", ") + ") : " + e.name + variantTpUse + "()";
+						if (variantWhere.length > 0) {
+							vLine += " " + variantWhere;
+						}
+						w.writeln(vLine);
 					}
 				}
 			});

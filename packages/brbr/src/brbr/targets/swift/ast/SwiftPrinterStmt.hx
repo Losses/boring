@@ -310,7 +310,7 @@ class SwiftPrinterStmt {
 							} else {
 								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 								w.writeln("let " + rhsTmp + " = " + valueText);
-								w.writeln("({ (__t: inout _) in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
+								w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
 							}
 						case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 							if (isPureLValueChain(recv)) {
@@ -321,7 +321,7 @@ class SwiftPrinterStmt {
 							} else {
 								var rhsTmp = freshTmp("__rhs");
 								w.writeln("let " + rhsTmp + " = " + valueText);
-								w.writeln("({ (__t: inout _) in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(target) + ")");
+								w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(target) + ")");
 							}
 						case _:
 							var targetText = SwiftPrinterExpr.printRootExpr(target);
@@ -364,7 +364,7 @@ class SwiftPrinterStmt {
 									} else {
 										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
-										w.writeln("({ (__t: inout _) in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
+										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
 									}
 								case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 									if (isPureLValueChain(recv)) {
@@ -375,7 +375,7 @@ class SwiftPrinterStmt {
 									} else {
 										var rhsTmp = freshTmp("__rhs");
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
-										w.writeln("({ (__t: inout _) in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(target) + ")");
+										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(target) + ")");
 									}
 								case _:
 									var tgtNullText = SwiftPrinterExpr.printRootExpr(target);

@@ -265,53 +265,66 @@ class TsPrinterStmt {
 				writer.dedent();
 				writer.writeln("}");
 			case SSwitch(subject, arms, defaultArm, _):
-				writer.writeln("switch (" + TsPrinterExpr.printExpr(subject, writer) + ") {");
-				writer.indent();
-				var i = 0;
-				while (i < arms.length) {
-					var arm = arms[i];
-					var flatPatterns:Array<TPattern<TsStmtExt, TsExprExt, TsTyExt>> = [];
-					flattenOrPattern(arm.pattern, flatPatterns);
-					var hasWildcard = false;
-					var pi = 0;
-					while (pi < flatPatterns.length) {
-						switch (flatPatterns[pi]) {
-							case PWildcard: hasWildcard = true;
-							case _:
-						}
-						pi = pi + 1;
+				var hasGuard = false;
+				var gi = 0;
+				while (gi < arms.length) {
+					if (arms[gi].guard != null) {
+						hasGuard = true;
+						break;
 					}
-					if (hasWildcard || flatPatterns.length == 0) {
+					gi = gi + 1;
+				}
+				if (hasGuard) {
+					printSwitchAsIfChain(subject, arms, defaultArm, writer);
+				} else {
+					writer.writeln("switch (" + TsPrinterExpr.printExpr(subject, writer) + ") {");
+					writer.indent();
+					var i = 0;
+					while (i < arms.length) {
+						var arm = arms[i];
+						var flatPatterns:Array<TPattern<TsStmtExt, TsExprExt, TsTyExt>> = [];
+						flattenOrPattern(arm.pattern, flatPatterns);
+						var hasWildcard = false;
+						var pi = 0;
+						while (pi < flatPatterns.length) {
+							switch (flatPatterns[pi]) {
+								case PWildcard: hasWildcard = true;
+								case _:
+							}
+							pi = pi + 1;
+						}
+						if (hasWildcard || flatPatterns.length == 0) {
+							writer.writeln("default: {");
+						} else {
+							var pj = 0;
+							while (pj < flatPatterns.length - 1) {
+								writer.writeln("case " + printPatternLabel(flatPatterns[pj], writer) + ":");
+								pj = pj + 1;
+							}
+							writer.writeln("case " + printPatternLabel(flatPatterns[flatPatterns.length - 1], writer) + ": {");
+						}
+						writer.indent();
+						printStmts(arm.body, writer);
+						if (!endsWithTerminator(arm.body)) {
+							writer.writeln("break;");
+						}
+						writer.dedent();
+						writer.writeln("}");
+						i = i + 1;
+					}
+					if (defaultArm != null) {
 						writer.writeln("default: {");
-					} else {
-						var pj = 0;
-						while (pj < flatPatterns.length - 1) {
-							writer.writeln("case " + printPatternLabel(flatPatterns[pj], writer) + ":");
-							pj = pj + 1;
+						writer.indent();
+						printStmts(defaultArm, writer);
+						if (!endsWithTerminator(defaultArm)) {
+							writer.writeln("break;");
 						}
-						writer.writeln("case " + printPatternLabel(flatPatterns[flatPatterns.length - 1], writer) + ": {");
-					}
-					writer.indent();
-					printStmts(arm.body, writer);
-					if (!endsWithTerminator(arm.body)) {
-						writer.writeln("break;");
-					}
-					writer.dedent();
-					writer.writeln("}");
-					i = i + 1;
-				}
-				if (defaultArm != null) {
-					writer.writeln("default: {");
-					writer.indent();
-					printStmts(defaultArm, writer);
-					if (!endsWithTerminator(defaultArm)) {
-						writer.writeln("break;");
+						writer.dedent();
+						writer.writeln("}");
 					}
 					writer.dedent();
 					writer.writeln("}");
 				}
-				writer.dedent();
-				writer.writeln("}");
 			case STryCatch(tryBody, errName, _, catchBody, finallyBody, _):
 				writer.writeln("try {");
 				writer.indent();
@@ -785,6 +798,100 @@ class TsPrinterStmt {
 				}
 			case _:
 				out.push(pat);
+		}
+	}
+
+	static function stripTrailingBreak(
+		stmts:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>
+	):Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> {
+		if (stmts.length == 0) {
+			return stmts;
+		}
+		return switch (stmts[stmts.length - 1]) {
+			case SBreak(_): stmts.slice(0, stmts.length - 1);
+			case _: stmts;
+		};
+	}
+
+	static function buildSwitchPatternCond(
+		subj:String,
+		pat:TPattern<TsStmtExt, TsExprExt, TsTyExt>,
+		writer:SourceWriter
+	):String {
+		return switch (pat) {
+			case PWildcard | PBind(_, _): "true";
+			case PLit(expr): subj + " === " + TsPrinterExpr.printExpr(expr, writer);
+			case PEnum(_, variantName, _): subj + " === " + TsPrinterExpr.quoteString(variantName);
+			case PRecord(fields):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					parts.push(buildSwitchPatternCond(subj + "." + f.name, f.pattern, writer));
+					i = i + 1;
+				}
+				parts.length > 0 ? parts.join(" && ") : "true";
+			case POr(patterns):
+				var parts:Array<String> = [];
+				var i = 0;
+				while (i < patterns.length) {
+					parts.push(buildSwitchPatternCond(subj, patterns[i], writer));
+					i = i + 1;
+				}
+				parts.length > 0 ? parts.join(" || ") : "false";
+		};
+	}
+
+	static function printSwitchAsIfChain(
+		subject:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
+		arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>>,
+		defaultArm:Null<Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>>,
+		writer:SourceWriter
+	):Void {
+		var subjStr = TsPrinterExpr.printExpr(subject, writer);
+		var needsTemp = switch (subject.kind) {
+			case EIdent(_) | ELit(_): false;
+			case _: true;
+		};
+		if (needsTemp) {
+			writer.writeln("{");
+			writer.indent();
+			writer.writeln("const __boring_sw = " + subjStr + ";");
+			subjStr = "__boring_sw";
+		}
+		var first = true;
+		var i = 0;
+		while (i < arms.length) {
+			var arm = arms[i];
+			var cond = buildSwitchPatternCond(subjStr, arm.pattern, writer);
+			if (arm.guard != null) {
+				cond = "(" + cond + ") && (" + TsPrinterExpr.printExpr(arm.guard, writer) + ")";
+			}
+			var prefix = first ? "if (" : "} else if (";
+			first = false;
+			writer.writeln(prefix + cond + ") {");
+			writer.indent();
+			printStmts(stripTrailingBreak(arm.body), writer);
+			writer.dedent();
+			i = i + 1;
+		}
+		if (defaultArm != null) {
+			var cleanDefault = stripTrailingBreak(defaultArm);
+			if (first) {
+				printStmts(cleanDefault, writer);
+			} else {
+				writer.writeln("} else {");
+				writer.indent();
+				printStmts(cleanDefault, writer);
+				writer.dedent();
+				writer.writeln("}");
+			}
+		} else if (!first) {
+			writer.writeln("}");
+		}
+		if (needsTemp) {
+			writer.dedent();
+			writer.writeln("}");
 		}
 	}
 }
