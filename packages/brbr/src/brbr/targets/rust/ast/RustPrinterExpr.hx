@@ -4967,8 +4967,16 @@ class RustPrinterExpr {
 					case TCTClosure(callee): exprOnlyUsesIdentByImmutRef(callee, name);
 				};
 				if (!targetOk) return false;
+				var isReadOnlyStringToolsCall = switch (target) {
+					case TCTStaticMethod("StringTools", mName):
+						mName == "starts_with" || mName == "ends_with" || mName == "lpad"
+						|| mName == "ltrim" || mName == "rtrim" || mName == "trim"
+						|| mName == "replace" || mName == "is_space";
+					case _: false;
+				};
 				for (a in args) {
-					if (!exprOnlyUsesIdentByImmutRef(a, name)) return false;
+					var argOk = isReadOnlyStringToolsCall ? isReadOnlyBorrowReceiver(a, name) : exprOnlyUsesIdentByImmutRef(a, name);
+					if (!argOk) return false;
 				}
 				true;
 			case EBinary(op, l, r):

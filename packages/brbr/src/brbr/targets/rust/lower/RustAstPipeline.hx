@@ -152,6 +152,7 @@ class RustAstPipeline {
 		p = RustBorrowRewritePass.syncMutRefCallArgs(p, st);
 		p = RustBorrowRewritePass.rewriteOptionRefParams(p, st);
 		p = RustBorrowRewritePass.rewriteLocalBorrows(p, st);
+		p = RustBorrowRewritePass.rewriteOptionRefParams(p, st);
 		var postLocalBorrowIter = 0;
 		while (postLocalBorrowIter < 6) {
 			p = RustBorrowRewritePass.run(p, st);

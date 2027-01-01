@@ -650,7 +650,21 @@ class RustVecOptPass {
 					&& bodyUnconditionallyPushesTo(body, vecName)) {
 					mkSafeRangeCapacity(start, end, inclusive, span);
 				} else {
-					tryPromoteNestedFlattenCapacity(vecName, start, end, body, span);
+					var nested = tryPromoteNestedFlattenCapacity(vecName, start, end, body, span);
+					if (nested != null) {
+						nested;
+					} else if (!inclusive
+						&& !exprMentionsIdent(start, vecName)
+						&& !exprMentionsIdent(end, vecName)
+						&& isPureCapacityExpr(start)
+						&& isPureCapacityExpr(end)
+						&& isZeroIntLit(start)
+						&& isLenCallExpr(unwrapLenCast(end))
+						&& bodyLikelyPushesEachIter(body, vecName)) {
+						mkSafeRangeCapacity(start, end, false, span);
+					} else {
+						null;
+					}
 				}
 			case SForIter(_, src, body, _):
 				if (!exprMentionsIdent(src, vecName) && isPureCapacityExpr(src) && bodyUnconditionallyPushesTo(body, vecName)) {
@@ -989,6 +1003,125 @@ class RustVecOptPass {
 				case SLocal(_, _, _, _, _) | SComment(_) | SExt(_):
 			}
 			i++;
+		}
+		return sawPush;
+	}
+
+	static function exprLikelyPushes(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, vecName:String):Int {
+		if (isPushCallOn(e, vecName)) return 1;
+		if (isShrinkingOrUnknownVecCall(e, vecName)) return -1;
+		return switch (e.kind) {
+			case EBlockExpr(inner, _) | EExt(REBlockUnit(inner)):
+				if (bodyLikelyPushesEachIter(inner, vecName)) 1
+				else if (containsStr(collectMutatedVecs(inner), vecName)) -1
+				else 0;
+			case EExt(REIfExpr(_, thenE, elseE)):
+				var tr = exprLikelyPushes(thenE, vecName);
+				var er = exprLikelyPushes(elseE, vecName);
+				if (tr < 0 || er < 0) -1
+				else if (tr > 0 && er > 0) 1
+				else 0;
+			case EExt(REStructEnumMatch(_, arms)):
+				var pushArms = 0;
+				for (a in arms) {
+					var r = exprLikelyPushes(a.value, vecName);
+					if (r < 0) return -1;
+					if (r > 0) pushArms++;
+				}
+				pushArms > 0 ? 1 : 0;
+			case EExt(REMatchArm(_, arms)):
+				var pushArms = 0;
+				for (a in arms) {
+					var r = exprLikelyPushes(a.value, vecName);
+					if (r < 0) return -1;
+					if (r > 0) pushArms++;
+				}
+				pushArms > 0 ? 1 : 0;
+			case _:
+				0;
+		};
+	}
+
+	static function bodyLikelyPushesEachIter(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, vecName:String):Bool {
+		var sawPush = false;
+		for (s in body) {
+			switch (s) {
+				case SExpr(e, _) | SExt(RSExprTail(e)):
+					var r = exprLikelyPushes(e, vecName);
+					if (r < 0) return false;
+					if (r > 0) sawPush = true;
+				case SAssign(target, _, _, _) | SExt(RSMutAssign(target, _)):
+					if (isIdentExpr(target, vecName)) return false;
+				case SIf(_, thenBranch, elseBranch, _):
+					if (elseBranch != null
+						&& bodyLikelyPushesEachIter(thenBranch, vecName)
+						&& bodyLikelyPushesEachIter(elseBranch, vecName)) {
+						sawPush = true;
+					} else {
+						if (containsStr(collectMutatedVecs(thenBranch), vecName)) return false;
+						if (elseBranch != null && containsStr(collectMutatedVecs(elseBranch), vecName)) return false;
+					}
+				case SForRange(_, _, _, _, inner, _) | SForIter(_, _, inner, _):
+					if (bodyLikelyPushesEachIter(inner, vecName)) {
+						sawPush = true;
+					} else if (containsStr(collectMutatedVecs(inner), vecName)) {
+						return false;
+					}
+				case SBlock(inner, _):
+					if (bodyLikelyPushesEachIter(inner, vecName)) {
+						sawPush = true;
+					} else if (containsStr(collectMutatedVecs(inner), vecName)) {
+						return false;
+					}
+				case SSwitch(_, arms, defaultArm, _):
+					var pushArms = 0;
+					var bad = false;
+					for (a in arms) {
+						if (bodyLikelyPushesEachIter(a.body, vecName)) {
+							pushArms++;
+						} else if (containsStr(collectMutatedVecs(a.body), vecName)) {
+							bad = true;
+							break;
+						}
+					}
+					if (!bad && defaultArm != null) {
+						if (bodyLikelyPushesEachIter(defaultArm, vecName)) {
+							pushArms++;
+						} else if (containsStr(collectMutatedVecs(defaultArm), vecName)) {
+							bad = true;
+						}
+					}
+					if (bad) return false;
+					if (pushArms > 0) sawPush = true;
+				case SWhile(_, inner, _) | SDoWhile(inner, _, _) | SExt(RSLoop(inner)):
+					if (containsStr(collectMutatedVecs(inner), vecName)) return false;
+				case STryCatch(tryBody, _, _, catchBody, finallyBody, _):
+					if (bodyLikelyPushesEachIter(tryBody, vecName)) {
+						sawPush = true;
+					} else if (containsStr(collectMutatedVecs(tryBody), vecName)) {
+						return false;
+					}
+					if (containsStr(collectMutatedVecs(catchBody), vecName)
+						|| (finallyBody != null && containsStr(collectMutatedVecs(finallyBody), vecName))) {
+						return false;
+					}
+				case SExt(RSTryCatchPanic(tryBody, _, _, catchBody)):
+					if (bodyLikelyPushesEachIter(tryBody, vecName)) {
+						sawPush = true;
+					} else if (containsStr(collectMutatedVecs(tryBody), vecName)) {
+						return false;
+					}
+					if (containsStr(collectMutatedVecs(catchBody), vecName)) {
+						return false;
+					}
+				case SExt(RSMatchArmBlock(_, _, armBody)):
+					if (bodyLikelyPushesEachIter(armBody, vecName)) {
+						sawPush = true;
+					} else if (containsStr(collectMutatedVecs(armBody), vecName)) {
+						return false;
+					}
+				case SLocal(_, _, _, _, _) | SBreak(_) | SContinue(_) | SReturn(_, _) | SThrow(_, _) | SComment(_) | SExt(_):
+			}
 		}
 		return sawPush;
 	}

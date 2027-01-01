@@ -3788,6 +3788,7 @@ class Typer implements TypeHierarchy {
 		var covered = new HashMap<String, Bool>();
 		var hasWildcard:Array<Bool> = [defaultBody != null];
 		var typedCases:Array<TypedSwitchCase> = [];
+		var typedDef:Null<TypedExpr> = null;
 		var resTy:Null<Ty> = expected;
 		var ci = 0;
 		while (ci < cases.length) {
@@ -3801,8 +3802,14 @@ class Typer implements TypeHierarchy {
 				flattenOrPattern(sc.patterns[rawPi], flatPatterns);
 				rawPi = rawPi + 1;
 			}
+			var isWildcardCase = false;
 			var pi = 0;
 			while (pi < flatPatterns.length) {
+				switch (flatPatterns[pi]) {
+					case PWildcard(_):
+						isWildcardCase = true;
+					case _:
+				}
 				var pv = PatternChecker.checkPattern(
 					flatPatterns[pi], ts.ty, ts, subjEnum, this.enumsByName, this.scope, this.unifier,
 					covered, this.diags, hasWildcard, enumSubst, bindings
@@ -3824,11 +3831,14 @@ class Typer implements TypeHierarchy {
 			if (!exprAlwaysExits(caseBody)) {
 				resTy = resTy == null ? caseBody.ty : commonTypeOrReport(resTy, caseBody.ty, sc.span, "switch branch");
 			}
-			typedCases.push({values: vals, body: caseBody, span: sc.span});
+			if (isWildcardCase && sc.guard == null && defaultBody == null && typedDef == null) {
+				typedDef = caseBody;
+			} else {
+				typedCases.push({values: vals, body: caseBody, span: sc.span});
+			}
 			this.scope.popScope();
 			ci = ci + 1;
 		}
-		var typedDef:Null<TypedExpr> = null;
 		if (defaultBody != null) {
 			this.scope.pushBlock();
 			var defExpected = switchArmExpected(expected, resTy, defaultBody);
