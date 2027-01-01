@@ -703,6 +703,19 @@ class RustVecOptPass {
 						&& isLenCallExpr(unwrapLenCast(end))
 						&& bodyLikelyPushesEachIter(body, vecName)) {
 						mkSafeRangeCapacity(start, end, false, span);
+					} else if (!inclusive
+						&& !exprMentionsIdent(start, vecName)
+						&& !exprMentionsIdent(end, vecName)
+						&& isPureCapacityExpr(start)
+						&& isPureCapacityExpr(end)
+						&& isZeroIntLit(start)
+						&& isLenCallExpr(unwrapLenCast(end))
+						&& bodyFilterPushes(body, vecName)) {
+						var rawCap = mkSafeRangeCapacity(start, end, false, span);
+						var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
+						var rawCapUsize = CoreAst.mkExpr(ECast(rawCap, usizeTy, TCNumeric), usizeTy, span);
+						var capMax = CoreAst.mkExpr(ECast(CoreAst.mkExpr(ELit(TLInt("64", 32, true)), CoreAst.int32Type(), span), usizeTy, TCNumeric), usizeTy, span);
+						CoreAst.mkExpr(ECall(TCTMethod(rawCapUsize, "min"), [capMax]), usizeTy, span);
 					} else {
 						null;
 					}
@@ -1102,6 +1115,44 @@ class RustVecOptPass {
 			case _:
 				0;
 		};
+	}
+
+	static function bodyFilterPushes(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, vecName:String):Bool {
+		var sawCondPush = false;
+		for (s in body) {
+			switch (s) {
+				case SAssign(target, _, _, _) | SExt(RSMutAssign(target, _)):
+					if (isIdentExpr(target, vecName)) return false;
+				case SIf(_, thenBranch, elseBranch, _):
+					if (bodyUnconditionallyPushesTo(thenBranch, vecName)) {
+						sawCondPush = true;
+					} else if (containsStr(collectMutatedVecs(thenBranch), vecName)) {
+						return false;
+					}
+					if (elseBranch != null) {
+						if (bodyUnconditionallyPushesTo(elseBranch, vecName)) {
+							sawCondPush = true;
+						} else if (containsStr(collectMutatedVecs(elseBranch), vecName)) {
+							return false;
+						}
+					}
+				case SExpr(e, _) | SExt(RSExprTail(e)):
+					var r = exprLikelyPushes(e, vecName);
+					if (r < 0) return false;
+					if (r > 0) sawCondPush = true;
+				case SBlock(inner, _):
+					if (bodyFilterPushes(inner, vecName)) {
+						sawCondPush = true;
+					} else if (containsStr(collectMutatedVecs(inner), vecName)) {
+						return false;
+					}
+				case SLocal(_, _, _, init, _):
+					if (init != null && exprMentionsIdent(init, vecName)) return false;
+				case _:
+					if (containsStr(collectMutatedVecs([s]), vecName)) return false;
+			}
+		}
+		return sawCondPush;
 	}
 
 	static function bodyLikelyPushesEachIter(body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, vecName:String):Bool {

@@ -2632,8 +2632,8 @@ impl<K: core::hash::Hash, V: core::hash::Hash> core::hash::Hash for SortedMapTab
 impl<K: Clone + Ord + \'static, V: Clone> SortedMapTable<K, V> {
     pub fn builder() -> SortedMapTableBuilder<K, V> {
         SortedMapTableBuilder {
-            keys: Rc::new(RefCell::new(Vec::new())),
-            values: Rc::new(RefCell::new(Vec::new())),
+            keys: None,
+            values: None,
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -2818,8 +2818,8 @@ impl<K: Clone + PartialEq, V: Clone + PartialEq> SortedMapTable<K, V> {
 }
 
 pub struct SortedMapTableBuilder<K, V> {
-    pub keys: Rc<RefCell<Vec<K>>>,
-    pub values: Rc<RefCell<Vec<V>>>,
+    pub keys: Option<Rc<RefCell<Vec<K>>>>,
+    pub values: Option<Rc<RefCell<Vec<V>>>>,
     pub compare: SortedCompare<K>,
 }
 
@@ -2835,8 +2835,8 @@ impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for SortedMapTableB
 impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
     fn clone(&self) -> Self {
         Self {
-            keys: Rc::clone(&self.keys),
-            values: Rc::clone(&self.values),
+            keys: self.keys.as_ref().map(Rc::clone),
+            values: self.values.as_ref().map(Rc::clone),
             compare: self.compare.clone(),
         }
     }
@@ -2844,27 +2844,53 @@ impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
 
 impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     pub fn new(keys: Vec<K>, values: Vec<V>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
-        Self {
-            keys: Rc::new(RefCell::new(keys)),
-            values: Rc::new(RefCell::new(values)),
-            compare: SortedCompare::Dyn(compare),
+        if keys.is_empty() && values.is_empty() {
+            Self {
+                keys: None,
+                values: None,
+                compare: SortedCompare::Dyn(compare),
+            }
+        } else {
+            Self {
+                keys: Some(Rc::new(RefCell::new(keys))),
+                values: Some(Rc::new(RefCell::new(values))),
+                compare: SortedCompare::Dyn(compare),
+            }
         }
     }
 
     pub fn put(&mut self, key: &K, value: &V) {
-        self.keys.borrow_mut().push((*key).clone());
-        self.values.borrow_mut().push((*value).clone());
+        self.keys
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .push((*key).clone());
+        self.values
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .push((*value).clone());
     }
 
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
-        self.keys.borrow_mut().reserve(additional);
-        self.values.borrow_mut().reserve(additional);
+        if additional == 0 {
+            return;
+        }
+        self.keys
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .reserve(additional);
+        self.values
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .reserve(additional);
     }
 
     pub fn get(&self, key: &K) -> Option<V> {
-        let keys = self.keys.borrow();
-        let values = self.values.borrow();
+        let (Some(keys_rc), Some(values_rc)) = (&self.keys, &self.values) else {
+            return None;
+        };
+        let keys = keys_rc.borrow();
+        let values = values_rc.borrow();
         let mut index = keys.len();
         match &self.compare {
             SortedCompare::Fn(f) => {
@@ -2889,8 +2915,15 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     }
 
     pub fn build(&self) -> SortedMapTable<K, V> {
-        let keys = self.keys.borrow();
-        let values = self.values.borrow();
+        let (Some(keys_rc), Some(values_rc)) = (&self.keys, &self.values) else {
+            return SortedMapTable {
+                keys: None,
+                values: None,
+                compare: self.compare.clone(),
+            };
+        };
+        let keys = keys_rc.borrow();
+        let values = values_rc.borrow();
         let total = keys.len();
         if total == 0 {
             return SortedMapTable {
@@ -3055,7 +3088,7 @@ impl<K: core::hash::Hash> core::hash::Hash for SortedSetTable<K> {
 impl<K: Clone + Ord + \'static> SortedSetTable<K> {
     pub fn builder() -> SortedSetTableBuilder<K> {
         SortedSetTableBuilder {
-            keys: Rc::new(RefCell::new(Vec::new())),
+            keys: None,
             compare: SortedCompare::Fn(sorted_table_ord_compare::<K>),
         }
     }
@@ -3163,7 +3196,7 @@ impl<K: Clone + PartialEq> SortedSetTable<K> {
 }
 
 pub struct SortedSetTableBuilder<K> {
-    pub keys: Rc<RefCell<Vec<K>>>,
+    pub keys: Option<Rc<RefCell<Vec<K>>>>,
     pub compare: SortedCompare<K>,
 }
 
@@ -3178,7 +3211,7 @@ impl<K: std::fmt::Debug> std::fmt::Debug for SortedSetTableBuilder<K> {
 impl<K: Clone> Clone for SortedSetTableBuilder<K> {
     fn clone(&self) -> Self {
         Self {
-            keys: Rc::clone(&self.keys),
+            keys: self.keys.as_ref().map(Rc::clone),
             compare: self.compare.clone(),
         }
     }
@@ -3186,23 +3219,45 @@ impl<K: Clone> Clone for SortedSetTableBuilder<K> {
 
 impl<K: Clone> SortedSetTableBuilder<K> {
     pub fn new(keys: Vec<K>, compare: Rc<RefCell<dyn FnMut(&K, &K) -> i32>>) -> Self {
-        Self {
-            keys: Rc::new(RefCell::new(keys)),
-            compare: SortedCompare::Dyn(compare),
+        if keys.is_empty() {
+            Self {
+                keys: None,
+                compare: SortedCompare::Dyn(compare),
+            }
+        } else {
+            Self {
+                keys: Some(Rc::new(RefCell::new(keys))),
+                compare: SortedCompare::Dyn(compare),
+            }
         }
     }
 
     pub fn put(&mut self, key: &K) {
-        self.keys.borrow_mut().push((*key).clone());
+        self.keys
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .push((*key).clone());
     }
 
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
-        self.keys.borrow_mut().reserve(additional);
+        if additional == 0 {
+            return;
+        }
+        self.keys
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .reserve(additional);
     }
 
     pub fn build(&self) -> SortedSetTable<K> {
-        let keys = self.keys.borrow();
+        let Some(keys_rc) = &self.keys else {
+            return SortedSetTable {
+                keys: None,
+                compare: self.compare.clone(),
+            };
+        };
+        let keys = keys_rc.borrow();
         let total = keys.len();
         if total == 0 {
             return SortedSetTable {

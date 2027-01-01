@@ -915,6 +915,9 @@ class RustPrinterDecl {
 			ctx.i32CharCodeLocals = new Map<String, Bool>();
 			var prevRetTy = ctx.currentFnRetTy;
 			ctx.currentFnRetTy = fn.retType;
+			if (!isTraitMethod && !fn.isAsync && fn.name != "main" && shouldEmitInline(fn.name, body)) {
+				w.writeln("#[inline]");
+			}
 			w.write(sig + " ");
 			var effectiveBody = sig.indexOf(" -> ") >= 0 ? promoteTailExprToReturn(body) : body;
 			RustPrinterStmt.printBlock(ctx, w, effectiveBody);
@@ -928,6 +931,110 @@ class RustPrinterDecl {
 			ctx.i32CharCodeLocals = prevCharCodes;
 			w.newline();
 		}
+	}
+
+	static function shouldEmitInline(fnName:String, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Bool {
+		if (body == null || body.length == 0 || body.length > 8) return false;
+		var count = countStmtsBounded(body, 15);
+		if (count > 14) return false;
+		return !stmtsDirectlyCallFn(body, fnName);
+	}
+
+	static function countStmtsBounded(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, limit:Int):Int {
+		var total = 0;
+		for (s in stmts) {
+			total += 1;
+			if (total >= limit) return total;
+			switch (s) {
+				case SIf(_, t, el, _):
+					total += countStmtsBounded(t, limit - total);
+					if (total < limit && el != null) total += countStmtsBounded(el, limit - total);
+				case SWhile(_, b, _) | SDoWhile(b, _, _) | SForRange(_, _, _, _, b, _) | SForIter(_, _, b, _) | SBlock(b, _):
+					total += countStmtsBounded(b, limit - total);
+				case SSwitch(_, arms, def, _):
+					for (a in arms) {
+						if (total >= limit) return total;
+						total += countStmtsBounded(a.body, limit - total);
+					}
+					if (total < limit && def != null) total += countStmtsBounded(def, limit - total);
+				case SExt(RSLoop(b)):
+					total += countStmtsBounded(b, limit - total);
+				case _:
+			}
+			if (total >= limit) return total;
+		}
+		return total;
+	}
+
+	static function stmtsDirectlyCallFn(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, fnName:String):Bool {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(_, _, _, init, _):
+					if (init != null && exprDirectlyCallsFn(init, fnName)) return true;
+				case SAssign(t, _, v, _) | SExt(RSMutAssign(t, v)):
+					if (exprDirectlyCallsFn(t, fnName) || exprDirectlyCallsFn(v, fnName)) return true;
+				case SExpr(e, _) | SExt(RSExprTail(e)):
+					if (exprDirectlyCallsFn(e, fnName)) return true;
+				case SReturn(e, _):
+					if (e != null && exprDirectlyCallsFn(e, fnName)) return true;
+				case SIf(c, t, el, _):
+					if (exprDirectlyCallsFn(c, fnName) || stmtsDirectlyCallFn(t, fnName) || (el != null && stmtsDirectlyCallFn(el, fnName))) return true;
+				case SWhile(c, b, _) | SDoWhile(b, c, _):
+					if (exprDirectlyCallsFn(c, fnName) || stmtsDirectlyCallFn(b, fnName)) return true;
+				case SForRange(_, a, b, _, body, _):
+					if (exprDirectlyCallsFn(a, fnName) || exprDirectlyCallsFn(b, fnName) || stmtsDirectlyCallFn(body, fnName)) return true;
+				case SForIter(_, it, body, _):
+					if (exprDirectlyCallsFn(it, fnName) || stmtsDirectlyCallFn(body, fnName)) return true;
+				case SBlock(b, _) | SExt(RSLoop(b)):
+					if (stmtsDirectlyCallFn(b, fnName)) return true;
+				case SSwitch(subj, arms, def, _):
+					if (exprDirectlyCallsFn(subj, fnName)) return true;
+					for (a in arms) {
+						if ((a.guard != null && exprDirectlyCallsFn(a.guard, fnName)) || stmtsDirectlyCallFn(a.body, fnName)) return true;
+					}
+					if (def != null && stmtsDirectlyCallFn(def, fnName)) return true;
+				case _:
+			}
+		}
+		return false;
+	}
+
+	static function exprDirectlyCallsFn(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, fnName:String):Bool {
+		if (e == null) return false;
+		return switch (e.kind) {
+			case ECall(TCTFreeFunc(n, _), args):
+				if (n == fnName) return true;
+				for (a in args) if (exprDirectlyCallsFn(a, fnName)) return true;
+				false;
+			case ECall(TCTStaticMethod(_, n), args):
+				if (n == fnName) return true;
+				for (a in args) if (exprDirectlyCallsFn(a, fnName)) return true;
+				false;
+			case ECall(TCTMethod(recv, n), args):
+				if (n == fnName) return true;
+				if (exprDirectlyCallsFn(recv, fnName)) return true;
+				for (a in args) if (exprDirectlyCallsFn(a, fnName)) return true;
+				false;
+			case EExt(REPathCall(segs, args)):
+				if (segs.length > 0 && segs[segs.length - 1] == fnName) return true;
+				for (a in args) if (exprDirectlyCallsFn(a, fnName)) return true;
+				false;
+			case EExt(RERef(_, i) | REDeref(i) | REClone(i) | RETryOp(i) | REBoxNew(i) | RERcRefCellNew(i) | REBorrowCall(i, _)):
+				exprDirectlyCallsFn(i, fnName);
+			case EBinary(_, l, r): exprDirectlyCallsFn(l, fnName) || exprDirectlyCallsFn(r, fnName);
+			case EUnary(_, i): exprDirectlyCallsFn(i, fnName);
+			case ECond(c, t, el) | EExt(REIfExpr(c, t, el)):
+				exprDirectlyCallsFn(c, fnName) || exprDirectlyCallsFn(t, fnName) || exprDirectlyCallsFn(el, fnName);
+			case EBlockExpr(ss, tail):
+				stmtsDirectlyCallFn(ss, fnName) || (tail != null && exprDirectlyCallsFn(tail, fnName));
+			case EExt(REMatchArm(subj, arms)):
+				if (exprDirectlyCallsFn(subj, fnName)) return true;
+				for (a in arms) {
+					if ((a.guard != null && exprDirectlyCallsFn(a.guard, fnName)) || exprDirectlyCallsFn(a.value, fnName)) return true;
+				}
+				false;
+			case _: false;
+		};
 	}
 
 	static function promoteTailExprToReturn(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
