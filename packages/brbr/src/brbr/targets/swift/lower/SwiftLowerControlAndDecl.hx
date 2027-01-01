@@ -49,6 +49,65 @@ typedef SwiftLowerCtx = {
  */
 class SwiftLowerControlAndDecl {
 	public static var canonicalStructTypedefs:Map<String, String> = new Map();
+	public static var canonicalStructTypedefVis:Map<String, TVisibility> = new Map();
+
+	/**
+	 * Downgrades any public `typealias` whose underlying type references an
+	 * internal/private type declared in the same or another module.
+	 */
+	public static function downgradeCrossModulePrivateTypeAliases(
+		files:Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>
+	):Void {
+		var publicNames = new Map<String, Bool>();
+		var internalNames = new Map<String, Bool>();
+		for (f in files) {
+			for (d in f.decls) {
+				var name:Null<String> = null;
+				var vis:Null<TVisibility> = null;
+				switch (d) {
+					case DClass(c): name = c.name; vis = c.visibility;
+					case DInterface(ifc): name = ifc.name; vis = ifc.visibility;
+					case DEnum(en): name = en.name; vis = en.visibility;
+					case DTypeAlias(an, av, _, _, _): name = an; vis = av;
+					case _:
+				}
+				if (name != null) {
+					if (vis == TVPublic) publicNames.set(name, true);
+					else internalNames.set(name, true);
+				}
+			}
+		}
+		var isInternalOnly = function(fullName:String):Bool {
+			if (fullName == null || fullName == "") return false;
+			if (internalNames.exists(fullName) && !publicNames.exists(fullName)) return true;
+			var dot = fullName.lastIndexOf(".");
+			if (dot >= 0) {
+				var shortName = fullName.substr(dot + 1);
+				if (internalNames.exists(shortName) && !publicNames.exists(shortName)) return true;
+			}
+			return false;
+		};
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (f in files) {
+				var i = 0;
+				while (i < f.decls.length) {
+					switch (f.decls[i]) {
+						case DTypeAlias(name, TVPublic, tps, target, span):
+							if (typeUsesPrivateType(target, isInternalOnly)) {
+								f.decls[i] = DTypeAlias(name, TVInternal, tps, target, span);
+								publicNames.remove(name);
+								internalNames.set(name, true);
+								changed = true;
+							}
+						case _:
+					}
+					i = i + 1;
+				}
+			}
+		}
+	}
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -341,7 +400,8 @@ class SwiftLowerControlAndDecl {
 				var existingCanon = canonicalStructTypedefs.get(sig);
 				if (existingCanon != null && existingCanon != def.name) {
 					var aliasTarget = CoreAst.namedType(existingCanon, existingCanon, []);
-					var aliasVis = (vis == TVPublic && typeUsesPrivateType(aliasTarget, ctx.isPrivateType)) ? TVInternal : vis;
+					var canonVis = canonicalStructTypedefVis.get(sig);
+					var aliasVis = (vis == TVPublic && (canonVis == TVInternal || typeUsesPrivateType(aliasTarget, ctx.isPrivateType))) ? TVInternal : vis;
 					return DTypeAlias(
 						def.name,
 						aliasVis,
@@ -352,6 +412,7 @@ class SwiftLowerControlAndDecl {
 				}
 				if (existingCanon == null) {
 					canonicalStructTypedefs.set(sig, def.name);
+					canonicalStructTypedefVis.set(sig, vis);
 				}
 				var fields = new Array<TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
 				var i = 0;

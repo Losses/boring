@@ -39,6 +39,8 @@ class SwiftAstPipeline {
 		useF32:Bool = false
 	):TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		var files = new Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>>();
+		SwiftLowerControlAndDecl.canonicalStructTypedefs = new Map();
+		SwiftLowerControlAndDecl.canonicalStructTypedefVis = new Map();
 		var prevImport = SwiftLowerType.activeTestImportModule;
 		var prevLibCheck = SwiftLowerType.activeLibraryModuleCheck;
 		var i = 0;
@@ -61,6 +63,7 @@ class SwiftAstPipeline {
 		}
 		SwiftLowerType.activeTestImportModule = prevImport;
 		SwiftLowerType.activeLibraryModuleCheck = prevLibCheck;
+		SwiftLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases(files);
 		var grants = new Array<TAccessGrant>();
 		var gmi = 0;
 		while (gmi < view.program.modules.length) {

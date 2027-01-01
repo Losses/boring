@@ -212,9 +212,26 @@ class SwiftPrinterExpr {
 				var calleeStr = printCallTarget(target);
 				var isNullableFn = switch (target) {
 					case TCTClosure(callee):
-						switch (callee.ty) {
-							case TTyNullable(TTyFn(_, _)): true;
-							case _: false;
+						switch (callee.kind) {
+							case EExt(SEOptionalChain(_, _)): false;
+							case EField(recv, _):
+								var isValueContainerMethod = switch (recv.ty) {
+									case TTyArray(_, _) | TTyScalar(TSString) | TTyNullable(TTyArray(_, _)) | TTyNullable(TTyScalar(TSString)): true;
+									case _: false;
+								};
+								if (isValueContainerMethod) {
+									false;
+								} else {
+									switch (callee.ty) {
+										case TTyNullable(TTyFn(_, _)): true;
+										case _: false;
+									};
+								}
+							case _:
+								switch (callee.ty) {
+									case TTyNullable(TTyFn(_, _)): true;
+									case _: false;
+								};
 						};
 					case _: false;
 				};

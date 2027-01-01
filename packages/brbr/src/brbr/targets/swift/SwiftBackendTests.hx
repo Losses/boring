@@ -1884,5 +1884,177 @@ class SwiftBackendTests {
 			case _: null;
 		};
 		assert(aliasVis == TVInternal, "public typealias referencing private type downgrades to internal");
+
+		// 8. Record literal typed by a DTypeAlias reorders fields to match the target class initializer order
+		var rawFieldA:TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			name: "extendsSets",
+			visibility: TVPublic,
+			isStatic: false,
+			mutability: TMVar,
+			ty: TTyArray(strTy, false),
+			init: null,
+			span: s
+		};
+		var rawFieldB:TField<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			name: "packages",
+			visibility: TVPublic,
+			isStatic: false,
+			mutability: TMVar,
+			ty: TTyArray(strTy, false),
+			init: null,
+			span: s
+		};
+		var rawCls:TStructDecl<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			fullName: "pkg.RawAliasTarget",
+			name: "RawAliasTarget",
+			visibility: TVInternal,
+			typeParams: [],
+			fields: [rawFieldA, rawFieldB],
+			statics: [],
+			ctor: null,
+			methods: [],
+			staticMethods: [],
+			superType: null,
+			interfaces: [],
+			isValueType: false,
+			isDataClass: false,
+			isFinal: true,
+			span: s
+		};
+		var dictTy:TType<SwiftTyExt> = TTyNamed("Dictionary", "Dictionary", [strTy, TTyArray(strTy, false)]);
+		var dictParam:TParam<SwiftTyExt> = {name: "m", label: null, ty: dictTy, isMutable: false, isOptional: false, isInout: false, span: s};
+		var keyParam:TParam<SwiftTyExt> = {name: "k", label: null, ty: strTy, isMutable: false, isOptional: false, isInout: false, span: s};
+		var aliasRetTy:TType<SwiftTyExt> = TTyNamed("pkg.PublicAliasTarget", "PublicAliasTarget", []);
+		var aliasRecordExpr = CoreAst.mkExpr(ERecordLit("PublicAliasTarget", [
+			{name: "packages", value: CoreAst.mkExpr(EArrayLit([]), TTyArray(strTy, false), s)},
+			{name: "extendsSets", value: CoreAst.mkExpr(EArrayLit([]), TTyArray(strTy, false), s)}
+		]), aliasRetTy, s);
+		var dictCondExpr = CoreAst.mkExpr(ECond(
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("m"), dictTy, s), "exists"), [
+				CoreAst.mkExpr(EIdent("k"), strTy, s)
+			]), CoreAst.boolType(), s),
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("m"), dictTy, s), "get"), [
+				CoreAst.mkExpr(EIdent("k"), strTy, s)
+			]), TTyArray(strTy, false), s),
+			CoreAst.mkExpr(EArrayLit([]), TTyArray(strTy, false), s)
+		), TTyArray(strTy, false), s);
+		var regProg:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			files: [{
+				moduleName: "pkg.RegTest",
+				outputPath: "pkg/RegTest.swift",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DClass(rawCls),
+					DTypeAlias("PublicAliasTarget", TVInternal, [], TTyNamed("RawAliasTarget", "RawAliasTarget", []), s),
+					DFunc({
+						name: "makeAlias",
+						visibility: TVPublic,
+						isStatic: true,
+						isAsync: false,
+						isOverride: false,
+						typeParams: [],
+						params: [],
+						retType: aliasRetTy,
+						body: [SReturn(aliasRecordExpr, s)],
+						span: s
+					}),
+					DFunc({
+						name: "lookupDict",
+						visibility: TVPublic,
+						isStatic: true,
+						isAsync: false,
+						isOverride: false,
+						typeParams: [],
+						params: [dictParam, keyParam],
+						retType: TTyArray(strTy, false),
+						body: [SReturn(dictCondExpr, s)],
+						span: s
+					})
+				]
+			}],
+			target: TTSwift,
+			entryPoint: null,
+			testEntries: [],
+			externBindings: [],
+			packageDeps: [],
+			accessGrants: []
+		};
+		regProg = brbr.targets.swift.passes.SwiftAstPasses.run(regProg);
+		var regPrinted = brbr.targets.swift.ast.SwiftPrinterDecl.printFile(regProg.files[0]);
+		assert(regPrinted.indexOf("PublicAliasTarget(extendsSets: [], packages: [])") >= 0, "alias-typed record literal reorders fields to target class order");
+		assert(regPrinted.indexOf("m.exists(k) ? m.get(k)! : []") >= 0, "Dictionary.exists ternary unwraps Dictionary.get");
+
+		// 9. Method call on a narrowed optional array never emits a trailing force-unwrap on the method name
+		var optArrTy:TType<SwiftTyExt> = TTyNullable(TTyArray(i32Ty, false));
+		var sliceFnTy:TType<SwiftTyExt> = TTyNullable(TTyFn([
+			{name: "from", ty: i32Ty, isOptional: false},
+			{name: "to", ty: i32Ty, isOptional: false}
+		], TTyArray(i32Ty, false)));
+		var sliceField = CoreAst.mkExpr(
+			EField(CoreAst.mkExpr(EExt(SEForceUnwrap(CoreAst.mkExpr(EIdent("values"), optArrTy, s))), TTyArray(i32Ty, false), s), "slice"),
+			sliceFnTy,
+			s
+		);
+		var sliceCall = CoreAst.mkExpr(
+			ECall(TCTClosure(sliceField), [
+				CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, s),
+				CoreAst.mkExpr(ELit(TLInt("2", 32, true)), i32Ty, s)
+			]),
+			TTyArray(i32Ty, false),
+			s
+		);
+		var slicePrinted = brbr.targets.swift.ast.SwiftPrinterExpr.printRootExpr(sliceCall);
+		assert(slicePrinted == "values!.slice(0, 2)", "array method call omits trailing force-unwrap on method name, got: " + slicePrinted);
+
+		// 10. Cross-module canonical struct typedef downgrades public typealias referencing private canonical struct
+		var crossModFiles:Array<TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [
+			{
+				moduleName: "driver.Config",
+				outputPath: "driver/Config.swift",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DClass({
+						name: "RawSourceSet",
+						fullName: "driver.RawSourceSet",
+						visibility: TVInternal,
+						isValueType: false,
+						isDataClass: false,
+						isFinal: true,
+						typeParams: [],
+						superType: null,
+						interfaces: [],
+						fields: [],
+						statics: [],
+						ctor: null,
+						methods: [],
+						staticMethods: [],
+						span: s
+					})
+				]
+			},
+			{
+				moduleName: "driver.SourceSet",
+				outputPath: "driver/SourceSet.swift",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DTypeAlias("SourceSet", TVPublic, [], CoreAst.namedType("RawSourceSet", "RawSourceSet", []), s)
+				]
+			}
+		];
+		brbr.targets.swift.lower.SwiftLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases(crossModFiles);
+		var crossAliasVis = switch (crossModFiles[1].decls[0]) {
+			case DTypeAlias(_, v, _, _, _): v;
+			case _: null;
+		};
+		assert(crossAliasVis == TVInternal, "cross-module public typealias referencing internal class downgrades to internal");
 	}
 }

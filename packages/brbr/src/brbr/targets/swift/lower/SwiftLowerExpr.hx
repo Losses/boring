@@ -960,7 +960,8 @@ class SwiftLowerExpr {
 					var optRecv = lowerOptionalChain(recvExpr, escapedMethod, outTy, span);
 					return CoreAst.mkExpr(ECall(TCTClosure(optRecv), loweredArgs), outTy, span);
 				}
-				var isNullableFnField = switch (callee.ty) {
+				var isValueContainerMethod = isArrayType(target.ty) || isStringType(target.ty);
+				var isNullableFnField = !isValueContainerMethod && switch (callee.ty) {
 					case TNull(TFn(_, _)): true;
 					case _: false;
 				};

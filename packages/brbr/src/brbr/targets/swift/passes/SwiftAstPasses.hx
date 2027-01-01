@@ -586,7 +586,7 @@ class SwiftAstPasses {
 			case ECall(TCTStaticMethod(cls, m), _) if (isNullReturnMethod(cls, m, true)): true;
 			case ECall(TCTMethod(recv, m), args):
 				var rCls = extractNamedType(recv.ty);
-				if (m == "get" && args.length == 1 && (rCls == "SortedMapTable" || rCls == "SortedMapTableBuilder" || rCls == "Map" || rCls == "IntMap" || rCls == "StringMap" || rCls == "ObjectMap")) {
+				if (m == "get" && args.length == 1 && (rCls == "SortedMapTable" || rCls == "SortedMapTableBuilder" || rCls == "Map" || rCls == "IntMap" || rCls == "StringMap" || rCls == "ObjectMap" || rCls == "HashMap" || rCls == "Dictionary")) {
 					true;
 				} else {
 					rCls != null && isNullReturnMethod(rCls, m, false);
@@ -2428,10 +2428,13 @@ class SwiftAstPasses {
 		}
 	}
 
+	static var structFieldAliases:Map<String, String> = new Map();
+
 	static function collectStructFieldOrders(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):Void {
 		structFieldOrders = [];
+		structFieldAliases = new Map();
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				switch (decl) {
@@ -2445,21 +2448,50 @@ class SwiftAstPasses {
 						if (fnames.length > 0) {
 							structFieldOrders.push({name: c.name, fields: fnames, types: ftypes});
 						}
+					case DTypeAlias(aliasName, _, _, target, _):
+						switch (target) {
+							case TTyNamed(_, targetName, _):
+								structFieldAliases.set(aliasName, targetName);
+								var dot = aliasName.lastIndexOf(".");
+								if (dot >= 0) {
+									structFieldAliases.set(aliasName.substr(dot + 1), targetName);
+								}
+							case _:
+						}
 					case _:
 				}
 			}
 		}
 	}
 
+	static function resolveStructAliasName(name:String):String {
+		var cur = name;
+		var hops = 0;
+		while (hops < 8) {
+			var next:Null<String> = structFieldAliases.get(cur);
+			if (next == null) {
+				var dot = cur.lastIndexOf(".");
+				if (dot >= 0) {
+					next = structFieldAliases.get(cur.substr(dot + 1));
+				}
+			}
+			if (next == null || next == cur) break;
+			cur = next;
+			hops++;
+		}
+		return cur;
+	}
+
 	static function lookupStructFieldOrder(name:String):Null<Array<String>> {
+		var resolved = resolveStructAliasName(name);
 		var i = 0;
 		while (i < structFieldOrders.length) {
-			if (structFieldOrders[i].name == name) return structFieldOrders[i].fields;
+			if (structFieldOrders[i].name == resolved) return structFieldOrders[i].fields;
 			i++;
 		}
-		var dot = name.lastIndexOf(".");
+		var dot = resolved.lastIndexOf(".");
 		if (dot >= 0) {
-			var short = name.substr(dot + 1);
+			var short = resolved.substr(dot + 1);
 			i = 0;
 			while (i < structFieldOrders.length) {
 				if (structFieldOrders[i].name == short) return structFieldOrders[i].fields;
@@ -2470,10 +2502,11 @@ class SwiftAstPasses {
 	}
 
 	static function lookupStructFieldType(structName:String, fieldName:String):Null<TType<SwiftTyExt>> {
+		var resolved = resolveStructAliasName(structName);
 		var normField = stripTicks(fieldName);
 		var i = 0;
 		while (i < structFieldOrders.length) {
-			if (structFieldOrders[i].name == structName) {
+			if (structFieldOrders[i].name == resolved) {
 				var entry = structFieldOrders[i];
 				var j = 0;
 				while (j < entry.fields.length) {
@@ -2484,9 +2517,9 @@ class SwiftAstPasses {
 			}
 			i++;
 		}
-		var dot = structName.lastIndexOf(".");
+		var dot = resolved.lastIndexOf(".");
 		if (dot >= 0) {
-			var short = structName.substr(dot + 1);
+			var short = resolved.substr(dot + 1);
 			i = 0;
 			while (i < structFieldOrders.length) {
 				if (structFieldOrders[i].name == short) {
@@ -8014,7 +8047,7 @@ class SwiftAstPasses {
 						case _: false;
 					};
 					var condIsMapHas = switch (outCond.kind) {
-						case ECall(TCTMethod(_, "has"), _): true;
+						case ECall(TCTMethod(_, "has" | "exists"), _): true;
 						case _: false;
 					};
 					var elseIsNull = switch (outElse.kind) {
