@@ -2860,6 +2860,44 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     }
 
     pub fn put(&mut self, key: &K, value: &V) {
+        if let (Some(keys_rc), Some(values_rc)) = (&self.keys, &self.values) {
+            let mut keys = keys_rc.borrow_mut();
+            let len = keys.len();
+            if len > 0 {
+                let mut found: Option<usize> = None;
+                let scan_start = if len <= 16 { 0 } else { len - 1 };
+                match &self.compare {
+                    SortedCompare::Fn(f) => {
+                        let mut index = len;
+                        while index > scan_start {
+                            index -= 1;
+                            if f(&keys[index], key) == 0 {
+                                found = Some(index);
+                                break;
+                            }
+                        }
+                    }
+                    SortedCompare::Dyn(c) => {
+                        let mut cmp = c.borrow_mut();
+                        let mut index = len;
+                        while index > scan_start {
+                            index -= 1;
+                            if cmp(&keys[index], key) == 0 {
+                                found = Some(index);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(index) = found {
+                    values_rc.borrow_mut()[index] = (*value).clone();
+                    return;
+                }
+            }
+            keys.push((*key).clone());
+            values_rc.borrow_mut().push((*value).clone());
+            return;
+        }
         self.keys
             .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
             .borrow_mut()

@@ -559,6 +559,8 @@ class RustVecOptPass {
 		var count = 0;
 		for (st in stmts) {
 			switch (st) {
+				case SLocal(n, _, _, init, _) if (n != vecName && (init == null || !exprMentionsIdent(init, vecName))):
+					// Local binding unrelated to vecName does not affect push count.
 				case SExpr(e, _):
 					switch (e.kind) {
 						case ECall(TCTMethod(recv, "push"), args) if (args.length == 1 && isIdentExpr(recv, vecName)):
@@ -573,15 +575,64 @@ class RustVecOptPass {
 		return {count: count, ok: true};
 	}
 
+	static function extractConstUpperBound(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<Int> {
+		var direct = parseNonNegConstInt(e);
+		if (direct != null) return direct;
+		return switch (e.kind) {
+			case ECond(cond, t, f) | EExt(REIfExpr(cond, t, f)):
+				var ft = parseNonNegConstInt(f);
+				var tt = parseNonNegConstInt(t);
+				switch (cond.kind) {
+					case EBinary(TBLt, lhs, rhs):
+						var rk = parseNonNegConstInt(rhs);
+						if (rk != null && ft != null && ft == rk && exprEqualsSimple(lhs, t)) rk else null;
+					case EBinary(TBLtEq, lhs, rhs):
+						var rk = parseNonNegConstInt(rhs);
+						if (rk != null && ft != null && ft == rk && exprEqualsSimple(lhs, t)) rk else null;
+					case EBinary(TBGt, lhs, rhs):
+						var rk = parseNonNegConstInt(rhs);
+						if (rk != null && tt != null && tt == rk && exprEqualsSimple(lhs, f)) rk else null;
+					case _: null;
+				}
+			case _: null;
+		};
+	}
+
+	static function exprEqualsSimple(
+		a:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		b:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Bool {
+		return switch ([a.kind, b.kind]) {
+			case [EIdent(x), EIdent(y)]: x == y;
+			case [ELit(TLInt(x, _, _)), ELit(TLInt(y, _, _))]: x == y;
+			case [EField(ra, fa), EField(rb, fb)]: fa == fb && exprEqualsSimple(ra, rb);
+			case [ECall(TCTMethod(ra, ma), aa), ECall(TCTMethod(rb, mb), ab)] if (ma == mb && aa.length == 0 && ab.length == 0):
+				exprEqualsSimple(ra, rb);
+			case [ECast(ia, _, _), _]: exprEqualsSimple(ia, b);
+			case [_, ECast(ib, _, _)]: exprEqualsSimple(a, ib);
+			case _: false;
+		};
+	}
+
 	static function countLeadingPushes(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		startIdx:Int,
 		vecName:String
 	):Int {
 		var count = 0;
+		var localBounds = new Map<String, Int>();
 		var j = startIdx;
 		while (j < stmts.length) {
 			switch (stmts[j]) {
+				case SLocal(n, _, _, init, _) if (n != vecName && (init == null || !exprMentionsIdent(init, vecName))):
+					if (init != null) {
+						var ub = extractConstUpperBound(init);
+						if (ub != null && ub >= 0 && ub <= 16) {
+							localBounds.set(n, ub);
+						} else {
+							localBounds.remove(n);
+						}
+					}
 				case SExpr(e, _):
 					switch (e.kind) {
 						case ECall(TCTMethod(recv, "push"), args) if (args.length == 1 && isIdentExpr(recv, vecName)):
@@ -594,6 +645,58 @@ class RustVecOptPass {
 					var e = elseBranch != null ? countBlockPushes(elseBranch, vecName) : {count: 0, ok: true};
 					if (t.ok && e.ok && (t.count > 0 || e.count > 0) && count + (t.count > e.count ? t.count : e.count) <= 16) {
 						count += (t.count > e.count ? t.count : e.count);
+					} else {
+						break;
+					}
+				case SSwitch(_, arms, def, _):
+					var maxArm = 0;
+					var allOk = true;
+					for (arm in arms) {
+						var ar = countBlockPushes(arm.body, vecName);
+						if (!ar.ok) {
+							allOk = false;
+							break;
+						}
+						if (ar.count > maxArm) maxArm = ar.count;
+					}
+					if (allOk && def != null) {
+						var dr = countBlockPushes(def, vecName);
+						if (!dr.ok) {
+							allOk = false;
+						} else if (dr.count > maxArm) {
+							maxArm = dr.count;
+						}
+					}
+					if (allOk && maxArm > 0 && count + maxArm <= 16) {
+						count += maxArm;
+					} else {
+						break;
+					}
+				case SForRange(_, start, end, inclusive, body, _):
+					var startVal = parseNonNegConstInt(start);
+					var endVal:Null<Int> = parseNonNegConstInt(end);
+					if (endVal == null) {
+						switch (end.kind) {
+							case EIdent(en) if (localBounds.exists(en)):
+								endVal = localBounds.get(en);
+							case _:
+						}
+					}
+					if (startVal != null && endVal != null) {
+						var iters = endVal - startVal + (inclusive ? 1 : 0);
+						var br = countBlockPushes(body, vecName);
+						if (br.ok && br.count > 0 && iters >= 0 && count + iters * br.count <= 16) {
+							count += iters * br.count;
+						} else {
+							break;
+						}
+					} else {
+						break;
+					}
+				case SBlock(inner, _):
+					var innerCount = countLeadingPushes(inner, 0, vecName);
+					if (innerCount > 0 && count + innerCount <= 16) {
+						count += innerCount;
 					} else {
 						break;
 					}
@@ -703,19 +806,6 @@ class RustVecOptPass {
 						&& isLenCallExpr(unwrapLenCast(end))
 						&& bodyLikelyPushesEachIter(body, vecName)) {
 						mkSafeRangeCapacity(start, end, false, span);
-					} else if (!inclusive
-						&& !exprMentionsIdent(start, vecName)
-						&& !exprMentionsIdent(end, vecName)
-						&& isPureCapacityExpr(start)
-						&& isPureCapacityExpr(end)
-						&& isZeroIntLit(start)
-						&& isLenCallExpr(unwrapLenCast(end))
-						&& bodyFilterPushes(body, vecName)) {
-						var rawCap = mkSafeRangeCapacity(start, end, false, span);
-						var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
-						var rawCapUsize = CoreAst.mkExpr(ECast(rawCap, usizeTy, TCNumeric), usizeTy, span);
-						var capMax = CoreAst.mkExpr(ECast(CoreAst.mkExpr(ELit(TLInt("64", 32, true)), CoreAst.int32Type(), span), usizeTy, TCNumeric), usizeTy, span);
-						CoreAst.mkExpr(ECall(TCTMethod(rawCapUsize, "min"), [capMax]), usizeTy, span);
 					} else {
 						null;
 					}

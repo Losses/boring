@@ -234,6 +234,57 @@ class RustClosureBorrowPass {
 		if (sharedScalarCaptures.iterator().hasNext()) {
 			body = wrapSharedMutScalarCaptures(body, sharedScalarCaptures);
 		}
+		if (sharedVecCaptures.iterator().hasNext() || sharedScalarCaptures.iterator().hasNext()) {
+			var wrappedLocals = new Map<String, Bool>();
+			for (k in sharedVecCaptures.keys()) wrappedLocals.set(k, true);
+			for (k in sharedScalarCaptures.keys()) wrappedLocals.set(k, true);
+			var promotedAny = false;
+			for (cname in closures.keys()) {
+				if (eligible.exists(cname) || localCounts.get(cname) != 1) continue;
+				var info = closures.get(cname);
+				var fvs = collectFreeVarsInStmts(info.body, info.params);
+				var hasUnwrappedMut = false;
+				for (fv in fvs.keys()) {
+					if (mutatedInFn.exists(fv) && !closures.exists(fv) && !wrappedLocals.exists(fv)) {
+						hasUnwrappedMut = true;
+						break;
+					}
+				}
+				if (hasUnwrappedMut) continue;
+				var wrappedInfo = findWrappedClosureInfo(body, cname);
+				if (wrappedInfo != null) {
+					eligible.set(cname, wrappedInfo);
+					promotedAny = true;
+				}
+			}
+			if (promotedAny) {
+				for (name in eligible.keys()) {
+					var info = eligible.get(name);
+					var bParams:Array<Int> = [];
+					for (pi in 0...info.params.length) {
+						var p = info.params[pi];
+						if (extractRcDynFnInner(p.ty) != null && isOnlyCalledInStmts(info.body, p.name, new Map())) {
+							bParams.push(pi);
+						}
+					}
+					info.borrowFnParams = bParams;
+				}
+				var recheck = true;
+				while (recheck) {
+					recheck = false;
+					var toRemove:Array<String> = [];
+					for (name in eligible.keys()) {
+						if (!isNonEscapingClosure(body, name, eligible)) {
+							toRemove.push(name);
+						}
+					}
+					for (r in toRemove) {
+						eligible.remove(r);
+						recheck = true;
+					}
+				}
+			}
+		}
 		if (!eligible.iterator().hasNext()) {
 			return body;
 		}
@@ -257,6 +308,40 @@ class RustClosureBorrowPass {
 				};
 			case _: null;
 		};
+	}
+
+	function findWrappedClosureInfo(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		targetName:String
+	):Null<LocalClosureInfo> {
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, _, _, init, _) if (name == targetName && init != null):
+					var inner = switch (init.kind) {
+						case EExt(RERcRefCellNew(x)): x;
+						case _: null;
+					};
+					while (inner != null) {
+						switch (inner.kind) {
+							case EBlockExpr(_, tail) if (tail != null):
+								inner = tail;
+							case EExt(REMoveClosure(ps, rt, b)):
+								return {
+									name: name,
+									params: ps,
+									retType: rt,
+									body: b,
+									borrowFnParams: []
+								};
+							case _:
+								inner = null;
+						}
+					}
+					return null;
+				case _:
+			}
+		}
+		return null;
 	}
 
 	function collectTopLevelLocalClosures(

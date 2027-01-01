@@ -3284,8 +3284,12 @@ class RustPrinterExpr {
 						parts.push(printRootExpr(ctx, a));
 					}
 				}
-				if (segments.length == 4 && segments[0] == "std" && segments[1] == "sync" && segments[2] == "Arc" && segments[3] == "from" && parts.length == 1 && StringTools.startsWith(parts[0], "vec![") && StringTools.endsWith(parts[0], "]")) {
-					parts[0] = "[" + parts[0].substr(5, parts[0].length - 6) + "]";
+				if (segments.length == 4 && segments[0] == "std" && segments[1] == "sync" && segments[2] == "Arc" && segments[3] == "from" && parts.length == 1 && StringTools.startsWith(parts[0], "vec![")) {
+					if (StringTools.endsWith(parts[0], "]")) {
+						parts[0] = "[" + parts[0].substr(5, parts[0].length - 6) + "]";
+					} else if (StringTools.endsWith(parts[0], "].as_slice()")) {
+						parts[0] = "[" + parts[0].substr(5, parts[0].length - 17) + "]";
+					}
 				}
 				if (segments.length == 3 && segments[0] == "crate" && segments[1] == "boring_rt" && (segments[2] == "str_substring" || segments[2] == "str_substring_view") && parts.length == 2) {
 					parts.push("i32::MAX");
