@@ -220,7 +220,23 @@ class RustVecOptPass {
 						}
 					}
 					updateMinLenForInit(minLen, name, nextInit);
-					out.push(SLocal(name, ty, mutability, nextInit, span));
+					var clonePushSrc = (nextInit != null && isOwnedVecType(ty) && i + 1 < stmts.length) ? extractPureVecCloneSrc(nextInit) : null;
+					var clonePushCount = clonePushSrc != null ? countLeadingPushes(stmts, i + 1, name) : 0;
+					if (clonePushSrc != null && clonePushCount >= 1) {
+						var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
+						var srcLen = CoreAst.mkExpr(ECall(TCTMethod(clonePushSrc, "len"), []), usizeTy, span);
+						var addLit = CoreAst.mkExpr(ELit(TLInt(Std.string(clonePushCount), 32, true)), CoreAst.int32Type(), span);
+						var addCast = CoreAst.mkExpr(ECast(addLit, usizeTy, TCNumeric), usizeTy, span);
+						var capExpr = CoreAst.mkExpr(ECall(TCTMethod(srcLen, "saturating_add"), [addCast]), usizeTy, span);
+						var withCapCall = CoreAst.mkExpr(EExt(REPathCall(["Vec", "with_capacity"], [capExpr])), nextInit.ty, span);
+						out.push(SLocal(name, ty, mutability, withCapCall, span));
+						var vecIdent = CoreAst.mkExpr(EIdent(name), ty, span);
+						var srcSlice = CoreAst.mkExpr(ECall(TCTMethod(clonePushSrc, "as_slice"), []), null, span);
+						var extendCall = CoreAst.mkExpr(ECall(TCTMethod(vecIdent, "extend_from_slice"), [srcSlice]), CoreAst.voidType(), span);
+						out.push(SExpr(extendCall, span));
+					} else {
+						out.push(SLocal(name, ty, mutability, nextInit, span));
+					}
 					if (nextInit != null && isSortedTableBuilderInit(nextInit) && i + 1 < stmts.length) {
 						var bCap = tryPromoteSortedBuilderReserve(name, stmts, i + 1, span);
 						if (bCap != null) {
@@ -543,6 +559,31 @@ class RustVecOptPass {
 			out.push(rewriteExpr(el, minLen));
 		}
 		return out;
+	}
+
+	static function isOwnedVecType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, _): true;
+			case TTyNamed(_, nm, args) if (args.length == 1): nm == "Vec" || nm == "std::vec::Vec";
+			case _: false;
+		};
+	}
+
+	static function isPureVecPlace(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_): true;
+			case EField(recv, _): isPureVecPlace(recv);
+			case _: false;
+		};
+	}
+
+	static function extractPureVecCloneSrc(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		return switch (e.kind) {
+			case EExt(REClone(inner)) if (isPureVecPlace(inner)): inner;
+			case ECall(TCTMethod(inner, "clone"), args) if (args.length == 0 && isPureVecPlace(inner)): inner;
+			case _: null;
+		};
 	}
 
 	static function isEmptyVecExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
