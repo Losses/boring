@@ -98,6 +98,31 @@ class TsLowerControlAndDecl {
 		};
 	}
 
+	static function escapeTsStringLiteral(value:String):String {
+		var buf = new StringBuf();
+		var i = 0;
+		while (i < value.length) {
+			var code = value.charCodeAt(i);
+			if (code == 92) {
+				buf.add("\\\\");
+			} else if (code == 34) {
+				buf.add('\\"');
+			} else if (code == 10) {
+				buf.add("\\n");
+			} else if (code == 13) {
+				buf.add("\\r");
+			} else if (code == 9) {
+				buf.add("\\t");
+			} else if (code != null && (code < 0x20 || code == 0x2028 || code == 0x2029)) {
+				buf.add("\\u" + StringTools.hex(code, 4).toLowerCase());
+			} else if (code != null) {
+				buf.addChar(code);
+			}
+			i = i + 1;
+		}
+		return buf.toString();
+	}
+
 	static function lowerDataTable(dt:bir.IrModule.IrDataTable):Null<TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt>> {
 		return switch (dt.kind) {
 			case DKInts:
@@ -118,7 +143,7 @@ class TsLowerControlAndDecl {
 				var parts:Array<String> = [];
 				var i = 0;
 				while (i < dt.stringValues.length) {
-					parts.push('"' + StringTools.replace(StringTools.replace(dt.stringValues[i], "\\", "\\\\"), '"', '\\"') + '"');
+					parts.push('"' + escapeTsStringLiteral(dt.stringValues[i]) + '"');
 					i = i + 1;
 				}
 				var src = "const " + dt.name + ": readonly string[] = [" + parts.join(", ") + "];";

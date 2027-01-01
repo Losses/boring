@@ -551,6 +551,28 @@ class BrbrTests {
 		assert(ruling.landing == AliasCheckRequired && ruling.needsAliasCheck, "PlaceWritePolicy AssignSlot on Handle requires alias check");
 		var mutNullVal = PlaceWritePolicy.writeTargetFor(Nullable(Copy), MutateReferent);
 		assert(mutNullVal.landing == Forbidden, "PlaceWritePolicy MutateReferent on Nullable(Copy) is Forbidden");
+		var mutNullCol = PlaceWritePolicy.writeTargetFor(Nullable(Collection(Copy)), MutateReferent);
+		assert(mutNullCol.landing == WritableWithWriteback, "PlaceWritePolicy MutateReferent on Nullable(Collection) agrees with SemanticPolicy UnwrapBorrow");
+		var vTarget = mkVar(101, "x", TInt(32));
+		var vOther = mkVar(102, "y", TInt(32));
+		var idFn = function(e:IrExpr):IrExpr return e;
+		var blockedByCall = VarFusionPlan.plan([
+			mkExpr(EVar(vTarget, null), TVoid),
+			mkExpr(ECall(mkExpr(ELocal(vOther), TVoid), []), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vTarget), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))
+		], idFn);
+		assert(blockedByCall.length == 0, "VarFusionPlan blocks fusion across intervening call");
+		var blockedBySelfRef = VarFusionPlan.plan([
+			mkExpr(EVar(vTarget, null), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vTarget), TInt(32)), mkExpr(EBinOp(BOAdd, mkExpr(ELocal(vTarget), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))), TInt(32))
+		], idFn);
+		assert(blockedBySelfRef.length == 0, "VarFusionPlan blocks fusion when rhs mentions v");
+		var allowedPure = VarFusionPlan.plan([
+			mkExpr(EVar(vTarget, null), TVoid),
+			mkExpr(EVar(vOther, mkExpr(EConst(ICInt(2)), TInt(32))), TVoid),
+			mkExpr(EBinOp(BOAssign, mkExpr(ELocal(vTarget), TInt(32)), mkExpr(ELocal(vOther), TInt(32))), TInt(32))
+		], idFn);
+		assert(allowedPure.length == 1, "VarFusionPlan allows fusion across pure unrelated local binding");
 		var badChain:PlacePlan = {
 			root: "x",
 			projections: [

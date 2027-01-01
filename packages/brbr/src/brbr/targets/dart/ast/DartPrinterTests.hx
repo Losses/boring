@@ -337,5 +337,13 @@ class DartPrinterTests {
 		};
 		var pointOut = DartPrinterDecl.printFile(pointFile);
 		assertContains(c, "dartAutoCtor", pointOut, "Point(this.x, this.y);");
+
+		var endCall = CoreAst.mkExpr(ECall(TCTFreeFunc("computeEnd", null), []), CoreAst.int32Type(), span);
+		var forStmt = SForRange("i", CoreAst.mkExpr(ELit(TLInt("0", 32, false)), CoreAst.int32Type(), span), endCall, false, [], span);
+		var sw = new SourceWriter();
+		DartPrinterStmt.printStmt(sw, forStmt);
+		var forOut = sw.finish();
+		assertContains(c, "forRangeHoistEndDecl", forOut, "final __for_end_i = computeEnd();");
+		assertContains(c, "forRangeHoistEndCond", forOut, "for (var i = 0; i < __for_end_i; i++)");
 	}
 }

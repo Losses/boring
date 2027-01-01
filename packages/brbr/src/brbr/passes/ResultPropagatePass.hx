@@ -392,6 +392,22 @@ class ResultPropagatePass {
 		return mkExpr(ELocal(tmp), e.ty, e.span);
 	}
 
+	static function spillAssignTargetIfNeeded(lhs:IrExpr, hoisted:Array<IrExpr>, allocId:Void->Int):IrExpr {
+		return switch (lhs.kind) {
+			case EField(subj, fieldName, isStatic):
+				var s2 = spillIfNeeded(subj, hoisted, allocId);
+				mkExpr(EField(s2, fieldName, isStatic), lhs.ty, lhs.span);
+			case EArray(subj, idx):
+				var s2 = spillIfNeeded(subj, hoisted, allocId);
+				var i2 = spillIfNeeded(idx, hoisted, allocId);
+				mkExpr(EArray(s2, i2), lhs.ty, lhs.span);
+			case EMeta(m, inner):
+				mkExpr(EMeta(m, spillAssignTargetIfNeeded(inner, hoisted, allocId)), lhs.ty, lhs.span);
+			case _:
+				lhs;
+		};
+	}
+
 	static function hoistExprList(
 		elems:Array<IrExpr>,
 		hoisted:Array<IrExpr>,
@@ -484,11 +500,21 @@ class ResultPropagatePass {
 				mkExpr(EVar(v, init2), stmt.ty, stmt.span);
 			case EBinOp(BOAssign, l, r):
 				var l2 = hoistPropagateFromExpr(l, hoisted, fnRetTy, allocId, bump);
-				var r2 = hoistPropagateFromExpr(r, hoisted, fnRetTy, allocId, bump);
+				var rHoisted:Array<IrExpr> = [];
+				var r2 = hoistPropagateFromExpr(r, rHoisted, fnRetTy, allocId, bump);
+				if (rHoisted.length > 0) {
+					l2 = spillAssignTargetIfNeeded(l2, hoisted, allocId);
+					for (h in rHoisted) hoisted.push(h);
+				}
 				mkExpr(EBinOp(BOAssign, l2, r2), stmt.ty, stmt.span);
 			case EBinOp(BOAssignOp(op), l, r):
 				var l2 = hoistPropagateFromExpr(l, hoisted, fnRetTy, allocId, bump);
-				var r2 = hoistPropagateFromExpr(r, hoisted, fnRetTy, allocId, bump);
+				var rHoisted:Array<IrExpr> = [];
+				var r2 = hoistPropagateFromExpr(r, rHoisted, fnRetTy, allocId, bump);
+				if (rHoisted.length > 0) {
+					l2 = spillAssignTargetIfNeeded(l2, hoisted, allocId);
+					for (h in rHoisted) hoisted.push(h);
+				}
 				mkExpr(EBinOp(BOAssignOp(op), l2, r2), stmt.ty, stmt.span);
 			case EThrow(v):
 				var v2 = hoistPropagateFromExpr(v, hoisted, fnRetTy, allocId, bump);
@@ -659,9 +685,34 @@ class ResultPropagatePass {
 						var innerHoisted:Array<IrExpr> = [];
 						var tail2 = hoistPropagateFromExpr(stmts[lastIdx], innerHoisted, fnRetTy, allocId, bump);
 						if (anyHoisted || innerHoisted.length > 0) {
-							for (s in leadOut) hoisted.push(s);
-							for (h in innerHoisted) hoisted.push(h);
-							tail2;
+							var renamePairs:Array<{oldId:Int, newVar:IrVar}> = [];
+							var freshenedLead:Array<IrExpr> = [];
+							for (s in leadOut) {
+								var renamed = renameVarRefsInExpr(s, renamePairs);
+								switch (renamed.kind) {
+									case EVar(v, vInit):
+										var freshVar:IrVar = {
+											id: allocId(),
+											name: v.name + "__rp_" + Std.string(renamePairs.length),
+											ty: v.ty,
+											isMutable: v.isMutable,
+											isInout: v.isInout,
+											isCaptured: v.isCaptured,
+											floatRole: v.floatRole,
+											useMode: v.useMode,
+											span: v.span,
+											ownership: v.ownership,
+											nonEscapingMut: v.nonEscapingMut
+										};
+										renamePairs.push({oldId: v.id, newVar: freshVar});
+										freshenedLead.push(mkExpr(EVar(freshVar, vInit), renamed.ty, renamed.span));
+									case _:
+										freshenedLead.push(renamed);
+								}
+							}
+							for (s in freshenedLead) hoisted.push(s);
+							for (h in innerHoisted) hoisted.push(renameVarRefsInExpr(h, renamePairs));
+							renameVarRefsInExpr(tail2, renamePairs);
 						} else {
 							expr;
 						}
@@ -763,6 +814,25 @@ class ResultPropagatePass {
 				mkExpr(ETry(body2, outCatches), expr.ty, expr.span);
 			case _:
 				expr;
+		};
+	}
+
+	static function renameVarRefsInExpr(expr:IrExpr, renamePairs:Array<{oldId:Int, newVar:IrVar}>):IrExpr {
+		if (expr == null || renamePairs.length == 0) return expr;
+		return switch (expr.kind) {
+			case ELocal(v):
+				var i = renamePairs.length - 1;
+				while (i >= 0) {
+					if (renamePairs[i].oldId == v.id) {
+						return mkExpr(ELocal(renamePairs[i].newVar), expr.ty, expr.span);
+					}
+					i = i - 1;
+				}
+				expr;
+			case _:
+				ExprNorm.mapChildren(expr, function(child) {
+					return renameVarRefsInExpr(child, renamePairs);
+				});
 		};
 	}
 

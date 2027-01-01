@@ -308,9 +308,11 @@ class SwiftPrinterStmt {
 								w.writeln("let " + rhsTmp + " = " + valueText);
 								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
 							} else {
+								var recvTmp = freshTmp("__recv");
+								w.writeln("let " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
 								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 								w.writeln("let " + rhsTmp + " = " + valueText);
-								w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + SwiftPrinterExpr.printRootExpr(recv) + "[" + idxTmp + "])");
+								w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
 							}
 						case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 							if (isPureLValueChain(recv)) {
@@ -558,7 +560,20 @@ class SwiftPrinterStmt {
 				w.writeln("repeat {");
 				printLoopBody(w, body, label);
 				w.write("} while ");
-				w.writeln(SwiftPrinterExpr.printRootExpr(cond));
+				var condText = SwiftPrinterExpr.printRootExpr(cond);
+				var isNullableBool = SwiftPrinterType.printType(cond.ty) == "Bool?";
+				switch (cond.kind) {
+					case EBlockExpr(_, _):
+						w.write("(");
+						w.write(condText);
+						w.write(")");
+					case _:
+						w.write(condText);
+				}
+				if (isNullableBool) {
+					w.write(" == true");
+				}
+				w.newline();
 			case SForIter(itemName, iter, body, _):
 				var label = allocateLoopLabel(w, body);
 				w.write("for ");
@@ -913,22 +928,180 @@ class SwiftPrinterStmt {
 	}
 
 	static function bodyMentionsIdent(body:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
-		var tmp = new SourceWriter();
-		printStmts(tmp, body, false);
-		var text = tmp.finish();
-		var idLen = name.length;
-		if (idLen == 0) return false;
-		var pos = 0;
-		while (pos <= text.length - idLen) {
-			var idx = text.indexOf(name, pos);
-			if (idx < 0) return false;
-			var beforeOk = idx == 0 || !isIdentChar(text.charCodeAt(idx - 1));
-			var afterIdx = idx + idLen;
-			var afterOk = afterIdx >= text.length || !isIdentChar(text.charCodeAt(afterIdx));
-			if (beforeOk && afterOk) return true;
-			pos = idx + 1;
+		if (name.length == 0) return false;
+		return stmtsMentionIdent(body, name);
+	}
+
+	static function patternBindsIdent(p:TPattern<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {
+		return switch (p) {
+			case PWildcard | PLit(_): false;
+			case PBind(n, _): n == name;
+			case PEnum(_, _, args):
+				for (a in args) if (patternBindsIdent(a, name)) return true;
+				false;
+			case PRecord(fields):
+				for (f in fields) if (patternBindsIdent(f.pattern, name)) return true;
+				false;
+			case POr(pats):
+				for (sub in pats) if (patternBindsIdent(sub, name)) return true;
+				false;
+		};
+	}
+
+	static function stmtsMentionIdent(stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, name:String):Bool {
+		var shadowed = false;
+		for (s in stmts) {
+			if (shadowed) break;
+			switch (s) {
+				case SLocal(localName, _, _, init, _):
+					if (init != null && exprMentionsIdent(init, name)) return true;
+					if (localName == name) shadowed = true;
+				case SAssign(target, _, value, _):
+					if (exprMentionsIdent(target, name) || exprMentionsIdent(value, name)) return true;
+				case SExpr(e, _):
+					if (exprMentionsIdent(e, name)) return true;
+				case SIf(cond, thenB, elseB, _):
+					if (exprMentionsIdent(cond, name)) return true;
+					if (stmtsMentionIdent(thenB, name)) return true;
+					if (elseB != null && stmtsMentionIdent(elseB, name)) return true;
+				case SWhile(cond, b, _):
+					if (exprMentionsIdent(cond, name) || stmtsMentionIdent(b, name)) return true;
+				case SDoWhile(b, cond, _):
+					if (stmtsMentionIdent(b, name) || exprMentionsIdent(cond, name)) return true;
+				case SForIter(it, iter, b, _):
+					if (exprMentionsIdent(iter, name)) return true;
+					if (it != name && stmtsMentionIdent(b, name)) return true;
+				case SForRange(it, start, end, _, b, _):
+					if (exprMentionsIdent(start, name) || exprMentionsIdent(end, name)) return true;
+					if (it != name && stmtsMentionIdent(b, name)) return true;
+				case SSwitch(subj, arms, defB, _):
+					if (exprMentionsIdent(subj, name)) return true;
+					for (arm in arms) {
+						if (!patternBindsIdent(arm.pattern, name)) {
+							if (arm.guard != null && exprMentionsIdent(arm.guard, name)) return true;
+							if (stmtsMentionIdent(arm.body, name)) return true;
+						}
+					}
+					if (defB != null && stmtsMentionIdent(defB, name)) return true;
+				case STryCatch(tb, catchName, _, cb, fb, _):
+					if (stmtsMentionIdent(tb, name)) return true;
+					if (catchName != name && stmtsMentionIdent(cb, name)) return true;
+					if (fb != null && stmtsMentionIdent(fb, name)) return true;
+				case SReturn(v, _):
+					if (v != null && exprMentionsIdent(v, name)) return true;
+				case SThrow(v, _):
+					if (exprMentionsIdent(v, name)) return true;
+				case SBlock(inner, _):
+					if (stmtsMentionIdent(inner, name)) return true;
+				case SBreak(_) | SContinue(_) | SComment(_):
+				case SExt(ext):
+					switch (ext) {
+						case SSGuardLet(bindings, elseBody):
+							for (b in bindings) {
+								if (exprMentionsIdent(b.value, name)) return true;
+								if (b.name == name) shadowed = true;
+							}
+							if (stmtsMentionIdent(elseBody, name)) return true;
+						case SSIfLet(bindings, thenBody, elseBody):
+							var innerShadow = false;
+							for (b in bindings) {
+								if (exprMentionsIdent(b.value, name)) return true;
+								if (b.name == name) innerShadow = true;
+							}
+							if (!innerShadow && stmtsMentionIdent(thenBody, name)) return true;
+							if (elseBody != null && stmtsMentionIdent(elseBody, name)) return true;
+						case SSDoCatchTyped(doBody, clauses):
+							if (stmtsMentionIdent(doBody, name)) return true;
+							for (c in clauses) {
+								switch (c) {
+									case SCCWildcard(cBody):
+										if (stmtsMentionIdent(cBody, name)) return true;
+									case SCCBind(errName, cBody):
+										if (errName != name && stmtsMentionIdent(cBody, name)) return true;
+									case SCCType(errName, _, cBody):
+										if (errName != name && stmtsMentionIdent(cBody, name)) return true;
+									case SCCEnum(_, _, bindings, cBody):
+										var shadows = false;
+										for (bn in bindings) if (bn == name) shadows = true;
+										if (!shadows && stmtsMentionIdent(cBody, name)) return true;
+								}
+							}
+						case SSDefer(body):
+							if (stmtsMentionIdent(body, name)) return true;
+					}
+			}
 		}
 		return false;
+	}
+
+	static function exprMentionsIdent(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {
+		if (expr == null) return false;
+		return switch (expr.kind) {
+			case EIdent(n): n == name;
+			case ELit(_) | EQualifiedIdent(_, _): false;
+			case EField(r, _): exprMentionsIdent(r, name);
+			case EIndex(r, i): exprMentionsIdent(r, name) || exprMentionsIdent(i, name);
+			case EBinary(_, l, r): exprMentionsIdent(l, name) || exprMentionsIdent(r, name);
+			case EUnary(_, inner): exprMentionsIdent(inner, name);
+			case ECall(target, args):
+				var inTarget = switch (target) {
+					case TCTMethod(r, _): exprMentionsIdent(r, name);
+					case TCTClosure(c): exprMentionsIdent(c, name);
+					case _: false;
+				};
+				if (inTarget) return true;
+				for (a in args) if (exprMentionsIdent(a, name)) return true;
+				false;
+			case ECond(c, t, e): exprMentionsIdent(c, name) || exprMentionsIdent(t, name) || exprMentionsIdent(e, name);
+			case ECast(inner, _, _): exprMentionsIdent(inner, name);
+			case EArrayLit(els) | ETupleLit(els):
+				for (el in els) if (exprMentionsIdent(el, name)) return true;
+				false;
+			case ERecordLit(_, fs):
+				for (f in fs) if (exprMentionsIdent(f.value, name)) return true;
+				false;
+			case ELambda(ps, _, body):
+				for (p in ps) if (p.name == name) return false;
+				switch (body) {
+					case TLBExpr(e): exprMentionsIdent(e, name);
+					case TLBBlock(ss): stmtsMentionIdent(ss, name);
+				}
+			case EBlockExpr(ss, tail):
+				if (stmtsMentionIdent(ss, name)) return true;
+				if (tail == null) return false;
+				var tailShadowed = false;
+				for (s in ss) {
+					switch (s) {
+						case SLocal(n, _, _, _, _) if (n == name): tailShadowed = true;
+						case SExt(SSGuardLet(bindings, _)):
+							for (b in bindings) if (b.name == name) tailShadowed = true;
+						case _:
+					}
+				}
+				!tailShadowed && exprMentionsIdent(tail, name);
+			case EExt(ext):
+				switch (ext) {
+					case SELabeledCall(target, args):
+						var inTarget = switch (target) {
+							case TCTMethod(r, _): exprMentionsIdent(r, name);
+							case TCTClosure(c): exprMentionsIdent(c, name);
+							case _: false;
+						};
+						if (inTarget) return true;
+						for (a in args) if (exprMentionsIdent(a.value, name)) return true;
+						false;
+					case SETryExpr(_, inner) | SEInOut(inner) | SEForceUnwrap(inner) | SEOptionalChain(inner, _) | SEIsCheck(inner, _):
+						exprMentionsIdent(inner, name);
+					case SENilCoalesce(left, right):
+						exprMentionsIdent(left, name) || exprMentionsIdent(right, name);
+					case SESwiftClosure(ps, _, _, body):
+						for (p in ps) if (p.name == name) return false;
+						stmtsMentionIdent(body, name);
+					case SEStringInterp(_, exprs):
+						for (e in exprs) if (exprMentionsIdent(e, name)) return true;
+						false;
+				}
+		};
 	}
 
 	static function closureHasFnParam(params:Array<TParam<SwiftTyExt>>):Bool {

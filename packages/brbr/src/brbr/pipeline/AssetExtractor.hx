@@ -93,6 +93,39 @@ class AssetExtractor {
 				idx = collectExpr(modName, clsName, r, idx, out);
 			case EArrayDecl(elems):
 				for (e in elems) idx = collectExpr(modName, clsName, e, idx, out);
+			case ESwitch(subj, cases, def, _):
+				idx = collectExpr(modName, clsName, subj, idx, out);
+				for (cs in cases) {
+					for (v in cs.values) idx = collectExpr(modName, clsName, v, idx, out);
+					idx = collectExpr(modName, clsName, cs.body, idx, out);
+				}
+				if (def != null) idx = collectExpr(modName, clsName, def, idx, out);
+			case ETry(body, catches):
+				idx = collectExpr(modName, clsName, body, idx, out);
+				for (ct in catches) idx = collectExpr(modName, clsName, ct.body, idx, out);
+			case EWhile(cond, body, _):
+				idx = collectExpr(modName, clsName, cond, idx, out);
+				idx = collectExpr(modName, clsName, body, idx, out);
+			case ERangeFor(_, start, end, body):
+				idx = collectExpr(modName, clsName, start, idx, out);
+				idx = collectExpr(modName, clsName, end, idx, out);
+				idx = collectExpr(modName, clsName, body, idx, out);
+			case EObjectDecl(_, fields):
+				for (f in fields) idx = collectExpr(modName, clsName, f.expr, idx, out);
+			case EFunction(fn):
+				for (a in fn.args) {
+					if (a.defaultExpr != null) idx = collectExpr(modName, clsName, a.defaultExpr, idx, out);
+				}
+				if (fn.body != null) idx = collectExpr(modName, clsName, fn.body, idx, out);
+			case EUnOp(_, _, operand):
+				return collectExpr(modName, clsName, operand, idx, out);
+			case ENew(_, _, args):
+				for (a in args) idx = collectExpr(modName, clsName, a, idx, out);
+			case EField(subj, _, _):
+				return collectExpr(modName, clsName, subj, idx, out);
+			case EArray(subj, index):
+				idx = collectExpr(modName, clsName, subj, idx, out);
+				idx = collectExpr(modName, clsName, index, idx, out);
 			case EMeta(_, inner):
 				return collectExpr(modName, clsName, inner, idx, out);
 			case ECast(inner, _):

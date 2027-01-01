@@ -943,6 +943,21 @@ public final class BoringArray<Element>: Sequence, Collection {
     public func compactMap<U>(_ transform: (Element) -> U?) -> BoringArray<U> { return BoringArray<U>(items.compactMap(transform)) }
 }
 
+extension BoringArray where Element: ExpressibleByNilLiteral {
+    public func resize(_ len: Int) {
+        if len <= 0 {
+            items.removeAll()
+        } else if len < items.count {
+            items.removeSubrange(len..<items.count)
+        } else if len > items.count {
+            items.append(contentsOf: Array<Element>(repeating: nil, count: len - items.count))
+        }
+    }
+    public func resize(_ len: Int32) {
+        resize(Int(len))
+    }
+}
+
 extension BoringArray where Element == Double {
     public func join(separator: String = "") -> String { return items.map { String(decoding: formatFloatRuntime($0), as: UTF16.self) }.joined(separator: separator) }
 }

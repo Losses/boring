@@ -290,6 +290,31 @@ class DefaultArgPass {
 		return field;
 	}
 
+	static function collectAssignedLocalIds(e:IrExpr, out:Array<Int>):Void {
+		if (e == null) {
+			return;
+		}
+		switch (e.kind) {
+			case EBinOp(BOAssign, lhs, rhs) | EBinOp(BOAssignOp(_), lhs, rhs):
+				switch (ExprNorm.stripWrap(lhs).kind) {
+					case ELocal(v):
+						if (out.indexOf(v.id) < 0) {
+							out.push(v.id);
+						}
+					case _:
+				}
+				collectAssignedLocalIds(lhs, out);
+				collectAssignedLocalIds(rhs, out);
+			case EFunction(_):
+				return;
+			case _:
+				ExprNorm.mapChildren(e, function(child) {
+					collectAssignedLocalIds(child, out);
+					return child;
+				});
+		}
+	}
+
 	static function cloneIrExpr(e:IrExpr):IrExpr {
 		var mapped = ExprNorm.mapChildren(e, cloneIrExpr);
 		return {
@@ -446,6 +471,12 @@ class DefaultArgPass {
 					localDefaults = merged;
 					return ExprNorm.cloneExpr(node, ETry(body2, newCatches));
 				case EWhile(cond, body, isDoWhile):
+					var assignedInLoop:Array<Int> = [];
+					collectAssignedLocalIds(cond, assignedInLoop);
+					collectAssignedLocalIds(body, assignedInLoop);
+					for (id in assignedInLoop) {
+						removeLocalDefaults(id);
+					}
 					var base = localDefaults.copy();
 					var cond2 = rewrite(cond);
 					localDefaults = base.copy();
@@ -455,6 +486,11 @@ class DefaultArgPass {
 				case ERangeFor(idx, start, end, body):
 					var start2 = rewrite(start);
 					var end2 = rewrite(end);
+					var assignedInBody:Array<Int> = [];
+					collectAssignedLocalIds(body, assignedInBody);
+					for (id in assignedInBody) {
+						removeLocalDefaults(id);
+					}
 					var base = localDefaults.copy();
 					localDefaults = base.copy();
 					var body2 = rewrite(body);

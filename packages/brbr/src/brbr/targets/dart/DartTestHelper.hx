@@ -573,10 +573,16 @@ class DartTestHelper {
 			switch (c) {
 				case 39: b.add("\\'");
 				case 92: b.add("\\\\");
+				case 36: b.add("\\$");
 				case 10: b.add("\\n");
 				case 13: b.add("\\r");
 				case 9: b.add("\\t");
-				case _: b.addChar(c);
+				case _:
+					if (c < 0x20) {
+						b.add("\\u" + StringTools.hex(c, 4).toLowerCase());
+					} else {
+						b.addChar(c);
+					}
 			}
 			i = i + 1;
 		}

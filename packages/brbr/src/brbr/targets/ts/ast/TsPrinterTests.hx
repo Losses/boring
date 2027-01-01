@@ -711,5 +711,11 @@ class TsPrinterTests {
 		assertContains(c, printed, "sb__rp_blk_", "Audit TSStringBufReturnThread fresh sb");
 		assertContains(c, printed, " = emit(sb__rp_blk_", "Audit TSStringBufReturnThread call arg renamed");
 		assertEq(c, printed.indexOf("\n  sb = emit(") < 0 ? "ok" : "bad", "ok", "Audit TSStringBufReturnThread LHS not stale sb");
+
+		// 4. Template literal escapes carriage return and type string literal escapes control chars / line separators
+		var crTpl = mkT(EExt(TETemplateLit(["a\rb"], [])), strTy);
+		assertEq(c, TsPrinterExpr.printExpr(crTpl), "`a\\rb`", "Template literal escapes CR");
+		var litUnion = TTyExt(TTUnion([TTyExt(TTLiteralStr("a\x01\u2028\u2029b"))]));
+		assertEq(c, TsPrinterType.printType(litUnion), "\"a\\u0001\\u2028\\u2029b\"", "Type literal escapes control chars and U+2028/U+2029");
 	}
 }

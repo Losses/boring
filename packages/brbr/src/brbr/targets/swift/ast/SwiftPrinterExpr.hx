@@ -201,7 +201,7 @@ class SwiftPrinterExpr {
 					if (isZero) {
 						base;
 					} else {
-						"({ var s = " + base + "; while s.count < Int(" + printRootExpr(args[1]) + ") { s = \"0\" + s }; return s })()";
+						"({ var s = " + base + "; let __len = Int(" + printRootExpr(args[1]) + "); while s.count < __len { s = \"0\" + s }; return s })()";
 					}
 				}
 			case ECall(target, args):

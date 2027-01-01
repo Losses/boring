@@ -369,5 +369,74 @@ class SwiftPrinterTests {
 		assertContains(c, "swift-auto-init", pointOut, "public init(x: Int32, y: Int32) {");
 		assertContains(c, "swift-auto-init-x", pointOut, "self.x = x");
 		assertContains(c, "swift-auto-init-y", pointOut, "self.y = y");
+
+		var nullBoolExpr = CoreAst.mkExpr(EIdent("flag"), TTyNullable(CoreAst.boolType()), sp);
+		var sw1 = new SourceWriter();
+		SwiftPrinterStmt.printStmt(sw1, SDoWhile([], nullBoolExpr, sp));
+		var doWhileOut = sw1.finish();
+		assertContains(c, "swift-dowhile-nullable-bool", doWhileOut, "} while flag == true");
+
+		var recvCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getArr", null), []), TTyArray(CoreAst.int32Type(), false), sp);
+		var idxCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getIdx", null), []), CoreAst.int32Type(), sp);
+		var rhsCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getAmt", null), []), CoreAst.int32Type(), sp);
+		var sw2 = new SourceWriter();
+		SwiftPrinterStmt.printStmt(sw2, SAssign(CoreAst.mkExpr(EIndex(recvCall, idxCall), CoreAst.int32Type(), sp), TBUShr, rhsCall, sp));
+		var ushrOut = sw2.finish();
+		var rPos = ushrOut.indexOf("getArr()");
+		var iPos = ushrOut.indexOf("getIdx()");
+		var aPos = ushrOut.indexOf("getAmt()");
+		assertEq(c, "swift-ushr-order", (rPos >= 0 && iPos > rPos && aPos > iPos) ? "ok" : "bad", "ok");
+
+		var hexExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("StringTools", "hex"), [
+			CoreAst.mkExpr(ELit(TLInt("15", 32, false)), CoreAst.int32Type(), sp),
+			CoreAst.mkExpr(ECall(TCTFreeFunc("getWidth", null), []), CoreAst.int32Type(), sp)
+		]), CoreAst.stringType(), sp);
+		assertContains(c, "swift-hex-hoist-len", SwiftPrinterExpr.printRootExpr(hexExpr), "let __len = Int(getWidth())");
+
+		var strOnlyBody = [SExpr(CoreAst.mkExpr(ELit(TLString("i")), CoreAst.stringType(), sp), sp)];
+		var sw3 = new SourceWriter();
+		SwiftPrinterStmt.printStmt(sw3, SForRange(
+			"i",
+			CoreAst.mkExpr(ELit(TLInt("0", 32, false)), CoreAst.int32Type(), sp),
+			CoreAst.mkExpr(ELit(TLInt("3", 32, false)), CoreAst.int32Type(), sp),
+			false,
+			strOnlyBody,
+			sp
+		));
+		var forUnusedOut = sw3.finish();
+		assertContains(c, "swift-for-range-unused-string-lit", forUnusedOut, "for _: Int32 in");
+
+		var protoFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
+			moduleName: "Proto",
+			outputPath: "Sources/Proto.swift",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DInterface({
+					fullName: "Proto",
+					name: "Proto",
+					visibility: TVPublic,
+					typeParams: [],
+					superInterfaces: [],
+					fields: [],
+					methods: [{
+						name: "default",
+						visibility: TVPublic,
+						typeParams: [],
+						params: [],
+						retType: CoreAst.voidType(),
+						body: [],
+						isStatic: false,
+						isAsync: false,
+						isOverride: false,
+						span: sp
+					}],
+					span: sp
+				})
+			]
+		};
+		assertContains(c, "swift-proto-escape", SwiftPrinterDecl.printFile(protoFile), "func `default`()");
 	}
 }

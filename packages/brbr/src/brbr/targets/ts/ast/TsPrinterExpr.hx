@@ -678,6 +678,8 @@ class TsPrinterExpr {
 				out = out + "\\\\";
 			} else if (ch == "`") {
 				out = out + "\\`";
+			} else if (ch == "\r") {
+				out = out + "\\r";
 			} else if (ch == "$" && i + 1 < part.length && part.charAt(i + 1) == "{") {
 				out = out + "\\$";
 			} else {

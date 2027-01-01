@@ -1153,7 +1153,7 @@ class SwiftPrinterDecl {
 			w.write("static ");
 		}
 		w.write("func ");
-		w.write(fn.name);
+		w.write(SwiftNameEscape.escape(fn.name));
 		var methodTps = fn.typeParams;
 		if (excludeTypeParams != null && methodTps != null && methodTps.length > 0) {
 			methodTps = methodTps.filter(function(tp) return !excludeTypeParams.exists(tp.name));

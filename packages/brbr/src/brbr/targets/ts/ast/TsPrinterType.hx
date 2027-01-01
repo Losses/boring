@@ -251,19 +251,22 @@ class TsPrinterType {
 		var out = "";
 		var i = 0;
 		while (i < value.length) {
-			var ch = value.charAt(i);
-			if (ch == "\\") {
+			var code = value.charCodeAt(i);
+			if (code == 92) {
 				out = out + "\\\\";
-			} else if (ch == "\"") {
+			} else if (code == 34) {
 				out = out + "\\\"";
-			} else if (ch == "\n") {
+			} else if (code == 10) {
 				out = out + "\\n";
-			} else if (ch == "\r") {
+			} else if (code == 13) {
 				out = out + "\\r";
-			} else if (ch == "\t") {
+			} else if (code == 9) {
 				out = out + "\\t";
+			} else if (code != null && (code < 0x20 || code == 0x2028 || code == 0x2029)) {
+				var hex = StringTools.hex(code, 4).toLowerCase();
+				out = out + "\\u" + hex;
 			} else {
-				out = out + ch;
+				out = out + value.charAt(i);
 			}
 			i = i + 1;
 		}

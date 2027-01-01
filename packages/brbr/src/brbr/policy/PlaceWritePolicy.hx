@@ -135,20 +135,44 @@ class PlaceWritePolicy {
 							reason: "value/container read detaches the backing storage; only an operation rule with writeback reaches the original"
 						};
 					case ReprType.Nullable(inner):
-						switch (inner) {
-							case ReprType.Handle(_, _, _):
+						switch (SemanticPolicy.nullableProjectionFor(inner)) {
+							case SemanticPolicy.NullableProjection.PreservePresence:
+								switch (inner) {
+									case ReprType.Handle(_, _, _):
+										{
+											landing: Writable,
+											needsAliasCheck: false,
+											policyId: P_26,
+											reason: "nullable handle unwrap preserves presence and the referent place (NullableProjection=PreservePresence)"
+										};
+									case _:
+										{
+											landing: Forbidden,
+											needsAliasCheck: false,
+											policyId: P_26,
+											reason: "nullable value payload loses identity on unwrap (NullableProjection=WritebackRequired/NonPlace)"
+										};
+								}
+							case SemanticPolicy.NullableProjection.UnwrapBorrow:
 								{
-									landing: Writable,
+									landing: WritableWithWriteback,
 									needsAliasCheck: false,
 									policyId: P_26,
-									reason: "nullable handle unwrap preserves presence and the referent place (NullableProjection=PreservePresence)"
+									reason: "nullable collection unwrap borrows storage (NullableProjection=UnwrapBorrow); mutation agrees with collection writeback rules"
 								};
-							case _:
+							case SemanticPolicy.NullableProjection.WritebackRequired | SemanticPolicy.NullableProjection.NonPlace:
 								{
 									landing: Forbidden,
 									needsAliasCheck: false,
 									policyId: P_26,
 									reason: "nullable value payload loses identity on unwrap (NullableProjection=WritebackRequired/NonPlace)"
+								};
+							case SemanticPolicy.NullableProjection.Unknown:
+								{
+									landing: Undeclared,
+									needsAliasCheck: false,
+									policyId: P_26,
+									reason: "nullable projection undeclared; fails closed (spec 9.3)"
 								};
 						}
 					case ReprType.Static(_):

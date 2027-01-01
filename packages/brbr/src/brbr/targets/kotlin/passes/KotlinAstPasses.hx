@@ -3094,6 +3094,13 @@ class KotlinAstPasses {
 							collectReassignedParamNamesExpr(subject, paramMap, shadowed, out);
 						}
 						for (b in branches) {
+							switch (b.cond) {
+								case KWCExpr(cExpr):
+									collectReassignedParamNamesExpr(cExpr, paramMap, shadowed, out);
+								case KWCIn(cExpr, _):
+									collectReassignedParamNamesExpr(cExpr, paramMap, shadowed, out);
+								case _:
+							}
 							collectReassignedParamNamesExpr(b.value, paramMap, shadowed, out);
 						}
 						if (elseExpr != null) {
@@ -3156,11 +3163,16 @@ class KotlinAstPasses {
 					out.push(SBlock(renameParamIdentsStmts(inner, active), span));
 				case SSwitch(subject, arms, defaultArm, span):
 					var nextSubj = renameParamIdentsExpr(subject, active);
-					var nextArms = [for (arm in arms) {
-						pattern: arm.pattern,
-						guard: arm.guard == null ? null : renameParamIdentsExpr(arm.guard, active),
-						body: renameParamIdentsStmts(arm.body, active)
-					}];
+					var nextArms:Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+					for (arm in arms) {
+						var armActive = copyRenameMap(active);
+						removePatternBindings(arm.pattern, armActive);
+						nextArms.push({
+							pattern: arm.pattern,
+							guard: arm.guard == null ? null : renameParamIdentsExpr(arm.guard, armActive),
+							body: renameParamIdentsStmts(arm.body, armActive)
+						});
+					}
 					var nextDef = defaultArm == null ? null : renameParamIdentsStmts(defaultArm, active);
 					out.push(SSwitch(nextSubj, nextArms, nextDef, span));
 				case STryCatch(tryBody, catchVar, catchType, catchBody, finallyBody, span):
@@ -3205,6 +3217,20 @@ class KotlinAstPasses {
 			out.set(k, m.get(k));
 		}
 		return out;
+	}
+
+	private static function removePatternBindings(p:TPattern<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, renames:haxe.ds.StringMap<String>):Void {
+		switch (p) {
+			case PWildcard | PLit(_):
+			case PBind(name, _):
+				renames.remove(name);
+			case PEnum(_, _, args):
+				for (a in args) removePatternBindings(a, renames);
+			case PRecord(fields):
+				for (f in fields) removePatternBindings(f.pattern, renames);
+			case POr(pats):
+				for (sub in pats) removePatternBindings(sub, renames);
+		}
 	}
 
 	private static function renameParamIdentsExpr(
@@ -3283,7 +3309,17 @@ class KotlinAstPasses {
 					case KEWhenExpr(subject, branches, elseExpr):
 						KEWhenExpr(
 							subject == null ? null : renameParamIdentsExpr(subject, renames),
-							[for (b in branches) {cond: b.cond, value: renameParamIdentsExpr(b.value, renames)}],
+							[for (b in branches) {
+								var nextCond = switch (b.cond) {
+									case KWCExpr(cExpr):
+										KWCExpr(renameParamIdentsExpr(cExpr, renames));
+									case KWCIn(cExpr, neg):
+										KWCIn(renameParamIdentsExpr(cExpr, renames), neg);
+									case _:
+										b.cond;
+								};
+								{cond: nextCond, value: renameParamIdentsExpr(b.value, renames)};
+							}],
 							elseExpr == null ? null : renameParamIdentsExpr(elseExpr, renames)
 						);
 					case KEClassRef(_): ext;

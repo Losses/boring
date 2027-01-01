@@ -270,6 +270,22 @@ class DartExtensionPass {
 		return out;
 	}
 
+	static function corePatternBinds(p:TPattern<DartStmtExt, DartExprExt, DartTyExt>, name:String):Bool {
+		return switch (p) {
+			case PWildcard | PLit(_): false;
+			case PBind(n, _): n == name;
+			case PEnum(_, _, args):
+				for (a in args) if (corePatternBinds(a, name)) return true;
+				false;
+			case PRecord(fields):
+				for (f in fields) if (corePatternBinds(f.pattern, name)) return true;
+				false;
+			case POr(pats):
+				for (sub in pats) if (corePatternBinds(sub, name)) return true;
+				false;
+		};
+	}
+
 	static function dartPatternBinds(p:TDartPattern, name:String):Bool {
 		return switch (p) {
 			case DPWildcard | DPLit(_): false;
@@ -320,11 +336,15 @@ class DartExtensionPass {
 				case SForRange(it, st, en, inc, b, sp):
 					SForRange(it, replaceIdentExpr(st, from, to), replaceIdentExpr(en, from, to), inc, it == from ? b : replaceIdentStmts(b, from, to), sp);
 				case SSwitch(subj, arms, defB, sp):
-					var nextArms = [for (a in arms) {
-						pattern: a.pattern,
-						guard: a.guard == null ? null : replaceIdentExpr(a.guard, from, to),
-						body: replaceIdentStmts(a.body, from, to)
-					}];
+					var nextArms = [for (a in arms)
+						corePatternBinds(a.pattern, from)
+							? a
+							: {
+								pattern: a.pattern,
+								guard: a.guard == null ? null : replaceIdentExpr(a.guard, from, to),
+								body: replaceIdentStmts(a.body, from, to)
+							}
+					];
 					SSwitch(replaceIdentExpr(subj, from, to), nextArms, defB == null ? null : replaceIdentStmts(defB, from, to), sp);
 				case STryCatch(tb, en, cty, cb, fb, sp):
 					STryCatch(
@@ -416,7 +436,22 @@ class DartExtensionPass {
 					CoreAst.mkExpr(ELambda(ps, rt, nb), expr.ty, expr.span);
 				}
 			case EBlockExpr(ss, tail):
-				CoreAst.mkExpr(EBlockExpr(replaceIdentStmts(ss, from, to), tail == null ? null : replaceIdentExpr(tail, from, to)), expr.ty, expr.span);
+				var tailShadowed = false;
+				for (s in ss) {
+					switch (s) {
+						case SLocal(n, _, _, _, _) if (n == from): tailShadowed = true;
+						case SExt(DSLateVar(n, _, _)) if (n == from): tailShadowed = true;
+						case _:
+					}
+				}
+				CoreAst.mkExpr(
+					EBlockExpr(
+						replaceIdentStmts(ss, from, to),
+						tail == null ? null : (tailShadowed ? tail : replaceIdentExpr(tail, from, to))
+					),
+					expr.ty,
+					expr.span
+				);
 			case EExt(ext):
 				var nextExt = switch (ext) {
 					case DENullAssert(inner): DENullAssert(replaceIdentExpr(inner, from, to));

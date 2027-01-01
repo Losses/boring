@@ -387,7 +387,23 @@ class SwiftCompiler {
 			sink.write("TastHelpers.swift", tastHelpers + "\n");
 		}
 
-		if ((anyFsHostEdge || SwiftAstPipeline.hasModule(view.program, "std.FsError") || SwiftAstPipeline.programHasBeepModules(view.program) || SwiftAstPipeline.hasModule(view.program, "beep.VmPlugin") || SwiftAstPipeline.hasModule(view.program, "VmPlugin")) && !emittedFsError) {
+		if (anyFsHostEdge && !emittedFsError) {
+			sink.write("std/FsError.swift", [
+				GENERATED_HEADER,
+				"",
+				"public enum FsError: Error, Equatable {",
+				"    case NotFound(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"    case PermissionDenied(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"    case NotDirectory(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"    case AlreadyExists(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"    case InvalidInput(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"    case IsDirectory(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"    case Unavailable(_ operation: String, _ path: String)",
+				"    case Other(_ operation: String, _ path: String, _ nativeDetail: String)",
+				"}",
+				""
+			].join("\n"));
+		} else if ((SwiftAstPipeline.hasModule(view.program, "std.FsError") || SwiftAstPipeline.programHasBeepModules(view.program) || SwiftAstPipeline.hasModule(view.program, "beep.VmPlugin") || SwiftAstPipeline.hasModule(view.program, "VmPlugin")) && !emittedFsError) {
 			sink.write("std/FsError.swift", [
 				GENERATED_HEADER,
 				"",
@@ -406,23 +422,6 @@ class SwiftCompiler {
 			].join("\n"));
 		}
 		if (anyFsHostEdge) {
-			if (!emittedFsError) {
-				sink.write("std/FsError.swift", [
-					GENERATED_HEADER,
-					"",
-					"public enum FsError: Error, Equatable {",
-					"    case NotFound(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"    case PermissionDenied(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"    case NotDirectory(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"    case AlreadyExists(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"    case InvalidInput(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"    case IsDirectory(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"    case Unavailable(_ operation: String, _ path: String)",
-					"    case Other(_ operation: String, _ path: String, _ nativeDetail: String)",
-					"}",
-					""
-				].join("\n"));
-			}
 			if (!emittedFsException) {
 				var fsDescribeCases = [
 					'        case let .NotFound(operation, path, nativeDetail): return "std.Fs.\\(operation): \\(path) not found: \\(nativeDetail)"',

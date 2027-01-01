@@ -228,6 +228,15 @@ class DartPrinterStmt {
 				var lbl = beginLoopLabel(w, body);
 				var loopName = itemName == "_" ? "__for_idx" : itemName;
 				var cmp = inclusive ? " <= " : " < ";
+				var endExpr = DartPrinterExpr.printExpr(end);
+				var endRef = endExpr;
+				switch (end.kind) {
+					case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+					case _:
+						var endTmp = "__for_end_" + loopName;
+						w.writeln("final " + endTmp + " = " + endExpr + ";");
+						endRef = endTmp;
+				}
 				var header = "for (var "
 					+ loopName
 					+ " = "
@@ -235,7 +244,7 @@ class DartPrinterStmt {
 					+ "; "
 					+ loopName
 					+ cmp
-					+ DartPrinterExpr.printExpr(end)
+					+ endRef
 					+ "; "
 					+ loopName
 					+ "++) {";

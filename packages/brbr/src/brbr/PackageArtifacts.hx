@@ -4,6 +4,7 @@ import bir.IrTypes.BirResult;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
 import brbr.pipeline.EmitSink.EmittedFile;
+import brbr.pipeline.ModulePathResolver;
 
 private typedef PackageToolResult = {
 	final exitCode:Int;
@@ -484,6 +485,13 @@ class PackageArtifacts {
 				continue;
 			}
 			final depName = spec.substring(0, at);
+			if (!isSafeDepName(depName)) {
+				ctx.fatalError(
+					"invalid package dependency name '" + depName + "'; must not be absolute or contain path traversal segments",
+					CompileContext.emptySpan()
+				);
+				continue;
+			}
 			final installed = haxe.io.Path.join([entry.dir, "npm"]);
 			final src = pathExists(installed) ? installed : haxe.io.Path.join([entry.dir, "gen"]);
 			copyTree(src, haxe.io.Path.join([stage, "node_modules", depName]));
@@ -918,10 +926,50 @@ class PackageArtifacts {
 		}
 	}
 
+	static function isAbsolutePath(path:String):Bool {
+		if (path == null || path.length == 0) {
+			return false;
+		}
+		if (StringTools.startsWith(path, "/")) {
+			return true;
+		}
+		if (path.length >= 2 && path.charAt(1) == ":") {
+			var c = path.charCodeAt(0);
+			if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static function isSafeDepName(depName:String):Bool {
+		if (depName == null || depName.length == 0) {
+			return false;
+		}
+		if (depName.indexOf("\\") >= 0) {
+			return false;
+		}
+		if (isAbsolutePath(depName)) {
+			return false;
+		}
+		var norm = ModulePathResolver.normalizePath(depName);
+		if (norm == "." || norm == ".." || StringTools.startsWith(norm, "../") || norm.indexOf("/../") >= 0 || StringTools.endsWith(norm, "/..")) {
+			return false;
+		}
+		if (isAbsolutePath(norm)) {
+			return false;
+		}
+		return true;
+	}
+
 	static function sortedTreeFiles(files:Array<EmittedFile>):Array<EmittedFile> {
 		final out:Array<EmittedFile> = [];
 		for (f in files) {
-			if (StringTools.startsWith(f.path, "../")) {
+			if (f.path == null || f.path.length == 0 || f.path.indexOf("\\") >= 0 || isAbsolutePath(f.path)) {
+				continue;
+			}
+			final norm = ModulePathResolver.normalizePath(f.path);
+			if (norm == "." || norm == ".." || StringTools.startsWith(norm, "../") || norm.indexOf("/../") >= 0 || StringTools.endsWith(norm, "/..") || isAbsolutePath(norm)) {
 				continue;
 			}
 			out.push(f);

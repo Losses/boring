@@ -313,7 +313,7 @@ class DartCompiler {
 					"    final s = target == null ? 18 : (target < 0 ? 0 : target);",
 					"    final num = mantissa * _pow10(s + o.scale);",
 					"    final den = o.mantissa * _pow10(scale);",
-					"    if (den == BigInt.zero) return Decimal128(BigInt.zero, s);",
+					"    if (den == BigInt.zero) throw ArgumentError('Decimal128 division by zero');",
 					"    final q = num ~/ den;",
 					"    final r = num.remainder(den);",
 					"    if (r == BigInt.zero) return Decimal128(q, s);",
