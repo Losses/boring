@@ -519,9 +519,10 @@ class Unifier {
 		if (h == null) {
 			return null;
 		}
+		var visited = new HashMap<String, Bool>();
 		var cur:Null<String> = c1;
-		var depth = 0;
-		while (cur != null && depth < 32) {
+		while (cur != null && !visited.exists(cur)) {
+			visited.set(cur, true);
 			var sup = h.getSuperClass(cur);
 			if (sup == null) {
 				break;
@@ -531,7 +532,6 @@ class Unifier {
 				return sup;
 			}
 			cur = supName;
-			depth = depth + 1;
 		}
 		return null;
 	}
@@ -543,9 +543,10 @@ class Unifier {
 			return out;
 		}
 		var seen = new HashMap<String, Bool>();
+		seen.set(typeName, true);
 		var queue:Array<String> = [typeName];
 		var qi = 0;
-		while (qi < queue.length && qi < 64) {
+		while (qi < queue.length) {
 			var cur = queue[qi];
 			qi = qi + 1;
 			var ifaces = h.getInterfaces(cur);
@@ -657,9 +658,10 @@ class Unifier {
 		if (h == null) {
 			return false;
 		}
+		var visited = new HashMap<String, Bool>();
 		var cur:Null<String> = subName;
-		var depth = 0;
-		while (cur != null && depth < 32) {
+		while (cur != null && !visited.exists(cur)) {
+			visited.set(cur, true);
 			var sup = h.getSuperClass(cur);
 			if (sup == null) {
 				break;
@@ -669,7 +671,6 @@ class Unifier {
 				return true;
 			}
 			cur = nextName;
-			depth = depth + 1;
 		}
 		return false;
 	}
@@ -682,9 +683,13 @@ class Unifier {
 		if (h == null) {
 			return false;
 		}
-		var cur:Null<String> = clsName;
-		var depth = 0;
-		while (cur != null && depth < 32) {
+		var visited = new HashMap<String, Bool>();
+		visited.set(clsName, true);
+		var queue:Array<String> = [clsName];
+		var qi = 0;
+		while (qi < queue.length) {
+			var cur = queue[qi];
+			qi = qi + 1;
 			var ifaces = h.getInterfaces(cur);
 			var i = 0;
 			while (i < ifaces.length) {
@@ -692,14 +697,18 @@ class Unifier {
 				if (iname == ifaceName) {
 					return true;
 				}
-				if (iname != null && implementsInterface(iname, ifaceName)) {
-					return true;
+				if (iname != null && !visited.exists(iname)) {
+					visited.set(iname, true);
+					queue.push(iname);
 				}
 				i = i + 1;
 			}
 			var sup = h.getSuperClass(cur);
-			cur = sup != null ? extractClassName(sup) : null;
-			depth = depth + 1;
+			var supName = sup != null ? extractClassName(sup) : null;
+			if (supName != null && !visited.exists(supName)) {
+				visited.set(supName, true);
+				queue.push(supName);
+			}
 		}
 		return false;
 	}

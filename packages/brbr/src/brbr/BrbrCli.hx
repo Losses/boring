@@ -232,7 +232,12 @@ class BrbrCli {
 			}
 			var traceParent = HostIo.parentDir(tracePath);
 			if (traceParent != "" && !HostIo.exists(traceParent)) {
-				HostIo.createDirRecursive(traceParent);
+				switch (HostIo.createDirRecursive(traceParent)) {
+					case Err(msg):
+						HostIo.printLine("error: failed to create trace directory: " + msg);
+						return 1;
+					case Ok(_):
+				}
 			}
 			switch (HostIo.writeFile(tracePath, lines.join("\n") + "\n")) {
 				case Err(msg):

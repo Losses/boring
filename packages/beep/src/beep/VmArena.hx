@@ -285,8 +285,9 @@ class VmArenaTable {
 		this.currentMemoryBytes = 0.0;
 		if (slab != null) {
 			var selfTable = this;
+			var prevExtra = slab.extraLiveBytes;
 			slab.extraLiveBytes = function():Float {
-				return selfTable.currentMemoryBytes;
+				return (prevExtra != null ? prevExtra() : 0.0) + selfTable.currentMemoryBytes;
 			};
 		}
 	}

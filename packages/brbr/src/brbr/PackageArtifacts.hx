@@ -216,6 +216,7 @@ class PackageArtifacts {
 		saveText(haxe.io.Path.join([stage, "host.d.ts"]), HOST_DECLARATIONS);
 
 		if (!runPackageTsc(ctx, tsc, stage)) {
+			deleteTree(stage);
 			return;
 		}
 
@@ -234,11 +235,13 @@ class PackageArtifacts {
 		final tgzPath = haxe.io.Path.join([parent, stem + ".tgz"]);
 		switch (tarFromEntries("package/", packed)) {
 			case Err(msg):
+				deleteTree(stage);
 				ctx.fatalError(msg, CompileContext.emptySpan());
 				return;
 			case Ok(tar):
 				switch (gzipBytes(tar)) {
 					case Err(msg):
+						deleteTree(stage);
 						ctx.fatalError(msg, CompileContext.emptySpan());
 						return;
 					case Ok(gz):
@@ -311,6 +314,7 @@ class PackageArtifacts {
 		args.push(classes);
 
 		if (!runTool(ctx, "package-kotlinc", kotlinc, args)) {
+			deleteTree(classes);
 			deleteTree(srcStage);
 			return;
 		}
@@ -384,15 +388,57 @@ class PackageArtifacts {
 			lines.push("    <license><name>" + xmlEscape(lic) + "</name></license>");
 			lines.push("  </licenses>");
 		}
+		final kotlinVer = resolveKotlinStdlibVersion(ctx);
 		lines.push("  <dependencies>");
 		lines.push("    <dependency>");
 		lines.push("      <groupId>org.jetbrains.kotlin</groupId>");
 		lines.push("      <artifactId>kotlin-stdlib</artifactId>");
-		lines.push("      <version>2.4.10</version>");
+		lines.push("      <version>" + xmlEscape(kotlinVer) + "</version>");
 		lines.push("    </dependency>");
 		lines.push("  </dependencies>");
 		lines.push("</project>");
 		return lines.join("\n") + "\n";
+	}
+
+	static final DEFAULT_KOTLIN_STDLIB_VERSION = "2.1.0";
+	static final KOTLIN_VERSION_PATTERN = ~/([0-9]+\.[0-9]+\.[0-9]+)/;
+	static var tempFileCounter:Int = 0;
+
+	static function resolveKotlinStdlibVersion(ctx:CompileContext):String {
+		final fromDefine = ctx.definedValue("kotlin-stdlib-version");
+		if (fromDefine != null && fromDefine != "") {
+			return fromDefine;
+		}
+		final fromKotlinDefine = ctx.definedValue("kotlin-version");
+		if (fromKotlinDefine != null && fromKotlinDefine != "") {
+			return fromKotlinDefine;
+		}
+		final fromEnv = readEnv("KOTLIN_STDLIB_VERSION");
+		if (fromEnv != null && fromEnv != "") {
+			return fromEnv;
+		}
+		final fromKotlinEnv = readEnv("KOTLIN_VERSION");
+		if (fromKotlinEnv != null && fromKotlinEnv != "") {
+			return fromKotlinEnv;
+		}
+		final kotlincDef = ctx.definedValue("package-kotlinc");
+		final kotlincBin = (kotlincDef != null && kotlincDef != "") ? kotlincDef : "kotlinc";
+		final probe = execCapture(kotlincBin, ["-version"]);
+		final combined = probe.stdout + "\n" + probe.stderr;
+		if (KOTLIN_VERSION_PATTERN.match(combined)) {
+			return KOTLIN_VERSION_PATTERN.matched(1);
+		}
+		return DEFAULT_KOTLIN_STDLIB_VERSION;
+	}
+
+	static function readEnv(name:String):Null<String> {
+		#if sys
+		return Sys.getEnv(name);
+		#elseif js
+		return js.Syntax.code("typeof process !== 'undefined' && process.env ? (process.env[{0}] || null) : null", name);
+		#else
+		return null;
+		#end
 	}
 
 	static function xmlEscape(value:String):String {
@@ -636,19 +682,40 @@ class PackageArtifacts {
 
 	static function execCapture(command:String, args:Array<String>):PackageToolResult {
 		#if sys
-		final stamp = Std.string(Std.random(1000000)) + "-" + Std.string(Date.now().getTime());
 		final configured = Sys.getEnv("TMPDIR");
 		final tempRoot = (configured == null || configured == "") ? "/tmp" : configured;
-		final outPath = haxe.io.Path.join([tempRoot, "package-tool-" + stamp + ".out"]);
-		final errPath = haxe.io.Path.join([tempRoot, "package-tool-" + stamp + ".err"]);
+		final nowMs = Std.string(Date.now().getTime());
+		tempFileCounter = tempFileCounter + 1;
+		var stamp = nowMs + "-" + Std.string(tempFileCounter);
+		var outPath = haxe.io.Path.join([tempRoot, "package-tool-" + stamp + ".out"]);
+		var errPath = haxe.io.Path.join([tempRoot, "package-tool-" + stamp + ".err"]);
+		while (pathExists(outPath) || pathExists(errPath)) {
+			tempFileCounter = tempFileCounter + 1;
+			stamp = nowMs + "-" + Std.string(tempFileCounter);
+			outPath = haxe.io.Path.join([tempRoot, "package-tool-" + stamp + ".out"]);
+			errPath = haxe.io.Path.join([tempRoot, "package-tool-" + stamp + ".err"]);
+		}
 		final parts:Array<String> = [shellQuote(command)];
 		for (arg in args) {
 			parts.push(shellQuote(arg));
 		}
 		final line = parts.join(" ") + " > " + shellQuote(outPath) + " 2> " + shellQuote(errPath);
-		final code = Sys.command("/bin/sh", ["-c", line]);
-		final stdout = pathExists(outPath) ? readTextFile(outPath) : "";
-		final stderr = pathExists(errPath) ? readTextFile(errPath) : "";
+		var code = 1;
+		var stdout = "";
+		var stderr = "";
+		try {
+			code = Sys.command("/bin/sh", ["-c", line]);
+			stdout = pathExists(outPath) ? readTextFile(outPath) : "";
+			stderr = pathExists(errPath) ? readTextFile(errPath) : "";
+		} catch (ex:Any) {
+			if (pathExists(outPath)) {
+				sys.FileSystem.deleteFile(outPath);
+			}
+			if (pathExists(errPath)) {
+				sys.FileSystem.deleteFile(errPath);
+			}
+			return {exitCode: 1, stdout: stdout, stderr: Std.string(ex)};
+		}
 		if (pathExists(outPath)) {
 			sys.FileSystem.deleteFile(outPath);
 		}
@@ -701,9 +768,9 @@ class PackageArtifacts {
 
 	static function isDirectory(path:String):Bool {
 		#if sys
-		return sys.FileSystem.isDirectory(path);
+		return sys.FileSystem.exists(path) && sys.FileSystem.isDirectory(path);
 		#elseif js
-		return js.Syntax.code("require('node:fs').statSync({0}).isDirectory()", path);
+		return js.Syntax.code("(function(p) { try { return require('node:fs').statSync(p).isDirectory(); } catch (_) { return false; } })({0})", path);
 		#else
 		return false;
 		#end
@@ -1018,7 +1085,7 @@ class PackageArtifacts {
 	}
 
 	static function zipFromEntries(files:Array<PackageByteFile>):haxe.io.Bytes {
-		final fixedDate = new Date(2020, 5, 1, 12, 0, 0);
+		final fixedDate = Date.fromTime(1591012800000.0);
 		final list = new haxe.ds.List<haxe.zip.Entry>();
 		for (file in files) {
 			final zipEntry:haxe.zip.Entry = {

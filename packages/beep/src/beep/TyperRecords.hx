@@ -18,6 +18,17 @@ enum PatCell {
 }
 
 /**
+ * Structured representation of a pattern-matrix head constructor key.
+ */
+private enum HeadKey {
+	HKBool(val:Bool);
+	HKLit(key:String);
+	HKTuple(arity:Int);
+	HKRecord;
+	HKVariant(name:String);
+}
+
+/**
  * Pure Beep nominal/anonymous record, enum, declOrder, origin-tag,
  * canonicalization, host-boundary, and Eq-degradation checking (WU-11).
  *
@@ -1428,15 +1439,38 @@ class TyperRecords {
 		var hasRecord = false;
 		var i = 0;
 		while (i < headKeys.length) {
-			var k = headKeys[i];
-			if (k == "$bool:true" || k == "$bool:false") hasBool = true;
-			else if (StringTools.startsWith(k, "$tuple:")) hasTuple = true;
-			else if (k == "v:$record") hasRecord = true;
+			switch (headKeyMeta(headKeys[i])) {
+				case HKBool(_): hasBool = true;
+				case HKTuple(_): hasTuple = true;
+				case HKRecord: hasRecord = true;
+				case HKVariant(_) | HKLit(_) | null:
+			}
 			i = i + 1;
 		}
-		if (hasBool && headKeys.length >= 2) return ["$bool:true", "$bool:false"];
+		if (hasBool && headKeys.length >= 2) return [BOOL_TRUE_KEY, BOOL_FALSE_KEY];
 		if (hasTuple && headKeys.length == 1) return [headKeys[0]];
-		if (hasRecord && headKeys.length == 1) return ["v:$record"];
+		if (hasRecord && headKeys.length == 1) return [RECORD_KEY];
+		return null;
+	}
+
+	static inline var BOOL_TRUE_KEY = "$bool:true";
+	static inline var BOOL_FALSE_KEY = "$bool:false";
+	static inline var RECORD_KEY = "v:$record";
+
+	static function headKeyMeta(hk:String):Null<HeadKey> {
+		if (hk == BOOL_TRUE_KEY) return HKBool(true);
+		if (hk == BOOL_FALSE_KEY) return HKBool(false);
+		if (hk == RECORD_KEY) return HKRecord;
+		if (StringTools.startsWith(hk, "v:")) {
+			return HKVariant(hk.substr(2));
+		}
+		if (StringTools.startsWith(hk, "$tuple:")) {
+			var parsed = Std.parseInt(hk.substr(7));
+			return HKTuple(parsed == null ? 0 : parsed);
+		}
+		if (StringTools.startsWith(hk, "$lit:")) {
+			return HKLit(hk.substr(5));
+		}
 		return null;
 	}
 
@@ -1502,16 +1536,16 @@ class TyperRecords {
 							var posArity = 0;
 							var namedKeys:Array<String> = [];
 							var payloadTys:Array<Null<BeepType>> = [];
-							if (StringTools.startsWith(hk, "v:")) {
-								var vName = hk.substr(2);
-								var shape = collectVariantShape(matrix, null, vName);
-								posArity = shape.posArity;
-								namedKeys = shape.namedKeys;
-								payloadTys = expandExpectedVariantPayload(curTy, topTs, vName, posArity, namedKeys, program, subst);
-							} else if (StringTools.startsWith(hk, "$tuple:")) {
-								var parsed = Std.parseInt(hk.substr(7));
-								posArity = parsed == null ? 0 : parsed;
-								payloadTys = expandExpectedTupleTypes(curTy, posArity, subst);
+							switch (headKeyMeta(hk)) {
+								case HKVariant(vName):
+									var shape = collectVariantShape(matrix, null, vName);
+									posArity = shape.posArity;
+									namedKeys = shape.namedKeys;
+									payloadTys = expandExpectedVariantPayload(curTy, topTs, vName, posArity, namedKeys, program, subst);
+								case HKTuple(arity):
+									posArity = arity;
+									payloadTys = expandExpectedTupleTypes(curTy, posArity, subst);
+								case HKBool(_) | HKLit(_) | HKRecord | null:
 							}
 							var spec = specializeMatrix(matrix, hk, posArity, namedKeys);
 							var wildPayload = makeWilds(posArity + namedKeys.length);

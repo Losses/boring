@@ -150,8 +150,8 @@ check(page.readBytes(10, 3) == [11, 22, 33], "Page readBytes")
 print("swift runtime assertions: ALL PASSED")
 EOF
 
-swiftc "${SWIFT_FILES[@]}" "$TMPDIR/emit/main.swift" -o "$TMPDIR/beep_wu47_runner"
-run_swift_bin "$TMPDIR/beep_wu47_runner"
+swiftc "${SWIFT_FILES[@]}" "$TMPDIR/emit/main.swift" -o "$TMPDIR/beep_swift_runner"
+run_swift_bin "$TMPDIR/beep_swift_runner"
 
 mapfile -t MIXED_SWIFT_FILES < <(find "$TMPDIR/emit-mixed" -name '*.swift' ! -name 'Package.swift' | sort)
 cat > "$TMPDIR/emit-mixed/main.swift" << 'EOF'
@@ -165,8 +165,8 @@ let p = Page()
 if Core.touchPage(p) != 65536 { fatalError("mixed Page mismatch") }
 print("mixed beep+hx swift runtime assertions: ALL PASSED")
 EOF
-swiftc "${MIXED_SWIFT_FILES[@]}" "$TMPDIR/emit-mixed/main.swift" -o "$TMPDIR/beep_wu47_mixed_runner"
-run_swift_bin "$TMPDIR/beep_wu47_mixed_runner"
+swiftc "${MIXED_SWIFT_FILES[@]}" "$TMPDIR/emit-mixed/main.swift" -o "$TMPDIR/beep_swift_mixed_runner"
+run_swift_bin "$TMPDIR/beep_swift_mixed_runner"
 
 echo "=== [4/4] Real .beep -> TyperLowerSync -> brbr swift -> swiftc -> binary (2 programs) ==="
 "$HAXE_BIN" \

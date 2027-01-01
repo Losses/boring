@@ -47,7 +47,7 @@ class SwiftBeepLowerTests {
 			}
 		}
 
-		var outDir = emitDir != null ? emitDir : "/tmp/wu47-swift-test";
+		var outDir = emitDir != null ? emitDir : "/tmp/beep-swift-test";
 		var prog = buildPureBeepProgram();
 		var view = new IrView(prog);
 		var ctx = new CompileContext(

@@ -702,7 +702,7 @@ class Main {
                 return {code: execution.reportedCode(), output: execution.combinedText()};
             } catch (problem:ChildEvidenceError) {
                 reportEvidenceFailure(problem);
-                return {code: 0, output: ""};
+                return {code: 1, output: problem.message};
             }
         }
         #end
@@ -1098,6 +1098,7 @@ class Main {
         }
         final fixnumDir = resolveFixnumDir();
         if (fixnumDir == null) {
+            fail('bundle "${bundle.id}": pubspec.yaml depends on fixnum, but no fixnum installation was found; set FIXNUM_DIR or PUB_CACHE (or run dart pub get)');
             return;
         }
         var pkgName = bundle.packagePubName != "" ? bundle.packagePubName : (bundle.packageName != "" ? bundle.packageName : bundle.id);

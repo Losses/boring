@@ -2129,6 +2129,50 @@ class VmExec {
 		}
 	}
 
+	static function checkBackEdgeFuel(meter:VmSandboxMeter, fnIdx:Int, pc:Int, op:Int):Null<VmExecError> {
+		if (meter.checkEpochFast() && meter.chargeFuelFast(1)) {
+			return null;
+		}
+		var beRes = meter.checkEpochFast() ? meter.chargeFuel(1) : meter.checkEpoch();
+		return switch (beRes) {
+			case Ok(_): null;
+			case Err(se): mapFuelErr(se, fnIdx, pc, op);
+		};
+	}
+
+	static function chargeBackEdgeOrRecover(
+		meter:VmSandboxMeter,
+		faultStack:Array<VmFaultFrame>,
+		curFn:FlatFunction,
+		frameLocals:VmL1Slots,
+		curBindings:Array<VmInoutBinding>,
+		callStack:Array<VmCallFrame>,
+		curStackBase:Int,
+		frameSlices:VmSliceTable,
+		heap:Null<VmSlabHeap>,
+		slots:VmL1Slots,
+		deferStack:Null<DeferStack>,
+		pc:Int,
+		op:Int
+	):Null<{
+		recovered:Null<{
+			fn:FlatFunction,
+			locals:VmL1Slots,
+			bindings:Array<VmInoutBinding>,
+			stackBase:Int,
+			exitPc:Int,
+			faultCode:Int
+		}>,
+		err:VmExecError
+	}> {
+		var fErr = checkBackEdgeFuel(meter, curFn.fnIdx, pc, op);
+		if (fErr == null) {
+			return null;
+		}
+		var rf = recoverFaultFrame(fErr, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
+		return { recovered: rf, err: fErr };
+	}
+
 	static function recoverFaultFrame(
 		err:VmExecError,
 		faultStack:Array<VmFaultFrame>,
@@ -2826,32 +2870,27 @@ class VmExec {
 					}
 					if (doJump) {
 						if (a1 <= pc) {
-							if (!meter.checkEpochFast() || !meter.chargeFuelFast(1)) {
-								var beRes = meter.checkEpochFast() ? meter.chargeFuel(1) : meter.checkEpoch();
-								switch (beRes) {
-									case Err(se):
-										var fErr = mapFuelErr(se, curFn.fnIdx, pc, op);
-										var rf = recoverFaultFrame(fErr, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
-										if (rf != null) {
-											curFn = rf.fn;
-											frameLocals = rf.locals;
-											curBindings = rf.bindings;
-											curStackBase = rf.stackBase;
-											ops = curFn.ops;
-											arg0 = curFn.arg0;
-											arg1 = curFn.arg1;
-											fuelCost = curFn.fuelCost;
-											count = ops.length;
-											if (!slots.pushI32Fast(rf.faultCode)) {
-												return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-											}
-											executed = executed + 1;
-											pc = rf.exitPc + 1;
-											continue;
-										}
-										return unwindAndFail(fErr, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-									case Ok(_):
+							var beFail = chargeBackEdgeOrRecover(meter, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack, pc, op);
+							if (beFail != null) {
+								var rf = beFail.recovered;
+								if (rf != null) {
+									curFn = rf.fn;
+									frameLocals = rf.locals;
+									curBindings = rf.bindings;
+									curStackBase = rf.stackBase;
+									ops = curFn.ops;
+									arg0 = curFn.arg0;
+									arg1 = curFn.arg1;
+									fuelCost = curFn.fuelCost;
+									count = ops.length;
+									if (!slots.pushI32Fast(rf.faultCode)) {
+										return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+									}
+									executed = executed + 1;
+									pc = rf.exitPc + 1;
+									continue;
 								}
+								return unwindAndFail(beFail.err, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 							}
 						}
 						executed = executed + 1;
@@ -2877,32 +2916,27 @@ class VmExec {
 					var takeWhile = isBackEdge ? (wCond.lo != 0) : (wCond.lo == 0);
 					if (takeWhile) {
 						if (isBackEdge) {
-							if (!meter.checkEpochFast() || !meter.chargeFuelFast(1)) {
-								var beRes = meter.checkEpochFast() ? meter.chargeFuel(1) : meter.checkEpoch();
-								switch (beRes) {
-									case Err(se):
-										var fErr = mapFuelErr(se, curFn.fnIdx, pc, op);
-										var rf = recoverFaultFrame(fErr, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
-										if (rf != null) {
-											curFn = rf.fn;
-											frameLocals = rf.locals;
-											curBindings = rf.bindings;
-											curStackBase = rf.stackBase;
-											ops = curFn.ops;
-											arg0 = curFn.arg0;
-											arg1 = curFn.arg1;
-											fuelCost = curFn.fuelCost;
-											count = ops.length;
-											if (!slots.pushI32Fast(rf.faultCode)) {
-												return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-											}
-											executed = executed + 1;
-											pc = rf.exitPc + 1;
-											continue;
-										}
-										return unwindAndFail(fErr, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-									case Ok(_):
+							var beFail = chargeBackEdgeOrRecover(meter, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack, pc, op);
+							if (beFail != null) {
+								var rf = beFail.recovered;
+								if (rf != null) {
+									curFn = rf.fn;
+									frameLocals = rf.locals;
+									curBindings = rf.bindings;
+									curStackBase = rf.stackBase;
+									ops = curFn.ops;
+									arg0 = curFn.arg0;
+									arg1 = curFn.arg1;
+									fuelCost = curFn.fuelCost;
+									count = ops.length;
+									if (!slots.pushI32Fast(rf.faultCode)) {
+										return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+									}
+									executed = executed + 1;
+									pc = rf.exitPc + 1;
+									continue;
 								}
+								return unwindAndFail(beFail.err, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 							}
 						}
 						executed = executed + 1;
@@ -2928,32 +2962,27 @@ class VmExec {
 					if (VmExecCallFrame.scalarsEqual(scrutVal, caseVal)) {
 						VmExecCallFrame.popSaved(slots);
 						if (a0 <= pc) {
-							if (!meter.checkEpochFast() || !meter.chargeFuelFast(1)) {
-								var beRes = meter.checkEpochFast() ? meter.chargeFuel(1) : meter.checkEpoch();
-								switch (beRes) {
-									case Err(se):
-										var fErr = mapFuelErr(se, curFn.fnIdx, pc, op);
-										var rf = recoverFaultFrame(fErr, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
-										if (rf != null) {
-											curFn = rf.fn;
-											frameLocals = rf.locals;
-											curBindings = rf.bindings;
-											curStackBase = rf.stackBase;
-											ops = curFn.ops;
-											arg0 = curFn.arg0;
-											arg1 = curFn.arg1;
-											fuelCost = curFn.fuelCost;
-											count = ops.length;
-											if (!slots.pushI32Fast(rf.faultCode)) {
-												return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-											}
-											executed = executed + 1;
-											pc = rf.exitPc + 1;
-											continue;
-										}
-										return unwindAndFail(fErr, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-									case Ok(_):
+							var beFail = chargeBackEdgeOrRecover(meter, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack, pc, op);
+							if (beFail != null) {
+								var rf = beFail.recovered;
+								if (rf != null) {
+									curFn = rf.fn;
+									frameLocals = rf.locals;
+									curBindings = rf.bindings;
+									curStackBase = rf.stackBase;
+									ops = curFn.ops;
+									arg0 = curFn.arg0;
+									arg1 = curFn.arg1;
+									fuelCost = curFn.fuelCost;
+									count = ops.length;
+									if (!slots.pushI32Fast(rf.faultCode)) {
+										return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+									}
+									executed = executed + 1;
+									pc = rf.exitPc + 1;
+									continue;
 								}
+								return unwindAndFail(beFail.err, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 							}
 						}
 						executed = executed + 1;
@@ -3114,32 +3143,27 @@ class VmExec {
 					if (a1 < 0 || a1 > count) {
 						return unwindAndFail(makeErr(VM_EXEC_INVALID_LOOP_DEPTH, "continue target out of bounds: " + a1, curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
-					if (!meter.checkEpochFast() || !meter.chargeFuelFast(1)) {
-						var beRes = meter.checkEpochFast() ? meter.chargeFuel(1) : meter.checkEpoch();
-						switch (beRes) {
-							case Err(se):
-								var fErr = mapFuelErr(se, curFn.fnIdx, pc, op);
-								var rf = recoverFaultFrame(fErr, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
-								if (rf != null) {
-									curFn = rf.fn;
-									frameLocals = rf.locals;
-									curBindings = rf.bindings;
-									curStackBase = rf.stackBase;
-									ops = curFn.ops;
-									arg0 = curFn.arg0;
-									arg1 = curFn.arg1;
-									fuelCost = curFn.fuelCost;
-									count = ops.length;
-									if (!slots.pushI32Fast(rf.faultCode)) {
-										return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-									}
-									executed = executed + 1;
-									pc = rf.exitPc + 1;
-									continue;
-								}
-								return unwindAndFail(fErr, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-							case Ok(_):
+					var contFail = chargeBackEdgeOrRecover(meter, faultStack, curFn, frameLocals, curBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack, pc, op);
+					if (contFail != null) {
+						var rf = contFail.recovered;
+						if (rf != null) {
+							curFn = rf.fn;
+							frameLocals = rf.locals;
+							curBindings = rf.bindings;
+							curStackBase = rf.stackBase;
+							ops = curFn.ops;
+							arg0 = curFn.arg0;
+							arg1 = curFn.arg1;
+							fuelCost = curFn.fuelCost;
+							count = ops.length;
+							if (!slots.pushI32Fast(rf.faultCode)) {
+								return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+							}
+							executed = executed + 1;
+							pc = rf.exitPc + 1;
+							continue;
 						}
+						return unwindAndFail(contFail.err, curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 					}
 					executed = executed + 1;
 					pc = a1;
@@ -3387,34 +3411,29 @@ class VmExec {
 						}
 						if (isTail) {
 							var keptBindings = VmExecCallFrame.remainingBindingsForUnwind(true, curBindings, forwarded);
-							if (!meter.checkEpochFast() || !meter.chargeFuelFast(1)) {
-								var beRes = meter.checkEpochFast() ? meter.chargeFuel(1) : meter.checkEpoch();
-								switch (beRes) {
-									case Err(se):
-										VmExecCallFrame.writeBackInoutWithLocal(newBindings, newLocals, frameLocals, callStack, frameSlices, heap);
-										VmExecCallFrame.releaseFrameLocals(newLocals, calleeFn.localCount, frameSlices, heap);
-										var fErr = mapFuelErr(se, curFn.fnIdx, pc, op);
-										var rf = recoverFaultFrame(fErr, faultStack, curFn, frameLocals, keptBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
-										if (rf != null) {
-											curFn = rf.fn;
-											frameLocals = rf.locals;
-											curBindings = rf.bindings;
-											curStackBase = rf.stackBase;
-											ops = curFn.ops;
-											arg0 = curFn.arg0;
-											arg1 = curFn.arg1;
-											fuelCost = curFn.fuelCost;
-											count = ops.length;
-											if (!slots.pushI32Fast(rf.faultCode)) {
-												return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-											}
-											executed = executed + 1;
-											pc = rf.exitPc + 1;
-											continue;
-										}
-										return unwindAndFail(fErr, curFn, frameLocals, keptBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
-									case Ok(_):
+							var tailErr = checkBackEdgeFuel(meter, curFn.fnIdx, pc, op);
+							if (tailErr != null) {
+								VmExecCallFrame.writeBackInoutWithLocal(newBindings, newLocals, frameLocals, callStack, frameSlices, heap);
+								VmExecCallFrame.releaseFrameLocals(newLocals, calleeFn.localCount, frameSlices, heap);
+								var rf = recoverFaultFrame(tailErr, faultStack, curFn, frameLocals, keptBindings, callStack, curStackBase, frameSlices, heap, slots, deferStack);
+								if (rf != null) {
+									curFn = rf.fn;
+									frameLocals = rf.locals;
+									curBindings = rf.bindings;
+									curStackBase = rf.stackBase;
+									ops = curFn.ops;
+									arg0 = curFn.arg0;
+									arg1 = curFn.arg1;
+									fuelCost = curFn.fuelCost;
+									count = ops.length;
+									if (!slots.pushI32Fast(rf.faultCode)) {
+										return unwindAndFail(makeErr(VM_EXEC_STACK_OVERFLOW, "L1 operand stack exceeded maxStackDepth", curFn.fnIdx, pc, op), curFn, frameLocals, curBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
+									}
+									executed = executed + 1;
+									pc = rf.exitPc + 1;
+									continue;
 								}
+								return unwindAndFail(tailErr, curFn, frameLocals, keptBindings, callStack, frameSlices, heap, slots, entryStackBase, ownsEntryLocals, deferStack, arena, arenaId);
 							}
 							VmExecCallFrame.sweepOperandStack(slots, curStackBase, frameSlices, heap);
 							VmExecCallFrame.writeBackInout(keptBindings, frameLocals, callStack, frameSlices, heap);

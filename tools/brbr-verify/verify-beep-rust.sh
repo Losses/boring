@@ -62,15 +62,15 @@ echo "=== [3/4] cargo check --offline + generated Rust binary execution ==="
 cat >> "$TMPDIR/emit/Cargo.toml" << 'EOF'
 
 [[bin]]
-name = "beep_wu46_runner"
+name = "beep_rust_runner"
 path = "src/main.rs"
 EOF
 
 cat > "$TMPDIR/emit/src/main.rs" << 'EOF'
-use beep_wu46_gate::beep::core::{Core, ExprTree, MutHostCounter, Node, NodeA, NodeB, OrderedRec, RoHostConfig, SubMut, EARLY_BYTES, LABELS, LATE_INTS, SPECIAL_FLOATS};
-use beep_wu46_gate::beep::null_path_beep::NullPathBeep;
-use beep_wu46_gate::boring_rt::{BorrowLock, CowValue, Utf16Cursor};
-use beep_wu46_gate::other::hx_math::HxMath;
+use beep_rust_gate::beep::core::{Core, ExprTree, MutHostCounter, Node, NodeA, NodeB, OrderedRec, RoHostConfig, SubMut, EARLY_BYTES, LABELS, LATE_INTS, SPECIAL_FLOATS};
+use beep_rust_gate::beep::null_path_beep::NullPathBeep;
+use beep_rust_gate::boring_rt::{BorrowLock, CowValue, Utf16Cursor};
+use beep_rust_gate::other::hx_math::HxMath;
 use std::sync::Arc;
 
 fn assert_send_sync<T: Send + Sync>() {}

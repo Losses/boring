@@ -1840,7 +1840,8 @@ class BeepBirEmitter {
 					};
 					return mkReadExpr(ETypeExpr(sym.fullName), TTypeRef(tRef), irSp);
 				}
-				mkReadExpr(ELocal(mkVar(name, TInt(32), false, false, irSp)), TInt(32), irSp);
+				addError("UNKNOWN_IDENT", "unknown identifier '" + name + "'", sp);
+				mkReadExpr(EConst(ICNull), TVoid, irSp);
 			case ESpecial(name, sp):
 				var irSp = convSpan(sp);
 				if (name == "self" && currentSelfFullName != null) {
@@ -1863,7 +1864,9 @@ class BeepBirEmitter {
 				var idx = emitExpr(index);
 				var elemTy:IrType = switch (target.ty) {
 					case TClass(_, params) if (params.length > 0): params[0];
-					case _: TInt(32);
+					case _:
+						addError("UNKNOWN_INDEX_TYPE", "cannot infer element type for index expression", sp);
+						TVoid;
 				};
 				mkReadExpr(EArray(target, idx), elemTy, irSp);
 			case ECall(callee, _, args, sp):
@@ -1877,7 +1880,9 @@ class BeepBirEmitter {
 				var calleeExpr = emitExpr(callee);
 				var retTy:IrType = switch (calleeExpr.ty) {
 					case TFn(_, r): r;
-					case _: TInt(32);
+					case _:
+						addError("UNKNOWN_CALL_RETURN_TYPE", "cannot infer return type for call expression", sp);
+						TVoid;
 				};
 				mkReadExpr(ECall(calleeExpr, irArgs), retTy, irSp);
 			case EUnary(op, operand, sp):
@@ -1971,7 +1976,14 @@ class BeepBirEmitter {
 				var thenExpr = emitStmtListAsValue(thenBranch, irSp);
 				popScope();
 				var elseExpr:Null<IrExpr> = elseBranch != null ? emitExpr(elseBranch) : null;
-				var resTy:IrType = elseExpr != null ? thenExpr.ty : TVoid;
+				var resTy:IrType = if (elseExpr == null) {
+					TVoid;
+				} else if (irTypesSame(thenExpr.ty, elseExpr.ty)) {
+					thenExpr.ty;
+				} else {
+					addError("TYPE_MISMATCH", "if branch types do not match", sp);
+					TVoid;
+				};
 				mkReadExpr(EIf(condExpr, thenExpr, elseExpr), resTy, irSp);
 			case EMatch(scrutinee, arms, sp):
 				emitMatch(scrutinee, arms, convSpan(sp), sp);

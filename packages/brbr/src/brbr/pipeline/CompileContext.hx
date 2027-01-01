@@ -201,7 +201,7 @@ class CompileContext {
 		if (target.requiresAnonStruct != null) {
 			return target.requiresAnonStruct;
 		}
-		return target.targetName != "ts";
+		return forTarget(target.targetName, target.outDir, target.sourceRoots).requiresAnonStruct == true;
 	}
 
 	/** Whether this target wraps value-yielding nested blocks/switches as IIFEs. */
@@ -209,7 +209,7 @@ class CompileContext {
 		if (target.usesIifeTailReturn != null) {
 			return target.usesIifeTailReturn;
 		}
-		return target.targetName == "dart";
+		return forTarget(target.targetName, target.outDir, target.sourceRoots).usesIifeTailReturn == true;
 	}
 
 	/** Whether this target requires the float precision preflight check. */
@@ -217,7 +217,7 @@ class CompileContext {
 		if (target.requiresFloatPrecisionCheck != null) {
 			return target.requiresFloatPrecisionCheck;
 		}
-		return target.targetName == "dart";
+		return forTarget(target.targetName, target.outDir, target.sourceRoots).requiresFloatPrecisionCheck == true;
 	}
 
 	/** Zero span helper for diagnostics with no specific source site. */

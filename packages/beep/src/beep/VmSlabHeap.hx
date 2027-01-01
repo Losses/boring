@@ -188,6 +188,7 @@ class VmSlabHeap {
 	var decFreeList:Array<Int>;
 	var decRollbackRefs:Array<Int>;
 	var decRollbackRcs:Array<Int>;
+	var decRefActive:Bool;
 	var objDepth:Map<Int, Int>;
 	var objNodes:Map<Int, Int>;
 	var handleTable:Array<SlabHandleEntry>;
@@ -221,6 +222,7 @@ class VmSlabHeap {
 		this.decFreeList = [];
 		this.decRollbackRefs = [];
 		this.decRollbackRcs = [];
+		this.decRefActive = false;
 		this.objDepth = new Map<Int, Int>();
 		this.objNodes = new Map<Int, Int>();
 		// Reserve handle index 0 so NULL_HEAP_REF (0) is never issued.
@@ -1496,9 +1498,7 @@ class VmSlabHeap {
 		};
 	}
 
-	function rollbackDecRefCounts(rollbackLen:Int):Void {
-		var rRefs = this.decRollbackRefs;
-		var rRcs = this.decRollbackRcs;
+	function rollbackDecRefCounts(rRefs:Array<Int>, rRcs:Array<Int>, rollbackLen:Int):Void {
 		var i = rollbackLen - 1;
 		while (i >= 0) {
 			var rRef = rRefs[i];
@@ -1560,12 +1560,13 @@ class VmSlabHeap {
 	}
 
 	/**
-	 * Two-phase iterative worklist decRef (ZERO host recursion, ZERO partial free,
-	 * ZERO per-call temporary array allocation).
-	 * Phase 1 validates every reachable live node and decrements refCounts
-	 * tentatively while recording rollback entries. On any error, all refCounts
-	 * are restored in reverse order and no objects are freed.
-	 * Phase 2 frees all nodes whose refCount reached 0.
+	 * Iterative worklist decRef with rollback on validation failure (no host recursion,
+	 * no partial free, zero per-call temporary array allocation on the non-reentrant path).
+	 * First validates every reachable live node and decrements refCounts tentatively while
+	 * recording rollback entries; on any error, all refCounts are restored in reverse order
+	 * and no objects are freed. Then frees all nodes whose refCount reached 0.
+	 * Nested reentrant calls (for example from onFreeBytes) use fresh local scratch arrays
+	 * so they cannot corrupt the active outer worklist or free list.
 	 */
 	public function decRef(rootRef:Int):Result<Int, SlabError> {
 		if (rootRef == NULL_HEAP_REF) {
@@ -1593,12 +1594,16 @@ class VmSlabHeap {
 			return Ok(0);
 		}
 
-		var wl = this.worklist;
+		var useLocal = this.decRefActive;
+		if (!useLocal) {
+			this.decRefActive = true;
+		}
+		var wl = useLocal ? [] : this.worklist;
 		var wlTop = 0;
-		var freeList = this.decFreeList;
+		var freeList = useLocal ? [] : this.decFreeList;
 		var freeTop = 0;
-		var rRefs = this.decRollbackRefs;
-		var rRcs = this.decRollbackRcs;
+		var rRefs = useLocal ? [] : this.decRollbackRefs;
+		var rRcs = useLocal ? [] : this.decRollbackRcs;
 		var rbTop = 0;
 
 		if (wlTop < wl.length) {
@@ -1608,7 +1613,7 @@ class VmSlabHeap {
 		}
 		wlTop = wlTop + 1;
 
-		// Phase 1: validate and tentatively decrement refCounts without freeing.
+		// Validate every reachable node and tentatively decrement refCounts without freeing.
 		var isRoot = true;
 		while (wlTop > 0) {
 			wlTop = wlTop - 1;
@@ -1620,7 +1625,10 @@ class VmSlabHeap {
 				switch (this.resolveLiveObject(curRef)) {
 					case Ok(o): o;
 					case Err(e):
-						this.rollbackDecRefCounts(rbTop);
+						this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
+						if (!useLocal) {
+							this.decRefActive = false;
+						}
 						return Err(e);
 				}
 			};
@@ -1629,7 +1637,10 @@ class VmSlabHeap {
 				continue;
 			}
 			if (rc == 0) {
-				this.rollbackDecRefCounts(rbTop);
+				this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
+				if (!useLocal) {
+					this.decRefActive = false;
+				}
 				return Err(makeError(
 					SLAB_DOUBLE_FREE,
 					"Slab object refCount is 0 during decRef",
@@ -1658,7 +1669,10 @@ class VmSlabHeap {
 			if ((flags & FLAG_HAS_CHILD_REFS) != 0) {
 				var childCount = this.readObjU16(obj.meta, obj.baseOffset, obj.buf, 6);
 				if ((childCount * 1.0) * 4.0 > obj.payloadLen * 1.0) {
-					this.rollbackDecRefCounts(rbTop);
+					this.rollbackDecRefCounts(rRefs, rRcs, rbTop);
+					if (!useLocal) {
+						this.decRefActive = false;
+					}
 					return Err(makeError(
 						SLAB_OOB_ACCESS,
 						"composite childCount exceeds object payloadLen",
@@ -1691,7 +1705,7 @@ class VmSlabHeap {
 			freeTop = freeTop + 1;
 		}
 
-		// Phase 2: all reachable nodes validated; free nodes whose rc reached 0.
+		// All reachable nodes are validated; now free nodes whose refCount reached 0.
 		var freedCount = 0;
 		var f = 0;
 		while (f < freeTop) {
@@ -1701,9 +1715,15 @@ class VmSlabHeap {
 					this.freeResolvedImmediate(fRef, fObj.meta, fObj.slotIdx, fObj.baseOffset, fObj.buf);
 					freedCount = freedCount + 1;
 				case Err(e):
+					if (!useLocal) {
+						this.decRefActive = false;
+					}
 					return Err(e);
 			}
 			f = f + 1;
+		}
+		if (!useLocal) {
+			this.decRefActive = false;
 		}
 		return Ok(freedCount);
 	}
@@ -1713,6 +1733,16 @@ class VmSlabHeap {
 	 * L3 Arena handles (`TAG_ARENA_HANDLE`) are strictly forbidden in L2 Slab slots.
 	 */
 	public function writeChildSlot(heapRef:Int, slotIdx:Int, tag:Int, lo:Int, hi:Int):Result<Bool, SlabError> {
+		if (tag < VmMemory.TAG_UNIT || tag > VmMemory.TAG_OPTION_SOME) {
+			return Err(makeError(
+				SLAB_INVALID_REF,
+				"invalid value tag for child slot write",
+				heapRef,
+				0.0,
+				this.mem.currentBytes(),
+				this.cfg.effectiveMaxBytes
+			));
+		}
 		if (tag == VmMemory.TAG_ARENA_HANDLE) {
 			return Err(makeError(
 				SLAB_INVALID_REF,
@@ -1725,7 +1755,29 @@ class VmSlabHeap {
 		}
 		return switch (this.resolveLiveObject(heapRef)) {
 			case Ok(obj):
-				if (slotIdx < 0 || obj.payloadLen < 4 || slotIdx > ((obj.payloadLen - 4) >> 2)) {
+				var flags = this.readObjByte(obj.meta, obj.baseOffset, obj.buf, 5);
+				if ((flags & FLAG_HAS_CHILD_REFS) == 0) {
+					return Err(makeError(
+						SLAB_INVALID_REF,
+						"writeChildSlot requires FLAG_HAS_CHILD_REFS on target object",
+						heapRef,
+						0.0,
+						this.mem.currentBytes(),
+						this.cfg.effectiveMaxBytes
+					));
+				}
+				var childCount = this.readObjU16(obj.meta, obj.baseOffset, obj.buf, 6);
+				if ((childCount * 1.0) * 4.0 > obj.payloadLen * 1.0) {
+					return Err(makeError(
+						SLAB_OOB_ACCESS,
+						"composite childCount exceeds object payloadLen",
+						heapRef,
+						(childCount * 1.0) * 4.0,
+						obj.payloadLen * 1.0,
+						this.cfg.effectiveMaxBytes
+					));
+				}
+				if (slotIdx < 0 || slotIdx >= childCount || obj.payloadLen < 4 || slotIdx > ((obj.payloadLen - 4) >> 2)) {
 					return Err(makeError(
 						SLAB_OOB_ACCESS,
 						"child slot write out of bounds",

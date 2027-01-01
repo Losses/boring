@@ -122,7 +122,7 @@ fi
 echo "static scan: OK (0 drop_local/move_local, exactly 1 isolate-local Float32List(1) across ${#DART_FILES[@]} files)"
 
 echo "=== [3/4] dart analyze + dart run execution ==="
-write_package_config "$TMPDIR/emit" "beep_wu48"
+write_package_config "$TMPDIR/emit" "beep_dart"
 mkdir -p "$TMPDIR/emit/bin"
 cat > "$TMPDIR/emit/bin/main.dart" << 'EOF'
 import 'dart:typed_data';
@@ -223,7 +223,7 @@ EOF
 "$DART_BIN" analyze --fatal-infos "$TMPDIR/emit/lib" "$TMPDIR/emit/bin" || "$DART_BIN" analyze "$TMPDIR/emit/lib" "$TMPDIR/emit/bin"
 "$DART_BIN" run --packages="$TMPDIR/emit/.dart_tool/package_config.json" "$TMPDIR/emit/bin/main.dart"
 
-write_package_config "$TMPDIR/emit-mixed" "beep_wu48_mixed"
+write_package_config "$TMPDIR/emit-mixed" "beep_dart_mixed"
 mkdir -p "$TMPDIR/emit-mixed/bin"
 cat > "$TMPDIR/emit-mixed/bin/main.dart" << 'EOF'
 import 'dart:typed_data';

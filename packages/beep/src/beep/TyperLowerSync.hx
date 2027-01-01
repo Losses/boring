@@ -1132,6 +1132,7 @@ class TyperLowerSync {
 		extraTables:Null<Array<IrDataTable>>
 	):IrModule {
 		var decls:Array<IrTypeDecl> = [];
+		var classDeclsByName = new HashMap<String, IrClassDecl>();
 		var topStatics:Array<IrField> = [];
 		var topStaticOrder = 0;
 		var declOrder = 0;
@@ -1245,11 +1246,15 @@ class TyperLowerSync {
 					addError(LSAsyncGraph, "graph '" + g.name + "' is not supported in sync lowering", g.span);
 				case DRecord(rec):
 					var ts = typedMod.typeSchemes.get(rec.name);
-					decls.push(IDClass(lowerRecordDecl(symMod.moduleName, modPack, rec, ts, typedMod, declOrder)));
+					var recCls = lowerRecordDecl(symMod.moduleName, modPack, rec, ts, typedMod, declOrder);
+					decls.push(IDClass(recCls));
+					classDeclsByName.set(recCls.name, recCls);
 					declOrder = declOrder + 1;
 				case DHostClass(hc):
 					var ts = typedMod.typeSchemes.get(hc.name);
-					decls.push(IDClass(lowerHostClassDecl(symMod.moduleName, modPack, hc, ts, typedMod, declOrder)));
+					var hcCls = lowerHostClassDecl(symMod.moduleName, modPack, hc, ts, typedMod, declOrder);
+					decls.push(IDClass(hcCls));
+					classDeclsByName.set(hcCls.name, hcCls);
 					declOrder = declOrder + 1;
 				case DEnum(en):
 					var ts = typedMod.typeSchemes.get(en.name);
@@ -1530,15 +1535,7 @@ class TyperLowerSync {
 						topStaticOrder = topStatics.length;
 					}
 				case DImpl(imp):
-					var isStructuralDerive = false;
-					var ai = 0;
-					while (ai < imp.attrs.length) {
-						if (imp.attrs[ai].name == "structuralDerive") {
-							isStructuralDerive = true;
-							break;
-						}
-						ai = ai + 1;
-					}
+					var isStructuralDerive = TyperTraits.hasStructuralDeriveAttr(imp.attrs);
 					if (!isStructuralDerive) {
 						var implDecl = lowerImplDecl(symMod.moduleName, modPack, imp, typedMod, declOrder);
 						var merged = false;
@@ -1547,41 +1544,34 @@ class TyperLowerSync {
 							case _: "";
 						};
 						if (implDecl.interfaces.length > 0 && implTargetName != "") {
-							var ci = 0;
-							while (ci < decls.length) {
-								switch (decls[ci]) {
-									case IDClass(targetCls) if (targetCls.name == implTargetName):
-										var ii = 0;
-										while (ii < implDecl.interfaces.length) {
-											targetCls.interfaces.push(implDecl.interfaces[ii]);
-											ii = ii + 1;
-										}
-										var fi = 0;
-										while (fi < implDecl.fields.length) {
-											var mf = implDecl.fields[fi];
-											var alreadyHas = false;
-											var efi = 0;
-											while (efi < targetCls.fields.length) {
-												if (targetCls.fields[efi].name == mf.name) {
-													alreadyHas = true;
-													break;
-												}
-												efi = efi + 1;
-											}
-											if (!alreadyHas) {
-												targetCls.fields.push(mf);
-											}
-											fi = fi + 1;
-										}
-										merged = true;
-									case _:
+							var targetCls:Null<IrClassDecl> = classDeclsByName.get(implTargetName);
+							if (targetCls != null) {
+								var existingFields = new HashMap<String, Bool>();
+								var efi = 0;
+								while (efi < targetCls.fields.length) {
+									existingFields.set(targetCls.fields[efi].name, true);
+									efi = efi + 1;
 								}
-								if (merged) break;
-								ci = ci + 1;
+								var ii = 0;
+								while (ii < implDecl.interfaces.length) {
+									targetCls.interfaces.push(implDecl.interfaces[ii]);
+									ii = ii + 1;
+								}
+								var fi = 0;
+								while (fi < implDecl.fields.length) {
+									var mf = implDecl.fields[fi];
+									if (!existingFields.exists(mf.name)) {
+										existingFields.set(mf.name, true);
+										targetCls.fields.push(mf);
+									}
+									fi = fi + 1;
+								}
+								merged = true;
 							}
 						}
 						if (!merged) {
 							decls.push(IDClass(implDecl));
+							classDeclsByName.set(implDecl.name, implDecl);
 							declOrder = declOrder + 1;
 						}
 					}
@@ -7948,59 +7938,12 @@ class TyperLowerSync {
 	}
 
 	function findStructuralDeriveInfo(modName:String, decls:Array<TopDecl>):Null<{ ifaceFq:String, errFq:Null<String> }> {
-		var di = 0;
-		while (di < decls.length) {
-			switch (decls[di]) {
-				case DImpl(imp):
-					var isStructDerive = false;
-					var ai = 0;
-					while (ai < imp.attrs.length) {
-						if (imp.attrs[ai].name == "structuralDerive") {
-							isStructDerive = true;
-							break;
-						}
-						ai = ai + 1;
-					}
-					if (isStructDerive && imp.iface != null) {
-						var ifaceName = switch (imp.iface) {
-							case TyNamed(p, _, _): p.length > 0 ? p[p.length - 1] : "";
-							case _: "";
-						};
-						if (ifaceName.length > 0 && TyperTraits.isCanonicalStructuralTrait(ifaceName)) {
-							var ifaceFq = fullTypeName(modName, ifaceName);
-							var errFq:Null<String> = null;
-							var ci = 0;
-							while (ci < decls.length && errFq == null) {
-								switch (decls[ci]) {
-									case DInterface(ifc) if (ifc.name == ifaceName):
-										var mi = 0;
-										while (mi < ifc.methods.length && errFq == null) {
-											var m = ifc.methods[mi];
-											if (m.name == "encodeJson" && m.retType != null) {
-												switch (m.retType) {
-													case TyNamed(rp, rArgs, _) if (rp.length > 0 && rp[rp.length - 1] == "Result" && rArgs.length == 2):
-														switch (rArgs[1]) {
-															case TyNamed(ep, _, _) if (ep.length > 0):
-																errFq = fullTypeName(modName, ep.join("."));
-															case _:
-														}
-													case _:
-												}
-											}
-											mi = mi + 1;
-										}
-									case _:
-								}
-								ci = ci + 1;
-							}
-							return { ifaceFq: ifaceFq, errFq: errFq };
-						}
-					}
-				case _:
-			}
-			di = di + 1;
-		}
-		return null;
+		var found = Typer.findStructuralDeriveDecl(decls);
+		if (found == null) return null;
+		return {
+			ifaceFq: fullTypeName(modName, found.ifaceName),
+			errFq: found.errTypeName != null ? fullTypeName(modName, found.errTypeName) : null
+		};
 	}
 
 	function builtinEnumHasMultiArgCtor(enumFull:String):Bool {

@@ -871,8 +871,12 @@ export const Fs = {
   isDirectory(path: string): boolean {
     try {
       return _getNodeFs().statSync(path).isDirectory();
-    } catch {
-      return false;
+    } catch (ex) {
+      const code = (ex && typeof ex === "object" && "code" in ex) ? String((ex as { code?: unknown }).code ?? "") : "";
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        return false;
+      }
+      throw ex;
     }
   },
   appendText(path: string, content: string): BoringResult<boolean, _FsErr> {
@@ -2139,8 +2143,12 @@ export class Test {
         fs.mkdirSync(dir, { recursive: true });
       }
       fs.appendFileSync(filePath, jsonLine);
-    } catch {
-      // Ignore if filesystem is unavailable in sandbox
+    } catch (ex) {
+      const code = (ex && typeof ex === "object" && "code" in ex) ? String((ex as { code?: unknown }).code ?? "") : "";
+      if (code === "EACCES" || code === "EROFS" || code === "ENOENT" || code === "ERR_MODULE_NOT_FOUND") {
+        return;
+      }
+      throw ex;
     }
   }
 }

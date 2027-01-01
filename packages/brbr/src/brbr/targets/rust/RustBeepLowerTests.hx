@@ -593,7 +593,7 @@ class RustBeepLowerTests {
 			}
 		}
 
-		var outDir = emitDir != null ? emitDir : "/tmp/wu46-rust-test";
+		var outDir = emitDir != null ? emitDir : "/tmp/beep-rust-test";
 		var prog = buildBeepProgram();
 		var view = new IrView(prog);
 		var ctx = new CompileContext(
@@ -602,7 +602,7 @@ class RustBeepLowerTests {
 				outDir: outDir,
 				sourceRoots: []
 			},
-			[{key: "crate-name", value: "beep_wu46_gate"}]
+			[{key: "crate-name", value: "beep_rust_gate"}]
 		);
 		var sink = new EmitSink();
 		RustCompiler.emitCrateViaTast(view, ctx, sink);

@@ -253,7 +253,7 @@ class LowerToBir {
 
 	static function lowerModule(st:LowerState, mod:TypedModule):IrModule {
 		var decls:Array<IrTypeDecl> = [];
-		var usedDeclOrders:Array<Int> = [];
+		var usedDeclOrders = new HashMap<Int, Bool>();
 		var nextOrder = 0;
 		st.curModName = mod.name;
 		st.curModImports = mod.imports;
@@ -369,15 +369,15 @@ class LowerToBir {
 		};
 	}
 
-	static function resolveUniqueOrder(rawOrder:Int, usedOrders:Array<Int>, fallback:Int):Int {
+	static function resolveUniqueOrder(rawOrder:Int, usedOrders:HashMap<Int, Bool>, fallback:Int):Int {
 		var order = rawOrder;
-		if (order < 0 || containsInt(usedOrders, order)) {
+		if (order < 0 || usedOrders.exists(order)) {
 			order = fallback;
-			while (containsInt(usedOrders, order)) {
+			while (usedOrders.exists(order)) {
 				order = order + 1;
 			}
 		}
-		usedOrders.push(order);
+		usedOrders.set(order, true);
 		return order;
 	}
 

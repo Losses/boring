@@ -336,7 +336,67 @@ typedef TypeCtx = {
  *  - Zero imports of beep.Vm / beep.BbcWriter / beep.VmExec
  */
 class Typer {
-	static inline var MAX_BOUND_DEPTH:Int = 32;
+	static inline var MAX_BOUND_DEPTH:Int = 256;
+
+	public static function hasStructuralDeriveImpl(impls:Array<ImplEntry>, ifaceModule:String, ifaceName:String):Bool {
+		var i = 0;
+		while (i < impls.length) {
+			var imp = impls[i];
+			if (imp.isStructuralDerive
+				&& imp.ifaceModule == ifaceModule
+				&& imp.ifaceName == ifaceName) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	public static function findStructuralDeriveDecl(decls:Array<TopDecl>):Null<{ ifaceName:String, errTypeName:Null<String> }> {
+		var di = 0;
+		while (di < decls.length) {
+			switch (decls[di]) {
+				case DImpl(imp):
+					if (TyperTraits.hasStructuralDeriveAttr(imp.attrs) && imp.iface != null) {
+						var ifaceName = switch (imp.iface) {
+							case TyNamed(p, _, _): p.length > 0 ? p[p.length - 1] : "";
+							case _: "";
+						};
+						if (ifaceName.length > 0 && TyperTraits.isCanonicalStructuralTrait(ifaceName)) {
+							var errTypeName:Null<String> = null;
+							var ci = 0;
+							while (ci < decls.length && errTypeName == null) {
+								switch (decls[ci]) {
+									case DInterface(ifc) if (ifc.name == ifaceName):
+										var mi = 0;
+										while (mi < ifc.methods.length && errTypeName == null) {
+											var m = ifc.methods[mi];
+											if (m.name == "encodeJson" && m.retType != null) {
+												switch (m.retType) {
+													case TyNamed(rp, rArgs, _) if (rp.length > 0 && rp[rp.length - 1] == "Result" && rArgs.length == 2):
+														switch (rArgs[1]) {
+															case TyNamed(ep, _, _) if (ep.length > 0):
+																errTypeName = ep.join(".");
+															case _:
+														}
+													case _:
+												}
+											}
+											mi = mi + 1;
+										}
+									case _:
+								}
+								ci = ci + 1;
+							}
+							return { ifaceName: ifaceName, errTypeName: errTypeName };
+						}
+					}
+				case _:
+			}
+			di = di + 1;
+		}
+		return null;
+	}
 
 	public static function errorKindName(kind:BeepTypeErrorKind):String {
 		return switch (kind) {
@@ -2739,19 +2799,7 @@ class Typer {
 				}
 			case BTRecord(fields):
 				if (TyperTraits.isCanonicalStructuralTrait(bound.ifaceName)) {
-					var hasDerive = false;
-					var dIdx = 0;
-					while (dIdx < impls.length) {
-						var imp = impls[dIdx];
-						if (imp.isStructuralDerive
-							&& imp.ifaceModule == bound.moduleName
-							&& imp.ifaceName == bound.ifaceName) {
-							hasDerive = true;
-							break;
-						}
-						dIdx = dIdx + 1;
-					}
-					if (hasDerive) {
+					if (hasStructuralDeriveImpl(impls, bound.moduleName, bound.ifaceName)) {
 						return TyperTraits.recordSatisfiesStructuralTrait(
 							fields,
 							null,
@@ -6772,7 +6820,7 @@ class Typer {
 			i = i + 1;
 		}
 
-		// Phase 2a: register raw DTypeAlias targets across all modules without recursive expansion.
+		// Register raw DTypeAlias targets across all modules without recursive expansion.
 		ctx.deferAliasExpansion = true;
 		var aModIdx = 0;
 		while (aModIdx < symbols.moduleOrder.length) {
@@ -6814,7 +6862,7 @@ class Typer {
 			aModIdx = aModIdx + 1;
 		}
 
-		// Phase 2b: validate all registered type aliases (including unreferenced ones) for cycles.
+		// Validate all registered type aliases (including unreferenced ones) for cycles.
 		ctx.deferAliasExpansion = false;
 		var vModIdx = 0;
 		while (vModIdx < symbols.moduleOrder.length) {
