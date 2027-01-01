@@ -821,7 +821,22 @@ class RustPrinterExpr {
 						case EIdent(sn) if (ctx.lazyLockStatics.exists(sn)): true;
 						case _: false;
 					};
-					var needsCloneField = isKnownNonCopyTypeCtx(ctx, expr.ty) || (isLazyStaticRecv && expr.ty == null) || (isLazyStaticRecv && switch (expr.ty) {
+					var effFieldTy:Null<TType<RustTyExt>> = expr.ty;
+					var recvSName = structNameOfType(effRecv.ty);
+					if (recvSName != null) {
+						var resolvedSName = recvSName == "Self" ? ctx.currentStructName : recvSName;
+						var sep = resolvedSName.lastIndexOf("::");
+						var shortSName = sep >= 0 ? resolvedSName.substr(sep + 2) : resolvedSName;
+						var dotSep = shortSName.lastIndexOf(".");
+						if (dotSep >= 0) shortSName = shortSName.substr(dotSep + 1);
+						if (ctx.structFieldTypes.exists(shortSName)) {
+							var fm = ctx.structFieldTypes.get(shortSName);
+							if (fm != null && fm.exists(name)) {
+								effFieldTy = fm.get(name);
+							}
+						}
+					}
+					var needsCloneField = isKnownNonCopyTypeCtx(ctx, effFieldTy) || (isLazyStaticRecv && effFieldTy == null) || (isLazyStaticRecv && switch (effFieldTy) {
 						case TTyScalar(TSInt32 | TSInt64 | TSBool) | TTyFloat(_, _): false;
 						case _: true;
 					});

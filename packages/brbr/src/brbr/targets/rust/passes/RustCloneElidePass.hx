@@ -1257,10 +1257,22 @@ class RustCloneElidePass {
 		var enumDefs = new Map<String, TEnumDecl<RustTyExt>>();
 		var enumDerives = new Map<String, Array<String>>();
 		var fieldTypes = new Map<String, TType<RustTyExt>>();
+		var shortFieldCounts = new Map<String, Int>();
+		var shortFieldTypes = new Map<String, TType<RustTyExt>>();
+		var seenStructKeys = new Map<String, Bool>();
 
 		for (file in prog.files) {
 			for (decl in file.decls) {
-				collectCopyInfo(decl, file.moduleName, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, null);
+				collectCopyInfo(decl, file.moduleName, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, shortFieldCounts, shortFieldTypes, seenStructKeys, null);
+			}
+		}
+		for (sk in shortFieldTypes.keys()) {
+			var dot = sk.indexOf(".");
+			if (dot > 0) {
+				var sname = sk.substr(0, dot);
+				if (shortFieldCounts.get(sname) == 1) {
+					fieldTypes.set("#" + sk, shortFieldTypes.get(sk));
+				}
 			}
 		}
 
@@ -1361,6 +1373,9 @@ class RustCloneElidePass {
 		enumDefs:Map<String, TEnumDecl<RustTyExt>>,
 		enumDerives:Map<String, Array<String>>,
 		fieldTypes:Map<String, TType<RustTyExt>>,
+		shortFieldCounts:Map<String, Int>,
+		shortFieldTypes:Map<String, TType<RustTyExt>>,
+		seenStructKeys:Map<String, Bool>,
 		activeDerives:Null<Array<String>>
 	):Void {
 		switch (decl) {
@@ -1368,12 +1383,20 @@ class RustCloneElidePass {
 				var key = copyTypeKey(sdecl.fullName, modName, sdecl.name);
 				var prev = structCounts.exists(key) ? structCounts.get(key) : 0;
 				structCounts.set(key, (prev == null ? 0 : prev) + 1);
+				if (!seenStructKeys.exists(key)) {
+					seenStructKeys.set(key, true);
+					var sprev = shortFieldCounts.exists(sdecl.name) ? shortFieldCounts.get(sdecl.name) : 0;
+					shortFieldCounts.set(sdecl.name, (sprev == null ? 0 : sprev) + 1);
+				}
 				structDefs.set(key, sdecl);
 				if (activeDerives != null) structDerives.set(key, activeDerives);
 				for (f in sdecl.fields) {
 					if (!f.isStatic) {
+						var sn = RustImports.toSnakeCase(f.name);
 						fieldTypes.set(key + "." + f.name, f.ty);
-						fieldTypes.set(key + "." + RustImports.toSnakeCase(f.name), f.ty);
+						fieldTypes.set(key + "." + sn, f.ty);
+						shortFieldTypes.set(sdecl.name + "." + f.name, f.ty);
+						shortFieldTypes.set(sdecl.name + "." + sn, f.ty);
 					}
 				}
 			case DEnum(edecl):
@@ -1388,7 +1411,7 @@ class RustCloneElidePass {
 					case RADerive(traits): nextDer = traits;
 					case _:
 				}
-				collectCopyInfo(inner, modName, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, nextDer);
+				collectCopyInfo(inner, modName, structCounts, enumCounts, dropTypes, rcTypes, lazyLockNames, structDefs, structDerives, enumDefs, enumDerives, fieldTypes, shortFieldCounts, shortFieldTypes, seenStructKeys, nextDer);
 			case DExt(RDStaticLazyLock(name, _, _, _, _)):
 				lazyLockNames.set(name, true);
 			case DExt(RDTraitImpl(traitName, typeName, _, _)):
@@ -1400,10 +1423,18 @@ class RustCloneElidePass {
 				var key = copyTypeKey(sdecl.fullName, modName, sdecl.name);
 				rcTypes.set(key, true);
 				rcTypes.set(sdecl.name, true);
+				if (!seenStructKeys.exists(key)) {
+					seenStructKeys.set(key, true);
+					var sprev = shortFieldCounts.exists(sdecl.name) ? shortFieldCounts.get(sdecl.name) : 0;
+					shortFieldCounts.set(sdecl.name, (sprev == null ? 0 : sprev) + 1);
+				}
 				for (f in sdecl.fields) {
 					if (!f.isStatic) {
+						var sn = RustImports.toSnakeCase(f.name);
 						fieldTypes.set(key + "." + f.name, f.ty);
-						fieldTypes.set(key + "." + RustImports.toSnakeCase(f.name), f.ty);
+						fieldTypes.set(key + "." + sn, f.ty);
+						shortFieldTypes.set(sdecl.name + "." + f.name, f.ty);
+						shortFieldTypes.set(sdecl.name + "." + sn, f.ty);
 					}
 				}
 			case _:
@@ -1662,11 +1693,17 @@ class RustCloneElidePass {
 					span
 				);
 			case SForIter(item, iter, body, span):
+				var newIter = applyCopyExpr(iter, copySet, fieldTypes, localTypes, refNames, false);
 				var bRefs = copyMap(refNames);
 				var bTypes = copyMap(localTypes);
 				bRefs.set(item, true);
-				bTypes.remove(item);
-				SForIter(item, applyCopyExpr(iter, copySet, fieldTypes, localTypes, refNames, false), applyCopyStmts(body, copySet, fieldTypes, bTypes, bRefs), span);
+				var iterElemTy = iterElemTyOfExpr(newIter, fieldTypes, localTypes);
+				if (iterElemTy != null) {
+					bTypes.set(item, iterElemTy);
+				} else {
+					bTypes.remove(item);
+				}
+				SForIter(item, newIter, applyCopyStmts(body, copySet, fieldTypes, bTypes, bRefs), span);
 			case SForRange(item, startE, endE, inclusive, body, span):
 				var bRefs = copyMap(refNames);
 				var bTypes = copyMap(localTypes);
@@ -1742,6 +1779,24 @@ class RustCloneElidePass {
 			case TTyArray(elem, _): elem;
 			case TTyExt(RTSlice(_, elem)): elem;
 			case TTyExt(RTRef(_, _, inner)): elemTyOfTy(inner);
+			case TTyNamed(_, "Vec" | "std::vec::Vec", [elem]): elem;
+			case _: null;
+		};
+	}
+
+	static function iterElemTyOfExpr(
+		iter:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		fieldTypes:Map<String, TType<RustTyExt>>,
+		localTypes:Map<String, TType<RustTyExt>>
+	):Null<TType<RustTyExt>> {
+		var t = resolveExprTy(iter, fieldTypes, localTypes);
+		var el = elemTyOfTy(t);
+		if (el != null) return el;
+		return switch (iter.kind) {
+			case ECall(TCTMethod(recv, m), []) if (m == "iter" || m == "into_iter" || m == "iter_mut"):
+				elemTyOfTy(resolveExprTy(recv, fieldTypes, localTypes));
+			case EExt(RERef(_, inner)):
+				iterElemTyOfExpr(inner, fieldTypes, localTypes);
 			case _: null;
 		};
 	}
@@ -1749,8 +1804,22 @@ class RustCloneElidePass {
 	static function lookupFieldTy(fieldTypes:Map<String, TType<RustTyExt>>, structName:String, fname:String):Null<TType<RustTyExt>> {
 		var k1 = structName + "." + fname;
 		if (fieldTypes.exists(k1)) return fieldTypes.get(k1);
-		var k2 = structName + "." + RustImports.toSnakeCase(fname);
+		var sn = RustImports.toSnakeCase(fname);
+		var k2 = structName + "." + sn;
 		if (fieldTypes.exists(k2)) return fieldTypes.get(k2);
+		var norm = structName.indexOf("::") >= 0 ? structName.split("::").join(".") : structName;
+		if (norm != structName) {
+			var n1 = norm + "." + fname;
+			if (fieldTypes.exists(n1)) return fieldTypes.get(n1);
+			var n2 = norm + "." + sn;
+			if (fieldTypes.exists(n2)) return fieldTypes.get(n2);
+		}
+		var dot = norm.lastIndexOf(".");
+		var shortName = dot >= 0 ? norm.substr(dot + 1) : norm;
+		var s1 = "#" + shortName + "." + fname;
+		if (fieldTypes.exists(s1)) return fieldTypes.get(s1);
+		var s2 = "#" + shortName + "." + sn;
+		if (fieldTypes.exists(s2)) return fieldTypes.get(s2);
 		return null;
 	}
 

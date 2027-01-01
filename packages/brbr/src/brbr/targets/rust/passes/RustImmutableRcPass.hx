@@ -150,6 +150,19 @@ class RustImmutableRcPass {
 			wrappedSet.set(name, info);
 		}
 
+		// Do not wrap immutable structs whose fields are all Copy or O(1) refcounted
+		// handles (Rc/Arc/already-wrapped Rc structs) with at most 2 non-Copy fields:
+		// wrapping them adds a heap allocation per construction to save 1-2 refcount bumps.
+		var kept:Array<RcCandidateInfo> = [];
+		for (info in candidates) {
+			if (!structHasDirectAllocField(info.sdecl) && isFlatCheapRefWrapper(info.sdecl, allStructs, wrappedSet, unitEnumNames)) {
+				wrappedSet.remove(info.sdecl.name);
+			} else {
+				kept.push(info);
+			}
+		}
+		candidates = kept;
+
 		lastWrappedCount = candidates.length;
 		lastWrappedNames = [];
 		for (c in candidates) {
@@ -360,6 +373,54 @@ class RustImmutableRcPass {
 			}
 		}
 		return false;
+	}
+
+	function isFlatCheapRefWrapper(
+		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		wrappedSet:Map<String, RcCandidateInfo>,
+		unitEnumNames:Map<String, Bool>
+	):Bool {
+		var nonCopyCount = 0;
+		for (f in sdecl.fields) {
+			if (isKnownCopyType(f.ty, unitEnumNames)) continue;
+			if (!isHeapType(f.ty, allStructs, new Map())) {
+				// Still check it isn't an unknown external non-Copy type
+				var isKnownFlat = switch (f.ty) {
+					case TTyNamed(_, nm, []): allStructs.exists(nm) || unitEnumNames.exists(nm);
+					case TTyNullable(TTyNamed(_, nm, [])): allStructs.exists(nm) || unitEnumNames.exists(nm);
+					case _: false;
+				};
+				if (isKnownFlat) continue;
+			}
+			if (isO1RefCountType(f.ty, wrappedSet, unitEnumNames)) {
+				nonCopyCount = nonCopyCount + 1;
+				if (nonCopyCount > 2) return false;
+			} else {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	function isO1RefCountType(
+		ty:Null<TType<RustTyExt>>,
+		wrappedSet:Map<String, RcCandidateInfo>,
+		unitEnumNames:Map<String, Bool>
+	):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, true): true;
+			case TTyNullable(inner):
+				isKnownCopyType(inner, unitEnumNames) || isO1RefCountType(inner, wrappedSet, unitEnumNames);
+			case TTyNamed(_, name, _):
+				name == "Rc"
+				|| name == "std::rc::Rc"
+				|| name == "Arc"
+				|| name == "std::sync::Arc"
+				|| wrappedSet.exists(name);
+			case _: false;
+		};
 	}
 
 	function isCheapUnboxedVecElem(
