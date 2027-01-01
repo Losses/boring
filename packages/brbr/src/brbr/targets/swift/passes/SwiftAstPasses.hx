@@ -506,8 +506,8 @@ class SwiftAstPasses {
 	static function isTernaryWithNullBranch(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
 		return switch (expr.kind) {
 			case ECond(_, t, e):
-				var tNull = switch (t.kind) { case ELit(TLNull): true; case _: false; };
-				var eNull = switch (e.kind) { case ELit(TLNull): true; case _: false; };
+				var tNull = switch (t.kind) { case ELit(TLNull): true; case _: isTernaryWithNullBranch(t); };
+				var eNull = switch (e.kind) { case ELit(TLNull): true; case _: isTernaryWithNullBranch(e); };
 				tNull || eNull;
 			case _: false;
 		};
@@ -1370,7 +1370,20 @@ class SwiftAstPasses {
 						out.push(a);
 					case _:
 						markMutatedTarget(a, scope);
-						out.push(CoreAst.mkExpr(EExt(SEInOut(a)), a.ty, a.span));
+						var innerTy:Null<TType<SwiftTyExt>> = switch (a.kind) {
+							case EExt(SEForceUnwrap(_)): null;
+							case EIdent(nm):
+								var declared = lookupNullableInner(nm);
+								declared != null ? declared : (switch (a.ty) { case TTyNullable(t): t; case _: null; });
+							case _:
+								switch (a.ty) { case TTyNullable(t): t; case _: null; };
+						};
+						var inner = if (innerTy != null) {
+							CoreAst.mkExpr(EExt(SEForceUnwrap(a)), innerTy, a.span);
+						} else {
+							a;
+						};
+						out.push(CoreAst.mkExpr(EExt(SEInOut(inner)), inner.ty, a.span));
 				}
 			} else {
 				out.push(a);
@@ -1412,6 +1425,10 @@ class SwiftAstPasses {
 							var defs = [for (p in m.params) p.defaultExpr];
 							floatMethodParams.push({cls: cls.name, method: m.name, isStatic: false, params: pts, defaults: defs});
 						}
+					case DFunc(fn):
+						var fpts = [for (p in fn.params) p.ty];
+						var fdefs = [for (p in fn.params) p.defaultExpr];
+						floatMethodParams.push({cls: "", method: fn.name, isStatic: true, params: fpts, defaults: fdefs});
 					case _:
 				}
 			}
@@ -1795,6 +1812,13 @@ class SwiftAstPasses {
 		return name;
 	}
 
+	public static var activeTestImportModule:String = "";
+
+	static function stripTestImportPrefix(tyStr:String):String {
+		if (activeTestImportModule.length == 0) return tyStr;
+		return StringTools.replace(tyStr, activeTestImportModule + ".", "");
+	}
+
 	static function findBestRealClassForFields(
 		fieldNames:Array<String>,
 		requireNullableExtras:Bool = true,
@@ -1818,9 +1842,22 @@ class SwiftAstPasses {
 					break;
 				}
 				if (fieldTypes != null && ii < fieldTypes.length && ej < entry.types.length) {
-					var inTy = brbr.targets.swift.ast.SwiftPrinterType.printType(fieldTypes[ii]);
-					var enTy = brbr.targets.swift.ast.SwiftPrinterType.printType(entry.types[ej]);
-					if (inTy == enTy) typeMatches++;
+					var inTy = stripTestImportPrefix(brbr.targets.swift.ast.SwiftPrinterType.printType(fieldTypes[ii]));
+					var enTy = stripTestImportPrefix(brbr.targets.swift.ast.SwiftPrinterType.printType(entry.types[ej]));
+					if (inTy == enTy) {
+						typeMatches++;
+					} else if (
+						enTy != inTy + "?"
+						&& inTy != enTy + "?"
+						&& !(StringTools.startsWith(inTy, "[") && StringTools.endsWith(inTy, "?]") && enTy == inTy.substr(0, inTy.length - 2) + "]")
+						&& inTy != "Any" && inTy != "Any?" && enTy != "Any" && enTy != "Any?"
+						&& inTy != "[Any]" && enTy != "[Any]"
+						&& !StringTools.startsWith(inTy, "AnonStruct_") && !StringTools.startsWith(enTy, "AnonStruct_")
+						&& !StringTools.startsWith(inTy, "[AnonStruct_") && !StringTools.startsWith(enTy, "[AnonStruct_")
+					) {
+						allMatch = false;
+						break;
+					}
 				}
 			}
 			if (!allMatch) continue;
@@ -2429,6 +2466,24 @@ class SwiftAstPasses {
 	):TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
 		return switch (expr.kind) {
 			case ERecordLit(recName, fields) if (recName != null && StringTools.startsWith((recName.lastIndexOf(".") >= 0 ? recName.substr(recName.lastIndexOf(".") + 1) : recName), "AnonStruct_") && recName != targetName):
+				if (targetName == "EnumRecord") {
+					var pairTy:TType<SwiftTyExt> = TTyArray(TTyNamed("", "Any", []), false);
+					var entries = [for (f in fields) CoreAst.mkExpr(
+						EArrayLit([
+							CoreAst.mkExpr(ELit(TLString(f.name)), TTyScalar(TSString), expr.span),
+							f.value
+						]),
+						pairTy,
+						expr.span
+					)];
+					return CoreAst.mkExpr(
+						ECall(TCTStaticMethod("EnumRecord", "fromEntries"), [
+							CoreAst.mkExpr(EArrayLit(entries), TTyArray(pairTy, false), expr.span)
+						]),
+						TTyNamed(targetName, targetName, []),
+						expr.span
+					);
+				}
 				var order = lookupStructFieldOrder(targetName);
 				if (order != null && fieldsMatchSet(order, fields)) {
 					var reordered = reorderRecordFields(targetName, fields);
@@ -2478,9 +2533,22 @@ class SwiftAstPasses {
 							var dTy = lookupStructFieldType(targetName, fn);
 							if (matchField != null) {
 								var rval = matchField.value;
+								var alreadyNarrowed = switch (rval.kind) {
+									case EIdent(nm): isNarrowed(nm);
+									case _: false;
+								};
 								if (dTy != null) {
 									var nestedTarget = extractNamedType(dTy);
 									if (nestedTarget != null) rval = retargetRecordLit(rval, nestedTarget);
+								}
+								if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
+									var isNullLit = switch (rval.kind) {
+										case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
+										case _: false;
+									};
+									if (!isNullLit && !isTernaryWithNullBranch(rval)) {
+										rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
+									}
 								}
 								filled.push({name: fn, value: rval});
 							} else if (dTy != null && isNullableTy(dTy)) {
@@ -2499,6 +2567,39 @@ class SwiftAstPasses {
 				} else {
 					expr;
 				}
+			case ERecordLit(recName, fields) if (recName != null && (recName == targetName || (recName.lastIndexOf(".") >= 0 ? recName.substr(recName.lastIndexOf(".") + 1) : recName) == targetName)):
+				var didUnwrap = false;
+				var unwrapped = new Array<{name:String, value:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
+				for (rf in fields) {
+					var rval = rf.value;
+					var alreadyNarrowed = switch (rval.kind) {
+						case EIdent(nm): isNarrowed(nm);
+						case _: false;
+					};
+					var dTy = lookupStructFieldType(targetName, rf.name);
+					if (dTy != null) {
+						var nestedTarget = extractNamedType(dTy);
+						if (nestedTarget != null) {
+							var nr = retargetRecordLit(rval, nestedTarget);
+							if (nr != rval) {
+								rval = nr;
+								didUnwrap = true;
+							}
+						}
+					}
+					if (!alreadyNarrowed && dTy != null && !isNullableTy(dTy) && (isNullableTy(rval.ty) || isSwiftOptionalExpr(rval))) {
+						var isNullLit = switch (rval.kind) {
+							case ELit(TLNull) | EExt(SEForceUnwrap(_)): true;
+							case _: false;
+						};
+						if (!isNullLit && !isTernaryWithNullBranch(rval)) {
+							rval = CoreAst.mkExpr(EExt(SEForceUnwrap(rval)), dTy, rval.span);
+							didUnwrap = true;
+						}
+					}
+					unwrapped.push({name: rf.name, value: rval});
+				}
+				didUnwrap ? CoreAst.mkExpr(ERecordLit(recName, unwrapped), expr.ty, expr.span) : expr;
 			case _: expr;
 		};
 	}
@@ -2655,6 +2756,23 @@ class SwiftAstPasses {
 	static function promoteMutatedRecordsToClasses(
 		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>
 	):Void {
+		var aliasTargets = new haxe.ds.StringMap<String>();
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				var innerDecl = switch (decl) {
+					case DExt(SDAccessControl(_, d)): d;
+					case d: d;
+				};
+				switch (innerDecl) {
+					case DTypeAlias(aliasName, _, _, targetTy, _):
+						var tgt = extractNamedType(targetTy);
+						if (tgt != null && tgt != aliasName) {
+							aliasTargets.set(aliasName, tgt);
+						}
+					case _:
+				}
+			}
+		}
 		var mutatedTypes = new Array<String>();
 		for (file in prog.files) {
 			for (decl in file.decls) {
@@ -2662,6 +2780,21 @@ class SwiftAstPasses {
 			}
 		}
 		if (mutatedTypes.length == 0) return;
+		var expanded = mutatedTypes.copy();
+		var mi = 0;
+		while (mi < expanded.length) {
+			var cur = expanded[mi];
+			var steps = 0;
+			while (aliasTargets.exists(cur) && steps < 16) {
+				var next = aliasTargets.get(cur);
+				if (next == null) break;
+				if (expanded.indexOf(next) < 0) expanded.push(next);
+				cur = next;
+				steps++;
+			}
+			mi++;
+		}
+		mutatedTypes = expanded;
 		for (file in prog.files) {
 			for (decl in file.decls) {
 				switch (decl) {
@@ -3984,6 +4117,7 @@ class SwiftAstPasses {
 				}
 			}
 		}
+		var neededTypes = new Map<String, Bool>();
 		for (file in prog.files) {
 			if (file.isTest) continue;
 			for (decl in file.decls) {
@@ -3994,11 +4128,67 @@ class SwiftAstPasses {
 						for (f in cls.fields) {
 							if (f.visibility == TVInternal && (refs.exists(shortName + "." + f.name) || refs.exists(cls.name + "." + f.name))) {
 								f.visibility = TVPublic;
+								collectReferencedNamedTypes(f.ty, neededTypes);
 							}
 						}
 					case _:
 				}
 			}
+		}
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (file in prog.files) {
+				if (file.isTest) continue;
+				for (decl in file.decls) {
+					switch (decl) {
+						case DClass(cls) if (cls.visibility == TVInternal):
+							var dot = cls.name.lastIndexOf(".");
+							var shortName = dot >= 0 ? cls.name.substr(dot + 1) : cls.name;
+							if (neededTypes.exists(cls.name) || neededTypes.exists(shortName)) {
+								cls.visibility = TVPublic;
+								changed = true;
+								for (f in cls.fields) {
+									if (f.visibility == TVPublic) collectReferencedNamedTypes(f.ty, neededTypes);
+								}
+							}
+						case DEnum(en) if (en.visibility == TVInternal):
+							var dot = en.name.lastIndexOf(".");
+							var shortName = dot >= 0 ? en.name.substr(dot + 1) : en.name;
+							if (neededTypes.exists(en.name) || neededTypes.exists(shortName)) {
+								en.visibility = TVPublic;
+								changed = true;
+								for (v in en.variants) {
+									for (p in v.fields) collectReferencedNamedTypes(p.ty, neededTypes);
+								}
+							}
+						case _:
+					}
+				}
+			}
+		}
+	}
+
+	static function collectReferencedNamedTypes(ty:TType<SwiftTyExt>, out:Map<String, Bool>):Void {
+		if (ty == null) return;
+		switch (ty) {
+			case TTyNamed(fullName, localName, typeArgs):
+				if (fullName != null && fullName.length > 0) out.set(fullName, true);
+				if (localName != null && localName.length > 0) out.set(localName, true);
+				for (a in typeArgs) collectReferencedNamedTypes(a, out);
+			case TTyNullable(inner):
+				collectReferencedNamedTypes(inner, out);
+			case TTyArray(elem, _):
+				collectReferencedNamedTypes(elem, out);
+			case TTyTuple(elems):
+				for (e in elems) collectReferencedNamedTypes(e, out);
+			case TTyFn(params, ret):
+				for (p in params) collectReferencedNamedTypes(p.ty, out);
+				collectReferencedNamedTypes(ret, out);
+			case TTyResult(ok, err):
+				collectReferencedNamedTypes(ok, out);
+				collectReferencedNamedTypes(err, out);
+			case _:
 		}
 	}
 
@@ -6120,15 +6310,11 @@ class SwiftAstPasses {
 						var initIsNullable = isSwiftOptionalExpr(outInit);
 						var initIsOptChain = switch (outInit.kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
 						var initIsNullLit = switch (outInit.kind) { case ELit(TLNull): true; case _: false; };
-						var initIsTernaryNull = switch (outInit.kind) {
-							case ECond(_, t, e):
-								(switch (t.kind) { case ELit(TLNull): true; case _: false; })
-								|| (switch (e.kind) { case ELit(TLNull): true; case _: false; });
-							case _: false;
-						};
+						var initIsTernaryNull = isTernaryWithNullBranch(outInit);
 						var initIsForceUnwrap = switch (outInit.kind) { case EExt(SEForceUnwrap(_)): true; case _: false; };
 						if (initIsNullLit || initIsTernaryNull) {
 							outTy = CoreAst.nullableType(outTy);
+							narrowedNames.remove(name);
 						} else if ((initIsNullable || initIsOptChain) && !initIsForceUnwrap && !initIsNonOptHelper && !initIsNarrowedIdent && !initIsNarrowedFieldAccess) {
 							outInit = CoreAst.mkExpr(EExt(SEForceUnwrap(outInit)), outTy, outInit.span);
 						}
@@ -6856,6 +7042,33 @@ class SwiftAstPasses {
 						if (isSwiftOptionalExpr(outArgs[0])) outArgs[0] = ensureUnwrapped(outArgs[0]);
 						if (isSwiftOptionalExpr(outArgs[1])) outArgs[1] = ensureUnwrapped(outArgs[1]);
 						ECall(outTarget, outArgs);
+					case TCTFreeFunc(fName, _):
+						outArgs = coerceFloatCallArgs("", fName, true, outArgs);
+						ECall(outTarget, outArgs);
+					case TCTClosure(callee):
+						var effCallee = callee;
+						switch (callee.kind) {
+							case EIdent(nm) if (isNarrowed(nm)):
+								var unwrappedCalleeTy = switch (callee.ty) {
+									case TTyNullable(inner): inner;
+									case _: lookupNullableInner(nm);
+								};
+								if (unwrappedCalleeTy != null) {
+									effCallee = CoreAst.mkExpr(callee.kind, unwrappedCalleeTy, callee.span);
+									outTarget = TCTClosure(effCallee);
+								}
+							case _:
+						}
+						switch (effCallee.ty) {
+							case TTyFn(paramTys, _) if (paramTys.length >= outArgs.length):
+								for (ai in 0...outArgs.length) {
+									if (extractNamedType(paramTys[ai].ty) == "EnumRecord") {
+										outArgs[ai] = retargetRecordLit(outArgs[ai], "EnumRecord");
+									}
+								}
+							case _:
+						}
+						ECall(outTarget, outArgs);
 					case TCTStaticMethod("Test", "equals") if (outArgs.length >= 2):
 						var a0Opt = switch (outArgs[0].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
 						var a1Opt = switch (outArgs[1].kind) { case EExt(SEOptionalChain(_, _)): true; case _: false; };
@@ -7179,8 +7392,12 @@ class SwiftAstPasses {
 					outThen = widenIntExprToFloat(outThen, elseFloat);
 				}
 				if (!isNullableTy(expr.ty)) {
-					if (isSwiftOptionalExpr(outThen)) outThen = ensureUnwrapped(outThen);
-					if (isSwiftOptionalExpr(outElse)) outElse = ensureUnwrapped(outElse);
+					var thenNullLike = (switch (outThen.kind) { case ELit(TLNull): true; case _: false; }) || isTernaryWithNullBranch(outThen);
+					var elseNullLike = (switch (outElse.kind) { case ELit(TLNull): true; case _: false; }) || isTernaryWithNullBranch(outElse);
+					if (!thenNullLike && !elseNullLike) {
+						if (isSwiftOptionalExpr(outThen)) outThen = ensureUnwrapped(outThen);
+						if (isSwiftOptionalExpr(outElse)) outElse = ensureUnwrapped(outElse);
+					}
 				} else {
 					var thenIsMapGet = switch (outThen.kind) {
 						case ECall(TCTMethod(_, "get"), _): true;
@@ -7483,6 +7700,7 @@ class SwiftAstPasses {
 				| "setDouble"
 				| "blit"
 				| "remove"
+				| "removeValue"
 				| "removeAll"
 				| "removeFirst"
 				| "removeLast"

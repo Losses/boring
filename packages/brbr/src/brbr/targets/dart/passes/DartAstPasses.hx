@@ -125,17 +125,41 @@ class DartAstPasses {
 		};
 	}
 
-	static function findBestRealClassForFields(fieldNames:Array<String>, requireNullableExtras:Bool = false):Null<String> {
+	static function areAnonFieldTypesCompatible(srcTy:Null<TType<DartTyExt>>, dstTy:Null<TType<DartTyExt>>):Bool {
+		if (srcTy == null || dstTy == null) return true;
+		var s = brbr.targets.dart.ast.DartPrinterType.printType(srcTy);
+		var d = brbr.targets.dart.ast.DartPrinterType.printType(dstTy);
+		if (s == d) return true;
+		var sDot = s.lastIndexOf(".");
+		var dDot = d.lastIndexOf(".");
+		var sShort = sDot >= 0 ? s.substr(sDot + 1) : s;
+		var dShort = dDot >= 0 ? d.substr(dDot + 1) : d;
+		if (sShort == dShort) return true;
+		if (d == "Object?" || d == "dynamic") return true;
+		if (s == "Null" && StringTools.endsWith(d, "?")) return true;
+		if (StringTools.endsWith(d, "?") && (d.substr(0, d.length - 1) == s || dShort.substr(0, dShort.length - 1) == sShort)) return true;
+		return false;
+	}
+
+	static function findBestRealClassForFields(fieldNames:Array<String>, requireNullableExtras:Bool = false, ?fieldTypes:Array<Null<TType<DartTyExt>>>):Null<String> {
 		var bestName:Null<String> = null;
 		var bestExtra = 999999;
 		for (entry in structFieldTypes) {
 			if (StringTools.startsWith(entry.name, "AnonStruct_")) continue;
 			if (entry.fields.length < fieldNames.length) continue;
 			var allMatch = true;
-			for (fn in fieldNames) {
-				if (entry.fields.indexOf(fn) < 0) {
+			for (fi in 0...fieldNames.length) {
+				var fn = fieldNames[fi];
+				var ei = entry.fields.indexOf(fn);
+				if (ei < 0) {
 					allMatch = false;
 					break;
+				}
+				if (fieldTypes != null && fi < fieldTypes.length && ei < entry.types.length) {
+					if (!areAnonFieldTypesCompatible(fieldTypes[fi], entry.types[ei])) {
+						allMatch = false;
+						break;
+					}
 				}
 			}
 			if (!allMatch) continue;
@@ -168,7 +192,8 @@ class DartAstPasses {
 			case ERecordLit(rn, rfields):
 				if (rn != null && StringTools.startsWith(rn, "AnonStruct_") && !definedNames.exists(rn) && !anonAliases.exists(rn)) {
 					var fnames = [for (rf in rfields) rf.name];
-					var match = findBestRealClassForFields(fnames);
+					var ftypes:Array<Null<TType<DartTyExt>>> = [for (rf in rfields) rf.value != null ? rf.value.ty : null];
+					var match = findBestRealClassForFields(fnames, false, ftypes);
 					if (match != null) {
 						anonAliases.set(rn, match);
 					}
@@ -298,7 +323,7 @@ class DartAstPasses {
 		for (entry in structFieldTypes) {
 			if (!StringTools.startsWith(entry.name, "AnonStruct_")) continue;
 			if (anonAliases.exists(entry.name)) continue;
-			var match = findBestRealClassForFields(entry.fields, true);
+			var match = findBestRealClassForFields(entry.fields, true, entry.types);
 			if (match != null) {
 				anonAliases.set(entry.name, match);
 			}

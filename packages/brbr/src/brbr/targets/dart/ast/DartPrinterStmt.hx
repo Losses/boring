@@ -9,6 +9,8 @@ class DartPrinterStmt {
 	static var activeLoopLabel:String = "";
 	static var insideSwitch:Bool = false;
 
+	static var narrowedNonNullVars:Array<String> = [];
+
 	public static function printStmts(
 		w:SourceWriter,
 		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>
@@ -44,13 +46,33 @@ class DartPrinterStmt {
 						ty != null ? "const " + DartPrinterType.printType(ty) + " " : "const ";
 					case TMLet | TMFinal:
 						var mod = isLambdaInit ? "late final " : "final ";
-						ty != null ? mod + DartPrinterType.printType(ty) + " " : mod;
+						if (ty != null) {
+							var pty = DartPrinterType.printType(ty);
+							var isNonNullAssertInit = init != null && switch (init.kind) {
+								case EExt(DENullAssert(_)): true;
+								case _: false;
+							};
+							if (isNonNullAssertInit && StringTools.startsWith(name, "__boring_subj_") && StringTools.endsWith(pty, "?")) {
+								pty = pty.substr(0, pty.length - 1);
+							}
+							mod + pty + " ";
+						} else {
+							mod;
+						}
 					case TMVar:
 						var mod = isLambdaInit ? "late " : "";
 						ty != null ? mod + DartPrinterType.printType(ty) + " " : (isLambdaInit ? "late var " : "var ");
 				};
 				if (init != null) {
-					var initText = DartPrinterExpr.printExpr(init);
+					var effectiveInit = init;
+					if (ty != null) {
+						switch ([ty, init.kind]) {
+							case [TTyNamed(_, "Option", args), EBlockExpr(stmts, tail)] if (args.length > 0):
+								effectiveInit = CoreAst.mkExpr(EBlockExpr(DartPrinterExpr.refinePerceusOptionStmts(stmts, ty), tail), ty, init.span);
+							case _:
+						}
+					}
+					var initText = DartPrinterExpr.printExpr(effectiveInit);
 					if (isLambdaInit && ty != null && mutability != TMConst) {
 						w.writeln(declPrefix + name + ";");
 						w.writeln(name + " = " + initText + ";");
@@ -73,6 +95,13 @@ class DartPrinterStmt {
 					};
 					if (ty != null && DartPrinterType.printType(ty) == "fixnum.Int64" && (isIntLit || StringTools.startsWith(initText, "IntOps.from("))) {
 						initText = "fixnum.Int64(" + initText + ")";
+					}
+					if (ty != null && !StringTools.endsWith(DartPrinterType.printType(ty), "?")) {
+						switch (init.kind) {
+							case EIdent(inm) if (narrowedNonNullVars.indexOf(inm) >= 0 && !StringTools.endsWith(initText, "!")):
+								initText = initText + "!";
+							case _:
+						}
 					}
 					w.writeln(declPrefix + name + " = " + initText + ";");
 				} else {
@@ -106,13 +135,40 @@ class DartPrinterStmt {
 						valText = "(" + valText + ").toDouble()";
 					}
 				}
-				w.writeln(DartPrinterExpr.printExpr(target) + " " + opStr + " " + valText + ";");
+				var targetText = DartPrinterExpr.printExpr(target);
+				switch (target.kind) {
+					case EField(recv, fld):
+						switch (recv.kind) {
+							case EIdent(rnm) if (narrowedNonNullVars.indexOf(rnm) >= 0):
+								targetText = rnm + "!." + fld;
+							case _:
+						}
+					case _:
+				}
+				w.writeln(targetText + " " + opStr + " " + valText + ";");
 			case SExpr(expr, _):
 				w.writeln(DartPrinterExpr.printExpr(expr) + ";");
 			case SIf(cond, thenBranch, elseBranch, _):
 				w.writeln("if (" + DartPrinterExpr.printExpr(cond) + ") {");
 				w.indent();
+				var narrowVar:Null<String> = switch (cond.kind) {
+					case EBinary(TBNotEq, lhs, rhs):
+						switch ([lhs.kind, rhs.kind]) {
+							case [EIdent(nm), ELit(TLNull)]: nm;
+							case [ELit(TLNull), EIdent(nm)]: nm;
+							case _: null;
+						}
+					case _: null;
+				};
+				var didPushNarrow = false;
+				if (narrowVar != null && narrowedNonNullVars.indexOf(narrowVar) < 0) {
+					narrowedNonNullVars.push(narrowVar);
+					didPushNarrow = true;
+				}
 				printStmts(w, thenBranch);
+				if (didPushNarrow) {
+					narrowedNonNullVars.pop();
+				}
 				w.dedent();
 				if (elseBranch != null && elseBranch.length > 0) {
 					w.writeln("} else {");

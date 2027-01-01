@@ -725,9 +725,12 @@ class KotlinCompiler {
 				"    fun bytes(b: ByteArray) { buf.write(b) }",
 				"    fun u8(v: Int) { buf.write(v and 0xFF) }",
 				"    fun u8(v: Byte) { buf.write(v.toInt() and 0xFF) }",
+				"    fun u8(v: UByte) { buf.write(v.toInt() and 0xFF) }",
 				"    fun u16le(v: Int) { buf.write(v and 0xFF); buf.write((v ushr 8) and 0xFF) }",
 				"    fun u16le(v: Short) { val i = v.toInt(); buf.write(i and 0xFF); buf.write((i ushr 8) and 0xFF) }",
+				"    fun u16le(v: UShort) { val i = v.toInt(); buf.write(i and 0xFF); buf.write((i ushr 8) and 0xFF) }",
 				"    fun u32le(v: Int) { buf.write(v and 0xFF); buf.write((v ushr 8) and 0xFF); buf.write((v ushr 16) and 0xFF); buf.write((v ushr 24) and 0xFF) }",
+				"    fun u32le(v: UInt) { val i = v.toInt(); buf.write(i and 0xFF); buf.write((i ushr 8) and 0xFF); buf.write((i ushr 16) and 0xFF); buf.write((i ushr 24) and 0xFF) }",
 				"    fun f32le(v: Double) { u32le(java.lang.Float.floatToRawIntBits(v.toFloat())) }",
 				"    fun f64le(v: Double) { val bits = java.lang.Double.doubleToRawLongBits(v); u32le((bits and 0xFFFFFFFFL).toInt()); u32le((bits ushr 32).toInt()) }",
 				"    fun utf8(s: String) { buf.write(s.toByteArray(Charsets.UTF_8)) }",
@@ -759,7 +762,7 @@ class KotlinCompiler {
 				"sealed class JsonError { val ordinal: Int get() = when (this) { is InvalidJson -> 0; is TypeMismatch -> 1; is DepthExceeded -> 2 }; data class InvalidJson(val message: String) : JsonError(); data class TypeMismatch(val message: String) : JsonError(); object DepthExceeded : JsonError() }",
 				"sealed class Option<out T> { val ordinal: Int get() = when (this) { is Some -> 0; is None -> 1 }; data class Some<T>(val value: T) : Option<T>(); object None : Option<Nothing>() }",
 				"fun <T> MutableList<T>.find(pred: (T) -> Boolean): Option<T> { for (item in this) { if (pred(item)) return Option.Some(item) }; return Option.None }",
-				"data class CodePoint(val value: Int) { companion object { fun tryFrom(raw: Int): CodePoint? = if (raw in 0..0x10FFFF) CodePoint(raw) else null } }",
+				"data class CodePoint(val value: Int) { companion object { fun tryFrom(raw: Int): CodePoint? = if (raw in 0..0x10FFFF) CodePoint(raw) else null; fun tryFrom(raw: UInt): CodePoint? = if (raw <= 0x10FFFFu) CodePoint(raw.toInt()) else null } }",
 				"data class Utf16Offset(val value: Int)",
 				"typealias BeepEnum = Any",
 				"open class EnumRecord<K, V>(val data: Map<String, V> = emptyMap()) {",
@@ -775,7 +778,7 @@ class KotlinCompiler {
 				"        @Suppress(\"UNCHECKED_CAST\") fun <E> cases(typeName: String? = null): MutableList<E> = lookupEnum(typeName).map { it as E }.toMutableList()",
 				"        fun keys(rec: Any?): MutableList<String> = when (rec) { is EnumRecord<*, *> -> rec.data.keys.toMutableList(); is Map<*, *> -> rec.keys.map { keyOf(it) }.toMutableList(); else -> mutableListOf() }",
 				"        fun name(e: Any?): String = keyOf(e)",
-				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); val lowFirst = k.replaceFirstChar { it.lowercase() }; val low = k.lowercase(); if (rec is EnumRecord<*, *>) { val m = rec.data; val v = m[k] ?: m[lowFirst] ?: m[low]; if (v != null || m.containsKey(k) || m.containsKey(lowFirst) || m.containsKey(low)) return v as V }; if (rec is Map<*, *>) { val v = rec[k] ?: rec[lowFirst] ?: rec[low]; if (v != null || rec.containsKey(k) || rec.containsKey(lowFirst) || rec.containsKey(low)) return v as V }; if (rec != null) { val getter = fieldRegistry[rec.javaClass]; if (getter != null) { val v = getter(rec, k) ?: getter(rec, lowFirst) ?: getter(rec, low); if (v != null) return v as V } }; throw NoSuchElementException(\"EnumRecord key not found: $k\") }",
+				"        @Suppress(\"UNCHECKED_CAST\") fun <V> get(rec: Any?, key: Any?): V { val k = keyOf(key); val lowFirst = k.replaceFirstChar { it.lowercase() }; val low = k.lowercase(); if (rec is EnumRecord<*, *>) { val m = rec.data; val v = m[k] ?: m[lowFirst] ?: m[low]; if (v != null || m.containsKey(k) || m.containsKey(lowFirst) || m.containsKey(low)) return v as V }; if (rec is Map<*, *>) { val v = rec[k] ?: rec[lowFirst] ?: rec[low]; if (v != null || rec.containsKey(k) || rec.containsKey(lowFirst) || rec.containsKey(low)) return v as V }; if (rec != null) { val getter = fieldRegistry[rec.javaClass]; if (getter != null) { val v = getter(rec, k) ?: getter(rec, lowFirst) ?: getter(rec, low); if (v != null) return v as V }; var cur: Class<*>? = rec.javaClass; while (cur != null) { val f = cur.declaredFields.firstOrNull { it.name == k || it.name == lowFirst || it.name.lowercase() == low }; if (f != null) { f.isAccessible = true; return f.get(rec) as V }; cur = cur.superclass } }; throw NoSuchElementException(\"EnumRecord key not found: $k\") }",
 				"        fun fmtCell(x: Any?): String = when (x) { null -> \"\"; is Boolean -> if (x) \"Yes\" else \"No\"; is Option.None -> \"\"; is Option.Some<*> -> fmtCell(x.value); else -> x.toString() }",
 				"        fun compareCell(a: Any?, b: Any?): Int { if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1; if (a is Number && b is Number) return a.toDouble().compareTo(b.toDouble()); if (a is Boolean && b is Boolean) return a.compareTo(b); return a.toString().compareTo(b.toString()) }",
 				hasRootOption ? "" : "        @Suppress(\"UNCHECKED_CAST\") fun <E> fromName(name: String, typeName: String? = null): Option<E> { val pool = lookupEnum(typeName); val low = name.lowercase(); for (c in pool) { val k = keyOf(c); if (k == name || k.lowercase() == low) return Option.Some(c as E) }; return Option.None }",
@@ -796,8 +799,8 @@ class KotlinCompiler {
 				"data class Duration(val ns: Long = 0L)",
 				"open class Clock() { fun monotonic(): Instant = Instant(System.nanoTime()); fun now(): Instant = Instant(System.currentTimeMillis() * 1_000_000L) }",
 				"open class Path(val raw: String = \"\") { override fun toString(): String = raw }",
-				"object IntOps { fun from(v: Any?): Int = (v as? Number)?.toInt() ?: 0; fun tryFrom(v: Any?): Int? = (v as? Number)?.toInt()?.takeIf { it >= 0 }; fun parse(s: String): Int? = s.toIntOrNull() }",
-				"object Int64Ops { fun from(v: Any?): Long = (v as? Number)?.toLong() ?: 0L; fun tryFrom(v: Any?): Long? = (v as? Number)?.toLong()?.takeIf { it >= 0L }; fun parse(s: String): Long? = s.toLongOrNull() }"
+				"object IntOps { fun from(v: Any?): Int = when (v) { is Number -> v.toInt(); is UByte -> v.toInt(); is UShort -> v.toInt(); is UInt -> v.toInt(); is ULong -> v.toInt(); else -> 0 }; fun tryFrom(v: Any?): Int? = when (v) { is Number -> v.toInt().takeIf { it >= 0 }; is UByte -> v.toInt(); is UShort -> v.toInt(); is UInt -> v.toInt().takeIf { it >= 0 }; is ULong -> v.toInt().takeIf { v <= Int.MAX_VALUE.toULong() }; else -> null }; fun parse(s: String): Int? = s.toIntOrNull() }",
+				"object Int64Ops { fun from(v: Any?): Long = when (v) { is Number -> v.toLong(); is UByte -> v.toLong(); is UShort -> v.toLong(); is UInt -> v.toLong(); is ULong -> v.toLong(); else -> 0L }; fun tryFrom(v: Any?): Long? = when (v) { is Number -> v.toLong().takeIf { it >= 0L }; is UByte -> v.toLong(); is UShort -> v.toLong(); is UInt -> v.toLong(); is ULong -> v.toLong().takeIf { v <= Long.MAX_VALUE.toULong() }; else -> null }; fun parse(s: String): Long? = s.toLongOrNull() }"
 			];
 			if (state.isShimUsed("std.Result")) {
 				bbKt.push("object BeepCrypto { private fun first16(vararg parts: BytesView): Bytes { var len = 0; for (p in parts) len += p.size; val buf = ByteArray(len); var pos = 0; for (p in parts) { System.arraycopy(p, 0, buf, pos, p.size); pos += p.size }; return " + resPkg + ".Sha256.make(buf).copyOf(16) }; fun sha256First16(a: BytesView): Bytes = first16(a); fun sha256First16Pair(a: BytesView, b: BytesView): Bytes = first16(a, b); fun sha256First16Triple(a: BytesView, b: BytesView, c: BytesView): Bytes = first16(a, b, c) }");
@@ -819,6 +822,8 @@ class KotlinCompiler {
 						for (fl in brbr.BeepSessionAdapters.emitKotlinFactoryMethods(ktAdapters)) ktExt.push(fl);
 						sink.write("BeepSessionAdapters.kt", ktExt.join("\n") + "\n");
 					}
+				} else {
+					bbKt.push("class BeepVm() { fun loadBbc(raw: ByteArray, meta: Any?, pool: Any?, body: Any?): " + resFqn + "<CompiledModule, VmError> = " + resFqn + ".Err(VmError(\"VM_PLUGIN_UNAVAILABLE: VmPlugin module is not linked\")); fun <T> instantiateSession(mod: CompiledModule, fuel: VmFuel): " + resFqn + "<T, VmError> = " + resFqn + ".Err(VmError(\"VM_PLUGIN_UNAVAILABLE: VmPlugin module is not linked\")) }");
 				}
 				if (state.isShimUsed("std.Fs")) {
 					bbKt.push("fun " + resPkg + ".Fs.read(path: Path): " + resFqn + "<Bytes, FsError> = try { val f = java.io.File(path.raw); if (f.exists() && f.isFile) " + resFqn + ".Ok(f.readBytes()) else " + resFqn + ".Err(FsError(\"not found: ${path.raw}\")) } catch (e: Exception) { " + resFqn + ".Err(FsError(e.message ?: \"io error: ${path.raw}\")) }");
@@ -830,6 +835,7 @@ class KotlinCompiler {
 				}
 				for (brLine in buildByteReaderKt(resFqn)) bbKt.push(brLine);
 				bbKt.push("fun Int.toI32Checked(): " + resFqn + "<Int, String> = " + resFqn + ".Ok(this)");
+				bbKt.push("fun UInt.toI32Checked(): " + resFqn + "<Int, String> = if (this <= Int.MAX_VALUE.toUInt()) " + resFqn + ".Ok(this.toInt()) else " + resFqn + ".Err(\"overflow\")");
 				if (!hasRootArithErr) {
 					for (al in buildIntCheckedArithKt(resFqn)) bbKt.push(al);
 				}
@@ -907,8 +913,8 @@ class KotlinCompiler {
 						"",
 						"import beep.builtins.*",
 						"",
-						buildParseJsonStrictKt("beep.builtins.JsonError.InvalidJson", resFqn, "beep.builtins.JsonError"),
-						buildDecodeAsKt(resFqn, "beep.builtins.JsonError"),
+						buildParseJsonStrictKt("JsonError.InvalidJson", resFqn, "JsonError"),
+						buildDecodeAsKt(resFqn, "JsonError"),
 						"val JsonError.message: String get() = when (this) { " + msgWhen + " }",
 						"fun JsonError.message(): String = this.message"
 					].join("\n") + "\n");
@@ -1964,14 +1970,14 @@ class KotlinCompiler {
 			"class ByteReader(private val data: BytesView, private var pos: Int = 0) {",
 			"    companion object { fun fromView(v: BytesView): ByteReader = ByteReader(v); fun fromBytes(b: Bytes): ByteReader = ByteReader(b) }",
 			"    fun bytes(n: Int): " + resFqn + "<Bytes, ReadError> { if (n < 0 || n > data.size - pos) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val out = data.copyOfRange(pos, pos + n); pos += n; return " + resFqn + ".Ok(out) }",
-			"    fun u8(): " + resFqn + "<Int, ReadError> { if (pos + 1 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 1)); val v = data[pos].toInt() and 0xFF; pos += 1; return " + resFqn + ".Ok(v) }",
-			"    fun u16le(): " + resFqn + "<Int, ReadError> { if (pos + 2 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 2)); val v = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8); pos += 2; return " + resFqn + ".Ok(v) }",
-			"    fun u32le(): " + resFqn + "<Long, ReadError> { if (pos + 4 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 4)); val v = (data[pos].toLong() and 0xFFL) or ((data[pos + 1].toLong() and 0xFFL) shl 8) or ((data[pos + 2].toLong() and 0xFFL) shl 16) or ((data[pos + 3].toLong() and 0xFFL) shl 24); pos += 4; return " + resFqn + ".Ok(v) }",
+			"    fun u8(): " + resFqn + "<UByte, ReadError> { if (pos + 1 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 1)); val v = data[pos].toUByte(); pos += 1; return " + resFqn + ".Ok(v) }",
+			"    fun u16le(): " + resFqn + "<UShort, ReadError> { if (pos + 2 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 2)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)).toUShort(); pos += 2; return " + resFqn + ".Ok(v) }",
+			"    fun u32le(): " + resFqn + "<UInt, ReadError> { if (pos + 4 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 4)); val v = ((data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24)).toUInt(); pos += 4; return " + resFqn + ".Ok(v) }",
 			"    fun f32le(): " + resFqn + "<Double, ReadError> = when (val r = u32le()) { is " + resFqn + ".Ok -> " + resFqn + ".Ok(java.lang.Float.intBitsToFloat(r.value.toInt()).toDouble()); is " + resFqn + ".Err -> r }",
 			"    fun f64le(): " + resFqn + "<Double, ReadError> { if (pos + 8 > data.size) return " + resFqn + ".Err(ReadError.Truncated(pos, 8)); val lo = (data[pos].toLong() and 0xFFL) or ((data[pos + 1].toLong() and 0xFFL) shl 8) or ((data[pos + 2].toLong() and 0xFFL) shl 16) or ((data[pos + 3].toLong() and 0xFFL) shl 24); val hi = (data[pos + 4].toLong() and 0xFFL) or ((data[pos + 5].toLong() and 0xFFL) shl 8) or ((data[pos + 6].toLong() and 0xFFL) shl 16) or ((data[pos + 7].toLong() and 0xFFL) shl 24); pos += 8; return " + resFqn + ".Ok(java.lang.Double.longBitsToDouble(lo or (hi shl 32))) }",
 			"    fun utf8(n: Int): " + resFqn + "<String, ReadError> { if (n < 0 || n > data.size - pos) return " + resFqn + ".Err(ReadError.Truncated(pos, n)); val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT); val s = try { decoder.decode(java.nio.ByteBuffer.wrap(data, pos, n)).toString() } catch (_: java.nio.charset.CharacterCodingException) { return " + resFqn + ".Err(ReadError.BadUtf8(pos)) }; pos += n; return " + resFqn + ".Ok(s) }",
 			"}",
-			"fun ByteArray.u32leAt(at: Int): " + resFqn + "<Long, ReadError> { if (at < 0 || at > this.size - 4) return " + resFqn + ".Err(ReadError.Truncated(at, 4)); return " + resFqn + ".Ok((this[at].toLong() and 0xFFL) or ((this[at + 1].toLong() and 0xFFL) shl 8) or ((this[at + 2].toLong() and 0xFFL) shl 16) or ((this[at + 3].toLong() and 0xFFL) shl 24)) }"
+			"fun ByteArray.u32leAt(at: Int): " + resFqn + "<UInt, ReadError> { if (at < 0 || at > this.size - 4) return " + resFqn + ".Err(ReadError.Truncated(at, 4)); return " + resFqn + ".Ok(((this[at].toInt() and 0xFF) or ((this[at + 1].toInt() and 0xFF) shl 8) or ((this[at + 2].toInt() and 0xFF) shl 16) or ((this[at + 3].toInt() and 0xFF) shl 24)).toUInt()) }"
 		];
 	}
 

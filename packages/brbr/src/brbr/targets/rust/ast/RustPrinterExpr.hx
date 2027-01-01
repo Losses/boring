@@ -1352,6 +1352,8 @@ class RustPrinterExpr {
 						}
 						if ((typeName == "Int32Array" || typeName == "Float32Array" || typeName == "Vec<i32>" || typeName == "Vec<f32>") && name == "of") {
 							"vec![" + joined + "]";
+						} else if (typeName == "Html" && name == "select" && args.length == 4) {
+							"Html::select_opt(" + joined + ")";
 						} else if (typeName == "EnumRecord" && name == "get" && args.length == 2 && args[0].ty != null && switch (args[0].ty) {
 							case TTyParam(_): true;
 							case TTyExt(RTRef(_, _, TTyParam(_))): true;
@@ -1690,22 +1692,87 @@ class RustPrinterExpr {
 							}
 						}
 					case TCTClosure(callee):
+						var closureParamTys:Null<Array<TType<RustTyExt>>> = null;
+						var closureParamTypeNames:Null<Array<String>> = null;
+						var ct = callee.ty;
+						if (ct == null) {
+							var ce = callee;
+							while (ce != null && ct == null) {
+								if (ce.ty != null) {
+									ct = ce.ty;
+								} else {
+									ce = switch (ce.kind) {
+										case EExt(REBorrowCall(recv, _)): recv;
+										case EExt(REClone(inner)): inner;
+										case EExt(REDeref(inner)): inner;
+										case _: null;
+									};
+								}
+							}
+						}
+						if (ct != null) {
+							while (ct != null) {
+								switch (ct) {
+									case TTyExt(RTRef(_, _, inner)): ct = inner;
+									case TTyExt(RTRcRefCell(inner)): ct = inner;
+									case TTyNullable(inner): ct = inner;
+									case TTyFn(ps, _):
+										closureParamTys = [for (p in ps) p.ty];
+										ct = null;
+									case TTyNamed(_, tn, _) if (StringTools.startsWith(tn, "dyn FnMut(") || StringTools.startsWith(tn, "dyn Fn(")):
+										var openIdx = tn.indexOf("(");
+										var closeIdx = tn.indexOf(")");
+										if (openIdx >= 0 && closeIdx > openIdx + 1) {
+											closureParamTypeNames = [for (part in tn.substr(openIdx + 1, closeIdx - openIdx - 1).split(",")) StringTools.trim(part)];
+										}
+										ct = null;
+									case _: ct = null;
+								}
+							}
+						}
 						var closureArgStrs = [
 							for (i in 0...args.length) {
 								var s = argStrs[i];
-								switch (args[i].kind) {
+								s = switch (args[i].kind) {
 									case ECall(TCTFreeFunc("Some", _), [innerSome]):
 										switch (innerSome.kind) {
 											case EIdent(id) if (ctx.optionEnumRecordLocals.exists(id)):
 												id;
 											case EExt(REClone({kind: EIdent(id)})) if (ctx.optionEnumRecordLocals.exists(id)):
 												id;
-											case _: s;
+											case ECall(TCTStaticMethod("EnumRecord", "from_name"), _):
+												printRootExpr(ctx, innerSome);
+											case EExt(REClone({kind: ECall(TCTStaticMethod("EnumRecord", "from_name"), _)})):
+												printRootExpr(ctx, innerSome);
+											case _:
+												if (StringTools.startsWith(s, "Some(EnumRecord::from_name(") && StringTools.endsWith(s, ")")) {
+													s.substr(5, s.length - 6);
+												} else {
+													s;
+												}
 										}
 									case EExt(REClone({kind: EIdent(id)})) if (StringTools.startsWith(id, "__arg") && !ctx.borrowedImmutParams.exists(id) && !ctx.borrowedStrParams.exists(id)):
 										id;
 									case _: s;
+								};
+								var pIsUnion = false;
+								if (closureParamTys != null && i < closureParamTys.length && closureParamTys[i] != null) {
+									pIsUnion = switch (closureParamTys[i]) {
+										case TTyNamed(_, tn, _): tn == "Union" || ctx.unionTypeAliases.exists(tn);
+										case _: false;
+									};
+								} else if (closureParamTypeNames != null && i < closureParamTypeNames.length) {
+									var pn = closureParamTypeNames[i];
+									pIsUnion = pn == "Union" || ctx.unionTypeAliases.exists(pn);
 								}
+								var aIsString = (args[i].ty != null && switch (args[i].ty) {
+									case TTyScalar(TSString): true;
+									case _: false;
+								}) || StringTools.startsWith(s, "EnumRecord::get_row(");
+								if (pIsUnion && aIsString && !StringTools.endsWith(s, ".into()")) {
+									s = s + ".into()";
+								}
+								s;
 							}
 						];
 						var closureJoined = closureArgStrs.join(", ");
@@ -1998,11 +2065,14 @@ class RustPrinterExpr {
 					}
 				}
 				if (op == TBUShr) {
-					var is32 = switch (left.ty) {
-						case TTyScalar(TSInt32) | TTyScalar(TSUInt32): true;
+					var isU32 = left.ty != null && RustPrinterType.printType(left.ty) == "u32";
+					var isI32 = switch (left.ty) {
+						case TTyScalar(TSInt32): true;
 						case _: false;
 					};
-					if (is32) {
+					if (isU32) {
+						"((" + leftStr + ") >> ((" + rightStr + ") & 31))";
+					} else if (isI32) {
 						"((((" + leftStr + ") as u32) >> ((" + rightStr + ") & 31)) as i32)";
 					} else {
 						"((((" + leftStr + ") as u64) >> ((" + rightStr + ") & 63)) as i32)";
@@ -2024,6 +2094,27 @@ class RustPrinterExpr {
 						wty + "::" + wfn + "(" + wLeft + ", " + wRight + ")";
 					}
 				} else {
+					var lIsU32 = (op == TBBitXor || op == TBBitOr || op == TBBitAnd) && left.ty != null && RustPrinterType.printType(left.ty) == "u32";
+					if (lIsU32) {
+						var u32Rhs:Null<String> = switch (right.kind) {
+							case ELit(TLInt(v, _, _)):
+								var u = u32LitFromSignedStr(v);
+								u != null ? (u + "u32") : null;
+							case EUnary(TUNeg, inner):
+								switch (inner.kind) {
+									case ELit(TLInt(v, _, _)):
+										var u = u32LitFromSignedStr("-" + v);
+										u != null ? (u + "u32") : null;
+									case _: null;
+								}
+							case _: null;
+						};
+						if (u32Rhs != null) {
+							rightStr = u32Rhs;
+						} else if (StringTools.startsWith(rightStr, "IntOps::from(")) {
+							rightStr = "((" + rightStr + ") as u32)";
+						}
+					}
 					leftStr + " " + printBinOp(op) + " " + rightStr;
 				}
 			case EArrayLit(elems):
@@ -2118,7 +2209,8 @@ class RustPrinterExpr {
 				} else if (!isPrimitiveTarget && innerBaseTyStr != "" && innerBaseTyStr == targetTyStr) {
 					printRootExpr(ctx, inner);
 				} else if (!isPrimitiveTarget && (innerTyStr == "String" || innerTyStr == "Cell" || innerTyStr == "Union")) {
-					"match EnumRecord::from_name::<" + targetTyStr + ">(" + printRootExpr(ctx, inner) + ".clone()) { Option::Some(__v) => __v, Option::None => Default::default() }";
+					var convSuffix = (innerTyStr == "String") ? ".clone()" : ".to_string()";
+					"match EnumRecord::from_name::<" + targetTyStr + ">(" + printRootExpr(ctx, inner) + convSuffix + ") { Option::Some(__v) => __v, Option::None => Default::default() }";
 				} else {
 					var castInner = printExpr(ctx, inner, PSLeft, POCast, null);
 					if (targetTyStr == "u32" || targetTyStr == "u64" || targetTyStr == "usize") {
@@ -3132,6 +3224,9 @@ class RustPrinterExpr {
 						case _:
 					}
 				}
+				if (segments.length == 2 && segments[0] == "Html" && segments[1] == "select" && parts.length == 4) {
+					return "Html::select_opt(" + parts.join(", ") + ")";
+				}
 				isolateGuardArgs(parts);
 				segments.join("::") + "(" + parts.join(", ") + ")";
 			case REUnsafe(body):
@@ -3807,6 +3902,15 @@ class RustPrinterExpr {
 				}
 				parts.join(" | ");
 		};
+	}
+
+	public static function u32LitFromSignedStr(s:String):Null<String> {
+		var parsed = Std.parseInt(s);
+		if (parsed == null || parsed >= 0) {
+			return null;
+		}
+		var u:Float = 4294967296.0 + parsed;
+		return Std.string(Math.floor(u));
 	}
 
 	public static function printLit(lit:TLit):String {

@@ -747,6 +747,8 @@ class DartLowerControlAndDecl {
 						false;
 					} else if (StringTools.endsWith(targetTyStr, "?") && valTyStr == "Null") {
 						false;
+					} else if ((valTyStr == "void" && targetTyStr != "void") || ((valTyStr == "EnumRecord" || StringTools.startsWith(valTyStr, "EnumRecord<")) && targetTyStr.indexOf("<") >= 0 && !StringTools.startsWith(targetTyStr, "BoringResult<") && !StringTools.startsWith(targetTyStr, "Option<"))) {
+						false;
 					} else {
 						true;
 					}
@@ -787,7 +789,9 @@ class DartLowerControlAndDecl {
 			case SReturn(val, sp) if (val != null):
 				var valTyStr = val.ty != null ? brbr.targets.dart.ast.DartPrinterType.printType(val.ty) : "";
 				var matchesTarget = valTyStr == targetTyStr
-					|| (StringTools.endsWith(targetTyStr, "?") && (valTyStr == "Null" || targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr));
+					|| (StringTools.endsWith(targetTyStr, "?") && (valTyStr == "Null" || targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr))
+					|| (valTyStr == "void" && targetTyStr != "void")
+					|| ((valTyStr == "EnumRecord" || StringTools.startsWith(valTyStr, "EnumRecord<")) && targetTyStr.indexOf("<") >= 0 && !StringTools.startsWith(targetTyStr, "BoringResult<") && !StringTools.startsWith(targetTyStr, "Option<"));
 				if (matchesTarget) {
 					var targetExpr = CoreAst.mkExpr(EIdent(targetName), targetTy, sp);
 					out[lastIdx] = SAssign(targetExpr, null, val, sp);
@@ -842,7 +846,9 @@ class DartLowerControlAndDecl {
 			case SReturn(val, sp) if (val != null):
 				var valTyStr = val.ty != null ? brbr.targets.dart.ast.DartPrinterType.printType(val.ty) : "";
 				var matchesTarget = valTyStr == targetTyStr
-					|| (StringTools.endsWith(targetTyStr, "?") && (valTyStr == "Null" || targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr));
+					|| (StringTools.endsWith(targetTyStr, "?") && (valTyStr == "Null" || targetTyStr.substr(0, targetTyStr.length - 1) == valTyStr))
+					|| (valTyStr == "void" && targetTyStr != "void")
+					|| ((valTyStr == "EnumRecord" || StringTools.startsWith(valTyStr, "EnumRecord<")) && targetTyStr.indexOf("<") >= 0 && !StringTools.startsWith(targetTyStr, "BoringResult<") && !StringTools.startsWith(targetTyStr, "Option<"));
 				if (matchesTarget) {
 					out[lastIdx] = SAssign(targetExpr, null, val, sp);
 				}

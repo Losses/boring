@@ -643,6 +643,19 @@ class KotlinPrinterDecl {
 					}
 				case _:
 			}
+		} else if (tyStr == "UByte" || tyStr == "UByte?" || tyStr == "UShort" || tyStr == "UShort?" || tyStr == "UInt" || tyStr == "UInt?") {
+			switch (init.kind) {
+				case ELit(TLInt(raw, _, _)): return raw + "u";
+				case EUnary(TUNeg, inner):
+					switch (inner.kind) {
+						case ELit(TLInt(raw, _, _)): return "(-" + raw + ").toUInt()";
+						case ECall(TCTMethod({kind: ELit(TLInt(raw, _, _))}, "toUInt"), []): return "(-" + raw + ").toUInt()";
+						case _:
+					}
+				case ECall(TCTMethod({kind: EUnary(TUNeg, {kind: ELit(TLInt(raw, _, _))})}, "toUInt"), []):
+					return "(-" + raw + ").toUInt()";
+				case _:
+			}
 		}
 		if (StringTools.startsWith(tyStr, "List<")) {
 			switch (init.kind) {

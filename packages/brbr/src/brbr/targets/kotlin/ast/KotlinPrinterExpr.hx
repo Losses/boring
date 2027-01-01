@@ -316,6 +316,11 @@ class KotlinPrinterExpr {
 					case TCTMethod(recv, name):
 						var sep = isSafeCallChain(recv) ? "?." : ".";
 						var recvStr = printExpr(recv, postfixPrec, POPostfix, PSReceiver, null);
+						switch (recv.kind) {
+							case ELit(TLInt(raw, _, _)) if (StringTools.startsWith(raw, "-")):
+								recvStr = "(" + recvStr + ")";
+							case _:
+						}
 						var isSortedSize = name == "size" && args.length == 0 && (switch (recv.ty) {
 							case TTyNamed(_, n, _) | TTyNullable(TTyNamed(_, n, _)):
 								n == "SortedMap" || n == "SortedSet" || n == "SortedMapTable" || n == "SortedSetTable" || n == "SortedMapBuilder" || n == "SortedSetBuilder" || n == "SortedMapTableBuilder" || n == "SortedSetTableBuilder";
@@ -382,7 +387,15 @@ class KotlinPrinterExpr {
 						printExpr(operand, postfixPrec, POPostfix, PSReceiver, null) + ".inv()";
 					case TUNeg:
 						var innerStr = printExpr(operand, unaryPrec, POUnary, PSOperand, TUNeg);
-						if (innerStr == "-2147483648" || innerStr == "(-2147483648)") "Int.MIN_VALUE" else StringTools.startsWith(innerStr, "-") ? "-(" + innerStr + ")" : "-" + innerStr;
+						if (innerStr == "-2147483648" || innerStr == "(-2147483648)") {
+							"Int.MIN_VALUE";
+						} else if (StringTools.endsWith(innerStr, ".toUInt()")) {
+							"(-" + innerStr.substr(0, innerStr.length - 9) + ").toUInt()";
+						} else if (StringTools.startsWith(innerStr, "-")) {
+							"-(" + innerStr + ")";
+						} else {
+							"-" + innerStr;
+						}
 					case TUNot:
 						"!" + printExpr(operand, unaryPrec, POUnary, PSOperand, TUNot);
 					case TUPlus:
@@ -393,24 +406,45 @@ class KotlinPrinterExpr {
 				var bp = PrecedenceTable.lookup(TTKotlin, bop);
 				var lStr = printExpr(left, bp, bop, PSLeft, null);
 				var rStr = printExpr(right, bp, bop, PSRight, null);
+				var opStr = printBinOp(op);
+				var lTyStr = KotlinPrinterType.printType(left.ty);
+				var rTyStr = KotlinPrinterType.printType(right.ty);
 				if (op == TBBoolAnd || op == TBBoolOr) {
-					if (KotlinPrinterType.printType(left.ty) == "Boolean?") {
+					if (lTyStr == "Boolean?") {
 						lStr = "(" + lStr + " == true)";
 					}
-					if (KotlinPrinterType.printType(right.ty) == "Boolean?") {
+					if (rTyStr == "Boolean?") {
 						rStr = "(" + rStr + " == true)";
 					}
 				} else if (op == TBAdd || op == TBSub || op == TBMul || op == TBDiv || op == TBMod) {
 					if (isNullableFloatTy(left.ty)) {
-						var lZero = KotlinPrinterType.printType(left.ty) == "Float?" ? "0.0f" : "0.0";
+						var lZero = lTyStr == "Float?" ? "0.0f" : "0.0";
 						lStr = "(" + lStr + " ?: " + lZero + ")";
 					}
 					if (isNullableFloatTy(right.ty)) {
-						var rZero = KotlinPrinterType.printType(right.ty) == "Float?" ? "0.0f" : "0.0";
+						var rZero = rTyStr == "Float?" ? "0.0f" : "0.0";
 						rStr = "(" + rStr + " ?: " + rZero + ")";
 					}
+				} else if (op == TBUShr && lTyStr == "UInt") {
+					opStr = "shr";
+				} else if (op == TBBitAnd || op == TBBitOr || op == TBBitXor) {
+					if (lTyStr == "UInt" && rTyStr != "UInt") {
+						rStr = "(" + rStr + ").toUInt()";
+					} else if (rTyStr == "UInt" && lTyStr != "UInt") {
+						lStr = "(" + lStr + ").toUInt()";
+					}
+				} else if (op == TBEq || op == TBNotEq) {
+					if (lTyStr == "UInt" && (rTyStr == "Int" || rTyStr == "Short" || rTyStr == "Byte")) {
+						rStr = "(" + rStr + ").toUInt()";
+					} else if (rTyStr == "UInt" && (lTyStr == "Int" || lTyStr == "Short" || lTyStr == "Byte")) {
+						lStr = "(" + lStr + ").toUInt()";
+					} else if ((lTyStr == "UShort" || lTyStr == "UByte") && (rTyStr == "Int" || rTyStr == "Short" || rTyStr == "Byte")) {
+						lStr = "(" + lStr + ").toInt()";
+					} else if ((rTyStr == "UShort" || rTyStr == "UByte") && (lTyStr == "Int" || lTyStr == "Short" || lTyStr == "Byte")) {
+						rStr = "(" + rStr + ").toInt()";
+					}
 				}
-				lStr + " " + printBinOp(op) + " " + rStr;
+				lStr + " " + opStr + " " + rStr;
 			case EArrayLit(elems):
 				var isReadOnly = switch (e.ty) {
 					case TTyArray(_, ro): ro;
@@ -446,12 +480,20 @@ class KotlinPrinterExpr {
 					case _: "listOf(" + printArgList(elems) + ")";
 				}
 			case ERecordLit(typeName, fields):
-				var parts:Array<String> = [];
-				for (f in fields) {
-					parts.push(f.name + " = " + printExprRoot(f.value));
+				if (typeName == "EnumRecord") {
+					var entries:Array<String> = [];
+					for (f in fields) {
+						entries.push("listOf(\"" + f.name + "\", " + printExprRoot(f.value) + ")");
+					}
+					"EnumRecord.fromEntries(listOf(" + entries.join(", ") + "))";
+				} else {
+					var parts:Array<String> = [];
+					for (f in fields) {
+						parts.push(f.name + " = " + printExprRoot(f.value));
+					}
+					var prefix = typeName != null ? typeName : "";
+					prefix + "(" + parts.join(", ") + ")";
 				}
-				var prefix = typeName != null ? typeName : "";
-				prefix + "(" + parts.join(", ") + ")";
 			case ECond(cond, thenExpr, elseExpr):
 				var cStr = printExpr(cond, ternaryPrec, POTernary, PSCond, null);
 				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {

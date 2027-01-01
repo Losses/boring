@@ -950,14 +950,14 @@ class RustPrinterStmt {
 		};
 	}
 
-	public static function printBlock(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>):Void {
+	public static function printBlock(ctx:RustPrintContext, w:SourceWriter, stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, allowTail:Bool = true):Void {
 		if (stmts.length == 0) {
 			w.write("{}");
 			return;
 		}
 		w.writeln("{");
 		w.indent();
-		printStmts(ctx, w, stmts);
+		printStmts(ctx, w, stmts, allowTail);
 		w.dedent();
 		w.write("}");
 	}
@@ -1017,6 +1017,28 @@ class RustPrinterStmt {
 					}
 				}
 				var initStr = effectiveInit == null ? "" : " = " + RustPrinterExpr.printRootExpr(ctx, effectiveInit);
+				if (effectiveTy != null && effectiveInit != null) {
+					var isU32Target = RustPrinterType.printType(effectiveTy) == "u32";
+					if (isU32Target) {
+						switch (effectiveInit.kind) {
+							case ELit(TLInt(v, _, _)):
+								var u = RustPrinterExpr.u32LitFromSignedStr(v);
+								if (u != null) {
+									initStr = " = " + u + "u32";
+								}
+							case EUnary(TUNeg, inner):
+								switch (inner.kind) {
+									case ELit(TLInt(v, _, _)):
+										var u = RustPrinterExpr.u32LitFromSignedStr("-" + v);
+										if (u != null) {
+											initStr = " = " + u + "u32";
+										}
+									case _:
+								}
+							case _:
+						}
+					}
+				}
 				if (effectiveTy != null && effectiveInit != null) {
 					var targetIsUnion = switch (effectiveTy) {
 						case TTyNamed(_, tn, _): tn == "Union" || ctx.unionTypeAliases.exists(tn);
@@ -1742,7 +1764,7 @@ class RustPrinterStmt {
 					}
 				}
 				if (!printedMutBase) {
-					printBlock(ctx, w, stmts);
+					printBlock(ctx, w, stmts, isTail);
 					w.newline();
 				}
 

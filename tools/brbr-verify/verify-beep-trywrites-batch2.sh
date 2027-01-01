@@ -957,7 +957,7 @@ const bad = new Uint8Array(32);
 const pv = parseBbcIndex(valid);
 const pb = parseBbcIndex(bad);
 const uOk = u32ToIndex("f", 42);
-const uErr = u32ToIndex("f", -1);
+const uErr = u32ToIndex("f", 0xFFFFFFFF);
 const decBad = decodePluginEvent("{bad");
 let shSig = "Err", shCnt = "Err", shBody = "Err";
 if (pv.ok) {
@@ -997,8 +997,8 @@ fun main() {
     val pb = parseBbcIndex(bad)
     val pvS = if (pv is BoringResult.Ok) "Ok" else "Err"
     val pbS = if (pb is BoringResult.Ok) "Ok" else "Err"
-    val uOk = u32ToIndex("f", 42)
-    val uErr = u32ToIndex("f", -1)
+    val uOk = u32ToIndex("f", 42u)
+    val uErr = u32ToIndex("f", 0xFFFFFFFFu)
     val uOkS = if (uOk is BoringResult.Ok) uOk.value.toString() else "Err"
     val uErrS = if (uErr is BoringResult.Ok) "Ok" else "Err"
     val decBad = decodePluginEvent("{bad")
@@ -1021,7 +1021,7 @@ fun main() {
     val dispTag = if (host.dispatchJson(clockObj, "demo", "{\"tag\":\"Ping\",\"seq\":1}") is BoringResult.Ok) "Ok" else "Err"
     val loadTag = if (host.loadOrReload(Fs, clockObj, pathObj) is BoringResult.Ok) "Ok" else "Err"
     val rapTag = if (reloadAndPing(host, Fs, clockObj, pathObj, "DEMO") is BoringResult.Ok) "Ok" else "Err"
-    println("valid=$pvS;bad=$pbS;align=${isAligned4(16)},${isAligned4(18)};u32=$uOkS,$uErrS;dec=$decBadS;sh=$shSig,$shCnt,$shBody;ck=$ck;host=$findTag,$dispTag,$loadTag,$rapTag")
+    println("valid=$pvS;bad=$pbS;align=${isAligned4(16u)},${isAligned4(18u)};u32=$uOkS,$uErrS;dec=$decBadS;sh=$shSig,$shCnt,$shBody;ck=$ck;host=$findTag,$dispTag,$loadTag,$rapTag")
 }
 EOF
   KT_47="ERR"
@@ -1058,7 +1058,7 @@ mod parity_47_mod {
         let pv = if pv_r.is_ok() { "Ok" } else { "Err" };
         let pb = if parse_bbc_index(&bad).is_ok() { "Ok" } else { "Err" };
         let u_ok = match u32_to_index("f".to_string(), 42) { Ok(v) => v.to_string(), Err(_) => "Err".to_string() };
-        let u_err = if u32_to_index("f".to_string(), -1).is_ok() { "Ok" } else { "Err" };
+        let u_err = if u32_to_index("f".to_string(), 0xFFFFFFFFu32).is_ok() { "Ok" } else { "Err" };
         let dec_bad = if decode_plugin_event("{bad").is_ok() { "Ok" } else { "Err" };
         let (sh_sig, sh_cnt, sh_body) = match &pv_r {
             Ok(idx) => {
@@ -1077,7 +1077,7 @@ mod parity_47_mod {
         let disp_tag = if host.dispatch_json(&clock_obj, "demo", "{\"tag\":\"Ping\",\"seq\":1}").is_ok() { "Ok" } else { "Err" };
         let load_tag = if host.load_or_reload(&Fs, &clock_obj, path_obj.clone()).is_ok() { "Ok" } else { "Err" };
         let rap_tag = if reload_and_ping(&mut host, &Fs, &clock_obj, path_obj, "DEMO").is_ok() { "Ok" } else { "Err" };
-        println!("PARITY_OUT:valid={};bad={};align={},{};u32={},{};dec={};sh={},{},{};ck={};host={},{},{},{}", pv, pb, is_aligned4(16), is_aligned4(18), u_ok, u_err, dec_bad, sh_sig, sh_cnt, sh_body, ck, find_tag, disp_tag, load_tag, rap_tag);
+        println!("PARITY_OUT:valid={};bad={};align={},{};u32={},{};dec={};sh={},{},{};ck={};host={},{},{},{}", pv, pb, is_aligned4(&16), is_aligned4(&18), u_ok, u_err, dec_bad, sh_sig, sh_cnt, sh_body, ck, find_tag, disp_tag, load_tag, rap_tag);
     }
 }
 EOF
@@ -1102,7 +1102,7 @@ let pb = parseBbcIndex(bad)
 let pvS: String; switch pv { case .ok(_): pvS = "Ok"; case .err(_): pvS = "Err" }
 let pbS: String; switch pb { case .ok(_): pbS = "Ok"; case .err(_): pbS = "Err" }
 let uOk = u32ToIndex("f", 42)
-let uErr = u32ToIndex("f", -1)
+let uErr = u32ToIndex("f", 0xFFFFFFFF)
 let uOkS: String; switch uOk { case .ok(let v): uOkS = "\(v)"; case .err(_): uOkS = "Err" }
 let uErrS: String; switch uErr { case .ok(_): uErrS = "Ok"; case .err(_): uErrS = "Err" }
 let decBad = decodePluginEvent("{bad")
@@ -1116,7 +1116,7 @@ if case .ok(let idx) = pv {
 }
 let ck = Impl_PluginNameKey_CanonicalKey_0().canonicalKey(PluginNameKey(raw: "DemoPlugin"))
 let host = PluginHost(vm: BeepVm(), cacheByPath: [:], registryByName: [:], defaultFuel: VmFuel(100000), unknownEventCount: 0)
-let fsObj = BeepFs()
+let fsObj = Fs()
 let clockObj = Clock()
 let pathObj = Path("/missing.bbc")
 let findTag: String; switch host.findMeta("demo") { case .None: findTag = "None"; case .Some(_): findTag = "Some" }
@@ -1150,7 +1150,7 @@ void main() {
   final pvS = pv is runtime.BoringOk ? 'Ok' : 'Err';
   final pbS = pb is runtime.BoringOk ? 'Ok' : 'Err';
   final uOk = u32ToIndex('f', 42);
-  final uErr = u32ToIndex('f', -1);
+  final uErr = u32ToIndex('f', 0xFFFFFFFF);
   final uOkS = uOk is runtime.BoringOk<int, PluginFault> ? uOk.value.toString() : 'Err';
   final uErrS = uErr is runtime.BoringOk ? 'Ok' : 'Err';
   final decBad = decodePluginEvent('{bad');

@@ -853,11 +853,133 @@ class SwiftPrinterDecl {
 			w.newline();
 		} else {
 			w.writeln(" {");
+			var bodyStmts = fixBareOptionPerceusRet(fn.body, fn.retType);
+			var unsignedMap = new Map<String, TType<SwiftTyExt>>();
+			bodyStmts = fixUnsignedReaderLocals(bodyStmts, unsignedMap);
 			w.withIndent(function() {
-				SwiftPrinterStmt.printStmts(w, fn.body, !isVoidRet(fn.retType));
+				SwiftPrinterStmt.printStmts(w, bodyStmts, !isVoidRet(fn.retType));
 			});
 			w.writeln("}");
 		}
+	}
+
+	static function detectUnsignedReaderResultTy(
+		expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>
+	):Null<TType<SwiftTyExt>> {
+		return switch (expr.kind) {
+			case ECall(TCTMethod(recv, "mapErr"), _):
+				detectUnsignedReaderResultTy(recv);
+			case ECall(TCTMethod(_, m), args) if (args.length == 0):
+				if (m == "u8") CoreAst.uint8Type()
+				else if (m == "u16le") TTyScalar(TSUInt16)
+				else if (m == "u32le") CoreAst.uint32Type()
+				else null;
+			case ECall(TCTMethod(_, "u32leAt"), args) if (args.length == 1):
+				CoreAst.uint32Type();
+			case _: null;
+		};
+	}
+
+	static function isSignedMatchForUnsigned(ty:TType<SwiftTyExt>, target:TType<SwiftTyExt>):Bool {
+		return switch ([ty, target]) {
+			case [TTyScalar(TSInt8), TTyScalar(TSUInt8)]: true;
+			case [TTyScalar(TSInt16), TTyScalar(TSUInt16)]: true;
+			case [TTyScalar(TSInt32), TTyScalar(TSUInt32)]: true;
+			case _: false;
+		};
+	}
+
+	static function unwrapResultOkTempName(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Null<String> {
+		return switch (expr.kind) {
+			case ECall(TCTFreeFunc("boringEnumParam_Result_Ok_0", _), [{kind: EIdent(nm)}]): nm;
+			case _: null;
+		};
+	}
+
+	static function fixUnsignedReaderLocals(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		unsignedMap:Map<String, TType<SwiftTyExt>>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		return [for (st in stmts) switch (st) {
+			case SLocal(n, ty, mut, init, sp):
+				if (init != null) {
+					var readerTy = detectUnsignedReaderResultTy(init);
+					if (readerTy != null) {
+						var nextTy = switch (ty) {
+							case TTyNamed(tp, "BeepResult", args) if (args.length == 2 && isSignedMatchForUnsigned(args[0], readerTy)):
+								unsignedMap.set(n, readerTy);
+								TTyNamed(tp, "BeepResult", [readerTy, args[1]]);
+							case TTyResult(okTy, errTy) if (isSignedMatchForUnsigned(okTy, readerTy)):
+								unsignedMap.set(n, readerTy);
+								TTyResult(readerTy, errTy);
+							case _: ty;
+						};
+						SLocal(n, nextTy, mut, init, sp);
+					} else {
+						var srcTry = unwrapResultOkTempName(init);
+						if (srcTry != null && unsignedMap.exists(srcTry)) {
+							var uTy = unsignedMap.get(srcTry);
+							var nextTy = isSignedMatchForUnsigned(ty, uTy) ? uTy : ty;
+							SLocal(n, nextTy, mut, init, sp);
+						} else {
+							st;
+						}
+					}
+				} else {
+					st;
+				}
+			case SBlock(inner, sp):
+				SBlock(fixUnsignedReaderLocals(inner, unsignedMap), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(c, fixUnsignedReaderLocals(tb, unsignedMap), eb != null ? fixUnsignedReaderLocals(eb, unsignedMap) : null, sp);
+			case SWhile(c, body, sp):
+				SWhile(c, fixUnsignedReaderLocals(body, unsignedMap), sp);
+			case SForIter(n, it, body, sp):
+				SForIter(n, it, fixUnsignedReaderLocals(body, unsignedMap), sp);
+			case SForRange(n, a, b, inc, body, sp):
+				SForRange(n, a, b, inc, fixUnsignedReaderLocals(body, unsignedMap), sp);
+			case SSwitch(subj, arms, defArm, sp):
+				var nextArms = [for (arm in arms) {
+					pattern: arm.pattern,
+					guard: arm.guard,
+					body: fixUnsignedReaderLocals(arm.body, unsignedMap)
+				}];
+				SSwitch(subj, nextArms, defArm != null ? fixUnsignedReaderLocals(defArm, unsignedMap) : null, sp);
+			case _: st;
+		}];
+	}
+
+	static function fixBareOptionPerceusRet(
+		stmts:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>,
+		retTy:TType<SwiftTyExt>
+	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
+		var isFullOption = switch (retTy) {
+			case TTyNamed(_, "Option", args) if (args.length > 0): true;
+			case _: false;
+		};
+		if (!isFullOption) return stmts;
+		return [for (st in stmts) switch (st) {
+			case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+				SLocal(n, retTy, mut, init, sp);
+			case SBlock(inner, sp):
+				SBlock(fixBareOptionPerceusRet(inner, retTy), sp);
+			case SIf(c, tb, eb, sp):
+				SIf(c, fixBareOptionPerceusRet(tb, retTy), eb != null ? fixBareOptionPerceusRet(eb, retTy) : null, sp);
+			case SWhile(c, body, sp):
+				SWhile(c, fixBareOptionPerceusRet(body, retTy), sp);
+			case SForIter(n, it, body, sp):
+				SForIter(n, it, fixBareOptionPerceusRet(body, retTy), sp);
+			case SForRange(n, a, b, inc, body, sp):
+				SForRange(n, a, b, inc, fixBareOptionPerceusRet(body, retTy), sp);
+			case SSwitch(subj, arms, defArm, sp):
+				var nextArms = [for (arm in arms) {
+					pattern: arm.pattern,
+					guard: arm.guard,
+					body: fixBareOptionPerceusRet(arm.body, retTy)
+				}];
+				SSwitch(subj, nextArms, defArm != null ? fixBareOptionPerceusRet(defArm, retTy) : null, sp);
+			case _: st;
+		}];
 	}
 
 	static function printDeclExt(

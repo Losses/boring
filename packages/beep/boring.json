@@ -54,7 +54,6 @@
         "beep.TyperEffectsAssertTest",
         "beep.TyperInoutAssertTest",
         "beep.TyperLowerSyncAssertTest",
-        "beep.TyperMono",
         "beep.TyperMonoAssertTest",
         "beep.TyperNumericsAssertTest",
         "beep.TyperOwnershipAssertTest",
@@ -74,7 +73,6 @@
         "beep.VmExecErrTest",
         "beep.VmExecTest",
         "beep.VmMemoryTest",
-        "beep.VmPerfBench",
         "beep.VmPluginSandboxTest",
         "beep.VmSandboxTest",
         "beep.VmSlabHeapTest"

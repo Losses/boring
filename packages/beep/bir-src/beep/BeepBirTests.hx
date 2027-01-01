@@ -45,8 +45,10 @@ class BeepBirTests {
 		if (failed > 0) {
 			#if sys
 			Sys.exit(1);
+			#elseif js
+			js.Syntax.code("process.exit(1)");
 			#else
-			throw "BeepBirTests failed: " + Std.string(failed);
+			HostIo.printLine("ERROR: BeepBirTests failed: " + Std.string(failed));
 			#end
 		}
 	}

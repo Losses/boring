@@ -7583,9 +7583,10 @@ class Typer implements TypeHierarchy {
 	}
 
 	static function unwrapNullTy(ty:Ty):Ty {
-		return switch (TyUtil.follow(ty)) {
+		var f = TyUtil.follow(ty);
+		return switch (f) {
 			case TyNull(inner): unwrapNullTy(inner);
-			case other: other;
+			case _: f;
 		};
 	}
 

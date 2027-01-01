@@ -306,9 +306,16 @@ class TsLowerType {
 		var i = 0;
 		while (i < fields.length) {
 			var f = fields[i];
+			var loweredTy = lowerType(f.ty);
+			if (f.isOptional) {
+				loweredTy = switch (loweredTy) {
+					case TTyNullable(_): loweredTy;
+					case _: TTyNullable(loweredTy);
+				};
+			}
 			out.push({
 				name: f.name,
-				ty: lowerType(f.ty),
+				ty: loweredTy,
 				isOptional: f.isOptional,
 				isReadOnly: f.isFinal
 			});

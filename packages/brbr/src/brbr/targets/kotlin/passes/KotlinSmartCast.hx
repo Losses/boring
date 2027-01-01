@@ -825,7 +825,15 @@ class KotlinSmartCast {
 							}
 					};
 					if (isNullCmp) {
-						return CoreAst.mkExpr(EBinary(op, l, r), expr.ty, expr.span);
+						return CoreAst.mkExpr(
+							EBinary(
+								op,
+								rewriteNullCmpOperand(l, guarded, localTypes, closureWritten, env),
+								rewriteNullCmpOperand(r, guarded, localTypes, closureWritten, env)
+							),
+							expr.ty,
+							expr.span
+						);
 					}
 				}
 				var nextL = rewriteExpr(l, guarded, localTypes, closureWritten, env);
@@ -890,6 +898,30 @@ class KotlinSmartCast {
 				CoreAst.mkExpr(EBlockExpr(nextStmts, nextTail), expr.ty, expr.span);
 			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | EExt(KEClassRef(_)):
 				expr;
+		};
+	}
+
+	static function rewriteNullCmpOperand(
+		operand:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		guarded:Map<String, Bool>,
+		localTypes:Map<String, String>,
+		closureWritten:Map<String, Bool>,
+		env:SmartCastEnv
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (operand.kind) {
+			case EField(recv, name):
+				var nextRecv = rewriteExpr(recv, guarded, localTypes, closureWritten, env);
+				CoreAst.mkExpr(EField(nextRecv, name), operand.ty, operand.span);
+			case EIndex(recv, idx):
+				var nextRecv = rewriteExpr(recv, guarded, localTypes, closureWritten, env);
+				var nextIdx = rewriteExpr(idx, guarded, localTypes, closureWritten, env);
+				CoreAst.mkExpr(EIndex(nextRecv, nextIdx), operand.ty, operand.span);
+			case EExt(KEArrayGet(recv, idx)):
+				var nextRecv = rewriteExpr(recv, guarded, localTypes, closureWritten, env);
+				var nextIdx = rewriteExpr(idx, guarded, localTypes, closureWritten, env);
+				CoreAst.mkExpr(EExt(KEArrayGet(nextRecv, nextIdx)), operand.ty, operand.span);
+			case _:
+				operand;
 		};
 	}
 }

@@ -755,9 +755,9 @@ fun main() {
     val trunc3 = fmtTrunc(decodeTable(byteArrayOf(1, 2, 3)))
     val crc = crc32(Buffer.fromUtf8("TQT1")).toUInt().toLong()
     val inRows = mutableListOf(
-        GlyphRow(CodePoint(65), 1.0, 1, "A"),
-        GlyphRow(CodePoint(44), 0.5, 2, ","),
-        GlyphRow(CodePoint(20013), 2.0, 3, "han")
+        GlyphRow(CodePoint(65), 1.0, 1u.toUByte(), "A"),
+        GlyphRow(CodePoint(44), 0.5, 2u.toUByte(), ","),
+        GlyphRow(CodePoint(20013), 2.0, 3u.toUByte(), "han")
     )
     val enc = encodeTable(inRows)
     var csum = "ERR"
@@ -869,7 +869,7 @@ func fmtTrunc(_ r: BeepResult<[GlyphRow], TableError>) -> String {
 }
 let trunc = fmtTrunc(decodeTable([]))
 let trunc3 = fmtTrunc(decodeTable([1, 2, 3]))
-let crc = UInt32(bitPattern: crc32(Buffer.fromUtf8("TQT1")[...]))
+let crc = crc32(Buffer.fromUtf8("TQT1")[...])
 let inRows = [
   GlyphRow(cp: CodePoint(65), advance: 1.0, flags: 1, name: "A"),
   GlyphRow(cp: CodePoint(44), advance: 0.5, flags: 2, name: ","),
@@ -1129,7 +1129,7 @@ if (tbl && Array.isArray(tbl.head) && Array.isArray(tbl.body) && tbl2 && tbl3 &&
   console.log("ERR:" + JSON.stringify({ tbl, tbl2, tbl3, tblA }));
 }
 EOF
-  TS_25="$(bun "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" 2>&1 | tail -n1)"
+  TS_25="$(bun "$TMPDIR/gen/ts/25-generic-grid/_parity_25.ts" 2>&1 | tail -n1 || true)"
 
   # Kotlin
   cat > "$TMPDIR/gen/kotlin/25-generic-grid/ParityDriver25.kt" << 'EOF'
@@ -1156,7 +1156,7 @@ fun main() {
 EOF
   KT_25="ERR"
   if kotlinc -include-runtime -Xallow-kotlin-package $(find "$TMPDIR/gen/kotlin/25-generic-grid" -name '*.kt' | sort) -d "$TMPDIR/parity/kt_25.jar" >"$TMPDIR/parity/kt_25.log" 2>&1; then
-    KT_25="$(java -jar "$TMPDIR/parity/kt_25.jar" 2>&1 | tail -n1)"
+    KT_25="$(java -jar "$TMPDIR/parity/kt_25.jar" 2>&1 | tail -n1 || true)"
   else
     KT_25="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/kt_25.log" || head -n1 "$TMPDIR/parity/kt_25.log")"
   fi
@@ -1192,7 +1192,7 @@ mod parity_25_mod {
 EOF
   RS_25="ERR"
   if cargo test --offline --quiet --manifest-path "$TMPDIR/parity/rs_25_crate/Cargo.toml" --lib parity_25_mod::run_parity_25 -- --nocapture >"$TMPDIR/parity/rs_25.log" 2>&1; then
-    RS_25="$(grep -m1 '^PARITY_OUT:' "$TMPDIR/parity/rs_25.log" | sed 's/^PARITY_OUT://')"
+    RS_25="$(grep -m1 '^PARITY_OUT:' "$TMPDIR/parity/rs_25.log" | sed 's/^PARITY_OUT://' || true)"
   else
     RS_25="COMPILE_ERR: $(grep -m1 '^error' "$TMPDIR/parity/rs_25.log" || head -n1 "$TMPDIR/parity/rs_25.log")"
   fi
@@ -1219,7 +1219,7 @@ if tbl.head.count == tbl2.head.count && tbl2.body.count == rows.count && tbl3.bo
 EOF
   SW_25="ERR"
   if swiftc -swift-version 5 $(find "$TMPDIR/gen/swift/25-generic-grid" -name '*.swift' -not -name 'Package.swift' | sort) "$TMPDIR/parity/sw_25_src/main.swift" -o "$TMPDIR/parity/sw_25" >"$TMPDIR/parity/sw_25.log" 2>&1; then
-    SW_25="$("$TMPDIR/parity/sw_25" 2>&1 | tail -n1)"
+    SW_25="$("$TMPDIR/parity/sw_25" 2>&1 | tail -n1 || true)"
   else
     SW_25="COMPILE_ERR: $(grep -m1 'error:' "$TMPDIR/parity/sw_25.log" || head -n1 "$TMPDIR/parity/sw_25.log")"
   fi

@@ -23,6 +23,14 @@ class RustPrinterType {
 					case "UString": "crate::runtime::u_string::UString";
 					case "UStringFault": "crate::std::u_string_fault::UStringFault";
 					case "FsError": "crate::std::fs_error::FsError";
+					case "UInt8": "u8";
+					case "UInt16": "u16";
+					case "UInt32": "u32";
+					case "UInt64": "u64";
+					case "Int8": "i8";
+					case "Int16": "i16";
+					case "Int32": "i32";
+					case "Int64": "i64";
 					case _: localName;
 				};
 				if (qName == "Union") {

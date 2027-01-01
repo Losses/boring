@@ -242,7 +242,15 @@ class RustRecClosurePass {
 						checkStmts(ss);
 						if (tail != null) checkExpr(tail);
 					}
-				case EExt(RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | RERcRefCellNew(x) | REBoxNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x) | REBorrowCall(x, _)):
+				case EExt(RERcRefCellNew(x)):
+					var capIds = new Map<String, Bool>();
+					collectIdentsInExpr(x, capIds);
+					if (capIds.exists(name)) {
+						ok = false;
+						return;
+					}
+					checkExpr(x);
+				case EExt(RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | REBoxNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x) | REBorrowCall(x, _)):
 					checkExpr(x);
 				case EExt(REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es) | REPathCall(_, es)):
 					for (x in es) checkExpr(x);
@@ -623,7 +631,6 @@ class RustRecClosurePass {
 			case TCTStaticMethod(owner, name):
 				var k = owner + "::" + name;
 				if (upgradedCallbacks.exists(k)) upgradedCallbacks.get(k)
-				else if (upgradedCallbacks.exists(name)) upgradedCallbacks.get(name)
 				else null;
 			case TCTMethod(_, name):
 				if (upgradedMethodCallbacks.exists(name)) upgradedMethodCallbacks.get(name)
@@ -644,7 +651,6 @@ class RustRecClosurePass {
 			case TCTStaticMethod(owner, name):
 				var k = owner + "::" + name;
 				if (upgradedCallbackFnTys.exists(k)) upgradedCallbackFnTys.get(k)
-				else if (upgradedCallbackFnTys.exists(name)) upgradedCallbackFnTys.get(name)
 				else null;
 			case TCTMethod(_, name):
 				if (upgradedCallbackFnTys.exists(name)) upgradedCallbackFnTys.get(name)

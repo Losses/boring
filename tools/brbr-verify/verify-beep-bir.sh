@@ -94,6 +94,8 @@ for target in ts dart kotlin swift rust; do
   extra=()
   if [ "$target" = "kotlin" ]; then
     extra=(-D runtime-import=boring.runtime)
+  elif [ "$target" = "rust" ]; then
+    extra=(-D crate-name=beep_demo)
   elif [ "$target" = "ts" ] || [ "$target" = "dart" ]; then
     extra=(-D runtime-import=./runtime -D runtime-emit=.)
   fi
@@ -138,21 +140,91 @@ if [ "$TS_RESULT" != "$EXPECTED_RESULT" ]; then
   exit 1
 fi
 
-if command -v dart >/dev/null 2>&1; then
-  cat > "$TMPDIR/run_demo.dart" << EOF
+if ! command -v dart >/dev/null 2>&1; then
+  echo "error: dart is not installed in environment" >&2
+  exit 1
+fi
+cat > "$TMPDIR/run_demo.dart" << EOF
 import "$TMPDIR/out-dart/lib/beep_demo.dart";
 void main() {
   print(runProgram());
 }
 EOF
-  DART_RESULT="$(dart run "$TMPDIR/run_demo.dart")"
-  echo "dart run output: $DART_RESULT"
-  if [ "$DART_RESULT" != "$EXPECTED_RESULT" ]; then
-    echo "error: dart result mismatch (expected $EXPECTED_RESULT, got $DART_RESULT)" >&2
-    exit 1
+DART_RESULT="$(dart run "$TMPDIR/run_demo.dart")"
+echo "dart run output: $DART_RESULT"
+if [ "$DART_RESULT" != "$EXPECTED_RESULT" ]; then
+  echo "error: dart result mismatch (expected $EXPECTED_RESULT, got $DART_RESULT)" >&2
+  exit 1
+fi
+
+if ! command -v kotlinc >/dev/null 2>&1 || ! command -v java >/dev/null 2>&1; then
+  echo "error: kotlinc or java is not installed in environment" >&2
+  exit 1
+fi
+cat > "$TMPDIR/out-kotlin/DemoMain.kt" << 'EOF'
+fun main() {
+  println(runProgram())
+}
+EOF
+mapfile -t DEMO_KT_FILES < <(find "$TMPDIR/out-kotlin" -name '*.kt' | sort)
+kotlinc "${DEMO_KT_FILES[@]}" -include-runtime -d "$TMPDIR/beep_demo.jar"
+KOTLIN_RESULT="$(java -jar "$TMPDIR/beep_demo.jar")"
+echo "kotlin java output: $KOTLIN_RESULT"
+if [ "$KOTLIN_RESULT" != "$EXPECTED_RESULT" ]; then
+  echo "error: kotlin result mismatch (expected $EXPECTED_RESULT, got $KOTLIN_RESULT)" >&2
+  exit 1
+fi
+
+if ! command -v swiftc >/dev/null 2>&1; then
+  echo "error: swiftc is not installed in environment" >&2
+  exit 1
+fi
+run_swift_bin() {
+  local bin="$1"
+  if [ -n "${BORING_SWIFT_DYNAMIC_LINKER:-}" ] && [ -x "${BORING_SWIFT_DYNAMIC_LINKER}" ]; then
+    local glibc_lib
+    glibc_lib="$(dirname "${BORING_SWIFT_DYNAMIC_LINKER}")"
+    "${BORING_SWIFT_DYNAMIC_LINKER}" --library-path "${glibc_lib}${BORING_SWIFT_LIBDISPATCH:+:${BORING_SWIFT_LIBDISPATCH}}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin"
+  elif [ -n "${BORING_SWIFT_LIBDISPATCH:-}" ]; then
+    LD_LIBRARY_PATH="${BORING_SWIFT_LIBDISPATCH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "$bin"
+  else
+    "$bin"
   fi
-else
-  echo "dart: skipped (not installed in environment)"
+}
+cat > "$TMPDIR/out-swift/main.swift" << 'EOF'
+print(runProgram())
+EOF
+mapfile -t DEMO_SWIFT_FILES < <(find "$TMPDIR/out-swift" -name '*.swift' ! -name 'Package.swift' | sort)
+swiftc "${DEMO_SWIFT_FILES[@]}" -o "$TMPDIR/beep_demo_swift"
+SWIFT_RESULT="$(run_swift_bin "$TMPDIR/beep_demo_swift")"
+echo "swift run output: $SWIFT_RESULT"
+if [ "$SWIFT_RESULT" != "$EXPECTED_RESULT" ]; then
+  echo "error: swift result mismatch (expected $EXPECTED_RESULT, got $SWIFT_RESULT)" >&2
+  exit 1
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "error: cargo is not installed in environment" >&2
+  exit 1
+fi
+cat >> "$TMPDIR/out-rust/Cargo.toml" << 'EOF'
+
+[[bin]]
+name = "beep_demo_bin"
+path = "src/main.rs"
+EOF
+cat > "$TMPDIR/out-rust/src/main.rs" << 'EOF'
+use beep_demo::beep_demo::run_program;
+
+fn main() {
+    println!("{}", run_program());
+}
+EOF
+RUST_RESULT="$(cd "$TMPDIR/out-rust" && cargo run --quiet --offline)"
+echo "rust cargo output: $RUST_RESULT"
+if [ "$RUST_RESULT" != "$EXPECTED_RESULT" ]; then
+  echo "error: rust result mismatch (expected $EXPECTED_RESULT, got $RUST_RESULT)" >&2
+  exit 1
 fi
 
 echo "=== BEEP BIR VERIFICATION GATE PASSED ==="

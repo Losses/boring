@@ -393,7 +393,7 @@ class SwiftLowerType {
 				case EEDEmitQualified(qualifiedName, _): qualifiedName;
 			};
 		}
-		if (activeTestImportModule.length > 0 && activeLibraryModuleCheck != null && resolved.indexOf(".") < 0) {
+		if (activeTestImportModule.length > 0 && activeLibraryModuleCheck != null && resolved.indexOf(".") < 0 && !StringTools.startsWith(resolved, "AnonStruct_")) {
 			var modName = moduleOf(fullName);
 			if (modName.length > 0 && activeLibraryModuleCheck(modName)) {
 				return activeTestImportModule + "." + resolved;

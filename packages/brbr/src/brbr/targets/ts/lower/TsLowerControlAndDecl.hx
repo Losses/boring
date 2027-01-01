@@ -888,9 +888,16 @@ class TsLowerControlAndDecl {
 					var ri = 0;
 					while (ri < fields.length) {
 						var rf = fields[ri];
+						var rfTy = ctx.lowerType(rf.ty);
+						if (rf.isOptional) {
+							rfTy = switch (rfTy) {
+								case TTyNullable(_): rfTy;
+								case _: TTyNullable(rfTy);
+							};
+						}
 						recFields.push({
 							name: rf.name,
-							ty: ctx.lowerType(rf.ty),
+							ty: rfTy,
 							isOptional: rf.isOptional,
 							isReadOnly: rf.isFinal
 						});

@@ -330,9 +330,16 @@ class DartPrinterExpr {
 					opStr + operandStr;
 				}
 			case EBinary(op, left, right):
-				var precOp = PrecedenceTable.binOpToPrecOp(op);
-				var prec = PrecedenceTable.lookup(TTDart, precOp);
-				printExpr(left, prec, precOp, PSLeft) + " " + printBinOp(op) + " " + printExpr(right, prec, precOp, PSRight);
+				if (op == TBBitOr && switch (right.kind) {
+					case ELit(TLInt("0", _, _)): true;
+					case _: false;
+				}) {
+					"(" + printExpr(left) + ").toSigned(32)";
+				} else {
+					var precOp = PrecedenceTable.binOpToPrecOp(op);
+					var prec = PrecedenceTable.lookup(TTDart, precOp);
+					printExpr(left, prec, precOp, PSLeft) + " " + printBinOp(op) + " " + printExpr(right, prec, precOp, PSRight);
+				}
 			case EArrayLit(elems):
 				if (elems.length == 0) {
 					var elemTypeStr = switch (e.ty) {
@@ -385,6 +392,7 @@ class DartPrinterExpr {
 						case _: null;
 					}
 				} else null;
+				var effStmts = optRetTy != null ? refinePerceusOptionStmts(stmts, e.ty) : stmts;
 				var w = new SourceWriter();
 				if (optRetTy != null) {
 					w.writeln("((" + optRetTy + " Function() _f) => _f())(() {");
@@ -392,7 +400,7 @@ class DartPrinterExpr {
 					w.writeln("(() {");
 				}
 				w.indent();
-				DartPrinterStmt.printStmts(w, stmts);
+				DartPrinterStmt.printStmts(w, effStmts);
 				if (tail != null) {
 					w.writeln("return " + printExpr(tail) + ";");
 				}
@@ -505,6 +513,38 @@ class DartPrinterExpr {
 			case EUnary(op, _): op;
 			case _: null;
 		};
+	}
+
+	public static function refinePerceusOptionStmts(
+		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
+		optTy:TType<DartTyExt>
+	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
+		var out:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = [];
+		for (s in stmts) {
+			out.push(switch (s) {
+				case SLocal(n, TTyNamed(_, "Option", []), mut, init, sp) if (StringTools.startsWith(n, "__perceus_ret_")):
+					SLocal(n, optTy, mut, init, sp);
+				case SBlock(inner, sp):
+					SBlock(refinePerceusOptionStmts(inner, optTy), sp);
+				case SIf(c, tb, eb, sp):
+					SIf(c, refinePerceusOptionStmts(tb, optTy), eb != null ? refinePerceusOptionStmts(eb, optTy) : null, sp);
+				case SSwitch(subj, arms, def, sp):
+					var newArms:Array<TSwitchArm<DartStmtExt, DartExprExt, DartTyExt>> = [];
+					for (a in arms) {
+						newArms.push({pattern: a.pattern, guard: a.guard, body: refinePerceusOptionStmts(a.body, optTy)});
+					}
+					SSwitch(subj, newArms, def != null ? refinePerceusOptionStmts(def, optTy) : null, sp);
+				case SExt(DSSwitchPattern(subj, arms, def)):
+					var newArms = [];
+					for (a in arms) {
+						newArms.push({pattern: a.pattern, guard: a.guard, body: refinePerceusOptionStmts(a.body, optTy)});
+					}
+					SExt(DSSwitchPattern(subj, newArms, def != null ? refinePerceusOptionStmts(def, optTy) : null));
+				case _:
+					s;
+			});
+		}
+		return out;
 	}
 
 	static function joinStrings(parts:Array<String>, sep:String):String {

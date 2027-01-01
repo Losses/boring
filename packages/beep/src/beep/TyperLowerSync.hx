@@ -746,6 +746,12 @@ class TyperLowerSync {
 						case DConst(c):
 							var cTy = typedMod != null ? typedMod.constTypes.get(c.name) : null;
 							var irTy = cTy != null ? lowerBeepType(cTy) : lowerOptTypeExpr(c.ty);
+							if (c.ty != null) {
+								var annotIrTy = lowerOptTypeExpr(c.ty);
+								if (isEnumRecordType(annotIrTy)) {
+									irTy = annotIrTy;
+								}
+							}
 							knownFnTypes.set(modName + "." + c.name, irTy);
 							knownConstInits.set(modName + "." + c.name, c.value);
 							knownConstTypes.set(modName + "." + c.name, irTy);
@@ -1474,6 +1480,12 @@ class TyperLowerSync {
 				case DConst(c):
 					var cTy = typedMod.constTypes.get(c.name);
 					var irTy = cTy != null ? lowerBeepType(cTy) : lowerOptTypeExpr(c.ty);
+					if (c.ty != null) {
+						var annotIrTy = lowerOptTypeExpr(c.ty);
+						if (isEnumRecordType(annotIrTy)) {
+							irTy = annotIrTy;
+						}
+					}
 					resetFnState(symMod.moduleName + "::const::" + c.name);
 					var initExpr = lowerExpr(c.value);
 					switch [irTy, initExpr.kind] {
@@ -4564,18 +4576,21 @@ class TyperLowerSync {
 					}
 					if (fieldName == "u8") {
 						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("UInt8");
 						recordBuiltinIfNeeded("std.bytes.ReadError");
-						return TFn([], TEnum("Result", [TInt(8), TEnum("std.bytes.ReadError", [])]));
+						return TFn([], TEnum("Result", [TAbstract("UInt8", [], TInt(8)), TEnum("std.bytes.ReadError", [])]));
 					}
 					if (fieldName == "u16le") {
 						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("UInt16");
 						recordBuiltinIfNeeded("std.bytes.ReadError");
-						return TFn([], TEnum("Result", [TInt(16), TEnum("std.bytes.ReadError", [])]));
+						return TFn([], TEnum("Result", [TAbstract("UInt16", [], TInt(16)), TEnum("std.bytes.ReadError", [])]));
 					}
 					if (fieldName == "u32le") {
 						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("UInt32");
 						recordBuiltinIfNeeded("std.bytes.ReadError");
-						return TFn([], TEnum("Result", [TInt(32), TEnum("std.bytes.ReadError", [])]));
+						return TFn([], TEnum("Result", [TAbstract("UInt32", [], TInt(32)), TEnum("std.bytes.ReadError", [])]));
 					}
 					if (fieldName == "f32le" || fieldName == "f64le") {
 						recordBuiltinIfNeeded("Result");
@@ -4599,8 +4614,9 @@ class TyperLowerSync {
 					}
 					if (fieldName == "u32leAt") {
 						recordBuiltinIfNeeded("Result");
+						recordBuiltinIfNeeded("UInt32");
 						recordBuiltinIfNeeded("std.bytes.ReadError");
-						return TFn([{ name: "at", ty: TInt(32), isOptional: false }], TEnum("Result", [TInt(32), TEnum("std.bytes.ReadError", [])]));
+						return TFn([{ name: "at", ty: TInt(32), isOptional: false }], TEnum("Result", [TAbstract("UInt32", [], TInt(32)), TEnum("std.bytes.ReadError", [])]));
 					}
 				}
 				if (fullName == "std.typed.Int32Array" || fullName == "Int32Array") {

@@ -3645,6 +3645,7 @@ class KotlinLowerControlAndDecl {
 				while (ai < args.length) {
 					var ra = rewriteValueClassExpr(args[ai], varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
 					if (paramTys != null && ai < paramTys.length) {
+						ra = coerceUnsignedIntLit(ra, paramTys[ai], varTypes, staticFieldTypes, callRetTypes);
 						ra = wrapIfValueClassMismatch(ra, paramTys[ai], varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
 					}
 					nextArgs.push(ra);
@@ -3668,6 +3669,7 @@ class KotlinLowerControlAndDecl {
 							expectedFt = staticFieldTypes.get("__rec__:" + typeName + "." + f.name);
 						}
 						if (expectedFt != null) {
+							rf = coerceUnsignedIntLit(rf, expectedFt, varTypes, staticFieldTypes, callRetTypes);
 							rf = wrapIfValueClassMismatch(rf, expectedFt, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
 						}
 					}
@@ -3689,6 +3691,7 @@ class KotlinLowerControlAndDecl {
 							expectedFt = staticFieldTypes.get("__rec__:" + name + "." + a.label);
 						}
 						if (expectedFt != null) {
+							rv = coerceUnsignedIntLit(rv, expectedFt, varTypes, staticFieldTypes, callRetTypes);
 							rv = wrapIfValueClassMismatch(rv, expectedFt, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
 						}
 					}
@@ -3707,6 +3710,14 @@ class KotlinLowerControlAndDecl {
 				var nextStmts = [for (st in stmts) rewriteValueClassStmt(st, null, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
 				var nextTail = tail != null ? rewriteValueClassExpr(tail, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
 				EBlockExpr(nextStmts, nextTail);
+			case EExt(KEWhenExpr(subject, branches, elseExpr)):
+				var nextSubj = subject != null ? rewriteValueClassExpr(subject, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
+				var nextBranches = [for (b in branches) {
+					cond: b.cond,
+					value: rewriteValueClassExpr(b.value, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)
+				}];
+				var nextElse = elseExpr != null ? rewriteValueClassExpr(elseExpr, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
+				EExt(KEWhenExpr(nextSubj, nextBranches, nextElse));
 			case _:
 				expr.kind;
 		};
@@ -3744,7 +3755,26 @@ class KotlinLowerControlAndDecl {
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		return switch (expr.kind) {
 			case ERecordLit(rn, rfields) if (rn != null && StringTools.startsWith(rn, "AnonStruct_")):
-				CoreAst.mkExpr(ERecordLit(targetName, rfields), expr.ty, expr.span);
+				if (targetName == "EnumRecord") {
+					var pairTy:TType<KotlinTyExt> = TTyArray(TTyNamed("", "Any", []), false);
+					var entries = [for (f in rfields) CoreAst.mkExpr(
+						EArrayLit([
+							CoreAst.mkExpr(ELit(TLString(f.name)), TTyScalar(TSString), expr.span),
+							f.value
+						]),
+						pairTy,
+						expr.span
+					)];
+					CoreAst.mkExpr(
+						ECall(TCTStaticMethod("EnumRecord", "fromEntries"), [
+							CoreAst.mkExpr(EArrayLit(entries), TTyArray(pairTy, false), expr.span)
+						]),
+						expr.ty,
+						expr.span
+					);
+				} else {
+					CoreAst.mkExpr(ERecordLit(targetName, rfields), expr.ty, expr.span);
+				}
 			case ECond(c, t, e):
 				var nt = rewriteAnonStructToTarget(t, targetName);
 				var ne = rewriteAnonStructToTarget(e, targetName);
@@ -3786,6 +3816,39 @@ class KotlinLowerControlAndDecl {
 		}
 	}
 
+	static function coerceUnsignedIntLit(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		targetTy:TType<KotlinTyExt>,
+		?varTypes:Map<String, TType<KotlinTyExt>>,
+		?staticFieldTypes:Map<String, TType<KotlinTyExt>>,
+		?callRetTypes:Map<String, TType<KotlinTyExt>>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		var base = unwrapNullableValueType(targetTy);
+		var conv:Null<String> = switch (base) {
+			case TTyScalar(TSUInt8): "toUByte";
+			case TTyScalar(TSUInt16): "toUShort";
+			case TTyScalar(TSUInt32): "toUInt";
+			case _: null;
+		};
+		if (conv == null) return expr;
+		var actualTy = (varTypes != null && staticFieldTypes != null && callRetTypes != null)
+			? exprActualType(expr, varTypes, staticFieldTypes, callRetTypes)
+			: expr.ty;
+		if (actualTy == null) actualTy = expr.ty;
+		var srcTyStr = actualTy != null ? brbr.targets.kotlin.ast.KotlinPrinterType.printType(unwrapNullableValueType(actualTy)) : "";
+		if (srcTyStr == "UByte" || srcTyStr == "UShort" || srcTyStr == "UInt") return expr;
+		return switch (expr.kind) {
+			case ELit(TLInt(_, _, _)):
+				CoreAst.mkExpr(ECall(TCTMethod(expr, conv), []), targetTy, expr.span);
+			case _:
+				if (srcTyStr == "Byte" || srcTyStr == "Short" || srcTyStr == "Int") {
+					CoreAst.mkExpr(ECall(TCTMethod(expr, conv), []), targetTy, expr.span);
+				} else {
+					expr;
+				}
+		};
+	}
+
 	static function rewriteValueClassStmt(
 		stmt:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
 		retTy:Null<TType<KotlinTyExt>>,
@@ -3802,22 +3865,41 @@ class KotlinLowerControlAndDecl {
 					var rv = rewriteValueClassExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
 					if (retTy != null) {
 						rv = rewriteAnonStructForTargetType(rv, retTy);
+						rv = coerceUnsignedIntLit(rv, retTy);
 						rv = wrapIfValueClassMismatch(rv, retTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
 					}
 					SReturn(rv, sp);
 				}
 			case SLocal(name, ty, mut, init, sp):
+				var effTy = switch (ty) {
+					case TTyNamed(optPkg, "Option", []) if (StringTools.startsWith(name, "__perceus_ret_")):
+						var fromRet:Null<TType<KotlinTyExt>> = switch (retTy) {
+							case TTyNamed(_, "Option", args) if (args.length > 0): retTy;
+							case _: null;
+						};
+						if (fromRet != null) fromRet
+						else if (init != null) switch (init.ty) {
+							case TTyNamed(_, "Option", args) if (args.length > 0): init.ty;
+							case _: switch (init.kind) {
+								case ECall(TCTStaticMethod("Option", "Some") | TCTFreeFunc("Option.Some", _), [arg]) if (arg.ty != null):
+									TTyNamed(optPkg, "Option", [arg.ty]);
+								case _: ty;
+							}
+						} else ty;
+					case _: ty;
+				};
 				var nextInit = if (init == null) null else {
 					var ri = rewriteValueClassExpr(init, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
-					if (ty != null) {
-						var targetName = extractNominalTargetName(ty);
+					if (effTy != null) {
+						var targetName = extractNominalTargetName(effTy);
 						if (targetName != null) ri = rewriteAnonStructToTarget(ri, targetName);
-						ri = wrapIfValueClassMismatch(ri, ty, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
+						ri = coerceUnsignedIntLit(ri, effTy);
+						ri = wrapIfValueClassMismatch(ri, effTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
 					}
 					ri;
 				};
-				if (ty != null) varTypes.set(name, ty);
-				SLocal(name, ty, mut, nextInit, sp);
+				if (effTy != null) varTypes.set(name, effTy);
+				SLocal(name, effTy, mut, nextInit, sp);
 			case SAssign(lhs, op, rhs, sp):
 				var rl = rewriteValueClassExpr(lhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
 				var rr = rewriteValueClassExpr(rhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
@@ -3826,6 +3908,7 @@ class KotlinLowerControlAndDecl {
 					if (op == null) {
 						var targetName = extractNominalTargetName(lhsTy);
 						if (targetName != null) rr = rewriteAnonStructToTarget(rr, targetName);
+						rr = coerceUnsignedIntLit(rr, lhsTy);
 					}
 					rr = wrapIfValueClassMismatch(rr, lhsTy, varTypes, staticFieldTypes, callRetTypes, view, localValueClasses);
 				}
@@ -3866,6 +3949,17 @@ class KotlinLowerControlAndDecl {
 					[for (b in body) rewriteValueClassStmt(b, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
 					sp
 				);
+			case SSwitch(subject, arms, defaultArm, sp):
+				var nextSubj = rewriteValueClassExpr(subject, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+				var nextArms = [for (arm in arms) {
+					pattern: arm.pattern,
+					guard: arm.guard != null ? rewriteValueClassExpr(arm.guard, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null,
+					body: [for (st in arm.body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]
+				}];
+				var nextDef = defaultArm != null ? [for (st in defaultArm) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)] : null;
+				SSwitch(nextSubj, nextArms, nextDef, sp);
+			case SExt(KSSmartCastGuard(ln, tgt, body)):
+				SExt(KSSmartCastGuard(ln, tgt, [for (st in body) rewriteValueClassStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)]));
 			case _:
 				stmt;
 		};
@@ -4001,6 +4095,18 @@ class KotlinLowerControlAndDecl {
 						var key2 = cs.name + "." + sm.name;
 						callParamTypes.set(key2, [for (p in sm.params) p.ty]);
 						callRetTypes.set(key2, sm.retType);
+					}
+				case DEnum(en):
+					for (v in en.variants) {
+						callParamTypes.set(en.name + "." + v.name, [for (f in v.fields) f.ty]);
+					}
+				case DExt(KDSealedInterface(siName, _, siMembers)):
+					for (md in siMembers) {
+						switch (md) {
+							case DClass(mc):
+								callParamTypes.set(siName + "." + mc.name, [for (f in mc.fields) f.ty]);
+							case _:
+						}
 					}
 				case DFunc(fn):
 					callParamTypes.set(fn.name, [for (p in fn.params) p.ty]);

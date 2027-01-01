@@ -259,6 +259,16 @@ class SwiftPrinterStmt {
 					}) {
 						rhsStr = "({ () -> " + tyStr + " in if let __opt = " + rhsStr + " { return .Some(__opt) }; return .None }())";
 					}
+					if (tyStr == "UInt32") {
+						switch (initExpr.kind) {
+							case ELit(TLInt(v, _, _)):
+								var u = SwiftPrinterExpr.u32LitFromSignedStr(v);
+								if (u != null) {
+									rhsStr = u;
+								}
+							case _:
+						}
+					}
 					w.write(rhsStr);
 				}
 				w.newline();

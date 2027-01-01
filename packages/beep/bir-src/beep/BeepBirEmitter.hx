@@ -1359,10 +1359,71 @@ class BeepBirEmitter {
 				TClass("Array", [TString]);
 			case TyMatch(_, _, _):
 				TAnon(allocTypeId(), []);
+			case TyIf(cond, thenTy, elseTy, _):
+				switch (cond) {
+					case EBool(true, _):
+						resolveType(thenTy);
+					case EBool(false, _):
+						elseTy != null ? resolveType(elseTy) : TVoid;
+					case _:
+						var thenIr = resolveType(thenTy);
+						if (elseTy == null) {
+							thenIr;
+						} else {
+							var elseIr = resolveType(elseTy);
+							irTypesSame(thenIr, elseIr) ? thenIr : TAnon(allocTypeId(), []);
+						}
+				}
 			case TySelf(_):
 				currentSelfFullName != null ? TClass(currentSelfFullName, []) : TVoid;
 			case TyUnit(_):
 				TVoid;
+		};
+	}
+
+	function irTypesSame(a:IrType, b:IrType):Bool {
+		return switch (a) {
+			case TVoid:
+				switch (b) {
+					case TVoid: true;
+					case _: false;
+				}
+			case TBool:
+				switch (b) {
+					case TBool: true;
+					case _: false;
+				}
+			case TString:
+				switch (b) {
+					case TString: true;
+					case _: false;
+				}
+			case TInt(wa):
+				switch (b) {
+					case TInt(wb): wa == wb;
+					case _: false;
+				}
+			case TFloat(_):
+				switch (b) {
+					case TFloat(_): true;
+					case _: false;
+				}
+			case TClass(na, aa):
+				switch (b) {
+					case TClass(nb, ab): na == nb && aa.length == ab.length;
+					case _: false;
+				}
+			case TEnum(na, aa):
+				switch (b) {
+					case TEnum(nb, ab): na == nb && aa.length == ab.length;
+					case _: false;
+				}
+			case TInterface(na, aa):
+				switch (b) {
+					case TInterface(nb, ab): na == nb && aa.length == ab.length;
+					case _: false;
+				}
+			case _: false;
 		};
 	}
 
@@ -1636,6 +1697,17 @@ class BeepBirEmitter {
 				mkReadExpr(EConst(ICBool(value)), TBool, convSpan(sp));
 			case EString(value, _, sp):
 				mkReadExpr(EConst(ICString(value)), TString, convSpan(sp));
+			case EBytes(value, sp):
+				var irSp = convSpan(sp);
+				needsArrayDecl = true;
+				var bytes:Array<IrExpr> = [];
+				var bi = 0;
+				while (bi < value.length) {
+					var code = value.charCodeAt(bi);
+					bytes.push(mkReadExpr(EConst(ICInt(code != null ? (code & 0xFF) : 0)), TInt(32), irSp));
+					bi = bi + 1;
+				}
+				mkReadExpr(EArrayDecl(bytes), TClass("Array", [TInt(32)]), irSp);
 			case EChar(value, sp):
 				mkReadExpr(EConst(ICString(value)), TString, convSpan(sp));
 			case EUnit(sp):

@@ -116,6 +116,15 @@ class SwiftPrinterExpr {
 		};
 	}
 
+	public static function u32LitFromSignedStr(s:String):Null<String> {
+		var parsed = Std.parseInt(s);
+		if (parsed == null || parsed >= 0) {
+			return null;
+		}
+		var u:Float = 4294967296.0 + parsed;
+		return Std.string(Math.floor(u));
+	}
+
 	public static function printLit(lit:TLit):String {
 		return switch (lit) {
 			case TLInt(value, _, _):
@@ -228,6 +237,23 @@ class SwiftPrinterExpr {
 						leftText = rFloatTy + "(" + leftText + ")";
 					} else if (lFloatTy != null && rIsInt32) {
 						rightText = lFloatTy + "(" + rightText + ")";
+					}
+				}
+				if (op == TBBitXor || op == TBBitOr || op == TBBitAnd) {
+					var lIsU32 = switch (left.ty) {
+						case TTyScalar(TSUInt32) | TTyNamed(_, "UInt32", _): true;
+						case _: false;
+					};
+					if (lIsU32) {
+						var u32Rhs:Null<String> = switch (right.kind) {
+							case ELit(TLInt(v, _, _)): u32LitFromSignedStr(v);
+							case _: null;
+						};
+						if (u32Rhs != null) {
+							rightText = u32Rhs;
+						} else if (StringTools.startsWith(rightText, "IntOps.from(")) {
+							rightText = "UInt32(bitPattern: " + rightText + ")";
+						}
 					}
 				}
 				var printedBin = leftText

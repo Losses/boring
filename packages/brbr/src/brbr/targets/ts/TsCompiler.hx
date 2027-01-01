@@ -209,18 +209,16 @@ class TsCompiler {
 					+ "export type { _Clock as Clock };\n"
 					+ "type _Path = Path;\n"
 					+ "export type { _Path as Path };\n"
-					+ (hasVmPluginMod ? "export type { BeepVm, CompiledModule, VmFuel } from \"./beep_builtins.ts\";\n" : "");
+					+ "export { BeepVm, CompiledModule, VmFuel } from \"./beep_builtins.ts\";\n";
 			}
 			if (hasBeepMod && file.outputPath != beepBuiltinsOutPath && file.outputPath.indexOf("std/") != 0) {
 				var fromAbs = ModulePathResolver.canonicalize(plan.rootOutDir, file.outputPath);
 				var toAbs = ModulePathResolver.canonicalize(plan.rootOutDir, beepBuiltinsOutPath);
 				var relBb = ModulePathResolver.relativeFromTo(ModulePathResolver.dirname(fromAbs), toAbs);
 				var bbSyms:Array<String> = [];
-				if (hasVmPluginMod) {
-					if (rendered.indexOf("BeepVm") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bBeepVm\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("BeepVm");
-					if (rendered.indexOf("CompiledModule") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bCompiledModule\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("CompiledModule");
-					if (rendered.indexOf("VmFuel") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bVmFuel\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("VmFuel");
-				}
+				if (rendered.indexOf("BeepVm") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bBeepVm\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("BeepVm");
+				if (rendered.indexOf("CompiledModule") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bCompiledModule\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("CompiledModule");
+				if (rendered.indexOf("VmFuel") >= 0 && !new EReg("import\\s+(?:type\\s+)?\\{[^}]*\\bVmFuel\\b[^}]*\\}\\s+from", "").match(rendered)) bbSyms.push("VmFuel");
 				if (bbSyms.length > 0) {
 					rendered = 'import { ' + bbSyms.join(", ") + ' } from "' + relBb + '";\n' + rendered;
 				} else {
@@ -243,7 +241,7 @@ class TsCompiler {
 								}
 								if (allUnit && rendered.indexOf("export const " + eName + ":") >= 0) {
 									var fqEnumName = file.moduleName != "" ? file.moduleName + "." + eName : eName;
-									tsEnumRegs.push('if (typeof globalThis.EnumRecord?.registerEnum === "function") { globalThis.EnumRecord.registerEnum("' + fqEnumName + '", [' + evRefs.join(", ") + ']); }');
+									tsEnumRegs.push('{ const _erG = (globalThis as { EnumRecord?: { registerEnum?: (typeName: string, casesList: readonly unknown[]) => void } }).EnumRecord; if (typeof _erG?.registerEnum === "function") { _erG.registerEnum("' + fqEnumName + '", [' + evRefs.join(", ") + ']); } }');
 								}
 							}
 						case _:
@@ -449,7 +447,9 @@ class TsCompiler {
 				"    toF64(): number;",
 				"  }",
 				"  interface String {",
+				"    sliceView(start: number, len: number): BytesView;",
 				"    sliceCopy(start: number, len: number): Uint8Array;",
+				"    u32leAt(at: number): { readonly ok: true; readonly value: number } | { readonly ok: false; readonly error: ReadError };",
 				"    toLowerAscii(): string;",
 				"    utf8ByteLength(): number;",
 				"    utf16ToCodePointOffset(at: Utf16Offset): number;",
@@ -468,17 +468,17 @@ class TsCompiler {
 				"  const EnumRecord: {",
 				"    registerEnum(typeName: string, casesList: readonly unknown[]): void;",
 				"    registerDecoder(typeName: string, fn: (raw: string) => unknown): void;",
-				"    cases<E = unknown>(typeName?: string): E[];",
+				"    cases<E = any>(typeName?: string): E[];",
 				"    keys(rec: unknown): string[];",
 				"    name<E = unknown>(e: E): string;",
-				"    fromName<E = unknown>(name: string, typeName?: string): Option<E>;",
+				"    fromName<E = any>(name: string, typeName?: string): Option<E>;",
 				"    fromKeys<K = unknown, V = unknown>(keys: readonly K[], f: (k: K) => V): EnumRecord<K, V>;",
 				"    fromEntries<K = unknown, V = unknown>(entries: ReadonlyArray<readonly unknown[]>): EnumRecord<K, V>;",
 				"    get<K = unknown, V = unknown>(rec: unknown, key: K): V;",
 				"    fmtCell(x: unknown): string;",
 				"    compareCell(a: unknown, b: unknown): number;",
 				"    parseJsonStrict(raw: string, maxDepth: number): Result<string, JsonError>;",
-				"    decodeAs<T = unknown>(doc: string, typeName?: string): Result<T, JsonError>;",
+				"    decodeAs<T = any>(doc: string, typeName?: string): Result<T, JsonError>;",
 				"  };",
 				"  const __beepOps: {",
 				"    escapeHtml(s: string): string;",
@@ -673,7 +673,7 @@ class TsCompiler {
 				"    bytes(n: number) { if (n < 0 || !Number.isInteger(n) || this.pos + n > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: n } }; const out = this.data.slice(this.pos, this.pos + n); this.pos += n; return { ok: true, value: out }; }",
 				"    u8() { if (this.pos + 1 > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: 1 } }; return { ok: true, value: this.data[this.pos++]! }; }",
 				"    u16le() { if (this.pos + 2 > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: 2 } }; const v = new DataView(this.data.buffer, this.data.byteOffset + this.pos, 2).getUint16(0, true); this.pos += 2; return { ok: true, value: v }; }",
-				"    u32le() { if (this.pos + 4 > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: 4 } }; const v = new DataView(this.data.buffer, this.data.byteOffset + this.pos, 4).getUint32(0, true) >>> 0; this.pos += 4; return { ok: true, value: v }; }",
+				"    u32le() { if (this.pos + 4 > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: 4 } }; const v = new DataView(this.data.buffer, this.data.byteOffset + this.pos, 4).getUint32(0, true) | 0; this.pos += 4; return { ok: true, value: v }; }",
 				"    f32le() { if (this.pos + 4 > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: 4 } }; const v = new DataView(this.data.buffer, this.data.byteOffset + this.pos, 4).getFloat32(0, true); this.pos += 4; return { ok: true, value: v }; }",
 				"    f64le() { if (this.pos + 8 > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: 8 } }; const v = new DataView(this.data.buffer, this.data.byteOffset + this.pos, 8).getFloat64(0, true); this.pos += 8; return { ok: true, value: v }; }",
 				"    utf8(n: number) { if (n < 0 || !Number.isInteger(n) || this.pos + n > this.data.length) return { ok: false, error: { tag: \"Truncated\", at: this.pos, need: n } }; const at = this.pos; const slice = this.data.subarray(at, at + n); try { const value = _dec.decode(slice); this.pos = at + n; return { ok: true, value }; } catch { return { ok: false, error: { tag: \"BadUtf8\", at } }; } }",
@@ -710,7 +710,7 @@ class TsCompiler {
 				"    utf16ToCodePointOffset(s: string, at: { readonly value: number }): number { return Array.from(String(s).slice(0, at.value)).length; },",
 				"    sliceView(b: Uint8Array, s: number, len: number): Uint8Array { return b.subarray(s, s + len); },",
 				"    sliceCopy(b: Uint8Array | string, s: number, len: number): Uint8Array { return typeof b === \"string\" ? _opsEnc.encode(b).slice(s, s + len) : b.slice(s, s + len); },",
-				"    u32leAt(b: Uint8Array, at: number) { if (at < 0 || !Number.isInteger(at) || at + 4 > b.length) return { ok: false as const, error: { tag: \"Truncated\" as const, at, need: 4 } }; return { ok: true as const, value: new DataView(b.buffer, b.byteOffset + at, 4).getUint32(0, true) >>> 0 }; },",
+				"    u32leAt(b: Uint8Array, at: number) { if (at < 0 || !Number.isInteger(at) || at + 4 > b.length) return { ok: false as const, error: { tag: \"Truncated\" as const, at, need: 4 } }; return { ok: true as const, value: new DataView(b.buffer, b.byteOffset + at, 4).getUint32(0, true) | 0 }; },",
 				"    toI32Checked(n: number) { return Number.isInteger(n) && n >= _I32_MIN && n <= _I32_MAX ? { ok: true as const, value: n | 0 } : { ok: false as const, error: \"overflow\" }; },",
 				"    toI32CheckedBig(n: bigint) { return n >= -2147483648n && n <= 2147483647n ? { ok: true as const, value: Number(n) | 0 } : { ok: false as const, error: \"overflow\" }; },",
 				"    checkedAdd(a: number, b: number) { const x = a | 0; const y = b | 0; const r = (x + y) | 0; return ((x ^ r) & (y ^ r)) < 0 ? { ok: false as const, error: _ArithErr.Overflow } : { ok: true as const, value: r }; },",
@@ -730,9 +730,11 @@ class TsCompiler {
 				"  };",
 				"  if (_g.__beepOps === undefined) _g.__beepOps = _ops;",
 				"  if (!(Uint8Array.prototype as any).sliceView) { (Uint8Array.prototype as any).sliceView = function(s: number, len: number) { return _ops.sliceView(this, s, len); }; }",
+				"  if (!(String.prototype as any).sliceView) { (String.prototype as any).sliceView = function(s: number, len: number) { return _ops.sliceView(_opsEnc.encode(String(this)), s, len); }; }",
 				"  if (!(Uint8Array.prototype as any).sliceCopy) { (Uint8Array.prototype as any).sliceCopy = function(s: number, len: number) { return _ops.sliceCopy(this, s, len); }; }",
 				"  if (!(String.prototype as any).sliceCopy) { (String.prototype as any).sliceCopy = function(s: number, len: number) { return _ops.sliceCopy(String(this), s, len); }; }",
 				"  if (!(Uint8Array.prototype as any).u32leAt) { (Uint8Array.prototype as any).u32leAt = function(at: number) { return _ops.u32leAt(this, at); }; }",
+				"  if (!(String.prototype as any).u32leAt) { (String.prototype as any).u32leAt = function(at: number) { return _ops.u32leAt(_opsEnc.encode(String(this)), at); }; }",
 				"  if (!(Number.prototype as any).toI32Checked) { (Number.prototype as any).toI32Checked = function() { return _ops.toI32Checked(Number(this)); }; }",
 				"  if (!(Number.prototype as any).toF32) { (Number.prototype as any).toF32 = function() { return Math.fround(Number(this)); }; }",
 				"  if (!(Number.prototype as any).toF64) { (Number.prototype as any).toF64 = function() { return Number(this); }; }",
@@ -974,6 +976,20 @@ class TsCompiler {
 				for (fl in brbr.BeepSessionAdapters.emitTsFactoryMethods(tsAdapters)) {
 					bbLines.push(fl);
 				}
+				bbLines.push("}");
+				bbLines.push("if (_g.CompiledModule === undefined) _g.CompiledModule = CompiledModule;");
+				bbLines.push("if (_g.VmFuel === undefined) _g.VmFuel = VmFuel;");
+				bbLines.push("if (_g.BeepVm === undefined) _g.BeepVm = BeepVm;");
+			} else {
+				bbLines.push("export class CompiledModule { readonly raw: Uint8Array; constructor(raw: Uint8Array = new Uint8Array(0)) { this.raw = raw; } }");
+				bbLines.push("export class VmFuel { readonly limit: bigint; constructor(limit: bigint = 100000n) { this.limit = limit; } }");
+				bbLines.push("export class BeepVm {");
+				bbLines.push("  loadBbc(_raw: Uint8Array | string, _meta: unknown, _pool: unknown, _body: unknown): { readonly ok: true; readonly value: CompiledModule } | { readonly ok: false; readonly error: { readonly message: string } } {");
+				bbLines.push("    return { ok: false, error: { message: \"VM_PLUGIN_UNAVAILABLE: VmPlugin module is not linked\" } };");
+				bbLines.push("  }");
+				bbLines.push("  instantiateSession<S>(_mod: CompiledModule, _fuel: VmFuel): { readonly ok: true; readonly value: S } | { readonly ok: false; readonly error: { readonly message: string } } {");
+				bbLines.push("    return { ok: false, error: { message: \"VM_PLUGIN_UNAVAILABLE: VmPlugin module is not linked\" } };");
+				bbLines.push("  }");
 				bbLines.push("}");
 				bbLines.push("if (_g.CompiledModule === undefined) _g.CompiledModule = CompiledModule;");
 				bbLines.push("if (_g.VmFuel === undefined) _g.VmFuel = VmFuel;");

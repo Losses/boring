@@ -229,7 +229,13 @@ class SwiftAstPipeline {
 		}
 		var plan = planBuilder.build();
 		var lowered = lowerProgram(resolvedView, ownership, plan, testImportModule, isTestModuleFn, useF32);
+		var prevPassImport = brbr.targets.swift.passes.SwiftAstPasses.activeTestImportModule;
+		brbr.targets.swift.passes.SwiftAstPasses.activeTestImportModule = (testImportModule != null) ? testImportModule : "";
 		var optimized = optimizeProgram(lowered);
+		brbr.targets.swift.passes.SwiftAstPasses.activeTestImportModule = prevPassImport;
+		if (testImportModule != null && testImportModule.length > 0 && isTestModuleFn != null) {
+			promoteSplitPackageVisibility(optimized, isTestModuleFn);
+		}
 		SwiftPrinterDecl.computeEquatableTypes(optimized.files);
 		var out = new Array<EmittedFile>();
 		var fi = 0;
@@ -251,6 +257,57 @@ class SwiftAstPipeline {
 			fi = fi + 1;
 		}
 		return out;
+	}
+
+	static function packagePrefixOf(moduleName:String):String {
+		var dot = moduleName.lastIndexOf(".");
+		return dot >= 0 ? moduleName.substr(0, dot) : "";
+	}
+
+	static function promoteVis(vis:TVisibility):TVisibility {
+		return switch (vis) {
+			case TVInternal | TVPackage: TVPublic;
+			case _: vis;
+		};
+	}
+
+	static function promoteSplitPackageVisibility(
+		prog:TProgram<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		isTestModuleFn:String->Bool
+	):Void {
+		var testPackages = new Map<String, Bool>();
+		for (f in prog.files) {
+			if (isTestModuleFn(f.moduleName)) {
+				testPackages.set(packagePrefixOf(f.moduleName), true);
+			}
+		}
+		for (f in prog.files) {
+			if (f.moduleName == "__extern__" || isTestModuleFn(f.moduleName)) continue;
+			if (!testPackages.exists(packagePrefixOf(f.moduleName))) continue;
+			for (decl in f.decls) {
+				switch (decl) {
+					case DClass(c):
+						c.visibility = promoteVis(c.visibility);
+						if (c.ctor != null) c.ctor.visibility = promoteVis(c.ctor.visibility);
+						for (fld in c.fields) fld.visibility = promoteVis(fld.visibility);
+						for (st in c.statics) st.visibility = promoteVis(st.visibility);
+						for (m in c.methods) m.visibility = promoteVis(m.visibility);
+						for (sm in c.staticMethods) sm.visibility = promoteVis(sm.visibility);
+					case DInterface(iface):
+						iface.visibility = promoteVis(iface.visibility);
+						for (m in iface.methods) m.visibility = promoteVis(m.visibility);
+					case DEnum(en):
+						en.visibility = promoteVis(en.visibility);
+					case DFunc(fn):
+						fn.visibility = promoteVis(fn.visibility);
+					case DConst(fld):
+						fld.visibility = promoteVis(fld.visibility);
+					case DExt(SDIndirectEnum(en)):
+						en.visibility = promoteVis(en.visibility);
+					case _:
+				}
+			}
+		}
 	}
 
 	public static function buildCtx(
@@ -3360,6 +3417,8 @@ class SwiftAstPipeline {
 			lines.push("@_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }");
 			lines.push("@inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }");
 			lines.push("@_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }");
+			lines.push("@_disfavoredOverload @inline(__always) public func boringUShr(_ a: UInt32, _ b: Int32) -> UInt32 { return a >> UInt32(b & 31) }");
+			lines.push("@_disfavoredOverload @inline(__always) public func ^ (lhs: UInt32, rhs: Int32) -> UInt32 { return lhs ^ UInt32(bitPattern: rhs) }");
 			lines.push("public protocol BoringSortedComparable {");
 			lines.push("  func boringCompareTo(_ other: Any) -> Int32");
 			lines.push("}");
@@ -3484,10 +3543,10 @@ class SwiftAstPipeline {
 			lines.push("public extension ArraySlice where Element == UInt8 { var length: Int32 { return Int32(self.count) } }");
 			lines.push("public final class Buffer { public var data: [UInt8]; public init(_ data: [UInt8] = []) { self.data = data }; public static func writer(_ cap: Int32 = 64) -> ByteWriter { return ByteWriter() }; public static func fromUtf8(_ s: String) -> [UInt8] { return Array(s.utf8) } }");
 			lines.push("public typealias std__bytes__Buffer = Buffer");
-			lines.push("public final class ByteWriter { public var data: [UInt8] = []; public init() {}; public func bytes(_ b: [UInt8]) { data.append(contentsOf: b) }; public func u8(_ v: Int32) { data.append(UInt8(truncatingIfNeeded: v)) }; public func u8(_ v: Int8) { data.append(UInt8(bitPattern: v)) }; public func u16le(_ v: Int32) { let u = UInt16(truncatingIfNeeded: v); data.append(UInt8(u & 0xFF)); data.append(UInt8((u >> 8) & 0xFF)) }; @_disfavoredOverload public func u16le(_ v: Int16) { let u = UInt16(bitPattern: v); data.append(UInt8(u & 0xFF)); data.append(UInt8((u >> 8) & 0xFF)) }; public func u32le(_ v: Int32) { let u = UInt32(bitPattern: v); data.append(UInt8(u & 0xFF)); data.append(UInt8((u >> 8) & 0xFF)); data.append(UInt8((u >> 16) & 0xFF)); data.append(UInt8((u >> 24) & 0xFF)) }; public func u32le(_ v: UInt32) { data.append(UInt8(v & 0xFF)); data.append(UInt8((v >> 8) & 0xFF)); data.append(UInt8((v >> 16) & 0xFF)); data.append(UInt8((v >> 24) & 0xFF)) }; public func f32le(_ v: Double) { u32le(Float(v).bitPattern) }; public func f64le(_ v: Double) { let b = v.bitPattern; u32le(UInt32(truncatingIfNeeded: b)); u32le(UInt32(truncatingIfNeeded: b >> 32)) }; public func utf8(_ s: String) { data.append(contentsOf: s.utf8) }; public func writtenView() -> BytesView { return data[...] }; public func finish() -> Buffer { return Buffer(data) } }");
+			lines.push("public final class ByteWriter { public var data: [UInt8] = []; public init() {}; public func bytes(_ b: [UInt8]) { data.append(contentsOf: b) }; public func u8(_ v: Int32) { data.append(UInt8(truncatingIfNeeded: v)) }; @_disfavoredOverload public func u8(_ v: Int8) { data.append(UInt8(bitPattern: v)) }; @_disfavoredOverload public func u8(_ v: UInt8) { data.append(v) }; public func u16le(_ v: Int32) { let u = UInt16(truncatingIfNeeded: v); data.append(UInt8(u & 0xFF)); data.append(UInt8((u >> 8) & 0xFF)) }; @_disfavoredOverload public func u16le(_ v: UInt16) { data.append(UInt8(v & 0xFF)); data.append(UInt8((v >> 8) & 0xFF)) }; @_disfavoredOverload public func u16le(_ v: Int16) { let u = UInt16(bitPattern: v); data.append(UInt8(u & 0xFF)); data.append(UInt8((u >> 8) & 0xFF)) }; public func u32le(_ v: Int32) { let u = UInt32(bitPattern: v); data.append(UInt8(u & 0xFF)); data.append(UInt8((u >> 8) & 0xFF)); data.append(UInt8((u >> 16) & 0xFF)); data.append(UInt8((u >> 24) & 0xFF)) }; @_disfavoredOverload public func u32le(_ v: UInt32) { data.append(UInt8(v & 0xFF)); data.append(UInt8((v >> 8) & 0xFF)); data.append(UInt8((v >> 16) & 0xFF)); data.append(UInt8((v >> 24) & 0xFF)) }; public func f32le(_ v: Double) { u32le(Float(v).bitPattern) }; public func f64le(_ v: Double) { let b = v.bitPattern; u32le(UInt32(truncatingIfNeeded: b)); u32le(UInt32(truncatingIfNeeded: b >> 32)) }; public func utf8(_ s: String) { data.append(contentsOf: s.utf8) }; public func writtenView() -> BytesView { return data[...] }; public func finish() -> Buffer { return Buffer(data) } }");
 			if (includeReadError) {
 				lines.push(buildByteReaderSwift());
-				lines.push("public extension Array where Element == UInt8 { func sliceView(_ start: Int32, _ len: Int32) -> BytesView { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return self[s..<e] }; func sliceCopy(_ start: Int32, _ len: Int32) -> [UInt8] { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return Array(self[s..<e]) }; func u32leAt(_ at: Int32) -> BeepResult<Int32, ReadError> { let i = Int(at); if i < 0 || i + 4 > self.count { return .err(.Truncated(at, 4)) }; let u = UInt32(self[i]) | (UInt32(self[i + 1]) << 8) | (UInt32(self[i + 2]) << 16) | (UInt32(self[i + 3]) << 24); return .ok(Int32(bitPattern: u)) } }");
+				lines.push("public extension Array where Element == UInt8 { func sliceView(_ start: Int32, _ len: Int32) -> BytesView { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return self[s..<e] }; func sliceCopy(_ start: Int32, _ len: Int32) -> [UInt8] { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return Array(self[s..<e]) }; func u32leAt(_ at: Int32) -> BeepResult<UInt32, ReadError> { let i = Int(at); if i < 0 || i + 4 > self.count { return .err(.Truncated(at, 4)) }; let u = UInt32(self[i]) | (UInt32(self[i + 1]) << 8) | (UInt32(self[i + 2]) << 16) | (UInt32(self[i + 3]) << 24); return .ok(u) } }");
 			} else {
 				lines.push("public extension Array where Element == UInt8 { func sliceView(_ start: Int32, _ len: Int32) -> BytesView { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return self[s..<e] }; func sliceCopy(_ start: Int32, _ len: Int32) -> [UInt8] { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return Array(self[s..<e]) } }");
 			}
@@ -3544,7 +3603,7 @@ class SwiftAstPipeline {
 			lines.push("@inline(__always) public func boringStrLen(_ s: String) -> Int32 { if let n = s.utf8.withContiguousStorageIfAvailable({ buf -> Int32 in let len = buf.count; var n: Int32 = 0; var i = 0; while i < len { let b = buf[i]; if b < 0x80 { n += 1; i += 1 } else if b < 0xE0 { n += 1; i += 2 } else if b < 0xF0 { n += 1; i += 3 } else { n += 2; i += 4 } }; return n }) { return n }; return Int32(s.utf16.count) }");
 			lines.push("@inline(__always) public func boringSplit(_ s: String, _ sep: String) -> [String] { if sep.isEmpty { return s.utf16.map { String(decoding: [$0], as: UTF16.self) } }; var out: [String] = []; var start = s.startIndex; while let r = s.range(of: sep, range: start..<s.endIndex) { out.append(String(s[start..<r.lowerBound])); start = r.upperBound }; out.append(String(s[start..<s.endIndex])); return out }");
 			lines.push("@inline(__always) public func boringSubstring(_ s: String, _ startIndex: Int32, _ endIndex: Int32? = nil) -> String { let units = Array(s.utf16); let len = units.count; var a = max(0, min(len, Int(startIndex))); var b = endIndex.map { max(0, min(len, Int($0))) } ?? len; if a > b { let tmp = a; a = b; b = tmp }; if b <= a { return \"\" }; return String(decoding: units[a..<b], as: UTF16.self) }");
-			lines.push("public extension Dictionary { mutating func set(_ key: Key, _ value: Value) { self[key] = value }; func get(_ key: Key) -> Value? { return self[key] } }");
+			lines.push("public extension Dictionary { mutating func set(_ key: Key, _ value: Value) { self[key] = value }; mutating func remove(_ key: Key) { self.removeValue(forKey: key) }; func get(_ key: Key) -> Value? { return self[key] } }");
 			if (includeStringError) {
 				lines.push("public typealias Map<K: Hashable, V> = Dictionary<K, V>");
 				lines.push("public extension Dictionary { @inline(__always) static func new() -> [Key: Value] { return [:] }; @inline(__always) func insert(_ key: Key, _ value: Value) -> [Key: Value] { var next = self; next[key] = value; return next }; @inline(__always) var length: Int32 { return Int32(self.count) } }");
@@ -3588,7 +3647,7 @@ class SwiftAstPipeline {
 			} else {
 				lines.push("public extension String { func utf8ByteLength() -> Int32 { return Int32(self.utf8.count) }; func utf16ToCodePointOffset(_ at: Utf16Offset) -> Int32 { let target = max(0, min(self.utf16.count, Int(at.value))); let idx = self.utf16.index(self.utf16.startIndex, offsetBy: target); return Int32(self.unicodeScalars.distance(from: self.unicodeScalars.startIndex, to: idx.samePosition(in: self.unicodeScalars) ?? self.unicodeScalars.endIndex)) }; func codePointAt(_ cpOffset: Int32) -> CodePoint? { let i = Int(cpOffset); if i < 0 || i >= self.unicodeScalars.count { return nil }; let idx = self.unicodeScalars.index(self.unicodeScalars.startIndex, offsetBy: i); return CodePoint(self.unicodeScalars[idx].value) } }");
 			}
-			lines.push("public struct CodePoint: Equatable, Hashable { public let value: UInt32; public init(_ value: UInt32) { self.value = value }; public static func tryFrom(_ raw: Int32) -> CodePoint? { return raw >= 0 && raw <= 0x10FFFF ? CodePoint(UInt32(raw)) : nil } }");
+			lines.push("public struct CodePoint: Equatable, Hashable { public let value: UInt32; public init(_ value: UInt32) { self.value = value }; public static func tryFrom(_ raw: Int32) -> CodePoint? { return raw >= 0 && raw <= 0x10FFFF ? CodePoint(UInt32(raw)) : nil }; public static func tryFrom(_ raw: UInt32) -> CodePoint? { return raw <= 0x10FFFF ? CodePoint(raw) : nil } }");
 			lines.push("public struct Utf16Offset: Equatable, Hashable { public let value: Int32; public init(_ value: Int32) { self.value = value } }");
 			lines.push("public typealias Enum = Any");
 			for (erl in buildEnumRecordRuntimeSwift(includeOption, true)) lines.push(erl);
@@ -3605,14 +3664,14 @@ class SwiftAstPipeline {
 			lines.push("@inline(__always) public func boringWeakCapture<T: AnyObject>(_ target: T, _ body: @escaping (T) -> Void) -> () -> Void { return { [weak target] in guard let obj = target else { return }; body(obj) } }");
 			lines.push("@inline(__always) public func boringWeakCapture<T: AnyObject, A>(_ target: T, _ body: @escaping (T, A) -> Void) -> (A) -> Void { return { [weak target] arg in guard let obj = target else { return }; body(obj, arg) } }");
 			lines.push("@inline(__always) public func boringUnownedCapture<T: AnyObject>(_ target: T, _ body: @escaping (T) -> Void) -> () -> Void { return { [unowned target] in body(target) } }");
-			lines.push("public enum IntOps { public static func from(_ v: Int32) -> Int32 { return v }; public static func from(_ v: UInt8) -> Int32 { return Int32(v) }; public static func from(_ v: Int8) -> Int32 { return Int32(UInt8(bitPattern: v)) }; public static func from(_ v: Int16) -> Int32 { return Int32(UInt16(bitPattern: v)) }; public static func tryFrom(_ v: Int32) -> Int32? { return v >= 0 ? v : nil }; public static func parse(_ s: String) -> Int32? { return Int32(s) } }");
+			lines.push("public enum IntOps { public static func from(_ v: Int32) -> Int32 { return v }; public static func from(_ v: UInt8) -> Int32 { return Int32(v) }; public static func from(_ v: UInt16) -> Int32 { return Int32(v) }; public static func from(_ v: Int8) -> Int32 { return Int32(UInt8(bitPattern: v)) }; public static func from(_ v: Int16) -> Int32 { return Int32(UInt16(bitPattern: v)) }; public static func tryFrom(_ v: Int32) -> Int32? { return v >= 0 ? v : nil }; public static func parse(_ s: String) -> Int32? { return Int32(s) } }");
 			lines.push("public enum Int64Ops { public static func from(_ v: Int32) -> Int64 { return Int64(v) }; public static func from(_ v: UInt32) -> Int64 { return Int64(v) }; public static func from(_ v: UInt8) -> Int64 { return Int64(v) }; public static func from(_ v: Int64) -> Int64 { return v }; public static func tryFrom(_ v: Int32) -> Int64? { return v >= 0 ? Int64(v) : nil }; public static func parse(_ s: String) -> Int64? { return Int64(s) } }");
 			lines.push("public struct VmFuel { public let limit: Int64; public init(_ limit: Int64 = 0) { self.limit = limit } }");
+			lines.push("public typealias beep__vm__BeepVm = BeepVm");
+			lines.push("public typealias extern__BeepVm = BeepVm");
+			lines.push(buildBeepVmStructSwift(includeVmPlugin, false));
 			if (includeVmPlugin) {
 				var swAdapters = brbr.BeepSessionAdapters.collectAdapters(program);
-				lines.push("public typealias beep__vm__BeepVm = BeepVm");
-				lines.push("public typealias extern__BeepVm = BeepVm");
-				lines.push(buildBeepVmStructSwift(true, false));
 				for (al in brbr.BeepSessionAdapters.emitSwiftAdapterClasses(swAdapters)) lines.push(al);
 				for (fl in brbr.BeepSessionAdapters.emitSwiftFactoryMethods(swAdapters)) lines.push(fl);
 			}
@@ -3645,7 +3704,7 @@ class SwiftAstPipeline {
 				lines.push("public extension ArraySlice where Element == UInt8 { var length: Int32 { return Int32(self.count) } }");
 				if (includeReadError) {
 					lines.push(buildByteReaderSwift());
-					lines.push("public extension Array where Element == UInt8 { func sliceView(_ start: Int32, _ len: Int32) -> BytesView { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return self[s..<e] }; func sliceCopy(_ start: Int32, _ len: Int32) -> [UInt8] { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return Array(self[s..<e]) }; func u32leAt(_ at: Int32) -> BeepResult<Int32, ReadError> { let i = Int(at); if i < 0 || i + 4 > self.count { return .err(.Truncated(at, 4)) }; let u = UInt32(self[i]) | (UInt32(self[i + 1]) << 8) | (UInt32(self[i + 2]) << 16) | (UInt32(self[i + 3]) << 24); return .ok(Int32(bitPattern: u)) } }");
+					lines.push("public extension Array where Element == UInt8 { func sliceView(_ start: Int32, _ len: Int32) -> BytesView { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return self[s..<e] }; func sliceCopy(_ start: Int32, _ len: Int32) -> [UInt8] { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return Array(self[s..<e]) }; func u32leAt(_ at: Int32) -> BeepResult<UInt32, ReadError> { let i = Int(at); if i < 0 || i + 4 > self.count { return .err(.Truncated(at, 4)) }; let u = UInt32(self[i]) | (UInt32(self[i + 1]) << 8) | (UInt32(self[i + 2]) << 16) | (UInt32(self[i + 3]) << 24); return .ok(u) } }");
 				} else {
 					lines.push("public extension Array where Element == UInt8 { func sliceView(_ start: Int32, _ len: Int32) -> BytesView { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return self[s..<e] }; func sliceCopy(_ start: Int32, _ len: Int32) -> [UInt8] { let s = Swift.max(0, Swift.min(self.count, Int(start))); let e = Swift.max(s, Swift.min(self.count, s + Int(len))); return Array(self[s..<e]) } }");
 				}
@@ -3661,7 +3720,7 @@ class SwiftAstPipeline {
 					lines.push("public extension Option { func okOr<E>(_ err: E) -> BeepResult<T, E> { switch self { case .Some(let v): return .ok(v); case .None: return .err(err) } } }");
 				}
 				lines.push("public extension BeepResult { func mapErr<F>(_ f: (E) -> F) -> BeepResult<T, F> { switch self { case .ok(let v): return .ok(v); case .err(let e): return .err(f(e)) } } }");
-				lines.push("public enum IntOps { public static func from(_ v: Int32) -> Int32 { return v }; public static func from(_ v: UInt8) -> Int32 { return Int32(v) }; public static func from(_ v: Int8) -> Int32 { return Int32(UInt8(bitPattern: v)) }; public static func from(_ v: Int16) -> Int32 { return Int32(UInt16(bitPattern: v)) }; public static func tryFrom(_ v: Int32) -> Int32? { return v >= 0 ? v : nil }; public static func parse(_ s: String) -> Int32? { return Int32(s) } }");
+				lines.push("public enum IntOps { public static func from(_ v: Int32) -> Int32 { return v }; public static func from(_ v: UInt8) -> Int32 { return Int32(v) }; public static func from(_ v: UInt16) -> Int32 { return Int32(v) }; public static func from(_ v: Int8) -> Int32 { return Int32(UInt8(bitPattern: v)) }; public static func from(_ v: Int16) -> Int32 { return Int32(UInt16(bitPattern: v)) }; public static func tryFrom(_ v: Int32) -> Int32? { return v >= 0 ? v : nil }; public static func parse(_ s: String) -> Int32? { return Int32(s) } }");
 				lines.push("public enum Int64Ops { public static func from(_ v: Int32) -> Int64 { return Int64(v) }; public static func from(_ v: Int64) -> Int64 { return v }; public static func from(_ v: UInt8) -> Int64 { return Int64(v) }; public static func from(_ v: Int8) -> Int64 { return Int64(UInt8(bitPattern: v)) }; public static func from(_ v: Int16) -> Int64 { return Int64(UInt16(bitPattern: v)) }; public static func from(_ v: UInt32) -> Int64 { return Int64(v) }; public static func tryFrom(_ v: Int32) -> Int64? { return v >= 0 ? Int64(v) : nil }; public static func parse(_ s: String) -> Int64? { return Int64(s) } }");
 				if (includeJsonError) {
 					lines.push("public extension JsonError { func message() -> String { switch self { case .Invalid(let m), .InvalidJson(let m), .TypeMismatch(let m): return m; case .DepthExceeded: return \"depth exceeded\" } } }");
@@ -4091,7 +4150,7 @@ class SwiftAstPipeline {
 		return false;
 	}
 	static function buildByteReaderSwift():String {
-		return "public final class ByteReader { public var data: [UInt8]; public var pos: Int = 0; public init(_ data: BytesView) { self.data = Array(data) }; public static func fromView(_ v: BytesView) -> ByteReader { return ByteReader(v) }; public static func fromBytes(_ b: [UInt8]) -> ByteReader { return ByteReader(b[...]) }; public func bytes(_ n: Int32) -> BeepResult<[UInt8], ReadError> { if n < 0 { return .err(.Truncated(Int32(pos), n)) }; let c = Int(n); if c > data.count - pos { return .err(.Truncated(Int32(pos), n)) }; let out = Array(data[pos..<(pos + c)]); pos += c; return .ok(out) }; public func u8() -> BeepResult<UInt8, ReadError> { if 1 > data.count - pos { return .err(.Truncated(Int32(pos), 1)) }; let v = data[pos]; pos += 1; return .ok(v) }; public func u16le() -> BeepResult<UInt16, ReadError> { if 2 > data.count - pos { return .err(.Truncated(Int32(pos), 2)) }; let v = UInt16(data[pos]) | (UInt16(data[pos + 1]) << 8); pos += 2; return .ok(v) }; public func u32le() -> BeepResult<UInt32, ReadError> { if 4 > data.count - pos { return .err(.Truncated(Int32(pos), 4)) }; let u = UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) | (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24); pos += 4; return .ok(u) }; public func f32le() -> BeepResult<Float, ReadError> { switch u32le() { case .ok(let b): return .ok(Float(bitPattern: b)); case .err(let e): return .err(e) } }; public func f64le() -> BeepResult<Double, ReadError> { if 8 > data.count - pos { return .err(.Truncated(Int32(pos), 8)) }; let lo = UInt64(data[pos]) | (UInt64(data[pos + 1]) << 8) | (UInt64(data[pos + 2]) << 16) | (UInt64(data[pos + 3]) << 24); let hi = UInt64(data[pos + 4]) | (UInt64(data[pos + 5]) << 8) | (UInt64(data[pos + 6]) << 16) | (UInt64(data[pos + 7]) << 24); pos += 8; return .ok(Double(bitPattern: lo | (hi << 32))) }; public func utf8(_ n: Int32) -> BeepResult<String, ReadError> { if n < 0 { return .err(.Truncated(Int32(pos), n)) }; let c = Int(n); if c > data.count - pos { return .err(.Truncated(Int32(pos), n)) }; let at = Int32(pos); guard let s = String(bytes: data[pos..<(pos + c)], encoding: .utf8) else { return .err(.BadUtf8(at)) }; pos += c; return .ok(s) } }";
+		return "public final class ByteReader { public var data: [UInt8]; public var pos: Int = 0; public init(_ data: BytesView) { self.data = Array(data) }; public static func fromView(_ v: BytesView) -> ByteReader { return ByteReader(v) }; public static func fromBytes(_ b: [UInt8]) -> ByteReader { return ByteReader(b[...]) }; public func bytes(_ n: Int32) -> BeepResult<[UInt8], ReadError> { if n < 0 { return .err(.Truncated(Int32(pos), n)) }; let c = Int(n); if c > data.count - pos { return .err(.Truncated(Int32(pos), n)) }; let out = Array(data[pos..<(pos + c)]); pos += c; return .ok(out) }; public func u8() -> BeepResult<UInt8, ReadError> { if 1 > data.count - pos { return .err(.Truncated(Int32(pos), 1)) }; let v = data[pos]; pos += 1; return .ok(v) }; public func u16le() -> BeepResult<UInt16, ReadError> { if 2 > data.count - pos { return .err(.Truncated(Int32(pos), 2)) }; let v = UInt16(data[pos]) | (UInt16(data[pos + 1]) << 8); pos += 2; return .ok(v) }; public func u32le() -> BeepResult<UInt32, ReadError> { if 4 > data.count - pos { return .err(.Truncated(Int32(pos), 4)) }; let u = UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) | (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24); pos += 4; return .ok(u) }; public func f32le() -> BeepResult<Double, ReadError> { switch u32le() { case .ok(let b): return .ok(Double(Float(bitPattern: b))); case .err(let e): return .err(e) } }; public func f64le() -> BeepResult<Double, ReadError> { if 8 > data.count - pos { return .err(.Truncated(Int32(pos), 8)) }; let lo = UInt64(data[pos]) | (UInt64(data[pos + 1]) << 8) | (UInt64(data[pos + 2]) << 16) | (UInt64(data[pos + 3]) << 24); let hi = UInt64(data[pos + 4]) | (UInt64(data[pos + 5]) << 8) | (UInt64(data[pos + 6]) << 16) | (UInt64(data[pos + 7]) << 24); pos += 8; return .ok(Double(bitPattern: lo | (hi << 32))) }; public func utf8(_ n: Int32) -> BeepResult<String, ReadError> { if n < 0 { return .err(.Truncated(Int32(pos), n)) }; let c = Int(n); if c > data.count - pos { return .err(.Truncated(Int32(pos), n)) }; let at = Int32(pos); guard let s = String(bytes: data[pos..<(pos + c)], encoding: .utf8) else { return .err(.BadUtf8(at)) }; pos += c; return .ok(s) } }";
 	}
 
 	static function buildHtmlStructSwift():String {

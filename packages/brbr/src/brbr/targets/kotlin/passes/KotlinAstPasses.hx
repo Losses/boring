@@ -576,8 +576,9 @@ class KotlinAstPasses {
 	private static function optimizeFunc(
 		fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
 	):TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
-		var nextBody = fn.body == null ? null : optimizeBody(fn.body);
+		var nextBody = fn.body == null ? null : shadowReassignedParams(fn.params, fn.body);
 		if (nextBody != null) {
+			nextBody = optimizeBody(nextBody);
 			nextBody = propagateCoalescedParams(nextBody, fn.params);
 		}
 		var widenedRet = widenSafeReturnCall(fn.params, fn.retType, nextBody);
@@ -1967,6 +1968,12 @@ class KotlinAstPasses {
 								if (idx >= 0) {
 									localNullInits.splice(idx, 1);
 								}
+								if (nextTy != null && exprHasNullBranch(init)) {
+									switch (nextTy) {
+										case TTyNullable(_):
+										case _: nextTy = CoreAst.nullableType(nextTy);
+									}
+								}
 						}
 					}
 					if (mut != TMVar && nextInit != null && ((nextTy != null && isKotlinNonNullTy(nextTy)) || isGuaranteedNonNullExpr(nextInit, narrowed))) {
@@ -2764,5 +2771,434 @@ class KotlinAstPasses {
 			span: ctor.span
 		};
 		return {ctor: nextCtor, fields: nextFields, methods: nextMethods};
+	}
+
+	private static function exprHasNullBranch(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>
+	):Bool {
+		return switch (expr.kind) {
+			case ELit(TLNull): true;
+			case ECond(_, thenExpr, elseExpr):
+				exprHasNullBranch(thenExpr) || exprHasNullBranch(elseExpr);
+			case EBlockExpr(_, tail):
+				tail != null && exprHasNullBranch(tail);
+			case _: false;
+		};
+	}
+
+	private static function shadowReassignedParams(
+		params:Array<TParam<KotlinTyExt>>,
+		body:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		if (params.length == 0 || body.length == 0) {
+			return body;
+		}
+		var paramMap = new haxe.ds.StringMap<TParam<KotlinTyExt>>();
+		for (p in params) {
+			if (!p.isInout) {
+				paramMap.set(p.name, p);
+			}
+		}
+		var reassigned = new haxe.ds.StringMap<Bool>();
+		collectReassignedParamNamesStmts(body, paramMap, new haxe.ds.StringMap<Bool>(), reassigned);
+		var renames = new haxe.ds.StringMap<String>();
+		var prefixStmts = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (p in params) {
+			if (reassigned.exists(p.name)) {
+				var shadowName = p.name + "_mut";
+				while (paramMap.exists(shadowName) || stmtsMentionName(body, shadowName)) {
+					shadowName = shadowName + "_";
+				}
+				renames.set(p.name, shadowName);
+				prefixStmts.push(SLocal(
+					shadowName,
+					p.ty,
+					TMVar,
+					CoreAst.mkExpr(EIdent(p.name), p.ty, p.span),
+					p.span
+				));
+			}
+		}
+		if (prefixStmts.length == 0) {
+			return body;
+		}
+		var renamedBody = renameParamIdentsStmts(body, renames);
+		for (st in renamedBody) {
+			prefixStmts.push(st);
+		}
+		return prefixStmts;
+	}
+
+	private static function collectReassignedParamNamesStmts(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		paramMap:haxe.ds.StringMap<TParam<KotlinTyExt>>,
+		shadowed:haxe.ds.StringMap<Bool>,
+		out:haxe.ds.StringMap<Bool>
+	):Void {
+		var localShadow = new haxe.ds.StringMap<Bool>();
+		for (k in shadowed.keys()) {
+			localShadow.set(k, true);
+		}
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, _, _, init, _):
+					if (init != null) {
+						collectReassignedParamNamesExpr(init, paramMap, localShadow, out);
+					}
+					localShadow.set(name, true);
+				case SAssign(target, _, value, _):
+					switch (target.kind) {
+						case EIdent(n) if (paramMap.exists(n) && !localShadow.exists(n)):
+							out.set(n, true);
+						case EExt(KENotNull({kind: EIdent(n)})) if (paramMap.exists(n) && !localShadow.exists(n)):
+							out.set(n, true);
+						case _:
+							collectReassignedParamNamesExpr(target, paramMap, localShadow, out);
+					}
+					collectReassignedParamNamesExpr(value, paramMap, localShadow, out);
+				case SIf(cond, thenB, elseB, _):
+					collectReassignedParamNamesExpr(cond, paramMap, localShadow, out);
+					collectReassignedParamNamesStmts(thenB, paramMap, localShadow, out);
+					if (elseB != null) {
+						collectReassignedParamNamesStmts(elseB, paramMap, localShadow, out);
+					}
+				case SWhile(cond, body, _):
+					collectReassignedParamNamesExpr(cond, paramMap, localShadow, out);
+					collectReassignedParamNamesStmts(body, paramMap, localShadow, out);
+				case SDoWhile(body, cond, _):
+					collectReassignedParamNamesStmts(body, paramMap, localShadow, out);
+					collectReassignedParamNamesExpr(cond, paramMap, localShadow, out);
+				case SForIter(item, iter, body, _):
+					collectReassignedParamNamesExpr(iter, paramMap, localShadow, out);
+					var innerShadow = copyStringMap(localShadow);
+					innerShadow.set(item, true);
+					collectReassignedParamNamesStmts(body, paramMap, innerShadow, out);
+				case SForRange(item, start, end, _, body, _):
+					collectReassignedParamNamesExpr(start, paramMap, localShadow, out);
+					collectReassignedParamNamesExpr(end, paramMap, localShadow, out);
+					var innerShadow = copyStringMap(localShadow);
+					innerShadow.set(item, true);
+					collectReassignedParamNamesStmts(body, paramMap, innerShadow, out);
+				case SBlock(inner, _):
+					collectReassignedParamNamesStmts(inner, paramMap, localShadow, out);
+				case SSwitch(subject, arms, defaultArm, _):
+					collectReassignedParamNamesExpr(subject, paramMap, localShadow, out);
+					for (arm in arms) {
+						if (arm.guard != null) {
+							collectReassignedParamNamesExpr(arm.guard, paramMap, localShadow, out);
+						}
+						collectReassignedParamNamesStmts(arm.body, paramMap, localShadow, out);
+					}
+					if (defaultArm != null) {
+						collectReassignedParamNamesStmts(defaultArm, paramMap, localShadow, out);
+					}
+				case STryCatch(tryBody, catchVar, _, catchBody, finallyBody, _):
+					collectReassignedParamNamesStmts(tryBody, paramMap, localShadow, out);
+					var innerShadow = copyStringMap(localShadow);
+					if (catchVar != null) {
+						innerShadow.set(catchVar, true);
+					}
+					collectReassignedParamNamesStmts(catchBody, paramMap, innerShadow, out);
+					if (finallyBody != null) {
+						collectReassignedParamNamesStmts(finallyBody, paramMap, localShadow, out);
+					}
+				case SReturn(val, _):
+					if (val != null) {
+						collectReassignedParamNamesExpr(val, paramMap, localShadow, out);
+					}
+				case SThrow(val, _):
+					collectReassignedParamNamesExpr(val, paramMap, localShadow, out);
+				case SExpr(e, _):
+					collectReassignedParamNamesExpr(e, paramMap, localShadow, out);
+				case SExt(ext):
+					switch (ext) {
+						case KSSmartCastGuard(_, _, body):
+							collectReassignedParamNamesStmts(body, paramMap, localShadow, out);
+						case KSDeclStorage(name, _, init, _, _, _):
+							if (init != null) {
+								collectReassignedParamNamesExpr(init, paramMap, localShadow, out);
+							}
+							localShadow.set(name, true);
+					}
+				case SBreak(_) | SContinue(_) | SComment(_):
+			}
+		}
+	}
+
+	private static function collectReassignedParamNamesExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		paramMap:haxe.ds.StringMap<TParam<KotlinTyExt>>,
+		shadowed:haxe.ds.StringMap<Bool>,
+		out:haxe.ds.StringMap<Bool>
+	):Void {
+		switch (expr.kind) {
+			case ELambda(params, _, body):
+				var innerShadow = copyStringMap(shadowed);
+				for (p in params) {
+					innerShadow.set(p.name, true);
+				}
+				switch (body) {
+					case TLBExpr(e):
+						collectReassignedParamNamesExpr(e, paramMap, innerShadow, out);
+					case TLBBlock(stmts):
+						collectReassignedParamNamesStmts(stmts, paramMap, innerShadow, out);
+				}
+			case EBlockExpr(stmts, tail):
+				collectReassignedParamNamesStmts(stmts, paramMap, shadowed, out);
+				if (tail != null) {
+					collectReassignedParamNamesExpr(tail, paramMap, shadowed, out);
+				}
+			case EField(recv, _):
+				collectReassignedParamNamesExpr(recv, paramMap, shadowed, out);
+			case EIndex(recv, idx):
+				collectReassignedParamNamesExpr(recv, paramMap, shadowed, out);
+				collectReassignedParamNamesExpr(idx, paramMap, shadowed, out);
+			case ECall(target, args):
+				switch (target) {
+					case TCTMethod(recv, _):
+						collectReassignedParamNamesExpr(recv, paramMap, shadowed, out);
+					case TCTClosure(callee):
+						collectReassignedParamNamesExpr(callee, paramMap, shadowed, out);
+					case _:
+				}
+				for (a in args) {
+					collectReassignedParamNamesExpr(a, paramMap, shadowed, out);
+				}
+			case EUnary(_, op):
+				collectReassignedParamNamesExpr(op, paramMap, shadowed, out);
+			case EBinary(_, l, r):
+				collectReassignedParamNamesExpr(l, paramMap, shadowed, out);
+				collectReassignedParamNamesExpr(r, paramMap, shadowed, out);
+			case ECond(c, t, e):
+				collectReassignedParamNamesExpr(c, paramMap, shadowed, out);
+				collectReassignedParamNamesExpr(t, paramMap, shadowed, out);
+				collectReassignedParamNamesExpr(e, paramMap, shadowed, out);
+			case ECast(inner, _, _):
+				collectReassignedParamNamesExpr(inner, paramMap, shadowed, out);
+			case EArrayLit(elems) | ETupleLit(elems):
+				for (el in elems) {
+					collectReassignedParamNamesExpr(el, paramMap, shadowed, out);
+				}
+			case ERecordLit(_, fields):
+				for (f in fields) {
+					collectReassignedParamNamesExpr(f.value, paramMap, shadowed, out);
+				}
+			case EExt(ext):
+				switch (ext) {
+					case KENotNull(inner) | KESafeCall(inner, _) | KEIsCheck(inner, _, _):
+						collectReassignedParamNamesExpr(inner, paramMap, shadowed, out);
+					case KEElvis(l, r) | KEArrayGet(l, r):
+						collectReassignedParamNamesExpr(l, paramMap, shadowed, out);
+						collectReassignedParamNamesExpr(r, paramMap, shadowed, out);
+					case KELabeledCall(recv, _, args):
+						if (recv != null) {
+							collectReassignedParamNamesExpr(recv, paramMap, shadowed, out);
+						}
+						for (a in args) {
+							collectReassignedParamNamesExpr(a.value, paramMap, shadowed, out);
+						}
+					case KEWhenExpr(subject, branches, elseExpr):
+						if (subject != null) {
+							collectReassignedParamNamesExpr(subject, paramMap, shadowed, out);
+						}
+						for (b in branches) {
+							collectReassignedParamNamesExpr(b.value, paramMap, shadowed, out);
+						}
+						if (elseExpr != null) {
+							collectReassignedParamNamesExpr(elseExpr, paramMap, shadowed, out);
+						}
+					case KEClassRef(_):
+				}
+			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
+		}
+	}
+
+	private static function copyStringMap(m:haxe.ds.StringMap<Bool>):haxe.ds.StringMap<Bool> {
+		var out = new haxe.ds.StringMap<Bool>();
+		for (k in m.keys()) {
+			out.set(k, true);
+		}
+		return out;
+	}
+
+	private static function renameParamIdentsStmts(
+		stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		renames:haxe.ds.StringMap<String>
+	):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var active = new haxe.ds.StringMap<String>();
+		for (k in renames.keys()) {
+			active.set(k, renames.get(k));
+		}
+		var out = new Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>();
+		for (s in stmts) {
+			switch (s) {
+				case SLocal(name, ty, mut, init, span):
+					var nextInit = init == null ? null : renameParamIdentsExpr(init, active);
+					active.remove(name);
+					out.push(SLocal(name, ty, mut, nextInit, span));
+				case SAssign(target, op, value, span):
+					out.push(SAssign(renameParamIdentsExpr(target, active), op, renameParamIdentsExpr(value, active), span));
+				case SIf(cond, thenB, elseB, span):
+					out.push(SIf(
+						renameParamIdentsExpr(cond, active),
+						renameParamIdentsStmts(thenB, active),
+						elseB == null ? null : renameParamIdentsStmts(elseB, active),
+						span
+					));
+				case SWhile(cond, body, span):
+					out.push(SWhile(renameParamIdentsExpr(cond, active), renameParamIdentsStmts(body, active), span));
+				case SDoWhile(body, cond, span):
+					out.push(SDoWhile(renameParamIdentsStmts(body, active), renameParamIdentsExpr(cond, active), span));
+				case SForIter(item, iter, body, span):
+					var nextIter = renameParamIdentsExpr(iter, active);
+					var inner = copyRenameMap(active);
+					inner.remove(item);
+					out.push(SForIter(item, nextIter, renameParamIdentsStmts(body, inner), span));
+				case SForRange(item, start, end, inc, body, span):
+					var nextStart = renameParamIdentsExpr(start, active);
+					var nextEnd = renameParamIdentsExpr(end, active);
+					var inner = copyRenameMap(active);
+					inner.remove(item);
+					out.push(SForRange(item, nextStart, nextEnd, inc, renameParamIdentsStmts(body, inner), span));
+				case SBlock(inner, span):
+					out.push(SBlock(renameParamIdentsStmts(inner, active), span));
+				case SSwitch(subject, arms, defaultArm, span):
+					var nextSubj = renameParamIdentsExpr(subject, active);
+					var nextArms = [for (arm in arms) {
+						pattern: arm.pattern,
+						guard: arm.guard == null ? null : renameParamIdentsExpr(arm.guard, active),
+						body: renameParamIdentsStmts(arm.body, active)
+					}];
+					var nextDef = defaultArm == null ? null : renameParamIdentsStmts(defaultArm, active);
+					out.push(SSwitch(nextSubj, nextArms, nextDef, span));
+				case STryCatch(tryBody, catchVar, catchType, catchBody, finallyBody, span):
+					var inner = copyRenameMap(active);
+					if (catchVar != null) {
+						inner.remove(catchVar);
+					}
+					out.push(STryCatch(
+						renameParamIdentsStmts(tryBody, active),
+						catchVar,
+						catchType,
+						renameParamIdentsStmts(catchBody, inner),
+						finallyBody == null ? null : renameParamIdentsStmts(finallyBody, active),
+						span
+					));
+				case SReturn(val, span):
+					out.push(SReturn(val == null ? null : renameParamIdentsExpr(val, active), span));
+				case SThrow(val, span):
+					out.push(SThrow(renameParamIdentsExpr(val, active), span));
+				case SExpr(e, span):
+					out.push(SExpr(renameParamIdentsExpr(e, active), span));
+				case SExt(ext):
+					var nextExt = switch (ext) {
+						case KSSmartCastGuard(ln, tgt, body):
+							KSSmartCastGuard(ln, tgt, renameParamIdentsStmts(body, active));
+						case KSDeclStorage(name, ty, init, nullInit, extractDecl, nullExtract):
+							var nextInit = init == null ? null : renameParamIdentsExpr(init, active);
+							active.remove(name);
+							KSDeclStorage(name, ty, nextInit, nullInit, extractDecl, nullExtract);
+					};
+					out.push(SExt(nextExt));
+				case SBreak(_) | SContinue(_) | SComment(_):
+					out.push(s);
+			}
+		}
+		return out;
+	}
+
+	private static function copyRenameMap(m:haxe.ds.StringMap<String>):haxe.ds.StringMap<String> {
+		var out = new haxe.ds.StringMap<String>();
+		for (k in m.keys()) {
+			out.set(k, m.get(k));
+		}
+		return out;
+	}
+
+	private static function renameParamIdentsExpr(
+		expr:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>,
+		renames:haxe.ds.StringMap<String>
+	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
+		return switch (expr.kind) {
+			case EIdent(name):
+				var replacement = renames.get(name);
+				replacement != null ? CoreAst.mkExpr(EIdent(replacement), expr.ty, expr.span) : expr;
+			case ELambda(params, retTy, body):
+				var inner = copyRenameMap(renames);
+				for (p in params) {
+					inner.remove(p.name);
+				}
+				var nextBody = switch (body) {
+					case TLBExpr(e): TLBExpr(renameParamIdentsExpr(e, inner));
+					case TLBBlock(stmts): TLBBlock(renameParamIdentsStmts(stmts, inner));
+				};
+				CoreAst.mkExpr(ELambda(params, retTy, nextBody), expr.ty, expr.span);
+			case EBlockExpr(stmts, tail):
+				CoreAst.mkExpr(
+					EBlockExpr(
+						renameParamIdentsStmts(stmts, renames),
+						tail == null ? null : renameParamIdentsExpr(tail, renames)
+					),
+					expr.ty,
+					expr.span
+				);
+			case EField(recv, name):
+				CoreAst.mkExpr(EField(renameParamIdentsExpr(recv, renames), name), expr.ty, expr.span);
+			case EIndex(recv, idx):
+				CoreAst.mkExpr(EIndex(renameParamIdentsExpr(recv, renames), renameParamIdentsExpr(idx, renames)), expr.ty, expr.span);
+			case ECall(target, args):
+				var nextTarget = switch (target) {
+					case TCTMethod(recv, name): TCTMethod(renameParamIdentsExpr(recv, renames), name);
+					case TCTClosure(callee): TCTClosure(renameParamIdentsExpr(callee, renames));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nextTarget, [for (a in args) renameParamIdentsExpr(a, renames)]), expr.ty, expr.span);
+			case EUnary(op, operand):
+				CoreAst.mkExpr(EUnary(op, renameParamIdentsExpr(operand, renames)), expr.ty, expr.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, renameParamIdentsExpr(l, renames), renameParamIdentsExpr(r, renames)), expr.ty, expr.span);
+			case ECond(c, t, e):
+				CoreAst.mkExpr(
+					ECond(
+						renameParamIdentsExpr(c, renames),
+						renameParamIdentsExpr(t, renames),
+						renameParamIdentsExpr(e, renames)
+					),
+					expr.ty,
+					expr.span
+				);
+			case ECast(inner, targetTy, kind):
+				CoreAst.mkExpr(ECast(renameParamIdentsExpr(inner, renames), targetTy, kind), expr.ty, expr.span);
+			case EArrayLit(elems):
+				CoreAst.mkExpr(EArrayLit([for (el in elems) renameParamIdentsExpr(el, renames)]), expr.ty, expr.span);
+			case ETupleLit(elems):
+				CoreAst.mkExpr(ETupleLit([for (el in elems) renameParamIdentsExpr(el, renames)]), expr.ty, expr.span);
+			case ERecordLit(tn, fields):
+				CoreAst.mkExpr(ERecordLit(tn, [for (f in fields) {name: f.name, value: renameParamIdentsExpr(f.value, renames)}]), expr.ty, expr.span);
+			case EExt(ext):
+				var nextExt = switch (ext) {
+					case KENotNull(inner): KENotNull(renameParamIdentsExpr(inner, renames));
+					case KESafeCall(recv, member): KESafeCall(renameParamIdentsExpr(recv, renames), member);
+					case KEIsCheck(inner, target, neg): KEIsCheck(renameParamIdentsExpr(inner, renames), target, neg);
+					case KEElvis(l, r): KEElvis(renameParamIdentsExpr(l, renames), renameParamIdentsExpr(r, renames));
+					case KEArrayGet(l, r): KEArrayGet(renameParamIdentsExpr(l, renames), renameParamIdentsExpr(r, renames));
+					case KELabeledCall(recv, name, args):
+						KELabeledCall(
+							recv == null ? null : renameParamIdentsExpr(recv, renames),
+							name,
+							[for (a in args) {label: a.label, value: renameParamIdentsExpr(a.value, renames)}]
+						);
+					case KEWhenExpr(subject, branches, elseExpr):
+						KEWhenExpr(
+							subject == null ? null : renameParamIdentsExpr(subject, renames),
+							[for (b in branches) {cond: b.cond, value: renameParamIdentsExpr(b.value, renames)}],
+							elseExpr == null ? null : renameParamIdentsExpr(elseExpr, renames)
+						);
+					case KEClassRef(_): ext;
+				};
+				CoreAst.mkExpr(EExt(nextExt), expr.ty, expr.span);
+			case ELit(_) | EQualifiedIdent(_, _):
+				expr;
+		};
 	}
 }
