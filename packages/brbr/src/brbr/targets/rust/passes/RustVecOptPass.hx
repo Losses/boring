@@ -255,9 +255,45 @@ class RustVecOptPass {
 					switch (nextTarget.kind) {
 						case EIdent(name):
 							minLen.remove(name);
+							if (op == null) {
+								var concatRhs = extractArrayConcatSelfRhs(nextValue, name);
+								if (concatRhs != null) {
+									var rhsIdent = CoreAst.mkExpr(EIdent("__rhs"), concatRhs.ty, span);
+									var mutRefRhs = CoreAst.mkExpr(EExt(RERef(true, rhsIdent)), null, span);
+									var appendCall = CoreAst.mkExpr(ECall(TCTMethod(nextTarget, "append"), [mutRefRhs]), CoreAst.voidType(), span);
+									out.push(SBlock([
+										SLocal("__rhs", null, TMVar, concatRhs, span),
+										SExpr(appendCall, span)
+									], span));
+									i++;
+									continue;
+								}
+							}
 						case _:
 					}
 					out.push(SAssign(nextTarget, op, nextValue, span));
+				case SExt(RSMutAssign(target, value)):
+					var nextTarget = rewriteExpr(target, minLen);
+					var nextValue = rewriteExpr(value, minLen);
+					switch (nextTarget.kind) {
+						case EIdent(name):
+							minLen.remove(name);
+							var concatRhs = extractArrayConcatSelfRhs(nextValue, name);
+							if (concatRhs != null) {
+								var noSpan = nextTarget.span;
+								var rhsIdent = CoreAst.mkExpr(EIdent("__rhs"), concatRhs.ty, noSpan);
+								var mutRefRhs = CoreAst.mkExpr(EExt(RERef(true, rhsIdent)), null, noSpan);
+								var appendCall = CoreAst.mkExpr(ECall(TCTMethod(nextTarget, "append"), [mutRefRhs]), CoreAst.voidType(), noSpan);
+								out.push(SBlock([
+									SLocal("__rhs", null, TMVar, concatRhs, noSpan),
+									SExpr(appendCall, noSpan)
+								], noSpan));
+								i++;
+								continue;
+							}
+						case _:
+					}
+					out.push(SExt(RSMutAssign(nextTarget, nextValue)));
 				case SExpr(expr, span):
 					var nextExpr = rewriteExpr(expr, minLen);
 					updateMinLenForExpr(minLen, nextExpr);
@@ -559,6 +595,36 @@ class RustVecOptPass {
 			out.push(rewriteExpr(el, minLen));
 		}
 		return out;
+	}
+
+	static function extractArrayConcatSelfRhs(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		vecName:String
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var args:Null<Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>>> = switch (e.kind) {
+			case ECall(TCTFreeFunc(fn, _), callArgs) if (fn == "crate::boring_rt::array_concat" || fn == "boring_rt::array_concat" || fn == "array_concat"):
+				callArgs;
+			case ECall(TCTStaticMethod(cls, "array_concat"), callArgs) if (cls == "crate::boring_rt" || cls == "boring_rt"):
+				callArgs;
+			case EExt(REPathCall(segs, callArgs)) if (segs.length >= 2 && segs[segs.length - 1] == "array_concat" && segs[segs.length - 2] == "boring_rt"):
+				callArgs;
+			case _: null;
+		};
+		if (args == null || args.length != 2) return null;
+		var firstArg = args[0];
+		while (firstArg != null) {
+			switch (firstArg.kind) {
+				case EExt(RERef(false, inner)) | EExt(REClone(inner)):
+					firstArg = inner;
+				case _:
+					break;
+			}
+		}
+		var isSelfFirst = switch (firstArg.kind) {
+			case EIdent(n): n == vecName;
+			case _: false;
+		};
+		return isSelfFirst ? args[1] : null;
 	}
 
 	static function isOwnedVecType(ty:Null<TType<RustTyExt>>):Bool {

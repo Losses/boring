@@ -2684,6 +2684,7 @@ class RustClosureBorrowPass {
 					newBody.push(s);
 			}
 		}
+		var finalBody = elideTailRefCellVecClones(newBody, demoted);
 		return {
 			name: fn.name,
 			visibility: fn.visibility,
@@ -2693,9 +2694,365 @@ class RustClosureBorrowPass {
 			typeParams: fn.typeParams,
 			params: fn.params,
 			retType: fn.retType,
-			body: newBody,
+			body: finalBody,
 			span: fn.span
 		};
+	}
+
+	static function isOwnedVecTyForTake(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, false): true;
+			case TTyNamed(_, nm, args) if (args.length == 1): nm == "Vec" || nm == "std::vec::Vec";
+			case _: false;
+		};
+	}
+
+	static function isRefCellBorrowClone(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (e.kind) {
+			case EExt(REClone(inner)):
+				switch (inner.kind) {
+					case EExt(REBorrowCall(recv, false)):
+						switch (recv.kind) {
+							case EIdent(n): n == name;
+							case _: false;
+						};
+					case _: false;
+				};
+			case ECall(TCTMethod(inner, "clone"), args) if (args.length == 0):
+				switch (inner.kind) {
+					case EExt(REBorrowCall(recv, false)):
+						switch (recv.kind) {
+							case EIdent(n): n == name;
+							case _: false;
+						};
+					case ECall(TCTMethod(recv, "borrow"), bArgs) if (bArgs.length == 0):
+						switch (recv.kind) {
+							case EIdent(n): n == name;
+							case _: false;
+						};
+					case _: false;
+				};
+			case _: false;
+		};
+	}
+
+	static function countRefCellMentionsInExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Int {
+		if (e == null) return 0;
+		return switch (e.kind) {
+			case EIdent(n): n == name ? 1 : 0;
+			case ECall(target, args):
+				var c = switch (target) {
+					case TCTMethod(r, _): countRefCellMentionsInExpr(r, name);
+					case TCTClosure(cal): countRefCellMentionsInExpr(cal, name);
+					case _: 0;
+				};
+				for (a in args) c += countRefCellMentionsInExpr(a, name);
+				c;
+			case EField(r, _): countRefCellMentionsInExpr(r, name);
+			case EIndex(r, idx): countRefCellMentionsInExpr(r, name) + countRefCellMentionsInExpr(idx, name);
+			case EUnary(_, x) | ECast(x, _, _): countRefCellMentionsInExpr(x, name);
+			case EBinary(_, l, r): countRefCellMentionsInExpr(l, name) + countRefCellMentionsInExpr(r, name);
+			case ECond(c, t, f): countRefCellMentionsInExpr(c, name) + countRefCellMentionsInExpr(t, name) + countRefCellMentionsInExpr(f, name);
+			case EArrayLit(es) | ETupleLit(es):
+				var c = 0; for (x in es) c += countRefCellMentionsInExpr(x, name); c;
+			case ERecordLit(_, fs):
+				var c = 0; for (f in fs) c += countRefCellMentionsInExpr(f.value, name); c;
+			case EBlockExpr(ss, tail):
+				var c = countRefCellMentionsInStmts(ss, name);
+				if (tail != null) c += countRefCellMentionsInExpr(tail, name);
+				c;
+			case EExt(ext):
+				switch (ext) {
+					case RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | RERcRefCellNew(x) | REBorrowCall(x, _) | REBoxNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
+						countRefCellMentionsInExpr(x, name);
+					case REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es) | REPathCall(_, es):
+						var c = 0; for (x in es) c += countRefCellMentionsInExpr(x, name); c;
+					case REIfExpr(c, t, f): countRefCellMentionsInExpr(c, name) + countRefCellMentionsInExpr(t, name) + countRefCellMentionsInExpr(f, name);
+					case REMatchArm(subj, arms):
+						var c = countRefCellMentionsInExpr(subj, name);
+						for (a in arms) { if (a.guard != null) c += countRefCellMentionsInExpr(a.guard, name); c += countRefCellMentionsInExpr(a.value, name); }
+						c;
+					case REStructEnumMatch(subj, arms):
+						var c = countRefCellMentionsInExpr(subj, name);
+						for (a in arms) c += countRefCellMentionsInExpr(a.value, name);
+						c;
+					case REStructLit(_, fs, sp):
+						var c = 0; for (f in fs) c += countRefCellMentionsInExpr(f.value, name);
+						if (sp != null) c += countRefCellMentionsInExpr(sp, name);
+						c;
+					case REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss) | REUnsafe(ss) | REBlockUnit(ss):
+						countRefCellMentionsInStmts(ss, name);
+					case REStaticMutexGet(_): 0;
+				};
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(x): countRefCellMentionsInExpr(x, name);
+					case TLBBlock(ss): countRefCellMentionsInStmts(ss, name);
+				};
+			case ELit(_) | EQualifiedIdent(_, _): 0;
+		};
+	}
+
+	static function countRefCellMentionsInStmts(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Int {
+		var c = 0;
+		for (s in stmts) {
+			c += switch (s) {
+				case SLocal(_, _, _, init, _): init != null ? countRefCellMentionsInExpr(init, name) : 0;
+				case SAssign(t, _, v, _): countRefCellMentionsInExpr(t, name) + countRefCellMentionsInExpr(v, name);
+				case SExpr(e, _) | SThrow(e, _): countRefCellMentionsInExpr(e, name);
+				case SReturn(e, _): e != null ? countRefCellMentionsInExpr(e, name) : 0;
+				case SIf(co, t, f, _): countRefCellMentionsInExpr(co, name) + countRefCellMentionsInStmts(t, name) + (f != null ? countRefCellMentionsInStmts(f, name) : 0);
+				case SWhile(co, b, _): countRefCellMentionsInExpr(co, name) + countRefCellMentionsInStmts(b, name);
+				case SDoWhile(b, co, _): countRefCellMentionsInStmts(b, name) + countRefCellMentionsInExpr(co, name);
+				case SForIter(_, it, b, _): countRefCellMentionsInExpr(it, name) + countRefCellMentionsInStmts(b, name);
+				case SForRange(_, st, en, _, b, _): countRefCellMentionsInExpr(st, name) + countRefCellMentionsInExpr(en, name) + countRefCellMentionsInStmts(b, name);
+				case SBlock(b, _): countRefCellMentionsInStmts(b, name);
+				case SSwitch(subj, arms, def, _):
+					var sc = countRefCellMentionsInExpr(subj, name);
+					for (a in arms) { if (a.guard != null) sc += countRefCellMentionsInExpr(a.guard, name); sc += countRefCellMentionsInStmts(a.body, name); }
+					if (def != null) sc += countRefCellMentionsInStmts(def, name);
+					sc;
+				case STryCatch(tb, _, _, cb, fb, _):
+					countRefCellMentionsInStmts(tb, name) + countRefCellMentionsInStmts(cb, name) + (fb != null ? countRefCellMentionsInStmts(fb, name) : 0);
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(_, init, eb): countRefCellMentionsInExpr(init, name) + countRefCellMentionsInStmts(eb, name);
+						case RSMatchArmBlock(_, g, b): (g != null ? countRefCellMentionsInExpr(g, name) : 0) + countRefCellMentionsInStmts(b, name);
+						case RSMutAssign(t, v): countRefCellMentionsInExpr(t, name) + countRefCellMentionsInExpr(v, name);
+						case RSLoop(b) | RSRecFn(_, _, _, b): countRefCellMentionsInStmts(b, name);
+						case RSExprTail(e) | RSThrowPanic(e): countRefCellMentionsInExpr(e, name);
+						case RSTryCatchPanic(tb, _, _, cb): countRefCellMentionsInStmts(tb, name) + countRefCellMentionsInStmts(cb, name);
+						case RSTryCatchMultiPanic(tb, cs):
+							var tc = countRefCellMentionsInStmts(tb, name);
+							for (ca in cs) tc += countRefCellMentionsInStmts(ca.body, name);
+							tc;
+					};
+				case SBreak(_) | SContinue(_) | SComment(_): 0;
+			};
+		}
+		return c;
+	}
+
+	static function allMentionsInReturnCalls(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		closureName:String
+	):Bool {
+		var sawCall = false;
+		var ok = true;
+		var checkStmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>->Bool->Void = null;
+		function checkExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, inReturn:Bool):Void {
+			if (!ok || e == null) return;
+			switch (e.kind) {
+				case EIdent(n) if (n == closureName):
+					ok = false;
+				case ECall(TCTFreeFunc(n, _), args) if (n == closureName):
+					if (!inReturn) { ok = false; return; }
+					sawCall = true;
+					for (a in args) checkExpr(a, false);
+				case ECall(TCTClosure({kind: EIdent(n)}), args) if (n == closureName):
+					if (!inReturn) { ok = false; return; }
+					sawCall = true;
+					for (a in args) checkExpr(a, false);
+				case ECall(target, args):
+					switch (target) {
+						case TCTMethod(r, _): checkExpr(r, false);
+						case TCTClosure(c): checkExpr(c, false);
+						case _:
+					}
+					for (a in args) checkExpr(a, false);
+				case EBlockExpr(ss, tail):
+					for (s in ss) checkStmt(s, false);
+					if (tail != null) checkExpr(tail, inReturn);
+				case EField(r, _): checkExpr(r, false);
+				case EIndex(r, idx): checkExpr(r, false); checkExpr(idx, false);
+				case EUnary(_, x) | ECast(x, _, _): checkExpr(x, false);
+				case EBinary(_, l, r): checkExpr(l, false); checkExpr(r, false);
+				case ECond(c, t, f): checkExpr(c, false); checkExpr(t, inReturn); checkExpr(f, inReturn);
+				case EArrayLit(es) | ETupleLit(es): for (x in es) checkExpr(x, false);
+				case ERecordLit(_, fs): for (f in fs) checkExpr(f.value, false);
+				case EExt(ext):
+					switch (ext) {
+						case RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | RERcRefCellNew(x) | REBorrowCall(x, _) | REBoxNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
+							checkExpr(x, false);
+						case REVecMacro(es) | RESliceLit(es) | REFormatMacro(_, es) | REPathCall(_, es):
+							for (x in es) checkExpr(x, false);
+						case REIfExpr(c, t, f): checkExpr(c, false); checkExpr(t, inReturn); checkExpr(f, inReturn);
+						case REMatchArm(subj, arms):
+							checkExpr(subj, false);
+							for (a in arms) { if (a.guard != null) checkExpr(a.guard, false); checkExpr(a.value, inReturn); }
+						case REStructEnumMatch(subj, arms):
+							checkExpr(subj, false);
+							for (a in arms) checkExpr(a.value, inReturn);
+						case REStructLit(_, fs, sp):
+							for (f in fs) checkExpr(f.value, false);
+							if (sp != null) checkExpr(sp, false);
+						case REMoveClosure(_, _, ss) | REBorrowClosure(_, _, ss) | REUnsafe(ss) | REBlockUnit(ss):
+							for (s in ss) checkStmt(s, false);
+						case REStaticMutexGet(_):
+					}
+				case ELambda(_, _, body):
+					switch (body) {
+						case TLBExpr(x): checkExpr(x, false);
+						case TLBBlock(ss): for (s in ss) checkStmt(s, false);
+					}
+				case ELit(_) | EQualifiedIdent(_, _) | EIdent(_):
+			}
+		}
+		checkStmt = function(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, inReturn:Bool):Void {
+			if (!ok) return;
+			switch (s) {
+				case SLocal(n, _, _, init, _):
+					if (n == closureName) return;
+					if (init != null) checkExpr(init, false);
+				case SReturn(e, _):
+					if (e != null) checkExpr(e, true);
+				case SAssign(t, _, v, _): checkExpr(t, false); checkExpr(v, false);
+				case SExpr(e, _) | SThrow(e, _): checkExpr(e, false);
+				case SIf(c, t, f, _):
+					checkExpr(c, false);
+					for (x in t) checkStmt(x, inReturn);
+					if (f != null) for (x in f) checkStmt(x, inReturn);
+				case SWhile(c, b, _): checkExpr(c, false); for (x in b) checkStmt(x, false);
+				case SDoWhile(b, c, _): for (x in b) checkStmt(x, false); checkExpr(c, false);
+				case SForIter(_, it, b, _): checkExpr(it, false); for (x in b) checkStmt(x, false);
+				case SForRange(_, st, en, _, b, _): checkExpr(st, false); checkExpr(en, false); for (x in b) checkStmt(x, false);
+				case SBlock(b, _): for (x in b) checkStmt(x, inReturn);
+				case SSwitch(subj, arms, def, _):
+					checkExpr(subj, false);
+					for (a in arms) { if (a.guard != null) checkExpr(a.guard, false); for (x in a.body) checkStmt(x, inReturn); }
+					if (def != null) for (x in def) checkStmt(x, inReturn);
+				case STryCatch(tb, _, _, cb, fb, _):
+					for (x in tb) checkStmt(x, false);
+					for (x in cb) checkStmt(x, false);
+					if (fb != null) for (x in fb) checkStmt(x, false);
+				case SExt(ext):
+					switch (ext) {
+						case RSLetElse(_, init, eb): checkExpr(init, false); for (x in eb) checkStmt(x, false);
+						case RSMatchArmBlock(_, g, b): if (g != null) checkExpr(g, false); for (x in b) checkStmt(x, inReturn);
+						case RSMutAssign(t, v): checkExpr(t, false); checkExpr(v, false);
+						case RSLoop(b) | RSRecFn(_, _, _, b): for (x in b) checkStmt(x, false);
+						case RSExprTail(e): checkExpr(e, inReturn);
+						case RSThrowPanic(e): checkExpr(e, false);
+						case RSTryCatchPanic(tb, _, _, cb): for (x in tb) checkStmt(x, false); for (x in cb) checkStmt(x, false);
+						case RSTryCatchMultiPanic(tb, cs):
+							for (x in tb) checkStmt(x, false);
+							for (c in cs) for (x in c.body) checkStmt(x, false);
+					}
+				case SBreak(_) | SContinue(_) | SComment(_):
+			}
+		};
+		for (s in stmts) checkStmt(s, false);
+		return ok && sawCall;
+	}
+
+	static function replaceRefCellCloneWithTakeInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String,
+		replaced:{count:Int}
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		if (isRefCellBorrowClone(e, name)) {
+			replaced.count = replaced.count + 1;
+			var ident = CoreAst.mkExpr(EIdent(name), null, e.span);
+			var borrowMut = CoreAst.mkExpr(EExt(REBorrowCall(ident, true)), null, e.span);
+			var deref = CoreAst.mkExpr(EExt(REDeref(borrowMut)), null, e.span);
+			var mutRef = CoreAst.mkExpr(EExt(RERef(true, deref)), null, e.span);
+			return CoreAst.mkExpr(EExt(REPathCall(["std", "mem", "take"], [mutRef])), e.ty, e.span);
+		}
+		var kind = switch (e.kind) {
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(r, m): TCTMethod(replaceRefCellCloneWithTakeInExpr(r, name, replaced), m);
+					case TCTClosure(c): TCTClosure(replaceRefCellCloneWithTakeInExpr(c, name, replaced));
+					case _: target;
+				};
+				ECall(nt, [for (a in args) replaceRefCellCloneWithTakeInExpr(a, name, replaced)]);
+			case EBlockExpr(ss, tail):
+				EBlockExpr([for (s in ss) replaceRefCellCloneWithTakeInStmt(s, name, replaced)], tail != null ? replaceRefCellCloneWithTakeInExpr(tail, name, replaced) : null);
+			case EField(r, f): EField(replaceRefCellCloneWithTakeInExpr(r, name, replaced), f);
+			case EIndex(r, idx): EIndex(replaceRefCellCloneWithTakeInExpr(r, name, replaced), replaceRefCellCloneWithTakeInExpr(idx, name, replaced));
+			case EUnary(op, x): EUnary(op, replaceRefCellCloneWithTakeInExpr(x, name, replaced));
+			case EBinary(op, l, r): EBinary(op, replaceRefCellCloneWithTakeInExpr(l, name, replaced), replaceRefCellCloneWithTakeInExpr(r, name, replaced));
+			case ECast(x, t, ck): ECast(replaceRefCellCloneWithTakeInExpr(x, name, replaced), t, ck);
+			case ECond(c, t, f): ECond(replaceRefCellCloneWithTakeInExpr(c, name, replaced), replaceRefCellCloneWithTakeInExpr(t, name, replaced), replaceRefCellCloneWithTakeInExpr(f, name, replaced));
+			case EArrayLit(es): EArrayLit([for (x in es) replaceRefCellCloneWithTakeInExpr(x, name, replaced)]);
+			case ETupleLit(es): ETupleLit([for (x in es) replaceRefCellCloneWithTakeInExpr(x, name, replaced)]);
+			case ERecordLit(tn, fs): ERecordLit(tn, [for (f in fs) {name: f.name, value: replaceRefCellCloneWithTakeInExpr(f.value, name, replaced)}]);
+			case EExt(ext):
+				EExt(switch (ext) {
+					case RERef(m, x): RERef(m, replaceRefCellCloneWithTakeInExpr(x, name, replaced));
+					case REDeref(x): REDeref(replaceRefCellCloneWithTakeInExpr(x, name, replaced));
+					case REClone(x): REClone(replaceRefCellCloneWithTakeInExpr(x, name, replaced));
+					case RETryOp(x): RETryOp(replaceRefCellCloneWithTakeInExpr(x, name, replaced));
+					case REBoxNew(x): REBoxNew(replaceRefCellCloneWithTakeInExpr(x, name, replaced));
+					case REPathCall(segs, es): REPathCall(segs, [for (x in es) replaceRefCellCloneWithTakeInExpr(x, name, replaced)]);
+					case REVecMacro(es): REVecMacro([for (x in es) replaceRefCellCloneWithTakeInExpr(x, name, replaced)]);
+					case RESliceLit(es): RESliceLit([for (x in es) replaceRefCellCloneWithTakeInExpr(x, name, replaced)]);
+					case REFormatMacro(fmt, es): REFormatMacro(fmt, [for (x in es) replaceRefCellCloneWithTakeInExpr(x, name, replaced)]);
+					case REIfExpr(c, t, f): REIfExpr(replaceRefCellCloneWithTakeInExpr(c, name, replaced), replaceRefCellCloneWithTakeInExpr(t, name, replaced), replaceRefCellCloneWithTakeInExpr(f, name, replaced));
+					case REStructLit(tn, fs, sp):
+						REStructLit(tn, [for (f in fs) {name: f.name, value: replaceRefCellCloneWithTakeInExpr(f.value, name, replaced)}], sp != null ? replaceRefCellCloneWithTakeInExpr(sp, name, replaced) : null);
+					case _: ext;
+				});
+			case _: e.kind;
+		};
+		return CoreAst.mkExpr(kind, e.ty, e.span);
+	}
+
+	static function replaceRefCellCloneWithTakeInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String,
+		replaced:{count:Int}
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? replaceRefCellCloneWithTakeInExpr(init, name, replaced) : null, sp);
+			case SReturn(e, sp):
+				SReturn(e != null ? replaceRefCellCloneWithTakeInExpr(e, name, replaced) : null, sp);
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(replaceRefCellCloneWithTakeInExpr(e, name, replaced)));
+			case _: s;
+		};
+	}
+
+	function elideTailRefCellVecClones(
+		body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		demoted:Map<String, TType<RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var vecRefCells:Array<String> = [];
+		for (n in demoted.keys()) {
+			if (isOwnedVecTyForTake(demoted.get(n))) {
+				vecRefCells.push(n);
+			}
+		}
+		if (vecRefCells.length == 0) return body;
+		var out = body.copy();
+		for (vecName in vecRefCells) {
+			for (i in 0...out.length) {
+				switch (out[i]) {
+					case SLocal(cName, cTy, cMut, init, cSp) if (init != null):
+						switch (init.kind) {
+							case EExt(REBorrowClosure(ps, rt, cb)) if (countRefCellMentionsInStmts(cb, vecName) == 1 && allMentionsInReturnCalls(out, cName)):
+								var rep = {count: 0};
+								var nextCb = [for (st in cb) replaceRefCellCloneWithTakeInStmt(st, vecName, rep)];
+								if (rep.count == 1) {
+									var newInit = CoreAst.mkExpr(EExt(REBorrowClosure(ps, rt, nextCb)), init.ty, init.span);
+									out[i] = SLocal(cName, cTy, cMut, newInit, cSp);
+								}
+							case EExt(REMoveClosure(ps, rt, cb)) if (countRefCellMentionsInStmts(cb, vecName) == 1 && allMentionsInReturnCalls(out, cName)):
+								var rep = {count: 0};
+								var nextCb = [for (st in cb) replaceRefCellCloneWithTakeInStmt(st, vecName, rep)];
+								if (rep.count == 1) {
+									var newInit = CoreAst.mkExpr(EExt(REMoveClosure(ps, rt, nextCb)), init.ty, init.span);
+									out[i] = SLocal(cName, cTy, cMut, newInit, cSp);
+								}
+							case _:
+						}
+					case _:
+				}
+			}
+		}
+		return out;
 	}
 
 	function rcRefCellEscapesInStmts(

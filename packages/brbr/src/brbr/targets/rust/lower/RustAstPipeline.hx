@@ -36,6 +36,7 @@ import brbr.targets.rust.passes.RustSharedCellPass;
 import brbr.targets.rust.passes.RustSharedLocalPass;
 import brbr.targets.rust.passes.RustStaticStrPass;
 import brbr.targets.rust.passes.RustStrViewPass;
+import brbr.targets.rust.passes.RustSumFoldPass;
 import brbr.targets.rust.passes.RustVecOptPass;
 
 /**
@@ -189,6 +190,7 @@ class RustAstPipeline {
 		p = RustCloneElidePass.addCopyDerivesAndElide(p);
 		p = RustArcPassthroughPass.run(p, st);
 		p = RustClosureBorrowPass.demoteNonEscapingRcRefCells(p);
+		p = RustSumFoldPass.run(p);
 		p = RustClosureBorrowPass.elideOptionCloneMatches(p);
 		p = RustCloneElidePass.run(p);
 		p = RustDeadStorePass.run(p);
