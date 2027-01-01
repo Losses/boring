@@ -1046,6 +1046,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v17
+      # The Swift FHS wrapper needs unprivileged user namespaces; same
+      # relaxation as the linux, collected-suite, and consumer-compile jobs.
+      - name: Allow user namespaces for the Swift FHS wrapper
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Check out pinned tiqian sources
         uses: actions/checkout@v4
         with:

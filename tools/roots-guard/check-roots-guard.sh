@@ -276,18 +276,27 @@ if [ ! -f "$project" ]; then
 fi
 driver_js="$repo/out/driver/driver.js"
 : > "$tmpd/bundles.txt"
-if [ ! -f "$driver_js" ]; then
-    if [ "$from_inspect" -eq 1 ]; then
-        echo "FAIL: driver binary not found: $driver_js (required for driver inspect)"
+have_inspect=0
+if [ -f "$driver_js" ]; then
+    if ! (cd "$repo" && bun "$driver_js" inspect --project "$project" --json > "$tmpd/inspect.json"); then
+        echo "FAIL: driver inspect failed for $project"
         echo "roots guard: FAILED"
         exit 1
     fi
-else
-if ! (cd "$repo" && bun "$driver_js" inspect --project "$project" --json > "$tmpd/inspect.json"); then
-    echo "FAIL: driver inspect failed for $project"
+    have_inspect=1
+elif [ "$from_inspect" -eq 1 ] && command -v boring >/dev/null 2>&1; then
+    if ! (cd "$repo" && boring inspect --project "$project" --json > "$tmpd/inspect.json"); then
+        echo "FAIL: boring inspect failed for $project"
+        echo "roots guard: FAILED"
+        exit 1
+    fi
+    have_inspect=1
+elif [ "$from_inspect" -eq 1 ]; then
+    echo "FAIL: driver binary not found: $driver_js (and boring is not on PATH; required for inspect)"
     echo "roots guard: FAILED"
     exit 1
 fi
+if [ "$have_inspect" -eq 1 ]; then
 node -e '
 const fs = require("fs");
 let doc;
