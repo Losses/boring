@@ -36,6 +36,48 @@ typedef DartLowerExprCallbacks = {
  * Result, Bytes, StringBuf, HashMap, and HostIo.
  */
 class DartLowerExpr {
+	static var tmpSeq:Int = 0;
+
+	public static function freshTmp(prefix:String):String {
+		var id = tmpSeq;
+		tmpSeq = tmpSeq + 1;
+		return prefix + "_" + Std.string(id);
+	}
+
+	static function cacheLValue(
+		lowered:TExpr<DartStmtExt, DartExprExt, DartTyExt>,
+		span:IrSpan
+	):{setup:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>, target:TExpr<DartStmtExt, DartExprExt, DartTyExt>} {
+		return switch (lowered.kind) {
+			case EIndex(recv, idx):
+				var arrName = freshTmp("__lv_arr");
+				var idxName = freshTmp("__lv_idx");
+				var arrIdent = CoreAst.mkExpr(EIdent(arrName), recv.ty, recv.span);
+				var idxIdent = CoreAst.mkExpr(EIdent(idxName), idx.ty, idx.span);
+				{
+					setup: [
+						SLocal(arrName, recv.ty, TMFinal, recv, recv.span),
+						SLocal(idxName, idx.ty, TMFinal, idx, idx.span)
+					],
+					target: CoreAst.mkExpr(EIndex(arrIdent, idxIdent), lowered.ty, span)
+				};
+			case EField(recv, fieldName):
+				switch (recv.kind) {
+					case EIdent(_):
+						{setup: [], target: lowered};
+					case _:
+						var objName = freshTmp("__lv_obj");
+						var objIdent = CoreAst.mkExpr(EIdent(objName), recv.ty, recv.span);
+						{
+							setup: [SLocal(objName, recv.ty, TMFinal, recv, recv.span)],
+							target: CoreAst.mkExpr(EField(objIdent, fieldName), lowered.ty, span)
+						};
+				}
+			case _:
+				{setup: [], target: lowered};
+		};
+	}
+
 	public static function isVmOnlyMeta(name:String):Bool {
 		return name == "drop_local" || name == ":drop_local" || name == "move_local" || name == ":move_local";
 	}
@@ -172,17 +214,18 @@ class DartLowerExpr {
 			case UOIncrement | UODecrement:
 				var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
 				var one = CoreAst.mkExpr(ELit(TLInt("1", 32, true)), dTy, span);
+				var lv = cacheLValue(lowered, span);
 				if (isPostfix) {
-					var tmpName = "__prev";
+					var tmpName = freshTmp("__prev");
 					var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), dTy, span);
-					CoreAst.mkExpr(EBlockExpr([
-						SLocal(tmpName, dTy, TMFinal, lowered, span),
-						SAssign(lowered, binOp, one, span)
-					], tmpIdent), dTy, span);
+					var stmts = lv.setup.copy();
+					stmts.push(SLocal(tmpName, dTy, TMFinal, lv.target, span));
+					stmts.push(SAssign(lv.target, binOp, one, span));
+					CoreAst.mkExpr(EBlockExpr(stmts, tmpIdent), dTy, span);
 				} else {
-					CoreAst.mkExpr(EBlockExpr([
-						SAssign(lowered, binOp, one, span)
-					], lowered), dTy, span);
+					var stmts = lv.setup.copy();
+					stmts.push(SAssign(lv.target, binOp, one, span));
+					CoreAst.mkExpr(EBlockExpr(stmts, lv.target), dTy, span);
 				}
 			case UOSpread:
 				lowered;
@@ -231,7 +274,11 @@ class DartLowerExpr {
 						rExpr = wrapNullAssertIfNeeded(rExpr, rhs.span);
 					}
 					var addExpr = CoreAst.mkExpr(EBinary(TBAdd, lExpr, rExpr), dTy, span);
-					var isLeU32 = switch [lExpr.kind, rExpr.kind] {
+					var isInt32Result = switch (dTy) {
+						case TTyScalar(TSInt32): true;
+						case _: false;
+					};
+					var isLeU32 = isInt32Result && switch [lExpr.kind, rExpr.kind] {
 						case [EBinary(TBBitOr, _, _), EBinary(TBMul, _, mulR)]:
 							switch (mulR.kind) {
 								case ELit(TLInt("16777216", _, _)): true;

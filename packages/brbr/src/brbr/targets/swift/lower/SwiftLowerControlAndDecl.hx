@@ -824,10 +824,11 @@ class SwiftLowerControlAndDecl {
 			case EVar(v, init) if (init != null):
 				var ty:TType<SwiftTyExt> = ctx.lowerType(v.ty);
 				var mutability:TMutability = v.isMutable ? TMVar : TMLet;
-				var targetExpr = CoreAst.mkExpr(EIdent(SwiftNameEscape.escape(v.name)), ty, s.span);
+				var escapedName = SwiftNameEscape.escape(v.name);
+				var targetExpr = CoreAst.mkExpr(EIdent(escapedName), ty, s.span);
 				var lifted = tryLiftAssignSwitchExpr(targetExpr, init, s.span, ctx);
 				if (lifted != null) {
-					var out = [SLocal(v.name, ty, mutability, null, s.span)];
+					var out = [SLocal(escapedName, ty, mutability, null, s.span)];
 					for (st in lifted) out.push(st);
 					return out;
 				}
@@ -839,7 +840,7 @@ class SwiftLowerControlAndDecl {
 							var thenStmts = lt != null ? lt : [SAssign(targetExpr, null, ctx.lowerExpr(thenE), thenE.span)];
 							var elseStmts = le != null ? le : [SAssign(targetExpr, null, ctx.lowerExpr(elseE), elseE.span)];
 							return [
-								SLocal(v.name, ty, mutability, null, s.span),
+								SLocal(escapedName, ty, mutability, null, s.span),
 								SIf(ctx.lowerExpr(cond), thenStmts, elseStmts, init.span)
 							];
 						}

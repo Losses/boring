@@ -69,6 +69,7 @@ class BrbrPassesTests {
 		testAnonStructPass();
 		testResultBoundary();
 		testResultPropagateWhile();
+		testSharedPassRegressionFixes();
 		testCommonPassesAndPipelineVerify();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
@@ -1611,5 +1612,379 @@ class BrbrPassesTests {
 			case _: false;
 		};
 		assert(doLoweredOk, "do..while(cond?) guards hoisted check with !__boring_do_first");
+	}
+
+	static function testSharedPassRegressionFixes():Void {
+		// 1. PipelineExpandPass: dynamic startVarId + skip expansion when inner EReturn remains
+		var highVar = mkVar(600000, "big", TClass("Array", [TInt(32)]), false);
+		var pVar = mkVar(600001, "x", TInt(32), false);
+		var earlyRetBody = mkExpr(EBlock([
+			mkExpr(EIf(mkExpr(EBinOp(BOGt, mkExpr(ELocal(pVar), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TBool),
+				mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32))), TVoid),
+				null), TVoid),
+			mkExpr(EConst(ICInt(2)), TInt(32))
+		]), TInt(32));
+		var earlyRetLambda = mkExpr(EFunction({
+			args: [pVar],
+			retTy: TInt(32),
+			body: earlyRetBody,
+			span: span(1),
+			resultEscape: REValueResult
+		}), TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32)));
+		var mapEarlyCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(highVar), highVar.ty), "map", false), TFn([], TClass("Array", [TInt(32)]))), [earlyRetLambda]),
+			TClass("Array", [TInt(32)])
+		);
+		var pipeCls:IrClassDecl = {
+			typeId: 1, fullName: "m.PipeReg", pack: ["m"], name: "PipeReg", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [{
+				name: "f", meta: [], isStatic: true, isPublic: true, isOverride: false,
+				isInline: false, isFinal: false, isExtern: false, ty: TFn([], TClass("Array", [TInt(32)])),
+				kind: IFKMethod({
+					args: [highVar],
+					retTy: TClass("Array", [TInt(32)]),
+					body: mkExpr(EBlock([mapEarlyCall]), TClass("Array", [TInt(32)])),
+					span: span(1), resultEscape: REValueResult
+				}),
+				init: null, declOrder: 0, span: span(1)
+			}],
+			declOrder: 0, span: span(1)
+		};
+		var pipeView = new IrView(mkProgramWithClass(pipeCls));
+		var pipeCtx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+		PipelineExpandPass.run(pipeView, pipeCtx);
+		assert(PipelineExpandPass.lastExpandedCount == 0, "PipelineExpandPass skips expansion when lambda body retains EReturn");
+
+		var pVar2 = mkVar(600002, "x", TInt(32), false);
+		var okLambda = mkExpr(EFunction({
+			args: [pVar2],
+			retTy: TInt(32),
+			body: mkExpr(EBinOp(BOAdd, mkExpr(ELocal(pVar2), TInt(32)), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32)),
+			span: span(1), resultEscape: REValueResult
+		}), TFn([{name: "x", ty: TInt(32), isOptional: false}], TInt(32)));
+		var mapOkCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(highVar), highVar.ty), "map", false), TFn([], TClass("Array", [TInt(32)]))), [okLambda]),
+			TClass("Array", [TInt(32)])
+		);
+		pipeCls.statics = [{
+			name: "g", meta: [], isStatic: true, isPublic: true, isOverride: false,
+			isInline: false, isFinal: false, isExtern: false, ty: TFn([], TClass("Array", [TInt(32)])),
+			kind: IFKMethod({
+				args: [highVar],
+				retTy: TClass("Array", [TInt(32)]),
+				body: mkExpr(EBlock([mapOkCall]), TClass("Array", [TInt(32)])),
+				span: span(1), resultEscape: REValueResult
+			}),
+			init: null, declOrder: 0, span: span(1)
+		}];
+		var pipeView2 = new IrView(mkProgramWithClass(pipeCls));
+		PipelineExpandPass.run(pipeView2, pipeCtx);
+		assert(PipelineExpandPass.lastExpandedCount == 1, "PipelineExpandPass expands safe map lambda");
+		var firstPipeVarId = switch (pipeCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([b]):
+						switch (b.kind) {
+							case EBlock(ss) if (ss.length >= 1):
+								switch (ss[0].kind) { case EVar(v, _): v.id; case _: -1; };
+							case _: -1;
+						}
+					case _: -1;
+				}
+			case _: -1;
+		};
+		assert(firstPipeVarId > 600002, "PipelineExpandPass allocates var IDs above max existing ID (got " + Std.string(firstPipeVarId) + ")");
+
+		// 2. ReadOnlyArrayIterPass: dynamic startVarId above max existing ID
+		var roVar = mkVar(700000, "xs", TClass("std.ReadOnlyArray", [TInt(32)]), false);
+		var roItem = mkVar(700001, "it", TInt(32), false);
+		var roWhile = mkExpr(
+			EWhile(
+				mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(roVar), roVar.ty), "iterator", false), TFn([], TBool)), []), TBool),
+				mkExpr(EBlock([mkExpr(EVar(roItem, null), TVoid)]), TVoid),
+				false
+			),
+			TVoid
+		);
+		var roCls:IrClassDecl = {
+			typeId: 2, fullName: "m.RoReg", pack: ["m"], name: "RoReg", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [{
+				name: "iter", meta: [], isStatic: true, isPublic: true, isOverride: false,
+				isInline: false, isFinal: false, isExtern: false, ty: TFn([], TVoid),
+				kind: IFKMethod({
+					args: [roVar],
+					retTy: TVoid,
+					body: mkExpr(EBlock([roWhile]), TVoid),
+					span: span(1), resultEscape: REValueResult
+				}),
+				init: null, declOrder: 0, span: span(1)
+			}],
+			declOrder: 0, span: span(1)
+		};
+		var roView = new IrView(mkProgramWithClass(roCls));
+		brbr.passes.ReadOnlyArrayIterPass.run(roView, pipeCtx);
+		var roIdxId = switch (roCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([b]):
+						switch (b.kind) {
+							case EBlock(ss) if (ss.length >= 1):
+								switch (ss[0].kind) { case EVar(v, _): v.id; case _: -1; };
+							case _: -1;
+						}
+					case _: -1;
+				}
+			case _: -1;
+		};
+		assert(roIdxId > 700001, "ReadOnlyArrayIterPass allocates var IDs above max existing ID (got " + Std.string(roIdxId) + ")");
+
+		// 3. DeadLocalPass.isSideEffectFree: EArray, instance EField, non-transparent ECast return false
+		var objTy = TClass("m.Obj", []);
+		var localArr = mkVar(10, "a", TClass("Array", [TInt(32)]), false);
+		var localObj = mkVar(11, "o", objTy, false);
+		assert(!DeadLocalPass.isSideEffectFree(mkExpr(EArray(mkExpr(ELocal(localArr), localArr.ty), mkExpr(EConst(ICInt(0)), TInt(32))), TInt(32))), "isSideEffectFree rejects EArray");
+		assert(!DeadLocalPass.isSideEffectFree(mkExpr(EField(mkExpr(ELocal(localObj), objTy), "x", false), TInt(32))), "isSideEffectFree rejects instance EField");
+		assert(DeadLocalPass.isSideEffectFree(mkExpr(EField(mkExpr(ETypeExpr("m.M"), objTy), "X", true), TInt(32))), "isSideEffectFree allows static EField on ETypeExpr");
+		assert(!DeadLocalPass.isSideEffectFree(mkExpr(ECast(mkExpr(ELocal(localObj), objTy), TInt(32), CKDowncast), TInt(32))), "isSideEffectFree rejects downcast ECast");
+		assert(DeadLocalPass.isSideEffectFree(mkExpr(ECast(mkExpr(ELocal(localObj), objTy), TInt(32), CKTransparent), TInt(32))), "isSideEffectFree allows CKTransparent ECast");
+
+		// 4. ResultPropagatePass: preserves generic errTypeParams & spills non-pure lhs when rhs hoists
+		var genErrTy = TEnum("m.GenErr", [TString]);
+		var resInTy = TEnum("std.Result", [TInt(32), TString]);
+		var resOutTy = TEnum("std.Result", [TInt(32), TVoid]);
+		var recvVar = mkVar(20, "r", resInTy, false);
+		var mapErrCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(recvVar), resInTy), "mapErr", false), TFn([], resOutTy)),
+				[mkExpr(EField(mkExpr(ETypeExpr("m.GenErr"), genErrTy), "Wrap", true), TFn([{name: "e", ty: TString, isOptional: false}], genErrTy))]
+			),
+			resOutTy
+		);
+		var rpCls:IrClassDecl = {
+			typeId: 3, fullName: "m.RpReg", pack: ["m"], name: "RpReg", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [{
+				name: "wrap", meta: [], isStatic: true, isPublic: true, isOverride: false,
+				isInline: false, isFinal: false, isExtern: false, ty: TFn([], resOutTy),
+				kind: IFKMethod({
+					args: [recvVar],
+					retTy: TEnum("std.Result", [TInt(32), genErrTy]),
+					body: mkExpr(EBlock([mkExpr(EReturn(mapErrCall), TVoid)]), TVoid),
+					span: span(1), resultEscape: REValueResult
+				}),
+				init: null, declOrder: 0, span: span(1)
+			}],
+			declOrder: 0, span: span(1)
+		};
+		var rpView = new IrView(mkProgramWithClass(rpCls));
+		ResultPropagatePass.run(rpView, pipeCtx);
+		var preservedGenErr = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([rStmt]):
+						switch (rStmt.kind) {
+							case EReturn(call) if (call != null):
+								switch (call.ty) {
+									case TEnum("std.Result", [_, TEnum("m.GenErr", [TString])]): true;
+									case _: false;
+								}
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(preservedGenErr, "ResultPropagatePass preserves generic type params on mapErr enum ctor wrap");
+
+		// Spill lhs in EBinOp when rhs hoists
+		var sideCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("m.H"), objTy), "side", true), TFn([], TInt(32))), []), TInt(32));
+		var tryTmp = mkVar(21, "__try", resInTy, false);
+		var propRhs = mkExpr(EBlock([
+			mkExpr(EVar(tryTmp, mkExpr(EConst(ICNull), resInTy)), TVoid),
+			mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+				mkExpr(EIf(mkExpr(EConst(ICBool(false)), TBool), mkExpr(EReturn(mkExpr(ELocal(tryTmp), resInTy)), TVoid), mkExpr(EConst(ICInt(1)), TInt(32))), TInt(32))
+			), TInt(32))
+		]), TInt(32));
+		var binAdd = mkExpr(EBinOp(BOAdd, sideCall, propRhs), TInt(32));
+		rpCls.statics[0].kind = IFKMethod({
+			args: [],
+			retTy: resInTy,
+			body: mkExpr(EBlock([mkExpr(EReturn(binAdd), TVoid)]), TVoid),
+			span: span(1), resultEscape: REValueResult
+		});
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpCls)), pipeCtx);
+		var spilledLhs = switch (rpCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock(ss) if (ss.length == 4):
+						switch (ss[0].kind) {
+							case EVar(tv, _): tv.name == "__boring_try_tmp";
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(spilledLhs, "ResultPropagatePass spills non-pure lhs before hoisted rhs propagation");
+
+		// 5. TopLevelQualPass: second CKTopLevel class & shadowing guard
+		var topClsA:IrClassDecl = {
+			typeId: 10, fullName: "m.TopA", pack: ["m"], name: "TopA", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKTopLevel, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [{
+				name: "A_VAL", meta: [], isStatic: true, isPublic: true, isOverride: false,
+				isInline: false, isFinal: true, isExtern: false, ty: TInt(32),
+				kind: IFKVar(true, true), init: mkExpr(EConst(ICInt(1)), TInt(32)), declOrder: 0, span: span(1)
+			}],
+			declOrder: 0, span: span(1)
+		};
+		var shadowParam = mkVar(30, "B_VAL", TInt(32), false);
+		var refB = mkExpr(EField(mkExpr(ETypeExpr("m.TopB"), objTy), "B_VAL", true), TInt(32));
+		var topClsB:IrClassDecl = {
+			typeId: 11, fullName: "m.TopB", pack: ["m"], name: "TopB", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKTopLevel, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "B_VAL", meta: [], isStatic: true, isPublic: true, isOverride: false,
+					isInline: false, isFinal: true, isExtern: false, ty: TInt(32),
+					kind: IFKVar(true, true), init: mkExpr(EConst(ICInt(2)), TInt(32)), declOrder: 0, span: span(1)
+				},
+				{
+					name: "unshadowed", meta: [], isStatic: true, isPublic: true, isOverride: false,
+					isInline: false, isFinal: false, isExtern: false, ty: TFn([], TInt(32)),
+					kind: IFKMethod({
+						args: [], retTy: TInt(32),
+						body: mkExpr(EBlock([mkExpr(EReturn(refB), TVoid)]), TVoid),
+						span: span(1), resultEscape: REValueResult
+					}),
+					init: null, declOrder: 1, span: span(1)
+				},
+				{
+					name: "shadowed", meta: [], isStatic: true, isPublic: true, isOverride: false,
+					isInline: false, isFinal: false, isExtern: false, ty: TFn([], TInt(32)),
+					kind: IFKMethod({
+						args: [shadowParam], retTy: TInt(32),
+						body: mkExpr(EBlock([mkExpr(EReturn(mkExpr(EField(mkExpr(ETypeExpr("m.TopB"), objTy), "B_VAL", true), TInt(32))), TVoid)]), TVoid),
+						span: span(1), resultEscape: REValueResult
+					}),
+					init: null, declOrder: 2, span: span(1)
+				}
+			],
+			declOrder: 1, span: span(1)
+		};
+		var topProg:IrProgram = {
+			formatVersion: 1,
+			mainModule: null,
+			mainType: null,
+			modules: [{name: "m", fileIdx: 0, filePath: "m.hx", imports: [], decls: [IDClass(topClsA), IDClass(topClsB)], dataTables: [], span: span(1)}]
+		};
+		brbr.passes.TopLevelQualPass.run(new IrView(topProg), pipeCtx);
+		var unshadowedStripped = switch (topClsB.statics[1].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([r]): switch (r.kind) { case EReturn(e) if (e != null): e.kind.match(ELocal(_)); case _: false; };
+					case _: false;
+				}
+			case _: false;
+		};
+		var shadowedKept = switch (topClsB.statics[2].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([r]): switch (r.kind) { case EReturn(e) if (e != null): e.kind.match(EField(_, "B_VAL", true)); case _: false; };
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(unshadowedStripped, "TopLevelQualPass strips qualifier on second CKTopLevel class");
+		assert(shadowedKept, "TopLevelQualPass preserves qualifier when shadowed by local/parameter");
+
+		// 6. ConstantFoldPass: exact F32 RNE overflow boundary, underflowing literal, float-only BODiv
+		assert(ConstantFoldPass.outOfRangeLiteral("3.4028235677973366e+38", true) == FRPosInfinity, "ConstantFoldPass folds F32 RNE overflow boundary to +Inf");
+		assert(ConstantFoldPass.outOfRangeLiteral("3.4028234663852886e+38", true) == null, "ConstantFoldPass keeps F32 FLT_MAX in range");
+		assert(Type.enumEq(ConstantFoldPass.outOfRangeLiteral("1e-400", false), FRZero(false)), "ConstantFoldPass detects positive underflowing literal");
+		assert(Type.enumEq(ConstantFoldPass.outOfRangeLiteral("-1e-400", false), FRZero(true)), "ConstantFoldPass detects negative underflowing literal");
+		var intDiv = mkExpr(EBinOp(BODiv, mkExpr(EConst(ICInt(1)), TInt(32)), mkExpr(EConst(ICInt(0)), TInt(32))), TInt(32));
+		assert(ConstantFoldPass.foldExprWithCount(intDiv, false).folded == 0, "ConstantFoldPass does not fold integer BODiv");
+		var floatDiv = mkExpr(EBinOp(BODiv, mkExpr(EConst(ICFloat("1.0")), TFloat(FRValue)), mkExpr(EConst(ICFloat("0.0")), TFloat(FRValue))), TFloat(FRValue));
+		assert(ConstantFoldPass.foldExprWithCount(floatDiv, false).folded == 1, "ConstantFoldPass folds float BODiv by zero");
+
+		// 7. TailReturnNormPass: wraps tail expressions in EIf (with else) and ETry
+		var ifTail = mkExpr(EIf(
+			mkExpr(EConst(ICBool(true)), TBool),
+			mkExpr(EConst(ICInt(1)), TInt(32)),
+			mkExpr(EConst(ICInt(2)), TInt(32))
+		), TInt(32));
+		var tryTail = mkExpr(ETry(
+			mkExpr(EConst(ICInt(3)), TInt(32)),
+			[{local: mkVar(40, "e", objTy, false), body: mkExpr(EConst(ICInt(4)), TInt(32)), span: span(1)}]
+		), TInt(32));
+		var trCls:IrClassDecl = {
+			typeId: 12, fullName: "m.TrReg", pack: ["m"], name: "TrReg", meta: [],
+			metaFlags: DeclMetaFlags.NONE, reprRole: RRPlainClass, capFlags: CapFlags.NONE,
+			classKind: CKNormal, typeParams: [], superClass: null, interfaces: [], ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "ifFn", meta: [], isStatic: true, isPublic: true, isOverride: false,
+					isInline: false, isFinal: false, isExtern: false, ty: TFn([], TInt(32)),
+					kind: IFKMethod({
+						args: [], retTy: TInt(32),
+						body: mkExpr(EBlock([ifTail]), TInt(32)),
+						span: span(1), resultEscape: REValueResult
+					}),
+					init: null, declOrder: 0, span: span(1)
+				},
+				{
+					name: "tryFn", meta: [], isStatic: true, isPublic: true, isOverride: false,
+					isInline: false, isFinal: false, isExtern: false, ty: TFn([], TInt(32)),
+					kind: IFKMethod({
+						args: [], retTy: TInt(32),
+						body: mkExpr(EBlock([tryTail]), TInt(32)),
+						span: span(1), resultEscape: REValueResult
+					}),
+					init: null, declOrder: 1, span: span(1)
+				}
+			],
+			declOrder: 0, span: span(1)
+		};
+		brbr.passes.TailReturnNormPass.run(new IrView(mkProgramWithClass(trCls)), pipeCtx);
+		var ifWrapped = switch (trCls.statics[0].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([e]):
+						switch (e.kind) {
+							case EIf(_, tb, eb) if (eb != null): tb.kind.match(EReturn(_)) && eb.kind.match(EReturn(_));
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		var tryWrapped = switch (trCls.statics[1].kind) {
+			case IFKMethod(fn):
+				switch (fn.body.kind) {
+					case EBlock([e]):
+						switch (e.kind) {
+							case ETry(b, cs) if (cs.length == 1): b.kind.match(EReturn(_)) && cs[0].body.kind.match(EReturn(_));
+							case _: false;
+						}
+					case _: false;
+				}
+			case _: false;
+		};
+		assert(ifWrapped, "TailReturnNormPass wraps both EIf branches in tail value position");
+		assert(tryWrapped, "TailReturnNormPass wraps ETry try and catch bodies in tail value position");
 	}
 }

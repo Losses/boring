@@ -290,9 +290,50 @@ class TailReturnNormPass {
 						count: changed
 					};
 				}
+			case EIf(cond, thenB, elseB) if (elseB != null):
+				var tr = wrapTailExpr(thenB);
+				var er = wrapTailExpr(elseB);
+				var changed = tr.count + er.count;
+				if (changed == 0) {
+					{expr: expr, count: 0};
+				} else {
+					{
+						expr: {
+							kind: EIf(cond, tr.expr, er.expr),
+							ty: expr.ty,
+							span: expr.span,
+							floatRole: expr.floatRole,
+							useMode: expr.useMode
+						},
+						count: changed
+					};
+				}
+			case ETry(body, catches):
+				var br = wrapTailExpr(body);
+				var changed = br.count;
+				var newCatches = [];
+				for (ct in catches) {
+					var cr = wrapTailExpr(ct.body);
+					changed = changed + cr.count;
+					newCatches.push({local: ct.local, body: cr.expr, span: ct.span});
+				}
+				if (changed == 0) {
+					{expr: expr, count: 0};
+				} else {
+					{
+						expr: {
+							kind: ETry(br.expr, newCatches),
+							ty: expr.ty,
+							span: expr.span,
+							floatRole: expr.floatRole,
+							useMode: expr.useMode
+						},
+						count: changed
+					};
+				}
 			case EBlock(_), EReturn(_), EThrow(_), EBreak, EContinue, EVar(_, _),
 				EWhile(_, _, _), ERangeFor(_, _, _, _),
-				EIf(_, _, _), ETry(_, _):
+				EIf(_, _, _):
 				{expr: expr, count: 0};
 			case EBinOp(BOAssign, _, _) if (isVoidTy(expr.ty)):
 				{expr: expr, count: 0};

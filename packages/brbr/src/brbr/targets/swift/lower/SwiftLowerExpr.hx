@@ -33,6 +33,43 @@ typedef SwiftLowerExprCallbacks = {
  * Bytes, StringBuf, HashMap, and HostIo.
  */
 class SwiftLowerExpr {
+	static var tmpSeq:Int = 0;
+
+	public static function freshTmp(prefix:String):String {
+		var id = tmpSeq;
+		tmpSeq = tmpSeq + 1;
+		return prefix + "_" + Std.string(id);
+	}
+
+	static function cacheLValue(
+		lowered:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
+		span:IrSpan
+	):{setup:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, target:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>} {
+		return switch (lowered.kind) {
+			case EIndex(recv, idx):
+				var idxName = freshTmp("__lv_idx");
+				var idxIdent = CoreAst.mkExpr(EIdent(idxName), idx.ty, idx.span);
+				{
+					setup: [SLocal(idxName, idx.ty, TMLet, idx, idx.span)],
+					target: CoreAst.mkExpr(EIndex(recv, idxIdent), lowered.ty, span)
+				};
+			case EField(recv, fieldName):
+				switch (recv.kind) {
+					case EIdent(_):
+						{setup: [], target: lowered};
+					case _:
+						var objName = freshTmp("__lv_obj");
+						var objIdent = CoreAst.mkExpr(EIdent(objName), recv.ty, recv.span);
+						{
+							setup: [SLocal(objName, recv.ty, TMLet, recv, recv.span)],
+							target: CoreAst.mkExpr(EField(objIdent, fieldName), lowered.ty, span)
+						};
+				}
+			case _:
+				{setup: [], target: lowered};
+		};
+	}
+
 	public static function isVmOnlyMetaName(name:String):Bool {
 		return name == "drop_local" || name == ":drop_local" || name == "move_local" || name == ":move_local";
 	}
@@ -324,19 +361,25 @@ class SwiftLowerExpr {
 				CoreAst.mkExpr(EUnary(TUBitNot, lowered), sTy, span);
 			case UOIncrement | UODecrement:
 				var binOp:TBinOp = op == UOIncrement ? TBAdd : TBSub;
-				var spec = intSpecForType(ty);
-				var one = CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), sTy, span);
-				if (isPostfix) {
-					var prevName = "__prev";
-					var prevIdent = CoreAst.mkExpr(EIdent(prevName), sTy, span);
-					CoreAst.mkExpr(EBlockExpr([
-						SLocal(prevName, sTy, TMLet, lowered, span),
-						SAssign(lowered, binOp, one, span)
-					], prevIdent), sTy, span);
+				var one = if (isFloatType(ty) || switch (sTy) { case TTyFloat(_, _) | TTyNullable(TTyFloat(_, _)): true; case _: false; }) {
+					var fBits = floatBitsForType(ty, floatRole);
+					CoreAst.mkExpr(ELit(TLFloat("1.0", fBits)), sTy, span);
 				} else {
-					CoreAst.mkExpr(EBlockExpr([
-						SAssign(lowered, binOp, one, span)
-					], lowered), sTy, span);
+					var spec = intSpecForType(ty);
+					CoreAst.mkExpr(ELit(IntLitNormPass.normalizeIntLit("1", spec.bits, spec.isSigned)), sTy, span);
+				};
+				var lv = cacheLValue(lowered, span);
+				if (isPostfix) {
+					var prevName = freshTmp("__prev");
+					var prevIdent = CoreAst.mkExpr(EIdent(prevName), sTy, span);
+					var stmts = lv.setup.copy();
+					stmts.push(SLocal(prevName, sTy, TMLet, lv.target, span));
+					stmts.push(SAssign(lv.target, binOp, one, span));
+					CoreAst.mkExpr(EBlockExpr(stmts, prevIdent), sTy, span);
+				} else {
+					var stmts = lv.setup.copy();
+					stmts.push(SAssign(lv.target, binOp, one, span));
+					CoreAst.mkExpr(EBlockExpr(stmts, lv.target), sTy, span);
 				}
 			case UOSpread:
 				lowered;

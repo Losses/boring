@@ -120,6 +120,7 @@ class RustImmutableRcPass {
 			}
 		}
 
+		var vecElemTypes = collectVecElementTypes(prog);
 		var wrappedSet = new Map<String, RcCandidateInfo>();
 		for (name in allStructs.keys()) {
 			if (classCounts.get(name) != 1) continue;
@@ -132,6 +133,7 @@ class RustImmutableRcPass {
 			if (derives.indexOf("Clone") < 0) continue;
 			if (!structHasHeapField(sdecl, allStructs, new Map())) continue;
 			if (sdecl.fields.length <= 4 && !structHasDirectAllocField(sdecl)) continue;
+			if (vecElemTypes.exists(name) && isCheapUnboxedVecElem(sdecl, allStructs, new Map())) continue;
 			var useArc = staticReachable.exists(name);
 			if (useArc && !structIsDefinitelySendSync(sdecl, allStructs, unitEnumNames, new Map())) continue;
 			var fm = new Map<String, TType<RustTyExt>>();
@@ -358,6 +360,174 @@ class RustImmutableRcPass {
 			}
 		}
 		return false;
+	}
+
+	function isCheapUnboxedVecElem(
+		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		visiting:Map<String, Bool>
+	):Bool {
+		if (structHasNonStringHeapField(sdecl, allStructs, visiting)) return false;
+		var optStrings = 0;
+		for (f in sdecl.fields) {
+			switch (f.ty) {
+				case TTyScalar(TSString):
+					return false;
+				case TTyNamed(_, name, _) if (name == "String" || name == "std::string::String"):
+					return false;
+				case TTyNullable(TTyScalar(TSString)):
+					optStrings++;
+				case TTyNullable(TTyNamed(_, name, _)) if (name == "String" || name == "std::string::String"):
+					optStrings++;
+				case TTyNamed(_, name, _):
+					if (allStructs.exists(name)) {
+						var sub = allStructs.get(name);
+						if (sub != null && structHasHeapField(sub, allStructs, new Map())) {
+							return false;
+						}
+					}
+				case _:
+			}
+		}
+		return optStrings <= 1;
+	}
+
+	function structHasNonStringHeapField(
+		sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		visiting:Map<String, Bool>
+	):Bool {
+		if (visiting.exists(sdecl.name)) return false;
+		visiting.set(sdecl.name, true);
+		for (f in sdecl.fields) {
+			if (isNonStringHeapType(f.ty, allStructs, visiting)) {
+				visiting.remove(sdecl.name);
+				return true;
+			}
+		}
+		visiting.remove(sdecl.name);
+		return false;
+	}
+
+	function isNonStringHeapType(
+		ty:Null<TType<RustTyExt>>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		visiting:Map<String, Bool>
+	):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): false;
+			case TTyScalar(TSBytes): true;
+			case TTyArray(_, _): true;
+			case TTyNullable(inner): isNonStringHeapType(inner, allStructs, visiting);
+			case TTyTuple(elems):
+				for (e in elems) {
+					if (isNonStringHeapType(e, allStructs, visiting)) return true;
+				}
+				false;
+			case TTyResult(ok, err):
+				isNonStringHeapType(ok, allStructs, visiting) || isNonStringHeapType(err, allStructs, visiting);
+			case TTyExt(RTBox(_) | RTRcRefCell(_) | RTArcMutex(_)): true;
+			case TTyExt(RTRef(_, _, _)): false;
+			case TTyNamed(_, name, args):
+				if (name == "String" || name == "std::string::String") return false;
+				if (
+					name == "Vec"
+					|| name == "std::vec::Vec"
+					|| name == "HashMap"
+					|| name == "std::collections::HashMap"
+					|| name == "BTreeMap"
+					|| name == "std::collections::BTreeMap"
+					|| name == "HashSet"
+					|| name == "std::collections::HashSet"
+					|| name == "BTreeSet"
+					|| name == "std::collections::BTreeSet"
+					|| name == "SortedMapTable"
+					|| name == "SortedSetTable"
+					|| StringTools.endsWith(name, "::SortedMapTable")
+					|| StringTools.endsWith(name, "::SortedSetTable")
+					|| name == "Box"
+					|| name == "std::boxed::Box"
+					|| name == "Rc"
+					|| name == "std::rc::Rc"
+					|| name == "Arc"
+					|| name == "std::sync::Arc"
+				) {
+					return true;
+				}
+				for (a in args) {
+					if (isNonStringHeapType(a, allStructs, visiting)) return true;
+				}
+				if (allStructs.exists(name) && !visiting.exists(name)) {
+					var s = allStructs.get(name);
+					if (s != null) {
+						return structHasNonStringHeapField(s, allStructs, visiting);
+					}
+				}
+				false;
+			case _: false;
+		};
+	}
+
+	function collectVecElementTypes(prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>):Map<String, Bool> {
+		var out = new Map<String, Bool>();
+		for (file in prog.files) {
+			for (decl in file.decls) {
+				scanDeclVecElems(decl, out);
+			}
+		}
+		return out;
+	}
+
+	function scanTypeVecElems(ty:Null<TType<RustTyExt>>, out:Map<String, Bool>):Void {
+		if (ty == null) return;
+		switch (ty) {
+			case TTyArray(elem, _):
+				var nm = unwrapStructName(elem);
+				if (nm != null) out.set(nm, true);
+				scanTypeVecElems(elem, out);
+			case TTyNamed(_, name, args):
+				if ((name == "Vec" || name == "std::vec::Vec") && args.length > 0) {
+					var nm = unwrapStructName(args[0]);
+					if (nm != null) out.set(nm, true);
+				}
+				for (a in args) scanTypeVecElems(a, out);
+			case TTyNullable(inner):
+				scanTypeVecElems(inner, out);
+			case TTyTuple(elems):
+				for (e in elems) scanTypeVecElems(e, out);
+			case TTyResult(ok, err):
+				scanTypeVecElems(ok, out);
+				scanTypeVecElems(err, out);
+			case TTyExt(RTRef(_, _, inner) | RTBox(inner) | RTRcRefCell(inner) | RTArcMutex(inner) | RTSlice(_, inner)):
+				scanTypeVecElems(inner, out);
+			case _:
+		}
+	}
+
+	function scanDeclVecElems(decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		switch (decl) {
+			case DClass(s):
+				for (f in s.fields) scanTypeVecElems(f.ty, out);
+				for (st in s.statics) scanTypeVecElems(st.ty, out);
+				if (s.ctor != null) scanFuncVecElems(s.ctor, out);
+				for (m in s.methods) scanFuncVecElems(m, out);
+				for (sm in s.staticMethods) scanFuncVecElems(sm, out);
+			case DEnum(e):
+				for (v in e.variants) {
+					for (vf in v.fields) scanTypeVecElems(vf.ty, out);
+				}
+			case DFunc(fn):
+				scanFuncVecElems(fn, out);
+			case DExt(RDAttr(_, inner)):
+				scanDeclVecElems(inner, out);
+			case _:
+		}
+	}
+
+	function scanFuncVecElems(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>, out:Map<String, Bool>):Void {
+		for (p in fn.params) scanTypeVecElems(p.ty, out);
+		scanTypeVecElems(fn.retType, out);
 	}
 
 	function isDirectAllocType(ty:Null<TType<RustTyExt>>):Bool {

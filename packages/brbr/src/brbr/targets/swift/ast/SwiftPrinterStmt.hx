@@ -10,6 +10,13 @@ class SwiftPrinterStmt {
 	static var loopLabelStack:Array<Null<String>> = [];
 	static var inSwitchDepth:Int = 0;
 	static var nextLoopLabelId:Int = 0;
+	static var tmpSeq:Int = 0;
+
+	static function freshTmp(prefix:String):String {
+		var id = tmpSeq;
+		tmpSeq = tmpSeq + 1;
+		return prefix + "_" + Std.string(id);
+	}
 
 	public static function withFreshLoopScope(fn:Void->Void):Void {
 		var prevStack = loopLabelStack;
@@ -322,9 +329,27 @@ class SwiftPrinterStmt {
 							if (isWrapNullInt && (binOp == "+" || binOp == "-" || binOp == "*")) {
 								binOp = "&" + binOp;
 							}
-							var tgtNullText = SwiftPrinterExpr.printRootExpr(target);
 							var rhsNullText = SwiftPrinterExpr.printRootExpr(value);
-							w.writeln(tgtNullText + " = (" + tgtNullText + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+							switch (target.kind) {
+								case EIndex(recv, idx):
+									var idxTmp = freshTmp("__idx");
+									var rhsTmp = freshTmp("__rhs");
+									var recvText = SwiftPrinterExpr.printRootExpr(recv);
+									var idxText = SwiftPrinterExpr.printRootExpr(idx);
+									w.writeln("let " + idxTmp + " = " + idxText);
+									w.writeln("let " + rhsTmp + " = " + rhsNullText);
+									var cachedTarget = recvText + "[" + idxTmp + "]";
+									w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
+								case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
+									var objTmp = freshTmp("__obj");
+									var objText = SwiftPrinterExpr.printRootExpr(recv);
+									w.writeln("let " + objTmp + " = " + objText);
+									var cachedTarget = objTmp + "." + fieldName;
+									w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+								case _:
+									var tgtNullText = SwiftPrinterExpr.printRootExpr(target);
+									w.writeln(tgtNullText + " = (" + tgtNullText + " ?? 0) " + binOp + " (" + rhsNullText + ")");
+							}
 							handledArraySet = true;
 						}
 					}
@@ -378,7 +403,7 @@ class SwiftPrinterStmt {
 							&& stmts.length == 2
 							&& tail != null
 							&& switch [stmts[0], stmts[1], tail.kind] {
-								case [SLocal(prevName, _, TMLet, _, _), SAssign(_, _, _, _), EIdent(tailName)] if (prevName == tailName && prevName == "__prev"):
+								case [SLocal(prevName, _, TMLet, _, _), SAssign(_, _, _, _), EIdent(tailName)] if (prevName == tailName && StringTools.startsWith(prevName, "__prev")):
 									true;
 								case _:
 									false;

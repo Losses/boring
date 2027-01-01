@@ -368,12 +368,17 @@ class DeadLocalPass {
 		return switch (e.kind) {
 			case EConst(_) | ELocal(_) | ETypeExpr(_) | EFunction(_):
 				true;
-			case EMeta(_, inner) | ECast(inner, _, _):
+			case EMeta(_, inner):
 				isSideEffectFree(inner);
-			case EField(subj, _, _):
-				isSideEffectFree(subj);
-			case EArray(subj, idx):
-				isSideEffectFree(subj) && isSideEffectFree(idx);
+			case ECast(inner, _, castKind):
+				castKind == CKTransparent && isSideEffectFree(inner);
+			case EField(subj, _, isStatic):
+				isStatic && switch (ExprNorm.stripMeta(subj).kind) {
+					case ETypeExpr(_): true;
+					case _: false;
+				};
+			case EArray(_, _):
+				false;
 			case EBlock(stmts):
 				var i = 0;
 				while (i < stmts.length) {

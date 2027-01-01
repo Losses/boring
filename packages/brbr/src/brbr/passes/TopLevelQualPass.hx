@@ -43,23 +43,42 @@ class TopLevelQualPass {
 				di = di + 1;
 			}
 
-			var ownerFull = topClassFullNames.length > 0 ? topClassFullNames[0] : "";
-
-			function matchesTopClass(typeName:String):Bool {
+			function matchingTopClass(typeName:String):Null<String> {
 				var ti = 0;
 				while (ti < topClassFullNames.length) {
 					if (typeName == topClassFullNames[ti] || typeName == topClassNames[ti]) {
-						return true;
+						return topClassFullNames[ti];
 					}
 					ti = ti + 1;
 				}
-				return false;
+				return null;
 			}
 
-			function isTopLevelMember(fieldName:String):Bool {
-				if (ownerFull.length == 0) return false;
+			function isTopLevelMember(ownerFull:String, fieldName:String):Bool {
 				var full = ownerFull + "." + fieldName;
 				return ownership.isTopLevelVar(full) || ownership.isTopLevelFunc(full);
+			}
+
+			var scopeDepth = new Map<String, Int>();
+
+			function pushName(name:String):Void {
+				if (name == null || name.length == 0) return;
+				var prev = scopeDepth.exists(name) ? scopeDepth.get(name) : 0;
+				scopeDepth.set(name, prev + 1);
+			}
+
+			function popName(name:String):Void {
+				if (name == null || name.length == 0) return;
+				var prev = scopeDepth.exists(name) ? scopeDepth.get(name) : 0;
+				if (prev <= 1) {
+					scopeDepth.remove(name);
+				} else {
+					scopeDepth.set(name, prev - 1);
+				}
+			}
+
+			function isShadowed(name:String):Bool {
+				return scopeDepth.exists(name) && scopeDepth.get(name) > 0;
 			}
 
 			function rewrite(node:IrExpr):IrExpr {
@@ -70,54 +89,156 @@ class TopLevelQualPass {
 				switch (node.kind) {
 					case EField(targetExpr, fieldName, true) if (topClassFullNames.length > 0):
 						switch (ExprNorm.stripWrap(targetExpr).kind) {
-							case ETypeExpr(tn) if (matchesTopClass(tn) && isTopLevelMember(fieldName)):
-								var v:IrVar = {
-									id: nextId,
-									name: fieldName,
-									ty: node.ty,
-									isMutable: false,
-									isInout: false,
-									isCaptured: false,
-									floatRole: FRNone,
-									useMode: UMRead,
-									span: node.span
-								};
-								nextId = nextId + 1;
-								stripped = stripped + 1;
-								return {
-									kind: ELocal(v),
-									ty: node.ty,
-									span: node.span,
-									floatRole: node.floatRole,
-									useMode: node.useMode
-								};
+							case ETypeExpr(tn):
+								var ownerFull = matchingTopClass(tn);
+								if (ownerFull != null && isTopLevelMember(ownerFull, fieldName) && !isShadowed(fieldName)) {
+									var v:IrVar = {
+										id: nextId,
+										name: fieldName,
+										ty: node.ty,
+										isMutable: false,
+										isInout: false,
+										isCaptured: false,
+										floatRole: FRNone,
+										useMode: UMRead,
+										span: node.span
+									};
+									nextId = nextId + 1;
+									stripped = stripped + 1;
+									return {
+										kind: ELocal(v),
+										ty: node.ty,
+										span: node.span,
+										floatRole: node.floatRole,
+										useMode: node.useMode
+									};
+								}
 							case _:
 						}
+					case EBlock(stmts):
+						var declared:Array<String> = [];
+						var out:Array<IrExpr> = [];
+						var si = 0;
+						while (si < stmts.length) {
+							var s = rewrite(stmts[si]);
+							out.push(s);
+							switch (s.kind) {
+								case EVar(v, _):
+									pushName(v.name);
+									declared.push(v.name);
+								case _:
+							}
+							si = si + 1;
+						}
+						var di2 = declared.length - 1;
+						while (di2 >= 0) {
+							popName(declared[di2]);
+							di2 = di2 - 1;
+						}
+						return {
+							kind: EBlock(out),
+							ty: node.ty,
+							span: node.span,
+							floatRole: node.floatRole,
+							useMode: node.useMode
+						};
+					case ERangeFor(iterVar, startExpr, endExpr, body):
+						var s2 = rewrite(startExpr);
+						var e2 = rewrite(endExpr);
+						pushName(iterVar.name);
+						var b2 = rewrite(body);
+						popName(iterVar.name);
+						return {
+							kind: ERangeFor(iterVar, s2, e2, b2),
+							ty: node.ty,
+							span: node.span,
+							floatRole: node.floatRole,
+							useMode: node.useMode
+						};
+					case ETry(body, catches):
+						var b2 = rewrite(body);
+						var outCatches = [];
+						for (ct in catches) {
+							pushName(ct.local.name);
+							var cb2 = rewrite(ct.body);
+							popName(ct.local.name);
+							outCatches.push({local: ct.local, body: cb2, span: ct.span});
+						}
+						return {
+							kind: ETry(b2, outCatches),
+							ty: node.ty,
+							span: node.span,
+							floatRole: node.floatRole,
+							useMode: node.useMode
+						};
+					case EFunction(fn):
+						for (a in fn.args) pushName(a.name);
+						var b2 = fn.body != null ? rewrite(fn.body) : null;
+						for (a in fn.args) popName(a.name);
+						return {
+							kind: EFunction({
+								args: fn.args,
+								retTy: fn.retTy,
+								body: b2,
+								span: fn.span,
+								resultEscape: fn.resultEscape
+							}),
+							ty: node.ty,
+							span: node.span,
+							floatRole: node.floatRole,
+							useMode: node.useMode
+						};
 					case _:
 				}
 				return ExprNorm.mapChildren(node, rewrite);
 			}
+
+			var rewriteFieldScoped = function(field:IrField):IrField {
+				if (field.init != null) {
+					field.init = rewrite(field.init);
+				}
+				switch (field.kind) {
+					case IFKVar(_, _):
+					case IFKMethod(func):
+						if (func.body != null) {
+							for (a in func.args) pushName(a.name);
+							func.body = rewrite(func.body);
+							for (a in func.args) popName(a.name);
+							field.kind = IFKMethod(func);
+						}
+				}
+				return field;
+			};
+
+			var rewriteFieldsScoped = function(fields:Array<IrField>):Array<IrField> {
+				var fi = 0;
+				while (fi < fields.length) {
+					fields[fi] = rewriteFieldScoped(fields[fi]);
+					fi = fi + 1;
+				}
+				return fields;
+			};
 
 			di = 0;
 			while (di < mod.decls.length) {
 				mod.decls[di] = switch (mod.decls[di]) {
 					case IDClass(d):
 						if (d.ctor != null) {
-							d.ctor = rewriteField(d.ctor, rewrite);
+							d.ctor = rewriteFieldScoped(d.ctor);
 						}
-						d.fields = rewriteFields(d.fields, rewrite);
-						d.statics = rewriteFields(d.statics, rewrite);
+						d.fields = rewriteFieldsScoped(d.fields);
+						d.statics = rewriteFieldsScoped(d.statics);
 						IDClass(d);
 					case IDInterface(d):
 						if (d.ctor != null) {
-							d.ctor = rewriteField(d.ctor, rewrite);
+							d.ctor = rewriteFieldScoped(d.ctor);
 						}
-						d.fields = rewriteFields(d.fields, rewrite);
-						d.statics = rewriteFields(d.statics, rewrite);
+						d.fields = rewriteFieldsScoped(d.fields);
+						d.statics = rewriteFieldsScoped(d.statics);
 						IDInterface(d);
 					case IDAbstract(d):
-						d.fields = rewriteFields(d.fields, rewrite);
-						d.statics = rewriteFields(d.statics, rewrite);
+						d.fields = rewriteFieldsScoped(d.fields);
+						d.statics = rewriteFieldsScoped(d.statics);
 						IDAbstract(d);
 					case other:
 						other;

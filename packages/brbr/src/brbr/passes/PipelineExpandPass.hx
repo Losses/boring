@@ -33,7 +33,7 @@ class PipelineExpandPass {
 	var nextVarId:Int;
 	public var expandedCount:Int;
 
-	public function new(startVarId:Int = 500000) {
+	public function new(startVarId:Int = -1) {
 		this.nextVarId = startVarId;
 		this.expandedCount = 0;
 	}
@@ -49,7 +49,7 @@ class PipelineExpandPass {
 	}
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
-		var pass = new PipelineExpandPass();
+		var pass = new PipelineExpandPass(scanMaxVarId(view.program) + 1);
 		view.program = pass.expandProgramReturning(view.program, view.symtab);
 		lastExpandedCount = pass.expandedCount;
 	}
@@ -60,6 +60,9 @@ class PipelineExpandPass {
 	}
 
 	public function expandProgramReturning(program:IrProgram, symtab:IrSymtab):IrProgram {
+		if (nextVarId < 0) {
+			nextVarId = scanMaxVarId(program) + 1;
+		}
 		var mi = 0;
 		while (mi < program.modules.length) {
 			var di = 0;
@@ -130,10 +133,12 @@ class PipelineExpandPass {
 									var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
 									var mapLambda = extractTwoArgLambda(args[0]);
 									if (elemTy != null && mapLambda != null && mapLambda.body != null) {
-										var body = unwrapSingleReturnBody(mapLambda.body);
-										expandedCount = expandedCount + 1;
-										var expanded = expandMapWithIndex(expectedRetTy, rewrite(target), elemTy, mapLambda.args[0], mapLambda.args[1], rewrite(body), mapLambda.retTy, innerRet.span);
-										return { kind: EReturn(expanded), ty: node.ty, span: node.span, floatRole: node.floatRole, useMode: node.useMode };
+										var body = unwrapDirectTrailingReturn(unwrapSingleReturnBody(mapLambda.body));
+										if (!containsReturn(body)) {
+											expandedCount = expandedCount + 1;
+											var expanded = expandMapWithIndex(expectedRetTy, rewrite(target), elemTy, mapLambda.args[0], mapLambda.args[1], rewrite(body), mapLambda.retTy, innerRet.span);
+											return { kind: EReturn(expanded), ty: node.ty, span: node.span, floatRole: node.floatRole, useMode: node.useMode };
+										}
 									}
 								case _:
 							}
@@ -170,9 +175,13 @@ class PipelineExpandPass {
 							if (elemTy == null || mapLambda == null || mapLambda.body == null) {
 								mapped;
 							} else {
-								var body = unwrapSingleReturnBody(mapLambda.body);
-								expandedCount = expandedCount + 1;
-								expandMapWithIndex(mapped.ty, target, elemTy, mapLambda.args[0], mapLambda.args[1], body, mapLambda.retTy, mapped.span);
+								var body = unwrapDirectTrailingReturn(unwrapSingleReturnBody(mapLambda.body));
+								if (containsReturn(body)) {
+									mapped;
+								} else {
+									expandedCount = expandedCount + 1;
+									expandMapWithIndex(mapped.ty, target, elemTy, mapLambda.args[0], mapLambda.args[1], body, mapLambda.retTy, mapped.span);
+								}
 							}
 						case EField(target, opName, false) if (isSupportedOp(opName)):
 							var elemTy = ExprNorm.arrayElementType(target.ty, symtab);
@@ -375,6 +384,26 @@ class PipelineExpandPass {
 		};
 	}
 
+	static function unwrapDirectTrailingReturn(e:IrExpr):IrExpr {
+		var cur = ExprNorm.stripWrap(e);
+		return switch (cur.kind) {
+			case EReturn(v) if (v != null):
+				v;
+			case EBlock(stmts) if (stmts.length > 0):
+				var last = ExprNorm.stripWrap(stmts[stmts.length - 1]);
+				switch (last.kind) {
+					case EReturn(v) if (v != null):
+						var next = stmts.copy();
+						next[next.length - 1] = v;
+						mkBlock(next, v.ty, cur.span);
+					case _:
+						cur;
+				}
+			case _:
+				cur;
+		};
+	}
+
 	static function unwrapTailReturns(e:IrExpr):IrExpr {
 		var cur = ExprNorm.stripWrap(e);
 		return switch (cur.kind) {
@@ -450,7 +479,10 @@ class PipelineExpandPass {
 		if (body == null) {
 			return null;
 		}
-		body = unwrapSingleReturnBody(body);
+		body = unwrapDirectTrailingReturn(unwrapSingleReturnBody(body));
+		if (containsReturn(body)) {
+			return null;
+		}
 		return switch (opName) {
 			case "map":
 				expandMap(callExpr.ty, arrayExpr, elemTy, paramVar, body, lambda.retTy, span);
@@ -1161,5 +1193,75 @@ class PipelineExpandPass {
 
 	static function mkBlock(stmts:Array<IrExpr>, ty:IrType, span:IrSpan):IrExpr {
 		return mkExpr(EBlock(stmts), ty, span);
+	}
+
+	static function containsReturn(e:IrExpr):Bool {
+		var found = false;
+		function walk(node:IrExpr):Void {
+			if (found || node == null) return;
+			switch (node.kind) {
+				case EReturn(_):
+					found = true;
+					return;
+				case EFunction(_):
+					return;
+				case _:
+					ExprNorm.iterChildren(node, walk);
+			}
+		}
+		walk(e);
+		return found;
+	}
+
+	static function scanMaxVarId(program:IrProgram):Int {
+		var maxId = 0;
+		function bumpVar(v:IrVar):Void {
+			if (v != null && v.id > maxId) maxId = v.id;
+		}
+		function visitExpr(e:IrExpr):IrExpr {
+			if (e == null) return e;
+			switch (e.kind) {
+				case ELocal(v):
+					bumpVar(v);
+				case EVar(v, _):
+					bumpVar(v);
+				case ERangeFor(v, _, _, _):
+					bumpVar(v);
+				case ETry(_, catches):
+					for (c in catches) bumpVar(c.local);
+				case EFunction(fn):
+					for (a in fn.args) bumpVar(a);
+				case _:
+			}
+			return ExprNorm.mapChildren(e, visitExpr);
+		}
+		function visitField(f:IrField):Void {
+			if (f.init != null) visitExpr(f.init);
+			switch (f.kind) {
+				case IFKMethod(func):
+					for (a in func.args) bumpVar(a);
+					if (func.body != null) visitExpr(func.body);
+				case IFKVar(_, _):
+			}
+		}
+		for (mod in program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.ctor != null) visitField(cls.ctor);
+						for (f in cls.fields) visitField(f);
+						for (f in cls.statics) visitField(f);
+					case IDInterface(iface):
+						if (iface.ctor != null) visitField(iface.ctor);
+						for (f in iface.fields) visitField(f);
+						for (f in iface.statics) visitField(f);
+					case IDAbstract(abs):
+						for (f in abs.fields) visitField(f);
+						for (f in abs.statics) visitField(f);
+					case _:
+				}
+			}
+		}
+		return maxId;
 	}
 }

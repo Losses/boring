@@ -69,24 +69,66 @@ class ConstantFoldPass {
 		if (Math.isNaN(value)) {
 			return null;
 		}
+		var negative = value < 0 || negativeSpelling(source);
 		var magnitude = Math.abs(value);
 		if (magnitude == 0) {
+			if (isNonZeroFloatSpelling(source)) {
+				return FRZero(negative);
+			}
 			return null;
 		}
-		var max = isF32 ? 3.4028234663852886e+38 : 1.7976931348623157e+308;
-		var minSubnormal = isF32 ? 1.401298464324817e-45 : 4.9e-324;
-		var negative = value < 0 || negativeSpelling(source);
-		if (magnitude > max) {
+		if (isF32) {
+			// Exact IEEE-754 binary32 RNE overflow boundary: (2 - 2^-24) * 2^127.
+			var f32OverflowBoundary = 3.4028235677973366e+38;
+			var f32MinSubnormal = 1.401298464324817e-45;
+			if (magnitude >= f32OverflowBoundary) {
+				return negative ? FRNegInfinity : FRPosInfinity;
+			}
+			var f32HalfMinSubnormal = 0.5 * f32MinSubnormal;
+			if (magnitude <= f32HalfMinSubnormal) {
+				return FRZero(negative);
+			}
+			if (magnitude <= f32MinSubnormal) {
+				return FRLeastNonzero;
+			}
+			return null;
+		}
+		var f64Max = 1.7976931348623157e+308;
+		var f64MinSubnormal = 4.9e-324;
+		if (magnitude > f64Max) {
 			return negative ? FRNegInfinity : FRPosInfinity;
 		}
-		var halfMinSubnormal = 0.5 * minSubnormal;
-		if (magnitude <= halfMinSubnormal) {
+		var f64HalfMinSubnormal = 0.5 * f64MinSubnormal;
+		if (magnitude <= f64HalfMinSubnormal) {
 			return FRZero(negative);
 		}
-		if (magnitude <= minSubnormal) {
+		if (magnitude <= f64MinSubnormal) {
 			return FRLeastNonzero;
 		}
 		return null;
+	}
+
+	static function isNonZeroFloatSpelling(source:String):Bool {
+		var s = StringTools.trim(source);
+		var i = 0;
+		while (i < s.length) {
+			var c = s.charCodeAt(i);
+			if (c == "e".code || c == "E".code || c == "p".code || c == "P".code) {
+				break;
+			}
+			if ((c >= "1".code && c <= "9".code) || (c >= "a".code && c <= "f".code) || (c >= "A".code && c <= "F".code)) {
+				return true;
+			}
+			i = i + 1;
+		}
+		return false;
+	}
+
+	static function isFloatType(ty:bir.IrTypes.IrType):Bool {
+		return switch (ty) {
+			case TFloat(_): true;
+			case _: false;
+		};
 	}
 
 	public static function foldedRealTag(folded:FoldedReal):String {
@@ -197,7 +239,7 @@ class ConstantFoldPass {
 			switch (node.kind) {
 				case EMeta(meta, _) if (meta.name == FOLDED_META):
 					return node;
-				case EBinOp(BODiv, lhs, rhs):
+				case EBinOp(BODiv, lhs, rhs) if (isFloatType(node.ty)):
 					var folded = floatDivision(lhs, rhs);
 					if (folded != null) {
 						count = count + 1;

@@ -331,10 +331,19 @@ class DartPrinterExpr {
 					opStr + operandStr;
 				}
 			case EBinary(op, left, right):
-				if (op == TBBitOr && switch (right.kind) {
+				var isZeroRhs = switch (right.kind) {
 					case ELit(TLInt("0", _, _)): true;
 					case _: false;
-				}) {
+				};
+				var isInt32Left = left.ty != null && switch (left.ty) {
+					case TTyScalar(TSInt32): true;
+					case _: false;
+				};
+				var isInt32Result = e.ty == null || switch (e.ty) {
+					case TTyScalar(TSInt32): true;
+					case _: false;
+				};
+				if (op == TBBitOr && isZeroRhs && isInt32Left && isInt32Result) {
 					"(" + printExpr(left) + ").toSigned(32)";
 				} else {
 					var precOp = PrecedenceTable.binOpToPrecOp(op);

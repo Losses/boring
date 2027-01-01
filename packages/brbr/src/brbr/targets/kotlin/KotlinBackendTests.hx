@@ -1100,7 +1100,15 @@ class KotlinBackendTests {
 			{name: "app.SlotTable", fileIdx: 0, filePath: "src/app/SlotTable.hx", imports: [], decls: [IDClass(owner)], dataTables: [], span: span(0, 1)}
 		]);
 		var code = res.sink.get("app/SlotTable.kt");
-		assert(code != null && contains(code, "while (_arr.size <= _idx) _arr.add(null)"), "indexed assign into nullable MutableList auto-grows with null");
+		var growLoop = ~/while \((_arr_\d+)\.size <= (_idx_\d+)\) \1\.add\(null\)/;
+		var hasGrowLoop = code != null && growLoop.match(code);
+		var hasAssign = false;
+		if (hasGrowLoop) {
+			var arrName = growLoop.matched(1);
+			var idxName = growLoop.matched(2);
+			hasAssign = contains(code, arrName + "[" + idxName + "] = _val_");
+		}
+		assert(hasGrowLoop && hasAssign, "indexed assign into nullable MutableList auto-grows with null");
 	}
 
 	static function testBitwiseCompoundAssignUsesKotlinInfix():Void {

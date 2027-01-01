@@ -33,18 +33,21 @@ class ReadOnlyArrayIterPass {
 	var nextVarId:Int;
 	public var expandedCount:Int;
 
-	public function new(startVarId:Int = 600000) {
+	public function new(startVarId:Int = -1) {
 		this.nextVarId = startVarId;
 		this.expandedCount = 0;
 	}
 
 	public static function run(view:IrView, ctx:CompileContext):Void {
-		var pass = new ReadOnlyArrayIterPass();
+		var pass = new ReadOnlyArrayIterPass(scanMaxVarId(view.program) + 1);
 		view.program = pass.expandProgramReturning(view.program, view.symtab);
 		lastExpandedCount = pass.expandedCount;
 	}
 
 	public function expandProgramReturning(program:IrProgram, symtab:IrSymtab):IrProgram {
+		if (nextVarId < 0) {
+			nextVarId = scanMaxVarId(program) + 1;
+		}
 		var mi = 0;
 		while (mi < program.modules.length) {
 			var di = 0;
@@ -298,5 +301,57 @@ class ReadOnlyArrayIterPass {
 			floatRole: FloatRole.FRNone,
 			useMode: UseMode.UMNone
 		};
+	}
+
+	static function scanMaxVarId(program:IrProgram):Int {
+		var maxId = 0;
+		function bumpVar(v:IrVar):Void {
+			if (v != null && v.id > maxId) maxId = v.id;
+		}
+		function visitExpr(e:IrExpr):IrExpr {
+			if (e == null) return e;
+			switch (e.kind) {
+				case ELocal(v):
+					bumpVar(v);
+				case EVar(v, _):
+					bumpVar(v);
+				case ERangeFor(v, _, _, _):
+					bumpVar(v);
+				case ETry(_, catches):
+					for (c in catches) bumpVar(c.local);
+				case EFunction(fn):
+					for (a in fn.args) bumpVar(a);
+				case _:
+			}
+			return ExprNorm.mapChildren(e, visitExpr);
+		}
+		function visitField(f:IrField):Void {
+			if (f.init != null) visitExpr(f.init);
+			switch (f.kind) {
+				case IFKMethod(func):
+					for (a in func.args) bumpVar(a);
+					if (func.body != null) visitExpr(func.body);
+				case IFKVar(_, _):
+			}
+		}
+		for (mod in program.modules) {
+			for (decl in mod.decls) {
+				switch (decl) {
+					case IDClass(cls):
+						if (cls.ctor != null) visitField(cls.ctor);
+						for (f in cls.fields) visitField(f);
+						for (f in cls.statics) visitField(f);
+					case IDInterface(iface):
+						if (iface.ctor != null) visitField(iface.ctor);
+						for (f in iface.fields) visitField(f);
+						for (f in iface.statics) visitField(f);
+					case IDAbstract(abs):
+						for (f in abs.fields) visitField(f);
+						for (f in abs.statics) visitField(f);
+					case _:
+				}
+			}
+		}
+		return maxId;
 	}
 }

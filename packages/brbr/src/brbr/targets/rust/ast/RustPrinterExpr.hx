@@ -4099,6 +4099,22 @@ class RustPrinterExpr {
 		return recvStr + "." + name + "(" + argStrs.join(", ") + ")";
 	}
 
+	static function rustPathsMayAlias(a:String, b:String):Bool {
+		if (a == b) return true;
+		var la = a.length;
+		var lb = b.length;
+		if (la == 0 || lb == 0) return true;
+		if (StringTools.startsWith(a, b)) {
+			var ch = a.charAt(lb);
+			return ch == "." || ch == "[";
+		}
+		if (StringTools.startsWith(b, a)) {
+			var ch = b.charAt(la);
+			return ch == "." || ch == "[";
+		}
+		return false;
+	}
+
 	static function hoistConflictingStaticCallArgs(ctx:RustPrintContext, callee:String, argStrs:Array<String>):String {
 		if (argStrs.length < 2) {
 			return callee + "(" + argStrs.join(", ") + ")";
@@ -4148,9 +4164,13 @@ class RustPrinterExpr {
 			for (j in 0...argStrs.length) {
 				if (j == i) continue;
 				var b = argStrs[j];
-				if (b == "&mut " + root || StringTools.startsWith(b, "&mut " + root + ".")
-					|| (b == root && ctx.borrowedMutParams.exists(root))
-					|| (b.indexOf(root + ".") >= 0 && b.indexOf("(") >= 0)) {
+				if (StringTools.startsWith(b, "&mut ")) {
+					var bPath = b.substr(5);
+					if (rustPathsMayAlias(inner, bPath)) {
+						hasConflict = true;
+						break;
+					}
+				} else if (b == root && ctx.borrowedMutParams.exists(root)) {
 					hasConflict = true;
 					break;
 				}

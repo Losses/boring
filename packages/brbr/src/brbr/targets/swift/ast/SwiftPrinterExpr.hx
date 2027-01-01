@@ -103,7 +103,7 @@ class SwiftPrinterExpr {
 			case TBBitXor: "^";
 			case TBShl: "<<";
 			case TBShr: ">>";
-			case TBUShr: ">>";
+			case TBUShr: throw "SwiftPrinterExpr.printBinOp: TBUShr must be lowered to boringUShr before printing";
 		};
 	}
 

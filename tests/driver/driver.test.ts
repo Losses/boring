@@ -791,11 +791,10 @@ test("pack writes matching staging package-version into Rust dependency and cons
       { id: "base", target: "rust", sourceSet: "base", test: false, compare: false, package: { name: "base-pkg", version: stagingVersion } },
     ],
   });
-  const compilerArgs = [
-    "-D", "runtime-import=crate::runtime", "-D", "runtime-emit=runtime",
-  ];
   const config = JSON.parse(readFileSync(file, "utf8"));
-  for (const bundle of config.bundles) bundle.haxeArgs = compilerArgs;
+  for (const bundle of config.bundles) {
+    bundle.runtime = { import: "crate::runtime", emit: "runtime" };
+  }
   writeFileSync(file, JSON.stringify(config));
   mkdirSync(join(dir, "src", "demo"), { recursive: true });
   writeFileSync(join(dir, "src", "demo", "Base.hx"), "package demo; class Base { public static function value():Int return 1; }\n");

@@ -688,8 +688,12 @@ class KotlinLowerControlAndDecl {
 						var loweredArr = ctx.lowerExpr(arrExpr);
 						var loweredIdx = ctx.lowerExpr(idxExpr);
 						var loweredRhs = ctx.lowerExpr(rhs);
-						var arrIdent = CoreAst.mkExpr(EIdent("_arr"), ctx.lowerType(arrExpr.ty), lhs.span);
-						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
+						var arrName = KotlinLowerExpr.freshTmp("_arr");
+						var idxName = KotlinLowerExpr.freshTmp("_idx");
+						var valName = KotlinLowerExpr.freshTmp("_val");
+						var arrIdent = CoreAst.mkExpr(EIdent(arrName), ctx.lowerType(arrExpr.ty), lhs.span);
+						var idxIdent = CoreAst.mkExpr(EIdent(idxName), CoreAst.int32Type(), idxExpr.span);
+						var valIdent = CoreAst.mkExpr(EIdent(valName), ctx.lowerType(lhs.ty), rhs.span);
 						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
 						var cond = CoreAst.mkExpr(EBinary(TBLtEq, arrSize, idxIdent), CoreAst.boolType(), lhs.span);
 						var defaultElem = arrayGrowDefault(arrExpr.ty, ctx.lowerType, lhs.span);
@@ -700,10 +704,11 @@ class KotlinLowerControlAndDecl {
 						);
 						var elemSet = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), ctx.lowerType(lhs.ty), lhs.span);
 						SBlock([
-							SLocal("_arr", ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
-							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
+							SLocal(arrName, ctx.lowerType(arrExpr.ty), TMFinal, loweredArr, arrExpr.span),
+							SLocal(idxName, CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
+							SLocal(valName, ctx.lowerType(lhs.ty), TMFinal, loweredRhs, rhs.span),
 							SWhile(cond, [SExpr(addDefault, lhs.span)], lhs.span),
-							SAssign(elemSet, null, loweredRhs, expr.span)
+							SAssign(elemSet, null, valIdent, expr.span)
 						], expr.span);
 					case EArray(arrExpr, idxExpr):
 						var loweredArr = ctx.lowerExpr(arrExpr);
@@ -718,17 +723,20 @@ class KotlinLowerControlAndDecl {
 							case TTyNullable(_): CoreAst.mkExpr(EExt(KENotNull(loweredArr)), arrNonNullTy, arrExpr.span);
 							case _: loweredArr;
 						};
-						var arrIdent = CoreAst.mkExpr(EIdent("_arr"), arrNonNullTy, lhs.span);
-						var idxIdent = CoreAst.mkExpr(EIdent("_idx"), CoreAst.int32Type(), idxExpr.span);
-						var valIdent = CoreAst.mkExpr(EIdent("_val"), ctx.lowerType(lhs.ty), rhs.span);
+						var arrName = KotlinLowerExpr.freshTmp("_arr");
+						var idxName = KotlinLowerExpr.freshTmp("_idx");
+						var valName = KotlinLowerExpr.freshTmp("_val");
+						var arrIdent = CoreAst.mkExpr(EIdent(arrName), arrNonNullTy, lhs.span);
+						var idxIdent = CoreAst.mkExpr(EIdent(idxName), CoreAst.int32Type(), idxExpr.span);
+						var valIdent = CoreAst.mkExpr(EIdent(valName), ctx.lowerType(lhs.ty), rhs.span);
 						var arrSize = CoreAst.mkExpr(EField(arrIdent, "size"), CoreAst.int32Type(), lhs.span);
 						var isAppend = CoreAst.mkExpr(EBinary(TBEq, idxIdent, arrSize), CoreAst.boolType(), lhs.span);
 						var addCall = CoreAst.mkExpr(ECall(TCTMethod(arrIdent, "add"), [valIdent]), CoreAst.boolType(), lhs.span);
 						var elemSet = CoreAst.mkExpr(EExt(KEArrayGet(arrIdent, idxIdent)), ctx.lowerType(lhs.ty), lhs.span);
 						SBlock([
-							SLocal("_arr", arrNonNullTy, TMFinal, arrBind, arrExpr.span),
-							SLocal("_idx", CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
-							SLocal("_val", ctx.lowerType(lhs.ty), TMFinal, loweredRhs, rhs.span),
+							SLocal(arrName, arrNonNullTy, TMFinal, arrBind, arrExpr.span),
+							SLocal(idxName, CoreAst.int32Type(), TMFinal, loweredIdx, idxExpr.span),
+							SLocal(valName, ctx.lowerType(lhs.ty), TMFinal, loweredRhs, rhs.span),
 							SIf(isAppend, [SExpr(addCall, lhs.span)], [SAssign(elemSet, null, valIdent, expr.span)], expr.span)
 						], expr.span);
 					case _:

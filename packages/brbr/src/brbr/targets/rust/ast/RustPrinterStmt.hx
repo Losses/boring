@@ -1751,8 +1751,8 @@ class RustPrinterStmt {
 							retStr = "match (" + retStr + ") { Option::Some(__v) => __v, Option::None => panic!(\"unexpected None in non-nullable return\") }";
 						}
 					}
-					if (fnIsVoid && !valIsUnit && retStr != "()" && retStr != "" && StringTools.endsWith(retStr, ".pop()")) {
-						w.writeln(retStr + ";");
+					if (fnIsVoid && !valIsUnit && retStr != "()" && retStr != "") {
+						w.writeln("let _ = " + retStr + ";");
 						for (wb in activeMutOptWbs) {
 							w.writeln("*" + wb.orig + " = Some(" + wb.b + ".clone());");
 						}
