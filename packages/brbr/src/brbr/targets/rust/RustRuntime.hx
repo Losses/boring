@@ -3070,6 +3070,57 @@ impl<K: Clone, V: Clone> SortedMapTableBuilder<K, V> {
     }
 }
 
+impl<K: Clone, T: Clone> SortedMapTableBuilder<K, Vec<T>> {
+    #[inline]
+    pub fn entry_push(&mut self, key: &K, item: T) {
+        if let (Some(keys_rc), Some(values_rc)) = (&self.keys, &self.values) {
+            let mut keys = keys_rc.borrow_mut();
+            let len = keys.len();
+            if len > 0 {
+                let mut found: Option<usize> = None;
+                match &self.compare {
+                    SortedCompare::Fn(f) => {
+                        let mut index = len;
+                        while index > 0 {
+                            index -= 1;
+                            if f(&keys[index], key) == 0 {
+                                found = Some(index);
+                                break;
+                            }
+                        }
+                    }
+                    SortedCompare::Dyn(c) => {
+                        let mut cmp = c.borrow_mut();
+                        let mut index = len;
+                        while index > 0 {
+                            index -= 1;
+                            if cmp(&keys[index], key) == 0 {
+                                found = Some(index);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(index) = found {
+                    values_rc.borrow_mut()[index].push(item);
+                    return;
+                }
+            }
+            keys.push((*key).clone());
+            values_rc.borrow_mut().push(vec![item]);
+            return;
+        }
+        self.keys
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .push((*key).clone());
+        self.values
+            .get_or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .borrow_mut()
+            .push(vec![item]);
+    }
+}
+
 pub struct SortedSetTable<K> {
     pub keys: Option<Rc<[K]>>,
     pub compare: SortedCompare<K>,

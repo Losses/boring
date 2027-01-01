@@ -172,6 +172,7 @@ class RustAstPipeline {
 		}
 		p = RustBorrowRewritePass.rewriteTraitVecParams(p, st);
 		p = RustVecOptPass.run(p);
+		p = RustMutInferPass.run(p, st, true);
 		p = RustConstPromotePass.run(p, st);
 		p = RustSharedCellPass.run(p, st);
 		p = RustStaticStrPass.run(p, st);
@@ -187,6 +188,9 @@ class RustAstPipeline {
 		p = RustRecClosurePass.run(p);
 		p = RustCloneElidePass.addCopyDerivesAndElide(p);
 		p = RustArcPassthroughPass.run(p, st);
+		p = RustClosureBorrowPass.demoteNonEscapingRcRefCells(p);
+		p = RustClosureBorrowPass.elideOptionCloneMatches(p);
+		p = RustCloneElidePass.run(p);
 		p = RustDeadStorePass.run(p);
 		return p;
 	}

@@ -2530,4 +2530,861 @@ class RustClosureBorrowPass {
 			case _: e;
 		};
 	}
+
+	/**
+	 * Demotes local `Rc<RefCell<T>>` bindings to stack `std::cell::RefCell<T>`
+	 * when the binding is never reassigned, never captured by a `move` closure,
+	 * and only ever accessed through `.borrow()` / `.borrow_mut()`.
+	 */
+	public static function demoteNonEscapingRcRefCells(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustClosureBorrowPass();
+		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in prog.files) {
+			var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (d in f.decls) {
+				outDecls.push(pass.demoteRcDecl(d));
+			}
+			outFiles.push({
+				moduleName: f.moduleName,
+				outputPath: f.outputPath,
+				isTest: f.isTest,
+				headerComments: f.headerComments,
+				imports: f.imports,
+				requiredHelpers: f.requiredHelpers,
+				decls: outDecls
+			});
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	function demoteRcDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DFunc(fn):
+				DFunc(demoteRcFunc(fn));
+			case DClass(c):
+				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in c.methods) methods.push(demoteRcFunc(m));
+				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (sm in c.staticMethods) staticMethods.push(demoteRcFunc(sm));
+				DClass({
+					fullName: c.fullName,
+					name: c.name,
+					visibility: c.visibility,
+					isValueType: c.isValueType,
+					isDataClass: c.isDataClass,
+					isFinal: c.isFinal,
+					typeParams: c.typeParams,
+					superType: c.superType,
+					interfaces: c.interfaces,
+					ctor: c.ctor != null ? demoteRcFunc(c.ctor) : null,
+					fields: c.fields,
+					methods: methods,
+					statics: c.statics,
+					staticMethods: staticMethods,
+					span: c.span
+				});
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, demoteRcDecl(inner)));
+			case DExt(RDImplBlock(typeName, typeParams, methods, consts)):
+				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) outMethods.push(demoteRcFunc(m));
+				DExt(RDImplBlock(typeName, typeParams, outMethods, consts));
+			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)):
+				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) outMethods.push(demoteRcFunc(m));
+				DExt(RDTraitImpl(traitName, typeName, typeParams, outMethods));
+			case _:
+				decl;
+		};
+	}
+
+	function isSizedRcInner(ty:TType<RustTyExt>):Bool {
+		return switch (ty) {
+			case TTyFn(_, _) | TTyExt(RTSlice(_, _)): false;
+			case TTyNamed(_, name, _) if (StringTools.startsWith(name, "dyn ")): false;
+			case _: true;
+		};
+	}
+
+	function demoteRcFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null || fn.body.length == 0) {
+			return fn;
+		}
+		var counts = new Map<String, Int>();
+		collectLocalCounts(fn.body, counts);
+		var candidates = new Map<String, TType<RustTyExt>>();
+		for (s in fn.body) {
+			switch (s) {
+				case SLocal(n, ty, _, init, _) if (ty != null && init != null && counts.get(n) == 1):
+					switch ([ty, init.kind]) {
+						case [TTyExt(RTRcRefCell(inner)), EExt(RERcRefCellNew(innerInit))]:
+							if (isSizedRcInner(inner) && !rcRefCellEscapesInExpr(innerInit, n)) {
+								candidates.set(n, inner);
+							}
+						case _:
+					}
+				case _:
+			}
+		}
+		if (!candidates.iterator().hasNext()) {
+			return fn;
+		}
+		var demoted = new Map<String, TType<RustTyExt>>();
+		for (name in candidates.keys()) {
+			var ok = true;
+			for (s in fn.body) {
+				var skipInit = switch (s) {
+					case SLocal(n, _, _, _, _) if (n == name): true;
+					case _: false;
+				};
+				if (skipInit) continue;
+				if (rcRefCellEscapesInStmt(s, name)) {
+					ok = false;
+					break;
+				}
+			}
+			if (ok) {
+				demoted.set(name, candidates.get(name));
+			}
+		}
+		if (!demoted.iterator().hasNext()) {
+			return fn;
+		}
+		var newBody:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in fn.body) {
+			switch (s) {
+				case SLocal(n, _, _, init, sp) if (demoted.exists(n) && init != null):
+					var innerTy = demoted.get(n);
+					var innerInit = switch (init.kind) {
+						case EExt(RERcRefCellNew(x)): x;
+						case _: init;
+					};
+					var stackTy:TType<RustTyExt> = TTyNamed("", "std::cell::RefCell", [innerTy]);
+					var stackInit = CoreAst.mkExpr(
+						EExt(REPathCall(["std::cell::RefCell", "new"], [innerInit])),
+						stackTy,
+						init.span
+					);
+					newBody.push(SLocal(n, stackTy, TMLet, stackInit, sp));
+				case _:
+					newBody.push(s);
+			}
+		}
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: newBody,
+			span: fn.span
+		};
+	}
+
+	function rcRefCellEscapesInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		targetName:String
+	):Bool {
+		for (s in stmts) {
+			if (rcRefCellEscapesInStmt(s, targetName)) return true;
+		}
+		return false;
+	}
+
+	function rcRefCellEscapesInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		targetName:String
+	):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _):
+				init != null && rcRefCellEscapesInExpr(init, targetName);
+			case SAssign(t, _, v, _):
+				rootIdent(t) == targetName || rcRefCellEscapesInExpr(t, targetName) || rcRefCellEscapesInExpr(v, targetName);
+			case SExpr(e, _):
+				rcRefCellEscapesInExpr(e, targetName);
+			case SReturn(e, _):
+				e != null && rcRefCellEscapesInExpr(e, targetName);
+			case SThrow(e, _):
+				rcRefCellEscapesInExpr(e, targetName);
+			case SIf(c, t, e, _):
+				rcRefCellEscapesInExpr(c, targetName) || rcRefCellEscapesInStmts(t, targetName) || (e != null && rcRefCellEscapesInStmts(e, targetName));
+			case SWhile(c, b, _):
+				rcRefCellEscapesInExpr(c, targetName) || rcRefCellEscapesInStmts(b, targetName);
+			case SDoWhile(b, c, _):
+				rcRefCellEscapesInStmts(b, targetName) || rcRefCellEscapesInExpr(c, targetName);
+			case SForIter(_, it, b, _):
+				rcRefCellEscapesInExpr(it, targetName) || rcRefCellEscapesInStmts(b, targetName);
+			case SForRange(_, st, en, _, b, _):
+				rcRefCellEscapesInExpr(st, targetName) || rcRefCellEscapesInExpr(en, targetName) || rcRefCellEscapesInStmts(b, targetName);
+			case SSwitch(subj, arms, def, _):
+				if (rcRefCellEscapesInExpr(subj, targetName)) return true;
+				for (a in arms) {
+					if (a.guard != null && rcRefCellEscapesInExpr(a.guard, targetName)) return true;
+					if (rcRefCellEscapesInStmts(a.body, targetName)) return true;
+				}
+				def != null && rcRefCellEscapesInStmts(def, targetName);
+			case STryCatch(tb, _, _, cb, fb, _):
+				rcRefCellEscapesInStmts(tb, targetName) || rcRefCellEscapesInStmts(cb, targetName) || (fb != null && rcRefCellEscapesInStmts(fb, targetName));
+			case SBlock(b, _):
+				rcRefCellEscapesInStmts(b, targetName);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				false;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, eb):
+						rcRefCellEscapesInExpr(init, targetName) || rcRefCellEscapesInStmts(eb, targetName);
+					case RSMatchArmBlock(_, g, b):
+						(g != null && rcRefCellEscapesInExpr(g, targetName)) || rcRefCellEscapesInStmts(b, targetName);
+					case RSMutAssign(t, v):
+						rootIdent(t) == targetName || rcRefCellEscapesInExpr(t, targetName) || rcRefCellEscapesInExpr(v, targetName);
+					case RSLoop(b):
+						rcRefCellEscapesInStmts(b, targetName);
+					case RSExprTail(e) | RSThrowPanic(e):
+						rcRefCellEscapesInExpr(e, targetName);
+					case RSTryCatchPanic(tb, _, _, cb):
+						rcRefCellEscapesInStmts(tb, targetName) || rcRefCellEscapesInStmts(cb, targetName);
+					case RSTryCatchMultiPanic(tb, catches):
+						if (rcRefCellEscapesInStmts(tb, targetName)) return true;
+						for (c in catches) {
+							if (rcRefCellEscapesInStmts(c.body, targetName)) return true;
+						}
+						false;
+					case RSRecFn(_, _, _, b):
+						rcRefCellEscapesInStmts(b, targetName);
+				};
+		};
+	}
+
+	function rcRefCellEscapesInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		targetName:String
+	):Bool {
+		return switch (e.kind) {
+			case EIdent(n):
+				n == targetName;
+			case ECall(target, args):
+				var tEsc = switch (target) {
+					case TCTMethod(recv, m):
+						var isBorrow = (m == "borrow" || m == "borrow_mut");
+						var isTargetIdent = switch (recv.kind) {
+							case EIdent(rn): rn == targetName;
+							case _: false;
+						};
+						!(isBorrow && isTargetIdent) && rcRefCellEscapesInExpr(recv, targetName);
+					case TCTClosure(cal): rcRefCellEscapesInExpr(cal, targetName);
+					case _: false;
+				};
+				if (tEsc) return true;
+				for (a in args) if (rcRefCellEscapesInExpr(a, targetName)) return true;
+				false;
+			case EBlockExpr(ss, tail):
+				rcRefCellEscapesInStmts(ss, targetName) || (tail != null && rcRefCellEscapesInExpr(tail, targetName));
+			case EBinary(_, l, r):
+				rcRefCellEscapesInExpr(l, targetName) || rcRefCellEscapesInExpr(r, targetName);
+			case EUnary(_, x) | EField(x, _) | ECast(x, _, _):
+				rcRefCellEscapesInExpr(x, targetName);
+			case EIndex(x, i):
+				rcRefCellEscapesInExpr(x, targetName) || rcRefCellEscapesInExpr(i, targetName);
+			case ECond(c, t, f):
+				rcRefCellEscapesInExpr(c, targetName) || rcRefCellEscapesInExpr(t, targetName) || rcRefCellEscapesInExpr(f, targetName);
+			case EArrayLit(es) | ETupleLit(es):
+				for (x in es) if (rcRefCellEscapesInExpr(x, targetName)) return true;
+				false;
+			case ERecordLit(_, fs):
+				for (f in fs) if (rcRefCellEscapesInExpr(f.value, targetName)) return true;
+				false;
+			case ELambda(_, _, body):
+				switch (body) {
+					case TLBExpr(x): rcRefCellEscapesInExpr(x, targetName);
+					case TLBBlock(ss): rcRefCellEscapesInStmts(ss, targetName);
+				};
+			case EExt(ext):
+				switch (ext) {
+					case REBorrowCall(recv, _):
+						var isTargetIdent = switch (recv.kind) {
+							case EIdent(rn): rn == targetName;
+							case _: false;
+						};
+						!isTargetIdent && rcRefCellEscapesInExpr(recv, targetName);
+					case REBorrowClosure(_, _, ss):
+						rcRefCellEscapesInStmts(ss, targetName);
+					case REMoveClosure(_, _, ss):
+						var fvs = collectFreeVarsInStmts(ss, []);
+						fvs.exists(targetName) || rcRefCellEscapesInStmts(ss, targetName);
+					case RERef(_, x) | REDeref(x) | REClone(x) | RETryOp(x) | RERcRefCellNew(x) | REBoxNew(x) | REVecWithCapacity(x) | REStaticMutexSet(_, x):
+						rcRefCellEscapesInExpr(x, targetName);
+					case REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args):
+						for (a in args) if (rcRefCellEscapesInExpr(a, targetName)) return true;
+						false;
+					case REStructLit(_, fs, sp):
+						for (f in fs) if (rcRefCellEscapesInExpr(f.value, targetName)) return true;
+						sp != null && rcRefCellEscapesInExpr(sp, targetName);
+					case REMatchArm(subj, arms):
+						if (rcRefCellEscapesInExpr(subj, targetName)) return true;
+						for (a in arms) {
+							if (a.guard != null && rcRefCellEscapesInExpr(a.guard, targetName)) return true;
+							if (rcRefCellEscapesInExpr(a.value, targetName)) return true;
+						}
+						false;
+					case REStructEnumMatch(subj, arms):
+						if (rcRefCellEscapesInExpr(subj, targetName)) return true;
+						for (a in arms) if (rcRefCellEscapesInExpr(a.value, targetName)) return true;
+						false;
+					case REIfExpr(c, t, f):
+						rcRefCellEscapesInExpr(c, targetName) || rcRefCellEscapesInExpr(t, targetName) || rcRefCellEscapesInExpr(f, targetName);
+					case REUnsafe(ss) | REBlockUnit(ss):
+						rcRefCellEscapesInStmts(ss, targetName);
+					case _: false;
+				};
+			case _: false;
+		};
+	}
+
+	/**
+	 * Rewrites `let x: Option<T> = expr.clone(); match x { Some(v) => ... }` and
+	 * `let x: Option<T> = expr.clone(); let Some(v) = x else { ... };` to match
+	 * on `&expr` directly when `v` is only read by reference or field access.
+	 */
+	public static function elideOptionCloneMatches(
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		var pass = new RustClosureBorrowPass();
+		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (f in prog.files) {
+			var outDecls:Array<TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
+			for (d in f.decls) {
+				outDecls.push(pass.optMatchDecl(d));
+			}
+			outFiles.push({
+				moduleName: f.moduleName,
+				outputPath: f.outputPath,
+				isTest: f.isTest,
+				headerComments: f.headerComments,
+				imports: f.imports,
+				requiredHelpers: f.requiredHelpers,
+				decls: outDecls
+			});
+		}
+		return {
+			target: prog.target,
+			files: outFiles,
+			entryPoint: prog.entryPoint,
+			testEntries: prog.testEntries,
+			packageDeps: prog.packageDeps,
+			accessGrants: prog.accessGrants,
+			externBindings: prog.externBindings
+		};
+	}
+
+	function optMatchDecl(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+	):TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (decl) {
+			case DFunc(fn):
+				DFunc(optMatchFunc(fn));
+			case DClass(c):
+				var methods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in c.methods) methods.push(optMatchFunc(m));
+				var staticMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (sm in c.staticMethods) staticMethods.push(optMatchFunc(sm));
+				DClass({
+					fullName: c.fullName,
+					name: c.name,
+					visibility: c.visibility,
+					isValueType: c.isValueType,
+					isDataClass: c.isDataClass,
+					isFinal: c.isFinal,
+					typeParams: c.typeParams,
+					superType: c.superType,
+					interfaces: c.interfaces,
+					ctor: c.ctor != null ? optMatchFunc(c.ctor) : null,
+					fields: c.fields,
+					methods: methods,
+					statics: c.statics,
+					staticMethods: staticMethods,
+					span: c.span
+				});
+			case DExt(RDAttr(attr, inner)):
+				DExt(RDAttr(attr, optMatchDecl(inner)));
+			case DExt(RDImplBlock(typeName, typeParams, methods, consts)):
+				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) outMethods.push(optMatchFunc(m));
+				DExt(RDImplBlock(typeName, typeParams, outMethods, consts));
+			case DExt(RDTraitImpl(traitName, typeName, typeParams, methods)):
+				var outMethods:Array<TFunc<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (m in methods) outMethods.push(optMatchFunc(m));
+				DExt(RDTraitImpl(traitName, typeName, typeParams, outMethods));
+			case _:
+				decl;
+		};
+	}
+
+	function optMatchFunc(
+		fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>
+	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
+		if (fn.body == null || fn.body.length == 0) {
+			return fn;
+		}
+		return {
+			name: fn.name,
+			visibility: fn.visibility,
+			isStatic: fn.isStatic,
+			isAsync: fn.isAsync,
+			isOverride: fn.isOverride,
+			typeParams: fn.typeParams,
+			params: fn.params,
+			retType: fn.retType,
+			body: optMatchStmts(fn.body),
+			span: fn.span
+		};
+	}
+
+	function isOptionTypeNode(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyNullable(_): true;
+			case TTyNamed(_, name, _): name == "Option";
+			case _: false;
+		};
+	}
+
+	function isSafeBorrowSource(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_): true;
+			case EField(recv, _): isSafeBorrowSource(recv);
+			case EIndex(recv, idx): isSafeBorrowSource(recv) && isPureIndexExpr(idx);
+			case _: false;
+		};
+	}
+
+	function isPureIndexExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_) | ELit(_): true;
+			case ECast(inner, _, _) | EUnary(_, inner): isPureIndexExpr(inner);
+			case EBinary(_, l, r): isPureIndexExpr(l) && isPureIndexExpr(r);
+			case EField(recv, _): isSafeBorrowSource(recv);
+			case EIndex(recv, idx): isSafeBorrowSource(recv) && isPureIndexExpr(idx);
+			case _: false;
+		};
+	}
+
+	function isReadOnlyOptionMethod(name:String):Bool {
+		return switch (name) {
+			case "len" | "is_empty" | "iter" | "get" | "first" | "last" | "contains"
+				| "as_slice" | "as_str" | "chars" | "bytes" | "starts_with" | "ends_with"
+				| "find" | "has" | "to_string": true;
+			case _: false;
+		};
+	}
+
+	function isReadOnlyOptBindInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		bind:String
+	):Bool {
+		for (s in stmts) {
+			if (!isReadOnlyOptBindInStmt(s, bind)) return false;
+		}
+		return true;
+	}
+
+	function isReadOnlyOptBindInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		bind:String
+	):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _):
+				init == null || isReadOnlyOptBindInExpr(init, bind);
+			case SAssign(t, _, v, _):
+				rootIdent(t) != bind && isReadOnlyOptBindInExpr(t, bind) && isReadOnlyOptBindInExpr(v, bind);
+			case SExpr(e, _):
+				isReadOnlyOptBindInExpr(e, bind);
+			case SReturn(e, _):
+				e == null || isReadOnlyOptBindInExpr(e, bind);
+			case SThrow(e, _):
+				isReadOnlyOptBindInExpr(e, bind);
+			case SIf(c, t, e, _):
+				isReadOnlyOptBindInExpr(c, bind) && isReadOnlyOptBindInStmts(t, bind) && (e == null || isReadOnlyOptBindInStmts(e, bind));
+			case SWhile(c, b, _):
+				isReadOnlyOptBindInExpr(c, bind) && isReadOnlyOptBindInStmts(b, bind);
+			case SDoWhile(b, c, _):
+				isReadOnlyOptBindInStmts(b, bind) && isReadOnlyOptBindInExpr(c, bind);
+			case SForIter(_, it, b, _):
+				isReadOnlyOptBindInExpr(it, bind) && isReadOnlyOptBindInStmts(b, bind);
+			case SForRange(_, st, en, _, b, _):
+				isReadOnlyOptBindInExpr(st, bind) && isReadOnlyOptBindInExpr(en, bind) && isReadOnlyOptBindInStmts(b, bind);
+			case SSwitch(subj, arms, def, _):
+				if (!isReadOnlyOptBindInExpr(subj, bind)) return false;
+				for (a in arms) {
+					if (a.guard != null && !isReadOnlyOptBindInExpr(a.guard, bind)) return false;
+					if (!isReadOnlyOptBindInStmts(a.body, bind)) return false;
+				}
+				def == null || isReadOnlyOptBindInStmts(def, bind);
+			case SBlock(b, _):
+				isReadOnlyOptBindInStmts(b, bind);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				true;
+			case SExt(ext):
+				switch (ext) {
+					case RSLetElse(_, init, eb):
+						isReadOnlyOptBindInExpr(init, bind) && isReadOnlyOptBindInStmts(eb, bind);
+					case RSMutAssign(t, v):
+						rootIdent(t) != bind && isReadOnlyOptBindInExpr(t, bind) && isReadOnlyOptBindInExpr(v, bind);
+					case RSLoop(b):
+						isReadOnlyOptBindInStmts(b, bind);
+					case RSExprTail(e):
+						isReadOnlyOptBindInExpr(e, bind);
+					case _:
+						!stmtMentionsIdent(s, bind);
+				};
+			case STryCatch(_, _, _, _, _, _):
+				!stmtMentionsIdent(s, bind);
+		};
+	}
+
+	function isReadOnlyOptBindInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		bind:String
+	):Bool {
+		return switch (e.kind) {
+			case EIdent(n):
+				n != bind;
+			case EField(recv, _):
+				switch (recv.kind) {
+					case EIdent(n) if (n == bind): true;
+					case _: isReadOnlyOptBindInExpr(recv, bind);
+				};
+			case EIndex(recv, idx):
+				var recvOk = switch (recv.kind) {
+					case EIdent(n) if (n == bind): true;
+					case _: isReadOnlyOptBindInExpr(recv, bind);
+				};
+				recvOk && isReadOnlyOptBindInExpr(idx, bind);
+			case ECall(target, args):
+				var tOk = switch (target) {
+					case TCTMethod(recv, m):
+						var isBindRecv = switch (recv.kind) {
+							case EIdent(n): n == bind;
+							case _: false;
+						};
+						if (isBindRecv) isReadOnlyOptionMethod(m) else isReadOnlyOptBindInExpr(recv, bind);
+					case TCTClosure(cal): isReadOnlyOptBindInExpr(cal, bind);
+					case _: true;
+				};
+				if (!tOk) return false;
+				for (a in args) if (!isReadOnlyOptBindInExpr(a, bind)) return false;
+				true;
+			case EExt(RERef(false, inner)):
+				switch (inner.kind) {
+					case EIdent(n) if (n == bind): true;
+					case _: isReadOnlyOptBindInExpr(inner, bind);
+				};
+			case EExt(REBorrowCall(recv, false)):
+				switch (recv.kind) {
+					case EIdent(n) if (n == bind): true;
+					case _: isReadOnlyOptBindInExpr(recv, bind);
+				};
+			case EExt(RERef(true, inner)):
+				!exprMentionsIdent(inner, bind);
+			case EExt(REClone(inner)):
+				isReadOnlyOptBindInExpr(inner, bind);
+			case EExt(REPathCall(_, args)) | EExt(REVecMacro(args)) | EExt(RESliceLit(args)) | EExt(REFormatMacro(_, args)):
+				for (a in args) if (!isReadOnlyOptBindInExpr(a, bind)) return false;
+				true;
+			case EExt(REIfExpr(c, t, f)):
+				isReadOnlyOptBindInExpr(c, bind) && isReadOnlyOptBindInExpr(t, bind) && isReadOnlyOptBindInExpr(f, bind);
+			case EExt(REMatchArm(subj, arms)):
+				if (!isReadOnlyOptBindInExpr(subj, bind)) return false;
+				for (a in arms) {
+					if (a.guard != null && !isReadOnlyOptBindInExpr(a.guard, bind)) return false;
+					if (!isReadOnlyOptBindInExpr(a.value, bind)) return false;
+				}
+				true;
+			case EExt(REStructLit(_, fs, sp)):
+				for (f in fs) if (!isReadOnlyOptBindInExpr(f.value, bind)) return false;
+				sp == null || isReadOnlyOptBindInExpr(sp, bind);
+			case EExt(REBlockUnit(ss)):
+				isReadOnlyOptBindInStmts(ss, bind);
+			case EBinary(_, l, r):
+				isReadOnlyOptBindInExpr(l, bind) && isReadOnlyOptBindInExpr(r, bind);
+			case EUnary(_, x) | ECast(x, _, _):
+				isReadOnlyOptBindInExpr(x, bind);
+			case ECond(c, t, f):
+				isReadOnlyOptBindInExpr(c, bind) && isReadOnlyOptBindInExpr(t, bind) && isReadOnlyOptBindInExpr(f, bind);
+			case EBlockExpr(ss, tail):
+				isReadOnlyOptBindInStmts(ss, bind) && (tail == null || isReadOnlyOptBindInExpr(tail, bind));
+			case EArrayLit(es) | ETupleLit(es):
+				for (x in es) if (!isReadOnlyOptBindInExpr(x, bind)) return false;
+				true;
+			case ERecordLit(_, fs):
+				for (f in fs) if (!isReadOnlyOptBindInExpr(f.value, bind)) return false;
+				true;
+			case _:
+				!exprMentionsIdent(e, bind);
+		};
+	}
+
+	function stripImmRefInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		bind:String
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		for (s in stmts) out.push(stripImmRefInStmt(s, bind));
+		return out;
+	}
+
+	function stripImmRefInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		bind:String
+	):TStmt<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (s) {
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init != null ? stripImmRefInExpr(init, bind) : null, sp);
+			case SAssign(t, op, v, sp):
+				SAssign(stripImmRefInExpr(t, bind), op, stripImmRefInExpr(v, bind), sp);
+			case SExpr(e, sp):
+				SExpr(stripImmRefInExpr(e, bind), sp);
+			case SReturn(e, sp):
+				SReturn(e != null ? stripImmRefInExpr(e, bind) : null, sp);
+			case SThrow(e, sp):
+				SThrow(stripImmRefInExpr(e, bind), sp);
+			case SIf(c, t, e, sp):
+				SIf(stripImmRefInExpr(c, bind), stripImmRefInStmts(t, bind), e != null ? stripImmRefInStmts(e, bind) : null, sp);
+			case SWhile(c, b, sp):
+				SWhile(stripImmRefInExpr(c, bind), stripImmRefInStmts(b, bind), sp);
+			case SDoWhile(b, c, sp):
+				SDoWhile(stripImmRefInStmts(b, bind), stripImmRefInExpr(c, bind), sp);
+			case SForIter(it, iter, b, sp):
+				SForIter(it, stripImmRefInExpr(iter, bind), stripImmRefInStmts(b, bind), sp);
+			case SForRange(it, st, en, inc, b, sp):
+				SForRange(it, stripImmRefInExpr(st, bind), stripImmRefInExpr(en, bind), inc, stripImmRefInStmts(b, bind), sp);
+			case SSwitch(subj, arms, def, sp):
+				var na:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in arms) {
+					na.push({
+						pattern: a.pattern,
+						guard: a.guard != null ? stripImmRefInExpr(a.guard, bind) : null,
+						body: stripImmRefInStmts(a.body, bind)
+					});
+				}
+				SSwitch(stripImmRefInExpr(subj, bind), na, def != null ? stripImmRefInStmts(def, bind) : null, sp);
+			case SBlock(b, sp):
+				SBlock(stripImmRefInStmts(b, bind), sp);
+			case SExt(RSLetElse(p, init, eb)):
+				SExt(RSLetElse(p, stripImmRefInExpr(init, bind), stripImmRefInStmts(eb, bind)));
+			case SExt(RSMutAssign(t, v)):
+				SExt(RSMutAssign(stripImmRefInExpr(t, bind), stripImmRefInExpr(v, bind)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop(stripImmRefInStmts(b, bind)));
+			case SExt(RSExprTail(e)):
+				SExt(RSExprTail(stripImmRefInExpr(e, bind)));
+			case _: s;
+		};
+	}
+
+	function stripImmRefInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		bind:String
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		return switch (e.kind) {
+			case EExt(RERef(false, inner)):
+				switch (inner.kind) {
+					case EIdent(n) if (n == bind): inner;
+					case _: CoreAst.mkExpr(EExt(RERef(false, stripImmRefInExpr(inner, bind))), e.ty, e.span);
+				};
+			case EField(recv, f):
+				CoreAst.mkExpr(EField(stripImmRefInExpr(recv, bind), f), e.ty, e.span);
+			case EIndex(recv, idx):
+				CoreAst.mkExpr(EIndex(stripImmRefInExpr(recv, bind), stripImmRefInExpr(idx, bind)), e.ty, e.span);
+			case ECall(target, args):
+				var nt = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(stripImmRefInExpr(recv, bind), m);
+					case TCTClosure(cal): TCTClosure(stripImmRefInExpr(cal, bind));
+					case _: target;
+				};
+				CoreAst.mkExpr(ECall(nt, [for (a in args) stripImmRefInExpr(a, bind)]), e.ty, e.span);
+			case EBinary(op, l, r):
+				CoreAst.mkExpr(EBinary(op, stripImmRefInExpr(l, bind), stripImmRefInExpr(r, bind)), e.ty, e.span);
+			case EUnary(op, x):
+				CoreAst.mkExpr(EUnary(op, stripImmRefInExpr(x, bind)), e.ty, e.span);
+			case ECast(x, ty, ck):
+				CoreAst.mkExpr(ECast(stripImmRefInExpr(x, bind), ty, ck), e.ty, e.span);
+			case ECond(c, t, f):
+				CoreAst.mkExpr(ECond(stripImmRefInExpr(c, bind), stripImmRefInExpr(t, bind), stripImmRefInExpr(f, bind)), e.ty, e.span);
+			case EBlockExpr(ss, tail):
+				CoreAst.mkExpr(EBlockExpr(stripImmRefInStmts(ss, bind), tail != null ? stripImmRefInExpr(tail, bind) : null), e.ty, e.span);
+			case EExt(REPathCall(seg, args)):
+				CoreAst.mkExpr(EExt(REPathCall(seg, [for (a in args) stripImmRefInExpr(a, bind)])), e.ty, e.span);
+			case EExt(REVecMacro(args)):
+				CoreAst.mkExpr(EExt(REVecMacro([for (a in args) stripImmRefInExpr(a, bind)])), e.ty, e.span);
+			case EExt(RESliceLit(args)):
+				CoreAst.mkExpr(EExt(RESliceLit([for (a in args) stripImmRefInExpr(a, bind)])), e.ty, e.span);
+			case EExt(REFormatMacro(fmt, args)):
+				CoreAst.mkExpr(EExt(REFormatMacro(fmt, [for (a in args) stripImmRefInExpr(a, bind)])), e.ty, e.span);
+			case EExt(REIfExpr(c, t, f)):
+				CoreAst.mkExpr(EExt(REIfExpr(stripImmRefInExpr(c, bind), stripImmRefInExpr(t, bind), stripImmRefInExpr(f, bind))), e.ty, e.span);
+			case EExt(REStructLit(tn, fs, sp)):
+				CoreAst.mkExpr(EExt(REStructLit(tn, [for (f in fs) {name: f.name, value: stripImmRefInExpr(f.value, bind)}], sp != null ? stripImmRefInExpr(sp, bind) : null)), e.ty, e.span);
+			case EExt(REBlockUnit(ss)):
+				CoreAst.mkExpr(EExt(REBlockUnit(stripImmRefInStmts(ss, bind))), e.ty, e.span);
+			case EArrayLit(es):
+				CoreAst.mkExpr(EArrayLit([for (x in es) stripImmRefInExpr(x, bind)]), e.ty, e.span);
+			case ETupleLit(es):
+				CoreAst.mkExpr(ETupleLit([for (x in es) stripImmRefInExpr(x, bind)]), e.ty, e.span);
+			case ERecordLit(tn, fs):
+				CoreAst.mkExpr(ERecordLit(tn, [for (f in fs) {name: f.name, value: stripImmRefInExpr(f.value, bind)}]), e.ty, e.span);
+			case _: e;
+		};
+	}
+
+	function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		var reads = new Map<String, Bool>();
+		var decls = new Map<String, Bool>();
+		collectReadsAndDecls([s], reads, decls);
+		return reads.exists(name) || decls.exists(name);
+	}
+
+	function exprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		var reads = new Map<String, Bool>();
+		var decls = new Map<String, Bool>();
+		collectReadsInExpr(e, reads, decls);
+		return reads.exists(name) || decls.exists(name);
+	}
+
+	function stmtsMentionIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, name:String):Bool {
+		for (s in stmts) if (stmtMentionsIdent(s, name)) return true;
+		return false;
+	}
+
+	function optMatchStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>
+	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var i = 0;
+		while (i < stmts.length) {
+			if (i + 1 < stmts.length) {
+				var matched = tryElideOptionClonePair(stmts, i);
+				if (matched != null) {
+					out.push(matched.stmt);
+					if (matched.rest != null) {
+						for (rs in optMatchStmts(matched.rest)) out.push(rs);
+						return out;
+					}
+					i += 2;
+					continue;
+				}
+			}
+			var s = stmts[i];
+			out.push(switch (s) {
+				case SIf(c, t, e, sp):
+					SIf(c, optMatchStmts(t), e != null ? optMatchStmts(e) : null, sp);
+				case SWhile(c, b, sp):
+					SWhile(c, optMatchStmts(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(optMatchStmts(b), c, sp);
+				case SForIter(it, iter, b, sp):
+					SForIter(it, iter, optMatchStmts(b), sp);
+				case SForRange(it, st, en, inc, b, sp):
+					SForRange(it, st, en, inc, optMatchStmts(b), sp);
+				case SSwitch(subj, arms, def, sp):
+					var na:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					for (a in arms) na.push({pattern: a.pattern, guard: a.guard, body: optMatchStmts(a.body)});
+					SSwitch(subj, na, def != null ? optMatchStmts(def) : null, sp);
+				case SBlock(b, sp):
+					SBlock(optMatchStmts(b), sp);
+				case SExt(RSLoop(b)):
+					SExt(RSLoop(optMatchStmts(b)));
+				case _: s;
+			});
+			i++;
+		}
+		return out;
+	}
+
+	function tryElideOptionClonePair(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		idx:Int
+	):Null<{stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, rest:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>>}> {
+		var xName:Null<String> = null;
+		var innerExpr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		switch (stmts[idx]) {
+			case SLocal(n, ty, TMLet, init, _) if (init != null && isOptionTypeNode(ty)):
+				switch (init.kind) {
+					case EExt(REClone(inner)) if (isSafeBorrowSource(inner)):
+						xName = n;
+						innerExpr = inner;
+					case _:
+				}
+			case _:
+		}
+		if (xName == null || innerExpr == null) return null;
+		var tail = stmts.slice(idx + 2);
+		var refTy:Null<TType<RustTyExt>> = innerExpr.ty != null ? TTyExt(RTRef(false, null, innerExpr.ty)) : null;
+		var refSubj = CoreAst.mkExpr(EExt(RERef(false, innerExpr)), refTy, innerExpr.span);
+		switch (stmts[idx + 1]) {
+			case SSwitch(subj, arms, def, sp):
+				var isSubjX = switch (subj.kind) {
+					case EIdent(sn): sn == xName;
+					case _: false;
+				};
+				if (!isSubjX || stmtsMentionIdent(tail, xName)) return null;
+				var newArms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in arms) {
+					if (a.guard != null) return null;
+					var someBind:Null<String> = switch (a.pattern) {
+						case PEnum(_, "Some", ps) if (ps.length == 1):
+							switch (ps[0]) {
+								case PBind(bn, _) if (bn != "_"): bn;
+								case _: null;
+							}
+						case _: null;
+					};
+					if (someBind != null) {
+						if (!isReadOnlyOptBindInStmts(a.body, someBind)) return null;
+						newArms.push({pattern: a.pattern, guard: null, body: optMatchStmts(stripImmRefInStmts(a.body, someBind))});
+					} else {
+						newArms.push({pattern: a.pattern, guard: null, body: optMatchStmts(a.body)});
+					}
+				}
+				var newDef = def != null ? optMatchStmts(def) : null;
+				return {stmt: SSwitch(refSubj, newArms, newDef, sp), rest: null};
+			case SExt(RSLetElse(pat, init, elseBody)):
+				var isInitX = switch (init.kind) {
+					case EIdent(sn): sn == xName;
+					case _: false;
+				};
+				if (!isInitX) return null;
+				var someBind:Null<String> = switch (pat) {
+					case PEnum(_, "Some", ps) if (ps.length == 1):
+						switch (ps[0]) {
+							case PBind(bn, _) if (bn != "_"): bn;
+							case _: null;
+						}
+					case _: null;
+				};
+				if (someBind == null) return null;
+				if (someBind != xName && stmtsMentionIdent(tail, xName)) return null;
+				if (!isReadOnlyOptBindInStmts(tail, someBind)) return null;
+				var newTail = stripImmRefInStmts(tail, someBind);
+				return {stmt: SExt(RSLetElse(pat, refSubj, elseBody)), rest: newTail};
+			case _:
+				return null;
+		}
+	}
 }

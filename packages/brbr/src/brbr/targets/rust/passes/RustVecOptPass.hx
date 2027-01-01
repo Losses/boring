@@ -162,6 +162,12 @@ class RustVecOptPass {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var i = 0;
 		while (i < stmts.length) {
+			var fusedGroupPush = tryFuseSortedMapGroupPush(stmts, i);
+			if (fusedGroupPush != null) {
+				out.push(fusedGroupPush);
+				i += 4;
+				continue;
+			}
 			var stmt = stmts[i];
 			switch (stmt) {
 				case SLocal(name, ty, mutability, init, span):
@@ -1821,6 +1827,235 @@ class RustVecOptPass {
 			}
 		}
 		return false;
+	}
+
+	static function tryFuseSortedMapGroupPush(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		idx:Int
+	):Null<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
+		if (idx + 3 >= stmts.length) {
+			return null;
+		}
+		var builderName:Null<String> = null;
+		var bucketName:Null<String> = null;
+		var getKeyArg:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		var getSpan = null;
+		switch (stmts[idx]) {
+			case SLocal(bName, bTy, _, init, sp) if (init != null && isOptionOfVecType(bTy)):
+				switch (init.kind) {
+					case ECall(TCTMethod(recv, "get"), args) if (args.length == 1):
+						switch (recv.kind) {
+							case EIdent(bn):
+								builderName = bn;
+								bucketName = bName;
+								getKeyArg = args[0];
+								getSpan = sp;
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		if (builderName == null || bucketName == null || getKeyArg == null) {
+			return null;
+		}
+		var nextName:Null<String> = null;
+		switch (stmts[idx + 1]) {
+			case SLocal(nName, _, _, init, _) if (init != null):
+				switch (init.kind) {
+					case EExt(REMatchArm(subj, arms)) if (arms.length == 2):
+						var subjMatches = switch (subj.kind) {
+							case EIdent(sn): sn == bucketName;
+							case _: false;
+						};
+						if (subjMatches) {
+							var a0 = arms[0];
+							var a1 = arms[1];
+							var someBind:Null<String> = switch (a0.pat) {
+								case PEnum(_, "Some", ps) if (ps.length == 1):
+									switch (ps[0]) {
+										case PBind(vn, _): vn;
+										case _: null;
+									}
+								case _: null;
+							};
+							var valMatchesBind = someBind != null && a0.guard == null && switch (a0.value.kind) {
+								case EIdent(vn): vn == someBind;
+								case _: false;
+							};
+							var wildIsEmptyVec = a1.guard == null && switch (a1.pat) {
+								case PWildcard: isEmptyVecExpr(a1.value);
+								case _: false;
+							};
+							if (valMatchesBind && wildIsEmptyVec) {
+								nextName = nName;
+							}
+						}
+					case _:
+				}
+			case _:
+		}
+		if (nextName == null) {
+			return null;
+		}
+		var itemArg:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = null;
+		switch (stmts[idx + 2]) {
+			case SExpr(e, _):
+				switch (e.kind) {
+					case ECall(TCTMethod(recv, "push"), args) if (args.length == 1):
+						switch (recv.kind) {
+							case EIdent(rn) if (rn == nextName):
+								itemArg = args[0];
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		if (itemArg == null) {
+			return null;
+		}
+		var putOk = switch (stmts[idx + 3]) {
+			case SExpr(e, _):
+				switch (e.kind) {
+					case ECall(TCTMethod(recv, "put"), args) if (args.length == 2):
+						var recvOk = switch (recv.kind) {
+							case EIdent(rn): rn == builderName;
+							case _: false;
+						};
+						var keyOk = exprSimpleKeyName(args[0]) != null && exprSimpleKeyName(args[0]) == exprSimpleKeyName(getKeyArg);
+						var valOk = switch (args[1].kind) {
+							case EExt(RERef(false, inner)):
+								switch (inner.kind) {
+									case EIdent(vn): vn == nextName;
+									case _: false;
+								}
+							case EIdent(vn): vn == nextName;
+							case _: false;
+						};
+						recvOk && keyOk && valOk;
+					case _: false;
+				}
+			case _: false;
+		};
+		if (!putOk) {
+			return null;
+		}
+		for (k in (idx + 4)...stmts.length) {
+			if (stmtMentionsIdent(stmts[k], bucketName) || stmtMentionsIdent(stmts[k], nextName)) {
+				return null;
+			}
+		}
+		var keyArgForCall = switch (getKeyArg.kind) {
+			case EExt(RERef(false, _)): getKeyArg;
+			case _: CoreAst.mkExpr(EExt(RERef(false, getKeyArg)), getKeyArg.ty, getKeyArg.span);
+		};
+		var builderIdent = CoreAst.mkExpr(EIdent(builderName), null, getSpan);
+		var entryPushCall = CoreAst.mkExpr(
+			ECall(TCTMethod(builderIdent, "entry_push"), [keyArgForCall, itemArg]),
+			CoreAst.voidType(),
+			getSpan
+		);
+		return SExpr(entryPushCall, getSpan);
+	}
+
+	static function isOptionOfVecType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyNullable(TTyArray(_, _)): true;
+			case TTyNamed(_, "Option", args) if (args.length == 1):
+				switch (args[0]) {
+					case TTyArray(_, _): true;
+					case TTyNamed(_, "Vec", _): true;
+					case _: false;
+				}
+			case _: false;
+		};
+	}
+
+	static function exprSimpleKeyName(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
+		return switch (e.kind) {
+			case EIdent(n): n;
+			case EExt(RERef(false, inner)): exprSimpleKeyName(inner);
+			case _: null;
+		};
+	}
+
+	static function stmtMentionsIdent(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, name:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprMentionsIdent(init, name);
+			case SAssign(t, _, v, _): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
+			case SExpr(e, _): exprMentionsIdent(e, name);
+			case SReturn(e, _): e != null && exprMentionsIdent(e, name);
+			case SThrow(e, _): exprMentionsIdent(e, name);
+			case SIf(c, tb, eb, _):
+				if (exprMentionsIdent(c, name)) return true;
+				for (st in tb) if (stmtMentionsIdent(st, name)) return true;
+				if (eb != null) for (st in eb) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SWhile(c, b, _):
+				if (exprMentionsIdent(c, name)) return true;
+				for (st in b) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SDoWhile(b, c, _):
+				if (exprMentionsIdent(c, name)) return true;
+				for (st in b) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SForIter(_, it, b, _):
+				if (exprMentionsIdent(it, name)) return true;
+				for (st in b) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SForRange(_, st0, en0, _, b, _):
+				if (exprMentionsIdent(st0, name) || exprMentionsIdent(en0, name)) return true;
+				for (st in b) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SBlock(b, _):
+				for (st in b) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SSwitch(subj, arms, def, _):
+				if (exprMentionsIdent(subj, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprMentionsIdent(a.guard, name)) return true;
+					for (st in a.body) if (stmtMentionsIdent(st, name)) return true;
+				}
+				if (def != null) for (st in def) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (st in tb) if (stmtMentionsIdent(st, name)) return true;
+				for (st in cb) if (stmtMentionsIdent(st, name)) return true;
+				if (fb != null) for (st in fb) if (stmtMentionsIdent(st, name)) return true;
+				false;
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case SExt(ext):
+				switch (ext) {
+					case RSExprTail(e) | RSThrowPanic(e): exprMentionsIdent(e, name);
+					case RSMutAssign(t, v): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
+					case RSLoop(b):
+						for (st in b) if (stmtMentionsIdent(st, name)) return true;
+						false;
+					case RSLetElse(_, init, eb):
+						if (exprMentionsIdent(init, name)) return true;
+						for (st in eb) if (stmtMentionsIdent(st, name)) return true;
+						false;
+					case RSMatchArmBlock(_, g, b):
+						if (g != null && exprMentionsIdent(g, name)) return true;
+						for (st in b) if (stmtMentionsIdent(st, name)) return true;
+						false;
+					case RSTryCatchPanic(tb, _, _, cb):
+						for (st in tb) if (stmtMentionsIdent(st, name)) return true;
+						for (st in cb) if (stmtMentionsIdent(st, name)) return true;
+						false;
+					case RSTryCatchMultiPanic(tb, catches):
+						for (st in tb) if (stmtMentionsIdent(st, name)) return true;
+						for (c in catches) for (st in c.body) if (stmtMentionsIdent(st, name)) return true;
+						false;
+					case RSRecFn(_, _, _, b):
+						for (st in b) if (stmtMentionsIdent(st, name)) return true;
+						false;
+				};
+		};
 	}
 }
 

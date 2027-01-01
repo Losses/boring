@@ -496,7 +496,7 @@ class RustMutInferPass {
 			case "push" | "pop" | "clear" | "truncate" | "insert" | "remove"
 				| "swap_remove" | "extend" | "extend_from_slice" | "append" | "retain" | "sort"
 				| "sort_by" | "reverse" | "resize" | "drain" | "splice"
-				| "dedup" | "push_str" | "set" | "put" | "add" | "add_str"
+				| "dedup" | "push_str" | "set" | "put" | "entry_push" | "add" | "add_str"
 				| "add_char" | "add_byte" | "add_bytes" | "write_byte"
 				| "write_bytes" | "u8" | "u16" | "u32" | "f64" | "str"
 				| "tag" | "bool" | "emit_bits" | "bytes_str_list" | "raw"

@@ -612,7 +612,12 @@ class RustCloneElidePass {
 						}
 					case _:
 				}
-				var argsRes = transformExprArrayBackward(args, liveAfter, ownedScope);
+				var targetReads = switch (target) {
+					case TCTMethod(recv, _): collectExprReads(recv);
+					case TCTClosure(callee): collectExprReads(callee);
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): [];
+				};
+				var argsRes = transformExprArrayBackward(args, setUnion(liveAfter, targetReads), ownedScope);
 				var tRes = transformCallTarget(target, argsRes.live, ownedScope);
 				{expr: CoreAst.mkExpr(ECall(tRes.target, argsRes.exprs), e.ty, e.span), live: tRes.live};
 			case EUnary(op, operand):
