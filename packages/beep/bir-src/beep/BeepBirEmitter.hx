@@ -313,7 +313,13 @@ class BeepBirEmitter {
 	function isResultEnum(enName:String):Bool {
 		var info = findEnumInfo(enName);
 		if (info == null) return false;
-		return info.ctorNames.length == 2 && info.ctorNames[0] == "Ok" && info.ctorNames[1] == "Err";
+		return info.ctorNames.length == 2
+			&& info.ctorNames[0] == "Ok"
+			&& info.ctorNames[1] == "Err"
+			&& info.ctorArgTypes != null
+			&& info.ctorArgTypes.length == 2
+			&& info.ctorArgTypes[0].length == 1
+			&& info.ctorArgTypes[1].length == 1;
 	}
 
 	function isDivergingExpr(e:IrExpr):Bool {
@@ -1539,6 +1545,16 @@ class BeepBirEmitter {
 		};
 	}
 
+	function irTypeArgsSame(aa:Array<IrType>, ab:Array<IrType>):Bool {
+		if (aa.length != ab.length) return false;
+		var i = 0;
+		while (i < aa.length) {
+			if (!irTypesSame(aa[i], ab[i])) return false;
+			i = i + 1;
+		}
+		return true;
+	}
+
 	function irTypesSame(a:IrType, b:IrType):Bool {
 		return switch (a) {
 			case TVoid:
@@ -1566,19 +1582,63 @@ class BeepBirEmitter {
 					case TFloat(_): true;
 					case _: false;
 				}
+			case TNull(ia):
+				switch (b) {
+					case TNull(ib): irTypesSame(ia, ib);
+					case _: false;
+				}
 			case TClass(na, aa):
 				switch (b) {
-					case TClass(nb, ab): na == nb && aa.length == ab.length;
+					case TClass(nb, ab): na == nb && irTypeArgsSame(aa, ab);
 					case _: false;
 				}
 			case TEnum(na, aa):
 				switch (b) {
-					case TEnum(nb, ab): na == nb && aa.length == ab.length;
+					case TEnum(nb, ab): na == nb && irTypeArgsSame(aa, ab);
 					case _: false;
 				}
 			case TInterface(na, aa):
 				switch (b) {
-					case TInterface(nb, ab): na == nb && aa.length == ab.length;
+					case TInterface(nb, ab): na == nb && irTypeArgsSame(aa, ab);
+					case _: false;
+				}
+			case TAbstract(na, aa, ua):
+				switch (b) {
+					case TAbstract(nb, ab, ub): na == nb && irTypeArgsSame(aa, ab) && irTypesSame(ua, ub);
+					case _: false;
+				}
+			case TTypedef(ida, na, aa, _):
+				switch (b) {
+					case TTypedef(idb, nb, ab, _): ida == idb && na == nb && irTypeArgsSame(aa, ab);
+					case _: false;
+				}
+			case TFn(argsA, retA):
+				switch (b) {
+					case TFn(argsB, retB):
+						if (argsA.length != argsB.length || !irTypesSame(retA, retB)) {
+							false;
+						} else {
+							var same = true;
+							var i = 0;
+							while (i < argsA.length) {
+								if (!irTypesSame(argsA[i].ty, argsB[i].ty)) {
+									same = false;
+									break;
+								}
+								i = i + 1;
+							}
+							same;
+						}
+					case _: false;
+				}
+			case TParam(pa):
+				switch (b) {
+					case TParam(pb): pa.name == pb.name && pa.ownerId == pb.ownerId;
+					case _: false;
+				}
+			case TTypeRef(ta):
+				switch (b) {
+					case TTypeRef(tb): irTypesSame(ta, tb);
 					case _: false;
 				}
 			case _: false;
@@ -2007,12 +2067,14 @@ class BeepBirEmitter {
 				}
 				var retEn = "";
 				var retOkTy:IrType = TVoid;
+				var retErrPayloadTy:IrType = TVoid;
 				var retValid = false;
 				if (currentFnRetTy != null) {
 					switch (currentFnRetTy) {
 						case TEnum(rEn, rArgs) if (rArgs.length == 2 && isResultEnum(rEn)):
 							retEn = rEn;
 							retOkTy = rArgs[0];
+							retErrPayloadTy = rArgs[1];
 							retValid = true;
 						case _:
 					}
@@ -2021,14 +2083,18 @@ class BeepBirEmitter {
 					addError("INVALID_TRY_RETURN", "try operator '?' requires enclosing function to return a compatible Result enum", sp);
 					return mkReadExpr(EConst(ICNull), TVoid, irSp);
 				}
-				var retErrTy = TEnum(retEn, [retOkTy, errTy]);
+				if (!irTypesSame(errTy, retErrPayloadTy)) {
+					addError("TYPE_MISMATCH", "try operator '?' error type is incompatible with enclosing function Result error type", sp);
+					return mkReadExpr(EConst(ICNull), TVoid, irSp);
+				}
+				var retErrTy = TEnum(retEn, [retOkTy, retErrPayloadTy]);
 				var tmp = mkVar("_try" + Std.string(allocVarId()), innerExpr.ty, false, false, irSp);
 				var tmpRef = mkReadExpr(ELocal(tmp), innerExpr.ty, irSp);
 				var okVal = mkReadExpr(EEnumParameter(tmpRef, enName, "Ok", 0), okTy, irSp);
 				var errVal = mkReadExpr(EEnumParameter(tmpRef, enName, "Err", 0), errTy, irSp);
 				var errCtorRef = mkReadExpr(
 					EField(mkReadExpr(ETypeExpr(retEn), TTypeRef(retErrTy), irSp), "Err", true),
-					TFn([{name: "_0", ty: errTy, isOptional: false}], retErrTy),
+					TFn([{name: "_0", ty: retErrPayloadTy, isOptional: false}], retErrTy),
 					irSp
 				);
 				var errExpr = mkReadExpr(ECall(errCtorRef, [errVal]), retErrTy, irSp);
@@ -2070,10 +2136,14 @@ class BeepBirEmitter {
 						out.push(mkReadExpr(ELocal(tailTmp), resTy, irSp));
 					} else {
 						out.push(tExpr);
-						emitCurrentScopeDefers(out);
+						if (out.length == 0 || !isTerminatorExpr(out[out.length - 1])) {
+							emitCurrentScopeDefers(out);
+						}
 					}
 				} else {
-					emitCurrentScopeDefers(out);
+					if (out.length == 0 || !isTerminatorExpr(out[out.length - 1])) {
+						emitCurrentScopeDefers(out);
+					}
 				}
 				popScope();
 				mkReadExpr(EBlock(out), resTy, irSp);
@@ -2256,7 +2326,9 @@ class BeepBirEmitter {
 					out.push(mkReadExpr(ELocal(valTmp), resTy, irSp));
 				} else {
 					out.push(se);
-					emitCurrentScopeDefers(out);
+					if (out.length == 0 || !isTerminatorExpr(out[out.length - 1])) {
+						emitCurrentScopeDefers(out);
+					}
 				}
 			} else {
 				out.push(se);

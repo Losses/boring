@@ -8,6 +8,7 @@ import brbr.targets.ts.ast.TsExt.TsDeclExt;
 import brbr.targets.ts.ast.TsExt.TsExprExt;
 import brbr.targets.ts.ast.TsExt.TsStmtExt;
 import brbr.targets.ts.ast.TsExt.TsTyExt;
+import brbr.targets.ts.passes.TsAstPasses;
 
 private class TsTestCounts {
 	public var passed:Int;
@@ -33,6 +34,7 @@ class TsPrinterTests {
 		testExprExt(c);
 		testStmtExt(c);
 		testDeclExtAndFile(c);
+		testRound2AuditFixes(c);
 		return c.passed;
 	}
 
@@ -627,5 +629,87 @@ class TsPrinterTests {
 
 		var mapInsertExpr = mkExpr(ECall(TCTMethod(typed(EIdent("mp"), mapTy), "insert"), [typed(EIdent("k"), strTy), typed(EIdent("v"), i32Ty)]));
 		assertEq(c, TsPrinterExpr.printExpr(mapInsertExpr), "__beepOps.mapInsert(mp, k, v)", "beepOps mapInsert");
+	}
+
+	static function testRound2AuditFixes(c:TsTestCounts):Void {
+		var sp = CoreAst.emptySpan();
+		var numTy = TTyScalar(TSInt32);
+		var strTy = CoreAst.stringType();
+		var boolTy = CoreAst.boolType();
+		var mkE = (k:TExprKind<TsStmtExt, TsExprExt, TsTyExt>) -> CoreAst.mkExpr(k, numTy, sp);
+		var mkT = (k:TExprKind<TsStmtExt, TsExprExt, TsTyExt>, t:TType<TsTyExt>) -> CoreAst.mkExpr(k, t, sp);
+
+		var errRetObj = mkE(EExt(TEInlineObjectLit([
+			{name: "ok", value: mkT(ELit(TLBool(false)), boolTy), isShorthand: false},
+			{name: "error", value: mkE(EIdent("errVal")), isShorthand: false}
+		])));
+		var rpTrigger = mkE(EBlockExpr([
+			SLocal("_res", numTy, TMConst, mkE(EIdent("raw")), sp),
+			SIf(
+				mkT(EField(mkE(EIdent("_res")), "ok"), boolTy),
+				[SLocal("okVal", numTy, TMConst, mkE(EField(mkE(EIdent("_res")), "value")), sp)],
+				[
+					SLocal("errVal", numTy, TMConst, mkE(EField(mkE(EIdent("_res")), "error")), sp),
+					SReturn(errRetObj, sp)
+				],
+				sp
+			),
+			SReturn(mkE(EIdent("okVal")), sp)
+		], null));
+
+		var outerBlock = mkE(EBlockExpr(
+			[
+				SLocal("x", numTy, TMConst, mkE(ELit(TLFloat("1.0", 64))), sp),
+				SLocal("sb", strTy, TMVar, mkT(ELit(TLString("")), strTy), sp),
+				SExt(TSConstDestruct(["a", "b"], mkE(EIdent("pair")))),
+				SExt(TSStringBufReturnThread(["sb"], mkE(ECall(TCTFreeFunc("emit", null), [mkT(EIdent("sb"), strTy)]))))
+			],
+			mkE(EExt(TEInlineObjectLit([
+				{name: "x", value: mkE(EIdent("x")), isShorthand: true},
+				{name: "a", value: mkE(EIdent("a")), isShorthand: true},
+				{name: "b", value: mkE(EIdent("b")), isShorthand: true},
+				{name: "sb", value: mkT(EIdent("sb"), strTy), isShorthand: true},
+				{name: "r", value: rpTrigger, isShorthand: false}
+			])))
+		));
+
+		var fnDecl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = DFunc({
+			name: "round2Test",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: numTy,
+			body: [SReturn(outerBlock, sp)],
+			isStatic: false,
+			isAsync: false,
+			isOverride: false,
+			span: sp
+		});
+		var file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = {
+			moduleName: "round2",
+			outputPath: "round2.ts",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [fnDecl]
+		};
+		var optFile = TsAstPasses.runFile(file);
+		var printed = TsPrinterDecl.printFile(optFile);
+
+		// 1. TEInlineObjectLit shorthand must expand to `name: renamed` when renamed
+		assertContains(c, printed, "x: x__rp_blk_", "Round2 TEInlineObjectLit expands shorthand x");
+		assertEq(c, printed.indexOf("{ x,") < 0 ? "ok" : "bad", "ok", "Round2 no corrupt shorthand x");
+
+		// 2. TSConstDestruct bindings are freshened and referenced in tail
+		assertContains(c, printed, "const [a__rp_blk_", "Round2 TSConstDestruct fresh a");
+		assertContains(c, printed, "b__rp_blk_", "Round2 TSConstDestruct fresh b");
+		assertContains(c, printed, "a: a__rp_blk_", "Round2 tail uses fresh a");
+		assertContains(c, printed, "b: b__rp_blk_", "Round2 tail uses fresh b");
+
+		// 3. TSStringBufReturnThread LHS target is renamed to match renamed local
+		assertContains(c, printed, "sb__rp_blk_", "Round2 TSStringBufReturnThread fresh sb");
+		assertContains(c, printed, " = emit(sb__rp_blk_", "Round2 TSStringBufReturnThread call arg renamed");
+		assertEq(c, printed.indexOf("\n  sb = emit(") < 0 ? "ok" : "bad", "ok", "Round2 TSStringBufReturnThread LHS not stale sb");
 	}
 }

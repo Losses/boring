@@ -1661,6 +1661,17 @@ class TsAstPasses {
 								combined[ci] = SLocal(fresh, ty, mut, newInit, sp);
 								renames.set(n, fresh);
 								hasRenames = true;
+							case SExt(TSConstDestruct(names, init)):
+								var newInit = hasRenames ? renameIdentMapInExpr(init, renames) : init;
+								var freshNames:Array<String> = [];
+								for (n in names) {
+									var fresh = n + "__rp_blk_" + Std.string(swTempCounter);
+									swTempCounter = swTempCounter + 1;
+									freshNames.push(fresh);
+									renames.set(n, fresh);
+									hasRenames = true;
+								}
+								combined[ci] = SExt(TSConstDestruct(freshNames, newInit));
 							case _:
 								if (hasRenames) {
 									combined[ci] = renameIdentMapInStmt(combined[ci], renames);
@@ -2750,7 +2761,14 @@ class TsAstPasses {
 					case TEStrictEq(l, r, neg): TEStrictEq(renameIdentMapInExpr(l, renames), renameIdentMapInExpr(r, renames), neg);
 					case TEOptionalChain(recv, path): TEOptionalChain(renameIdentMapInExpr(recv, renames), path);
 					case TEInlineObjectLit(fields):
-						TEInlineObjectLit([for (f in fields) {name: f.name, value: renameIdentMapInExpr(f.value, renames), isShorthand: f.isShorthand}]);
+						TEInlineObjectLit([for (f in fields) {
+							var newVal = renameIdentMapInExpr(f.value, renames);
+							var stillShorthand = f.isShorthand && !renames.exists(f.name) && switch (newVal.kind) {
+								case EIdent(n): n == f.name;
+								case _: false;
+							};
+							{name: f.name, value: newVal, isShorthand: stillShorthand};
+						}]);
 					case TERuntimeHelperCall(k, args):
 						TERuntimeHelperCall(k, [for (a in args) renameIdentMapInExpr(a, renames)]);
 					case TETemplateLit(parts, args):
@@ -2834,7 +2852,8 @@ class TsAstPasses {
 						inner.remove(n);
 						SExt(TSForOf(n, renameIdentMapInExpr(it, renames), renameIdentMapInStmts(b, inner)));
 					case TSStringBufReturnThread(varNames, callExpr):
-						SExt(TSStringBufReturnThread(varNames, renameIdentMapInExpr(callExpr, renames)));
+						var nVarNames = [for (vn in varNames) renames.exists(vn) ? renames.get(vn) : vn];
+						SExt(TSStringBufReturnThread(nVarNames, renameIdentMapInExpr(callExpr, renames)));
 					case TSLabeledLoop(label, loop):
 						SExt(TSLabeledLoop(label, renameIdentMapInStmt(loop, renames)));
 					case TSLabeledBreak(_):

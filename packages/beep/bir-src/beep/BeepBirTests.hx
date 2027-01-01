@@ -591,6 +591,47 @@ class BeepBirTests {
 		].join("\n");
 		var divIfProg = compileAndVerify("src/div_if.beep", "DivIf", divIfSrc);
 		assert(divIfProg != null, "EIf with diverging then branch verifies");
+
+		// Regression: ETry with incompatible Err type reports TYPE_MISMATCH.
+		var tryMismatchErrSrc = [
+			"enum Result<T, E> { Ok(v:T), Err(e:E) }",
+			"pub fn tryMismatchErr(r:Result<Int, String>) -> Result<Int, Int> {",
+			"  let v = r?",
+			"  return Result.Ok(v)",
+			"}"
+		].join("\n");
+		expectRejected("try_mismatch_err.beep", tryMismatchErrSrc, "TYPE_MISMATCH");
+
+		// Regression: ETry catches nested generic Err mismatch via recursive irTypesSame.
+		var tryNestedErrMismatchSrc = [
+			"enum Result<T, E> { Ok(v:T), Err(e:E) }",
+			"pub fn tryNestedErrMismatch(r:Result<Int, Result<Int, String>>) -> Result<Int, Result<Int, Int>> {",
+			"  let v = r?",
+			"  return Result.Ok(v)",
+			"}"
+		].join("\n");
+		expectRejected("try_nested_err_mismatch.beep", tryNestedErrMismatchSrc, "TYPE_MISMATCH");
+
+		// Regression: diverging if branch with defer does not emit duplicate defer after return.
+		var divIfDeferSrc = [
+			"pub fn cleanup() -> Unit { }",
+			"pub fn divergingIfDefer(flag:Bool) -> Int {",
+			"  let x = if flag { defer cleanup(); return 1 } else { 42 }",
+			"  return x",
+			"}"
+		].join("\n");
+		var divIfDeferProg = compileAndVerify("src/div_if_defer.beep", "DivIfDefer", divIfDeferSrc);
+		assert(divIfDeferProg != null, "EIf with defer and return verifies without spurious TYPE_MISMATCH");
+
+		// Regression: Result-like enum with nullary/multi-arg Ok/Err is rejected by ETry.
+		var badArityResultSrc = [
+			"enum Result<T, E> { Ok, Err(a:T, b:E) }",
+			"pub fn badArityTry(r:Result<Int, Int>) -> Result<Int, Int> {",
+			"  let _ = r?",
+			"  return Result.Ok",
+			"}"
+		].join("\n");
+		expectRejected("bad_arity_result_try.beep", badArityResultSrc, "INVALID_TRY_OPERAND");
 	}
 
 	static function exprContainsAssignThenReturn(e:bir.IrAst.IrExpr):Bool {
