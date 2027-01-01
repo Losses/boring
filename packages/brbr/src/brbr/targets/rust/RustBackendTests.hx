@@ -4489,5 +4489,203 @@ class RustBackendTests {
 		var strMutOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), strMutOutProg.files[0]);
 		assert(!contains(strMutOutSrc, "str_substring_view"), "StrMutVec keeps owned str_substring when buf mutates inside REVecMacro: " + strMutOutSrc);
 
+		// Regression 1: RustStaticStrPass keeps Vec<String> when v[0].clone() flows into an owned String sink
+		var idxVecTy:TType<RustTyExt> = TTyArray(strMutTy, false);
+		var idxOwnedFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "idx_owned_sink",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: strMutTy,
+			body: [
+				SLocal("v", idxVecTy, TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), idxVecTy, null), null),
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), idxVecTy, null), "push"), [
+					CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("hi")), strMutTy, null), "to_string"), []), strMutTy, null)
+				]), CoreAst.unitType(), null), null),
+				SLocal("x", strMutTy, TMLet, CoreAst.mkExpr(EExt(REClone(
+					CoreAst.mkExpr(EIndex(
+						CoreAst.mkExpr(EIdent("v"), idxVecTy, null),
+						CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null)
+					), strMutTy, null)
+				)), strMutTy, null), null),
+				SReturn(CoreAst.mkExpr(EIdent("x"), strMutTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		// Regression 2: RustStaticStrPass disqualifies Vec<String> when .iter() is called
+		var iterFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "iter_disqualifies_vec",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: rvIntTy,
+			body: [
+				SLocal("v", idxVecTy, TMVar, CoreAst.mkExpr(EExt(REVecMacro([])), idxVecTy, null), null),
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), idxVecTy, null), "push"), [
+					CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("a")), strMutTy, null), "to_string"), []), strMutTy, null)
+				]), CoreAst.unitType(), null), null),
+				SLocal("it", null, TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), idxVecTy, null), "iter"), []), null, null), null),
+				SReturn(CoreAst.mkExpr(ECast(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("it"), null, null), "count"), []), TTyNamed("", "usize", []), null), rvIntTy, TCNumeric), rvIntTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var ssRegProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.StaticStrReg",
+				outputPath: "src/demo/static_str_reg.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(idxOwnedFn), DFunc(iterFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var ssRegOutProg = brbr.targets.rust.passes.RustStaticStrPass.run(ssRegProg);
+		var ssRegOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), ssRegOutProg.files[0]);
+		assert(!contains(ssRegOutSrc, "Vec<&'static str>"), "StaticStrReg does not downgrade v to Vec<&'static str> on EIndex clone or .iter(): " + ssRegOutSrc);
+
+		// Regression 3 & 4: RustVecOptPass skips self-shadowing clone+push and self-aliased array_concat append
+		var i32VecTy:TType<RustTyExt> = TTyArray(rvIntTy, false);
+		var selfShadowFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "self_shadow_clone_push",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "a", label: null, ty: i32VecTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}],
+			retType: i32VecTy,
+			body: [
+				SLocal("a", i32VecTy, TMVar, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("a"), i32VecTy, null))), i32VecTy, null), null),
+				SExpr(CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("a"), i32VecTy, null), "push"), [
+					CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rvIntTy, null)
+				]), CoreAst.unitType(), null), null),
+				SReturn(CoreAst.mkExpr(EIdent("a"), i32VecTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var selfConcatAssignFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "self_concat_assign",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "a", label: null, ty: i32VecTy, isMutable: true, isOptional: false, isInout: false, defaultExpr: null, span: null}],
+			retType: i32VecTy,
+			body: [
+				SAssign(
+					CoreAst.mkExpr(EIdent("a"), i32VecTy, null),
+					null,
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_concat"], [
+						CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("a"), i32VecTy, null))), null, null),
+						CoreAst.mkExpr(EIdent("a"), i32VecTy, null)
+					])), i32VecTy, null),
+					null
+				),
+				SReturn(CoreAst.mkExpr(EIdent("a"), i32VecTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var selfConcatMutFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "self_concat_mut_assign",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "a", label: null, ty: i32VecTy, isMutable: true, isOptional: false, isInout: false, defaultExpr: null, span: null}],
+			retType: i32VecTy,
+			body: [
+				SExt(RSMutAssign(
+					CoreAst.mkExpr(EIdent("a"), i32VecTy, null),
+					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "array_concat"], [
+						CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("a"), i32VecTy, null))), null, null),
+						CoreAst.mkExpr(EIdent("a"), i32VecTy, null)
+					])), i32VecTy, null)
+				)),
+				SReturn(CoreAst.mkExpr(EIdent("a"), i32VecTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var vecAliasProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.VecSelfAlias",
+				outputPath: "src/demo/vec_self_alias.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(selfShadowFn), DFunc(selfConcatAssignFn), DFunc(selfConcatMutFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var vecAliasOutProg = brbr.targets.rust.passes.RustVecOptPass.run(vecAliasProg);
+		var vecAliasOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), vecAliasOutProg.files[0]);
+		assert(!contains(vecAliasOutSrc, "extend_from_slice"), "VecSelfAlias skips clone+push fusion when self-shadowing: " + vecAliasOutSrc);
+		assert(!contains(vecAliasOutSrc, ".append(&mut __rhs)"), "VecSelfAlias skips array_concat append fusion when rhs mentions target: " + vecAliasOutSrc);
+
+		// Regression 5: RustSumFoldPass preserves element type annotation when downgrading read-only Vec<f32> to slice
+		var f32Ty:TType<RustTyExt> = CoreAst.floatType(32, FloatRole.FRValue);
+		var f32VecTy:TType<RustTyExt> = TTyArray(f32Ty, false);
+		var sliceTyFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "readonly_f32_slice",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: f32Ty,
+			body: [
+				SLocal("k", f32VecTy, TMLet, CoreAst.mkExpr(EExt(REVecMacro([
+					CoreAst.mkExpr(ELit(TLFloat("1.5", 32)), f32Ty, null),
+					CoreAst.mkExpr(ELit(TLFloat("2.5", 32)), f32Ty, null)
+				])), f32VecTy, null), null),
+				SReturn(CoreAst.mkExpr(EIndex(
+					CoreAst.mkExpr(EIdent("k"), f32VecTy, null),
+					CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null)
+				), f32Ty, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var sumSliceProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.SumSlice",
+				outputPath: "src/demo/sum_slice.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(sliceTyFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var sumSliceOutProg = brbr.targets.rust.passes.RustSumFoldPass.run(sumSliceProg);
+		var sumSliceOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), sumSliceOutProg.files[0]);
+		assert(contains(sumSliceOutSrc, "let k: &[f32] = &["), "SumSlice preserves &[f32] annotation on downgraded read-only Vec<f32>: " + sumSliceOutSrc);
+
 	}
 }

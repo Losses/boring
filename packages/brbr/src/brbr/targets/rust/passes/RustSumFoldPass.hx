@@ -491,7 +491,12 @@ class RustSumFoldPass {
 				case SLocal(kName, kTy, TMLet, init, span) if (init != null):
 					var elems = extractSmallCopyVecLit(init, kTy);
 					if (elems != null && i + 1 < stmts.length && isReadOnlyLenOrIndexVec(stmts, i + 1, kName)) {
-						stmts[i] = SLocal(kName, null, TMLet, CoreAst.mkExpr(EExt(RESliceLit(elems)), null, init.span), span);
+						var sliceTy:Null<TType<RustTyExt>> = switch (kTy) {
+							case TTyArray(elemTy, _): TTyExt(RTSlice(false, elemTy));
+							case TTyNamed(_, nm, args) if (args.length == 1 && (nm == "Vec" || nm == "std::vec::Vec")): TTyExt(RTSlice(false, args[0]));
+							case _: null;
+						};
+						stmts[i] = SLocal(kName, sliceTy, TMLet, CoreAst.mkExpr(EExt(RESliceLit(elems)), sliceTy, init.span), span);
 					}
 				case _:
 			}

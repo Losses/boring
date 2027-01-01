@@ -1861,13 +1861,13 @@ class RustStaticStrPass {
 								if (mName == "push" && args.length == 1 && isStaticPlainStrExpr(args[0], strCands)) {
 									disqualifyLocalsInExpr(args[0], strCands, vecCands, vecRefAliases, false);
 									return;
-								} else if (mName == "len" || mName == "is_empty" || mName == "iter") {
+								} else if (mName == "len" || mName == "is_empty") {
 									return;
 								} else {
 									vecCands.remove(id);
 								}
 							case EIdent(id) if (vecRefAliases.exists(id)):
-								if (mName == "len" || mName == "is_empty" || mName == "iter") {
+								if (mName == "len" || mName == "is_empty") {
 									return;
 								} else {
 									dropVecAlias(id, vecCands, vecRefAliases);
@@ -1963,8 +1963,8 @@ class RustStaticStrPass {
 				disqualifyLocalsInExpr(subj, strCands, vecCands, vecRefAliases, false);
 				for (a in arms) disqualifyLocalsInExpr(a.value, strCands, vecCands, vecRefAliases, inOwnedSink);
 			case EIndex(t, idx):
-				// Reading from a candidate Vec<String> is fine (produces &'static str / &str)
-				disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, false);
+				// Reading from a candidate Vec<String> is fine only when the result is not moved into an owned sink (e.g. v[0].clone() -> String).
+				disqualifyLocalsInExpr(t, strCands, vecCands, vecRefAliases, inOwnedSink);
 				disqualifyLocalsInExpr(idx, strCands, vecCands, vecRefAliases, false);
 			case EBlockExpr(stmts, tail):
 				disqualifyLocalsInStmts(stmts, strCands, vecCands, vecRefAliases);

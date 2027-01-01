@@ -221,6 +221,9 @@ class RustVecOptPass {
 					}
 					updateMinLenForInit(minLen, name, nextInit);
 					var clonePushSrc = (nextInit != null && isOwnedVecType(ty) && i + 1 < stmts.length) ? extractPureVecCloneSrc(nextInit) : null;
+					if (clonePushSrc != null && exprMentionsIdent(clonePushSrc, name)) {
+						clonePushSrc = null;
+					}
 					var clonePushCount = clonePushSrc != null ? countLeadingPushes(stmts, i + 1, name) : 0;
 					if (clonePushSrc != null && clonePushCount >= 1) {
 						var usizeTy:TType<RustTyExt> = TTyNamed("", "usize", []);
@@ -257,7 +260,7 @@ class RustVecOptPass {
 							minLen.remove(name);
 							if (op == null) {
 								var concatRhs = extractArrayConcatSelfRhs(nextValue, name);
-								if (concatRhs != null) {
+								if (concatRhs != null && !exprMentionsIdent(concatRhs, name)) {
 									var rhsIdent = CoreAst.mkExpr(EIdent("__rhs"), concatRhs.ty, span);
 									var mutRefRhs = CoreAst.mkExpr(EExt(RERef(true, rhsIdent)), null, span);
 									var appendCall = CoreAst.mkExpr(ECall(TCTMethod(nextTarget, "append"), [mutRefRhs]), CoreAst.voidType(), span);
@@ -279,7 +282,7 @@ class RustVecOptPass {
 						case EIdent(name):
 							minLen.remove(name);
 							var concatRhs = extractArrayConcatSelfRhs(nextValue, name);
-							if (concatRhs != null) {
+							if (concatRhs != null && !exprMentionsIdent(concatRhs, name)) {
 								var noSpan = nextTarget.span;
 								var rhsIdent = CoreAst.mkExpr(EIdent("__rhs"), concatRhs.ty, noSpan);
 								var mutRefRhs = CoreAst.mkExpr(EExt(RERef(true, rhsIdent)), null, noSpan);
