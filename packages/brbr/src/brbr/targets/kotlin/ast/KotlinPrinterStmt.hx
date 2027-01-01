@@ -278,6 +278,13 @@ class KotlinPrinterStmt {
 				}
 				var initPart = "";
 				if (init != null) {
+					if (ty != null) {
+						var targetTyStr = tyPart.substr(2);
+						var baseTargetTy = endsWithQuestion(targetTyStr) ? targetTyStr.substr(0, targetTyStr.length - 1) : targetTyStr;
+						if (baseTargetTy.length > 0 && !StringTools.startsWith(baseTargetTy, "AnonStruct_") && !isPrimitiveTypeName(baseTargetTy) && baseTargetTy != "String" && baseTargetTy != "Any" && baseTargetTy.indexOf("<") < 0 && baseTargetTy.indexOf("(") < 0) {
+							init = rewriteAnonStructToTarget(init, baseTargetTy);
+						}
+					}
 					var initStr = KotlinPrinterExpr.printExprRoot(init);
 					if (ty != null) {
 						var fullTy = tyPart.substr(2);
@@ -534,6 +541,46 @@ class KotlinPrinterStmt {
 					}
 				}
 				if (value != null) {
+					if (activeReturnLabel == null && activeReturnType != null) {
+						var retTyTrim = activeReturnType;
+						var baseRetTy = endsWithQuestion(retTyTrim) ? retTyTrim.substr(0, retTyTrim.length - 1) : retTyTrim;
+						if (StringTools.startsWith(baseRetTy, "BoringResult<") && StringTools.endsWith(baseRetTy, ">")) {
+							var inner = baseRetTy.substr("BoringResult<".length, baseRetTy.length - "BoringResult<".length - 1);
+							var depth = 0;
+							var commaIdx = -1;
+							var ci = 0;
+							while (ci < inner.length) {
+								var ch = inner.charAt(ci);
+								if (ch == "<") depth = depth + 1
+								else if (ch == ">") depth = depth - 1
+								else if (ch == "," && depth == 0) { commaIdx = ci; break; }
+								ci = ci + 1;
+							}
+							if (commaIdx > 0) {
+								var okTy = StringTools.trim(inner.substr(0, commaIdx));
+								var errTy = StringTools.trim(inner.substr(commaIdx + 1));
+								switch (value.kind) {
+									case ECall(target, args) if (args.length == 1):
+										var ctorKind:Null<String> = switch (target) {
+											case TCTStaticMethod(tn, m) if ((tn == "BoringResult" || tn == "Result") && (m == "Ok" || m == "Err")): m;
+											case TCTFreeFunc(fn, _) if (fn == "BoringResult.Ok" || fn == "Ok"): "Ok";
+											case TCTFreeFunc(fn, _) if (fn == "BoringResult.Err" || fn == "Err"): "Err";
+											case _: null;
+										};
+										var argTargetTy = ctorKind == "Ok" ? okTy : (ctorKind == "Err" ? errTy : null);
+										if (argTargetTy != null && argTargetTy.length > 0 && !StringTools.startsWith(argTargetTy, "AnonStruct_") && !isPrimitiveTypeName(argTargetTy) && argTargetTy != "String" && argTargetTy != "Any" && argTargetTy.indexOf("<") < 0 && argTargetTy.indexOf("(") < 0) {
+											var rewrittenArg = rewriteAnonStructToTarget(args[0], argTargetTy);
+											if (rewrittenArg != args[0]) {
+												value = CoreAst.mkExpr(ECall(target, [rewrittenArg]), value.ty, value.span);
+											}
+										}
+									case _:
+								}
+							}
+						} else if (baseRetTy.length > 0 && !StringTools.startsWith(baseRetTy, "AnonStruct_") && !isPrimitiveTypeName(baseRetTy) && baseRetTy != "String" && baseRetTy != "Any" && baseRetTy.indexOf("<") < 0 && baseRetTy.indexOf("(") < 0) {
+							value = rewriteAnonStructToTarget(value, baseRetTy);
+						}
+					}
 					var valStr = KotlinPrinterExpr.printExprRoot(value);
 					if (activeReturnLabel == null && activeReturnType != null) {
 						var isRetDouble = activeReturnType == "Double" || activeReturnType == "Double?";
