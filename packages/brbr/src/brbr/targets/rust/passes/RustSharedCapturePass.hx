@@ -711,7 +711,21 @@ class RustSharedCapturePass {
 						}
 					case _:
 						var mutLhs = rewriteLValueRoot(t, active);
-						SAssign(mutLhs != null ? mutLhs : rewriteExpr(t, active), op, rewriteExpr(v, active), sp);
+						var rv = rewriteExpr(v, active);
+						if (mutLhs != null) {
+							var rootName = lvalueRootName(t, active);
+							if (rootName != null && exprMentionsIdent(v, rootName)) {
+								var tmpName = "__cap_tmp_" + rootName;
+								var valTy = v.ty != null ? v.ty : rv.ty;
+								var tmpStmt = SLocal(tmpName, valTy, TMLet, rv, sp);
+								var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), valTy, sp);
+								SBlock([tmpStmt, SAssign(mutLhs, op, tmpIdent, sp)], sp);
+							} else {
+								SAssign(mutLhs, op, rv, sp);
+							}
+						} else {
+							SAssign(rewriteExpr(t, active), op, rv, sp);
+						}
 				};
 			case SExpr(e, sp):
 				SExpr(rewriteExpr(e, active), sp);
@@ -774,7 +788,21 @@ class RustSharedCapturePass {
 						}
 					case _:
 						var mutLhs = rewriteLValueRoot(t, active);
-						SExt(RSMutAssign(mutLhs != null ? mutLhs : rewriteExpr(t, active), rewriteExpr(v, active)));
+						var rv = rewriteExpr(v, active);
+						if (mutLhs != null) {
+							var rootName = lvalueRootName(t, active);
+							if (rootName != null && exprMentionsIdent(v, rootName)) {
+								var tmpName = "__cap_tmp_" + rootName;
+								var valTy = v.ty != null ? v.ty : rv.ty;
+								var tmpStmt = SLocal(tmpName, valTy, TMLet, rv, t.span);
+								var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), valTy, t.span);
+								SBlock([tmpStmt, SExt(RSMutAssign(mutLhs, tmpIdent))], t.span);
+							} else {
+								SExt(RSMutAssign(mutLhs, rv));
+							}
+						} else {
+							SExt(RSMutAssign(rewriteExpr(t, active), rv));
+						}
 				};
 			case SExt(RSLoop(b)):
 				SExt(RSLoop(rewriteStmts(b, active)));
@@ -782,6 +810,19 @@ class RustSharedCapturePass {
 				SExt(RSExprTail(rewriteExpr(e, active)));
 			case _:
 				s;
+		};
+	}
+
+	function lvalueRootName(
+		t:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		active:Map<String, TType<RustTyExt>>
+	):Null<String> {
+		return switch (t.kind) {
+			case EIdent(name) if (active.exists(name)): name;
+			case EField(base, _): lvalueRootName(base, active);
+			case EIndex(base, _): lvalueRootName(base, active);
+			case EExt(REDeref(inner)): lvalueRootName(inner, active);
+			case _: null;
 		};
 	}
 

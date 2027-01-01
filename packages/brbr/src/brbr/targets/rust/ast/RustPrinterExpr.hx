@@ -518,6 +518,30 @@ class RustPrinterExpr {
 		};
 	}
 
+	public static function isKnownCopyType(ty:TType<RustTyExt>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyScalar(TSVoid | TSBool | TSInt8 | TSInt16 | TSInt32 | TSInt64
+				| TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSChar | TSNever | TSUnit): true;
+			case TTyFloat(_, _): true;
+			case TTyNamed(_, name, args) if (args.length == 0):
+				switch (name) {
+					case "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+						| "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+						| "f32" | "f64" | "bool" | "char" | "()" | "TiqianFloat": true;
+					case _: false;
+				}
+			case TTyTuple(elems):
+				for (e in elems) {
+					if (!isKnownCopyType(e)) return false;
+				}
+				true;
+			case _: false;
+		};
+	}
+
 	public static function isKnownNonCopyType(ty:TType<RustTyExt>):Bool {
 		if (ty == null) {
 			return false;
@@ -2790,7 +2814,20 @@ class RustPrinterExpr {
 						parts.push(fmtArgStr);
 					}
 				}
-				"format!(" + parts.join(", ") + ")";
+				if (targetArgs.length >= 6) {
+					var fmtStr = ok ? flatFmt.toString() : fmt;
+					var capEst = fmtStr.length;
+					for (a in targetArgs) {
+						switch (a.kind) {
+							case ELit(TLString(sv)): capEst += sv.length;
+							case _: capEst += 16;
+						}
+					}
+					if (capEst > 256) capEst = 256;
+					"{ use std::fmt::Write as _; let mut __s = String::with_capacity(" + Std.string(capEst) + "); let _ = write!(&mut __s, " + parts.join(", ") + "); __s }";
+				} else {
+					"format!(" + parts.join(", ") + ")";
+				}
 			case REMatchArm(subject, arms):
 				var isBorrowTagOnly = isTagOnlyMatchArms(arms);
 				var borrowOptSubj:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subject.kind) {
@@ -3566,7 +3603,7 @@ class RustPrinterExpr {
 										}
 									} else if (isBoxedField) {
 										unboxStmts.push("let " + mutPrefix + escBind + " = (**" + escBind + ").clone();");
-									} else if (fTyBorrow != null && !isKnownNonCopyType(fTyBorrow)) {
+									} else if (fTyBorrow != null && isKnownCopyType(fTyBorrow)) {
 										unboxStmts.push("let " + mutPrefix + escBind + " = *" + escBind + ";");
 									} else {
 										unboxStmts.push("let " + mutPrefix + escBind + " = " + escBind + ".clone();");

@@ -30,6 +30,7 @@ class RustImmutableRcPass {
 	public var lastWrappedCount:Int = 0;
 	public var lastWrappedNames:Array<String> = [];
 	var curMutSelfMethods:Map<String, Bool> = new Map();
+	var convertedStatics:Map<String, Bool> = new Map();
 
 	static final mutatingMethods:Map<String, Bool> = [
 		"push" => true,
@@ -75,7 +76,7 @@ class RustImmutableRcPass {
 		?state:RustPassState
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var pass = new RustImmutableRcPass();
-		var res = pass.runImpl(prog);
+		var res = pass.runImpl(prog, state);
 		if (state != null) {
 			state.lastImmutableRcWrappedCount = pass.lastWrappedCount;
 			state.lastImmutableRcWrappedNames = pass.lastWrappedNames;
@@ -84,7 +85,8 @@ class RustImmutableRcPass {
 	}
 
 	public function runImpl(
-		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>
+		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		?state:RustPassState
 	):TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> {
 		var classCounts = new Map<String, Int>();
 		var allStructs = new Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>();
@@ -98,8 +100,10 @@ class RustImmutableRcPass {
 			}
 		}
 
-		var staticReachable = collectStaticReachableTypes(prog, allStructs);
+		var allowThreadLocalStatics = state != null;
+		var staticReachable = collectStaticReachableTypes(prog, allStructs, allowThreadLocalStatics);
 		curMutSelfMethods = new Map();
+		convertedStatics = new Map();
 		for (name in allStructs.keys()) {
 			var sd = allStructs.get(name);
 			if (sd != null) {
@@ -127,6 +131,7 @@ class RustImmutableRcPass {
 			if (derives == null) derives = [];
 			if (derives.indexOf("Clone") < 0) continue;
 			if (!structHasHeapField(sdecl, allStructs, new Map())) continue;
+			if (sdecl.fields.length <= 4 && !structHasDirectAllocField(sdecl)) continue;
 			var useArc = staticReachable.exists(name);
 			if (useArc && !structIsDefinitelySendSync(sdecl, allStructs, unitEnumNames, new Map())) continue;
 			var fm = new Map<String, TType<RustTyExt>>();
@@ -151,6 +156,14 @@ class RustImmutableRcPass {
 
 		if (candidates.length == 0) {
 			return prog;
+		}
+
+		if (allowThreadLocalStatics) {
+			for (file in prog.files) {
+				for (decl in file.decls) {
+					markConvertedLazyStatics(decl, allStructs, wrappedSet, state);
+				}
+			}
 		}
 
 		var outFiles:Array<TFile<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>> = [];
@@ -338,6 +351,47 @@ class RustImmutableRcPass {
 		return false;
 	}
 
+	function structHasDirectAllocField(sdecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		for (f in sdecl.fields) {
+			if (isDirectAllocType(f.ty)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	function isDirectAllocType(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): true;
+			case TTyArray(_, false): true;
+			case TTyNullable(inner): isDirectAllocType(inner);
+			case TTyTuple(elems):
+				for (e in elems) {
+					if (isDirectAllocType(e)) return true;
+				}
+				false;
+			case TTyResult(ok, err): isDirectAllocType(ok) || isDirectAllocType(err);
+			case TTyExt(RTBox(_)): true;
+			case TTyNamed(_, name, _):
+				name == "String"
+				|| name == "std::string::String"
+				|| name == "Vec"
+				|| name == "std::vec::Vec"
+				|| name == "HashMap"
+				|| name == "std::collections::HashMap"
+				|| name == "BTreeMap"
+				|| name == "std::collections::BTreeMap"
+				|| name == "HashSet"
+				|| name == "std::collections::HashSet"
+				|| name == "BTreeSet"
+				|| name == "std::collections::BTreeSet"
+				|| name == "Box"
+				|| name == "std::boxed::Box";
+			case _: false;
+		};
+	}
+
 	function isDefinitelySendSync(
 		ty:Null<TType<RustTyExt>>,
 		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
@@ -494,7 +548,8 @@ class RustImmutableRcPass {
 
 	function collectStaticReachableTypes(
 		prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
-		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		allowThreadLocalStatics:Bool
 	):Map<String, Bool> {
 		var queue:Array<String> = [];
 		var seen = new Map<String, Bool>();
@@ -510,7 +565,7 @@ class RustImmutableRcPass {
 		};
 		for (file in prog.files) {
 			for (decl in file.decls) {
-				scanDeclForStatics(decl, pushType);
+				scanDeclForStatics(decl, pushType, allowThreadLocalStatics);
 			}
 		}
 		var qi = 0;
@@ -531,13 +586,16 @@ class RustImmutableRcPass {
 
 	function scanDeclForStatics(
 		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
-		pushType:Null<TType<RustTyExt>>->Void
+		pushType:Null<TType<RustTyExt>>->Void,
+		allowThreadLocalStatics:Bool
 	):Void {
 		switch (decl) {
 			case DConst(field):
 				pushType(field.ty);
-			case DExt(RDStaticLazyLock(_, ty, _, _, _)):
-				pushType(ty);
+			case DExt(RDStaticLazyLock(_, ty, _, mode, _)):
+				if (!allowThreadLocalStatics || mode != RSMImmutableLazy) {
+					pushType(ty);
+				}
 			case DExt(RDConstDecl(_, ty, _, _)):
 				pushType(ty);
 			case DClass(sdecl):
@@ -545,9 +603,61 @@ class RustImmutableRcPass {
 					pushType(sf.ty);
 				}
 			case DExt(RDAttr(_, inner)):
-				scanDeclForStatics(inner, pushType);
+				scanDeclForStatics(inner, pushType, allowThreadLocalStatics);
 			case _:
 		}
+	}
+
+	function markConvertedLazyStatics(
+		decl:TDecl<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		wrappedSet:Map<String, RcCandidateInfo>,
+		state:Null<RustPassState>
+	):Void {
+		switch (decl) {
+			case DExt(RDStaticLazyLock(name, ty, _, mode, _)) if (mode == RSMImmutableLazy):
+				if (typeReachesRcStruct(ty, allStructs, wrappedSet)) {
+					convertedStatics.set(name, true);
+					if (state != null) {
+						state.threadLocalStatics.set(name, true);
+					}
+				}
+			case DExt(RDAttr(_, inner)):
+				markConvertedLazyStatics(inner, allStructs, wrappedSet, state);
+			case _:
+		}
+	}
+
+	function typeReachesRcStruct(
+		ty:Null<TType<RustTyExt>>,
+		allStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>>,
+		wrappedSet:Map<String, RcCandidateInfo>
+	):Bool {
+		var names:Array<String> = [];
+		collectTypeNames(ty, names);
+		var seen = new Map<String, Bool>();
+		var qi = 0;
+		while (qi < names.length) {
+			var n = names[qi];
+			qi = qi + 1;
+			if (seen.exists(n)) continue;
+			seen.set(n, true);
+			if (wrappedSet.exists(n)) {
+				var info = wrappedSet.get(n);
+				if (info != null && !info.useArc) {
+					return true;
+				}
+			}
+			if (allStructs.exists(n)) {
+				var s = allStructs.get(n);
+				if (s != null) {
+					for (f in s.fields) {
+						collectTypeNames(f.ty, names);
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	function unwrapStructName(ty:Null<TType<RustTyExt>>):Null<String> {
@@ -902,6 +1012,10 @@ class RustImmutableRcPass {
 					}
 				];
 				DTestSuite(name, outHelpers, outStatic, outCases, span);
+			case DExt(RDStaticLazyLock(name, ty, init, mode, htt)):
+				var newInit = rewriteExpr(init, wrappedSet, unitEnumNames, currentStruct, false);
+				var newMode = convertedStatics.exists(name) ? RSMThreadAffine : mode;
+				DExt(RDStaticLazyLock(name, ty, newInit, newMode, htt));
 			case _:
 				decl;
 		};
@@ -1218,7 +1332,12 @@ class RustImmutableRcPass {
 			case EExt(RERef(isMut, inner)):
 				EExt(RERef(isMut, rewriteExpr(inner, wrappedSet, unitEnumNames, currentStruct, true)));
 			case EExt(REClone(inner)):
-				EExt(REClone(rewriteExpr(inner, wrappedSet, unitEnumNames, currentStruct, true)));
+				switch (inner.kind) {
+					case EIdent(n) if (convertedStatics.exists(n)):
+						EExt(REStaticMutexGet(n));
+					case _:
+						EExt(REClone(rewriteExpr(inner, wrappedSet, unitEnumNames, currentStruct, true)));
+				}
 			case EExt(REDeref(inner)):
 				EExt(REDeref(rewriteExpr(inner, wrappedSet, unitEnumNames, currentStruct, true)));
 			case EExt(RETryOp(inner)):
@@ -1314,6 +1433,8 @@ class RustImmutableRcPass {
 				EExt(REStructLit(typeName, nf, spread == null ? null : rewriteExpr(spread, wrappedSet, unitEnumNames, currentStruct, false)));
 			case EExt(REStaticMutexSet(name, val)):
 				EExt(REStaticMutexSet(name, rewriteExpr(val, wrappedSet, unitEnumNames, currentStruct, false)));
+			case EIdent(n) if (convertedStatics.exists(n)):
+				EExt(REStaticMutexGet(n));
 			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _) | EExt(REStaticMutexGet(_)):
 				expr.kind;
 		};

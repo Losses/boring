@@ -103,19 +103,19 @@ export const FPHelper = {
 
 export const Int64 = {
   get_low(x: bigint | number): number {
-    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, BigInt(Math.trunc(x)));
+    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, (Number.isFinite(x) ? BigInt(Math.trunc(x)) : 0n));
     return Number(bx & BigInt(0xffffffff)) | 0;
   },
   get_high(x: bigint | number): number {
-    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, BigInt(Math.trunc(x)));
+    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, (Number.isFinite(x) ? BigInt(Math.trunc(x)) : 0n));
     return Number((bx >> BigInt(32)) & BigInt(0xffffffff)) | 0;
   },
   getLow(x: bigint | number): number {
-    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, BigInt(Math.trunc(x)));
+    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, (Number.isFinite(x) ? BigInt(Math.trunc(x)) : 0n));
     return Number(bx & BigInt(0xffffffff)) | 0;
   },
   getHigh(x: bigint | number): number {
-    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, BigInt(Math.trunc(x)));
+    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, (Number.isFinite(x) ? BigInt(Math.trunc(x)) : 0n));
     return Number((bx >> BigInt(32)) & BigInt(0xffffffff)) | 0;
   },
   make(high: number, low: number): bigint {
@@ -125,97 +125,97 @@ export const Int64 = {
     return BigInt(x | 0);
   },
   toInt(x: bigint | number): number {
-    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, BigInt(Math.trunc(x)));
+    const bx = typeof x === "bigint" ? x : BigInt.asIntN(64, (Number.isFinite(x) ? BigInt(Math.trunc(x)) : 0n));
     return Number(bx & BigInt(0xffffffff)) | 0;
   },
   add(a: bigint | number, b: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba + bb);
   },
   sub(a: bigint | number, b: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba - bb);
   },
   mul(a: bigint | number, b: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba * bb);
   },
   neg(a: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
     return BigInt.asIntN(64, -ba);
   },
   complement(a: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
     return BigInt.asIntN(64, ~ba);
   },
   and(a: bigint | number, b: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba & bb);
   },
   or(a: bigint | number, b: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba | bb);
   },
   xor(a: bigint | number, b: bigint | number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba ^ bb);
   },
   shl(a: bigint | number, b: number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
     return BigInt.asIntN(64, ba << BigInt(b & 63));
   },
   shr(a: bigint | number, b: number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
     return BigInt.asIntN(64, ba >> BigInt(b & 63));
   },
   ushr(a: bigint | number, b: number): bigint {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
     return BigInt.asIntN(64, BigInt.asUintN(64, ba) >> BigInt(b & 63));
   },
   eq(a: bigint | number, b: bigint | number): boolean {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba === bb;
   },
   neq(a: bigint | number, b: bigint | number): boolean {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba !== bb;
   },
   lt(a: bigint | number, b: bigint | number): boolean {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba < bb;
   },
   lte(a: bigint | number, b: bigint | number): boolean {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba <= bb;
   },
   gt(a: bigint | number, b: bigint | number): boolean {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba > bb;
   },
   gte(a: bigint | number, b: bigint | number): boolean {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba >= bb;
   },
   compare(a: bigint | number, b: bigint | number): number {
-    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a)));
-    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b)));
+    const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
+    const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return ba < bb ? -1 : ba > bb ? 1 : 0;
   },
   ucompare(a: bigint | number, b: bigint | number): number {
-    const ua = BigInt.asUintN(64, typeof a === "bigint" ? a : BigInt.asIntN(64, BigInt(Math.trunc(a))));
-    const ub = BigInt.asUintN(64, typeof b === "bigint" ? b : BigInt.asIntN(64, BigInt(Math.trunc(b))));
+    const ua = BigInt.asUintN(64, typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n)));
+    const ub = BigInt.asUintN(64, typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n)));
     return ua < ub ? -1 : ua > ub ? 1 : 0;
   }
 };

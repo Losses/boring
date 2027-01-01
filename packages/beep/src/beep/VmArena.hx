@@ -445,13 +445,13 @@ class VmArenaTable {
 		}
 
 		// Reuse a free non-retired slot first
-		if (entry.freeSlotIds.length > 0) {
+		while (entry.freeSlotIds.length > 0) {
 			var slotIdx = entry.freeSlotIds[entry.freeSlotIds.length - 1];
 			var slot = entry.slots[slotIdx];
 			if (slot.retired) {
 				entry.freeSlotIds.pop();
 				this.arenas[arenaId] = entry;
-				return Err(VmArena.makeError(ARENA_GEN_EXHAUSTED, "retired slot found on free list", arenaId, slotIdx, slot.gen));
+				continue;
 			}
 			switch (this.incL2IfNeeded(tag, lo, arenaId, slotIdx, slot.gen)) {
 				case Ok(_):
@@ -622,16 +622,18 @@ class VmArenaTable {
 		};
 		var oldTag = slot.tag;
 		var oldLo = slot.lo;
+		switch (this.decL2IfNeeded(oldTag, oldLo, handle.arenaId, handle.index, handle.gen)) {
+			case Ok(_):
+			case Err(e):
+				this.decL2IfNeeded(tag, lo, handle.arenaId, handle.index, handle.gen);
+				return Err(e);
+		};
 		slot.tag = tag;
 		slot.lo = lo;
 		slot.hi = hi;
 		var entry = this.arenas[handle.arenaId];
 		entry.slots[handle.index] = slot;
 		this.arenas[handle.arenaId] = entry;
-		switch (this.decL2IfNeeded(oldTag, oldLo, handle.arenaId, handle.index, handle.gen)) {
-			case Ok(_):
-			case Err(e): return Err(e);
-		};
 		return Ok(true);
 	}
 

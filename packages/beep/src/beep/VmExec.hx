@@ -1532,13 +1532,13 @@ class VmExec {
 				|| (lTag == VmMemory.TAG_HEAP_REF && (rTag == VmMemory.TAG_OPTION_NONE || rTag == VmMemory.TAG_OPTION_SOME)))) {
 			if (heap != null) {
 				var decErrOH:Null<VmExecError> = null;
-				if (lTag == VmMemory.TAG_HEAP_REF && lLo != VmSlabHeap.NULL_HEAP_REF) {
+				if ((lTag == VmMemory.TAG_HEAP_REF || (lTag == VmMemory.TAG_OPTION_SOME && lHi == VmMemory.TAG_HEAP_REF)) && lLo != VmSlabHeap.NULL_HEAP_REF) {
 					switch (heap.decRef(lLo)) {
 						case Err(he): decErrOH = makeErr(VM_EXEC_HEAP_ERROR, he.message, fnIdx, pc, op);
 						case Ok(_):
 					}
 				}
-				if (rTag == VmMemory.TAG_HEAP_REF && rLo != VmSlabHeap.NULL_HEAP_REF) {
+				if ((rTag == VmMemory.TAG_HEAP_REF || (rTag == VmMemory.TAG_OPTION_SOME && rHi == VmMemory.TAG_HEAP_REF)) && rLo != VmSlabHeap.NULL_HEAP_REF) {
 					switch (heap.decRef(rLo)) {
 						case Err(he):
 							if (decErrOH == null) {

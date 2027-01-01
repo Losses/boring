@@ -157,7 +157,7 @@ class ResultPropagatePass {
 				while (i < stmts.length) {
 					var s = rewriteExpr(stmts[i], fnRetTy, allocId, bump);
 					var hoisted:Array<IrExpr> = [];
-					s = hoistPropagateFromStmt(s, hoisted, fnRetTy, bump);
+					s = hoistPropagateFromStmt(s, hoisted, fnRetTy, allocId, bump);
 					var hi = 0;
 					while (hi < hoisted.length) {
 						out.push(hoisted[hi]);
@@ -339,6 +339,7 @@ class ResultPropagatePass {
 		stmt:IrExpr,
 		hoisted:Array<IrExpr>,
 		fnRetTy:IrType,
+		allocId:Void->Int,
 		bump:Void->Void
 	):IrExpr {
 		return switch (stmt.kind) {
@@ -356,8 +357,42 @@ class ResultPropagatePass {
 				var cond2 = hoistPropagateFromExpr(cond, hoisted, fnRetTy, bump);
 				mkExpr(EIf(cond2, thenB, elseB), stmt.ty, stmt.span);
 			case EWhile(cond, body, isDoWhile):
-				var cond2 = hoistPropagateFromExpr(cond, hoisted, fnRetTy, bump);
-				mkExpr(EWhile(cond2, body, isDoWhile), stmt.ty, stmt.span);
+				var condHoisted:Array<IrExpr> = [];
+				var cond2 = hoistPropagateFromExpr(cond, condHoisted, fnRetTy, bump);
+				if (condHoisted.length == 0) {
+					mkExpr(EWhile(cond2, body, isDoWhile), stmt.ty, stmt.span);
+				} else {
+					var checkStmts:Array<IrExpr> = [];
+					for (h in condHoisted) checkStmts.push(h);
+					var notCond = mkExpr(EUnOp(UONot, false, cond2), TBool, cond.span);
+					checkStmts.push(mkExpr(EIf(notCond, mkExpr(EBreak, TVoid, cond.span), null), TVoid, cond.span));
+					if (!isDoWhile) {
+						checkStmts.push(body);
+						mkExpr(EWhile(mkExpr(EConst(ICBool(true)), TBool, cond.span), mkExpr(EBlock(checkStmts), TVoid, stmt.span), false), stmt.ty, stmt.span);
+					} else {
+						var firstVar:IrVar = {
+							id: allocId(),
+							name: "__boring_do_first",
+							ty: TBool,
+							isMutable: true,
+							isInout: false,
+							isCaptured: false,
+							floatRole: FRNone,
+							useMode: UMRead,
+							span: stmt.span,
+							ownership: OKOwned,
+							nonEscapingMut: false
+						};
+						hoisted.push(mkExpr(EVar(firstVar, mkExpr(EConst(ICBool(true)), TBool, stmt.span)), TBool, stmt.span));
+						var notFirst = mkExpr(EUnOp(UONot, false, mkExpr(ELocal(firstVar), TBool, stmt.span)), TBool, stmt.span);
+						var loopStmts:Array<IrExpr> = [
+							mkExpr(EIf(notFirst, mkExpr(EBlock(checkStmts), TVoid, cond.span), null), TVoid, cond.span),
+							mkExpr(EBinOp(BOAssign, mkExpr(ELocal(firstVar), TBool, stmt.span), mkExpr(EConst(ICBool(false)), TBool, stmt.span)), TBool, stmt.span),
+							body
+						];
+						mkExpr(EWhile(mkExpr(EConst(ICBool(true)), TBool, stmt.span), mkExpr(EBlock(loopStmts), TVoid, stmt.span), false), stmt.ty, stmt.span);
+					}
+				}
 			case ECall(c, args):
 				var c2 = hoistPropagateFromExpr(c, hoisted, fnRetTy, bump);
 				var a2:Array<IrExpr> = [];

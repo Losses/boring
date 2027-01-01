@@ -189,6 +189,7 @@ class Typer implements TypeHierarchy {
 	var inlineDepth:Int;
 	var inlineThisExpr:Null<TypedExpr>;
 	var nextResultTempId:Int;
+	var discardingValue:Bool;
 
 	public function new(diags:Array<Diagnostic>) {
 		this.scope = new Scope();
@@ -217,6 +218,7 @@ class Typer implements TypeHierarchy {
 		this.inlineDepth = 0;
 		this.inlineThisExpr = null;
 		this.nextResultTempId = 0;
+		this.discardingValue = false;
 		this.unifier.hierarchy = this;
 	}
 
@@ -3463,7 +3465,15 @@ class Typer implements TypeHierarchy {
 		var i = 0;
 		while (i < stmts.length) {
 			var isLast = i == stmts.length - 1;
-			var ts = inferExpr(stmts[i], isLast ? expected : null);
+			var ts:TypedExpr;
+			if (isLast) {
+				ts = inferExpr(stmts[i], expected);
+			} else {
+				var prevDiscard = this.discardingValue;
+				this.discardingValue = true;
+				ts = inferExpr(stmts[i], null);
+				this.discardingValue = prevDiscard;
+			}
 			typedStmts.push(ts);
 			lastTy = ts.ty;
 			if (!isLast) {
@@ -3573,7 +3583,15 @@ class Typer implements TypeHierarchy {
 			}
 		}
 		var te:Null<TypedExpr> = elseBranch != null ? inferExpr(elseBranch, elseExpected) : null;
-		var resTy = te != null ? coerceNullToExpected(expected, commonTypeOrReport(tt.ty, te.ty, sp, "if branches")) : Ty.TyVoid;
+		var discard = this.discardingValue || (expected != null && isVoidTy(expected));
+		var resTy = te != null
+			? (discard
+				? {
+					var merged = this.unifier.commonType(tt.ty, te.ty);
+					isTyError(merged) ? Ty.TyVoid : coerceNullToExpected(expected, merged);
+				}
+				: coerceNullToExpected(expected, commonTypeOrReport(tt.ty, te.ty, sp, "if branches")))
+			: Ty.TyVoid;
 		return mkExpr(TypedExprKind.TIf(tc, tt, te), resTy, sp);
 	}
 
@@ -3829,9 +3847,15 @@ class Typer implements TypeHierarchy {
 				caseBody = mkExpr(TypedExprKind.TBlock(bindings), tb.ty, sc.span);
 			}
 			if (!exprAlwaysExits(caseBody)) {
-				resTy = resTy == null ? caseBody.ty : commonTypeOrReport(resTy, caseBody.ty, sc.span, "switch branch");
+				var discard = this.discardingValue || (expected != null && isVoidTy(expected));
+				if (discard) {
+					var merged = resTy == null ? caseBody.ty : this.unifier.commonType(resTy, caseBody.ty);
+					resTy = isTyError(merged) ? Ty.TyVoid : merged;
+				} else {
+					resTy = resTy == null ? caseBody.ty : commonTypeOrReport(resTy, caseBody.ty, sc.span, "switch branch");
+				}
 			}
-			if (isWildcardCase && sc.guard == null && defaultBody == null && typedDef == null) {
+			if (isWildcardCase && sc.guard == null && defaultBody == null && typedDef == null && ci == cases.length - 1) {
 				typedDef = caseBody;
 			} else {
 				typedCases.push({values: vals, body: caseBody, span: sc.span});
@@ -3844,7 +3868,13 @@ class Typer implements TypeHierarchy {
 			var defExpected = switchArmExpected(expected, resTy, defaultBody);
 			typedDef = inferExpr(defaultBody, defExpected);
 			if (!exprAlwaysExits(typedDef)) {
-				resTy = resTy == null ? typedDef.ty : commonTypeOrReport(resTy, typedDef.ty, typedDef.span, "switch default branch");
+				var discard = this.discardingValue || (expected != null && isVoidTy(expected));
+				if (discard) {
+					var merged = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+					resTy = isTyError(merged) ? Ty.TyVoid : merged;
+				} else {
+					resTy = resTy == null ? typedDef.ty : commonTypeOrReport(resTy, typedDef.ty, typedDef.span, "switch default branch");
+				}
 			}
 			this.scope.popScope();
 		}
@@ -4371,7 +4401,13 @@ class Typer implements TypeHierarchy {
 			var armExpected = switchArmExpected(expected, resTy, sc.body);
 			var tb = inferExpr(sc.body, armExpected);
 			if (!exprAlwaysExits(tb)) {
-				resTy = resTy == null ? tb.ty : commonTypeOrReport(resTy, tb.ty, sc.span, "switch branch");
+				var discard = this.discardingValue || (expected != null && isVoidTy(expected));
+				if (discard) {
+					var merged = resTy == null ? tb.ty : this.unifier.commonType(resTy, tb.ty);
+					resTy = isTyError(merged) ? Ty.TyVoid : merged;
+				} else {
+					resTy = resTy == null ? tb.ty : commonTypeOrReport(resTy, tb.ty, sc.span, "switch branch");
+				}
 			}
 			compiledArms.push({cond: finalCond, bindings: bindings, body: tb, span: sc.span});
 			this.scope.popScope();
@@ -4384,7 +4420,13 @@ class Typer implements TypeHierarchy {
 			var defExpected = switchArmExpected(expected, resTy, defaultBody);
 			typedDef = inferExpr(defaultBody, defExpected);
 			if (!exprAlwaysExits(typedDef)) {
-				resTy = resTy == null ? typedDef.ty : commonTypeOrReport(resTy, typedDef.ty, typedDef.span, "switch default branch");
+				var discard = this.discardingValue || (expected != null && isVoidTy(expected));
+				if (discard) {
+					var merged = resTy == null ? typedDef.ty : this.unifier.commonType(resTy, typedDef.ty);
+					resTy = isTyError(merged) ? Ty.TyVoid : merged;
+				} else {
+					resTy = resTy == null ? typedDef.ty : commonTypeOrReport(resTy, typedDef.ty, typedDef.span, "switch default branch");
+				}
 			}
 			this.scope.popScope();
 		}
@@ -4627,7 +4669,13 @@ class Typer implements TypeHierarchy {
 			var cv = this.scope.allocVar(cc.name, cTy, false, FloatRole.FRNone, cc.span);
 			this.scope.defineLocal(cv);
 			var cBody = inferExpr(cc.body, expected);
-			resTy = commonTypeOrReport(resTy, cBody.ty, cc.span, "try/catch branch");
+			var discard = this.discardingValue || (expected != null && isVoidTy(expected));
+			if (discard) {
+				var merged = this.unifier.commonType(resTy, cBody.ty);
+				resTy = isTyError(merged) ? Ty.TyVoid : merged;
+			} else {
+				resTy = commonTypeOrReport(resTy, cBody.ty, cc.span, "try/catch branch");
+			}
 			typedCatches.push({local: cv, body: cBody, span: cc.span});
 			this.scope.popScope();
 			ci = ci + 1;
@@ -4836,6 +4884,14 @@ class Typer implements TypeHierarchy {
 
 	function inferExpr(expr:Expr, expected:Null<Ty>):TypedExpr {
 		var sp = expr.span;
+		var prevDiscard = this.discardingValue;
+		var myDiscard = prevDiscard || (expected != null && isVoidTy(expected));
+		switch (expr.kind) {
+			case EBlock(_), EIf(_, _, _), ESwitch(_, _, _), ETry(_, _), EParent(_), EMeta(_, _):
+				this.discardingValue = myDiscard;
+			case _:
+				this.discardingValue = false;
+		}
 		var res = mkExpr(TypedExprKind.TConst(TypedConst.TCNull), Ty.TyVoid, sp);
 		switch (expr.kind) {
 			case EInt(value, _):
@@ -4938,6 +4994,7 @@ class Typer implements TypeHierarchy {
 				var ti = inferExpr(inner, null);
 				res = mkExpr(ti.kind, Ty.TyDynamic(null), sp);
 		}
+		this.discardingValue = prevDiscard;
 		return res;
 	}
 

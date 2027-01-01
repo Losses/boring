@@ -34,6 +34,7 @@ import brbr.passes.ResultBoundary.ResultBoundaryContext;
 import brbr.passes.ResultBoundary.ResultCallLowering;
 import brbr.passes.ResultBoundary.ResultExpectedKind;
 import brbr.passes.ResultBoundary.ResultReturnKind;
+import brbr.passes.ResultPropagatePass;
 import brbr.passes.TestCollectorPass;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitSink;
@@ -67,6 +68,7 @@ class BrbrPassesTests {
 		testTestCollectorPass();
 		testAnonStructPass();
 		testResultBoundary();
+		testResultPropagateWhile();
 		testCommonPassesAndPipelineVerify();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
@@ -1488,5 +1490,126 @@ class BrbrPassesTests {
 			case _:
 				assert(false, "filter->groupBy expected 4-stmt EBlock");
 		}
+	}
+
+	static function testResultPropagateWhile():Void {
+		var resultTy = TEnum("std.Result", [TBool, TString]);
+		var mkPropagateCond = function(varId:Int):IrExpr {
+			var tmpVar = mkVar(varId, "__try", resultTy, false);
+			var errCheck = mkExpr(EBinOp(BOEq, mkExpr(ELocal(tmpVar), resultTy), mkExpr(EConst(ICBool(false)), TBool)), TBool);
+			var errRet = mkExpr(EReturn(mkExpr(ELocal(tmpVar), resultTy)), TVoid);
+			var okVal = mkExpr(EConst(ICBool(true)), TBool);
+			var metaIf = mkExpr(
+				EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []}, mkExpr(EIf(errCheck, errRet, okVal), TBool)),
+				TBool
+			);
+			return mkExpr(EBlock([mkExpr(EVar(tmpVar, mkExpr(EConst(ICBool(true)), resultTy)), TVoid), metaIf]), TBool);
+		};
+		var mkRun = function(isDoWhile:Bool, varId:Int):Array<IrExpr> {
+			var bodyExpr = mkExpr(EContinue, TVoid);
+			var loopStmt = mkExpr(EWhile(mkPropagateCond(varId), bodyExpr, isDoWhile), TVoid);
+			var fn:IrField = {
+				name: isDoWhile ? "loopDo" : "loopWhile",
+				meta: [],
+				isStatic: true,
+				isPublic: true,
+				isOverride: false,
+				isInline: false,
+				isFinal: false,
+				isExtern: false,
+				ty: TFn([], resultTy),
+				kind: IFKMethod({
+					args: [],
+					retTy: resultTy,
+					body: mkExpr(EBlock([loopStmt]), TVoid),
+					span: span(1),
+					resultEscape: REValueResult
+				}),
+				init: null,
+				declOrder: 0,
+				span: span(1)
+			};
+			var cls:IrClassDecl = {
+				typeId: 1,
+				fullName: "m.M",
+				pack: ["m"],
+				name: "M",
+				meta: [],
+				metaFlags: DeclMetaFlags.NONE,
+				reprRole: RRPlainClass,
+				capFlags: CapFlags.NONE,
+				classKind: CKNormal,
+				typeParams: [],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [fn],
+				declOrder: 0,
+				span: span(1)
+			};
+			var prog = mkProgramWithClass(cls);
+			var view = new IrView(prog);
+			var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]});
+			ResultPropagatePass.run(view, ctx);
+			return switch (fn.kind) {
+				case IFKMethod(f):
+					switch (f.body.kind) {
+						case EBlock(stmts): stmts;
+						case _: [];
+					}
+				case _: [];
+			};
+		};
+
+		var whileStmts = mkRun(false, 900);
+		assert(whileStmts.length == 1, "while(cond?) does not hoist propagate before loop");
+		var whileLoweredOk = switch (whileStmts[0].kind) {
+			case EWhile(cond, body, false):
+				var isTrue = switch (cond.kind) { case EConst(ICBool(true)): true; case _: false; };
+				var hasShape = switch (body.kind) {
+					case EBlock(bs) if (bs.length == 4):
+						var hasVar = switch (bs[0].kind) { case EVar(_, _): true; case _: false; };
+						var hasPropIf = switch (bs[1].kind) { case EIf(_, _, null): true; case _: false; };
+						var hasBreakIf = switch (bs[2].kind) {
+							case EIf(_, tb, null): switch (tb.kind) { case EBreak: true; case _: false; };
+							case _: false;
+						};
+						hasVar && hasPropIf && hasBreakIf;
+					case _: false;
+				};
+				isTrue && hasShape;
+			case _: false;
+		};
+		assert(whileLoweredOk, "while(cond?) lowers to while(true) { hoisted; if (!cond) break; body }");
+
+		var doStmts = mkRun(true, 901);
+		assert(doStmts.length == 2, "do..while(cond?) declares only __boring_do_first before loop");
+		var doLoweredOk = switch (doStmts[0].kind) {
+			case EVar(fv, init) if (fv.name == "__boring_do_first"):
+				var initTrue = switch (init.kind) { case EConst(ICBool(true)): true; case _: false; };
+				var loopOk = switch (doStmts[1].kind) {
+					case EWhile(cond, body, false):
+						var isTrue = switch (cond.kind) { case EConst(ICBool(true)): true; case _: false; };
+						var bodyOk = switch (body.kind) {
+							case EBlock(bs) if (bs.length == 3):
+								var checkGuarded = switch (bs[0].kind) {
+									case EIf(_, cb, null): switch (cb.kind) { case EBlock(cs): cs.length == 3; case _: false; };
+									case _: false;
+								};
+								var resetFalse = switch (bs[1].kind) {
+									case EBinOp(BOAssign, _, rv): switch (rv.kind) { case EConst(ICBool(false)): true; case _: false; };
+									case _: false;
+								};
+								checkGuarded && resetFalse;
+							case _: false;
+						};
+						isTrue && bodyOk;
+					case _: false;
+				};
+				initTrue && loopOk;
+			case _: false;
+		};
+		assert(doLoweredOk, "do..while(cond?) guards hoisted check with !__boring_do_first");
 	}
 }

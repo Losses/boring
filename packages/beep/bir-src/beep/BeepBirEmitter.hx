@@ -1513,16 +1513,62 @@ class BeepBirEmitter {
 			case TyMinus(left, _, _):
 				resolveType(left);
 			case TyLiteral(raw, _):
-				TString;
+				if (raw == "true" || raw == "false") {
+					TBool;
+				} else if (raw.length >= 2 && (raw.charAt(0) == "\"" || raw.charAt(0) == "'")) {
+					TString;
+				} else if (isNumericLiteralRaw(raw)) {
+					raw.indexOf(".") >= 0 || raw.indexOf("e") >= 0 || raw.indexOf("E") >= 0 ? TFloat(FRValue) : TInt(32);
+				} else {
+					TString;
+				}
 			case TyInout(inner, _):
 				resolveType(inner);
 			case TyCall(name, _, _):
-				TAnon(allocTypeId(), []);
-			case TyArrayLit(_, _):
+				var callSym = findSymbol(name);
+				if (callSym != null) {
+					switch (callSym.kind) {
+						case "enum": TEnum(callSym.fullName, []);
+						case "interface": TInterface(callSym.fullName, []);
+						case "typedef": TTypedef(allocTypeId(), callSym.fullName, [], TError);
+						case _: TClass(callSym.fullName, []);
+					}
+				} else {
+					TAnon(allocTypeId(), []);
+				}
+			case TyArrayLit(items, _):
 				needsArrayDecl = true;
-				TClass("Array", [TString]);
-			case TyMatch(_, _, _):
-				TAnon(allocTypeId(), []);
+				if (items.length == 0) {
+					TClass("Array", [TAnon(allocTypeId(), [])]);
+				} else {
+					var firstElem = resolveType(items[0]);
+					var allSame = true;
+					var ii = 1;
+					while (ii < items.length) {
+						if (!irTypesSame(firstElem, resolveType(items[ii]))) {
+							allSame = false;
+							break;
+						}
+						ii = ii + 1;
+					}
+					TClass("Array", [allSame ? firstElem : TAnon(allocTypeId(), [])]);
+				}
+			case TyMatch(_, arms, _):
+				if (arms.length == 0) {
+					TVoid;
+				} else {
+					var firstArm = resolveType(arms[0].body);
+					var armsSame = true;
+					var mi = 1;
+					while (mi < arms.length) {
+						if (!irTypesSame(firstArm, resolveType(arms[mi].body))) {
+							armsSame = false;
+							break;
+						}
+						mi = mi + 1;
+					}
+					armsSame ? firstArm : TAnon(allocTypeId(), []);
+				}
 			case TyIf(cond, thenTy, elseTy, _):
 				switch (cond) {
 					case EBool(true, _):
@@ -1543,6 +1589,28 @@ class BeepBirEmitter {
 			case TyUnit(_):
 				TVoid;
 		};
+	}
+
+	static function isNumericLiteralRaw(raw:String):Bool {
+		if (raw.length == 0) return false;
+		var i = 0;
+		if (raw.charAt(0) == "-") {
+			if (raw.length == 1) return false;
+			i = 1;
+		}
+		var sawDigit = false;
+		while (i < raw.length) {
+			var c = raw.charCodeAt(i);
+			if (c >= 48 && c <= 57) {
+				sawDigit = true;
+			} else if (c == 46 || c == 101 || c == 69 || c == 43 || c == 45 || c == 95) {
+				// '.', 'e', 'E', '+', '-', '_'
+			} else {
+				return false;
+			}
+			i = i + 1;
+		}
+		return sawDigit;
 	}
 
 	function irTypeArgsSame(aa:Array<IrType>, ab:Array<IrType>):Bool {

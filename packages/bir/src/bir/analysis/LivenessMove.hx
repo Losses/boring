@@ -1133,6 +1133,14 @@ class LivenessMove {
 						ci = ci - 1;
 					}
 					continue;
+				case EBinOp(BOAssign, lhs, rhs):
+					final lhsUnwrapped = stripWrap(lhs);
+					switch (lhsUnwrapped.kind) {
+						case ELocal(_):
+							stack.push({expr: rhs, inNestedControl: inNestedControl});
+							continue;
+						case _:
+					}
 				case ELocal(v):
 					if (movedBeforeSet.exists(v.id)) {
 						pushUniqueInt(result.useAfterMoveIds, uamSeen, v.id);

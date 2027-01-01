@@ -324,7 +324,9 @@ class PlaceBorrow {
 				case ECall(callee, callArgs):
 					switch (host.stripWrap(callee).kind) {
 						case EField(subj, methodName, _) if (LivenessMove.isReadOnlyRootMethod(methodName, host.symtab, subj.ty)):
-							// Known read-only method on receiver does not mutate localId.
+							// Known read-only method on receiver does not mutate localId,
+							// but still inspect receiver subexpressions for side effects.
+							walk(subj);
 						case _:
 							if (exprMentionsLocal(callee, localId)) {
 								found = true;

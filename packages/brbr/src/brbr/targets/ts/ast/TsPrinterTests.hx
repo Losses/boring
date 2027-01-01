@@ -34,7 +34,7 @@ class TsPrinterTests {
 		testExprExt(c);
 		testStmtExt(c);
 		testDeclExtAndFile(c);
-		testRound2AuditFixes(c);
+		testAuditRegressionGuards(c);
 		return c.passed;
 	}
 
@@ -631,7 +631,7 @@ class TsPrinterTests {
 		assertEq(c, TsPrinterExpr.printExpr(mapInsertExpr), "__beepOps.mapInsert(mp, k, v)", "beepOps mapInsert");
 	}
 
-	static function testRound2AuditFixes(c:TsTestCounts):Void {
+	static function testAuditRegressionGuards(c:TsTestCounts):Void {
 		var sp = CoreAst.emptySpan();
 		var numTy = TTyScalar(TSInt32);
 		var strTy = CoreAst.stringType();
@@ -674,7 +674,7 @@ class TsPrinterTests {
 		));
 
 		var fnDecl:TDecl<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = DFunc({
-			name: "round2Test",
+			name: "auditRegressionTest",
 			visibility: TVPublic,
 			typeParams: [],
 			params: [],
@@ -686,8 +686,8 @@ class TsPrinterTests {
 			span: sp
 		});
 		var file:TFile<TsDeclExt, TsStmtExt, TsExprExt, TsTyExt> = {
-			moduleName: "round2",
-			outputPath: "round2.ts",
+			moduleName: "auditRegression",
+			outputPath: "auditRegression.ts",
 			isTest: false,
 			headerComments: [],
 			imports: [],
@@ -698,18 +698,18 @@ class TsPrinterTests {
 		var printed = TsPrinterDecl.printFile(optFile);
 
 		// 1. TEInlineObjectLit shorthand must expand to `name: renamed` when renamed
-		assertContains(c, printed, "x: x__rp_blk_", "Round2 TEInlineObjectLit expands shorthand x");
-		assertEq(c, printed.indexOf("{ x,") < 0 ? "ok" : "bad", "ok", "Round2 no corrupt shorthand x");
+		assertContains(c, printed, "x: x__rp_blk_", "Audit TEInlineObjectLit expands shorthand x");
+		assertEq(c, printed.indexOf("{ x,") < 0 ? "ok" : "bad", "ok", "Audit no corrupt shorthand x");
 
 		// 2. TSConstDestruct bindings are freshened and referenced in tail
-		assertContains(c, printed, "const [a__rp_blk_", "Round2 TSConstDestruct fresh a");
-		assertContains(c, printed, "b__rp_blk_", "Round2 TSConstDestruct fresh b");
-		assertContains(c, printed, "a: a__rp_blk_", "Round2 tail uses fresh a");
-		assertContains(c, printed, "b: b__rp_blk_", "Round2 tail uses fresh b");
+		assertContains(c, printed, "const [a__rp_blk_", "Audit TSConstDestruct fresh a");
+		assertContains(c, printed, "b__rp_blk_", "Audit TSConstDestruct fresh b");
+		assertContains(c, printed, "a: a__rp_blk_", "Audit tail uses fresh a");
+		assertContains(c, printed, "b: b__rp_blk_", "Audit tail uses fresh b");
 
 		// 3. TSStringBufReturnThread LHS target is renamed to match renamed local
-		assertContains(c, printed, "sb__rp_blk_", "Round2 TSStringBufReturnThread fresh sb");
-		assertContains(c, printed, " = emit(sb__rp_blk_", "Round2 TSStringBufReturnThread call arg renamed");
-		assertEq(c, printed.indexOf("\n  sb = emit(") < 0 ? "ok" : "bad", "ok", "Round2 TSStringBufReturnThread LHS not stale sb");
+		assertContains(c, printed, "sb__rp_blk_", "Audit TSStringBufReturnThread fresh sb");
+		assertContains(c, printed, " = emit(sb__rp_blk_", "Audit TSStringBufReturnThread call arg renamed");
+		assertEq(c, printed.indexOf("\n  sb = emit(") < 0 ? "ok" : "bad", "ok", "Audit TSStringBufReturnThread LHS not stale sb");
 	}
 }
