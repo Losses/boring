@@ -858,14 +858,8 @@ class RustRcStrPass {
 				};
 			}
 			// Also handle direct `"lit".to_string()` -> `Rc::<str>::from("lit")`
-			switch (arg.kind) {
-				case ECall(TCTMethod(lit = {kind: ELit(TLString(_))}, "to_string"), []):
-					return rcFromExpr(lit, info.useArc);
-				case ELit(TLString(_)):
-					return rcFromExpr(arg, info.useArc);
-				case _:
-					return rcFromExpr(rewriteExpr(arg, true), info.useArc);
-			}
+			// and elide redundant `.clone()` / `.to_string()` before `Rc/Arc::<str>::from`.
+			return rcFromBorrowedOrOwned(arg, info.useArc);
 		} else {
 			// Option<Rc<str>> parameter
 			return switch (arg.kind) {
@@ -888,6 +882,55 @@ class RustRcStrPass {
 		}
 	}
 
+	function tryBorrowStrForRcFrom(
+		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>
+	):Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> {
+		var strRefTy:TType<RustTyExt> = TTyExt(RTRef(false, "", TTyScalar(TSString)));
+		return switch (arg.kind) {
+			case ELit(TLString(_)):
+				arg;
+			case ECall(TCTMethod(lit = {kind: ELit(TLString(_))}, "to_string"), []):
+				lit;
+			case EExt(REClone(inner)) if (isPlainStringTy(inner.ty)):
+				var rwInner = rewriteExpr(inner, false);
+				if (isPlainStringTy(rwInner.ty)) {
+					{kind: ECall(TCTMethod(rwInner, "as_str"), []), ty: strRefTy, span: arg.span};
+				} else {
+					null;
+				}
+			case ECall(TCTMethod(inner, "clone" | "to_string"), []) if (isPlainStringTy(inner.ty)):
+				var rwInner = rewriteExpr(inner, false);
+				if (isPlainStringTy(rwInner.ty)) {
+					{kind: ECall(TCTMethod(rwInner, "as_str"), []), ty: strRefTy, span: arg.span};
+				} else {
+					null;
+				}
+			case ECall(TCTMethod(inner, "to_string"), []) if (switch (inner.ty) { case TTyExt(RTRef(_, _, TTyScalar(TSString))): true; case _: false; }):
+				rewriteExpr(inner, false);
+			case ECond(cond, thenE, elseE) if (elseE != null):
+				var bt = tryBorrowStrForRcFrom(thenE);
+				var be = bt != null ? tryBorrowStrForRcFrom(elseE) : null;
+				if (bt != null && be != null) {
+					{kind: ECond(rewriteExpr(cond, false), bt, be), ty: strRefTy, span: arg.span};
+				} else {
+					null;
+				}
+			case _:
+				null;
+		};
+	}
+
+	function rcFromBorrowedOrOwned(
+		arg:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		useArc:Bool
+	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
+		var borrowed = tryBorrowStrForRcFrom(arg);
+		if (borrowed != null) {
+			return rcFromExpr(borrowed, useArc);
+		}
+		return rcFromExpr(rewriteExpr(arg, true), useArc);
+	}
+
 	function rewritePlainRcArg(
 		inner:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
 		useArc:Bool
@@ -900,14 +943,7 @@ class RustRcStrPass {
 					{kind: EExt(REClone(rewriteExpr(inner, false))), ty: rcStrTy(useArc), span: inner.span};
 			};
 		}
-		return switch (inner.kind) {
-			case ECall(TCTMethod(lit = {kind: ELit(TLString(_))}, "to_string"), []):
-				rcFromExpr(lit, useArc);
-			case ELit(TLString(_)):
-				rcFromExpr(inner, useArc);
-			case _:
-				rcFromExpr(rewriteExpr(inner, true), useArc);
-		};
+		return rcFromBorrowedOrOwned(inner, useArc);
 	}
 
 	function toOwnedStringExpr(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
