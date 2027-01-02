@@ -93,6 +93,7 @@ class RustBackendTests {
 		testMathFloatWidenExtSymmetry();
 		testTryCatchPanicNonLocalControlFlow();
 		testCloneReusedStringArgsInInitComplete();
+		testRustAuditDefectRegressions();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -5624,5 +5625,94 @@ class RustBackendTests {
 		], false);
 		var src2 = w2.finish();
 		assert(contains(src2, "consume(s.clone())"), "cloneReusedStringArgsInInit detects EExt(REFormatMacro) reuse: " + src2);
+	}
+
+	static function testRustAuditDefectRegressions():Void {
+		var strTy:TType<RustTyExt> = CoreAst.stringType();
+		var i32Ty:TType<RustTyExt> = CoreAst.int32Type();
+		// RustCloneElidePass: catch binding must not inherit outer ownedScope.
+		var catchFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "catch_shadow",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "e", label: null, ty: strTy, isOptional: false, isMutable: false, isInout: false, span: null}],
+			retType: strTy,
+			body: [
+				STryCatch(
+					[SExpr(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, null), null)],
+					"e",
+					null,
+					[SReturn(CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("e"), strTy, null))), strTy, null), null)],
+					null,
+					null
+				),
+				SReturn(CoreAst.mkExpr(EIdent("e"), strTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var catchProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.CatchShadow",
+				outputPath: "src/demo/catch_shadow.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(catchFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var elided = brbr.targets.rust.passes.RustCloneElidePass.run(catchProg);
+		var elidedOut = RustPrinterDecl.printFile(RustPrintContext.create(), elided.files[0]);
+		assert(contains(elidedOut, "e.clone()"), "RustCloneElidePass preserves clone on catch binding shadowing owned param: " + elidedOut);
+
+		// RustAutoClonePass: SAssign rhs must see target reads before rewriting value.
+		var assignFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "assign_order",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "x", label: null, ty: strTy, isOptional: false, isMutable: false, isInout: false, span: null}],
+			retType: CoreAst.unitType(),
+			body: [
+				SAssign(
+					CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("arr"), TTyArray(strTy, false), null), CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("x"), strTy, null), "len"), []), i32Ty, null)), strTy, null),
+					null,
+					CoreAst.mkExpr(EIdent("x"), strTy, null),
+					null
+				)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var assignProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.AssignOrder",
+				outputPath: "src/demo/assign_order.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(assignFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var autoCloned = brbr.targets.rust.passes.RustAutoClonePass.run(assignProg);
+		var autoOut = RustPrinterDecl.printFile(RustPrintContext.create(), autoCloned.files[0]);
+		assert(contains(autoOut, "x.clone()"), "RustAutoClonePass clones SAssign rhs when target reads it: " + autoOut);
 	}
 }

@@ -814,6 +814,12 @@ class ResultPropagatePass {
 			case ECast(inner, targetTy, castKind):
 				var i2 = hoistPropagateFromExpr(inner, hoisted, fnRetTy, allocId, bump);
 				mkExpr(ECast(i2, targetTy, castKind), expr.ty, expr.span);
+			case EEnumIndex(operand):
+				var o2 = hoistPropagateFromExpr(operand, hoisted, fnRetTy, allocId, bump);
+				mkExpr(EEnumIndex(o2), expr.ty, expr.span);
+			case EEnumParameter(inner, en, ct, pi):
+				var i2 = hoistPropagateFromExpr(inner, hoisted, fnRetTy, allocId, bump);
+				mkExpr(EEnumParameter(i2, en, ct, pi), expr.ty, expr.span);
 			case EThrow(v):
 				var v2 = hoistPropagateFromExpr(v, hoisted, fnRetTy, allocId, bump);
 				mkExpr(EThrow(v2), expr.ty, expr.span);

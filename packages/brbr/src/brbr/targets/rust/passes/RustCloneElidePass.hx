@@ -491,7 +491,9 @@ class RustCloneElidePass {
 					newFinally = fRes.stmts;
 					finLive = fRes.live;
 				}
-				var catchRes = transformStmts(catchBody, finLive, ownedScope, effectiveRetOwned);
+				var catchOwned = setRemove(ownedScope, errName);
+				var catchRetOwned = setRemove(effectiveRetOwned, errName);
+				var catchRes = transformStmts(catchBody, finLive, catchOwned, catchRetOwned);
 				var tryRes = transformStmts(tryBody, setUnion(finLive, catchRes.live), ownedScope, effectiveRetOwned);
 				{
 					stmt: STryCatch(tryRes.stmts, errName, catchType, catchRes.stmts, newFinally, span),
@@ -559,14 +561,14 @@ class RustCloneElidePass {
 				var res = transformExpr(value, [], ownedScope);
 				{stmt: SExt(RSThrowPanic(res.expr)), live: res.live};
 			case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
-				var catchRes = transformStmts(catchBody, liveAfter, ownedScope);
+				var catchRes = transformStmts(catchBody, liveAfter, setRemove(ownedScope, errName));
 				var tryRes = transformStmts(tryBody, setUnion(liveAfter, catchRes.live), ownedScope);
 				{stmt: SExt(RSTryCatchPanic(tryRes.stmts, errName, catchType, catchRes.stmts)), live: tryRes.live};
 			case RSTryCatchMultiPanic(tryBody, catches):
 				var unionLive = liveAfter;
 				var outCatches = [];
 				for (c in catches) {
-					var cRes = transformStmts(c.body, liveAfter, ownedScope);
+					var cRes = transformStmts(c.body, liveAfter, setRemove(ownedScope, c.errName));
 					unionLive = setUnion(unionLive, cRes.live);
 					outCatches.push({errName: c.errName, catchType: c.catchType, body: cRes.stmts});
 				}

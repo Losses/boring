@@ -155,9 +155,19 @@ class TailReturnNormPass {
 				}
 				{expr: changed > 0 ? mkExpr(expr, EReturn(newVal)) : expr, count: changed};
 			case EFunction(fn):
+				var total = 0;
+				var ai = 0;
+				while (ai < fn.args.length) {
+					if (fn.args[ai].defaultExpr != null) {
+						var dr = normNested(fn.args[ai].defaultExpr, iife);
+						fn.args[ai].defaultExpr = dr.expr;
+						total = total + dr.count;
+					}
+					ai = ai + 1;
+				}
 				if (fn.body != null) {
 					var r = normNested(fn.body, iife);
-					var total = r.count;
+					total = total + r.count;
 					var newBody = r.expr;
 					if (!isVoidTy(fn.retTy)) {
 						var wr = wrapTailExpr(newBody);
@@ -165,10 +175,8 @@ class TailReturnNormPass {
 						total = total + wr.count;
 					}
 					fn.body = newBody;
-					{expr: expr, count: total};
-				} else {
-					{expr: expr, count: 0};
 				}
+				{expr: expr, count: total};
 			case ESwitch(subj, cases, def, isExh):
 				var sr = normNested(subj, iife);
 				var changed = sr.count;

@@ -404,5 +404,50 @@ class KotlinPrinterTests {
 		if (runRetOut.indexOf("return@run") >= 0) {
 			throw "unexpected return@run in: " + runRetOut;
 		}
+
+		// Shadowed switch pattern binding must not be renamed in arm guard or body.
+		var sp = CoreAst.emptySpan();
+		var i32 = CoreAst.int32Type();
+		var shadowSwitchFn:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "sample.ShadowSwitch",
+			outputPath: "sample/ShadowSwitch.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "shadowed",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "v", label: null, ty: i32, isOptional: false, isMutable: false, isInout: false, span: sp}],
+					retType: i32,
+					body: [
+						SLocal("x", i32, TMFinal, ex(ELit(TLInt("1", 32, true))), sp),
+						SLocal("x", i32, TMFinal, ex(ELit(TLInt("2", 32, true))), sp),
+						SSwitch(
+							ex(EIdent("v")),
+							[
+								{
+									pattern: PBind("x", false),
+									guard: ex(EBinary(TBGt, ex(EIdent("x")), ex(ELit(TLInt("0", 32, true))))),
+									body: [SReturn(ex(EIdent("x")), sp)]
+								}
+							],
+							[SReturn(ex(EIdent("x")), sp)],
+							sp
+						)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: sp
+				})
+			]
+		};
+		var shadowOut = KotlinPrinterDecl.printFile(shadowSwitchFn);
+		assertContains(c, "kotlin-switch-shadow-arm-guard", shadowOut, "x > 0");
+		assertContains(c, "kotlin-switch-shadow-arm-body", shadowOut, "return x");
+		assertContains(c, "kotlin-switch-shadow-default", shadowOut, "return x_1");
 	}
 }

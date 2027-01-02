@@ -802,7 +802,28 @@ class RustPrinterExpr {
 								? smName + ".with(|__s| __s.borrow().len()) as i32"
 								: "crate::boring_rt::lock_guard(&" + smName + ").len() as i32";
 						case _:
-							"(" + printExpr(ctx, effRecv, PSReceiver, POPostfix, null) + ".len() as i32)";
+							var effLenMatch = unwrapSameTypeCast(effRecv);
+							var lenBorrowed = switch (effLenMatch.kind) {
+								case EExt(REMatchArm(subj, arms)):
+									var optInfo = extractBorrowableOptionUnwrapSubj(ctx, subj);
+									if (optInfo != null && isOptionUnwrapMatch(arms)) {
+										var savedLV = ctx.inLValue;
+										ctx.inLValue = true;
+										var subjStr = optInfo.useAsRef
+											? printExpr(ctx, optInfo.expr, PSReceiver, POPostfix, null) + ".as_ref()"
+											: "&" + printExpr(ctx, optInfo.expr, PSOperand, POUnary, null);
+										ctx.inLValue = savedLV;
+										var armParts:Array<String> = [];
+										for (arm in arms) {
+											armParts.push(printPattern(ctx, arm.pat) + " => " + printRootExpr(ctx, unwrapSameTypeCast(arm.value)));
+										}
+										"(match " + subjStr + " { " + armParts.join(", ") + " }).len() as i32";
+									} else null;
+								case _: null;
+							};
+							lenBorrowed != null
+								? lenBorrowed
+								: "(" + printExpr(ctx, effRecv, PSReceiver, POPostfix, null) + ".len() as i32)";
 					}
 				} else {
 					var effRecvMatch = unwrapSameTypeCast(effRecv);
@@ -889,8 +910,31 @@ class RustPrinterExpr {
 						case _:
 					}
 				}
-				ctx.inLValue = prevLV || isDirectPlaceExpr(effRecv);
-				var recvStr = printExpr(ctx, effRecv, PSReceiver, POPostfix, null);
+				var effRecvMatch = unwrapSameTypeCast(effRecv);
+				var borrowedIdxRecv = switch (effRecvMatch.kind) {
+					case EExt(REMatchArm(subj, arms)):
+						var optInfo = extractBorrowableOptionUnwrapSubj(ctx, subj);
+						if (optInfo != null && isOptionUnwrapMatch(arms)) {
+							var savedLV = ctx.inLValue;
+							ctx.inLValue = true;
+							var subjStr = optInfo.useAsRef
+								? printExpr(ctx, optInfo.expr, PSReceiver, POPostfix, null) + ".as_ref()"
+								: "&" + printExpr(ctx, optInfo.expr, PSOperand, POUnary, null);
+							ctx.inLValue = savedLV;
+							var armParts:Array<String> = [];
+							for (arm in arms) {
+								armParts.push(printPattern(ctx, arm.pat) + " => " + printRootExpr(ctx, unwrapSameTypeCast(arm.value)));
+							}
+							"(match " + subjStr + " { " + armParts.join(", ") + " })";
+						} else null;
+					case _: null;
+				};
+				var recvStr = if (borrowedIdxRecv != null) {
+					borrowedIdxRecv;
+				} else {
+					ctx.inLValue = prevLV || isDirectPlaceExpr(effRecv);
+					printExpr(ctx, effRecv, PSReceiver, POPostfix, null);
+				};
 				ctx.inLValue = false;
 				var idxStr = printRootExpr(ctx, index);
 				var idxBase = recvStr + "[" + idxStr + "]";
@@ -1028,7 +1072,26 @@ class RustPrinterExpr {
 								var viewName = segs[2] == "str_substring" ? "str_substring_view" : "str_char_at_view";
 								printExprExt(ctx, REPathCall(["crate", "boring_rt", viewName], innerArgs), effRecv.ty);
 							case _:
-								printExpr(ctx, effRecv, PSReceiver, POPostfix, null);
+								var effCallMatch = isReadOnlyPlaceMethod ? unwrapSameTypeCast(effRecv) : null;
+								var borrowedCallRecv = if (effCallMatch != null) switch (effCallMatch.kind) {
+									case EExt(REMatchArm(subj, arms)):
+										var optInfo = extractBorrowableOptionUnwrapSubj(ctx, subj);
+										if (optInfo != null && isOptionUnwrapMatch(arms)) {
+											var savedLV = ctx.inLValue;
+											ctx.inLValue = true;
+											var subjStr = optInfo.useAsRef
+												? printExpr(ctx, optInfo.expr, PSReceiver, POPostfix, null) + ".as_ref()"
+												: "&" + printExpr(ctx, optInfo.expr, PSOperand, POUnary, null);
+											ctx.inLValue = savedLV;
+											var armParts:Array<String> = [];
+											for (arm in arms) {
+												armParts.push(printPattern(ctx, arm.pat) + " => " + printRootExpr(ctx, unwrapSameTypeCast(arm.value)));
+											}
+											"(match " + subjStr + " { " + armParts.join(", ") + " })";
+										} else null;
+									case _: null;
+								} else null;
+								borrowedCallRecv != null ? borrowedCallRecv : printExpr(ctx, effRecv, PSReceiver, POPostfix, null);
 						};
 						ctx.inLValue = prevLV;
 						if (wrapCheckedOpt) {
@@ -2013,10 +2076,22 @@ class RustPrinterExpr {
 			case EUnary(op, operand):
 				printUnOp(op) + printExpr(ctx, operand, PSOperand, POUnary, op);
 			case EBinary(TBBitOr, {kind: EBinary(aop, al, ar)}, {kind: ELit(TLInt("0", _))}) if (aop == TBAdd || aop == TBSub || aop == TBMul):
-				var wMethod = aop == TBAdd ? "wrapping_add" : (aop == TBSub ? "wrapping_sub" : "wrapping_mul");
-				var wl = printRootExpr(ctx, al);
-				var wr = printRootExpr(ctx, ar);
-				"(" + wl + " as i32)." + wMethod + "(" + wr + " as i32)";
+				var isIntOpTy = function(t:Null<TType<RustTyExt>>):Bool {
+					if (t == null) return false;
+					return switch (t) {
+						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+						case _: false;
+					};
+				};
+				if (isIntOpTy(al.ty) && isIntOpTy(ar.ty)) {
+					var wMethod = aop == TBAdd ? "wrapping_add" : (aop == TBSub ? "wrapping_sub" : "wrapping_mul");
+					var wl = printRootExpr(ctx, al);
+					var wr = printRootExpr(ctx, ar);
+					"(" + wl + " as i32)." + wMethod + "(" + wr + " as i32)";
+				} else {
+					var lhs = printExpr(ctx, CoreAst.mkExpr(EBinary(aop, al, ar), expr.ty, expr.span), PSLeft, PrecedenceTable.binOpToPrecOp(TBBitOr), null);
+					lhs + " | 0";
+				}
 			case EBinary(op, left, right):
 				var binPrecOp = PrecedenceTable.binOpToPrecOp(op);
 				var isEqOp = op == TBEq || op == TBNotEq;
@@ -5084,9 +5159,9 @@ class RustPrinterExpr {
 					}
 				case PEnum("Option" | "", "None", []) | PWildcard:
 					switch (arm.value.kind) {
-						case EExt(REPathCall(segs, _)) if (segs.length == 1 && segs[0] == "unreachable!"):
+						case EExt(REPathCall(segs, _)) if (segs.length == 1 && (segs[0] == "unreachable!" || segs[0] == "panic!")):
 							sawNone = true;
-						case ECall(TCTFreeFunc(name, _), _) if (name == "unreachable!"):
+						case ECall(TCTFreeFunc(name, _), _) if (name == "unreachable!" || name == "panic!"):
 							sawNone = true;
 						case _: return false;
 					}

@@ -506,7 +506,13 @@ class SwiftPrinterTests {
 		SwiftPrinterStmt.printStmt(wOpt, SAssign(optTarget, TBAdd, optRhs, sp));
 		var optOut = wOpt.finish();
 		assertContains(c, "swift-nullable-rhs-unwrap", optOut, "(v) ?? 0");
-		assertContains(c, "swift-nullable-recv-cache", optOut, "let __recv_");
+		assertContains(c, "swift-nullable-recv-cache", optOut, "var __recv_");
+
+		var ushrRecvCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getIntArr", null), []), TTyArray(i32Ty, false), sp);
+		var ushrTarget = CoreAst.mkExpr(EIndex(ushrRecvCall, idxZero), i32Ty, sp);
+		var wUShr = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wUShr, SAssign(ushrTarget, TBUShr, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32Ty, sp), sp));
+		assertContains(c, "swift-ushr-recv-var", wUShr.finish(), "var __recv_");
 
 		var colorFile:TFile<SwiftDeclExt, SwiftStmtExt, SwiftExprExt, SwiftTyExt> = {
 			moduleName: "Color",

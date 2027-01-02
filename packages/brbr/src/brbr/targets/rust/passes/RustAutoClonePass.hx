@@ -12,6 +12,7 @@ class RustAutoClonePass {
 	var curLoopLocal:Map<String, Bool> = new Map();
 	var outerBlockLive:Null<Map<String, Bool>> = null;
 	var closureDepth:Int = 0;
+	var tryDepth:Int = 0;
 	var fnDeclCounts:Map<String, Int> = new Map();
 	var fnParamNames:Map<String, Bool> = new Map();
 	var mutRefParams:Map<String, Bool> = new Map();
@@ -948,8 +949,8 @@ class RustAutoClonePass {
 				var rInit = init == null ? null : rewriteExpr(init, nonCopy, live, true, inLoop);
 				SLocal(n, ty, m, rInit, sp);
 			case SAssign(t, op, v, sp):
-				var rv = rewriteExpr(v, nonCopy, live, true, inLoop);
 				markReads(t, live);
+				var rv = rewriteExpr(v, nonCopy, live, true, inLoop);
 				SAssign(t, op, rv, sp);
 			case SExpr(e, sp):
 				SExpr(rewriteExpr(e, nonCopy, live, false, inLoop), sp);
@@ -961,7 +962,7 @@ class RustAutoClonePass {
 				}
 				SReturn(v == null ? null : rewriteExpr(v, nonCopy, live, true, canMoveOnReturn ? false : inLoop), sp);
 			case SThrow(v, sp):
-				var canMoveOnThrow = (closureDepth == 0);
+				var canMoveOnThrow = (closureDepth == 0 && tryDepth == 0);
 				if (canMoveOnThrow) {
 					var thrKeys = [for (k in live.keys()) k];
 					for (k in thrKeys) live.remove(k);
@@ -1036,9 +1037,10 @@ class RustAutoClonePass {
 						}
 					}
 					var rb = rewriteStmts(cs.body, armNonCopy, lc, inLoop);
+					var rGuard = cs.guard == null ? null : rewriteExpr(cs.guard, armNonCopy, lc, false, inLoop);
 					for (b in binds) lc.remove(b);
 					unionInto(merged, lc);
-					rc.push({pattern: cs.pattern, guard: cs.guard, body: rb});
+					rc.push({pattern: cs.pattern, guard: rGuard, body: rb});
 				}
 				var rDef:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
 				if (def != null) {
@@ -1098,8 +1100,8 @@ class RustAutoClonePass {
 				unionInto(live, innerLive);
 				SExt(RSRecFn(rn, rp, rRet, rBody));
 			case SExt(RSMutAssign(t, v)):
-				var rV = rewriteExpr(v, nonCopy, live, true, inLoop);
 				markReads(t, live);
+				var rV = rewriteExpr(v, nonCopy, live, true, inLoop);
 				SExt(RSMutAssign(t, rV));
 			case SExt(RSExprTail(e)):
 				SExt(RSExprTail(rewriteExpr(e, nonCopy, live, true, inLoop)));
@@ -1112,7 +1114,9 @@ class RustAutoClonePass {
 				var rCb = rewriteStmts(cb, nonCopy, lc, inLoop);
 				var lt = cloneMap(live);
 				unionInto(lt, lc);
+				tryDepth++;
 				var rTb = rewriteStmts(tb, nonCopy, lt, inLoop);
+				tryDepth--;
 				unionInto(live, lt);
 				STryCatch(rTb, cn, ct, rCb, rFb, sp);
 			case SExt(RSTryCatchPanic(tb, cn, ct, cb)):
@@ -1121,7 +1125,9 @@ class RustAutoClonePass {
 				var rCb = rewriteStmts(cb, nonCopy, lc, inLoop);
 				var lt = cloneMap(live);
 				unionInto(lt, lc);
+				tryDepth++;
 				var rTb = rewriteStmts(tb, nonCopy, lt, inLoop);
+				tryDepth--;
 				unionInto(live, lt);
 				SExt(RSTryCatchPanic(rTb, cn, ct, rCb));
 			case SExt(RSTryCatchMultiPanic(tb, catches)):
@@ -1134,7 +1140,9 @@ class RustAutoClonePass {
 					unionInto(merged, lc);
 					rCatches.push({errName: c.errName, catchType: c.catchType, body: rBody});
 				}
+				tryDepth++;
 				var rTb = rewriteStmts(tb, nonCopy, cloneMap(merged), inLoop);
+				tryDepth--;
 				unionInto(live, merged);
 				SExt(RSTryCatchMultiPanic(rTb, rCatches));
 			case other:

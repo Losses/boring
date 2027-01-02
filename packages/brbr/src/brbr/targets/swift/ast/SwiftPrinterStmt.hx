@@ -316,7 +316,7 @@ class SwiftPrinterStmt {
 								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
 							} else {
 								var recvTmp = freshTmp("__recv");
-								w.writeln("let " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
+								w.writeln("var " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
 								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 								w.writeln("let " + rhsTmp + " = " + valueText);
 								w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
@@ -379,7 +379,7 @@ class SwiftPrinterStmt {
 										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
 									} else {
 										var recvTmp = freshTmp("__recv");
-										w.writeln("let " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
+										w.writeln("var " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
 										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
 										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");

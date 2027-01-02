@@ -131,6 +131,10 @@ class TsPrinterStmt {
 							case EIndex(r, ix): {recv: r, idx: ix};
 							case _: null;
 						};
+						var fieldPair:Null<{recv:TExpr<TsStmtExt, TsExprExt, TsTyExt>, field:String}> = switch (bareTarget.kind) {
+							case EField(r, f): {recv: r, field: f};
+							case _: null;
+						};
 						var rhsHasEffects = exprMayHaveSideEffects(value);
 						var needsRecvTmp = idxPair != null && switch (idxPair.recv.kind) {
 							case EIdent(_): rhsHasEffects;
@@ -138,6 +142,11 @@ class TsPrinterStmt {
 							case _: true;
 						};
 						var needsIdxTmp = idxPair != null && switch (idxPair.idx.kind) {
+							case EIdent(_): rhsHasEffects;
+							case ELit(_): false;
+							case _: true;
+						};
+						var needsFieldRecvTmp = fieldPair != null && switch (fieldPair.recv.kind) {
 							case EIdent(_): rhsHasEffects;
 							case ELit(_): false;
 							case _: true;
@@ -156,6 +165,21 @@ class TsPrinterStmt {
 								effIdx = CoreAst.mkExpr(EIdent("_cidx_k"), idxPair.idx.ty, sp);
 							}
 							var cachedBare = CoreAst.mkExpr(EIndex(effRecv, effIdx), bareTarget.ty, sp);
+							var readLhs = CoreAst.mkExpr(EExt(TENonNullAssert(cachedBare)), target.ty, sp);
+							var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
+							writer.writeln(
+								TsPrinterExpr.printExpr(cachedBare, writer)
+								+ " = "
+								+ TsPrinterExpr.printExpr(expandedRhs, writer) + ";"
+							);
+							writer.dedent();
+							writer.writeln("}");
+						} else if (fieldPair != null && needsFieldRecvTmp) {
+							writer.writeln("{");
+							writer.indent();
+							writer.writeln("const _cfield_r = " + TsPrinterExpr.printExpr(fieldPair.recv, writer) + ";");
+							var effRecv = CoreAst.mkExpr(EIdent("_cfield_r"), fieldPair.recv.ty, sp);
+							var cachedBare = CoreAst.mkExpr(EField(effRecv, fieldPair.field), bareTarget.ty, sp);
 							var readLhs = CoreAst.mkExpr(EExt(TENonNullAssert(cachedBare)), target.ty, sp);
 							var expandedRhs = CoreAst.mkExpr(EBinary(op, readLhs, value), value.ty, sp);
 							writer.writeln(
@@ -444,12 +468,12 @@ class TsPrinterStmt {
 		return switch (expr.kind) {
 			case EExt(TENonNullAssert(inner)):
 				switch (inner.kind) {
-					case EIndex(_, _): inner;
+					case EIndex(_, _) | EField(_, _): inner;
 					case _: expr;
 				}
 			case EExt(TENullishCoalesce(inner, {kind: ELit(TLNull)})):
 				switch (inner.kind) {
-					case EIndex(_, _): inner;
+					case EIndex(_, _) | EField(_, _): inner;
 					case _: expr;
 				}
 			case _: expr;

@@ -227,6 +227,13 @@ class TopLevelQualPass {
 							useMode: node.useMode
 						};
 					case EFunction(fn):
+						var ai = 0;
+						while (ai < fn.args.length) {
+							if (fn.args[ai].defaultExpr != null) {
+								fn.args[ai].defaultExpr = rewrite(fn.args[ai].defaultExpr);
+							}
+							ai = ai + 1;
+						}
 						for (a in fn.args) pushName(a.name);
 						var b2 = fn.body != null ? rewrite(fn.body) : null;
 						for (a in fn.args) popName(a.name);

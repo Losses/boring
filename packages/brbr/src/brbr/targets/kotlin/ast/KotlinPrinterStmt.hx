@@ -182,6 +182,40 @@ class KotlinPrinterStmt {
 		return k == e.kind ? e : CoreAst.mkExpr(k, e.ty, e.span);
 	}
 
+	static function patternBindsName(pat:TPattern<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, name:String):Bool {
+		return switch (pat) {
+			case PBind(n, _): n == name;
+			case PWildcard | PLit(_): false;
+			case PEnum(_, _, args):
+				var found = false;
+				for (arg in args) {
+					if (patternBindsName(arg, name)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case PRecord(fields):
+				var found = false;
+				for (f in fields) {
+					if (patternBindsName(f.pattern, name)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case POr(pats):
+				var found = false;
+				for (p in pats) {
+					if (patternBindsName(p, name)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+		};
+	}
+
 	static function renameIdentInStmt(st:TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, fromName:String, toName:String):TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		return switch (st) {
 			case SLocal(n, ty, m, init, sp):
@@ -218,8 +252,12 @@ class KotlinPrinterStmt {
 				var newSub = renameIdentInExpr(subject, fromName, toName);
 				var newArms:Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 				for (arm in arms) {
-					var newGuard = arm.guard != null ? renameIdentInExpr(arm.guard, fromName, toName) : null;
-					newArms.push({pattern: arm.pattern, guard: newGuard, body: renameIdentInStmts(arm.body, fromName, toName)});
+					if (patternBindsName(arm.pattern, fromName)) {
+						newArms.push(arm);
+					} else {
+						var newGuard = arm.guard != null ? renameIdentInExpr(arm.guard, fromName, toName) : null;
+						newArms.push({pattern: arm.pattern, guard: newGuard, body: renameIdentInStmts(arm.body, fromName, toName)});
+					}
 				}
 				SSwitch(newSub, newArms, defaultArm != null ? renameIdentInStmts(defaultArm, fromName, toName) : null, sp);
 			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, sp):

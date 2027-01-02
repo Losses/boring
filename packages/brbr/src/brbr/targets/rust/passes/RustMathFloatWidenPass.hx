@@ -243,7 +243,7 @@ class RustMathFloatWidenPass {
 	):Bool {
 		return switch (e.kind) {
 			case ECast(inner, targetTy, TCNumeric):
-				isI32Ty(targetTy) && switch (inner.kind) {
+				isI32Ty(targetTy) && isFloatTy(inner.ty) && switch (inner.kind) {
 					case ECall(TCTMethod(_, "floor" | "ceil" | "round"), []): true;
 					case _: false;
 				};
@@ -260,7 +260,7 @@ class RustMathFloatWidenPass {
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		return switch (e.kind) {
 			case ECast(inner, targetTy, TCNumeric):
-				if (isI32Ty(targetTy)) {
+				if (isI32Ty(targetTy) && isFloatTy(inner.ty)) {
 					CoreAst.mkExpr(inner.kind, F64_TY, e.span);
 				} else {
 					e;
@@ -442,6 +442,9 @@ class RustMathFloatWidenPass {
 				case SSwitch(subj, arms, def, _):
 					if (hasDisqualifyingUseInExpr(subj, name)) return true;
 					for (a in arms) {
+						var binds:Array<String> = [];
+						RustPatternUtil.collectPatternBindings(a.pattern, binds);
+						if (binds.indexOf(name) >= 0) continue;
 						if (a.guard != null && hasDisqualifyingUseInExpr(a.guard, name)) return true;
 						if (hasDisqualifyingUseInList(a.body, name)) return true;
 					}
@@ -612,6 +615,9 @@ class RustMathFloatWidenPass {
 				case SSwitch(subj, arms, def, _):
 					if (hasFloatCastUseInExpr(subj, name)) return true;
 					for (a in arms) {
+						var binds:Array<String> = [];
+						RustPatternUtil.collectPatternBindings(a.pattern, binds);
+						if (binds.indexOf(name) >= 0) continue;
 						if (a.guard != null && hasFloatCastUseInExpr(a.guard, name)) return true;
 						if (hasFloatCastUseInList(a.body, name)) return true;
 					}
@@ -789,11 +795,17 @@ class RustMathFloatWidenPass {
 				case SSwitch(subj, arms, def, span):
 					var na:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [];
 					for (a in arms) {
-						na.push({
-							pattern: a.pattern,
-							guard: a.guard != null ? widenVarInExpr(a.guard, name) : null,
-							body: widenVarInList(a.body, name)
-						});
+						var binds:Array<String> = [];
+						RustPatternUtil.collectPatternBindings(a.pattern, binds);
+						if (binds.indexOf(name) >= 0) {
+							na.push(a);
+						} else {
+							na.push({
+								pattern: a.pattern,
+								guard: a.guard != null ? widenVarInExpr(a.guard, name) : null,
+								body: widenVarInList(a.body, name)
+							});
+						}
 					}
 					out.push(SSwitch(widenVarInExpr(subj, name), na, def != null ? widenVarInList(def, name) : null, span));
 				case SReturn(v, span):

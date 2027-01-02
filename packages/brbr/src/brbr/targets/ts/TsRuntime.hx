@@ -2107,6 +2107,27 @@ export class Test {
       }
       return true;
     }
+    if (a instanceof Date || b instanceof Date) {
+      if (!(a instanceof Date && b instanceof Date)) return false;
+      return Object.is(a.getTime(), b.getTime());
+    }
+    if (a instanceof Map || b instanceof Map) {
+      if (!(a instanceof Map && b instanceof Map)) return false;
+      if (a.size !== b.size) return false;
+      for (const [k, v] of a.entries()) {
+        if (!b.has(k)) return false;
+        if (!Test.deepEquals(v, b.get(k))) return false;
+      }
+      return true;
+    }
+    if (a instanceof Set || b instanceof Set) {
+      if (!(a instanceof Set && b instanceof Set)) return false;
+      if (a.size !== b.size) return false;
+      for (const v of a.values()) {
+        if (!b.has(v)) return false;
+      }
+      return true;
+    }
     if (typeof a === "object" && typeof b === "object") {
       const oa = a as Record<string, unknown>;
       const ob = b as Record<string, unknown>;

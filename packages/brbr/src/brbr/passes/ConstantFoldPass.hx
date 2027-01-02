@@ -98,10 +98,8 @@ class ConstantFoldPass {
 		if (magnitude > f64Max) {
 			return negative ? FRNegInfinity : FRPosInfinity;
 		}
-		var f64HalfMinSubnormal = 0.5 * f64MinSubnormal;
-		if (magnitude <= f64HalfMinSubnormal) {
-			return FRZero(negative);
-		}
+		// In IEEE-754 binary64, 0.5 * f64MinSubnormal underflows to 0.0, and
+		// magnitude == 0 is already handled above.
 		if (magnitude <= f64MinSubnormal) {
 			return FRLeastNonzero(negative);
 		}

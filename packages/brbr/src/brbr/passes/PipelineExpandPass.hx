@@ -783,7 +783,7 @@ class PipelineExpandPass {
 						ci = ci + 1;
 					}
 					if (def != null) walk(def);
-				case EMeta(_, inner) | ECast(inner, _):
+				case EMeta(_, inner) | ECast(inner, _, _):
 					walk(inner);
 				case _:
 			}

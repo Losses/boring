@@ -156,6 +156,10 @@ class RustInlineRefCellPass {
 				for (m in methods) if (m.body != null) scanStmts(m.body, tn);
 			case DExt(RDConstDecl(_, _, val, _)) | DExt(RDStaticLazyLock(_, _, val, _, _)):
 				scanExpr(val, "", false);
+			case DTestSuite(_, helpers, staticHelpers, cases, _):
+				for (h in helpers) if (h.body != null) scanStmts(h.body, "");
+				for (sh in staticHelpers) if (sh.body != null) scanStmts(sh.body, "");
+				for (tc in cases) scanStmts(tc.body, "");
 			case DExt(RDAttr(_, inner)):
 				scanDecl(inner);
 			case _:
@@ -400,6 +404,24 @@ class RustInlineRefCellPass {
 				DExt(RDImplBlock(tn, tps, [for (m in methods) rewriteFunc(m, active)], consts));
 			case DExt(RDTraitImpl(tr, tn, tps, methods)):
 				DExt(RDTraitImpl(tr, tn, tps, [for (m in methods) rewriteFunc(m, active)]));
+			case DExt(RDConstDecl(name, ty, val, vis)):
+				DExt(RDConstDecl(name, ty, rewriteExpr(val, active), vis));
+			case DExt(RDStaticLazyLock(name, ty, val, mode, ht)):
+				DExt(RDStaticLazyLock(name, ty, rewriteExpr(val, active), mode, ht));
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				DTestSuite(
+					name,
+					[for (h in helpers) rewriteFunc(h, active)],
+					[for (sh in staticHelpers) rewriteFunc(sh, active)],
+					[for (tc in cases) {
+						suiteName: tc.suiteName,
+						name: tc.name,
+						returnsResult: tc.returnsResult,
+						body: [for (s in tc.body) rewriteStmt(s, active)],
+						span: tc.span
+					}],
+					span
+				);
 			case DExt(RDAttr(attr, inner)):
 				DExt(RDAttr(attr, rewriteDecl(inner, active)));
 			case _: decl;

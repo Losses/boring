@@ -386,5 +386,31 @@ class RustPrinterTests {
 		var trickyCall = CoreAst.mkExpr(ECall(TCTClosure(trickyCallee), [CoreAst.mkExpr(EIdent("(*cb)"), CoreAst.int32Type(), CoreAst.emptySpan())]), CoreAst.int32Type(), CoreAst.emptySpan());
 		var trickyOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), trickyCall);
 		has(c, trickyOut, "__arg_hoist_0", "special-char callee hoists self-referential arg without EReg error");
+
+		// Regression: (a + b) | 0 only rewrites to wrapping_add when both operands are integer types.
+		var i32Ty = CoreAst.int32Type();
+		var f64Ty = CoreAst.floatType(64, bir.FloatRole.FRValue);
+		var zeroInt = CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, CoreAst.emptySpan());
+		var intWrap = CoreAst.mkExpr(EBinary(TBBitOr, CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("a"), i32Ty, CoreAst.emptySpan()), CoreAst.mkExpr(EIdent("b"), i32Ty, CoreAst.emptySpan())), i32Ty, CoreAst.emptySpan()), zeroInt), i32Ty, CoreAst.emptySpan());
+		var intWrapOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), intWrap);
+		has(c, intWrapOut, "wrapping_add", "int (a + b) | 0 emits wrapping_add");
+		var fltWrap = CoreAst.mkExpr(EBinary(TBBitOr, CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("a"), f64Ty, CoreAst.emptySpan()), CoreAst.mkExpr(EIdent("b"), f64Ty, CoreAst.emptySpan())), f64Ty, CoreAst.emptySpan()), zeroInt), i32Ty, CoreAst.emptySpan());
+		var fltWrapOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), fltWrap);
+		if (fltWrapOut.indexOf("wrapping_add") >= 0) throw "expected float (a + b) | 0 not to emit wrapping_add, got: " + fltWrapOut;
+
+		// Regression: Option<Vec<T>> unwrap match inside .len() and indexing borrows &_g1 without cloning.
+		var vecTy = TTyArray(i32Ty, false);
+		var optVecTy = TTyNullable(vecTy);
+		var g1Ref = CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("_g1"), optVecTy, CoreAst.emptySpan()))), optVecTy, CoreAst.emptySpan());
+		var unwrapMatchLen = CoreAst.mkExpr(EExt(REMatchArm(g1Ref, [
+			{pat: PEnum("Option", "Some", [PBind("v", false)]), guard: null, value: CoreAst.mkExpr(EIdent("v"), vecTy, CoreAst.emptySpan())},
+			{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), vecTy, CoreAst.emptySpan())}
+		])), vecTy, CoreAst.emptySpan());
+		var lenCall = CoreAst.mkExpr(ECall(TCTMethod(unwrapMatchLen, "len"), []), i32Ty, CoreAst.emptySpan());
+		var lenOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), lenCall);
+		has(c, lenOut, "match &_g1", "Option unwrap match in .len() borrows &_g1");
+		var idxExpr = CoreAst.mkExpr(EIndex(unwrapMatchLen, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, CoreAst.emptySpan())), i32Ty, CoreAst.emptySpan());
+		var idxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), idxExpr);
+		has(c, idxOut, "match &_g1", "Option unwrap match in EIndex borrows &_g1");
 	}
 }

@@ -1102,15 +1102,16 @@ class PackageArtifacts {
 	}
 
 	static function tarOctal(num:Int, len:Int):String {
-		var octal = 0;
-		var scale = 1;
+		if (num == 0) {
+			return StringTools.lpad("0", "0", len);
+		}
+		var out = "";
 		var rest = num;
 		while (rest != 0) {
-			octal += scale * (rest & 7);
-			rest >>= 3;
-			scale *= 10;
+			out = Std.string(rest & 7) + out;
+			rest = rest >>> 3;
 		}
-		return StringTools.lpad(Std.string(octal), "0", len);
+		return StringTools.lpad(out, "0", len);
 	}
 
 	static function gzipBytes(input:haxe.io.Bytes):BirResult<haxe.io.Bytes, String> {

@@ -8,6 +8,7 @@ import brbr.printer.PrecedenceTable.PrintSide;
 import brbr.printer.SourceWriter;
 import brbr.tast.CoreAst;
 import brbr.targets.dart.ast.DartExt;
+import brbr.targets.dart.lower.DartLowerExpr;
 
 class DartPrinterExpr {
 	public static function printExpr(
@@ -84,7 +85,12 @@ class DartPrinterExpr {
 			case TLInt(value, _, _):
 				value;
 			case TLFloat(canonicalText, _):
-				canonicalText;
+				switch (canonicalText) {
+					case "NaN" | "nan": "double.nan";
+					case "Infinity" | "+Infinity" | "inf" | "+inf": "double.infinity";
+					case "-Infinity" | "-inf": "double.negativeInfinity";
+					case _: canonicalText;
+				};
 			case TLBool(value):
 				value ? "true" : "false";
 			case TLString(value):
@@ -131,7 +137,7 @@ class DartPrinterExpr {
 			case DPWildcard:
 				"_";
 			case DPBind(name, isFinal):
-				(isFinal ? "final " : "var ") + name;
+				(isFinal ? "final " : "var ") + DartLowerExpr.escapeDartIdent(name);
 			case DPLit(lit):
 				printLit(lit);
 			case DPObject(prefix, typeName, fields):
@@ -155,7 +161,7 @@ class DartPrinterExpr {
 			case PWildcard:
 				"_";
 			case PBind(name, isMutable):
-				(isMutable ? "var " : "final ") + name;
+				(isMutable ? "var " : "final ") + DartLowerExpr.escapeDartIdent(name);
 			case PLit(expr):
 				printExpr(expr);
 			case PEnum(enumName, variantName, args):

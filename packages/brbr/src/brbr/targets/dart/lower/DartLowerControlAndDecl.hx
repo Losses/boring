@@ -4080,7 +4080,14 @@ class DartLowerControlAndDecl {
 			case EConst(c):
 				switch (c) {
 					case ICInt(v): DPLit(TLInt(Std.string(v), 32, true));
-					case ICFloat(s): DPLit(TLFloat(s, 64));
+					case ICFloat(s):
+						var norm = switch (s) {
+							case "NaN" | "nan": "double.nan";
+							case "Infinity" | "+Infinity" | "inf" | "+inf": "double.infinity";
+							case "-Infinity" | "-inf": "double.negativeInfinity";
+							case _: s;
+						};
+						DPLit(TLFloat(norm, 64));
 					case ICString(s): DPLit(TLString(s));
 					case ICBool(b): DPLit(TLBool(b));
 					case ICNull: DPLit(TLNull);

@@ -75,6 +75,7 @@ class BrbrPassesTests {
 		testPassSemanticsRegressions();
 		testCommonPassesAndPipelineVerify();
 		testFuncArgDefaultExprTraversal();
+		testSharedCoreDefects();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3128,5 +3129,272 @@ class BrbrPassesTests {
 			case _:
 		}
 		assert(mappedDefault == 99, "ExprNorm.mapChildren rewrites EFunction arg defaultExpr");
+	}
+
+	static function testSharedCoreDefects():Void {
+		var sp = span(1);
+		var i32 = TInt(32);
+
+		// 1. TopLevelQualPass rewrites EFunction arg defaultExpr.
+		var topField:IrField = {
+			name: "TOP_VAL",
+			meta: [],
+			isStatic: true,
+			isFinal: true,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: i32,
+			init: mkExpr(EConst(ICInt(7)), i32, 1),
+			kind: IFKVar(true, false),
+			declOrder: 0,
+			span: sp
+		};
+		var modRef = mkExpr(EField(mkExpr(ETypeExpr("sample.TopMod"), TClass("sample.TopMod", []), 1), "TOP_VAL", true), i32, 1);
+		var nestedFnWithDefault = mkExpr(EFunction({
+			args: [{
+				id: 951,
+				name: "x",
+				ty: i32,
+				isMutable: false,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp,
+				isOptional: true,
+				defaultExpr: modRef
+			}],
+			retTy: i32,
+			body: mkExpr(ELocal(mkVar(951, "x", i32)), i32, 1),
+			span: sp
+		}), TFn([{name: "x", ty: i32, isOptional: true}], i32), 1);
+		var topHostMethod:IrField = {
+			name: "run",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([], i32),
+			init: null,
+			kind: IFKMethod({
+				args: [],
+				retTy: i32,
+				body: mkExpr(EBlock([nestedFnWithDefault, mkExpr(EConst(ICInt(0)), i32, 2)]), i32, 1),
+				span: sp
+			}),
+			declOrder: 1,
+			span: sp
+		};
+		var topCls:IrClassDecl = {
+			typeId: 952,
+			fullName: "sample.TopMod",
+			pack: ["sample"],
+			name: "TopMod",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKTopLevel,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [topField, topHostMethod],
+			declOrder: 0,
+			span: sp
+		};
+		TopLevelQualPass.run(new IrView(mkProgramWithClass(topCls)), new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]}));
+		var qualStrippedInDefault = false;
+		switch (topHostMethod.kind) {
+			case IFKMethod(f):
+				switch (f.body.kind) {
+					case EBlock(stmts) if (stmts.length > 0):
+						switch (stmts[0].kind) {
+							case EFunction(inner) if (inner.args.length == 1 && inner.args[0].defaultExpr != null):
+								qualStrippedInDefault = switch (inner.args[0].defaultExpr.kind) {
+									case ELocal(v): v.name == "TOP_VAL";
+									case _: false;
+								};
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		assert(qualStrippedInDefault, "TopLevelQualPass rewrites same-module CKTopLevel reference inside EFunction arg defaultExpr");
+
+		// 2. TailReturnNormPass normalizes nested EFunction inside EFunction arg defaultExpr.
+		var defInnerFn = mkExpr(EFunction({
+			args: [],
+			retTy: i32,
+			body: mkExpr(EConst(ICInt(123)), i32, 1),
+			span: sp
+		}), TFn([], i32), 1);
+		var outerFnWithDefFn = mkExpr(EFunction({
+			args: [{
+				id: 961,
+				name: "cb",
+				ty: TFn([], i32),
+				isMutable: false,
+				isInout: false,
+				isCaptured: false,
+				floatRole: FRNone,
+				useMode: UMRead,
+				span: sp,
+				isOptional: true,
+				defaultExpr: defInnerFn
+			}],
+			retTy: TVoid,
+			body: mkExpr(EBlock([]), TVoid, 1),
+			span: sp
+		}), TFn([{name: "cb", ty: TFn([], i32), isOptional: true}], TVoid), 1);
+		var tailMethod:IrField = {
+			name: "tailTest",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([], TVoid),
+			init: null,
+			kind: IFKMethod({
+				args: [],
+				retTy: TVoid,
+				body: mkExpr(EBlock([outerFnWithDefFn]), TVoid, 1),
+				span: sp
+			}),
+			declOrder: 0,
+			span: sp
+		};
+		var tailCls:IrClassDecl = {
+			typeId: 962,
+			fullName: "sample.TailHost",
+			pack: ["sample"],
+			name: "TailHost",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [tailMethod],
+			declOrder: 0,
+			span: sp
+		};
+		brbr.passes.TailReturnNormPass.run(new IrView(mkProgramWithClass(tailCls)), new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]}));
+		var defaultBodyWrappedReturn = false;
+		switch (tailMethod.kind) {
+			case IFKMethod(f):
+				switch (f.body.kind) {
+					case EBlock(stmts) if (stmts.length > 0):
+						switch (stmts[0].kind) {
+							case EFunction(outer) if (outer.args.length == 1 && outer.args[0].defaultExpr != null):
+								switch (outer.args[0].defaultExpr.kind) {
+									case EFunction(inner) if (inner.body != null):
+										defaultBodyWrappedReturn = switch (inner.body.kind) {
+											case EReturn(_): true;
+											case _: false;
+										};
+									case _:
+								}
+							case _:
+						}
+					case _:
+				}
+			case _:
+		}
+		assert(defaultBodyWrappedReturn, "TailReturnNormPass wraps tail return inside EFunction arg defaultExpr");
+
+		// 3. ResultPropagatePass hoists propagation inside EEnumIndex and EEnumParameter.
+		var innerEnumTy = TEnum("sample.Opt", [i32]);
+		var optEnumTy = TEnum("std.Result", [innerEnumTy, TString]);
+		var resRetTy = TEnum("std.Result", [i32, TString]);
+		var mkEnumTry = function(id:Int):IrExpr {
+			var tVar = mkVar(id, "__try_enum", optEnumTy, false);
+			return mkExpr(EBlock([
+				mkExpr(EVar(tVar, mkExpr(EConst(ICNull), optEnumTy, 1)), TVoid, 1),
+				mkExpr(EMeta({name: ResultPropagatePass.PROPAGATE_META, params: []},
+					mkExpr(EIf(
+						mkExpr(EConst(ICBool(false)), TBool, 1),
+						mkExpr(EReturn(mkExpr(ELocal(tVar), optEnumTy, 1)), TVoid, 1),
+						mkExpr(EConst(ICNull), innerEnumTy, 1)
+					), innerEnumTy, 1)
+				), innerEnumTy, 1)
+			]), innerEnumTy, 1);
+		};
+		var idxExpr = mkExpr(EEnumIndex(mkEnumTry(970)), i32, 1);
+		var paramExpr = mkExpr(EEnumParameter(mkEnumTry(971), "sample.Opt", "Some", 0), i32, 2);
+		var rpEnumMethod:IrField = {
+			name: "enumProp",
+			meta: [],
+			isStatic: true,
+			isFinal: false,
+			isPublic: true,
+			isOverride: false,
+			isInline: false,
+			isExtern: false,
+			ty: TFn([], resRetTy),
+			init: null,
+			kind: IFKMethod({
+				args: [],
+				retTy: resRetTy,
+				body: mkExpr(EBlock([idxExpr, paramExpr]), TVoid, 1),
+				span: sp,
+				resultEscape: REValueResult
+			}),
+			declOrder: 0,
+			span: sp
+		};
+		var rpEnumCls:IrClassDecl = {
+			typeId: 972,
+			fullName: "sample.RpEnumHost",
+			pack: ["sample"],
+			name: "RpEnumHost",
+			meta: [],
+			metaFlags: DeclMetaFlags.NONE,
+			reprRole: RRPlainClass,
+			capFlags: CapFlags.NONE,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [rpEnumMethod],
+			declOrder: 0,
+			span: sp
+		};
+		ResultPropagatePass.run(new IrView(mkProgramWithClass(rpEnumCls)), new CompileContext({targetName: "rust", outDir: "out", sourceRoots: ["src"]}));
+		var hoistedFromEnumIndex = false;
+		var hoistedFromEnumParam = false;
+		function checkEnumHoist(e:IrExpr):Void {
+			if (e == null) return;
+			switch (e.kind) {
+				case EEnumIndex(inner):
+					hoistedFromEnumIndex = !inner.kind.match(EBlock(_));
+				case EEnumParameter(inner, _, _, _):
+					hoistedFromEnumParam = !inner.kind.match(EBlock(_));
+				case _:
+			}
+			ExprNorm.iterChildren(e, checkEnumHoist);
+		}
+		switch (rpEnumMethod.kind) {
+			case IFKMethod(f): checkEnumHoist(f.body);
+			case _:
+		}
+		assert(hoistedFromEnumIndex, "ResultPropagatePass hoists propagate out of EEnumIndex operand");
+		assert(hoistedFromEnumParam, "ResultPropagatePass hoists propagate out of EEnumParameter operand");
 	}
 }

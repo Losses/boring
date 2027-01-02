@@ -85,6 +85,7 @@ class BrbrTests {
 		testWu08RustClassificationAndMutInfer();
 		testRustPlaceBorrowThisMutationGuards();
 		testTsAdapterEnumDefaultFields();
+		testPackageArtifactsTarOctal();
 
 		HostIo.printLine("BrbrTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -965,5 +966,14 @@ class BrbrTests {
 		var emitted = brbr.BeepSessionAdapters.emitTsAdapterClasses([spec]).join("\n");
 		assert(emitted.indexOf("{ tag: \"Fail\", code: 0, v1: \"\" }") >= 0,
 			"BeepSessionAdapters tsDefaultOf uses named enum args with vN fallback");
+	}
+
+	static function testPackageArtifactsTarOctal():Void {
+		@:privateAccess {
+			assert(brbr.PackageArtifacts.tarOctal(0, 11) == "00000000000", "tarOctal formats zero");
+			assert(brbr.PackageArtifacts.tarOctal(493, 7) == "0000755", "tarOctal formats POSIX mode 0755");
+			assert(brbr.PackageArtifacts.tarOctal(134217728, 11) == "01000000000", "tarOctal formats 2^27 without 32-bit decimal overflow");
+			assert(brbr.PackageArtifacts.tarOctal(0x7fffffff, 11) == "17777777777", "tarOctal formats INT32_MAX without overflow");
+		}
 	}
 }

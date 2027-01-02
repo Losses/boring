@@ -490,5 +490,11 @@ class DartPrinterTests {
 		assertContains(c, "sealedGetterUniform", sealedOut, "String get label => switch (this) {");
 		assertContains(c, "sealedGetterMixed", sealedOut, "Object? get size => switch (this) {");
 		assertContains(c, "sealedGetterPartial", sealedOut, "int? get tag => switch (this) {");
+
+		assertEq(c, "dart-nan-lit", DartPrinterExpr.printLit(TLFloat("NaN", 64)), "double.nan");
+		assertEq(c, "dart-inf-lit", DartPrinterExpr.printLit(TLFloat("Infinity", 64)), "double.infinity");
+		assertEq(c, "dart-neginf-lit", DartPrinterExpr.printLit(TLFloat("-Infinity", 64)), "double.negativeInfinity");
+		assertEq(c, "dart-dpbind-escape", DartPrinterExpr.printPattern(DPBind("finally", true)), "final finally_");
+		assertEq(c, "dart-pbind-escape", DartPrinterExpr.printCorePattern(PBind("abstract", false)), "final abstract_");
 	}
 }

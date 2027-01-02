@@ -854,5 +854,21 @@ class TsPrinterTests {
 		wUShr.writeln(TsPrinterExpr.printExpr(ushrExpr, wUShr));
 		var ushrOut = wUShr.finish();
 		assertEq(c, Std.string(ushrOut.indexOf("4n") == -1), "true", "TBUShr does not coerce shift count literal to BigInt");
+
+		var objTy = TTyNamed("Obj", "Obj", []);
+		var fieldRecvCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getObj", null), []), objTy, sp);
+		var bareField = CoreAst.mkExpr(EField(fieldRecvCall, "x"), TTyNullable(i32), sp);
+		var assertedField = CoreAst.mkExpr(EExt(TENonNullAssert(bareField)), i32, sp);
+		var wField = new brbr.printer.SourceWriter();
+		TsPrinterStmt.printStmt(SAssign(assertedField, TBAdd, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32, sp), sp), wField);
+		var fieldOut = wField.finish();
+		assertContains(c, fieldOut, "const _cfield_r = getObj();", "compound field assign caches impure recv");
+		assertContains(c, fieldOut, "_cfield_r.x = _cfield_r.x! + 1;", "compound field assign reuses cached recv");
+
+		var tsRt = brbr.targets.ts.TsRuntime.TEST_SOURCE;
+		assertContains(c, tsRt, "a instanceof Date || b instanceof Date", "Test.deepEquals handles Date");
+		assertContains(c, tsRt, "Object.is(a.getTime(), b.getTime())", "Test.deepEquals uses Object.is for Date NaN");
+		assertContains(c, tsRt, "a instanceof Map || b instanceof Map", "Test.deepEquals handles Map");
+		assertContains(c, tsRt, "a instanceof Set || b instanceof Set", "Test.deepEquals handles Set");
 	}
 }

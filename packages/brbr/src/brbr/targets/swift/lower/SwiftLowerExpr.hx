@@ -49,6 +49,22 @@ class SwiftLowerExpr {
 		};
 	}
 
+	static function isLikelyValueType(ty:Null<TType<SwiftTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, _) | TTyTuple(_) | TTyScalar(_) | TTyFloat(_, _) | TTyResult(_, _):
+				true;
+			case TTyNullable(inner):
+				isLikelyValueType(inner);
+			case TTyExt(STArraySlice(_)):
+				true;
+			case TTyExt(STImplicitUnwrap(inner)) | TTyExt(STInOut(inner)):
+				isLikelyValueType(inner);
+			case _:
+				false;
+		};
+	}
+
 	static function cacheLValue(
 		lowered:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>,
 		span:IrSpan
@@ -83,8 +99,9 @@ class SwiftLowerExpr {
 					case _:
 						var objName = freshTmp("__lv_obj");
 						var objIdent = CoreAst.mkExpr(EIdent(objName), recv.ty, recv.span);
+						var objMut = isLikelyValueType(recv.ty) ? TMVar : TMLet;
 						{
-							setup: [SLocal(objName, recv.ty, TMLet, recv, recv.span)],
+							setup: [SLocal(objName, recv.ty, objMut, recv, recv.span)],
 							target: CoreAst.mkExpr(EField(objIdent, fieldName), lowered.ty, span)
 						};
 				}
