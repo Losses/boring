@@ -2511,7 +2511,7 @@ impl SortedTable {
 
     #[inline]
     pub fn sorted_table_compare_rust_str(a: &String, b: &String) -> i32 {
-        match a.encode_utf16().cmp(b.encode_utf16()) {
+        match sorted_table_utf16_cmp(a, b) {
             std::cmp::Ordering::Less => -1,
             std::cmp::Ordering::Equal => 0,
             std::cmp::Ordering::Greater => 1,
@@ -2548,12 +2548,20 @@ impl<K> Clone for SortedCompare<K> {
 }
 
 #[inline]
+fn sorted_table_utf16_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a.cmp(b);
+    }
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+#[inline]
 fn sorted_table_ord_compare<K: Ord + \'static>(a: &K, b: &K) -> i32 {
     if std::any::TypeId::of::<K>() == std::any::TypeId::of::<String>() {
         let a_any: &dyn std::any::Any = a;
         let b_any: &dyn std::any::Any = b;
         if let (Some(sa), Some(sb)) = (a_any.downcast_ref::<String>(), b_any.downcast_ref::<String>()) {
-            return match sa.encode_utf16().cmp(sb.encode_utf16()) {
+            return match sorted_table_utf16_cmp(sa, sb) {
                 std::cmp::Ordering::Less => -1,
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
@@ -2764,7 +2772,7 @@ impl<V: Clone> SortedMapTable<String, V> {
 
     #[inline]
     fn locate_str(&self, key: &str) -> i32 {
-        match self.keys_slice().binary_search_by(|k| k.encode_utf16().cmp(key.encode_utf16())) {
+        match self.keys_slice().binary_search_by(|k| sorted_table_utf16_cmp(k, key)) {
             Ok(i) => i32::try_from(i).unwrap_or(-1),
             Err(_) => -1,
         }
@@ -3266,7 +3274,7 @@ impl<K: Clone> SortedSetTable<K> {
 impl SortedSetTable<String> {
     #[inline]
     pub fn has_str(&self, key: &str) -> bool {
-        self.keys_slice().binary_search_by(|k| k.encode_utf16().cmp(key.encode_utf16())).is_ok()
+        self.keys_slice().binary_search_by(|k| sorted_table_utf16_cmp(k, key)).is_ok()
     }
 }
 

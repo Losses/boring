@@ -1132,6 +1132,14 @@ class RustPrinterExpr {
 										case _:
 											"&(" + printLValueExpr(ctx, inner) + ")";
 									}
+								case EField(_, _) | EIndex(_, _) | EIdent(_) if (isDirectPlaceExpr(a0) && !hasBoxedSelfField(ctx, a0) && StringTools.endsWith(argStrs[0], ".clone()")):
+									var stripped = argStrs[0].substr(0, argStrs[0].length - ".clone()".length);
+									switch (a0.kind) {
+										case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
+											"&*(" + stripped + ")";
+										case _:
+											"&(" + stripped + ")";
+									}
 								case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
 									"&*(" + argStrs[0] + ")";
 								case _: "&(" + argStrs[0] + ")";
@@ -5288,6 +5296,14 @@ class RustPrinterExpr {
 						"&*(" + printLValueExpr(ctx, inner) + ")";
 					case _:
 						"&(" + printLValueExpr(ctx, inner) + ")";
+				};
+			case EField(_, _) | EIndex(_, _) | EIdent(_) if (isDirectPlaceExpr(expr) && !hasBoxedSelfField(ctx, expr) && StringTools.endsWith(printed, ".clone()")):
+				var stripped = printed.substr(0, printed.length - ".clone()".length);
+				return switch (expr.kind) {
+					case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
+						"&*(" + stripped + ")";
+					case _:
+						"&(" + stripped + ")";
 				};
 			case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
 				return "&*(" + printed + ")";
