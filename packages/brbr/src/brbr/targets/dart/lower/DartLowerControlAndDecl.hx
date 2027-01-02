@@ -3584,13 +3584,40 @@ class DartLowerControlAndDecl {
 		return out;
 	}
 
+	static function removeInoutNames(inoutNames:Array<String>, shadowed:Array<String>):Array<String> {
+		if (shadowed.length == 0 || inoutNames.length == 0) return inoutNames;
+		var out = new Array<String>();
+		for (n in inoutNames) {
+			if (shadowed.indexOf(n) < 0) out.push(n);
+		}
+		return out;
+	}
+
+	static function collectDartPatternBinds(pat:TDartPattern, out:Array<String>):Void {
+		switch (pat) {
+			case DPBind(name, _):
+				out.push(name);
+			case DPObject(_, _, fields):
+				for (f in fields) collectDartPatternBinds(f.pattern, out);
+			case DPOr(patterns):
+				for (p in patterns) collectDartPatternBinds(p, out);
+			case DPWildcard | DPLit(_):
+		}
+	}
+
 	static function rewriteInoutParamsInStmts(
 		stmts:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>,
 		inoutNames:Array<String>
 	):Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> {
 		var out = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
+		var active = inoutNames;
 		for (s in stmts) {
-			out.push(rewriteInoutParamsInStmt(s, inoutNames));
+			out.push(rewriteInoutParamsInStmt(s, active));
+			switch (s) {
+				case SLocal(name, _, _, _, _) if (active.indexOf(name) >= 0):
+					active = removeInoutNames(active, [name]);
+				case _:
+			}
 		}
 		return out;
 	}
@@ -3622,14 +3649,16 @@ class DartLowerControlAndDecl {
 			case SDoWhile(body, cond, sp):
 				SDoWhile(rewriteInoutParamsInStmts(body, inoutNames), rewriteInoutParamsInExpr(cond, inoutNames), sp);
 			case SForIter(it, iter, body, sp):
-				SForIter(it, rewriteInoutParamsInExpr(iter, inoutNames), rewriteInoutParamsInStmts(body, inoutNames), sp);
+				var bodyInout = removeInoutNames(inoutNames, [it]);
+				SForIter(it, rewriteInoutParamsInExpr(iter, inoutNames), rewriteInoutParamsInStmts(body, bodyInout), sp);
 			case SForRange(it, st, en, inc, body, sp):
+				var bodyInout = removeInoutNames(inoutNames, [it]);
 				SForRange(
 					it,
 					rewriteInoutParamsInExpr(st, inoutNames),
 					rewriteInoutParamsInExpr(en, inoutNames),
 					inc,
-					rewriteInoutParamsInStmts(body, inoutNames),
+					rewriteInoutParamsInStmts(body, bodyInout),
 					sp
 				);
 			case SSwitch(subj, arms, def, sp):
@@ -3646,9 +3675,14 @@ class DartLowerControlAndDecl {
 				);
 			case SExt(DSSwitchPattern(subj, arms, def)):
 				var nextArms = [for (a in arms) {
-					pattern: a.pattern,
-					guard: a.guard != null ? rewriteInoutParamsInExpr(a.guard, inoutNames) : null,
-					body: rewriteInoutParamsInStmts(a.body, inoutNames)
+					var binds = new Array<String>();
+					collectDartPatternBinds(a.pattern, binds);
+					var armInout = removeInoutNames(inoutNames, binds);
+					{
+						pattern: a.pattern,
+						guard: a.guard != null ? rewriteInoutParamsInExpr(a.guard, armInout) : null,
+						body: rewriteInoutParamsInStmts(a.body, armInout)
+					};
 				}];
 				SExt(DSSwitchPattern(
 					rewriteInoutParamsInExpr(subj, inoutNames),
@@ -3658,11 +3692,12 @@ class DartLowerControlAndDecl {
 			case SBlock(inner, sp):
 				SBlock(rewriteInoutParamsInStmts(inner, inoutNames), sp);
 			case STryCatch(tb, catchName, catchTy, cb, fb, sp):
+				var catchInout = catchName != null ? removeInoutNames(inoutNames, [catchName]) : inoutNames;
 				STryCatch(
 					rewriteInoutParamsInStmts(tb, inoutNames),
 					catchName,
 					catchTy,
-					rewriteInoutParamsInStmts(cb, inoutNames),
+					rewriteInoutParamsInStmts(cb, catchInout),
 					fb != null ? rewriteInoutParamsInStmts(fb, inoutNames) : null,
 					sp
 				);
@@ -3697,6 +3732,49 @@ class DartLowerControlAndDecl {
 				var next = [];
 				for (el in elems) next.push(rewriteInoutParamsInExpr(el, inoutNames));
 				EArrayLit(next);
+			case ETupleLit(elems):
+				var next = [];
+				for (el in elems) next.push(rewriteInoutParamsInExpr(el, inoutNames));
+				ETupleLit(next);
+			case ERecordLit(typeName, fields):
+				var nextFields = [];
+				for (f in fields) {
+					nextFields.push({name: f.name, value: rewriteInoutParamsInExpr(f.value, inoutNames)});
+				}
+				ERecordLit(typeName, nextFields);
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(inner):
+						EExt(DENullAssert(rewriteInoutParamsInExpr(inner, inoutNames)));
+					case DEIsCheck(inner, target, negated):
+						EExt(DEIsCheck(rewriteInoutParamsInExpr(inner, inoutNames), target, negated));
+					case DEIfNull(left, right):
+						EExt(DEIfNull(rewriteInoutParamsInExpr(left, inoutNames), rewriteInoutParamsInExpr(right, inoutNames)));
+					case DEConditionalAccess(recv, member):
+						EExt(DEConditionalAccess(rewriteInoutParamsInExpr(recv, inoutNames), member));
+					case DECascade(recv, ops):
+						EExt(DECascade(
+							rewriteInoutParamsInExpr(recv, inoutNames),
+							[for (op in ops) rewriteInoutParamsInExpr(op, inoutNames)]
+						));
+					case DEPrefixedRef(_, _):
+						EExt(ext);
+					case DEConstLit(inner):
+						EExt(DEConstLit(rewriteInoutParamsInExpr(inner, inoutNames)));
+					case DESwitchExpr(subject, arms):
+						var nextArms = [for (a in arms) {
+							var binds = new Array<String>();
+							collectDartPatternBinds(a.pattern, binds);
+							var armInout = removeInoutNames(inoutNames, binds);
+							{
+								pattern: a.pattern,
+								value: rewriteInoutParamsInExpr(a.value, armInout)
+							};
+						}];
+						EExt(DESwitchExpr(rewriteInoutParamsInExpr(subject, inoutNames), nextArms));
+					case DEIntDiv(left, right):
+						EExt(DEIntDiv(rewriteInoutParamsInExpr(left, inoutNames), rewriteInoutParamsInExpr(right, inoutNames)));
+				}
 			case ECall(target, args):
 				var nextArgs = [];
 				for (a in args) {
@@ -5181,9 +5259,74 @@ class DartLowerControlAndDecl {
 				EIndex(rewriteExtTypeExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), rewriteExtTypeExpr(idx, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes));
 			case ECond(c, t, e):
 				ECond(rewriteExtTypeExpr(c, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), rewriteExtTypeExpr(t, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), rewriteExtTypeExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes));
+			case EArrayLit(elems):
+				EArrayLit([for (el in elems) rewriteExtTypeExpr(el, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]);
+			case ETupleLit(elems):
+				ETupleLit([for (el in elems) rewriteExtTypeExpr(el, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]);
+			case ERecordLit(typeName, fields):
+				ERecordLit(typeName, [for (f in fields) {
+					name: f.name,
+					value: rewriteExtTypeExpr(f.value, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)
+				}]);
+			case ECast(inner, targetTy, castKind):
+				ECast(rewriteExtTypeExpr(inner, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), targetTy, castKind);
+			case ELambda(params, lamRet, body):
+				var lamVars = copyExtVarTypes(varTypes);
+				for (p in params) {
+					lamVars.set(p.name, p.ty);
+				}
+				var nextBody = switch (body) {
+					case TLBExpr(be):
+						var rbe = rewriteExtTypeExpr(be, lamVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+						rbe = adaptExtTypeExpr(rbe, lamRet, lamVars, staticFieldTypes, callRetTypes, view, localExtTypes);
+						TLBExpr(rbe);
+					case TLBBlock(bs):
+						TLBBlock([for (st in bs) rewriteExtTypeStmt(st, lamRet, lamVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]);
+				};
+				ELambda(params, lamRet, nextBody);
+			case EExt(ext):
+				switch (ext) {
+					case DENullAssert(inner):
+						EExt(DENullAssert(rewriteExtTypeExpr(inner, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)));
+					case DEIsCheck(inner, target, negated):
+						EExt(DEIsCheck(rewriteExtTypeExpr(inner, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), target, negated));
+					case DEIfNull(left, right):
+						EExt(DEIfNull(
+							rewriteExtTypeExpr(left, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+							rewriteExtTypeExpr(right, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)
+						));
+					case DEConditionalAccess(recv, member):
+						EExt(DEConditionalAccess(rewriteExtTypeExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), member));
+					case DECascade(recv, ops):
+						EExt(DECascade(
+							rewriteExtTypeExpr(recv, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+							[for (op in ops) rewriteExtTypeExpr(op, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]
+						));
+					case DEPrefixedRef(_, _):
+						EExt(ext);
+					case DEConstLit(inner):
+						EExt(DEConstLit(rewriteExtTypeExpr(inner, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)));
+					case DESwitchExpr(subject, arms):
+						var rs = rewriteExtTypeExpr(subject, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+						var nextArms = [for (arm in arms) {
+							var armVars = copyExtVarTypes(varTypes);
+							var binds = new Array<String>();
+							collectDartPatternBinds(arm.pattern, binds);
+							for (b in binds) armVars.remove(b);
+							{
+								pattern: arm.pattern,
+								value: rewriteExtTypeExpr(arm.value, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)
+							};
+						}];
+						EExt(DESwitchExpr(rs, nextArms));
+					case DEIntDiv(left, right):
+						EExt(DEIntDiv(
+							rewriteExtTypeExpr(left, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+							rewriteExtTypeExpr(right, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)
+						));
+				}
 			case EBlockExpr(stmts, tail):
-				var blockVars = new Map<String, TType<DartTyExt>>();
-				for (k in varTypes.keys()) blockVars.set(k, varTypes.get(k));
+				var blockVars = copyExtVarTypes(varTypes);
 				var nextStmts = [for (st in stmts) rewriteExtTypeStmt(st, null, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
 				var nextTail = tail != null ? rewriteExtTypeExpr(tail, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes) : null;
 				EBlockExpr(nextStmts, nextTail);
@@ -5191,6 +5334,12 @@ class DartLowerControlAndDecl {
 				expr.kind;
 		};
 		return {kind: nextKind, ty: expr.ty, span: expr.span};
+	}
+
+	static function copyExtVarTypes(src:Map<String, TType<DartTyExt>>):Map<String, TType<DartTyExt>> {
+		var dst = new Map<String, TType<DartTyExt>>();
+		for (k in src.keys()) dst.set(k, src.get(k));
+		return dst;
 	}
 
 	static function rewriteExtTypeStmt(
@@ -5227,50 +5376,60 @@ class DartLowerControlAndDecl {
 			case SExpr(e, sp):
 				SExpr(rewriteExtTypeExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes), sp);
 			case SBlock(stmts, sp):
-				SBlock([for (st in stmts) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)], sp);
+				var blockVars = copyExtVarTypes(varTypes);
+				SBlock([for (st in stmts) rewriteExtTypeStmt(st, retTy, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)], sp);
 			case STryCatch(tryBody, catchName, catchTy, catchBody, finallyBody, sp):
-				var tryVars = new Map<String, TType<DartTyExt>>();
-				for (k in varTypes.keys()) tryVars.set(k, varTypes.get(k));
+				var tryVars = copyExtVarTypes(varTypes);
 				var nextTry = [for (st in tryBody) rewriteExtTypeStmt(st, retTy, tryVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
-				var catchVars = new Map<String, TType<DartTyExt>>();
-				for (k in varTypes.keys()) catchVars.set(k, varTypes.get(k));
+				var catchVars = copyExtVarTypes(varTypes);
 				if (catchName != null && catchTy != null) catchVars.set(catchName, catchTy);
 				var nextCatch = [for (st in catchBody) rewriteExtTypeStmt(st, retTy, catchVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
-				var nextFinally = finallyBody != null ? [for (st in finallyBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				var nextFinally = if (finallyBody != null) {
+					var finallyVars = copyExtVarTypes(varTypes);
+					[for (st in finallyBody) rewriteExtTypeStmt(st, retTy, finallyVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
+				} else null;
 				STryCatch(nextTry, catchName, catchTy, nextCatch, nextFinally, sp);
 			case SIf(cond, tBody, eBody, sp):
+				var thenVars = copyExtVarTypes(varTypes);
+				var elseVars = eBody != null ? copyExtVarTypes(varTypes) : null;
 				SIf(
 					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
-					[for (st in tBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
-					eBody != null ? [for (st in eBody) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null,
+					[for (st in tBody) rewriteExtTypeStmt(st, retTy, thenVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					elseVars != null ? [for (st in eBody) rewriteExtTypeStmt(st, retTy, elseVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null,
 					sp
 				);
 			case SWhile(cond, body, sp):
+				var bodyVars = copyExtVarTypes(varTypes);
 				SWhile(
 					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
-					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					[for (st in body) rewriteExtTypeStmt(st, retTy, bodyVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
 					sp
 				);
 			case SDoWhile(body, cond, sp):
+				var bodyVars = copyExtVarTypes(varTypes);
 				SDoWhile(
-					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					[for (st in body) rewriteExtTypeStmt(st, retTy, bodyVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
 					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
 					sp
 				);
 			case SForIter(n, it, body, sp):
+				var bodyVars = copyExtVarTypes(varTypes);
+				bodyVars.remove(n);
 				SForIter(
 					n,
 					rewriteExtTypeExpr(it, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
-					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					[for (st in body) rewriteExtTypeStmt(st, retTy, bodyVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
 					sp
 				);
 			case SForRange(n, st, en, inc, body, sp):
+				var bodyVars = copyExtVarTypes(varTypes);
+				bodyVars.remove(n);
 				SForRange(
 					n,
 					rewriteExtTypeExpr(st, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
 					rewriteExtTypeExpr(en, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
 					inc,
-					[for (b in body) rewriteExtTypeStmt(b, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					[for (b in body) rewriteExtTypeStmt(b, retTy, bodyVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
 					sp
 				);
 			case SSwitch(subj, arms, def, sp):

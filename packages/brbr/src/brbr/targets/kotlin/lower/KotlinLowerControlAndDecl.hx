@@ -3896,7 +3896,8 @@ class KotlinLowerControlAndDecl {
 		callParamTypes:Map<String, Array<TType<KotlinTyExt>>>,
 		callRetTypes:Map<String, TType<KotlinTyExt>>,
 		view:Null<IrView>,
-		localValueClasses:Map<String, TType<KotlinTyExt>>
+		localValueClasses:Map<String, TType<KotlinTyExt>>,
+		?retTy:Null<TType<KotlinTyExt>>
 	):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var nextKind = switch (expr.kind) {
 			case EUnary(op, inner):
@@ -4013,8 +4014,8 @@ class KotlinLowerControlAndDecl {
 			case EBlockExpr(stmts, tail):
 				var blockVars = new Map<String, TType<KotlinTyExt>>();
 				for (k in varTypes.keys()) blockVars.set(k, varTypes.get(k));
-				var nextStmts = [for (st in stmts) rewriteValueClassStmt(st, null, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
-				var nextTail = tail != null ? rewriteValueClassExpr(tail, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
+				var nextStmts = [for (st in stmts) rewriteValueClassStmt(st, retTy, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+				var nextTail = tail != null ? rewriteValueClassExpr(tail, blockVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses, retTy) : null;
 				EBlockExpr(nextStmts, nextTail);
 			case EExt(KEWhenExpr(subject, branches, elseExpr)):
 				var nextSubj = subject != null ? rewriteValueClassExpr(subject, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses) : null;
@@ -4176,7 +4177,7 @@ class KotlinLowerControlAndDecl {
 		return switch (stmt) {
 			case SReturn(val, sp):
 				if (val == null) stmt else {
-					var rv = rewriteValueClassExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses);
+					var rv = rewriteValueClassExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses, retTy);
 					if (retTy != null) {
 						rv = rewriteAnonStructForTargetType(rv, retTy);
 						rv = coerceUnsignedIntLit(rv, retTy);
@@ -4228,7 +4229,7 @@ class KotlinLowerControlAndDecl {
 				}
 				SAssign(rl, op, rr, sp);
 			case SExpr(e, sp):
-				SExpr(rewriteValueClassExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), sp);
+				SExpr(rewriteValueClassExpr(e, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses, retTy), sp);
 			case SBlock(stmts, sp):
 				var bVars = copyVarTypes(varTypes);
 				SBlock([for (st in stmts) rewriteValueClassStmt(st, retTy, bVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)], sp);

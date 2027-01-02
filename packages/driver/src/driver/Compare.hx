@@ -263,6 +263,23 @@ class Compare {
                 if (bundles == null) {
                     return entries;
                 }
+                final rootsPolicy = Json.getField(data, "rootsPolicy");
+                final onlyInRules = rootsPolicy != null ? Json.arrayValues(Json.getField(rootsPolicy, "onlyIn")) : null;
+                if (onlyInRules != null && onlyInRules.length > 0) {
+                    hasStructuredOnlyIn = true;
+                    for (rule in onlyInRules) {
+                        final scopeVal = Json.stringValue(Json.getField(rule, "scope"));
+                        final moduleVal = Json.stringValue(Json.getField(rule, "module"));
+                        final scopeStr = scopeVal == null ? "" : scopeVal;
+                        final moduleStr = moduleVal == null ? "" : moduleVal;
+                        if (scopeStr == "" || moduleStr == "") {
+                            continue;
+                        }
+                        scopes.push(scopeStr);
+                        modules.push(moduleStr);
+                        declaredIn.push("boring.json (rootsPolicy.onlyIn)");
+                    }
+                }
                 for (bundle in bundles) {
                     final id = Json.stringValue(Json.getField(bundle, "id"));
                     if (id == null) {

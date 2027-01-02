@@ -485,6 +485,8 @@ class PipelineExpandPass {
 			if (!safe) return node;
 			switch (node.kind) {
 				case EBinOp(BOAssign, _, _) | EBinOp(BOAssignOp(_), _, _)
+					| EUnOp(UOIncrement, _, _) | EUnOp(UODecrement, _, _)
+					| ENew(_, _, _)
 					| EReturn(_) | EThrow(_) | EBreak | EContinue
 					| EWhile(_, _, _) | ERangeFor(_, _, _, _):
 					safe = false;
