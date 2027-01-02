@@ -237,7 +237,9 @@ class Plan {
             args.push(define);
         }
         if (bundle.defines != null) {
-            for (key in bundle.defines.keys()) {
+            final defineKeys:Array<String> = [];
+            for (key in bundle.defines.keys()) defineKeys.push(key);
+            for (key in sortedUnique(defineKeys)) {
                 final value = bundle.defines.get(key);
                 if (value == null) continue;
                 args.push("-D");

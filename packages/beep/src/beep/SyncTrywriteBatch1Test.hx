@@ -1099,6 +1099,67 @@ class SyncTrywriteBatch1Test {
 							matchedField = fl.expr;
 						}
 					}
+				case ECall(callee, args) if (args.length == 1):
+					var isFromEntries = switch (callee.kind) {
+						case EField(target, fname, _) if (fname == "fromEntries"):
+							switch (target.kind) {
+								case ETypeExpr(tn) if (tn == "std.EnumRecord" || tn == "EnumRecord"): true;
+								case _: false;
+							}
+						case _: false;
+					};
+					if (isFromEntries) {
+						switch (args[0].kind) {
+							case EArrayDecl(entries):
+								for (entry in entries) {
+									switch (entry.kind) {
+										case EArrayDecl(pair) if (pair.length == 2):
+											switch (pair[0].kind) {
+												case EConst(ICString(k)) if (k == fieldName):
+													matchedField = switch (pair[1].kind) {
+														case EObjectDecl(_, innerFlds):
+															var pairExprs:Array<bir.IrAst.IrExpr> = [];
+															for (ifl in innerFlds) {
+																pairExprs.push({
+																	kind: bir.IrAst.IrExprKind.EArrayDecl([
+																		{
+																			kind: bir.IrAst.IrExprKind.EConst(bir.IrAst.IrConst.ICString(ifl.name)),
+																			ty: bir.IrTypes.IrType.TString,
+																			span: ifl.span,
+																			floatRole: bir.IrTypes.FloatRole.FRNone,
+																			useMode: bir.IrTypes.UseMode.UMRead
+																		},
+																		ifl.expr
+																	]),
+																	ty: entry.ty,
+																	span: ifl.span,
+																	floatRole: bir.IrTypes.FloatRole.FRNone,
+																	useMode: bir.IrTypes.UseMode.UMRead
+																});
+															}
+															{
+																kind: bir.IrAst.IrExprKind.ECall(callee, [{
+																	kind: bir.IrAst.IrExprKind.EArrayDecl(pairExprs),
+																	ty: args[0].ty,
+																	span: pair[1].span,
+																	floatRole: bir.IrTypes.FloatRole.FRNone,
+																	useMode: bir.IrTypes.UseMode.UMRead
+																}]),
+																ty: pair[1].ty,
+																span: pair[1].span,
+																floatRole: pair[1].floatRole,
+																useMode: pair[1].useMode
+															};
+														case _: pair[1];
+													};
+												case _:
+											}
+										case _:
+									}
+								}
+							case _:
+						}
+					}
 				case _:
 			}
 			if (matchedField == null) return null;

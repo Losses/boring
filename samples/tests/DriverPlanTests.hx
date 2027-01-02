@@ -40,7 +40,7 @@ class DriverPlanTests {
     public static function generation():Void {
         final project = Config.parse('{"outRoot":"out","baseline":"baseline","sourceRoots":["src"],"sourceSets":{"core":{"packages":["demo.core"],"types":["demo.Entry"]}},"defines":{"shared":"1"},"bundles":[{"id":"baseline","target":"ts","precision":"f32","sourceSet":"core","defines":{"local":"2"}},{"id":"header","target":"ts","test":false}]}', "boring.json", "/project");
         final args = Plan.genArgs(project, project.bundles[0], false, "/project/out/baseline/gen", "/project/out/baseline/gen-tests", null, null, []);
-        final expected = ["-cp", "src", "-D", "ts-test-runner=bun", "-D", "shared=1", "-D", "local=2", "--macro", "haxe.macro.Compiler.include('demo.core', false, null, null, true)", "demo.Entry", "-D", "ts-output=/project/out/baseline/gen", "-D", "ts-test-output=/project/out/baseline/gen-tests", "-D", "float-precision=f32"];
+        final expected = ["-cp", "src", "-D", "ts-test-runner=bun", "-D", "local=2", "-D", "shared=1", "--macro", "haxe.macro.Compiler.include('demo.core', false, null, null, true)", "demo.Entry", "-D", "ts-output=/project/out/baseline/gen", "-D", "ts-test-output=/project/out/baseline/gen-tests", "-D", "float-precision=f32"];
         if (args.copy().join("\n") != expected.join("\n")) {
             throw new DriverException(InvalidConfig("driver generation arguments differ: " + args.copy().join(" ")));
         }
