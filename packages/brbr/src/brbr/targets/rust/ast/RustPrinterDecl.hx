@@ -52,7 +52,7 @@ class RustPrinterDecl {
 				}
 				true;
 			case TTyNamed(_, tn, args):
-				if ((tn == "HashMap" || tn == "std::collections::HashMap") && args.length == 2) {
+				if ((tn == "HashMap" || tn == "std::collections::HashMap" || tn == "BoringOrderedMap" || tn == "crate::boring_rt::BoringOrderedMap") && args.length == 2) {
 					return isFieldTypePartialEq(args[0], eqSet, aliases) && isFieldTypePartialEq(args[1], eqSet, aliases);
 				}
 				if (args.length != 0) return false;
@@ -171,6 +171,7 @@ class RustPrinterDecl {
 					case "Vec" | "std::vec::Vec" | "Box" | "std::boxed::Box"
 						| "Rc" | "std::rc::Rc" | "Arc" | "std::sync::Arc"
 						| "HashMap" | "std::collections::HashMap"
+						| "BoringOrderedMap" | "crate::boring_rt::BoringOrderedMap"
 						| "BTreeMap" | "std::collections::BTreeMap"
 						| "HashSet" | "std::collections::HashSet"
 						| "BTreeSet" | "std::collections::BTreeSet"

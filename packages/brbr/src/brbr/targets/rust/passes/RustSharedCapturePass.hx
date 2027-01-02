@@ -1833,8 +1833,8 @@ class RustSharedCapturePass {
 		if (ty == null) return false;
 		return switch (ty) {
 			case TTyNamed(_, n, _) if (
-				n == "HashMap" || n == "BTreeMap" || n == "Map" || n == "IntMap" || n == "StringMap"
-				|| StringTools.endsWith(n, "::HashMap") || StringTools.endsWith(n, "::BTreeMap")
+				n == "HashMap" || n == "BoringOrderedMap" || n == "BTreeMap" || n == "Map" || n == "IntMap" || n == "StringMap"
+				|| StringTools.endsWith(n, "::HashMap") || StringTools.endsWith(n, "::BoringOrderedMap") || StringTools.endsWith(n, "::BTreeMap")
 			): true;
 			case _: false;
 		};

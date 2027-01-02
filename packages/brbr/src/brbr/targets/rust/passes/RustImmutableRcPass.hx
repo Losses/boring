@@ -316,6 +316,8 @@ class RustImmutableRcPass {
 					|| name == "std::vec::Vec"
 					|| name == "HashMap"
 					|| name == "std::collections::HashMap"
+					|| name == "BoringOrderedMap"
+					|| StringTools.endsWith(name, "::BoringOrderedMap")
 					|| name == "BTreeMap"
 					|| name == "std::collections::BTreeMap"
 					|| name == "HashSet"
@@ -497,6 +499,8 @@ class RustImmutableRcPass {
 					|| name == "std::vec::Vec"
 					|| name == "HashMap"
 					|| name == "std::collections::HashMap"
+					|| name == "BoringOrderedMap"
+					|| StringTools.endsWith(name, "::BoringOrderedMap")
 					|| name == "BTreeMap"
 					|| name == "std::collections::BTreeMap"
 					|| name == "HashSet"
@@ -611,6 +615,8 @@ class RustImmutableRcPass {
 				|| name == "std::vec::Vec"
 				|| name == "HashMap"
 				|| name == "std::collections::HashMap"
+				|| name == "BoringOrderedMap"
+				|| StringTools.endsWith(name, "::BoringOrderedMap")
 				|| name == "BTreeMap"
 				|| name == "std::collections::BTreeMap"
 				|| name == "HashSet"
@@ -699,6 +705,8 @@ class RustImmutableRcPass {
 					|| name == "std::sync::Arc"
 					|| name == "HashMap"
 					|| name == "std::collections::HashMap"
+					|| name == "BoringOrderedMap"
+					|| StringTools.endsWith(name, "::BoringOrderedMap")
 					|| name == "BTreeMap"
 					|| name == "std::collections::BTreeMap"
 					|| name == "HashSet"

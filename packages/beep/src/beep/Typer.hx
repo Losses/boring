@@ -2814,6 +2814,17 @@ class Typer {
 				}
 			default:
 		}
+		if (bound.ifaceName == "Codec" && bound.args.length == 0 && (bound.moduleName == "std.json" || lookupTypeScheme(ctx, bound.moduleName, "Codec") == null)) {
+			return TyperTraits.typeSatisfiesStructuralTrait(
+				resolved,
+				"Codec",
+				ctx.currentModule.moduleName,
+				ctx.subst,
+				function(m, n) return lookupTypeScheme(ctx, m, n),
+				depth + 1,
+				new HashMap<String, Bool>()
+			);
+		}
 		return false;
 	}
 
@@ -4824,7 +4835,7 @@ class Typer {
 						}
 						pushErr(ctx, TEInvalidFieldAccess, "unknown field '" + field + "' on anonymous record", span);
 						freshTypeVar(ctx, span);
-					case BTNamed(modName, recName, _):
+					case BTNamed(modName, recName, objArgs):
 						if (modName == "std.json" && recName == "JsonError" && field == "message") {
 							BTString;
 						} else if (modName.length == 0) {
@@ -4889,6 +4900,33 @@ class Typer {
 										&& TyperTraits.isCanonicalStructuralTrait(imp.ifaceName)
 										&& satisfiesBound(ctx, objTy, { moduleName: imp.ifaceModule, ifaceName: imp.ifaceName, args: [], span: span }, 0)) {
 										derivedMethod = lookupInterfaceMethodType(ctx, imp.ifaceModule, imp.ifaceName, field);
+									} else if (imp.isStructuralDerive
+										&& TyperTraits.isCanonicalStructuralTrait(imp.ifaceName)
+										&& ctx.allFieldBounds != null) {
+										var allArgsBounded = objArgs.length > 0;
+										var ai = 0;
+										while (ai < objArgs.length && allArgsBounded) {
+											switch (resolve(objArgs[ai], ctx.subst)) {
+												case BTTypeParam(tpId, _):
+													var afb = ctx.allFieldBounds.get(tpId);
+													var hasB = false;
+													if (afb != null) {
+														for (b in afb) {
+															if (b.ifaceName == imp.ifaceName) {
+																hasB = true;
+																break;
+															}
+														}
+													}
+													if (!hasB) allArgsBounded = false;
+												case _:
+													allArgsBounded = false;
+											}
+											ai = ai + 1;
+										}
+										if (allArgsBounded) {
+											derivedMethod = lookupInterfaceMethodType(ctx, imp.ifaceModule, imp.ifaceName, field);
+										}
 									}
 									di = di + 1;
 								}

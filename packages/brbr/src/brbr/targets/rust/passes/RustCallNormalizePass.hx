@@ -2691,7 +2691,7 @@ class RustCallNormalizePass {
 						var recvTy = effectiveTypeOfExpr(recv);
 						if (recvTy != null) {
 							switch (unwrapRefType(recvTy).inner) {
-								case TTyNamed(_, rn, tArgs) if (rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")):
+								case TTyNamed(_, rn, tArgs) if (rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")):
 									var kExpr = switch (rArgs[0].kind) {
 										case EExt(RERef(_, _)): rArgs[0];
 										case _: CoreAst.mkExpr(EExt(RERef(false, rArgs[0])), TTyExt(RTRef(false, null, rArgs[0].ty)), rArgs[0].span);
@@ -2721,7 +2721,7 @@ class RustCallNormalizePass {
 						var recvTy = effectiveTypeOfExpr(recv);
 						if (recvTy != null) {
 							switch (unwrapRefType(recvTy).inner) {
-								case TTyNamed(_, rn, _) if (rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")):
+								case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")):
 									rTarget = TCTMethod(recv, "insert");
 								case TTyArray(TTyScalar(TSUInt8), false) | TTyNamed(_, "Vec", [TTyScalar(TSUInt8)]):
 									var idxExpr = CoreAst.mkExpr(ECast(rArgs[0], TTyScalar(TSUInt64), TCNumeric), TTyScalar(TSUInt64), rArgs[0].span);
@@ -2748,7 +2748,7 @@ class RustCallNormalizePass {
 						var recvTy = effectiveTypeOfExpr(recv);
 						if (recvTy != null) {
 							switch (unwrapRefType(recvTy).inner) {
-								case TTyNamed(_, rn, [_, valTy]) if (rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")):
+								case TTyNamed(_, rn, [_, valTy]) if (rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")):
 									rArgs[1] = coerceValueToTarget(rArgs[1], valTy);
 								case TTyArray(_, _):
 									var mutRecv = CoreAst.mkExpr(EExt(RERef(true, recv)), recvTy, recv.span);

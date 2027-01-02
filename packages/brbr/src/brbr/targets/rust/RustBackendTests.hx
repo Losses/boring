@@ -5031,5 +5031,35 @@ class RustBackendTests {
 		var rcCmpOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rcCmpOutProg.files[0]);
 		assert(contains(rcCmpOutSrc, "cell.label.as_ref() == key"), "RcStrPass compares &rc_field via .as_ref(): " + rcCmpOutSrc);
 
+		// Regression 13: haxe.ds.StringMap lowers to BoringOrderedMap (insertion order, no alphabetical sort)
+		var omLowerTy = TTyNamed("crate.boring_rt.BoringOrderedMap", "crate::boring_rt::BoringOrderedMap", [strTy, strTy]);
+		var omTyStr = RustPrinterType.printType(omLowerTy);
+		assert(contains(omTyStr, "BoringOrderedMap<String, String>"), "BoringOrderedMap type prints cleanly: " + omTyStr);
+		assert(!contains(omTyStr, "std::collections::HashMap"), "BoringOrderedMap avoids unordered HashMap: " + omTyStr);
+
+		var omFmtStr = RustPrinterExpr.printRootExpr(
+			RustPrintContext.create(),
+			CoreAst.mkExpr(EExt(REFormatMacro("{}", [CoreAst.mkExpr(EIdent("m"), omLowerTy, null)])), strTy, null)
+		);
+		assert(contains(omFmtStr, "fmt_ordered_map"), "format! on BoringOrderedMap uses fmt_ordered_map: " + omFmtStr);
+
+		var omExistsStr = RustPrinterExpr.printRootExpr(
+			RustPrintContext.create(),
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("m"), omLowerTy, null), "exists"), [CoreAst.mkExpr(ELit(TLString("k")), strTy, null)]), boolTy, null)
+		);
+		assert(contains(omExistsStr, "contains_key"), "BoringOrderedMap.exists lowers to contains_key: " + omExistsStr);
+
+		var omSetStr = RustPrinterExpr.printRootExpr(
+			RustPrintContext.create(),
+			CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("m"), omLowerTy, null), "set"), [CoreAst.mkExpr(ELit(TLString("k")), strTy, null), CoreAst.mkExpr(ELit(TLString("v")), strTy, null)]), voidTy, null)
+		);
+		assert(contains(omSetStr, ".insert("), "BoringOrderedMap.set lowers to insert: " + omSetStr);
+
+		var omNewStr = RustPrinterExpr.printRootExpr(
+			RustPrintContext.create(),
+			CoreAst.mkExpr(ECall(TCTNew("Map", []), []), omLowerTy, null)
+		);
+		assert(contains(omNewStr, "BoringOrderedMap::new()"), "Map constructor lowers to BoringOrderedMap::new(): " + omNewStr);
+
 	}
 }

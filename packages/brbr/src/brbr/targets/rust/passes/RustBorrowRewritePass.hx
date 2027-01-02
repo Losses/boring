@@ -2730,6 +2730,7 @@ class RustBorrowRewritePass {
 							| "String" | "Vec" | "Option" | "Result"
 							| "Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "Box"
 							| "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet"
+							| "BoringOrderedMap"
 							| "SortedMapTable" | "SortedSetTable":
 							false;
 						case _: true;

@@ -176,7 +176,7 @@ class RustSharedCellPass {
 			return false;
 		}
 		return switch (ty) {
-			case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "BTreeMap" || rn == "Map" || rn == "IntMap" || rn == "StringMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BTreeMap")): true;
+			case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "BoringOrderedMap" || rn == "BTreeMap" || rn == "Map" || rn == "IntMap" || rn == "StringMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap") || StringTools.endsWith(rn, "::BTreeMap")): true;
 			case _: false;
 		};
 	}

@@ -674,7 +674,7 @@ class RustPrinterExpr {
 						}
 					}
 					rTy != null && switch (rTy) {
-						case TTyNamed(_, rn, _) if (rn == "Set" || rn == "BTreeSet" || rn == "HashSet" || rn == "Map" || rn == "HashMap" || rn == "BTreeMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BTreeSet") || StringTools.endsWith(rn, "::HashSet")): true;
+						case TTyNamed(_, rn, _) if (rn == "Set" || rn == "BTreeSet" || rn == "HashSet" || rn == "Map" || rn == "HashMap" || rn == "BTreeMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BTreeSet") || StringTools.endsWith(rn, "::HashSet") || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
 						case _: false;
 					};
 				case _: false;
@@ -1196,20 +1196,20 @@ class RustPrinterExpr {
 						}) {
 							recvStr + "[" + argStrs[0] + " as usize] = (" + argStrs[1] + ") as u8";
 						} else if (name == "set" && args.length == 2 && recv.ty != null && switch (recv.ty) {
-							case TTyNamed(_, rn, _) if (rn == "HashMap"): true;
-							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap"): true;
+							case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
 							case _: false;
 						}) {
 							recvStr + ".insert(" + argStrs[0] + ", " + argStrs[1] + ")";
 						} else if ((name == "get" || name == "has" || name == "put" || name == "set" || name == "delete" || name == "remove" || name == "contains_key") && args.length >= 1 && recv.ty != null && switch (recv.ty) {
-							case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")): true;
-							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap" || StringTools.endsWith(rn, "::HashMap")): true;
+							case TTyNamed(_, rn, _) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
+							case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "SortedMapTable" || rn == "SortedSetTable" || rn == "SortedMapTableBuilder" || rn == "SortedSetTableBuilder" || rn == "SortedMap" || rn == "SortedSet" || rn == "HashMap" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
 							case _: false;
 						}) {
 							var a0 = args[0];
 							var isSortedTable = switch (recv.ty) {
-								case TTyNamed(_, rn, _) if (rn != "HashMap" && !StringTools.endsWith(rn, "::HashMap")): true;
-								case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn != "HashMap" && !StringTools.endsWith(rn, "::HashMap")): true;
+								case TTyNamed(_, rn, _) if (rn != "HashMap" && rn != "BoringOrderedMap" && !StringTools.endsWith(rn, "::HashMap") && !StringTools.endsWith(rn, "::BoringOrderedMap")): true;
+								case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn != "HashMap" && rn != "BoringOrderedMap" && !StringTools.endsWith(rn, "::HashMap") && !StringTools.endsWith(rn, "::BoringOrderedMap")): true;
 								case _: false;
 							};
 							var isRef = switch (a0.kind) {
@@ -1364,7 +1364,7 @@ class RustPrinterExpr {
 							"crate::boring_rt::bytes_set_double(&mut (" + recvStr + "), " + argStrs[0] + ", " + argStrs[1] + ")";
 						} else if (name == "get_double" && args.length == 1) {
 							"crate::boring_rt::bytes_get_double(&(" + recvStr + "), " + argStrs[0] + ")";
-						} else if (name == "exists" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyNamed(mod, rn, _) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case TTyExt(RTRef(_, _, TTyNamed(mod, rn, _))) if (rn == "HashMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap")): true; case _: false; }) {
+						} else if (name == "exists" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyNamed(mod, rn, _) if (rn == "HashMap" || rn == "BoringOrderedMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")): true; case TTyExt(RTRef(_, _, TTyNamed(mod, rn, _))) if (rn == "HashMap" || rn == "BoringOrderedMap" || mod == "std.HashMap" || StringTools.endsWith(rn, "HashMap") || StringTools.endsWith(rn, "::BoringOrderedMap")): true; case _: false; }) {
 							var existsArg = switch (args[0].kind) {
 								case ELit(TLString(_)): printRootExpr(ctx, args[0]);
 								case ECall(TCTMethod(r, "to_string"), []) if (switch (r.kind) { case ELit(TLString(_)): true; case _: false; }): printRootExpr(ctx, r);
@@ -1688,7 +1688,8 @@ class RustPrinterExpr {
 								case "Fs": "crate::runtime::fs::Fs";
 								case "Env": "crate::runtime::env::Env";
 								case "Lambda": "crate::boring_rt::Lambda";
-								case "HashMap" | "Map": "std::collections::HashMap";
+								case "HashMap": "std::collections::HashMap";
+							case "Map": "crate::boring_rt::BoringOrderedMap";
 								case "SortedMap": "crate::runtime::sorted_table::SortedMapTable";
 								case "SortedSet": "crate::runtime::sorted_table::SortedSetTable";
 								case "SortedTable": "crate::runtime::sorted_table::SortedTable";
@@ -1928,7 +1929,8 @@ class RustPrinterExpr {
 						}
 					case TCTNew(typeName, typeArgs):
 						var qualNew = switch (typeName) {
-							case "HashMap" | "Map": "std::collections::HashMap";
+							case "HashMap": "std::collections::HashMap";
+							case "Map": "crate::boring_rt::BoringOrderedMap";
 							case "SortedMap": "crate::runtime::sorted_table::SortedMapTable";
 							case "SortedSet": "crate::runtime::sorted_table::SortedSetTable";
 							case "Fs": "crate::runtime::fs::Fs";
@@ -2831,9 +2833,9 @@ class RustPrinterExpr {
 				for (a in targetArgs) {
 					var needsDebug = a.ty != null && switch (a.ty) {
 						case TTyNullable(_) | TTyArray(_, _): true;
-						case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
+						case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet") || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
 						case TTyExt(RTRef(_, _, TTyNullable(_) | TTyArray(_, _))): true;
-						case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet")): true;
+						case TTyExt(RTRef(_, _, TTyNamed(_, rn, _))) if (rn == "HashMap" || rn == "HashSet" || rn == "Map" || rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::HashMap") || StringTools.endsWith(rn, "::HashSet") || StringTools.endsWith(rn, "::BoringOrderedMap")): true;
 						case _: false;
 					};
 					if (needsDebug) {
@@ -4378,6 +4380,8 @@ class RustPrinterExpr {
 			case TTyArray(_, _): "crate::boring_rt::fmt_slice(&(" + exprStr + "))";
 			case TTyNullable(TTyArray(_, _)): "crate::boring_rt::fmt_opt_slice(&(" + exprStr + "))";
 			case TTyNullable(_): "crate::boring_rt::fmt_opt(&(" + exprStr + "))";
+			case TTyNamed(_, rn, _) if (rn == "BoringOrderedMap" || StringTools.endsWith(rn, "::BoringOrderedMap")):
+				"crate::boring_rt::fmt_ordered_map(&(" + exprStr + "))";
 			case TTyNamed(_, rn, _) if (rn == "HashMap" || rn == "Map" || StringTools.endsWith(rn, "::HashMap")):
 				"crate::boring_rt::fmt_map(&(" + exprStr + "))";
 			case TTyNamed(_, rn, ta) if ((rn == "SortedMapTable" || StringTools.endsWith(rn, "::SortedMapTable")) && ta.length == 2 && switch (ta[1]) { case TTyArray(_, _): true; case _: false; }):

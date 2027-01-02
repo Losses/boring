@@ -1798,7 +1798,7 @@ class BbcAssertTest {
 		// Case 4: out-of-bounds OP_LAMBDA fnIdx
 		var badLam = new BytesBuffer();
 		badLam.addByte(BbcWriter.OP_LAMBDA);
-		badLam.addByte(BbcWriter.LAMBDA_CLOSURE);
+		badLam.addByte(BbcWriter.LAMBDA_FN_REF);
 		BbcWriter.writeU32LE(badLam, 5);
 		var bbc4 = buildMinimalBbc([], [{fnIdx: 0, localCount: 0, code: badLam.getBytes()}], true, 0);
 		if (checkDecodeErr(bbc4, "LAMBDA_FN_INDEX_OOB", "oob_op_lambda")) negPassed = negPassed + 1;
@@ -2189,24 +2189,24 @@ class BbcAssertTest {
 			"INVALID_DECIMAL_CONST", "bid128_exp_12288"
 		)) ok = ok + 1;
 
-		// OP_CALL CALL_DIRECT / CALL_TAIL out-of-range fnIdx
+		// OP_CALL CALL_DIRECT / CALL_TAIL require aux == 0 (arg0 holds argCount)
 		var badCall = new BytesBuffer();
 		badCall.addByte(BbcWriter.OP_CALL);
 		badCall.addByte(BbcWriter.CALL_DIRECT);
 		BbcWriter.writeU32LE(badCall, 1);
-		BbcWriter.writeU32LE(badCall, 0);
+		BbcWriter.writeU32LE(badCall, 1);
 		if (checkDecodeErr(
 			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badCall.getBytes()}], [], [], []),
-			"CALL_FN_INDEX_OUT_OF_RANGE", "call_direct_oob"
+			"INVALID_CALL_OPERAND", "call_direct_nonzero_aux"
 		)) ok = ok + 1;
 		var badTail = new BytesBuffer();
 		badTail.addByte(BbcWriter.OP_CALL);
 		badTail.addByte(BbcWriter.CALL_TAIL);
-		BbcWriter.writeU32LE(badTail, 5);
 		BbcWriter.writeU32LE(badTail, 0);
+		BbcWriter.writeU32LE(badTail, 5);
 		if (checkDecodeErr(
 			buildSectionBbc(0, baseStrings, baseSigs, [], [], [{fnIdx: 0, localCount: 0, code: badTail.getBytes()}], [], [], []),
-			"CALL_FN_INDEX_OUT_OF_RANGE", "call_tail_oob"
+			"INVALID_CALL_OPERAND", "call_tail_nonzero_aux"
 		)) ok = ok + 1;
 
 		// BbcWriter.writeMetaTrailer rejects bad digest length

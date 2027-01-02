@@ -349,10 +349,12 @@ class RustLowerType {
 			case "haxe.io.BytesBuffer":
 				TTyNamed("Vec", "Vec", [TTyNamed("u8", "u8", [])]);
 			case "haxe.ds.StringMap" if (params.length == 1):
-				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [CoreAst.stringType(), lowerType(params[0], false)]);
+				TTyNamed("crate.boring_rt.BoringOrderedMap", "crate::boring_rt::BoringOrderedMap", [CoreAst.stringType(), lowerType(params[0], false)]);
 			case "haxe.ds.IntMap" if (params.length == 1):
-				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [CoreAst.int32Type(), lowerType(params[0], false)]);
-			case "std.HashMap", "haxe.ds.Map", "Map", "std.Map", "haxe.ds.HashMap" if (params.length == 2):
+				TTyNamed("crate.boring_rt.BoringOrderedMap", "crate::boring_rt::BoringOrderedMap", [CoreAst.int32Type(), lowerType(params[0], false)]);
+			case "haxe.ds.Map", "Map", "std.Map", "haxe.ds.HashMap" if (params.length == 2):
+				TTyNamed("crate.boring_rt.BoringOrderedMap", "crate::boring_rt::BoringOrderedMap", [lowerType(params[0], false), lowerType(params[1], false)]);
+			case "std.HashMap" if (params.length == 2):
 				TTyNamed("std.collections.HashMap", "std::collections::HashMap", [lowerType(params[0], false), lowerType(params[1], false)]);
 			case "std.SortedMap", "runtime.SortedMapTable" if (params.length == 2):
 				TTyNamed(fullName, "SortedMapTable", [lowerType(params[0], false), lowerType(params[1], false)]);

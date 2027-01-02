@@ -121,7 +121,7 @@ class RustLowerCallAndHost {
 			return CoreAst.mkExpr(EExt(REVecMacro([])), outTy, span);
 		}
 		if (classFullName == "haxe.ds.StringMap" || classFullName == "haxe.ds.IntMap" || classFullName == "haxe.ds.HashMap") {
-			return CoreAst.mkExpr(EExt(REPathCall(["std", "collections", "HashMap", "new"], [])), outTy, span);
+			return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "BoringOrderedMap", "new"], [])), outTy, span);
 		}
 		var loweredParams:Array<TType<RustTyExt>> = [];
 		var i = 0;
