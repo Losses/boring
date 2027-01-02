@@ -236,6 +236,19 @@ class Plan {
             args.push("-D");
             args.push(define);
         }
+        if (bundle.defines != null) {
+            for (key in bundle.defines.keys()) {
+                final value = bundle.defines.get(key);
+                if (value == null) continue;
+                args.push("-D");
+                switch (value) {
+                    case Flag:
+                        args.push(key);
+                    case Value(v):
+                        args.push(key + "=" + v);
+                }
+            }
+        }
         final rootsFile = bundle.rootsFile != "" ? bundle.rootsFile : project.rootsFile;
         if (rootsFile != "") {
             args.push(rootsFile);

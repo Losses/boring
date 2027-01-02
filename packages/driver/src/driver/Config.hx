@@ -23,7 +23,7 @@ private typedef RawSourceSet = {
 class Config {
     static final PROJECT_FIELDS = [
         "outRoot", "resultsDir", "baseline", "sourceRoots", "sourceSets",
-        "rootsFile", "haxeArgs", "bundles", "defaults", "targetDefaults", "rootsPolicy"
+        "rootsFile", "haxeArgs", "defines", "bundles", "defaults", "targetDefaults", "rootsPolicy"
     ];
     static final DEFAULT_BUNDLE_FIELDS = [
         "precision", "haxeArgs", "rootsFile", "sourceSet", "build", "run", "package",
@@ -796,6 +796,9 @@ class Config {
         final sourceSets = parseSourceSets(fields);
         final rootsPolicy = parseRootsPolicy(fields);
 
+        final projectDefinesLayer:Array<JsonField> = has(fields, "defines")
+            ? [{name: "defines", value: field(fields, "defines")}]
+            : [];
         final defaultFields:Array<JsonField> = has(fields, "defaults")
             ? fieldsOf(field(fields, "defaults"), 'boring.json: field "defaults"')
             : [];
@@ -961,7 +964,7 @@ class Config {
             failIf(hasNonNullField(layers, "mavenPublication") && target != "kotlin",
                 '$bundleWhere: field "mavenPublication" is only valid on the kotlin target');
 
-            final defines = mergeDefines(layers, bundleWhere);
+            final defines = mergeDefines([projectDefinesLayer, defaultFields, targetDefaultFields, values], bundleWhere);
             final runtime = mergeRuntime(layers, bundleWhere);
             final swiftTestImport = mergeNullableString(layers, "swiftTestImport", bundleWhere);
             final emitOrigins = mergeNullableBool(layers, "emitOrigins", bundleWhere);

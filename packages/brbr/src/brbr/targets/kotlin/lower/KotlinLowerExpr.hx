@@ -493,7 +493,12 @@ class KotlinLowerExpr {
 		var lowered = lowerExpr(operand);
 		return switch (op) {
 			case UONeg:
-				CoreAst.mkExpr(EUnary(TUNeg, lowered), kTy, span);
+				switch (lowered.kind) {
+					case ELit(TLInt("-2147483648", 32, true)) | ELit(TLInt("2147483648", 32, true)):
+						CoreAst.mkExpr(EIdent("Int.MIN_VALUE"), kTy, span);
+					case _:
+						CoreAst.mkExpr(EUnary(TUNeg, lowered), kTy, span);
+				}
 			case UONot:
 				CoreAst.mkExpr(EUnary(TUNot, lowered), kTy, span);
 			case UONegBits:
@@ -2045,7 +2050,12 @@ class KotlinLowerExpr {
 					if (isNullableIrType(target.ty)) {
 						recv = lowerNotNull(recv, recv.ty, target.span);
 					}
-					var isNullableFnField = switch (callee.ty) {
+					var isIntrinsicRecv = isArrayIrType(target.ty)
+						|| isStringIrType(target.ty)
+						|| isStringBufIrType(target.ty)
+						|| isHashMapIrType(target.ty)
+						|| isBytesIrType(target.ty);
+					var isNullableFnField = !isIntrinsicRecv && switch (callee.ty) {
 						case TNull(TFn(_, _)): true;
 						case _: false;
 					};

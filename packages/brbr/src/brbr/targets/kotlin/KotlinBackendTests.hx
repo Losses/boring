@@ -114,6 +114,7 @@ class KotlinBackendTests {
 		testValueClassScopeIsolation();
 		testWidenedNullableCtorFieldChecksReturnArgs();
 		testCrossModuleInternalTypeAliasDowngrade();
+		testNullableArraySliceAndNegIntMinLowering();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3484,5 +3485,90 @@ class KotlinBackendTests {
 		assert(contains(printed, "internal constructor("), "printed Project emits internal constructor: " + printed);
 		assert(contains(printed, "internal val sourceSets:"), "printed Project emits internal val sourceSets: " + printed);
 		assert(contains(printed, "internal fun copy("), "printed Project emits internal fun copy: " + printed);
+	}
+
+	static function testNullableArraySliceAndNegIntMinLowering():Void {
+		var s = span(0, 1);
+		var i32Ty = IrType.TInt(32);
+		var arrTy = TClass("Array", [i32Ty]);
+		var nullArrTy = TNull(arrTy);
+		var voidTy = TVoid;
+		var vArr:IrVar = {id: 1, name: "values", ty: nullArrTy, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: s};
+		var vFrom:IrVar = {id: 2, name: "from", ty: i32Ty, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: s};
+		var vTo:IrVar = {id: 3, name: "to", ty: i32Ty, isMutable: false, isInout: false, isCaptured: false, floatRole: FRNone, useMode: UMRead, span: s};
+		var nullableSliceFnTy = TNull(TFn([{name: "pos", ty: i32Ty, isOptional: false}, {name: "end", ty: i32Ty, isOptional: false}], arrTy));
+		var sliceCall = mkExpr(
+			ECall(mkExpr(EField(mkExpr(ELocal(vArr), nullArrTy), "slice", false), nullableSliceFnTy), [mkExpr(ELocal(vFrom), i32Ty), mkExpr(ELocal(vTo), i32Ty)]),
+			arrTy
+		);
+		var negMinExpr = mkExpr(EUnOp(UONeg, false, mkExpr(EConst(ICInt(-2147483648)), i32Ty)), i32Ty);
+		var cls:IrClassDecl = {
+			typeId: 913,
+			fullName: "pkg.SliceAndMinDemo",
+			pack: ["pkg"],
+			name: "SliceAndMinDemo",
+			meta: [],
+			metaFlags: 0,
+			reprRole: RRPlainClass,
+			capFlags: 0,
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "sliceNullable",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([{name: "values", ty: nullArrTy, isOptional: false}, {name: "from", ty: i32Ty, isOptional: false}, {name: "to", ty: i32Ty, isOptional: false}], arrTy),
+					kind: IFKMethod({args: [vArr, vFrom, vTo], retTy: arrTy, body: mkExpr(EReturn(sliceCall), voidTy), span: s}),
+					init: null,
+					declOrder: 0,
+					span: s
+				},
+				{
+					name: "topBit",
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					ty: TFn([], i32Ty),
+					kind: IFKMethod({args: [], retTy: i32Ty, body: mkExpr(EReturn(negMinExpr), voidTy), span: s}),
+					init: null,
+					declOrder: 1,
+					span: s
+				}
+			],
+			declOrder: 0,
+			span: s
+		};
+		var mod:IrModule = {
+			name: "pkg.SliceAndMinDemo",
+			filePath: "src/pkg/SliceAndMinDemo.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: s
+		};
+		var emitted = emitToSink([mod], []);
+		var kt = emitted.sink.get("pkg/SliceAndMinDemo.kt");
+		assert(kt != null, "emits pkg/SliceAndMinDemo.kt");
+		if (kt != null) {
+			assert(!contains(kt, "slice!!.invoke"), "nullable array slice does not emit slice!!.invoke: " + kt);
+			assert(contains(kt, ".subList("), "nullable array slice lowers to subList: " + kt);
+			assert(!contains(kt, "-(-2147483648)"), "negated Int min literal does not emit -(-2147483648): " + kt);
+			assert(contains(kt, "Int.MIN_VALUE"), "negated Int min literal lowers to Int.MIN_VALUE: " + kt);
+		}
 	}
 }
