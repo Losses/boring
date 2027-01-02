@@ -225,18 +225,22 @@ class DartPrinterStmt {
 			case SForRange(itemName, start, end, inclusive, body, _):
 				var prevLabel = activeLoopLabel;
 				var prevInSwitch = insideSwitch;
-				var lbl = beginLoopLabel(w, body);
 				var loopName = itemName == "_" ? "__for_idx" : itemName;
 				var cmp = inclusive ? " <= " : " < ";
 				var endExpr = DartPrinterExpr.printExpr(end);
 				var endRef = endExpr;
-				switch (end.kind) {
-					case ELit(_) | EIdent(_) | EQualifiedIdent(_, _):
-					case _:
-						var endTmp = "__for_end_" + loopName;
-						w.writeln("final " + endTmp + " = " + endExpr + ";");
-						endRef = endTmp;
+				var needsEndTmp = switch (end.kind) {
+					case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): false;
+					case _: true;
+				};
+				if (needsEndTmp) {
+					w.writeln("{");
+					w.indent();
+					var endTmp = "__for_end_" + loopName;
+					w.writeln("final " + endTmp + " = " + endExpr + ";");
+					endRef = endTmp;
 				}
+				var lbl = beginLoopLabel(w, body);
 				var header = "for (var "
 					+ loopName
 					+ " = "
@@ -253,6 +257,10 @@ class DartPrinterStmt {
 				printStmts(w, body);
 				w.dedent();
 				w.writeln("}");
+				if (needsEndTmp) {
+					w.dedent();
+					w.writeln("}");
+				}
 				activeLoopLabel = prevLabel;
 				insideSwitch = prevInSwitch;
 			case SSwitch(subject, arms, defaultArm, _):

@@ -1126,7 +1126,14 @@ class RustPrinterExpr {
 								case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
 									"(" + printRootExpr(ctx, e0) + ").__enum_constructor_str()";
 								case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _) | EIdent(_): true; case _: false; })):
-									"&(" + printLValueExpr(ctx, inner) + ")";
+									switch (inner.kind) {
+										case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
+											"&*(" + printLValueExpr(ctx, inner) + ")";
+										case _:
+											"&(" + printLValueExpr(ctx, inner) + ")";
+									}
+								case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
+									"&*(" + argStrs[0] + ")";
 								case _: "&(" + argStrs[0] + ")";
 							};
 							recvStr + ".push_str(" + argStr + ")";
@@ -5276,7 +5283,14 @@ class RustPrinterExpr {
 			case ECall(TCTStaticMethod("Type", "enum_constructor"), [e0]):
 				return "(" + printRootExpr(ctx, e0) + ").__enum_constructor_str()";
 			case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner) && (switch (inner.kind) { case EField(_, _) | EIndex(_, _) | EIdent(_): true; case _: false; })):
-				return "&(" + printLValueExpr(ctx, inner) + ")";
+				return switch (inner.kind) {
+					case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
+						"&*(" + printLValueExpr(ctx, inner) + ")";
+					case _:
+						"&(" + printLValueExpr(ctx, inner) + ")";
+				};
+			case EIdent(staticName) if (ctx.lazyLockStatics.exists(staticName)):
+				return "&*(" + printed + ")";
 			case _:
 		}
 		return "&(" + printed + ")";
