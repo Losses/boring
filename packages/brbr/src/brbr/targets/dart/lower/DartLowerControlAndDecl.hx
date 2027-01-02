@@ -3540,6 +3540,40 @@ class DartLowerControlAndDecl {
 				SWhile(rewriteInoutParamsInExpr(cond, inoutNames), rewriteInoutParamsInStmts(body, inoutNames), sp);
 			case SDoWhile(body, cond, sp):
 				SDoWhile(rewriteInoutParamsInStmts(body, inoutNames), rewriteInoutParamsInExpr(cond, inoutNames), sp);
+			case SForIter(it, iter, body, sp):
+				SForIter(it, rewriteInoutParamsInExpr(iter, inoutNames), rewriteInoutParamsInStmts(body, inoutNames), sp);
+			case SForRange(it, st, en, inc, body, sp):
+				SForRange(
+					it,
+					rewriteInoutParamsInExpr(st, inoutNames),
+					rewriteInoutParamsInExpr(en, inoutNames),
+					inc,
+					rewriteInoutParamsInStmts(body, inoutNames),
+					sp
+				);
+			case SSwitch(subj, arms, def, sp):
+				var nextArms = [for (a in arms) {
+					pattern: a.pattern,
+					guard: a.guard != null ? rewriteInoutParamsInExpr(a.guard, inoutNames) : null,
+					body: rewriteInoutParamsInStmts(a.body, inoutNames)
+				}];
+				SSwitch(
+					rewriteInoutParamsInExpr(subj, inoutNames),
+					nextArms,
+					def != null ? rewriteInoutParamsInStmts(def, inoutNames) : null,
+					sp
+				);
+			case SExt(DSSwitchPattern(subj, arms, def)):
+				var nextArms = [for (a in arms) {
+					pattern: a.pattern,
+					guard: a.guard != null ? rewriteInoutParamsInExpr(a.guard, inoutNames) : null,
+					body: rewriteInoutParamsInStmts(a.body, inoutNames)
+				}];
+				SExt(DSSwitchPattern(
+					rewriteInoutParamsInExpr(subj, inoutNames),
+					nextArms,
+					def != null ? rewriteInoutParamsInStmts(def, inoutNames) : null
+				));
 			case SBlock(inner, sp):
 				SBlock(rewriteInoutParamsInStmts(inner, inoutNames), sp);
 			case STryCatch(tb, catchName, catchTy, cb, fb, sp):
@@ -5126,6 +5160,12 @@ class DartLowerControlAndDecl {
 					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
 					sp
 				);
+			case SDoWhile(body, cond, sp):
+				SDoWhile(
+					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					rewriteExtTypeExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+					sp
+				);
 			case SForIter(n, it, body, sp):
 				SForIter(
 					n,
@@ -5133,6 +5173,29 @@ class DartLowerControlAndDecl {
 					[for (st in body) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
 					sp
 				);
+			case SForRange(n, st, en, inc, body, sp):
+				SForRange(
+					n,
+					rewriteExtTypeExpr(st, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+					rewriteExtTypeExpr(en, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes),
+					inc,
+					[for (b in body) rewriteExtTypeStmt(b, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)],
+					sp
+				);
+			case SSwitch(subj, arms, def, sp):
+				var rs = rewriteExtTypeExpr(subj, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
+				var nextArms = [];
+				for (arm in arms) {
+					var armVars = new Map<String, TType<DartTyExt>>();
+					for (k in varTypes.keys()) armVars.set(k, varTypes.get(k));
+					nextArms.push({
+						pattern: arm.pattern,
+						guard: arm.guard != null ? rewriteExtTypeExpr(arm.guard, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes) : null,
+						body: [for (st in arm.body) rewriteExtTypeStmt(st, retTy, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]
+					});
+				}
+				var nextDef = def != null ? [for (st in def) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				SSwitch(rs, nextArms, nextDef, sp);
 			case SExt(DSSwitchPattern(subj, arms, def)):
 				var rs = rewriteExtTypeExpr(subj, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
 				var nextArms = [];

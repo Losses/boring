@@ -283,6 +283,15 @@ class EnumSwitchNormPass {
 				}
 				ETry(rb.expr, nCatches);
 			case EFunction(fn):
+				var ai = 0;
+				while (ai < fn.args.length) {
+					if (fn.args[ai].defaultExpr != null) {
+						var ra = normExpr(fn.args[ai].defaultExpr, view);
+						count = count + ra.count;
+						fn.args[ai].defaultExpr = ra.expr;
+					}
+					ai = ai + 1;
+				}
 				if (fn.body != null) {
 					var rb = normExpr(fn.body, view);
 					count = count + rb.count;

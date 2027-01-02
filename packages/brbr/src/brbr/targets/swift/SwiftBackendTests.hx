@@ -64,6 +64,7 @@ class SwiftBackendTests {
 		testClosureCapturedParamNotMarkedInout();
 		testCacheLValueAndMixedFloatCoercion();
 		testSwiftAstPassesAuditFixes();
+		testSwiftNilIdentRangeSwitchTry();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2252,5 +2253,37 @@ class SwiftBackendTests {
 		assert(contains(runtimeSrc, "public func boringStringBufAddSub(_ buf: inout BoringStringBuf,"), "SwiftRuntime boringStringBufAddSub accepts BoringStringBuf");
 		assert(contains(SwiftRuntime.SOURCE, "guard index >= 0 && index < Int32(s.count) else { return -1 }"), "unitCodePoint guards out-of-bounds index");
 		assert(contains(runtimeSrc, "let ta = String(describing: type(of: a))"), "boringSortedCompareAny orders incomparable types by type name");
+	}
+
+	static function testSwiftNilIdentRangeSwitchTry():Void {
+		var s:IrSpan = {fileIdx: 0, start: 0, end: 1, line: 1, col: 1};
+		var intTy = IrType.TInt(32);
+		var nullIntTy = IrType.TNull(intTy);
+		var p = mkVar(1, "p", intTy);
+		var pRef = mkExpr(ELocal(p), nullIntTy);
+		var nullLit = mkExpr(EConst(ICNull), nullIntTy);
+		var startExpr = mkExpr(EIf(
+			mkExpr(EBinOp(BONotEq, pRef, nullLit), IrType.TBool),
+			mkExpr(EConst(ICInt(1)), intTy),
+			mkExpr(EConst(ICInt(0)), intTy)
+		), intTy);
+		var endExpr = mkExpr(EConst(ICInt(3)), intTy);
+		var iterVar = mkVar(2, "i", intTy);
+		var cls = mkClass("driver.NilRangeHelper", "NilRangeHelper", [], [
+			SwiftBackendTests.mkField("checkRange", TFn([{name: "p", ty: intTy, isOptional: false}], intTy), IFKMethod({
+				args: [p],
+				retTy: intTy,
+				body: mkExpr(EBlock([
+					mkExpr(ERangeFor(iterVar, startExpr, endExpr, mkExpr(EBlock([]), IrType.TVoid)), IrType.TVoid),
+					mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy)), intTy)
+				]), intTy),
+				span: s
+			}), true, true)
+		]);
+		var prog = mkProgram([mkMod("driver.NilRangeHelper", [IDClass(cls)])]);
+		var emitted = SwiftAstPipeline.emitProgram(prog, null, "Codec", null);
+		var code = findFile(emitted, "driver/NilRangeHelper.swift");
+		assert(code != null && contains(code, "func checkRange("), "emits checkRange Swift function");
+		assert(code != null && contains(code, "!= nil"), "preserves nil check in range start expression");
 	}
 }

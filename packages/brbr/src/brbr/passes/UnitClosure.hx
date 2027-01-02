@@ -263,6 +263,9 @@ class UnitClosure {
 				var i = 0;
 				while (i < func.args.length) {
 					collectTypeDeps(selfMod, func.args[i].ty, typeNames, typeMods, out);
+					if (func.args[i].defaultExpr != null) {
+						collectExprDeps(selfMod, func.args[i].defaultExpr, typeNames, typeMods, out);
+					}
 					i = i + 1;
 				}
 				if (func.body != null) {

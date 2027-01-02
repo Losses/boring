@@ -8720,8 +8720,18 @@ class SwiftAstPasses {
 					if (exprChecksNilIdent(c, name) || stmtsCheckNilIdent(b, name)) return true;
 				case SForIter(_, iter, b, _):
 					if (exprChecksNilIdent(iter, name) || stmtsCheckNilIdent(b, name)) return true;
-				case SForRange(_, _, st, en, b, _):
-					if (exprChecksNilIdent(st, name) || stmtsCheckNilIdent(b, name)) return true;
+				case SForRange(_, st, en, _, b, _):
+					if (exprChecksNilIdent(st, name) || exprChecksNilIdent(en, name) || stmtsCheckNilIdent(b, name)) return true;
+				case SSwitch(subj, arms, defB, _):
+					if (exprChecksNilIdent(subj, name)) return true;
+					for (arm in arms) {
+						if (arm.guard != null && exprChecksNilIdent(arm.guard, name)) return true;
+						if (stmtsCheckNilIdent(arm.body, name)) return true;
+					}
+					if (defB != null && stmtsCheckNilIdent(defB, name)) return true;
+				case STryCatch(tb, _, _, cb, fb, _):
+					if (stmtsCheckNilIdent(tb, name) || stmtsCheckNilIdent(cb, name)) return true;
+					if (fb != null && stmtsCheckNilIdent(fb, name)) return true;
 				case SBlock(b, _):
 					if (stmtsCheckNilIdent(b, name)) return true;
 				case SReturn(v, _) if (v != null):

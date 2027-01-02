@@ -115,6 +115,7 @@ class KotlinBackendTests {
 		testWidenedNullableCtorFieldChecksReturnArgs();
 		testCrossModuleInternalTypeAliasDowngrade();
 		testNullableArraySliceAndNegIntMinLowering();
+		testKotlinEnumParamAuditFixes();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3589,5 +3590,40 @@ class KotlinBackendTests {
 		var shOut = shWriter.finish();
 		assert(contains(shOut, "while (v_1 < 5)"), "shadow rename propagates into SWhile condition: " + shOut);
 		assert(contains(shOut, "return v_1"), "shadow rename propagates into SWhile body: " + shOut);
+	}
+
+	static function testKotlinEnumParamAuditFixes():Void {
+		var s = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var enumTy = IrType.TEnum("pkg.E", []);
+		var subj = mkExpr(ELocal(mkVar(1, "e", enumTy)), enumTy, 1);
+		var ep = mkExpr(EEnumParameter(subj, "pkg.E", "A", 0), intTy, 1);
+		var zero = mkExpr(EConst(ICInt(0)), intTy, 1);
+		var arr = mkExpr(EArrayDecl([zero]), IrType.TClass("Array", [intTy]), 1);
+
+		var samples:Array<{label:String, expr:IrExpr}> = [
+			{label: "EArray", expr: mkExpr(EArray(arr, ep), intTy, 1)},
+			{label: "ENew", expr: mkExpr(ENew("pkg.Box", [], [ep]), IrType.TClass("pkg.Box", []), 1)},
+			{label: "ESwitch", expr: mkExpr(ESwitch(ep, [], zero, true), intTy, 1)},
+			{label: "EWhile", expr: mkExpr(EWhile(mkExpr(EConst(ICBool(false)), IrType.TBool, 1), ep, true), IrType.TVoid, 1)},
+			{label: "ERangeFor", expr: mkExpr(ERangeFor(mkVar(2, "i", intTy), ep, zero, zero), IrType.TVoid, 1)},
+			{label: "ETry", expr: mkExpr(ETry(ep, []), intTy, 1)},
+			{label: "EThrow", expr: mkExpr(EThrow(ep), IrType.TVoid, 1)},
+			{label: "EObjectDecl", expr: mkExpr(EObjectDecl(0, [{name: "v", expr: ep, span: s}]), IrType.TAnon(0, [{name: "v", ty: intTy, isOptional: false, isFinal: false}]), 1)},
+			{label: "EFunction", expr: mkExpr(EFunction({args: [], retTy: intTy, body: ep, span: s}), IrType.TFn([], intTy), 1)}
+		];
+		for (sample in samples) {
+			assert(
+				brbr.targets.kotlin.lower.KotlinLowerExpr.exprUsesEnumParamCtors(sample.expr, "pkg.E", ["A"]),
+				"exprUsesEnumParamCtors finds EEnumParameter inside " + sample.label
+			);
+			var rewritten = brbr.targets.kotlin.lower.KotlinLowerExpr.rewriteEnumParamCtorInExpr(
+				sample.expr, "pkg.E", ["A"], "B", null
+			);
+			assert(
+				brbr.targets.kotlin.lower.KotlinLowerExpr.exprUsesEnumParamCtors(rewritten, "pkg.E", ["B"]),
+				"rewriteEnumParamCtorInExpr rewrites EEnumParameter inside " + sample.label
+			);
+		}
 	}
 }

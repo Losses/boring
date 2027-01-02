@@ -67,6 +67,7 @@ class DartBackendTests {
 		testCollidingPrefixUsesActiveImports();
 		testCollidingUnitEnumAndExtensionReceiverPrefixes();
 		testDartRuntimeAndScopingRegressionFixes();
+		testDartAuditRegressionFixes();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2501,6 +2502,80 @@ class DartBackendTests {
 				"Bytes.sub evaluates non-trivial start offset once, got:\n" + emitted);
 			assert(contains(emitted, "x__1") || (contains(emitted, "int x = 1;") && !contains(emitted, "int x = 2;")),
 				"Duplicate same-scope local does not emit duplicate Dart declaration, got:\n" + emitted);
+		}
+	}
+
+	static function testDartAuditRegressionFixes():Void {
+		assert(
+			contains(DartRuntime.SOURCE, "T? listSetGrow<T>(List<T?> list, int index, T? value)"),
+			"DartRuntime.listSetGrow uses Dart 3 sound nullable element signature"
+		);
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var strTy = IrType.TString;
+		var cls:IrClassDecl = {
+			typeId: 201,
+			name: "Int64Mix",
+			fullName: "app.Int64Mix",
+			pack: ["app"],
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			meta: [],
+			metaFlags: 0,
+			capFlags: 0,
+			reprRole: RRPlainClass,
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "main",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([], TInt(32)),
+				kind: IFKMethod({
+					args: [],
+					retTy: intTy,
+					body: mkExpr(EBlock([
+						mkExpr(EVar(mkVar(1, "note", strTy), mkExpr(EConst(ICString("fixnum.Int64")), strTy, 1)), TVoid),
+						mkExpr(EVar(mkVar(2, "x", IrType.TInt(64)), mkExpr(ECall(
+							mkExpr(EField(mkExpr(ETypeExpr("Int64"), IrType.TClass("Int64", []), 2), "make", true), TFn([{name: "h", ty: intTy, isOptional: false}, {name: "l", ty: intTy, isOptional: false}], IrType.TInt(64)), 2),
+							[mkExpr(EConst(ICInt(0)), intTy, 2), mkExpr(EConst(ICInt(1)), intTy, 2)]
+						), IrType.TInt(64), 2)), TVoid),
+						mkExpr(EReturn(mkExpr(EConst(ICInt(0)), intTy, 3)), intTy, 3)
+					]), intTy, 1),
+					span: sp
+				}),
+				init: null,
+				declOrder: 1,
+				span: sp
+			}],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "app.Int64Mix",
+			filePath: "src/app/Int64Mix.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/app/int64_mix.dart");
+		assert(emitted != null, "emits lib/app/int64_mix.dart");
+		if (emitted != null) {
+			assert(
+				contains(emitted, "boring_runtime.dart") || contains(emitted, "runtime.dart"),
+				"unqualified Int64 still imports runtime even when 'fixnum.Int64' string appears, got:\n" + emitted
+			);
 		}
 	}
 }

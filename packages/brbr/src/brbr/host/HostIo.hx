@@ -126,7 +126,7 @@ class HostIo {
 		}
 		var start = 0;
 		var len = content.length;
-		while (start <= len) {
+		while (start < len) {
 			var nl = content.indexOf("\n", start);
 			var line:String;
 			if (nl < 0) {

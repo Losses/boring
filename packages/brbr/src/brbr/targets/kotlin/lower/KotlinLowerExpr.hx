@@ -2579,6 +2579,105 @@ class KotlinLowerExpr {
 			case EIf(c, t, e): mk(EIf(rewriteEnumParamCtorInExpr(c, enumFull, fromCtors, toCtor, enDef), rewriteEnumParamCtorInExpr(t, enumFull, fromCtors, toCtor, enDef), e != null ? rewriteEnumParamCtorInExpr(e, enumFull, fromCtors, toCtor, enDef) : null));
 			case ECast(e, ty, s): mk(ECast(rewriteEnumParamCtorInExpr(e, enumFull, fromCtors, toCtor, enDef), ty, s));
 			case EArrayDecl(el): mk(EArrayDecl(mapArr(el)));
+			case EArray(t, idx):
+				mk(EArray(
+					rewriteEnumParamCtorInExpr(t, enumFull, fromCtors, toCtor, enDef),
+					rewriteEnumParamCtorInExpr(idx, enumFull, fromCtors, toCtor, enDef)
+				));
+			case ENew(clsName, typeParams, args):
+				mk(ENew(clsName, typeParams, mapArr(args)));
+			case ESwitch(subj, cases, defBody, isExh):
+				var nextCases:Array<IrSwitchCase> = [];
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					nextCases.push({
+						values: mapArr(c.values),
+						body: rewriteEnumParamCtorInExpr(c.body, enumFull, fromCtors, toCtor, enDef),
+						span: c.span
+					});
+					ci = ci + 1;
+				}
+				mk(ESwitch(
+					rewriteEnumParamCtorInExpr(subj, enumFull, fromCtors, toCtor, enDef),
+					nextCases,
+					defBody != null ? rewriteEnumParamCtorInExpr(defBody, enumFull, fromCtors, toCtor, enDef) : null,
+					isExh
+				));
+			case EWhile(cond, body, isDoWhile):
+				mk(EWhile(
+					rewriteEnumParamCtorInExpr(cond, enumFull, fromCtors, toCtor, enDef),
+					rewriteEnumParamCtorInExpr(body, enumFull, fromCtors, toCtor, enDef),
+					isDoWhile
+				));
+			case ERangeFor(iterVar, st, en, body):
+				mk(ERangeFor(
+					iterVar,
+					rewriteEnumParamCtorInExpr(st, enumFull, fromCtors, toCtor, enDef),
+					rewriteEnumParamCtorInExpr(en, enumFull, fromCtors, toCtor, enDef),
+					rewriteEnumParamCtorInExpr(body, enumFull, fromCtors, toCtor, enDef)
+				));
+			case ETry(body, catches):
+				var nextCatches:Array<IrCatch> = [];
+				var ci = 0;
+				while (ci < catches.length) {
+					var c = catches[ci];
+					nextCatches.push({
+						local: c.local,
+						body: rewriteEnumParamCtorInExpr(c.body, enumFull, fromCtors, toCtor, enDef),
+						span: c.span
+					});
+					ci = ci + 1;
+				}
+				mk(ETry(rewriteEnumParamCtorInExpr(body, enumFull, fromCtors, toCtor, enDef), nextCatches));
+			case EThrow(v):
+				mk(EThrow(rewriteEnumParamCtorInExpr(v, enumFull, fromCtors, toCtor, enDef)));
+			case EObjectDecl(typeId, fields):
+				var nextFields:Array<IrObjectField> = [];
+				var fi = 0;
+				while (fi < fields.length) {
+					var f = fields[fi];
+					nextFields.push({
+						name: f.name,
+						expr: rewriteEnumParamCtorInExpr(f.expr, enumFull, fromCtors, toCtor, enDef),
+						span: f.span
+					});
+					fi = fi + 1;
+				}
+				mk(EObjectDecl(typeId, nextFields));
+			case EMeta(meta, inner):
+				mk(EMeta(meta, rewriteEnumParamCtorInExpr(inner, enumFull, fromCtors, toCtor, enDef)));
+			case EFunction(fn):
+				var nextArgs:Array<IrVar> = [];
+				var ai = 0;
+				while (ai < fn.args.length) {
+					var a = fn.args[ai];
+					nextArgs.push(a.defaultExpr != null ? {
+						id: a.id,
+						name: a.name,
+						ty: a.ty,
+						isMutable: a.isMutable,
+						isInout: a.isInout,
+						isCaptured: a.isCaptured,
+						floatRole: a.floatRole,
+						useMode: a.useMode,
+						span: a.span,
+						isOptional: a.isOptional,
+						defaultExpr: rewriteEnumParamCtorInExpr(a.defaultExpr, enumFull, fromCtors, toCtor, enDef),
+						ownership: a.ownership,
+						nonEscapingMut: a.nonEscapingMut
+					} : a);
+					ai = ai + 1;
+				}
+				mk(EFunction({
+					args: nextArgs,
+					retTy: fn.retTy,
+					body: fn.body != null ? rewriteEnumParamCtorInExpr(fn.body, enumFull, fromCtors, toCtor, enDef) : null,
+					resultEscape: fn.resultEscape,
+					flowFrame: fn.flowFrame,
+					deferStack: fn.deferStack,
+					span: fn.span
+				}));
 			case _: expr;
 		};
 	}
@@ -3024,6 +3123,59 @@ class KotlinLowerExpr {
 				exprUsesEnumParamCtors(c, enumFull, ctors)
 					|| exprUsesEnumParamCtors(t, enumFull, ctors)
 					|| (e != null && exprUsesEnumParamCtors(e, enumFull, ctors));
+			case EArray(t, idx):
+				exprUsesEnumParamCtors(t, enumFull, ctors) || exprUsesEnumParamCtors(idx, enumFull, ctors);
+			case ENew(_, _, args):
+				var i = 0;
+				while (i < args.length) {
+					if (exprUsesEnumParamCtors(args[i], enumFull, ctors)) return true;
+					i = i + 1;
+				}
+				false;
+			case ESwitch(subj, cases, defBody, _):
+				if (exprUsesEnumParamCtors(subj, enumFull, ctors)) return true;
+				var ci = 0;
+				while (ci < cases.length) {
+					var c = cases[ci];
+					var vi = 0;
+					while (vi < c.values.length) {
+						if (exprUsesEnumParamCtors(c.values[vi], enumFull, ctors)) return true;
+						vi = vi + 1;
+					}
+					if (exprUsesEnumParamCtors(c.body, enumFull, ctors)) return true;
+					ci = ci + 1;
+				}
+				defBody != null && exprUsesEnumParamCtors(defBody, enumFull, ctors);
+			case EWhile(cond, body, _):
+				exprUsesEnumParamCtors(cond, enumFull, ctors) || exprUsesEnumParamCtors(body, enumFull, ctors);
+			case ERangeFor(_, st, en, body):
+				exprUsesEnumParamCtors(st, enumFull, ctors)
+					|| exprUsesEnumParamCtors(en, enumFull, ctors)
+					|| exprUsesEnumParamCtors(body, enumFull, ctors);
+			case ETry(body, catches):
+				if (exprUsesEnumParamCtors(body, enumFull, ctors)) return true;
+				var ci = 0;
+				while (ci < catches.length) {
+					if (exprUsesEnumParamCtors(catches[ci].body, enumFull, ctors)) return true;
+					ci = ci + 1;
+				}
+				false;
+			case EThrow(v):
+				exprUsesEnumParamCtors(v, enumFull, ctors);
+			case EObjectDecl(_, fields):
+				var fi = 0;
+				while (fi < fields.length) {
+					if (exprUsesEnumParamCtors(fields[fi].expr, enumFull, ctors)) return true;
+					fi = fi + 1;
+				}
+				false;
+			case EFunction(fn):
+				var ai = 0;
+				while (ai < fn.args.length) {
+					if (fn.args[ai].defaultExpr != null && exprUsesEnumParamCtors(fn.args[ai].defaultExpr, enumFull, ctors)) return true;
+					ai = ai + 1;
+				}
+				fn.body != null && exprUsesEnumParamCtors(fn.body, enumFull, ctors);
 			case _:
 				false;
 		};

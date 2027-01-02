@@ -835,7 +835,7 @@ class DartCompiler {
 				|| (containsWord(body, "StringTools") && rtHideNames.indexOf("StringTools") < 0)
 				|| (containsWord(body, "UString") && rtHideNames.indexOf("UString") < 0)
 				|| (containsWord(body, "FPHelper") && rtHideNames.indexOf("FPHelper") < 0)
-				|| (containsWord(body, "Int64") && body.indexOf("fixnum.Int64") < 0 && rtHideNames.indexOf("Int64") < 0)
+				|| (containsUnprefixedWord(body, "Int64", "fixnum") && rtHideNames.indexOf("Int64") < 0)
 				|| (containsWord(body, "Sha256") && rtHideNames.indexOf("Sha256") < 0)
 				|| (containsWord(body, "BytesBuffer") && rtHideNames.indexOf("BytesBuffer") < 0)
 				|| (containsWord(body, "Fs") && rtHideNames.indexOf("Fs") < 0)

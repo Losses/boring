@@ -74,6 +74,7 @@ class BrbrPassesTests {
 		testSharedPassRegressionFixes();
 		testPassSemanticsRegressions();
 		testCommonPassesAndPipelineVerify();
+		testFuncArgDefaultExprTraversal();
 
 		HostIo.printLine("BrbrPassesTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3076,5 +3077,56 @@ class BrbrPassesTests {
 		assert(calleeKeptFieldWithSpilledRecv, "ResultPropagatePass spills instance method receiver without detaching EField callee");
 		assert(structSubjPreserved, "ResultPropagatePass does not spill value-type struct assignment target");
 		assert(objSubjSpilled, "ResultPropagatePass spills reference-type object assignment target");
+	}
+
+	static function testFuncArgDefaultExprTraversal():Void {
+		var sp = span(1);
+		var defExpr = mkExpr(EConst(ICInt(41)), TInt(32), 1);
+		var bodyExpr = mkExpr(EReturn(mkExpr(EConst(ICInt(1)), TInt(32), 2)), TInt(32), 2);
+		var arg:IrVar = {
+			id: 901,
+			name: "x",
+			ty: TInt(32),
+			isMutable: false,
+			isInout: false,
+			isCaptured: false,
+			floatRole: FRNone,
+			useMode: UMRead,
+			span: sp,
+			isOptional: true,
+			defaultExpr: defExpr
+		};
+		var fnExpr = mkExpr(EFunction({
+			args: [arg],
+			retTy: TInt(32),
+			body: bodyExpr,
+			span: sp
+		}), TFn([{name: "x", ty: TInt(32), isOptional: true}], TInt(32)), 1);
+
+		var iterCount = 0;
+		ExprNorm.iterChildren(fnExpr, function(_) {
+			iterCount = iterCount + 1;
+		});
+		assert(iterCount == 2, "ExprNorm.iterChildren visits EFunction arg defaultExpr and body");
+
+		var kids = ExprNorm.childrenOf(fnExpr);
+		assert(kids.length == 2, "ExprNorm.childrenOf includes EFunction arg defaultExpr and body");
+
+		var mapped = ExprNorm.mapChildren(fnExpr, function(e) {
+			return switch (e.kind) {
+				case EConst(ICInt(41)): mkExpr(EConst(ICInt(99)), TInt(32), 1);
+				case _: e;
+			};
+		});
+		var mappedDefault = -1;
+		switch (mapped.kind) {
+			case EFunction(fn) if (fn.args.length == 1 && fn.args[0].defaultExpr != null):
+				switch (fn.args[0].defaultExpr.kind) {
+					case EConst(ICInt(v)): mappedDefault = v;
+					case _:
+				}
+			case _:
+		}
+		assert(mappedDefault == 99, "ExprNorm.mapChildren rewrites EFunction arg defaultExpr");
 	}
 }

@@ -125,8 +125,15 @@ class PipelineExpandPass {
 		function rewrite(node:IrExpr):IrExpr {
 			switch (node.kind) {
 				case EFunction(fn):
+					var nextArgs:Array<IrVar> = [];
+					var ai = 0;
+					while (ai < fn.args.length) {
+						var a = fn.args[ai];
+						nextArgs.push(a.defaultExpr != null ? ExprNorm.cloneVarWithDefault(a, expandExpr(a.defaultExpr, symtab, a.ty)) : a);
+						ai = ai + 1;
+					}
 					return ExprNorm.cloneExpr(node, EFunction({
-						args: fn.args,
+						args: nextArgs,
 						retTy: fn.retTy,
 						body: fn.body != null ? expandExpr(fn.body, symtab, fn.retTy) : null,
 						resultEscape: fn.resultEscape,

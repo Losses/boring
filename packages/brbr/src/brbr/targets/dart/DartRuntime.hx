@@ -184,7 +184,7 @@ void listSetGrowNonNull<T>(List<T> list, int index, T value) {
   }
 }
 
-T listSetGrow<T>(List<T> list, int index, T value) {
+T? listSetGrow<T>(List<T?> list, int index, T? value) {
   if (index == list.length) {
     list.add(value);
   } else if (index > list.length) {

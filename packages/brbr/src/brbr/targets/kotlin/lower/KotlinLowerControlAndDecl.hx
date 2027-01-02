@@ -4249,6 +4249,26 @@ class KotlinLowerControlAndDecl {
 					[for (st in body) rewriteValueClassStmt(st, retTy, wVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
 					sp
 				);
+			case SDoWhile(body, cond, sp):
+				var dwVars = copyVarTypes(varTypes);
+				SDoWhile(
+					[for (st in body) rewriteValueClassStmt(st, retTy, dwVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)],
+					rewriteValueClassExpr(cond, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses),
+					sp
+				);
+			case STryCatch(tryBody, catchName, catchTy, catchBody, finallyBody, sp):
+				var tVars = copyVarTypes(varTypes);
+				var nextTry = [for (st in tryBody) rewriteValueClassStmt(st, retTy, tVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+				var cVars = copyVarTypes(varTypes);
+				if (catchName != null && catchTy != null) cVars.set(catchName, catchTy);
+				var nextCatch = [for (st in catchBody) rewriteValueClassStmt(st, retTy, cVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+				var nextFinally = if (finallyBody != null) {
+					var fVars = copyVarTypes(varTypes);
+					[for (st in finallyBody) rewriteValueClassStmt(st, retTy, fVars, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses)];
+				} else null;
+				STryCatch(nextTry, catchName, catchTy, nextCatch, nextFinally, sp);
+			case SThrow(val, sp):
+				SThrow(rewriteValueClassExpr(val, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localValueClasses), sp);
 			case SForIter(n, it, body, sp):
 				var fiVars = copyVarTypes(varTypes);
 				SForIter(

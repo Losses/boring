@@ -14,6 +14,7 @@ import bir.IrAst.IrObjectField;
 import bir.IrAst.IrSwitchCase;
 import bir.IrAst.IrTypedefDecl;
 import bir.IrAst.IrUnOp;
+import bir.IrAst.IrVar;
 import bir.IrModule.IrSymtab;
 import bir.IrQueries;
 import bir.IrAst.IrSpan;
@@ -1369,6 +1370,13 @@ class ExprNorm {
 			case ENew(_, _, args):
 				iterArray(args, fn);
 			case EFunction(func):
+				var i = 0;
+				while (i < func.args.length) {
+					if (func.args[i].defaultExpr != null) {
+						fn(func.args[i].defaultExpr);
+					}
+					i = i + 1;
+				}
 				if (func.body != null) {
 					fn(func.body);
 				}
@@ -1465,6 +1473,13 @@ class ExprNorm {
 			case ENew(_, _, args):
 				pushArray(out, args);
 			case EFunction(func):
+				var i = 0;
+				while (i < func.args.length) {
+					if (func.args[i].defaultExpr != null) {
+						out.push(func.args[i].defaultExpr);
+					}
+					i = i + 1;
+				}
 				if (func.body != null) {
 					out.push(func.body);
 				}
@@ -1556,8 +1571,15 @@ class ExprNorm {
 			case ENew(clsName, typeParams, args):
 				ENew(clsName, typeParams, mapArray(args, fn));
 			case EFunction(func):
+				var nextArgs:Array<IrVar> = [];
+				var i = 0;
+				while (i < func.args.length) {
+					var a = func.args[i];
+					nextArgs.push(a.defaultExpr != null ? cloneVarWithDefault(a, fn(a.defaultExpr)) : a);
+					i = i + 1;
+				}
 				EFunction({
-					args: func.args,
+					args: nextArgs,
 					retTy: func.retTy,
 					body: func.body != null ? fn(func.body) : null,
 					resultEscape: func.resultEscape,
@@ -1640,5 +1662,23 @@ class ExprNorm {
 			i = i + 1;
 		}
 		return out;
+	}
+
+	public static function cloneVarWithDefault(v:IrVar, defaultExpr:IrExpr):IrVar {
+		return {
+			id: v.id,
+			name: v.name,
+			ty: v.ty,
+			isMutable: v.isMutable,
+			isInout: v.isInout,
+			isCaptured: v.isCaptured,
+			floatRole: v.floatRole,
+			useMode: v.useMode,
+			span: v.span,
+			isOptional: v.isOptional,
+			defaultExpr: defaultExpr,
+			ownership: v.ownership,
+			nonEscapingMut: v.nonEscapingMut
+		};
 	}
 }

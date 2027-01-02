@@ -257,12 +257,19 @@ class TopLevelQualPass {
 				switch (field.kind) {
 					case IFKVar(_, _):
 					case IFKMethod(func):
+						var ai = 0;
+						while (ai < func.args.length) {
+							if (func.args[ai].defaultExpr != null) {
+								func.args[ai].defaultExpr = rewrite(func.args[ai].defaultExpr);
+							}
+							ai = ai + 1;
+						}
 						if (func.body != null) {
 							for (a in func.args) pushName(a.name);
 							func.body = rewrite(func.body);
 							for (a in func.args) popName(a.name);
-							field.kind = IFKMethod(func);
 						}
+						field.kind = IFKMethod(func);
 				}
 				return field;
 			};
@@ -339,10 +346,17 @@ class TopLevelQualPass {
 		switch (field.kind) {
 			case IFKVar(_, _):
 			case IFKMethod(func):
+				var ai = 0;
+				while (ai < func.args.length) {
+					if (func.args[ai].defaultExpr != null) {
+						func.args[ai].defaultExpr = rewrite(func.args[ai].defaultExpr);
+					}
+					ai = ai + 1;
+				}
 				if (func.body != null) {
 					func.body = rewrite(func.body);
-					field.kind = IFKMethod(func);
 				}
+				field.kind = IFKMethod(func);
 		}
 		return field;
 	}
