@@ -1948,12 +1948,17 @@ class SwiftLowerExpr {
 			case TNull(inner): isHashMapType(inner);
 			case TTypedef(_, _, _, target): isHashMapType(target);
 			case TClass(fullName, _) | TAbstract(fullName, _, _):
-				fullName == "haxe.ds.StringMap"
+				fullName == "haxe.ds.Map"
+					|| fullName == "Map"
+					|| fullName == "std.Map"
+					|| fullName == "haxe.ds.StringMap"
 					|| fullName == "StringMap"
 					|| fullName == "std.StringMap"
 					|| fullName == "haxe.ds.IntMap"
 					|| fullName == "IntMap"
 					|| fullName == "std.IntMap"
+					|| fullName == "haxe.ds.ObjectMap"
+					|| fullName == "haxe.ds.EnumValueMap"
 					|| fullName == "haxe.ds.HashMap"
 					|| fullName == "HashMap"
 					|| fullName == "std.HashMap";

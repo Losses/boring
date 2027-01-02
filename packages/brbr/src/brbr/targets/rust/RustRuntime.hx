@@ -1511,7 +1511,10 @@ impl UString {
     /// Concatenate multiple UTF-16 slices in a single allocation before
     /// freezing into immutable Arc<[u16]> storage.
     pub fn append_all(&mut self, parts: &[&[u16]]) {
-        let add_len: usize = parts.iter().map(|p| p.len()).sum();
+        let mut add_len: usize = 0;
+        for p in parts {
+            add_len += p.len();
+        }
         if add_len == 0 {
             return;
         }
@@ -2835,8 +2838,14 @@ impl<K: std::fmt::Debug, V: std::fmt::Debug> std::fmt::Debug for SortedMapTableB
 impl<K: Clone, V: Clone> Clone for SortedMapTableBuilder<K, V> {
     fn clone(&self) -> Self {
         Self {
-            keys: self.keys.as_ref().map(Rc::clone),
-            values: self.values.as_ref().map(Rc::clone),
+            keys: match &self.keys {
+                Some(k) => Some(Rc::clone(k)),
+                None => None,
+            },
+            values: match &self.values {
+                Some(v) => Some(Rc::clone(v)),
+                None => None,
+            },
             compare: self.compare.clone(),
         }
     }
@@ -3300,7 +3309,10 @@ impl<K: std::fmt::Debug> std::fmt::Debug for SortedSetTableBuilder<K> {
 impl<K: Clone> Clone for SortedSetTableBuilder<K> {
     fn clone(&self) -> Self {
         Self {
-            keys: self.keys.as_ref().map(Rc::clone),
+            keys: match &self.keys {
+                Some(k) => Some(Rc::clone(k)),
+                None => None,
+            },
             compare: self.compare.clone(),
         }
     }

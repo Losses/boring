@@ -2212,5 +2212,35 @@ class SwiftBackendTests {
 		assert(splitProject != null && contains(splitProject, "public var sourceSets: [SourceSet]"), "split-package promotion keeps sourceSets public");
 		assert(splitProject != null && contains(splitProject, "public init("), "split-package promotion keeps Project.init public");
 		assert(splitProject != null && contains(splitProject, "public static func getSets()"), "split-package promotion keeps getSets public");
+
+		// Verify Map<String, V>.keys() and .get(key) lower to Dictionary .keys.sorted() and [key].
+		var mapDefValTy:IrType = TEnum("driver.DefineValue", []);
+		var mapTy:IrType = TClass("Map", [TString, mapDefValTy]);
+		var mapIterTy:IrType = TClass("Iterator", [TString]);
+		var mapParamVar = mkVar(77, "defines", mapTy);
+		var mapRecvExpr = mkExpr(ELocal(mapParamVar), mapTy);
+		var mapKeyVar = mkVar(78, "key", TString);
+		var mapKeysCall = mkExpr(ECall(mkExpr(EField(mapRecvExpr, "keys", false), TFn([], mapIterTy)), []), mapIterTy);
+		var mapGetCall = mkExpr(ECall(mkExpr(EField(mapRecvExpr, "get", false), TFn([{name: "k", ty: TString, isOptional: false}], TNull(mapDefValTy))), [mkExpr(ELocal(mapKeyVar), TString)]), TNull(mapDefValTy));
+		var mapHelperCls = mkClass("driver.MapHelper", "MapHelper", [], [
+			SwiftBackendTests.mkField("lookup", TFn([
+				{name: "defines", ty: mapTy, isOptional: false},
+				{name: "key", ty: TString, isOptional: false}
+			], TNull(mapDefValTy)), IFKMethod({
+				args: [mapParamVar, mapKeyVar],
+				retTy: TNull(mapDefValTy),
+				body: mkExpr(EBlock([
+					mkExpr(EVar(mkVar(79, "ks", mapIterTy), mapKeysCall), TVoid),
+					mkExpr(EReturn(mapGetCall), TNull(mapDefValTy))
+				]), TNull(mapDefValTy)),
+				span: s
+			}), true, true)
+		]);
+		var mapProg = mkProgram([mkMod("driver.MapHelper", [IDClass(mapHelperCls)])]);
+		var mapEmitted = SwiftAstPipeline.emitProgram(mapProg, null, "Codec", null);
+		var mapCode = findFile(mapEmitted, "driver/MapHelper.swift");
+		assert(mapCode != null && contains(mapCode, "defines.keys.sorted()"), "Map.keys() lowers to Dictionary.keys.sorted()");
+		assert(mapCode != null && contains(mapCode, "defines[key]"), "Map.get(key) lowers to Dictionary subscript");
+		assert(mapCode != null && !contains(mapCode, "defines.keys()"), "Map.keys() does not emit invalid Dictionary.Keys call");
 	}
 }

@@ -701,9 +701,9 @@ describe("child execution evidence", () => {
       // confidence. Retained totals are not bounded by maxBufferBytes either
       // (the limit applies per stream; sums above it are normal). What this
       // path does guarantee -- an incomplete capture, an error naming the
-      // capture limit, no exit status, SIGTERM -- is asserted above.
+      // capture limit, no exit status, SIGKILL -- is asserted above.
       expect(record.exitStatus).toBeNull();
-      expect(record.signal).toBe("SIGTERM");
+      expect(record.signal).toBe("SIGKILL");
       expect(record.maxBufferBytes).toBe(CAPTURE_LIMIT);
     });
 
