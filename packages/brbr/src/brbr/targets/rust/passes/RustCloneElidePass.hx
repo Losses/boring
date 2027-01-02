@@ -797,6 +797,21 @@ class RustCloneElidePass {
 				rev.reverse();
 				{expr: CoreAst.mkExpr(EExt(REStructLit(typeName, rev, newSpread)), outer.ty, outer.span), live: curLive};
 			case REPathCall(segments, args):
+				if (args.length == 1 && isArcFromSegments(segments)) {
+					switch (args[0].kind) {
+						case ECall(TCTMethod(vecIdent = {kind: EIdent(name), ty: vecTy}, "as_slice"), [])
+							if (ownedScope.indexOf(name) >= 0 && liveAfter.indexOf(name) < 0 && isOwnedVecTy(vecTy)):
+							return {
+								expr: CoreAst.mkExpr(
+									EExt(REPathCall(segments, [vecIdent])),
+									outer.ty,
+									outer.span
+								),
+								live: setAdd(liveAfter, name)
+							};
+						case _:
+					}
+				}
 				var r = transformExprArrayBackward(args, liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EExt(REPathCall(segments, r.exprs)), outer.ty, outer.span), live: r.live};
 			case REUnsafe(body):
@@ -859,6 +874,26 @@ class RustCloneElidePass {
 			case TCTClosure(callee):
 				var r = transformExpr(callee, liveAfter, ownedScope);
 				{target: TCTClosure(r.expr), live: r.live};
+		};
+	}
+
+	static function isArcFromSegments(segments:Array<String>):Bool {
+		var n = segments.length;
+		if (n == 4 && segments[0] == "std" && segments[1] == "sync" && segments[2] == "Arc" && segments[3] == "from") {
+			return true;
+		}
+		if (n == 2 && segments[0] == "Arc" && segments[1] == "from") {
+			return true;
+		}
+		return false;
+	}
+
+	static function isOwnedVecTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyArray(_, false): true;
+			case TTyNamed(_, nm, [_]) if (nm == "Vec" || nm == "std::vec::Vec"): true;
+			case _: false;
 		};
 	}
 

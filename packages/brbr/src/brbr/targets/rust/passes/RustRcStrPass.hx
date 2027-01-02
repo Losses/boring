@@ -907,6 +907,49 @@ class RustRcStrPass {
 				}
 			case ECall(TCTMethod(inner, "to_string"), []) if (switch (inner.ty) { case TTyExt(RTRef(_, _, TTyScalar(TSString))): true; case _: false; }):
 				rewriteExpr(inner, false);
+			case ECall(TCTMethod(inner, "as_str"), []):
+				tryBorrowStrForRcFrom(inner);
+			case EExt(REPathCall(["String", "new"], [])):
+				{kind: ELit(TLString("")), ty: strRefTy, span: arg.span};
+			case EExt(REMatchArm(subj, arms)) if (arms.length == 2 && arms[0].guard == null && arms[1].guard == null):
+				var optInner:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subj.kind) {
+					case EExt(REClone(x)): x;
+					case ECall(TCTMethod(x, "clone"), []): x;
+					case _: null;
+				};
+				var isOptStr = optInner != null && (isOptStringTy(optInner.ty) || switch (optInner.ty) {
+					case TTyExt(RTRef(_, _, refInner)): isOptStringTy(refInner);
+					case _: false;
+				});
+				var someBind:Null<String> = switch (arms[0].pat) {
+					case PEnum(en, "Some", [PBind(bn, false)]) if (en == "Option" || en == ""): bn;
+					case _: null;
+				};
+				var noneOk = switch (arms[1].pat) {
+					case PWildcard: true;
+					case PEnum(en, "None", []) if (en == "Option" || en == ""): true;
+					case _: false;
+				};
+				if (isOptStr && someBind != null && noneOk && switch (arms[0].value.kind) { case EIdent(v) if (v == someBind): true; case _: false; }) {
+					var fb = tryBorrowStrForRcFrom(arms[1].value);
+					if (fb != null) {
+						var rwOpt = rewriteExpr(optInner, false);
+						var asDeref:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
+							kind: ECall(TCTMethod(rwOpt, "as_deref"), []),
+							ty: TTyNamed("Option", "Option", [strRefTy]),
+							span: subj.span
+						};
+						var newArms = [
+							{pat: arms[0].pat, guard: null, value: {kind: EIdent(someBind), ty: strRefTy, span: arms[0].value.span}},
+							{pat: arms[1].pat, guard: null, value: fb}
+						];
+						{kind: EExt(REMatchArm(asDeref, newArms)), ty: strRefTy, span: arg.span};
+					} else {
+						null;
+					}
+				} else {
+					null;
+				}
 			case ECond(cond, thenE, elseE) if (elseE != null):
 				var bt = tryBorrowStrForRcFrom(thenE);
 				var be = bt != null ? tryBorrowStrForRcFrom(elseE) : null;
