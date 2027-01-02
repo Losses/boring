@@ -697,8 +697,8 @@ path = "' + tmRel + '.rs"
 			libLines.push("    impl Test {");
 			libLines.push("        pub fn equals<T: PartialEq>(expected: T, actual: T) { assert!(actual == expected, \"values not equal\"); }");
 			libLines.push("        pub fn equals_msg<T: PartialEq>(expected: T, actual: T, msg: String) { assert!(actual == expected, \"{}\", msg); }");
-			libLines.push("        pub fn equals_float(expected: crate::TiqianFloat, actual: crate::TiqianFloat, tolerance: crate::TiqianFloat) { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
-			libLines.push("        pub fn equals_float_msg(expected: crate::TiqianFloat, actual: crate::TiqianFloat, tolerance: crate::TiqianFloat, msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float(expected: f64, actual: f64, tolerance: f64) { assert!((actual - expected).abs() <= tolerance, \"expected {} +/- {}, got {}\", expected, tolerance, actual); }");
+			libLines.push("        pub fn equals_float_msg(expected: f64, actual: f64, tolerance: f64, msg: String) { assert!((actual - expected).abs() <= tolerance, \"{}: expected {} +/- {}, got {}\", msg, expected, tolerance, actual); }");
 			libLines.push("        pub fn ok(cond: bool, msg: String) { assert!(cond, \"{}\", msg); }");
 			libLines.push("        pub fn expect_err<T, E>(res: Result<T, E>) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"expected Err, got Ok\") } }");
 			libLines.push("        pub fn expect_err_msg<T, E>(res: Result<T, E>, msg: String) -> Option<E> { match res { Err(e) => Some(e), Ok(_) => panic!(\"{}\", msg) } }");

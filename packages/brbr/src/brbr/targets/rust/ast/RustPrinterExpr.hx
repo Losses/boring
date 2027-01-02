@@ -1587,13 +1587,16 @@ class RustPrinterExpr {
 								"crate::boring_rt::Test::equals(" + s0 + ", " + s1 + ")";
 							}
 						} else if (typeName == "Test" && (name == "equals_float_msg" || name == "equals_float") && args.length == 4) {
+							var ef0 = StringTools.endsWith(argStrs[0], "f64") ? argStrs[0] : "(" + argStrs[0] + ") as f64";
+							var ef1 = StringTools.endsWith(argStrs[1], "f64") ? argStrs[1] : "(" + argStrs[1] + ") as f64";
+							var ef2 = StringTools.endsWith(argStrs[2], "f64") ? argStrs[2] : "(" + argStrs[2] + ") as f64";
 							var msgStr = argStrs[3];
 							if (msgStr == "None") {
-								"crate::boring_rt::Test::equals_float(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ")";
+								"crate::boring_rt::Test::equals_float(" + ef0 + ", " + ef1 + ", " + ef2 + ")";
 							} else if (StringTools.startsWith(msgStr, "Some(") && StringTools.endsWith(msgStr, ")")) {
-								"crate::boring_rt::Test::equals_float_msg(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ", " + msgStr.substr(5, msgStr.length - 6) + ")";
+								"crate::boring_rt::Test::equals_float_msg(" + ef0 + ", " + ef1 + ", " + ef2 + ", " + msgStr.substr(5, msgStr.length - 6) + ")";
 							} else {
-								"crate::boring_rt::Test::equals_float_msg(" + argStrs[0] + ", " + argStrs[1] + ", " + argStrs[2] + ", " + msgStr + ")";
+								"crate::boring_rt::Test::equals_float_msg(" + ef0 + ", " + ef1 + ", " + ef2 + ", " + msgStr + ")";
 							}
 						} else if ((name == "expect_err" || name == "expect_err_msg") && (args.length == 1 || args.length == 2)) {
 							var a0Expr = switch (args[0].kind) {
