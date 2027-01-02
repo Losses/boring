@@ -943,7 +943,9 @@ class ParserDecl {
 					pr.eatStmtSep();
 				} else if (pr.getNameLike(pr.peek()) != null && (Parser.kindEq(pr.peekAt(1).kind, TLParen) || Parser.kindEq(pr.peekAt(1).kind, TLt))) {
 					var mStart = pr.peek().span;
-					var mName = pr.getNameLike(pr.advance());
+					var mNameOpt = pr.getNameLike(pr.advance());
+					if (mNameOpt == null) return pr.fail("Expected method name", mStart);
+					var mName:String = mNameOpt;
 					var mTypeParams:Array<GenericParam> = [];
 					var _pe59:Null<ParseError> = null;
 					switch (ParserTypes.parseTypeParams(pr)) {
@@ -1764,7 +1766,9 @@ class ParserDecl {
 				if ((pr.matchIdentWord("thread") || Parser.kindEq(pr.peek().kind, KDomain)) && pr.getNameLike(pr.peekAt(1)) != null && Parser.kindEq(pr.peekAt(2).kind, TLBrace)) {
 					var gStart = pr.peek().span;
 					var gKind = pr.advance().lexeme;
-					var gName = pr.getNameLike(pr.advance());
+					var gNameOpt = pr.getNameLike(pr.advance());
+					if (gNameOpt == null) return pr.fail("Expected graph group name", gStart);
+					var gName:String = gNameOpt;
 					pr.advance(); // {
 					var gItems:Array<String> = [];
 					while (!pr.isAtEnd() && !Parser.kindEq(pr.peek().kind, TRBrace)) {

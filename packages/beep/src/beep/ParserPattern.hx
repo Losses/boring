@@ -170,7 +170,9 @@ class ParserPattern {
 			while (!pr.isAtEnd() && !Parser.kindEq(pr.peek().kind, TRParen)) {
 				if (pr.getNameLike(pr.peek()) != null && Parser.kindEq(pr.peekAt(1).kind, TColon)) {
 					var fStart = pr.peek().span;
-					var fName = pr.getNameLike(pr.advance());
+					var fNameOpt = pr.getNameLike(pr.advance());
+					if (fNameOpt == null) return pr.fail("Expected field name", fStart);
+					var fName:String = fNameOpt;
 					pr.advance(); // :
 					var _pe156:Null<ParseError> = null;
 					switch (parsePattern(pr)) {

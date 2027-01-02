@@ -2150,5 +2150,66 @@ class SwiftBackendTests {
 			case _:
 				assert(false, "expected DClass for Project");
 		}
+		// Verify split-package emitProgram does not re-promote downgraded members back to public.
+		var rawStructFields:Array<bir.IrTypes.IrAnonField> = [{name: "name", ty: TString, isOptional: false, isFinal: false}];
+		var rawTypedef:bir.IrAst.IrTypedefDecl = {
+			typeId: 1001,
+			pack: ["driver"],
+			fullName: "driver.RawSourceSet",
+			name: "RawSourceSet",
+			typeParams: [],
+			target: TAnon(null, rawStructFields),
+			metaFlags: bir.IrTypes.DeclMetaFlags.PRIVATE,
+			meta: [],
+			declOrder: 0,
+			span: s
+		};
+		var publicAliasDef:bir.IrAst.IrTypedefDecl = {
+			typeId: 1002,
+			pack: ["driver"],
+			fullName: "driver.SourceSet",
+			name: "SourceSet",
+			typeParams: [],
+			target: TAnon(null, rawStructFields),
+			metaFlags: 0,
+			meta: [],
+			declOrder: 0,
+			span: s
+		};
+		var sourceSetArrTy:IrType = TClass("Array", [TTypedef(0, "driver.SourceSet", [], TAnon(null, rawStructFields))]);
+		var projCls = mkClass("driver.Project", "Project", [
+			SwiftBackendTests.mkField("sourceSets", sourceSetArrTy, IFKVar(false, false), false, true)
+		], [
+			SwiftBackendTests.mkField("getSets", TFn([], sourceSetArrTy), IFKMethod({
+				args: [],
+				retTy: sourceSetArrTy,
+				body: mkExpr(EReturn(mkExpr(EArrayDecl([]), sourceSetArrTy)), sourceSetArrTy),
+				span: s
+			}), true, true)
+		]);
+		projCls.ctor = SwiftBackendTests.mkField("new", TFn([{name: "sets", ty: sourceSetArrTy, isOptional: false}], TVoid), IFKMethod({
+			args: [mkVar(1, "sets", sourceSetArrTy)],
+			retTy: TVoid,
+			body: mkExpr(EBlock([]), TVoid),
+			span: s
+		}), false, true);
+		var testCls = mkClass("driver.DriverTests", "DriverTests", [], []);
+		var splitProg = mkProgram([
+			mkMod("driver.Config", [IDTypedef(rawTypedef)]),
+			mkMod("driver.SourceSet", [IDTypedef(publicAliasDef)]),
+			mkMod("driver.Project", [IDClass(projCls)]),
+			mkMod("driver.DriverTests", [IDClass(testCls)])
+		]);
+		var splitEmitted = SwiftAstPipeline.emitProgram(splitProg, null, "Codec", function(m:String):Bool {
+			return m == "driver.DriverTests";
+		});
+		var splitSourceSet = findFile(splitEmitted, "driver/SourceSet.swift");
+		var splitProject = findFile(splitEmitted, "driver/Project.swift");
+		assert(splitSourceSet != null && contains(splitSourceSet, "internal typealias SourceSet = RawSourceSet"), "split-package SourceSet alias stays internal");
+		assert(splitProject != null && contains(splitProject, "public final class Project"), "split-package Project class stays public");
+		assert(splitProject != null && contains(splitProject, "internal var sourceSets: [SourceSet]"), "split-package promotion keeps sourceSets internal");
+		assert(splitProject != null && !contains(splitProject, "public var sourceSets: [SourceSet]"), "split-package promotion does not emit public sourceSets");
+		assert(splitProject != null && contains(splitProject, "internal init("), "split-package promotion keeps Project.init internal");
+		assert(splitProject != null && contains(splitProject, "internal static func getSets()"), "split-package promotion keeps getSets internal");
 	}
 }

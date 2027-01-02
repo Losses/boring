@@ -238,6 +238,7 @@ class SwiftAstPipeline {
 		brbr.targets.swift.passes.SwiftAstPasses.activeTestImportModule = prevPassImport;
 		if (testImportModule != null && testImportModule.length > 0 && isTestModuleFn != null) {
 			promoteSplitPackageVisibility(optimized, isTestModuleFn);
+			SwiftLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases(optimized.files);
 		}
 		SwiftPrinterDecl.computeEquatableTypes(optimized.files);
 		var out = new Array<EmittedFile>();

@@ -770,7 +770,9 @@ class ParserExpr {
 			}
 			// Short arrow lambda: `s -> s.tile`
 			if (pr.getNameLike(pr.peek()) != null && Parser.kindEq(pr.peekAt(1).kind, TArrow)) {
-				var pName = pr.getNameLike(pr.advance());
+				var pNameOpt = pr.getNameLike(pr.advance());
+				if (pNameOpt == null) return pr.fail("Expected parameter name", aStart);
+				var pName:String = pNameOpt;
 				pr.advance(); // ->
 				var lBody:Expr = EBool(false, pr.eofSpan);
 				var _pe193:Null<ParseError> = null;
