@@ -4210,6 +4210,40 @@ class RustPrinterExpr {
 		return false;
 	}
 
+	static function isReadOnlyCloneOrCopyArg(b:String):Bool {
+		if (b.indexOf("&mut ") >= 0 || b.indexOf(".borrow_mut(") >= 0) {
+			return false;
+		}
+		var s = StringTools.trim(b);
+		var unwrappedSome = false;
+		if (StringTools.startsWith(s, "&")) {
+			s = StringTools.trim(s.substr(1));
+		}
+		while (StringTools.startsWith(s, "Some(") && StringTools.endsWith(s, ")")) {
+			unwrappedSome = true;
+			s = StringTools.trim(s.substr(5, s.length - 6));
+		}
+		if (StringTools.startsWith(s, "&")) {
+			s = StringTools.trim(s.substr(1));
+			var reRefPath = new EReg("^[A-Za-z_][A-Za-z0-9_.]*$", "");
+			if (reRefPath.match(s)) {
+				return true;
+			}
+		}
+		if (StringTools.startsWith(s, "(") && StringTools.endsWith(s, ")")) {
+			s = StringTools.trim(s.substr(1, s.length - 2));
+		}
+		var reReadOnly = new EReg("^[A-Za-z_][A-Za-z0-9_.]*(\\.clone\\(\\)|\\.to_string\\(\\)|\\.len\\(\\)|\\.is_empty\\(\\)|\\.as_str\\(\\))$", "");
+		if (reReadOnly.match(s)) {
+			return true;
+		}
+		if (unwrappedSome) {
+			var reFieldPath = new EReg("^[A-Za-z_][A-Za-z0-9_.]*$", "");
+			return reFieldPath.match(s);
+		}
+		return false;
+	}
+
 	static function hoistConflictingStaticCallArgs(ctx:RustPrintContext, callee:String, argStrs:Array<String>):String {
 		if (argStrs.length < 2) {
 			return callee + "(" + argStrs.join(", ") + ")";
@@ -4267,7 +4301,7 @@ class RustPrinterExpr {
 				} else if (b == root && ctx.borrowedMutParams.exists(root)) {
 					hasConflict = true;
 					break;
-				} else if (inner.indexOf("(") < 0 && b.indexOf(root + ".") >= 0 && b.indexOf("(") >= 0 && (root != "self" || !ctx.inImmutSelfMethod || ctx.borrowedMutParams.exists(root))) {
+				} else if (inner.indexOf("(") < 0 && b.indexOf(root + ".") >= 0 && b.indexOf("(") >= 0 && !isReadOnlyCloneOrCopyArg(b) && (root != "self" || !ctx.inImmutSelfMethod || ctx.borrowedMutParams.exists(root))) {
 					hasConflict = true;
 					break;
 				}
