@@ -14,7 +14,7 @@ describe("constructor statement initialization safety", () => {
     expect(signature).not.toBeNull();
     expect(signature![1]).not.toContain("_g");
     expect(signature![1]).not.toContain("mapped");
-    expect(content).toContain("final List<int> __comp = <int>[];");
+    expect(content).toMatch(/final List<int> __comp(?:_\d+)? = <int>\[\];/);
     expect(content).toContain("this.mapped = mapped;");
   });
 

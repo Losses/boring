@@ -76,7 +76,7 @@ test("owned field .length, read-only sorted table methods, and Display do not cl
   expect(escapedBody).toContain("{ let __arg_hoist_0 = BorrowHelper::mutate(self); self.table.get(&__arg_hoist_0) }");
 
   const cbBody = sliceFn(src, "fn lookup_with_callback", "fn nested_sub_expr_length");
-  expect(cbBody).toContain("self.table.get(&({");
+  expect(cbBody).toContain("self.table.get(&cb());");
 
   const nestedBody = sliceFn(src, "fn nested_sub_expr_length", "fn map_lookup_with_mutating_arg");
   expect(nestedBody).toContain("ReadOnlyReceiverBorrow::pick_array(self.record_items.clone()).len() as i32");
@@ -93,9 +93,9 @@ test("owned field .length, read-only sorted table methods, and Display do not cl
   const optLookupBody = sliceFn(src, "fn opt_lookup_with_mutating_arg", "fn opt_holder_lookup_with_mutating_arg");
   expect(optLookupBody).toContain("(match self.opt_table.clone() { Some(v) => v, None => unreachable!() }).get(&self.bump_and_key())");
 
-  // Nullable intermediate holder with mutating arg clones the inner table before calling .get().
+  // Nullable intermediate holder with mutating arg borrows the inner table directly.
   const optHolderLookupBody = sliceFn(src, "fn opt_holder_lookup_with_mutating_arg", "fn nested_map_to_string");
-  expect(optHolderLookupBody).toContain("(match self.opt_holder.clone() { Some(v) => v, None => unreachable!() }).table.clone().get(&self.bump_and_key())");
+  expect(optHolderLookupBody).toContain("(match &self.opt_holder { Some(v) => v, None => unreachable!() }).table.get(&self.bump_and_key())");
 
   // to_string delegates directly to the SortedMap/SortedSet Display impl without cloning per call.
   const nestedMapStrBody = sliceFn(src, "fn nested_map_to_string", "fn reentrant_to_string");

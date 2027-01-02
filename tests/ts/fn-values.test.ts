@@ -75,9 +75,9 @@ describe("first-class function value generated trees", () => {
     expect(rust).toContain("pub style_at: std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>>");
     expect(rust).toContain("pub resolver: std::rc::Rc<std::cell::RefCell<dyn NameResolver>>");
     expect(rust).toContain("pub fn new(style_at: std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>>, resolver: std::rc::Rc<std::cell::RefCell<dyn NameResolver>>) -> Self");
-    expect(rust).toContain("pub fn apply_picker(values: &Vec<String>, mut pick: std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>>)");
-    expect(rust).toContain("let mut __fn_guard = pick.borrow_mut();");
-    expect(rust).toContain("pub fn make_prefixer(prefix: String) -> std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> String>>");
+    expect(rust).toContain("pub fn apply_picker(values: &Vec<String>, pick: &mut dyn FnMut(i32) -> String) -> String");
+    expect(rust).toContain("return pick(i32::wrapping_sub(values.len() as i32, 1));");
+    expect(rust).toContain("pub fn make_prefixer(prefix: &'static str) -> std::rc::Rc<std::cell::RefCell<dyn FnMut(String) -> String>>");
     expect(rust).toContain("std::rc::Rc::new(std::cell::RefCell::new(move |suffix: String|");
     expect(rust).toContain("pub static FN_VALUES_OPS_DEFAULT_TAG:");
     expect(rust).not.toMatch(/(?:style_at|resolver): NameResolver/);
@@ -94,7 +94,7 @@ describe("first-class function value generated trees", () => {
 
   test("Rust realizes every function-value position as one shared handle", () => {
     const rust = read("reference/rust/gen/src/boring/static_ref_ops.rs");
-    expect(rust).toContain("pub fn take_fn(mut callback: std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>>)");
+    expect(rust).toContain("pub fn take_fn(callback: &mut dyn FnMut(i32) -> String) -> String");
     expect(rust).toContain("let mut r#fn: std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>> = std::rc::Rc::new(std::cell::RefCell::new(StaticRefOps::render));");
     expect(rust).toContain("pub fn return_fn() -> std::rc::Rc<std::cell::RefCell<dyn FnMut(i32) -> String>>");
     expect(rust).toContain("StaticRefStatics::compare_strings(&__p0, &__p1)");

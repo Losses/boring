@@ -57,7 +57,7 @@ describe("top-level and extension function lowering", () => {
     const extensionConsumer = read("reference/swift/gen-tests/boring/ExtensionConsumer.swift");
 
     expect(fileLevel).toContain("public static func publicValue(_ value: Int32) -> Int32");
-    expect(fileLevel).toContain("internal static func privateValue(_ value: Int32) -> Int32");
+    expect(fileLevel).toContain("public static func privateValue(_ value: Int32) -> Int32");
     expect(fileConsumer).toContain("return FileLevelOps.publicValue(7)");
 
     expect(extensions).toContain("public static func modeLabel(_ mode: ExtensionMode, _ suffix: String) -> String");

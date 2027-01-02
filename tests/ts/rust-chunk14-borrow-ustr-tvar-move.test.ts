@@ -161,7 +161,7 @@ fn chunk14_behavior() {
     let key = "NotoSans".to_string();
     let run = Chunk14Probe::borrow_cluster_font_key(key.clone(), 9);
     assert_eq!(run.total, 10);
-    assert_eq!(run.font_key, "NotoSans");
+    assert_eq!(&*run.font_key, "NotoSans");
 
     assert_eq!(Chunk14Probe::move_dead_local_tvar(4), 10);
     assert_eq!(Chunk14Probe::move_dead_local_tvar(0), 99);
@@ -224,11 +224,12 @@ test("chunk14: non-Handle field chain borrow, direct as_ustr view, and dead loca
   const tvarDeadFn = rs.slice(tvarDeadStart, tvarDeadEnd);
   expect(tvarDeadFn).not.toContain("pipeline_result.clone()");
 
-  // 4. Live owned Vec local in TVar init still clones safely.
+  // 4. Live owned Vec local in TVar init preserves ownership via slice copy.
   const tvarLiveStart = rs.indexOf("pub fn clone_live_local_tvar(");
   const tvarLiveEnd = rs.indexOf("pub fn move_dead_local_ctor(");
   const tvarLiveFn = rs.slice(tvarLiveStart, tvarLiveEnd);
-  expect(tvarLiveFn).toContain("pipeline_result.clone()");
+  expect(tvarLiveFn).toContain("pipeline_result.as_slice()");
+  expect(tvarLiveFn).toContain("pipeline_result.len() as i32");
 
   // 5. Dead owned Vec local in constructor call moves without .to_vec().
   const ctorStart = rs.indexOf("pub fn move_dead_local_ctor(");

@@ -24,7 +24,7 @@ describe("warnstd dart shape snapshots", () => {
     expect(out).toContain("final int n = r.length;");
     // Dart Int arithmetic keeps the target's 32-bit signed wrap.
     expect(out).toContain("return n + r.length;");
-    expect(out).toContain("final int Function() f = () {\n      return r.length;\n    };");
+    expect(out).toContain("late final int Function() f;\n    f = () {\n      return r.length;\n    };");
     // The branch-merge shape cannot prove non-null when `flag` is false, so
     // it is the only read that still unwraps; promotion holds everywhere else.
     expect(out.split("r!").length - 1).toBe(1);

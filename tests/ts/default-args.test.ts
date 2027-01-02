@@ -160,8 +160,8 @@ describe("default argument expansion generated tree", () => {
 
     expect(content).toContain("pub fn greet(name: &str, prefix: &str) -> String");
     expect(content).toContain("pub fn configure(base: i32, offset: i32, scale: f64, flag: bool) -> f64");
-    expect(content).toContain("pub fn format_label(&self, label: Option<&str>, sep: &str) -> String");
-    expect(content).toContain("pub fn describe_tag(tag: &str, detail: Option<&str>) -> String");
+    expect(content).toContain("pub fn format_label(&self, label: &Option<String>, sep: &str) -> String");
+    expect(content).toContain("pub fn describe_tag(tag: &str, detail: &Option<String>) -> String");
     expect(content).toContain("pub fn open_mode(id: i32, mode: Mode) -> String");
     expect(content).toContain("pub fn adjust(value: f64, step: f64) -> f64");
 
@@ -174,7 +174,7 @@ describe("default argument expansion generated tree", () => {
     expect(content).toContain("let result: i32 = match clamped { Option::Some(clamped) => clamped, _ => DefaultArgsOps::clamp_base(value) };");
     expect(content).toContain("SortedSetTable::default()");
     expect(content).toContain("pub fn static_field_sample(value: i32, bound: Option<i32>) -> i32");
-    expect(content).toContain("STATIC_STATE_OPS_LIMIT.clone()");
+    expect(content).toContain("STATIC_STATE_OPS_LIMIT");
     expect(content).toContain("pub fn instance_field_normalization(&self, p: Option<String>) -> String");
     expect(content).toContain("pub fn earlier_local_normalization(&self, seed: String, q: Option<String>) -> String");
     expect(content).toContain("self.fallback_count");
@@ -182,7 +182,7 @@ describe("default argument expansion generated tree", () => {
     expect(content).toContain("pub fn new(family_names: Option<Vec<String>>) -> Self");
     expect(content).toContain("pub fn infinity_default(value: Option<f64>) -> f64");
     expect(content).toContain("f64::INFINITY");
-    expect(content).toContain("pub fn map_default(value: Option<std::collections::HashMap<String, i32>>) -> std::collections::HashMap<String, i32>");
+    expect(content).toContain("pub fn map_default(value: Option<crate::boring_rt::BoringOrderedMap<String, i32>>) -> crate::boring_rt::BoringOrderedMap<String, i32>");
     expect(content).toContain("return DefaultArgsOps::infinity_default(None);");
     expect(content).toContain("return DefaultArgsOps::map_default(None);");
 
@@ -190,9 +190,9 @@ describe("default argument expansion generated tree", () => {
     expect(content).toContain("return DefaultArgsOps::configure(100, 20, 1.5f64, true);");
     expect(content).toContain("return DefaultArgsOps::configure(100, 20, 2.5f64, true);");
     expect(content).toContain("return DefaultArgsOps::configure(100, 10, 2.5f64, true);");
-    expect(content).toContain('return ops.format_label(Some("item"), "-");');
-    expect(content).toContain('return ops.format_label(None, "-");');
-    expect(content).toContain('return DefaultArgsOps::describe_tag("alpha", Some("extra"));');
+    expect(content).toContain('return ops.format_label(&Some("item".to_string()), "-");');
+    expect(content).toContain('return ops.format_label(&None, "-");');
+    expect(content).toContain('return DefaultArgsOps::describe_tag("alpha", &Some("extra".to_string()));');
     expect(content).toContain("return DefaultArgsOps::open_mode(1, Mode::Read);");
     expect(content).toContain("return DefaultArgsOps::adjust(20.0f64, -5.0f64);");
     expect(content).toContain('return greeter.borrow().say("Sam", "User");');

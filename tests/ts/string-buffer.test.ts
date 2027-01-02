@@ -51,10 +51,10 @@ describe("string buffer generated tree", () => {
     expect(fs.existsSync(rsFile)).toBe(true);
     const content = fs.readFileSync(rsFile, "utf8");
 
-    expect(content).toContain("let mut buf: String = String::new();");
+    expect(content).toContain("let mut buf: crate::boring_rt::BoringStringBuf = crate::boring_rt::BoringStringBuf::new();");
     expect(content).toContain("buf.push_str(&(a));");
-    expect(content).toContain("crate::boring_rt::string_buf_add_char(&mut buf, code_a);");
-    expect(content).toContain("buf.encode_utf16().count() as i32");
+    expect(content).toContain("buf.add_char(code_a);");
+    expect(content).toContain("return buf.get_length();");
     expect(content).toContain("return buf.to_string();");
   });
 

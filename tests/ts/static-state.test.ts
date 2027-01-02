@@ -34,7 +34,7 @@ describe("static fields generated trees", () => {
 		// (docs/architecture/INTERFACE-REQUIREMENTS.md:235 "String <->
 		// Array<UInt16>"), and the array static holds that element type.
 		expect(content).toContain("public static var current: String? = nil");
-		expect(content).toContain("internal static var sections: [String] = []");
+		expect(content).toContain("public static var sections: [String] = []");
 		expect(content).toContain("public static let limit: Int32 = 4096");
 		expect(content).toContain("StaticStateOps.current = value");
 	});

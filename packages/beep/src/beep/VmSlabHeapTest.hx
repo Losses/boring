@@ -448,7 +448,15 @@ class VmSlabHeapTest {
 			return;
 		}
 		// writeChildSlot rejects TAG_ARENA_HANDLE (No-L3-in-L2)
-		var slotObj = mustAlloc(h, VmSlabHeap.OBJ_RECORD, 16, "child slot composite");
+		var slotObj = switch (h.alloc(VmSlabHeap.OBJ_RECORD, 16, VmSlabHeap.FLAG_HAS_CHILD_REFS, 4)) {
+			case Ok(r):
+				passed++;
+				r;
+			case Err(e):
+				failures++;
+				Console.log("FAIL alloc child slot composite: " + VmSlabHeap.errorCodeName(e.code) + " " + e.message);
+				0;
+		};
 		expectErr(h.writeChildSlot(slotObj, 0, VmMemory.TAG_ARENA_HANDLE, 1, 1), SLAB_INVALID_REF, "writeChildSlot rejects TAG_ARENA_HANDLE in L2 slot");
 		expectErr(h.writeChildSlot(slotObj, 4, VmMemory.TAG_HEAP_REF, 0, 0), SLAB_OOB_ACCESS, "writeChildSlot rejects OOB child slot");
 		var child = mustAlloc(h, VmSlabHeap.OBJ_BYTES, 8, "shared child");

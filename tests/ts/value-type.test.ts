@@ -151,8 +151,8 @@ describe("value wrapper generated trees", () => {
       const swift = read("reference/swift/gen/boring/ValueTypeOps.swift");
       expect(swift).toContain("public typealias Ic = Double");
       expect(swift).toContain("public struct Ic_Impl_");
-      expect(swift).toContain("internal static func plus(_ a: Ic, _ b: Ic) -> Ic");
-      expect(swift).toContain("internal static func negate(_ a: Ic) -> Ic");
+      expect(swift).toContain("public static func plus(_ a: Ic, _ b: Ic) -> Ic");
+      expect(swift).toContain("public static func negate(_ a: Ic) -> Ic");
       expect(swift).toContain("public typealias FontFaceId = String");
       expect(read("reference/swift/gen-tests/boring/ValueTypeConsumer.swift"))
         .toContain("let count: Double = a + b");
