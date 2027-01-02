@@ -1578,7 +1578,17 @@ class KotlinLowerControlAndDecl {
 					withBind.push(bodyStmts[bi]);
 					bi = bi + 1;
 				}
-				chain = withBind;
+				if (i == catches.length - 1) {
+					chain = withBind;
+				} else {
+					var rtTy = CoreAst.namedType("haxe.Exception", "RuntimeException", []);
+					var cond:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> = CoreAst.mkExpr(
+						EExt(KEIsCheck(errRef, rtTy, false)),
+						CoreAst.boolType(),
+						c.span
+					);
+					chain = [SIf(cond, withBind, chain, c.span)];
+				}
 			} else {
 				var catchTy = ctx.lowerType(c.local.ty);
 				if (localName != rawErrName) {

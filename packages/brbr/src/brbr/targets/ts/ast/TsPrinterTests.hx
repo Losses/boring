@@ -830,5 +830,29 @@ class TsPrinterTests {
 			SAssign(CoreAst.mkExpr(EIdent("sum"), i32, sp), TBAdd, iId, sp)
 		], sp), wCleanBound);
 		assertContains(c, wCleanBound.finish(), "for (let i = 0; i < n; i++)", "SForRange keeps bare bound ident when body does not mutate it");
+
+		var wEmptyCatch = new brbr.printer.SourceWriter();
+		TsPrinterStmt.printStmt(STryCatch(
+			[SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("risky", null), []), CoreAst.voidType(), sp), sp)],
+			"err",
+			null,
+			[],
+			[SExpr(CoreAst.mkExpr(ECall(TCTFreeFunc("cleanup", null), []), CoreAst.voidType(), sp), sp)],
+			sp
+		), wEmptyCatch);
+		var emptyCatchOut = wEmptyCatch.finish();
+		assertContains(c, emptyCatchOut, "} catch (err: any) {", "empty catch block with finally is preserved");
+		assertContains(c, emptyCatchOut, "} finally {", "finally block after empty catch is preserved");
+
+		var i64 = CoreAst.int64Type();
+		var wUShr = new brbr.printer.SourceWriter();
+		var ushrExpr = CoreAst.mkExpr(
+			EBinary(TBUShr, CoreAst.mkExpr(EIdent("x"), i64, sp), CoreAst.mkExpr(ELit(TLInt("4", 32, true)), i32, sp)),
+			i64,
+			sp
+		);
+		wUShr.writeln(TsPrinterExpr.printExpr(ushrExpr, wUShr));
+		var ushrOut = wUShr.finish();
+		assertEq(c, Std.string(ushrOut.indexOf("4n") == -1), "true", "TBUShr does not coerce shift count literal to BigInt");
 	}
 }

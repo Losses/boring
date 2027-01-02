@@ -50,9 +50,31 @@ class KotlinPrinterStmt {
 		};
 	}
 
+	static function renameIdentInStmts(stmts:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>, fromName:String, toName:String):Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> {
+		var out:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+		var shadowed = false;
+		for (x in stmts) {
+			if (shadowed) {
+				out.push(x);
+				continue;
+			}
+			var renamed = renameIdentInStmt(x, fromName, toName);
+			out.push(renamed);
+			switch (x) {
+				case SLocal(n, _, _, _, _) if (n == fromName):
+					shadowed = true;
+				case SExt(KSDeclStorage(n, _, _, _, _, _)) if (n == fromName):
+					shadowed = true;
+				case _:
+			}
+		}
+		return out;
+	}
+
 	static function renameIdentInExpr(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, fromName:String, toName:String):TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt> {
 		var k = switch (e.kind) {
-			case EIdent(n) if (n == fromName): EIdent(toName);
+			case ELit(_) | EQualifiedIdent(_, _): e.kind;
+			case EIdent(n): n == fromName ? EIdent(toName) : e.kind;
 			case EBinary(op, l, r):
 				EBinary(op, renameIdentInExpr(l, fromName, toName), renameIdentInExpr(r, fromName, toName));
 			case EUnary(op, o):
@@ -68,7 +90,8 @@ class KotlinPrinterStmt {
 			case ECall(target, args):
 				var newTarget = switch (target) {
 					case TCTMethod(recv, m): TCTMethod(renameIdentInExpr(recv, fromName, toName), m);
-					case _: target;
+					case TCTClosure(callee): TCTClosure(renameIdentInExpr(callee, fromName, toName));
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): target;
 				};
 				var newArgs:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 				for (a in args) newArgs.push(renameIdentInExpr(a, fromName, toName));
@@ -81,7 +104,79 @@ class KotlinPrinterStmt {
 				var ne:Array<TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
 				for (el in elems) ne.push(renameIdentInExpr(el, fromName, toName));
 				ETupleLit(ne);
-			case _: e.kind;
+			case ERecordLit(typeName, fields):
+				var nf:Array<{name:String, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
+				for (f in fields) nf.push({name: f.name, value: renameIdentInExpr(f.value, fromName, toName)});
+				ERecordLit(typeName, nf);
+			case ELambda(params, retType, body):
+				var shadowsParam = false;
+				for (p in params) {
+					if (p.name == fromName) {
+						shadowsParam = true;
+						break;
+					}
+				}
+				if (shadowsParam) {
+					e.kind;
+				} else {
+					var newBody = switch (body) {
+						case TLBExpr(bExpr): TLBExpr(renameIdentInExpr(bExpr, fromName, toName));
+						case TLBBlock(bStmts): TLBBlock(renameIdentInStmts(bStmts, fromName, toName));
+					};
+					ELambda(params, retType, newBody);
+				}
+			case EBlockExpr(stmts, tail):
+				var shadowed = false;
+				var ns:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (x in stmts) {
+					if (shadowed) {
+						ns.push(x);
+						continue;
+					}
+					ns.push(renameIdentInStmt(x, fromName, toName));
+					switch (x) {
+						case SLocal(n, _, _, _, _) if (n == fromName):
+							shadowed = true;
+						case SExt(KSDeclStorage(n, _, _, _, _, _)) if (n == fromName):
+							shadowed = true;
+						case _:
+					}
+				}
+				var newTail = tail != null ? (shadowed ? tail : renameIdentInExpr(tail, fromName, toName)) : null;
+				EBlockExpr(ns, newTail);
+			case EExt(ext):
+				switch (ext) {
+					case KESafeCall(recv, member):
+						EExt(KESafeCall(renameIdentInExpr(recv, fromName, toName), member));
+					case KEElvis(left, right):
+						EExt(KEElvis(renameIdentInExpr(left, fromName, toName), renameIdentInExpr(right, fromName, toName)));
+					case KENotNull(inner):
+						EExt(KENotNull(renameIdentInExpr(inner, fromName, toName)));
+					case KEIsCheck(inner, target, negated):
+						EExt(KEIsCheck(renameIdentInExpr(inner, fromName, toName), target, negated));
+					case KEWhenExpr(subject, branches, elseExpr):
+						var newSub = subject != null ? renameIdentInExpr(subject, fromName, toName) : null;
+						var newBranches:Array<{cond:KotlinWhenCond, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
+						for (b in branches) {
+							var newCond = switch (b.cond) {
+								case KWCExpr(ce): KWCExpr(renameIdentInExpr(ce, fromName, toName));
+								case KWCIn(rc, neg): KWCIn(renameIdentInExpr(rc, fromName, toName), neg);
+								case KWCIs(_, _): b.cond;
+							};
+							newBranches.push({cond: newCond, value: renameIdentInExpr(b.value, fromName, toName)});
+						}
+						var newElse = elseExpr != null ? renameIdentInExpr(elseExpr, fromName, toName) : null;
+						EExt(KEWhenExpr(newSub, newBranches, newElse));
+					case KELabeledCall(recv, name, args):
+						var newRecv = recv != null ? renameIdentInExpr(recv, fromName, toName) : null;
+						var newArgs:Array<{label:Null<String>, value:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>}> = [];
+						for (a in args) newArgs.push({label: a.label, value: renameIdentInExpr(a.value, fromName, toName)});
+						EExt(KELabeledCall(newRecv, name, newArgs));
+					case KEArrayGet(recv, index):
+						EExt(KEArrayGet(renameIdentInExpr(recv, fromName, toName), renameIdentInExpr(index, fromName, toName)));
+					case KEClassRef(_):
+						e.kind;
+				};
 		};
 		return k == e.kind ? e : CoreAst.mkExpr(k, e.ty, e.span);
 	}
@@ -92,24 +187,60 @@ class KotlinPrinterStmt {
 				SLocal(n, ty, m, init != null ? renameIdentInExpr(init, fromName, toName) : null, sp);
 			case SReturn(v, sp):
 				SReturn(v != null ? renameIdentInExpr(v, fromName, toName) : null, sp);
+			case SThrow(v, sp):
+				SThrow(renameIdentInExpr(v, fromName, toName), sp);
 			case SAssign(t, op, v, sp):
 				SAssign(renameIdentInExpr(t, fromName, toName), op, renameIdentInExpr(v, fromName, toName), sp);
 			case SExpr(e, sp):
 				SExpr(renameIdentInExpr(e, fromName, toName), sp);
 			case SIf(c, tb, eb, sp):
-				var ntb:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
-				for (x in tb) ntb.push(renameIdentInStmt(x, fromName, toName));
-				var neb:Null<Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>>> = null;
-				if (eb != null) {
-					neb = [];
-					for (x in eb) neb.push(renameIdentInStmt(x, fromName, toName));
+				SIf(
+					renameIdentInExpr(c, fromName, toName),
+					renameIdentInStmts(tb, fromName, toName),
+					eb != null ? renameIdentInStmts(eb, fromName, toName) : null,
+					sp
+				);
+			case SWhile(c, body, sp):
+				SWhile(renameIdentInExpr(c, fromName, toName), renameIdentInStmts(body, fromName, toName), sp);
+			case SDoWhile(body, c, sp):
+				SDoWhile(renameIdentInStmts(body, fromName, toName), renameIdentInExpr(c, fromName, toName), sp);
+			case SForIter(itemName, iter, body, sp):
+				var newIter = renameIdentInExpr(iter, fromName, toName);
+				var newBody = itemName == fromName ? body : renameIdentInStmts(body, fromName, toName);
+				SForIter(itemName, newIter, newBody, sp);
+			case SForRange(itemName, start, end, inclusive, body, sp):
+				var newStart = renameIdentInExpr(start, fromName, toName);
+				var newEnd = renameIdentInExpr(end, fromName, toName);
+				var newBody = itemName == fromName ? body : renameIdentInStmts(body, fromName, toName);
+				SForRange(itemName, newStart, newEnd, inclusive, newBody, sp);
+			case SSwitch(subject, arms, defaultArm, sp):
+				var newSub = renameIdentInExpr(subject, fromName, toName);
+				var newArms:Array<TSwitchArm<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
+				for (arm in arms) {
+					var newGuard = arm.guard != null ? renameIdentInExpr(arm.guard, fromName, toName) : null;
+					newArms.push({pattern: arm.pattern, guard: newGuard, body: renameIdentInStmts(arm.body, fromName, toName)});
 				}
-				SIf(renameIdentInExpr(c, fromName, toName), ntb, neb, sp);
+				SSwitch(newSub, newArms, defaultArm != null ? renameIdentInStmts(defaultArm, fromName, toName) : null, sp);
+			case STryCatch(tryBody, errName, catchType, catchBody, finallyBody, sp):
+				STryCatch(
+					renameIdentInStmts(tryBody, fromName, toName),
+					errName,
+					catchType,
+					errName == fromName ? catchBody : renameIdentInStmts(catchBody, fromName, toName),
+					finallyBody != null ? renameIdentInStmts(finallyBody, fromName, toName) : null,
+					sp
+				);
 			case SBlock(inner, sp):
-				var ni:Array<TStmt<KotlinStmtExt, KotlinExprExt, KotlinTyExt>> = [];
-				for (x in inner) ni.push(renameIdentInStmt(x, fromName, toName));
-				SBlock(ni, sp);
-			case _: st;
+				SBlock(renameIdentInStmts(inner, fromName, toName), sp);
+			case SBreak(_) | SContinue(_) | SComment(_):
+				st;
+			case SExt(ext):
+				switch (ext) {
+					case KSSmartCastGuard(localName, targetType, body):
+						SExt(KSSmartCastGuard(localName == fromName ? toName : localName, targetType, renameIdentInStmts(body, fromName, toName)));
+					case KSDeclStorage(name, ty, init, nullInitialized, extractsAtDecl, nullInitExtract):
+						SExt(KSDeclStorage(name, ty, init != null ? renameIdentInExpr(init, fromName, toName) : null, nullInitialized, extractsAtDecl, nullInitExtract));
+				};
 		};
 	}
 
@@ -456,11 +587,17 @@ class KotlinPrinterStmt {
 				});
 				w.writeln("}");
 			case SDoWhile(body, cond, _):
+				var condStr = KotlinPrinterExpr.printExprRoot(cond);
+				if (KotlinPrinterType.printType(cond.ty) == "Boolean?") {
+					condStr = "(" + condStr + ") == true";
+					KotlinEmitOrigin.recordPending("== true", "Condition", "MaybeAbsent", false);
+				}
 				w.writeln("do {");
 				w.withIndent(function() {
 					printStmts(w, body);
 				});
-				w.writeln("} while (" + KotlinPrinterExpr.printExprRoot(cond) + ")");
+				KotlinEmitOrigin.flushPendingToLine(w.currentLine());
+				w.writeln("} while (" + condStr + ")");
 			case SForIter(itemName, iter, body, _):
 				w.writeln("for (" + itemName + " in " + KotlinPrinterExpr.printExprRoot(iter) + ") {");
 				w.withIndent(function() {

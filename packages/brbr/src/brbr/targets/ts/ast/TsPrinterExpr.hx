@@ -182,13 +182,15 @@ class TsPrinterExpr {
 				};
 				var effLeft = left;
 				var effRight = right;
-				if (isBigIntExpr(left) && !isBigIntExpr(right)) {
-					effRight = coerceBigIntLit(right);
-				} else if (isBigIntExpr(right) && !isBigIntExpr(left)) {
-					effLeft = coerceBigIntLit(left);
-				} else if (isBigIntExpr(expr)) {
-					effLeft = coerceBigIntLit(left);
-					effRight = coerceBigIntLit(right);
+				if (op != TBUShr) {
+					if (isBigIntExpr(left) && !isBigIntExpr(right)) {
+						effRight = coerceBigIntLit(right);
+					} else if (isBigIntExpr(right) && !isBigIntExpr(left)) {
+						effLeft = coerceBigIntLit(left);
+					} else if (isBigIntExpr(expr)) {
+						effLeft = coerceBigIntLit(left);
+						effRight = coerceBigIntLit(right);
+					}
 				}
 				var isNumBin = switch (op) {
 					case TBAdd | TBSub | TBMul | TBDiv | TBMod | TBBitAnd | TBBitOr | TBBitXor | TBShl | TBShr | TBUShr: true;

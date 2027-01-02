@@ -1266,7 +1266,22 @@ class TsLowerControlAndDecl {
 					case BOAdd | BOSub | BOMul | BODiv | BOMod: true;
 					case _: false;
 				};
-				if (isArith && mapped != null && (TsLowerExpr.isFloat32(lhs.ty, expr.floatRole) || TsLowerExpr.isFloat32(expr.ty, expr.floatRole))) {
+				var isBigInt64Lhs = switch (lExpr.ty) {
+					case TTyScalar(TSInt64 | TSUInt64): true;
+					case _: false;
+				};
+				if (innerOp == BOUShr && isBigInt64Lhs) {
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedLhs = TsLowerExpr.cacheLvalueOnce(lExpr, cachePre, expr.span);
+					var callExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("Int64", "ushr"), [cachedLhs, rExpr]), cachedLhs.ty, expr.span);
+					var assignStmt = SAssign(cachedLhs, null, callExpr, expr.span);
+					if (cachePre.length > 0) {
+						cachePre.push(assignStmt);
+						SBlock(cachePre, expr.span);
+					} else {
+						assignStmt;
+					}
+				} else if (isArith && mapped != null && (TsLowerExpr.isFloat32(lhs.ty, expr.floatRole) || TsLowerExpr.isFloat32(expr.ty, expr.floatRole))) {
 					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 					var cachedLhs = TsLowerExpr.cacheLvalueOnce(lExpr, cachePre, expr.span);
 					var wrapped = TsLowerExpr.maybeWrapFround(CoreAst.mkExpr(EBinary(mapped, cachedLhs, rExpr), cachedLhs.ty, expr.span), cachedLhs.ty, expr.span);

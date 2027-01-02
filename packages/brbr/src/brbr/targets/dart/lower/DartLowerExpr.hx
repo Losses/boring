@@ -1642,23 +1642,51 @@ class DartLowerExpr {
 			case EEnumParameter(inner, enumName, ctorName, paramIndex):
 				var isRes = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
 				var argName = (isRes && paramIndex == 0 && ctorName == "Err") ? "err0" : ("arg" + Std.string(paramIndex));
+				var needsNonNullAssert = false;
 				if (!isRes && callbacks.view != null && enumName != null && ctorName != null) {
 					var en = callbacks.view.getEnum(enumName);
 					if (en != null) {
+						var rawFieldName:Null<String> = null;
 						for (ct in en.ctors) {
 							if (ct.name == ctorName && paramIndex >= 0 && paramIndex < ct.args.length) {
 								var rawArgName = ct.args[paramIndex].name;
 								if (rawArgName != null && rawArgName.length > 0 && rawArgName.charAt(0) != "_") {
+									rawFieldName = rawArgName;
 									argName = escapeDartIdent(rawArgName);
 								}
 								break;
 							}
 						}
+						if (en.ctors.length > 1) {
+							var presentCount = 0;
+							if (rawFieldName != null) {
+								for (ct in en.ctors) {
+									for (a in ct.args) {
+										if (a.name == rawFieldName) {
+											presentCount = presentCount + 1;
+											break;
+										}
+									}
+								}
+							} else {
+								for (ct in en.ctors) {
+									if (paramIndex >= 0 && paramIndex < ct.args.length) {
+										presentCount = presentCount + 1;
+									}
+								}
+							}
+							if (presentCount < en.ctors.length && !isNullableIrType(expr.ty)) {
+								needsNonNullAssert = true;
+							}
+						}
 					}
 				}
-				CoreAst.mkExpr(EField(lExpr(inner), argName), lType(expr.ty), expr.span);
+				var fieldAccess = CoreAst.mkExpr(EField(lExpr(inner), argName), lType(expr.ty), expr.span);
+				needsNonNullAssert
+					? CoreAst.mkExpr(EExt(DENullAssert(fieldAccess)), lType(expr.ty), expr.span)
+					: fieldAccess;
 			case _:
-				CoreAst.mkExpr(ELit(TLNull), lType(expr.ty), expr.span);
+				throw 'DartLowerExpr: unhandled IrExpr variant: ' + Std.string(expr.kind);
 		};
 	}
 

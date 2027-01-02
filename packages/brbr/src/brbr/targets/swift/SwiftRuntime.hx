@@ -414,6 +414,7 @@ public func substrUnitsArray(_ s: [UInt16], _ pos: Int32, _ len: Int32?) -> [UIn
 }
 
 public func unitCodePoint(_ s: [UInt16], _ index: Int32) -> Int32 {
+    guard index >= 0 && index < Int32(s.count) else { return -1 }
     let high = s[Int(index)]
     if high >= 0xD800 && high <= 0xDBFF && Int(index) + 1 < s.count {
         let low = s[Int(index) + 1]
@@ -1116,7 +1117,9 @@ private func boringSortedCompareAny(_ a: Any, _ b: Any) -> Int32 {
         }
         return ca.count < cb.count ? -1 : (ca.count > cb.count ? 1 : 0)
     }
-    return 0
+    let ta = String(describing: type(of: a))
+    let tb = String(describing: type(of: b))
+    return ta < tb ? -1 : (ta > tb ? 1 : 0)
 }
 
 private func boringSortedCompareAnyVal(_ a: Any, _ b: Any) -> Int32 {

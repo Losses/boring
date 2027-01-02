@@ -257,7 +257,10 @@ class SwiftInoutParams {
 	}
 
 	static function isStructTypedefType(t:IrType, symtab:IrSymtab):Bool {
-		return false;
+		return switch (IrQueries.follow(t, symtab)) {
+			case TAnon(_, _): true;
+			case _: false;
+		};
 	}
 
 	static function isMutatableValueType(t:IrType, symtab:IrSymtab):Bool {

@@ -388,7 +388,7 @@ class DartPrinterTests {
 						name: "new",
 						visibility: TVPublic,
 						typeParams: [],
-						params: [{name: "base", ty: CoreAst.int32Type(), isOptional: false, defaultExpr: null, span: span}],
+						params: [{name: "base", label: null, ty: CoreAst.int32Type(), isOptional: false, defaultExpr: null, isMutable: false, isInout: false, span: span}],
 						retType: CoreAst.voidType(),
 						body: [
 							SAssign(

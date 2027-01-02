@@ -1102,7 +1102,18 @@ class TsLowerExpr {
 				var mapped = mapBinOp(op);
 				var nl = isNullableIrType(lhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(lExpr)), lowerType(unwrapNullIrType(lhs.ty)), lhs.span) : lExpr;
 				var nr = isNullableIrType(rhs.ty) ? CoreAst.mkExpr(EExt(TENonNullAssert(rExpr)), lowerType(unwrapNullIrType(rhs.ty)), rhs.span) : rExpr;
-				CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, nl, nr), tsTy, span);
+				var isBigInt64 = switch (nl.ty) {
+					case TTyScalar(TSInt64 | TSUInt64): true;
+					case _: switch (tsTy) {
+						case TTyScalar(TSInt64 | TSUInt64): true;
+						case _: false;
+					}
+				};
+				if (op == BOUShr && isBigInt64) {
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Int64", "ushr"), [nl, nr]), tsTy, span);
+				} else {
+					CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, nl, nr), tsTy, span);
+				}
 			case BOBoolAnd | BOBoolOr:
 				var mapped = mapBinOp(op);
 				var nl = isNullableIrType(lhs.ty)
@@ -2300,7 +2311,7 @@ class TsLowerExpr {
 					case _: false;
 				};
 				if (isIntRet) {
-					var cpCall = CoreAst.mkExpr(ECall(TCTMethod(args[0], "codePointAt"), [args[1]]), TTyNullable(CoreAst.int32Type()), span);
+					var cpCall = CoreAst.mkExpr(ECall(TCTStaticMethod("UString", "at"), args), TTyNullable(CoreAst.int32Type()), span);
 					return CoreAst.mkExpr(EExt(TENullishCoalesce(cpCall, CoreAst.mkExpr(ELit(TLInt("-1", 32, true)), CoreAst.int32Type(), span))), outTy, span);
 				}
 			}
@@ -2671,7 +2682,7 @@ class TsLowerExpr {
 			case ECall({kind: EField({kind: ETypeExpr(owner)}, "at", _)}, args)
 				if ((owner == "UString" || owner == "std.UString" || owner == "UStringRT" || owner == "std.UStringRT") && args.length == 2):
 				var cpCall = CoreAst.mkExpr(
-					ECall(TCTMethod(lowerExpr(args[0]), "codePointAt"), [lowerExpr(args[1])]),
+					ECall(TCTStaticMethod("UString", "at"), [lowerExpr(args[0]), lowerExpr(args[1])]),
 					TTyNullable(CoreAst.int32Type()),
 					span
 				);
@@ -2687,7 +2698,7 @@ class TsLowerExpr {
 		return switch (e.kind) {
 			case ECall(TCTStaticMethod("UString", "at"), args) if (args.length == 2):
 				var cpCall = CoreAst.mkExpr(
-					ECall(TCTMethod(args[0], "codePointAt"), [args[1]]),
+					ECall(TCTStaticMethod("UString", "at"), [args[0], args[1]]),
 					TTyNullable(CoreAst.int32Type()),
 					span
 				);

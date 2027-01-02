@@ -1110,7 +1110,6 @@ class TsPrinterStmt {
 	}
 
 	static function isTrivialRethrow(errName:String, catchBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {
-		if (catchBody.length == 0) return true;
 		if (catchBody.length != 1) return false;
 		return switch (catchBody[0]) {
 			case SThrow(val, _):

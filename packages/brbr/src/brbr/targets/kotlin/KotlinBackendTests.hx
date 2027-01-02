@@ -3570,5 +3570,24 @@ class KotlinBackendTests {
 			assert(!contains(kt, "-(-2147483648)"), "negated Int min literal does not emit -(-2147483648): " + kt);
 			assert(contains(kt, "Int.MIN_VALUE"), "negated Int min literal lowers to Int.MIN_VALUE: " + kt);
 		}
+		var dwWriter = new brbr.printer.SourceWriter();
+		var dwCond = CoreAst.mkExpr(EIdent("flag"), CoreAst.nullableType(CoreAst.boolType()), s);
+		brbr.targets.kotlin.ast.KotlinPrinterStmt.printStmts(dwWriter, [
+			SDoWhile([SBreak(s)], dwCond, s)
+		]);
+		assert(contains(dwWriter.finish(), "} while ((flag) == true)"), "SDoWhile coerces Boolean? condition with == true");
+		var shWriter = new brbr.printer.SourceWriter();
+		brbr.targets.kotlin.ast.KotlinPrinterStmt.printStmts(shWriter, [
+			SLocal("v", CoreAst.int32Type(), TMFinal, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), s), s),
+			SLocal("v", CoreAst.int32Type(), TMFinal, CoreAst.mkExpr(ELit(TLInt("2", 32, true)), CoreAst.int32Type(), s), s),
+			SWhile(
+				CoreAst.mkExpr(EBinary(TBLt, CoreAst.mkExpr(EIdent("v"), CoreAst.int32Type(), s), CoreAst.mkExpr(ELit(TLInt("5", 32, true)), CoreAst.int32Type(), s)), CoreAst.boolType(), s),
+				[SReturn(CoreAst.mkExpr(EIdent("v"), CoreAst.int32Type(), s), s)],
+				s
+			)
+		]);
+		var shOut = shWriter.finish();
+		assert(contains(shOut, "while (v_1 < 5)"), "shadow rename propagates into SWhile condition: " + shOut);
+		assert(contains(shOut, "return v_1"), "shadow rename propagates into SWhile body: " + shOut);
 	}
 }
