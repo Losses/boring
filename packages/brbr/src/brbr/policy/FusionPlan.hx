@@ -75,7 +75,7 @@ class FusionPlan {
 			var store = PolicyQueries.indexedStoreOf(s);
 			if (store != null) {
 				if (store.arr.id == alloc.arr.id && store.idx.id == loop.index.id) {
-					if (storeValue != null) {
+					if (storeValue != null || pushArg != null || PolicyQueries.mentionsLocal(store.value, alloc.arr)) {
 						return null;
 					}
 					flush(steps, pending);
@@ -93,7 +93,7 @@ class FusionPlan {
 			var push = PolicyQueries.pushOf(s);
 			if (push != null) {
 				if (push.arr.id == alloc.arr.id) {
-					if (pushArg != null || storeValue != null) {
+					if (pushArg != null || storeValue != null || PolicyQueries.mentionsLocal(push.arg, alloc.arr)) {
 						return null;
 					}
 					flush(steps, pending);

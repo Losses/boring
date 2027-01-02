@@ -3213,6 +3213,16 @@ class RustSharedCellPass {
 			case SExt(RSMutAssign(t, v)): exprMentionsIdent(t, name) || exprMentionsIdent(v, name);
 			case SExt(RSLoop(b)): stmtsMentionIdent(b, name);
 			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): exprMentionsIdent(e, name);
+			case STryCatch(tb, _, _, cb, fb, _):
+				stmtsMentionIdent(tb, name) || stmtsMentionIdent(cb, name) || (fb != null && stmtsMentionIdent(fb, name));
+			case SExt(RSTryCatchPanic(tb, _, _, cb)):
+				stmtsMentionIdent(tb, name) || stmtsMentionIdent(cb, name);
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				if (stmtsMentionIdent(tb, name)) return true;
+				for (c in cs) if (stmtsMentionIdent(c.body, name)) return true;
+				false;
+			case SExt(RSRecFn(_, _, _, b)):
+				stmtsMentionIdent(b, name);
 			case _: false;
 		};
 	}

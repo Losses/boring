@@ -1070,12 +1070,61 @@ class RustPrinterStmt {
 
 	static function stmtUsesIdent(stmt:TStmt<RustStmtExt, RustExprExt, RustTyExt>, id:String):Bool {
 		return switch (stmt) {
-			case SLocal(_, _, _, init, _) if (init != null): exprUsesIdent(init, id);
-			case SReturn(e, _) if (e != null): exprUsesIdent(e, id);
-			case SExpr(e, _): exprUsesIdent(e, id);
-			case SAssign(_, _, rhs, _): exprUsesIdent(rhs, id);
+			case SLocal(_, _, _, init, _): init != null && exprUsesIdent(init, id);
+			case SReturn(e, _): e != null && exprUsesIdent(e, id);
+			case SExpr(e, _) | SThrow(e, _): exprUsesIdent(e, id);
+			case SAssign(lhs, _, rhs, _): exprUsesIdent(lhs, id) || exprUsesIdent(rhs, id);
+			case SIf(c, tb, eb, _):
+				exprUsesIdent(c, id)
+				|| stmtsUseIdent(tb, id)
+				|| (eb != null && stmtsUseIdent(eb, id));
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
+				exprUsesIdent(c, id) || stmtsUseIdent(b, id);
+			case SForIter(k, it, b, _):
+				exprUsesIdent(it, id) || (k != id && stmtsUseIdent(b, id));
+			case SForRange(v, st, en, _, b, _):
+				exprUsesIdent(st, id) || exprUsesIdent(en, id) || (v != id && stmtsUseIdent(b, id));
+			case SSwitch(subj, arms, def, _):
+				if (exprUsesIdent(subj, id)) return true;
+				for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustPatternUtil.collectPatternBindings(a.pattern, binds);
+					if (binds.indexOf(id) >= 0) continue;
+					if (a.guard != null && exprUsesIdent(a.guard, id)) return true;
+					if (stmtsUseIdent(a.body, id)) return true;
+				}
+				def != null && stmtsUseIdent(def, id);
+			case SBlock(b, _): stmtsUseIdent(b, id);
+			case STryCatch(tb, cn, _, cb, fb, _):
+				stmtsUseIdent(tb, id)
+				|| (cn != id && stmtsUseIdent(cb, id))
+				|| (fb != null && stmtsUseIdent(fb, id));
+			case SExt(RSLetElse(pat, init, eb)):
+				exprUsesIdent(init, id) || stmtsUseIdent(eb, id);
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				var binds:Array<String> = [];
+				brbr.targets.rust.ast.RustPatternUtil.collectPatternBindings(pat, binds);
+				binds.indexOf(id) < 0 && ((g != null && exprUsesIdent(g, id)) || stmtsUseIdent(b, id));
+			case SExt(RSMutAssign(lhs, rhs)): exprUsesIdent(lhs, id) || exprUsesIdent(rhs, id);
+			case SExt(RSLoop(b)): stmtsUseIdent(b, id);
+			case SExt(RSExprTail(e)) | SExt(RSThrowPanic(e)): exprUsesIdent(e, id);
+			case SExt(RSTryCatchPanic(tb, en, _, cb)):
+				stmtsUseIdent(tb, id) || (en != id && stmtsUseIdent(cb, id));
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				if (stmtsUseIdent(tb, id)) return true;
+				for (c in cs) {
+					if (c.errName != id && stmtsUseIdent(c.body, id)) return true;
+				}
+				false;
+			case SExt(RSRecFn(rn, _, _, b)):
+				rn != id && stmtsUseIdent(b, id);
 			case _: false;
 		};
+	}
+
+	static function stmtsUseIdent(stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>, id:String):Bool {
+		for (s in stmts) if (stmtUsesIdent(s, id)) return true;
+		return false;
 	}
 
 	static function collectStaticReadCounts(ctx:RustPrintContext, expr:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, counts:Map<String, Int>, order:Array<String>):Void {

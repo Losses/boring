@@ -1116,14 +1116,61 @@ class RustStrViewPass {
 			case SExt(RSLetElse(pat, init, elseBody)) if (matchSomeBind(pat) != null && isCloneDerefOf(init, name)):
 				var bind = matchSomeBind(pat);
 				SExt(RSLetElse(pat, CoreAst.mkExpr(EIdent(name), optStrTy, init.span), rewriteConsumerOptStrStmts(elseBody, name)));
+			case SExt(RSLetElse(pat, init, elseBody)):
+				SExt(RSLetElse(pat, rewriteOptMatchOnPromotedExpr(init, name, false), rewriteConsumerOptStrStmts(elseBody, name)));
+			case SLocal(n, ty, m, init, sp):
+				SLocal(n, ty, m, init == null ? null : rewriteOptMatchOnPromotedExpr(init, name, false), sp);
+			case SAssign(lhs, op, rhs, sp):
+				SAssign(rewriteOptMatchOnPromotedExpr(lhs, name, false), op, rewriteOptMatchOnPromotedExpr(rhs, name, false), sp);
 			case SIf(c, t, el, sp):
 				SIf(rewriteOptMatchOnPromotedExpr(c, name, false), rewriteConsumerOptStrStmts(t, name), el == null ? null : rewriteConsumerOptStrStmts(el, name), sp);
+			case SWhile(c, b, sp):
+				SWhile(rewriteOptMatchOnPromotedExpr(c, name, false), rewriteConsumerOptStrStmts(b, name), sp);
+			case SDoWhile(b, c, sp):
+				SDoWhile(rewriteConsumerOptStrStmts(b, name), rewriteOptMatchOnPromotedExpr(c, name, false), sp);
+			case SForIter(k, it, b, sp):
+				SForIter(k, rewriteOptMatchOnPromotedExpr(it, name, false), k == name ? b : rewriteConsumerOptStrStmts(b, name), sp);
+			case SForRange(v, st, en, inc, b, sp):
+				SForRange(v, rewriteOptMatchOnPromotedExpr(st, name, false), rewriteOptMatchOnPromotedExpr(en, name, false), inc, v == name ? b : rewriteConsumerOptStrStmts(b, name), sp);
+			case SSwitch(subj, arms, def, sp):
+				var nArms:Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>> = [for (a in arms) {
+					var binds:Array<String> = [];
+					brbr.targets.rust.ast.RustPatternUtil.collectPatternBindings(a.pattern, binds);
+					var sh = binds.indexOf(name) >= 0;
+					{
+						pattern: a.pattern,
+						guard: sh || a.guard == null ? a.guard : rewriteOptMatchOnPromotedExpr(a.guard, name, false),
+						body: sh ? a.body : rewriteConsumerOptStrStmts(a.body, name)
+					};
+				}];
+				SSwitch(rewriteOptMatchOnPromotedExpr(subj, name, false), nArms, def == null ? null : rewriteConsumerOptStrStmts(def, name), sp);
+			case STryCatch(tb, cn, ct, cb, fb, sp):
+				STryCatch(rewriteConsumerOptStrStmts(tb, name), cn, ct, cn == name ? cb : rewriteConsumerOptStrStmts(cb, name), fb == null ? null : rewriteConsumerOptStrStmts(fb, name), sp);
 			case SReturn(e, sp) if (e != null):
 				SReturn(rewriteOptMatchOnPromotedExpr(e, name, false), sp);
+			case SThrow(e, sp):
+				SThrow(rewriteOptMatchOnPromotedExpr(e, name, false), sp);
 			case SExpr(e, sp):
 				SExpr(rewriteOptMatchOnPromotedExpr(e, name, false), sp);
 			case SExt(RSExprTail(e)):
 				SExt(RSExprTail(rewriteOptMatchOnPromotedExpr(e, name, false)));
+			case SExt(RSThrowPanic(e)):
+				SExt(RSThrowPanic(rewriteOptMatchOnPromotedExpr(e, name, false)));
+			case SExt(RSMutAssign(lhs, rhs)):
+				SExt(RSMutAssign(rewriteOptMatchOnPromotedExpr(lhs, name, false), rewriteOptMatchOnPromotedExpr(rhs, name, false)));
+			case SExt(RSLoop(b)):
+				SExt(RSLoop(rewriteConsumerOptStrStmts(b, name)));
+			case SExt(RSMatchArmBlock(pat, g, b)):
+				var binds:Array<String> = [];
+				brbr.targets.rust.ast.RustPatternUtil.collectPatternBindings(pat, binds);
+				var sh = binds.indexOf(name) >= 0;
+				SExt(RSMatchArmBlock(pat, sh || g == null ? g : rewriteOptMatchOnPromotedExpr(g, name, false), sh ? b : rewriteConsumerOptStrStmts(b, name)));
+			case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+				SExt(RSTryCatchPanic(rewriteConsumerOptStrStmts(tb, name), en, ct, en == name ? cb : rewriteConsumerOptStrStmts(cb, name)));
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				SExt(RSTryCatchMultiPanic(rewriteConsumerOptStrStmts(tb, name), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: c.errName == name ? c.body : rewriteConsumerOptStrStmts(c.body, name)}]));
+			case SExt(RSRecFn(rn, ps, rt, b)):
+				SExt(RSRecFn(rn, ps, rt, rn == name ? b : rewriteConsumerOptStrStmts(b, name)));
 			case SBlock(b, sp):
 				SBlock(rewriteConsumerOptStrStmts(b, name), sp);
 			case _: s;

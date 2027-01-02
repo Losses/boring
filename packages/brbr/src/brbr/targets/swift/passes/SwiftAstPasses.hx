@@ -3812,10 +3812,59 @@ class SwiftAstPasses {
 					collectArrayRefCallArgsInStmts(b, targets, bodyShadow, out);
 				case SSwitch(subj, arms, def, _):
 					collectArrayRefCallArgsInExpr(subj, targets, localShadow, out);
-					for (a in arms) collectArrayRefCallArgsInStmts(a.body, targets, localShadow, out);
+					for (a in arms) {
+						if (a.guard != null) collectArrayRefCallArgsInExpr(a.guard, targets, localShadow, out);
+						collectArrayRefCallArgsInStmts(a.body, targets, localShadow, out);
+					}
 					if (def != null) collectArrayRefCallArgsInStmts(def, targets, localShadow, out);
+				case STryCatch(tb, cn, _, cb, fb, _):
+					collectArrayRefCallArgsInStmts(tb, targets, localShadow, out);
+					var catchShadow = localShadow.copy();
+					if (cn != null && catchShadow.indexOf(cn) < 0) catchShadow.push(cn);
+					collectArrayRefCallArgsInStmts(cb, targets, catchShadow, out);
+					if (fb != null) collectArrayRefCallArgsInStmts(fb, targets, localShadow, out);
+				case SThrow(e, _):
+					collectArrayRefCallArgsInExpr(e, targets, localShadow, out);
 				case SBlock(b, _):
 					collectArrayRefCallArgsInStmts(b, targets, localShadow, out);
+				case SExt(ext):
+					switch (ext) {
+						case SSGuardLet(bs, eb):
+							for (b in bs) {
+								collectArrayRefCallArgsInExpr(b.value, targets, localShadow, out);
+								if (localShadow.indexOf(b.name) < 0) localShadow.push(b.name);
+							}
+							collectArrayRefCallArgsInStmts(eb, targets, localShadow, out);
+						case SSIfLet(bs, tb, eb):
+							var thenShadow = localShadow.copy();
+							for (b in bs) {
+								collectArrayRefCallArgsInExpr(b.value, targets, thenShadow, out);
+								if (thenShadow.indexOf(b.name) < 0) thenShadow.push(b.name);
+							}
+							collectArrayRefCallArgsInStmts(tb, targets, thenShadow, out);
+							if (eb != null) collectArrayRefCallArgsInStmts(eb, targets, localShadow, out);
+						case SSDoCatchTyped(db, cs):
+							collectArrayRefCallArgsInStmts(db, targets, localShadow, out);
+							for (c in cs) {
+								var catchShadow = localShadow.copy();
+								var cb = switch (c) {
+									case SCCWildcard(b): b;
+									case SCCBind(en, b):
+										if (catchShadow.indexOf(en) < 0) catchShadow.push(en);
+										b;
+									case SCCType(en, _, b):
+										if (catchShadow.indexOf(en) < 0) catchShadow.push(en);
+										b;
+									case SCCEnum(en, _, binds, b):
+										if (en != null && catchShadow.indexOf(en) < 0) catchShadow.push(en);
+										for (bn in binds) if (catchShadow.indexOf(bn) < 0) catchShadow.push(bn);
+										b;
+								};
+								collectArrayRefCallArgsInStmts(cb, targets, catchShadow, out);
+							}
+						case SSDefer(b):
+							collectArrayRefCallArgsInStmts(b, targets, localShadow, out);
+					}
 				case _:
 			}
 		}
@@ -4112,8 +4161,55 @@ class SwiftAstPasses {
 						def != null ? rewriteBoxedArrayArgsInStmts(def, targets, activeBoxed, calledVars) : null,
 						sp
 					));
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					var catchBoxed = cn != null ? copyTyMapExcluding(activeBoxed, [cn]) : activeBoxed;
+					out.push(STryCatch(
+						rewriteBoxedArrayArgsInStmts(tb, targets, activeBoxed, calledVars),
+						cn,
+						ct,
+						rewriteBoxedArrayArgsInStmts(cb, targets, catchBoxed, calledVars),
+						fb != null ? rewriteBoxedArrayArgsInStmts(fb, targets, activeBoxed, calledVars) : null,
+						sp
+					));
+				case SThrow(e, sp):
+					out.push(SThrow(rewriteBoxedArrayArgsInExpr(e, targets, activeBoxed, calledVars, false), sp));
 				case SBlock(b, sp):
 					out.push(SBlock(rewriteBoxedArrayArgsInStmts(b, targets, activeBoxed, calledVars), sp));
+				case SExt(ext):
+					out.push(SExt(switch (ext) {
+						case SSGuardLet(bs, eb):
+							var outBs = [];
+							for (b in bs) {
+								outBs.push({name: b.name, value: rewriteBoxedArrayArgsInExpr(b.value, targets, activeBoxed, calledVars, false)});
+								if (activeBoxed.exists(b.name)) activeBoxed.remove(b.name);
+							}
+							SSGuardLet(outBs, rewriteBoxedArrayArgsInStmts(eb, targets, activeBoxed, calledVars));
+						case SSIfLet(bs, tb, eb):
+							var thenBoxed = copyTyMapExcluding(activeBoxed, []);
+							var outBs = [];
+							for (b in bs) {
+								outBs.push({name: b.name, value: rewriteBoxedArrayArgsInExpr(b.value, targets, thenBoxed, calledVars, false)});
+								if (thenBoxed.exists(b.name)) thenBoxed.remove(b.name);
+							}
+							SSIfLet(
+								outBs,
+								rewriteBoxedArrayArgsInStmts(tb, targets, thenBoxed, calledVars),
+								eb != null ? rewriteBoxedArrayArgsInStmts(eb, targets, activeBoxed, calledVars) : null
+							);
+						case SSDoCatchTyped(db, cs):
+							var outCs = [for (c in cs) switch (c) {
+								case SCCWildcard(b): SCCWildcard(rewriteBoxedArrayArgsInStmts(b, targets, activeBoxed, calledVars));
+								case SCCBind(en, b): SCCBind(en, rewriteBoxedArrayArgsInStmts(b, targets, copyTyMapExcluding(activeBoxed, [en]), calledVars));
+								case SCCType(en, et, b): SCCType(en, et, rewriteBoxedArrayArgsInStmts(b, targets, copyTyMapExcluding(activeBoxed, [en]), calledVars));
+								case SCCEnum(en, cn, binds, b):
+									var excl = binds.copy();
+									if (en != null) excl.push(en);
+									SCCEnum(en, cn, binds, rewriteBoxedArrayArgsInStmts(b, targets, copyTyMapExcluding(activeBoxed, excl), calledVars));
+							}];
+							SSDoCatchTyped(rewriteBoxedArrayArgsInStmts(db, targets, activeBoxed, calledVars), outCs);
+						case SSDefer(b):
+							SSDefer(rewriteBoxedArrayArgsInStmts(b, targets, activeBoxed, calledVars));
+					}));
 				case _:
 					out.push(s);
 			}
@@ -10032,7 +10128,7 @@ class SwiftAstPasses {
 				case SSwitch(subj, arms, def, _):
 					if (exprReferencesIdent(subj, name)) true else {
 						var ah = false;
-						for (a in arms) if (stmtsReferenceIdent(a.body, name)) { ah = true; break; }
+						for (a in arms) if ((a.guard != null && exprReferencesIdent(a.guard, name)) || stmtsReferenceIdent(a.body, name)) { ah = true; break; }
 						ah || (def != null && stmtsReferenceIdent(def, name));
 					};
 				case STryCatch(tb, _, _, cb, fb, _): stmtsReferenceIdent(tb, name) || stmtsReferenceIdent(cb, name) || (fb != null && stmtsReferenceIdent(fb, name));
@@ -10173,7 +10269,7 @@ class SwiftAstPasses {
 				case SSwitch(subj, arms, def, _):
 					if (closureMayMutateField(subj, base, field)) true else {
 						var ah = false;
-						for (a in arms) if (stmtsClosureMayMutateField(a.body, base, field)) { ah = true; break; }
+						for (a in arms) if ((a.guard != null && closureMayMutateField(a.guard, base, field)) || stmtsClosureMayMutateField(a.body, base, field)) { ah = true; break; }
 						ah || (def != null && stmtsClosureMayMutateField(def, base, field));
 					};
 				case STryCatch(tb, _, _, cb, fb, _): stmtsClosureMayMutateField(tb, base, field) || stmtsClosureMayMutateField(cb, base, field) || (fb != null && stmtsClosureMayMutateField(fb, base, field));
@@ -10303,7 +10399,7 @@ class SwiftAstPasses {
 				case SSwitch(subj, arms, def, _):
 					if (closureMutatesIdent(subj, name)) true else {
 						var ah = false;
-						for (a in arms) if (stmtsClosureMutateIdent(a.body, name)) { ah = true; break; }
+						for (a in arms) if ((a.guard != null && closureMutatesIdent(a.guard, name)) || stmtsClosureMutateIdent(a.body, name)) { ah = true; break; }
 						ah || (def != null && stmtsClosureMutateIdent(def, name));
 					};
 				case STryCatch(tb, _, _, cb, fb, _): stmtsClosureMutateIdent(tb, name) || stmtsClosureMutateIdent(cb, name) || (fb != null && stmtsClosureMutateIdent(fb, name));
@@ -10402,44 +10498,80 @@ class SwiftAstPasses {
 		oldName:String,
 		newName:String
 	):Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> {
-		return [for (s in stmts) switch (s) {
-			case SLocal(n, ty, mut, init, sp): SLocal(n, ty, mut, init != null ? renameIdentInExpr(init, oldName, newName) : null, sp);
-			case SAssign(t, op, v, sp): SAssign(renameIdentInExpr(t, oldName, newName), op, renameIdentInExpr(v, oldName, newName), sp);
-			case SExpr(e, sp): SExpr(renameIdentInExpr(e, oldName, newName), sp);
-			case SIf(c, t, e, sp): SIf(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(t, oldName, newName), e != null ? renameIdentInStmts(e, oldName, newName) : null, sp);
-			case SWhile(c, b, sp): SWhile(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(b, oldName, newName), sp);
-			case SDoWhile(b, c, sp): SDoWhile(renameIdentInStmts(b, oldName, newName), renameIdentInExpr(c, oldName, newName), sp);
-			case SForIter(n, it, b, sp): SForIter(n, renameIdentInExpr(it, oldName, newName), renameIdentInStmts(b, oldName, newName), sp);
-			case SForRange(n, st, en, inc, b, sp): SForRange(n, renameIdentInExpr(st, oldName, newName), renameIdentInExpr(en, oldName, newName), inc, renameIdentInStmts(b, oldName, newName), sp);
-			case SSwitch(subj, arms, def, sp):
-				SSwitch(
-					renameIdentInExpr(subj, oldName, newName),
-					[for (a in arms) {pattern: a.pattern, guard: a.guard != null ? renameIdentInExpr(a.guard, oldName, newName) : null, body: renameIdentInStmts(a.body, oldName, newName)}],
-					def != null ? renameIdentInStmts(def, oldName, newName) : null,
-					sp
-				);
-			case STryCatch(tb, cn, ct, cb, fb, sp):
-				STryCatch(renameIdentInStmts(tb, oldName, newName), cn, ct, renameIdentInStmts(cb, oldName, newName), fb != null ? renameIdentInStmts(fb, oldName, newName) : null, sp);
-			case SReturn(v, sp): SReturn(v != null ? renameIdentInExpr(v, oldName, newName) : null, sp);
-			case SThrow(v, sp): SThrow(renameIdentInExpr(v, oldName, newName), sp);
-			case SBlock(ss, sp): SBlock(renameIdentInStmts(ss, oldName, newName), sp);
-			case SExt(ext):
-				switch (ext) {
-					case SSGuardLet(bs, eb):
-						SExt(SSGuardLet([for (b in bs) {name: b.name, value: renameIdentInExpr(b.value, oldName, newName)}], renameIdentInStmts(eb, oldName, newName)));
-					case SSIfLet(bs, tb, eb):
-						SExt(SSIfLet([for (b in bs) {name: b.name, value: renameIdentInExpr(b.value, oldName, newName)}], renameIdentInStmts(tb, oldName, newName), eb != null ? renameIdentInStmts(eb, oldName, newName) : null));
-					case SSDoCatchTyped(db, cs):
-						SExt(SSDoCatchTyped(renameIdentInStmts(db, oldName, newName), [for (c in cs) switch (c) {
-							case SCCWildcard(b): SCCWildcard(renameIdentInStmts(b, oldName, newName));
-							case SCCBind(en, b): SCCBind(en, renameIdentInStmts(b, oldName, newName));
-							case SCCType(en, et, b): SCCType(en, et, renameIdentInStmts(b, oldName, newName));
-							case SCCEnum(en, cn, bs, b): SCCEnum(en, cn, bs, renameIdentInStmts(b, oldName, newName));
-						}]));
-					case SSDefer(b): SExt(SSDefer(renameIdentInStmts(b, oldName, newName)));
-				};
-				case other: other;
-			}];
+		var out:Array<TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>> = [];
+		var shadowed = false;
+		for (s in stmts) {
+			if (shadowed) {
+				out.push(s);
+				continue;
+			}
+			switch (s) {
+				case SLocal(n, ty, mut, init, sp):
+					out.push(SLocal(n, ty, mut, init != null ? renameIdentInExpr(init, oldName, newName) : null, sp));
+					if (n == oldName) shadowed = true;
+				case SAssign(t, op, v, sp):
+					out.push(SAssign(renameIdentInExpr(t, oldName, newName), op, renameIdentInExpr(v, oldName, newName), sp));
+				case SExpr(e, sp):
+					out.push(SExpr(renameIdentInExpr(e, oldName, newName), sp));
+				case SIf(c, t, e, sp):
+					out.push(SIf(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(t, oldName, newName), e != null ? renameIdentInStmts(e, oldName, newName) : null, sp));
+				case SWhile(c, b, sp):
+					out.push(SWhile(renameIdentInExpr(c, oldName, newName), renameIdentInStmts(b, oldName, newName), sp));
+				case SDoWhile(b, c, sp):
+					out.push(SDoWhile(renameIdentInStmts(b, oldName, newName), renameIdentInExpr(c, oldName, newName), sp));
+				case SForIter(n, it, b, sp):
+					out.push(SForIter(n, renameIdentInExpr(it, oldName, newName), n == oldName ? b : renameIdentInStmts(b, oldName, newName), sp));
+				case SForRange(n, st, en, inc, b, sp):
+					out.push(SForRange(n, renameIdentInExpr(st, oldName, newName), renameIdentInExpr(en, oldName, newName), inc, n == oldName ? b : renameIdentInStmts(b, oldName, newName), sp));
+				case SSwitch(subj, arms, def, sp):
+					out.push(SSwitch(
+						renameIdentInExpr(subj, oldName, newName),
+						[for (a in arms) {pattern: a.pattern, guard: a.guard != null ? renameIdentInExpr(a.guard, oldName, newName) : null, body: renameIdentInStmts(a.body, oldName, newName)}],
+						def != null ? renameIdentInStmts(def, oldName, newName) : null,
+						sp
+					));
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					out.push(STryCatch(renameIdentInStmts(tb, oldName, newName), cn, ct, cn == oldName ? cb : renameIdentInStmts(cb, oldName, newName), fb != null ? renameIdentInStmts(fb, oldName, newName) : null, sp));
+				case SReturn(v, sp):
+					out.push(SReturn(v != null ? renameIdentInExpr(v, oldName, newName) : null, sp));
+				case SThrow(v, sp):
+					out.push(SThrow(renameIdentInExpr(v, oldName, newName), sp));
+				case SBlock(ss, sp):
+					out.push(SBlock(renameIdentInStmts(ss, oldName, newName), sp));
+				case SExt(ext):
+					switch (ext) {
+						case SSGuardLet(bs, eb):
+							var newBs = [];
+							var shInGuard = false;
+							for (b in bs) {
+								newBs.push({name: b.name, value: shInGuard ? b.value : renameIdentInExpr(b.value, oldName, newName)});
+								if (b.name == oldName) shInGuard = true;
+							}
+							out.push(SExt(SSGuardLet(newBs, shInGuard ? eb : renameIdentInStmts(eb, oldName, newName))));
+							if (shInGuard) shadowed = true;
+						case SSIfLet(bs, tb, eb):
+							var newBs = [];
+							var shInIf = false;
+							for (b in bs) {
+								newBs.push({name: b.name, value: shInIf ? b.value : renameIdentInExpr(b.value, oldName, newName)});
+								if (b.name == oldName) shInIf = true;
+							}
+							out.push(SExt(SSIfLet(newBs, shInIf ? tb : renameIdentInStmts(tb, oldName, newName), eb != null ? renameIdentInStmts(eb, oldName, newName) : null)));
+						case SSDoCatchTyped(db, cs):
+							out.push(SExt(SSDoCatchTyped(renameIdentInStmts(db, oldName, newName), [for (c in cs) switch (c) {
+								case SCCWildcard(b): SCCWildcard(renameIdentInStmts(b, oldName, newName));
+								case SCCBind(en, b): SCCBind(en, en == oldName ? b : renameIdentInStmts(b, oldName, newName));
+								case SCCType(en, et, b): SCCType(en, et, en == oldName ? b : renameIdentInStmts(b, oldName, newName));
+								case SCCEnum(en, cn, bs, b): SCCEnum(en, cn, bs, (en == oldName || bs.indexOf(oldName) >= 0) ? b : renameIdentInStmts(b, oldName, newName));
+							}])));
+						case SSDefer(b):
+							out.push(SExt(SSDefer(renameIdentInStmts(b, oldName, newName))));
+					}
+				case other:
+					out.push(other);
+			}
+		}
+		return out;
 	}
 
 	static function writebackDictLookupMutations(
@@ -10889,11 +11021,19 @@ class SwiftAstPasses {
 					if (!addedStore) {
 						var lhsRoot = exprRootIdent(lhs);
 						var lhsIsBareIdent = switch (lhs.kind) { case EIdent(_): true; case _: false; };
+						var remaining:Array<{name:String, dict:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, key:Null<TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>>, ty:TType<SwiftTyExt>, isNullable:Bool}> = [];
 						for (b in bindings) {
+							var baseInvalidated = (lhsRoot != null && (exprMentionsAnyName(b.dict, [lhsRoot]) || (b.key != null && exprMentionsAnyName(b.key, [lhsRoot]))))
+								|| (lhsRoot != null && lhsRoot == b.name && lhsIsBareIdent);
+							if (baseInvalidated) {
+								continue;
+							}
 							if ((lhsRoot == b.name && !lhsIsBareIdent) || exprMutatesParam(rhs, b.name)) {
 								out.push(makeDictWritebackStmt(b.dict, b.key, b.name, b.isNullable, b.ty, sp));
 							}
+							remaining.push(b);
 						}
+						bindings = remaining;
 					}
 				case SIf(cond, thenBody, elseBody, sp):
 					var matched = new Array<{name:String, wb:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt>}>();
@@ -11004,6 +11144,43 @@ class SwiftAstPasses {
 								out.push(makeDictWritebackStmt(b.dict, b.key, b.name, b.isNullable, b.ty, sp));
 							}
 						}
+					}
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					var newTry = writebackDictStmtsWithState(tb, mutableVars, bindings, localTypes).stmts;
+					var catchBindings = cn != null ? [for (b in bindings) if (b.name != cn) b] : bindings;
+					var newCatch = writebackDictStmtsWithState(cb, mutableVars, catchBindings, localTypes).stmts;
+					var newFin = fb != null ? writebackDictStmtsWithState(fb, mutableVars, bindings, localTypes).stmts : null;
+					out.push(STryCatch(newTry, cn, ct, newCatch, newFin, sp));
+				case SExt(ext):
+					switch (ext) {
+						case SSGuardLet(bs, eb):
+							var newEb = writebackDictStmtsWithState(eb, mutableVars, bindings, localTypes).stmts;
+							for (b in bs) {
+								bindings = [for (existing in bindings) if (existing.name != b.name) existing];
+							}
+							out.push(SExt(SSGuardLet(bs, newEb)));
+						case SSIfLet(bs, tb, eb):
+							var thenBindings = [for (existing in bindings) {
+								var sh = false;
+								for (b in bs) if (b.name == existing.name) { sh = true; break; }
+								if (!sh) existing;
+							}];
+							var newTb = writebackDictStmtsWithState(tb, mutableVars, thenBindings, localTypes).stmts;
+							var newEb = eb != null ? writebackDictStmtsWithState(eb, mutableVars, bindings, localTypes).stmts : null;
+							out.push(SExt(SSIfLet(bs, newTb, newEb)));
+						case SSDoCatchTyped(db, cs):
+							var newDb = writebackDictStmtsWithState(db, mutableVars, bindings, localTypes).stmts;
+							var newCs = [for (c in cs) switch (c) {
+								case SCCWildcard(b): SCCWildcard(writebackDictStmtsWithState(b, mutableVars, bindings, localTypes).stmts);
+								case SCCBind(en, b): SCCBind(en, writebackDictStmtsWithState(b, mutableVars, [for (ex in bindings) if (ex.name != en) ex], localTypes).stmts);
+								case SCCType(en, et, b): SCCType(en, et, writebackDictStmtsWithState(b, mutableVars, [for (ex in bindings) if (ex.name != en) ex], localTypes).stmts);
+								case SCCEnum(en, cn, bns, b):
+									var cb = [for (ex in bindings) if (ex.name != en && bns.indexOf(ex.name) < 0) ex];
+									SCCEnum(en, cn, bns, writebackDictStmtsWithState(b, mutableVars, cb, localTypes).stmts);
+							}];
+							out.push(SExt(SSDoCatchTyped(newDb, newCs)));
+						case SSDefer(b):
+							out.push(SExt(SSDefer(writebackDictStmtsWithState(b, mutableVars, bindings, localTypes).stmts)));
 					}
 				case _:
 					out.push(s);

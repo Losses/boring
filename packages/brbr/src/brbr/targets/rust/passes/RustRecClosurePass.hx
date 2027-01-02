@@ -1287,6 +1287,8 @@ class RustRecClosurePass {
 			case SExt(RSTryCatchPanic(tb, en, ct, cb)): SExt(RSTryCatchPanic(renameSelfInStmts(tb, target), en, ct, renameSelfInStmts(cb, target)));
 			case SExt(RSTryCatchMultiPanic(tb, cs)):
 				SExt(RSTryCatchMultiPanic(renameSelfInStmts(tb, target), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: renameSelfInStmts(c.body, target)}]));
+			case SExt(RSRecFn(rn, ps, rt, b)):
+				SExt(RSRecFn(rn, ps, rt, renameSelfInStmts(b, target)));
 			case other: other;
 		};
 	}

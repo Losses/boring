@@ -1113,10 +1113,13 @@ class RustPrinterExpr {
 						} else if (name == "push" && args.length == 1 && recv.ty != null && (switch (recv.ty) {
 							case TTyScalar(TSString) | TTyExt(RTRef(_, _, TTyScalar(TSString))): true;
 							case _: false;
-						}) && args[0].ty != null && (switch (args[0].ty) {
-							case TTyScalar(TSInt32 | TSInt64 | TSUInt32 | TSUInt64): true;
-							case _: false;
-						})) {
+						}) && (argStrs[0].indexOf("str_char_code_at(") >= 0 || (switch (args[0].kind) {
+							case ELit(TLInt(_)): true;
+							case _: args[0].ty != null && (switch (args[0].ty) {
+								case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+								case _: false;
+							});
+						}))) {
 							recvStr + ".push(char::from_u32((" + argStrs[0] + ") as u32).unwrap_or('\\u{FFFD}'))";
 						} else if (name == "push_str" && args.length == 1) {
 							var a0 = args[0];
@@ -1334,7 +1337,7 @@ class RustPrinterExpr {
 									case _: false;
 								};
 							};
-							var argStr = isIntArg ? "char::from_u32((" + argStrs[0] + ") as u32).unwrap_or('\\0')" : argStrs[0];
+							var argStr = isIntArg ? "char::from_u32((" + argStrs[0] + ") as u32).unwrap_or('\\u{FFFD}')" : argStrs[0];
 							recvStr + ".push(" + argStr + ")";
 						} else if (name == "push" && args.length == 1 && recv.ty != null && switch (recv.ty) { case TTyArray(TTyNullable(_), _): true; case _: false; }) {
 							var a0 = args[0];
@@ -2186,6 +2189,24 @@ class RustPrinterExpr {
 							rightStr = asStrCmpOperand(right, rightStr);
 						}
 					} else {
+						var unwrapOptRc = function(t:Null<TType<RustTyExt>>):Bool {
+							if (t == null) return false;
+							var inner = switch (t) {
+								case TTyExt(RTRef(_, _, x)): x;
+								case x: x;
+							};
+							return switch (inner) {
+								case TTyNullable(TTyExt(RTRcRefCell(_))): true;
+								case _: false;
+							};
+						};
+						if (unwrapOptRc(left.ty) && unwrapOptRc(right.ty)) {
+							if (op == TBEq) {
+								return "match (" + leftStr + ".as_ref(), " + rightStr + ".as_ref()) { (Option::None, Option::None) => true, (Option::Some(a), Option::Some(b)) => std::rc::Rc::ptr_eq(a, b), _ => false }";
+							} else {
+								return "match (" + leftStr + ".as_ref(), " + rightStr + ".as_ref()) { (Option::None, Option::None) => false, (Option::Some(a), Option::Some(b)) => !std::rc::Rc::ptr_eq(a, b), _ => true }";
+							}
+						}
 						var unwrapOptNamed = function(t:Null<TType<RustTyExt>>):Null<String> {
 							if (t == null) return null;
 							var inner = switch (t) {
@@ -2361,15 +2382,7 @@ class RustPrinterExpr {
 							if (allDigits) { castInner = "(" + trimmedCast + suffix + ")"; }
 						}
 					}
-					var isFloatInner = inner.ty != null && switch (inner.ty) {
-						case TTyFloat(_, _): true;
-						case _: false;
-					};
-					if (isFloatInner && (targetTyStr == "i32" || targetTyStr == "u32" || targetTyStr == "i16" || targetTyStr == "u16" || targetTyStr == "i8" || targetTyStr == "u8")) {
-						"(" + castInner + " as i64) as " + targetTyStr;
-					} else {
-						castInner + " as " + targetTyStr;
-					}
+					castInner + " as " + targetTyStr;
 				}
 			case ELambda(params, retType, body):
 				var pParts:Array<String> = [];
@@ -5410,6 +5423,18 @@ class RustPrinterExpr {
 				if (sp != null && exprMutatesIdent(sp, name)) return true;
 				for (f in fs) if (exprMutatesIdent(f.value, name)) return true;
 				false;
+			case ELambda(ps, _, body):
+				var sh = false;
+				for (p in ps) if (p.name == name) { sh = true; break; }
+				sh ? false : switch (body) {
+					case TLBExpr(b): exprMutatesIdent(b, name);
+					case TLBBlock(ss): RustPrinterStmt.stmtsMutateIdent(ss, name);
+				};
+			case EExt(REMoveClosure(ps, _, ss)) | EExt(REBorrowClosure(ps, _, ss)):
+				var sh = false;
+				for (p in ps) if (p.name == name) { sh = true; break; }
+				!sh && RustPrinterStmt.stmtsMutateIdent(ss, name);
+			case EExt(REStaticMutexSet(_, v)): exprMutatesIdent(v, name);
 			case EExt(REUnsafe(ss)): RustPrinterStmt.stmtsMutateIdent(ss, name);
 			case _: false;
 		};

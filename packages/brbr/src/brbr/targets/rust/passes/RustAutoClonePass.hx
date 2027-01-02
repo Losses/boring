@@ -1603,14 +1603,58 @@ class RustAutoClonePass {
 		name:String
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
+		var shadowed = false;
 		for (st in stmts) {
+			if (shadowed) {
+				out.push(st);
+				continue;
+			}
 			out.push(switch (st) {
-				case SLocal(n, ty, m, init, sp): SLocal(n, ty, m, init != null ? reborrowMutRefArgInExpr(init, name) : null, sp);
-				case SAssign(lhs, op, rhs, sp): SAssign(lhs, op, reborrowMutRefArgInExpr(rhs, name), sp);
+				case SLocal(n, ty, m, init, sp):
+					var res = SLocal(n, ty, m, init != null ? reborrowMutRefArgInExpr(init, name) : null, sp);
+					if (n == name) shadowed = true;
+					res;
+				case SAssign(lhs, op, rhs, sp): SAssign(reborrowMutRefArgInExpr(lhs, name), op, reborrowMutRefArgInExpr(rhs, name), sp);
 				case SReturn(v, sp): SReturn(v != null ? reborrowMutRefArgInExpr(v, name) : null, sp);
+				case SThrow(v, sp): SThrow(reborrowMutRefArgInExpr(v, name), sp);
 				case SExpr(v, sp): SExpr(reborrowMutRefArgInExpr(v, name), sp);
 				case SIf(c, t, f, sp): SIf(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInStmts(t, name), f != null ? reborrowMutRefArgInStmts(f, name) : null, sp);
+				case SWhile(c, b, sp): SWhile(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInStmts(b, name), sp);
+				case SDoWhile(b, c, sp): SDoWhile(reborrowMutRefArgInStmts(b, name), reborrowMutRefArgInExpr(c, name), sp);
+				case SForIter(k, it, b, sp): SForIter(k, reborrowMutRefArgInExpr(it, name), k == name ? b : reborrowMutRefArgInStmts(b, name), sp);
+				case SForRange(v, s0, e0, inc, b, sp): SForRange(v, reborrowMutRefArgInExpr(s0, name), reborrowMutRefArgInExpr(e0, name), inc, v == name ? b : reborrowMutRefArgInStmts(b, name), sp);
+				case SSwitch(subj, arms, def, sp):
+					SSwitch(reborrowMutRefArgInExpr(subj, name), [for (a in arms) {
+						var binds:Array<String> = [];
+						RustPatternUtil.collectPatternBindings(a.pattern, binds);
+						var sh = binds.indexOf(name) >= 0;
+						{
+							pattern: a.pattern,
+							guard: (!sh && a.guard != null) ? reborrowMutRefArgInExpr(a.guard, name) : a.guard,
+							body: sh ? a.body : reborrowMutRefArgInStmts(a.body, name)
+						};
+					}], def != null ? reborrowMutRefArgInStmts(def, name) : null, sp);
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					STryCatch(reborrowMutRefArgInStmts(tb, name), cn, ct, cn == name ? cb : reborrowMutRefArgInStmts(cb, name), fb != null ? reborrowMutRefArgInStmts(fb, name) : null, sp);
 				case SBlock(bs, sp): SBlock(reborrowMutRefArgInStmts(bs, name), sp);
+				case SExt(ext):
+					SExt(switch (ext) {
+						case RSLetElse(pat, init, eb): RSLetElse(pat, reborrowMutRefArgInExpr(init, name), reborrowMutRefArgInStmts(eb, name));
+						case RSMatchArmBlock(pat, g, b):
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(pat, binds);
+							var sh = binds.indexOf(name) >= 0;
+							RSMatchArmBlock(pat, (!sh && g != null) ? reborrowMutRefArgInExpr(g, name) : g, sh ? b : reborrowMutRefArgInStmts(b, name));
+						case RSMutAssign(lhs, rhs): RSMutAssign(reborrowMutRefArgInExpr(lhs, name), reborrowMutRefArgInExpr(rhs, name));
+						case RSLoop(b): RSLoop(reborrowMutRefArgInStmts(b, name));
+						case RSExprTail(v): RSExprTail(reborrowMutRefArgInExpr(v, name));
+						case RSThrowPanic(v): RSThrowPanic(reborrowMutRefArgInExpr(v, name));
+						case RSTryCatchPanic(tb, en, ct, cb): RSTryCatchPanic(reborrowMutRefArgInStmts(tb, name), en, ct, en == name ? cb : reborrowMutRefArgInStmts(cb, name));
+						case RSTryCatchMultiPanic(tb, cs):
+							RSTryCatchMultiPanic(reborrowMutRefArgInStmts(tb, name), [for (c in cs) {errName: c.errName, catchType: c.catchType, body: c.errName == name ? c.body : reborrowMutRefArgInStmts(c.body, name)}]);
+						case RSRecFn(rn, ps, rt, b): RSRecFn(rn, ps, rt, rn == name ? b : reborrowMutRefArgInStmts(b, name));
+						case other: other;
+					});
 				case other: other;
 			});
 		}
@@ -1637,12 +1681,60 @@ class RustAutoClonePass {
 					case other: other;
 				};
 				ECall(rt, [for (a in args) wrapArg(a)]);
+			case EBinary(op, l, r):
+				EBinary(op, reborrowMutRefArgInExpr(l, name), reborrowMutRefArgInExpr(r, name));
+			case EUnary(op, o):
+				EUnary(op, reborrowMutRefArgInExpr(o, name));
+			case EField(o, f):
+				EField(reborrowMutRefArgInExpr(o, name), f);
+			case EIndex(a, idx):
+				EIndex(reborrowMutRefArgInExpr(a, name), reborrowMutRefArgInExpr(idx, name));
+			case ECast(o, ty, ck):
+				ECast(reborrowMutRefArgInExpr(o, name), ty, ck);
+			case ECond(c, t, f):
+				ECond(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInExpr(t, name), reborrowMutRefArgInExpr(f, name));
+			case EArrayLit(es):
+				EArrayLit([for (el in es) reborrowMutRefArgInExpr(el, name)]);
+			case ETupleLit(es):
+				ETupleLit([for (el in es) reborrowMutRefArgInExpr(el, name)]);
+			case ERecordLit(tn, fs):
+				ERecordLit(tn, [for (f in fs) {name: f.name, value: reborrowMutRefArgInExpr(f.value, name)}]);
 			case EBlockExpr(stmts, tail):
 				EBlockExpr(reborrowMutRefArgInStmts(stmts, name), tail != null ? reborrowMutRefArgInExpr(tail, name) : null);
+			case ELambda(ps, rt, body):
+				var sh = false;
+				for (p in ps) if (p.name == name) { sh = true; break; }
+				sh ? e.kind : ELambda(ps, rt, switch (body) {
+					case TLBExpr(b): TLBExpr(reborrowMutRefArgInExpr(b, name));
+					case TLBBlock(ss): TLBBlock(reborrowMutRefArgInStmts(ss, name));
+				});
 			case EExt(ext):
 				EExt(switch (ext) {
 					case REPathCall(p, args): REPathCall(p, [for (a in args) wrapArg(a)]);
 					case REIfExpr(c, t, f): REIfExpr(reborrowMutRefArgInExpr(c, name), reborrowMutRefArgInExpr(t, name), reborrowMutRefArgInExpr(f, name));
+					case REBlockUnit(ss): REBlockUnit(reborrowMutRefArgInStmts(ss, name));
+					case REUnsafe(ss): REUnsafe(reborrowMutRefArgInStmts(ss, name));
+					case RERef(m, inner): RERef(m, reborrowMutRefArgInExpr(inner, name));
+					case REDeref(inner): REDeref(reborrowMutRefArgInExpr(inner, name));
+					case REClone(inner): REClone(reborrowMutRefArgInExpr(inner, name));
+					case RETryOp(inner): RETryOp(reborrowMutRefArgInExpr(inner, name));
+					case REBoxNew(inner): REBoxNew(reborrowMutRefArgInExpr(inner, name));
+					case RERcRefCellNew(inner): RERcRefCellNew(reborrowMutRefArgInExpr(inner, name));
+					case REVecWithCapacity(inner): REVecWithCapacity(reborrowMutRefArgInExpr(inner, name));
+					case REBorrowCall(inner, m): REBorrowCall(reborrowMutRefArgInExpr(inner, name), m);
+					case REStaticMutexSet(sn, v): REStaticMutexSet(sn, reborrowMutRefArgInExpr(v, name));
+					case REVecMacro(es): REVecMacro([for (el in es) reborrowMutRefArgInExpr(el, name)]);
+					case RESliceLit(es): RESliceLit([for (el in es) reborrowMutRefArgInExpr(el, name)]);
+					case REFormatMacro(fmt, args): REFormatMacro(fmt, [for (a in args) reborrowMutRefArgInExpr(a, name)]);
+					case REStructLit(sn, fs, spread): REStructLit(sn, [for (f in fs) {name: f.name, value: reborrowMutRefArgInExpr(f.value, name)}], spread != null ? reborrowMutRefArgInExpr(spread, name) : null);
+					case REMoveClosure(ps, rt, b):
+						var sh = false;
+						for (p in ps) if (p.name == name) { sh = true; break; }
+						sh ? ext : REMoveClosure(ps, rt, reborrowMutRefArgInStmts(b, name));
+					case REBorrowClosure(ps, rt, b):
+						var sh = false;
+						for (p in ps) if (p.name == name) { sh = true; break; }
+						sh ? ext : REBorrowClosure(ps, rt, reborrowMutRefArgInStmts(b, name));
 					case REMatchArm(subj, arms):
 						REMatchArm(reborrowMutRefArgInExpr(subj, name), [
 							for (a in arms) {

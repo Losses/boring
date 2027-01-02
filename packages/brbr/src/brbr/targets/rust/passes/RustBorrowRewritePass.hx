@@ -3780,9 +3780,33 @@ class RustBorrowRewritePass {
 				for (x in tb) if (lbHasBareCloneInStmt(x, name)) return true;
 				if (eb != null) for (x in eb) if (lbHasBareCloneInStmt(x, name)) return true;
 				false;
-			case SWhile(c, b, _):
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
 				if (lbHasBareCloneInExpr(c, name)) return true;
 				for (x in b) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case SForIter(itN, it, b, _):
+				if (lbHasBareCloneInExpr(it, name)) return true;
+				if (itN != name) for (x in b) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case SForRange(itN, st, en, _, b, _):
+				if (lbHasBareCloneInExpr(st, name) || lbHasBareCloneInExpr(en, name)) return true;
+				if (itN != name) for (x in b) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case STryCatch(tb, cn, _, cb, fb, _):
+				for (x in tb) if (lbHasBareCloneInStmt(x, name)) return true;
+				if (cn != name) for (x in cb) if (lbHasBareCloneInStmt(x, name)) return true;
+				if (fb != null) for (x in fb) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case SExt(RSTryCatchPanic(tb, en, _, cb)):
+				for (x in tb) if (lbHasBareCloneInStmt(x, name)) return true;
+				if (en != name) for (x in cb) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case SExt(RSTryCatchMultiPanic(tb, cs)):
+				for (x in tb) if (lbHasBareCloneInStmt(x, name)) return true;
+				for (c in cs) if (c.errName != name) for (x in c.body) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case SExt(RSRecFn(rn, _, _, b)):
+				if (rn != name) for (x in b) if (lbHasBareCloneInStmt(x, name)) return true;
 				false;
 			case SBlock(b, _):
 				for (x in b) if (lbHasBareCloneInStmt(x, name)) return true;
@@ -3872,8 +3896,25 @@ class RustBorrowRewritePass {
 				if (lbHasBareCloneInExpr(subj, name)) return true;
 				for (a in arms) if (lbHasBareCloneInExpr(a.value, name)) return true;
 				false;
-			case EExt(RERef(true, inner)) | EExt(REDeref(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)) | EExt(REBoxNew(inner)):
+			case EExt(RERef(true, inner)) | EExt(REDeref(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner)) | EExt(REBoxNew(inner)) | EExt(REVecWithCapacity(inner)) | EExt(REBorrowCall(inner, _)) | EExt(REStaticMutexSet(_, inner)):
 				lbHasBareCloneInExpr(inner, name);
+			case EExt(REBlockUnit(st)) | EExt(REUnsafe(st)):
+				for (x in st) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
+			case ELambda(ps, _, body):
+				var sh = false;
+				for (p in ps) if (p.name == name) { sh = true; break; }
+				sh ? false : switch (body) {
+					case TLBExpr(b): lbHasBareCloneInExpr(b, name);
+					case TLBBlock(ss):
+						for (x in ss) if (lbHasBareCloneInStmt(x, name)) return true;
+						false;
+				};
+			case EExt(REMoveClosure(ps, _, ss)) | EExt(REBorrowClosure(ps, _, ss)):
+				var sh = false;
+				for (p in ps) if (p.name == name) { sh = true; break; }
+				if (!sh) for (x in ss) if (lbHasBareCloneInStmt(x, name)) return true;
+				false;
 			case _: false;
 		};
 	}
@@ -3956,9 +3997,42 @@ class RustBorrowRewritePass {
 				case SExt(RSLetElse(pat, init, eb)):
 					out.push(SExt(RSLetElse(pat, lbRewriteExpr(init, curScope), lbRewriteStmts(eb, curScope))));
 				case SExt(RSMatchArmBlock(pat, g, b)):
-					out.push(SExt(RSMatchArmBlock(pat, g, lbRewriteStmts(b, curScope))));
+					out.push(SExt(RSMatchArmBlock(pat, g == null ? null : lbRewriteExpr(g, curScope), lbRewriteStmts(b, curScope))));
 				case SExt(RSExprTail(e)):
 					out.push(SExt(RSExprTail(lbRewriteExpr(e, curScope))));
+				case SExt(RSThrowPanic(e)):
+					out.push(SExt(RSThrowPanic(lbRewriteExpr(e, curScope))));
+				case SExt(RSMutAssign(t, v)):
+					out.push(SExt(RSMutAssign(lbRewriteExpr(t, curScope), lbRewriteExpr(v, curScope))));
+				case SExt(RSTryCatchPanic(tb, en, ct, cb)):
+					var cs = new Map<String, Bool>();
+					for (k in curScope.keys()) cs.set(k, curScope.get(k));
+					cs.set(en, true);
+					out.push(SExt(RSTryCatchPanic(lbRewriteStmts(tb, curScope), en, ct, lbRewriteStmts(cb, cs))));
+				case SExt(RSTryCatchMultiPanic(tb, catches)):
+					var nc:Array<{errName:String, catchType:Null<TType<RustTyExt>>, body:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>}> = [];
+					for (c in catches) {
+						var cs = new Map<String, Bool>();
+						for (k in curScope.keys()) cs.set(k, curScope.get(k));
+						cs.set(c.errName, true);
+						nc.push({errName: c.errName, catchType: c.catchType, body: lbRewriteStmts(c.body, cs)});
+					}
+					out.push(SExt(RSTryCatchMultiPanic(lbRewriteStmts(tb, curScope), nc)));
+				case SExt(RSRecFn(rn, ps, rt, b)):
+					var rs = new Map<String, Bool>();
+					for (k in curScope.keys()) rs.set(k, curScope.get(k));
+					rs.set(rn, true);
+					for (p in ps) rs.set(p.name, true);
+					out.push(SExt(RSRecFn(rn, ps, rt, lbRewriteStmts(b, rs))));
+				case SAssign(t, op, v, sp):
+					out.push(SAssign(lbRewriteExpr(t, curScope), op, lbRewriteExpr(v, curScope), sp));
+				case SThrow(e, sp):
+					out.push(SThrow(lbRewriteExpr(e, curScope), sp));
+				case STryCatch(tb, cn, ct, cb, fb, sp):
+					var cs = new Map<String, Bool>();
+					for (k in curScope.keys()) cs.set(k, curScope.get(k));
+					cs.set(cn, true);
+					out.push(STryCatch(lbRewriteStmts(tb, curScope), cn, ct, lbRewriteStmts(cb, cs), fb == null ? null : lbRewriteStmts(fb, curScope), sp));
 				case _:
 					out.push(s);
 			}
@@ -4598,6 +4672,26 @@ class RustBorrowRewritePass {
 					orExprAllowsBorrowedBinding(st, bound) && orExprAllowsBorrowedBinding(en, bound) && orStmtsAllowBorrowedBinding(b, bound);
 				case SBlock(b, _) | SExt(RSLoop(b)):
 					orStmtsAllowBorrowedBinding(b, bound);
+				case SExt(RSThrowPanic(e)):
+					orExprAllowsBorrowedBinding(e, bound);
+				case SExt(RSTryCatchPanic(tb, en, _, cb)):
+					orStmtsAllowBorrowedBinding(tb, bound) && (en == bound || orStmtsAllowBorrowedBinding(cb, bound));
+				case SExt(RSTryCatchMultiPanic(tb, cs)):
+					var cOk = orStmtsAllowBorrowedBinding(tb, bound);
+					if (cOk) {
+						for (c in cs) {
+							if (c.errName != bound && !orStmtsAllowBorrowedBinding(c.body, bound)) { cOk = false; break; }
+						}
+					}
+					cOk;
+				case SExt(RSRecFn(rn, _, _, b)):
+					rn == bound || orStmtsAllowBorrowedBinding(b, bound);
+				case SExt(RSMatchArmBlock(pat, g, b)):
+					orPatternBinds(pat, bound) || ((g == null || orExprAllowsBorrowedBinding(g, bound)) && orStmtsAllowBorrowedBinding(b, bound));
+				case STryCatch(tb, cn, _, cb, fb, _):
+					orStmtsAllowBorrowedBinding(tb, bound)
+					&& (cn == bound || orStmtsAllowBorrowedBinding(cb, bound))
+					&& (fb == null || orStmtsAllowBorrowedBinding(fb, bound));
 				case SExt(RSMutAssign(t, v)):
 					orExprAllowsBorrowedBinding(t, bound) && orExprAllowsBorrowedBinding(v, bound);
 				case SExt(RSLetElse(_, init, eb)):
@@ -4880,6 +4974,18 @@ class RustBorrowRewritePass {
 					if (!orExprAllowsOptionRef(el, name, moduleName, entries, false)) return false;
 				}
 				true;
+			case ERecordLit(_, fields):
+				for (f in fields) {
+					if (!orExprAllowsOptionRef(f.value, name, moduleName, entries, false)) return false;
+				}
+				true;
+			case ELambda(ps, _, body):
+				var sh = false;
+				for (p in ps) if (p.name == name) { sh = true; break; }
+				sh ? true : switch (body) {
+					case TLBExpr(b): orExprAllowsOptionRef(b, name, moduleName, entries, false);
+					case TLBBlock(ss): orStmtsAllowOptionRef(ss, name, moduleName, entries);
+				};
 			case EExt(REVecMacro(elems)) | EExt(RESliceLit(elems)):
 				for (el in elems) {
 					if (!orExprAllowsOptionRef(el, name, moduleName, entries, false)) return false;
@@ -5234,6 +5340,12 @@ class RustBorrowRewritePass {
 				SExt(RSLoop(orRewriteStmts(body, moduleName, entries, optRefParams, borrowedBindings)));
 			case SExt(RSExprTail(expr)):
 				SExt(RSExprTail(orRewriteExpr(expr, moduleName, entries, optRefParams, borrowedBindings)));
+			case SExt(RSThrowPanic(expr)):
+				SExt(RSThrowPanic(orRewriteExpr(expr, moduleName, entries, optRefParams, borrowedBindings)));
+			case SExt(RSRecFn(rn, ps, rt, body)):
+				var innerParams = optRefParams != null ? optRefParams.filter(function(p) return p != rn && ps.filter(function(pp) return pp.name == p).length == 0) : optRefParams;
+				var innerBorrowed = borrowedBindings != null ? borrowedBindings.filter(function(p) return p != rn && ps.filter(function(pp) return pp.name == p).length == 0) : borrowedBindings;
+				SExt(RSRecFn(rn, ps, rt, orRewriteStmts(body, moduleName, entries, innerParams, innerBorrowed)));
 			case SExt(RSTryCatchPanic(tryBody, en, ct, catchBody)):
 				SExt(RSTryCatchPanic(orRewriteStmts(tryBody, moduleName, entries, optRefParams, borrowedBindings), en, ct, orRewriteStmts(catchBody, moduleName, entries, optRefParams, borrowedBindings)));
 			case SExt(RSTryCatchMultiPanic(tryBody, catches)):
@@ -5379,6 +5491,18 @@ class RustBorrowRewritePass {
 				var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
 				for (el in elems) ne.push(orRewriteExpr(el, moduleName, entries, optRefParams, borrowedBindings));
 				ETupleLit(ne);
+			case ERecordLit(tn, fields):
+				var nf:Array<{name:String, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}> = [];
+				for (f in fields) nf.push({name: f.name, value: orRewriteExpr(f.value, moduleName, entries, optRefParams, borrowedBindings)});
+				ERecordLit(tn, nf);
+			case ELambda(ps, rt, body):
+				var pNames = [for (p in ps) p.name];
+				var innerParams = optRefParams != null ? optRefParams.filter(function(n) return pNames.indexOf(n) < 0) : optRefParams;
+				var innerBorrowed = borrowedBindings != null ? borrowedBindings.filter(function(n) return pNames.indexOf(n) < 0) : borrowedBindings;
+				ELambda(ps, rt, switch (body) {
+					case TLBExpr(b): TLBExpr(orRewriteExpr(b, moduleName, entries, innerParams, innerBorrowed));
+					case TLBBlock(ss): TLBBlock(orRewriteStmts(ss, moduleName, entries, innerParams, innerBorrowed));
+				});
 			case EIdent(n) if (optRefParams != null && optRefParams.indexOf(n) >= 0 && curOptRefTypes.exists(n)):
 				return { kind: e.kind, ty: curOptRefTypes.get(n), span: e.span };
 			case _: e.kind;

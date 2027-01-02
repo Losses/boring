@@ -1433,7 +1433,7 @@ class SwiftAstPipeline {
 			"  return \"\"",
 			"}",
 			"",
-			"@inline(__always) public func boringFromCharCode(_ code: Double) -> String {",
+			"@_disfavoredOverload @inline(__always) public func boringFromCharCode(_ code: Double) -> String {",
 			"  if !code.isFinite { return boringFromCharCode(Int32(0)) }",
 			"  let truncated = code.rounded(.towardZero)",
 			"  if truncated < -2147483648.0 || truncated > 4294967295.0 { return \"\" }",
