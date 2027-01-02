@@ -5714,5 +5714,84 @@ class RustBackendTests {
 		var autoCloned = brbr.targets.rust.passes.RustAutoClonePass.run(assignProg);
 		var autoOut = RustPrinterDecl.printFile(RustPrintContext.create(), autoCloned.files[0]);
 		assert(contains(autoOut, "x.clone()"), "RustAutoClonePass clones SAssign rhs when target reads it: " + autoOut);
+
+		// RustBorrowRewritePass rewrites &Option<Vec<T>> parameter to Option<&Vec<T>> even when an unrelated
+		// value is borrowed (&other) or cloned (other.clone()) in the same function.
+		var optVecParamTy = TTyNullable(TTyArray(i32Ty, false));
+		var refOptVecParamTy:TType<RustTyExt> = TTyExt(RTRef(false, null, optVecParamTy));
+		var optRefFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "sum_with_unrelated_ref",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "xs", label: null, ty: refOptVecParamTy, isOptional: false, isMutable: false, isInout: false, span: null},
+				{name: "other", label: null, ty: strTy, isOptional: false, isMutable: false, isInout: false, span: null}
+			],
+			retType: i32Ty,
+			body: [
+				SReturn(CoreAst.mkExpr(EExt(REMatchArm(
+					CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("xs"), refOptVecParamTy, null))), optVecParamTy, null))), optVecParamTy, null),
+					[
+						{
+							pat: PEnum("Option", "Some", [PBind("inner", null)]),
+							guard: null,
+							value: CoreAst.mkExpr(EBlockExpr([
+								SLocal("_o", strTy, TMLet, CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EIdent("other"), strTy, null))), strTy, null), null),
+								SLocal("_r", strTy, TMLet, CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("other"), strTy, null))), strTy, null), null)
+							], CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("inner"), TTyArray(i32Ty, false), null), "len"), []), i32Ty, null)), i32Ty, null)
+						},
+						{
+							pat: PWildcard,
+							guard: null,
+							value: CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, null)
+						}
+					]
+				)), i32Ty, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var refVecI32Ty:TType<RustTyExt> = TTyExt(RTRef(false, null, TTyArray(i32Ty, false)));
+		var optRefCaller:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "call_sum_with_unrelated_ref",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "a", label: null, ty: refVecI32Ty, isOptional: false, isMutable: false, isInout: false, span: null}],
+			retType: i32Ty,
+			body: [
+				SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("sum_with_unrelated_ref", null), [
+					CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [
+						CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("a"), refVecI32Ty, null))), TTyArray(i32Ty, false), null))), TTyArray(i32Ty, false), null)
+					]), optVecParamTy, null))), refOptVecParamTy, null),
+					CoreAst.mkExpr(ELit(TLString("x")), strTy, null)
+				]), i32Ty, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var optRefProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.OptRef",
+				outputPath: "src/demo/opt_ref.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(optRefFn), DFunc(optRefCaller)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var optRefRewritten = brbr.targets.rust.passes.RustBorrowRewritePass.rewriteOptionRefParams(optRefProg);
+		var optRefOut = RustPrinterDecl.printFile(RustPrintContext.create(), optRefRewritten.files[0]);
+		assert(contains(optRefOut, "xs: Option<&Vec<i32>>"), "RustBorrowRewritePass rewrites Option<Vec<T>> with unrelated ref/clone: " + optRefOut);
 	}
 }

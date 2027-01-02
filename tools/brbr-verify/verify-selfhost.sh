@@ -193,6 +193,16 @@ echo "=== [9/11] Verifying Beep -> Dart lowering gate ==="
 bash "$REPO_ROOT/tools/brbr-verify/verify-beep-dart.sh"
 
 echo "=== [10/11] Running 5-target official driver.js gen/test (packages/beep/boring.json) ==="
+mkdir -p "$REPO_ROOT/out/beep"
+if [ -s "$TMPDIR/crypto.bir.jsonl" ]; then
+  cp "$TMPDIR/crypto.bir.jsonl" "$REPO_ROOT/out/beep/crypto.bir.jsonl"
+else
+  bun "$TMPDIR/typer/run_cli.ts" \
+    --cp samples \
+    --packages haxe.crypto \
+    --emit-bir-jsonl "$REPO_ROOT/out/beep/crypto.bir.jsonl" \
+    --stats
+fi
 if [ ! -f "$REPO_ROOT/out/driver/driver.js" ]; then
   mkdir -p "$REPO_ROOT/out/driver"
   haxe packages/driver/driver.hxml

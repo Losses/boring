@@ -412,5 +412,22 @@ class RustPrinterTests {
 		var idxExpr = CoreAst.mkExpr(EIndex(unwrapMatchLen, CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, CoreAst.emptySpan())), i32Ty, CoreAst.emptySpan());
 		var idxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), idxExpr);
 		has(c, idxOut, "match &_g1", "Option unwrap match in EIndex borrows &_g1");
+
+		// REFormatMacro tight capacity estimate unwraps .to_string() on literal separators and uses scalar sizes.
+		var strTy = TTyScalar(TSString);
+		var colonLit = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString(":")), strTy, CoreAst.emptySpan()), "to_string"), []), strTy, CoreAst.emptySpan());
+		var i32A = CoreAst.mkExpr(EIdent("a"), i32Ty, CoreAst.emptySpan());
+		var i32B = CoreAst.mkExpr(EIdent("b"), i32Ty, CoreAst.emptySpan());
+		var i32C = CoreAst.mkExpr(EIdent("c"), i32Ty, CoreAst.emptySpan());
+		var i32D = CoreAst.mkExpr(EIdent("d"), i32Ty, CoreAst.emptySpan());
+		var fmtExpr = CoreAst.mkExpr(EExt(REFormatMacro("{}{}{}{}{}{}{}", [i32A, colonLit, i32B, colonLit, i32C, colonLit, i32D])), strTy, CoreAst.emptySpan());
+		var fmtOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), fmtExpr);
+		has(c, fmtOut, "String::with_capacity(27)", "REFormatMacro uses tight scalar + separator capacity estimate");
+
+		// Option unwrap match in EIndex must NOT borrow &_g1 when in lvalue context (prevents E0596).
+		var lvCtx = RustPrintContext.create();
+		lvCtx.inLValue = true;
+		var lvIdxOut = RustPrinterExpr.printRootExpr(lvCtx, idxExpr);
+		has(c, lvIdxOut, "match _g1.clone()", "Option unwrap match in lvalue EIndex does not borrow &_g1");
 	}
 }

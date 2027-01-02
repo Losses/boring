@@ -1083,8 +1083,9 @@ class Main {
 
     /**
         Writes `.dart_tool/package_config.json` for a generated Dart package
-        that depends on `fixnum` when no package configuration exists yet.
-        Looks up `fixnum` offline from `FIXNUM_DIR` or the pub cache.
+        when no package configuration exists yet.
+        Includes `fixnum` offline from `FIXNUM_DIR` or the pub cache when
+        `pubspec.yaml` depends on it.
     **/
     static function ensureDartPackageConfig(bundle:BundleSpec, generated:String):Void {
         final pubspecPath = joinPath(generated, "pubspec.yaml");
@@ -1093,11 +1094,9 @@ class Main {
             return;
         }
         final pubspec = readText(pubspecPath);
-        if (pubspec.indexOf("fixnum") < 0) {
-            return;
-        }
-        final fixnumDir = resolveFixnumDir();
-        if (fixnumDir == null) {
+        final needsFixnum = pubspec.indexOf("fixnum") >= 0;
+        final fixnumDir = needsFixnum ? resolveFixnumDir() : null;
+        if (needsFixnum && fixnumDir == null) {
             fail('bundle "${bundle.id}": pubspec.yaml depends on fixnum, but no fixnum installation was found; set FIXNUM_DIR or PUB_CACHE (or run dart pub get)');
             return;
         }
@@ -1114,21 +1113,29 @@ class Main {
         }
         final dartToolDir = joinPath(generated, ".dart_tool");
         makeDirs(dartToolDir);
-        final json = '{\n'
-            + '  "configVersion": 2,\n'
-            + '  "packages": [\n'
-            + '    {\n'
-            + '      "name": "fixnum",\n'
-            + '      "rootUri": "file://' + fixnumDir + '",\n'
-            + '      "packageUri": "lib/",\n'
-            + '      "languageVersion": "3.1"\n'
-            + '    },\n'
-            + '    {\n'
+        final packages:Array<String> = [];
+        if (fixnumDir != null) {
+            packages.push(
+                '    {\n'
+                + '      "name": "fixnum",\n'
+                + '      "rootUri": "file://' + fixnumDir + '",\n'
+                + '      "packageUri": "lib/",\n'
+                + '      "languageVersion": "3.1"\n'
+                + '    }'
+            );
+        }
+        packages.push(
+            '    {\n'
             + '      "name": "' + pkgName + '",\n'
             + '      "rootUri": "../",\n'
             + '      "packageUri": "lib/",\n'
             + '      "languageVersion": "3.3"\n'
-            + '    }\n'
+            + '    }'
+        );
+        final json = '{\n'
+            + '  "configVersion": 2,\n'
+            + '  "packages": [\n'
+            + packages.join(",\n") + '\n'
             + '  ],\n'
             + '  "generated": "2026-01-01T00:00:00.000000Z",\n'
             + '  "generator": "boring-driver",\n'

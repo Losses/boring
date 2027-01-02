@@ -911,7 +911,7 @@ class RustPrinterExpr {
 					}
 				}
 				var effRecvMatch = unwrapSameTypeCast(effRecv);
-				var borrowedIdxRecv = switch (effRecvMatch.kind) {
+				var borrowedIdxRecv = if (!prevLV) switch (effRecvMatch.kind) {
 					case EExt(REMatchArm(subj, arms)):
 						var optInfo = extractBorrowableOptionUnwrapSubj(ctx, subj);
 						if (optInfo != null && isOptionUnwrapMatch(arms)) {
@@ -928,7 +928,7 @@ class RustPrinterExpr {
 							"(match " + subjStr + " { " + armParts.join(", ") + " })";
 						} else null;
 					case _: null;
-				};
+				} else null;
 				var recvStr = if (borrowedIdxRecv != null) {
 					borrowedIdxRecv;
 				} else {
@@ -1076,7 +1076,21 @@ class RustPrinterExpr {
 								var borrowedCallRecv = if (effCallMatch != null) switch (effCallMatch.kind) {
 									case EExt(REMatchArm(subj, arms)):
 										var optInfo = extractBorrowableOptionUnwrapSubj(ctx, subj);
-										if (optInfo != null && isOptionUnwrapMatch(arms)) {
+										var subjRoot = optInfo != null ? rootIdentOfPlace(optInfo.expr) : null;
+										var argConflictsSubj = false;
+										if (subjRoot != null) {
+											for (aStr in argStrs) {
+												if ((aStr.indexOf(subjRoot + ".") >= 0 && aStr.indexOf("(") >= 0)
+													|| aStr.indexOf("(" + subjRoot + ",") >= 0
+													|| aStr.indexOf("(" + subjRoot + ")") >= 0
+													|| aStr.indexOf(", " + subjRoot + ")") >= 0
+													|| aStr.indexOf("&mut " + subjRoot) >= 0) {
+													argConflictsSubj = true;
+													break;
+												}
+											}
+										}
+										if (optInfo != null && !argConflictsSubj && isOptionUnwrapMatch(arms)) {
 											var savedLV = ctx.inLValue;
 											ctx.inLValue = true;
 											var subjStr = optInfo.useAsRef
@@ -2991,14 +3005,30 @@ class RustPrinterExpr {
 					}
 				}
 				if (targetArgs.length >= 6) {
-					var fmtStr = ok ? flatFmt.toString() : fmt;
-					var capEst = fmtStr.length;
+					var capEst = 0;
 					for (a in targetArgs) {
-						switch (a.kind) {
+						var unwrappedArg = switch (a.kind) {
+							case ECall(TCTMethod(r, "to_string"), []): r;
+							case EExt(REClone(inner)) | EExt(RERef(_, inner)): inner;
+							case _: a;
+						};
+						switch (unwrappedArg.kind) {
 							case ELit(TLString(sv)): capEst += sv.length;
-							case _: capEst += 16;
+							case _:
+								var isSmallScalar = unwrappedArg.ty != null && switch (unwrappedArg.ty) {
+									case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSBool | TSChar): true;
+									case TTyNamed(_, rn, []) if (rn == "i8" || rn == "i16" || rn == "i32" || rn == "i64" || rn == "isize" || rn == "u8" || rn == "u16" || rn == "u32" || rn == "u64" || rn == "usize" || rn == "bool" || rn == "char"): true;
+									case _: false;
+								};
+								var isFloat = unwrappedArg.ty != null && switch (unwrappedArg.ty) {
+									case TTyFloat(_, _): true;
+									case TTyNamed(_, rn, []) if (rn == "f32" || rn == "f64"): true;
+									case _: false;
+								};
+								capEst += isSmallScalar ? 6 : (isFloat ? 8 : 12);
 						}
 					}
+					if (capEst < 8) capEst = 8;
 					if (capEst > 256) capEst = 256;
 					"{ use std::fmt::Write as _; let mut __s = String::with_capacity(" + Std.string(capEst) + "); let _ = write!(&mut __s, " + parts.join(", ") + "); __s }";
 				} else {

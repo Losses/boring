@@ -4770,10 +4770,10 @@ class RustBorrowRewritePass {
 			case EExt(RERef(false, inner)):
 				switch (inner.kind) {
 					case EIdent(n) if (n == bound): true;
-					case _: false;
+					case _: orExprAllowsBorrowedBinding(inner, bound);
 				};
-			case EExt(REClone(_)) | EExt(REDeref(_)) | EExt(RERef(_, _)):
-				false;
+			case EExt(REClone(inner)) | EExt(REDeref(inner)) | EExt(RERef(_, inner)):
+				!orExprMentionsIdent(inner, bound);
 			case EExt(RERcRefCellNew(inner)) | EExt(REBoxNew(inner)) | EExt(REVecWithCapacity(inner)):
 				orExprAllowsBorrowedBinding(inner, bound);
 			case EExt(REStructLit(_, fields, spread)):
@@ -4892,6 +4892,33 @@ class RustBorrowRewritePass {
 				orIsParamOrUnwrappedScrutinee(inner, name);
 			case _:
 				false;
+		};
+	}
+
+	function orExprMentionsIdent(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, target:String):Bool {
+		return switch (e.kind) {
+			case EIdent(n): n == target;
+			case ELit(_): false;
+			case EField(o, _): orExprMentionsIdent(o, target);
+			case EIndex(a, idx): orExprMentionsIdent(a, target) || orExprMentionsIdent(idx, target);
+			case EBinary(_, l, r): orExprMentionsIdent(l, target) || orExprMentionsIdent(r, target);
+			case EUnary(_, o) | ECast(o, _, _) | EExt(RETryOp(o)) | EExt(REClone(o)) | EExt(REDeref(o)) | EExt(RERef(_, o)) | EExt(REBorrowCall(o, _)) | EExt(RERcRefCellNew(o)) | EExt(REBoxNew(o)) | EExt(REVecWithCapacity(o)):
+				orExprMentionsIdent(o, target);
+			case ECond(c, t, f) | EExt(REIfExpr(c, t, f)):
+				orExprMentionsIdent(c, target) || orExprMentionsIdent(t, target) || orExprMentionsIdent(f, target);
+			case ECall(callTarget, args):
+				var tMentions = switch (callTarget) {
+					case TCTMethod(r, _): orExprMentionsIdent(r, target);
+					case TCTClosure(c): orExprMentionsIdent(c, target);
+					case _: false;
+				};
+				if (tMentions) return true;
+				for (a in args) if (orExprMentionsIdent(a, target)) return true;
+				false;
+			case EExt(REPathCall(_, args)) | EExt(REVecMacro(args)) | EExt(RESliceLit(args)) | EExt(REFormatMacro(_, args)) | EArrayLit(args) | ETupleLit(args):
+				for (a in args) if (orExprMentionsIdent(a, target)) return true;
+				false;
+			case _: true;
 		};
 	}
 

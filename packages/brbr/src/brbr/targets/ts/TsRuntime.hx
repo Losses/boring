@@ -2114,17 +2114,25 @@ export class Test {
     if (a instanceof Map || b instanceof Map) {
       if (!(a instanceof Map && b instanceof Map)) return false;
       if (a.size !== b.size) return false;
-      for (const [k, v] of a.entries()) {
+      const iter = a.entries();
+      let step = iter.next();
+      while (!step.done) {
+        const k = step.value[0];
+        const v = step.value[1];
         if (!b.has(k)) return false;
         if (!Test.deepEquals(v, b.get(k))) return false;
+        step = iter.next();
       }
       return true;
     }
     if (a instanceof Set || b instanceof Set) {
       if (!(a instanceof Set && b instanceof Set)) return false;
       if (a.size !== b.size) return false;
-      for (const v of a.values()) {
-        if (!b.has(v)) return false;
+      const iter = a.values();
+      let step = iter.next();
+      while (!step.done) {
+        if (!b.has(step.value)) return false;
+        step = iter.next();
       }
       return true;
     }
