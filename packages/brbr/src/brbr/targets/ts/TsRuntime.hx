@@ -872,12 +872,8 @@ export const Fs = {
   isDirectory(path: string): boolean {
     try {
       return _getNodeFs().statSync(path).isDirectory();
-    } catch (ex) {
-      const code = (ex && typeof ex === "object" && "code" in ex) ? String((ex as { code?: unknown }).code ?? "") : "";
-      if (code === "ENOENT" || code === "ENOTDIR") {
-        return false;
-      }
-      throw ex;
+    } catch {
+      return false;
     }
   },
   appendText(path: string, content: string): BoringResult<boolean, _FsErr> {

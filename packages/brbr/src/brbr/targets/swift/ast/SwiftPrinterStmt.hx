@@ -157,7 +157,7 @@ class SwiftPrinterStmt {
 		return switch (stmt) {
 			case SReturn(_, _) | SThrow(_, _):
 				true;
-			case SSwitch(_, cases, defaultArm, _):
+			case SSwitch(subject, cases, defaultArm, _):
 				var ci = 0;
 				while (ci < cases.length) {
 					if (!blockAlwaysTerminates(cases[ci].body)) {
@@ -165,7 +165,14 @@ class SwiftPrinterStmt {
 					}
 					ci = ci + 1;
 				}
-				defaultArm != null ? blockAlwaysTerminates(defaultArm) : false;
+				if (defaultArm != null) {
+					blockAlwaysTerminates(defaultArm);
+				} else {
+					switch (subject.kind) {
+						case ECall(TCTFreeFunc("boringEnumIndex", _), _): true;
+						case _: false;
+					}
+				}
 			case _:
 				false;
 		};

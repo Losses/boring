@@ -924,7 +924,13 @@ class KotlinSmartCast {
 					case EField({kind: EIdent(root)}, field) if (isSmartCastable(root, field, guarded, localTypes, closureWritten, env)):
 						inner;
 					case _:
-						CoreAst.mkExpr(EExt(KENotNull(rewriteExpr(inner, guarded, localTypes, closureWritten, env))), expr.ty, expr.span);
+						var rewritten = rewriteExpr(inner, guarded, localTypes, closureWritten, env);
+						switch (rewritten.kind) {
+							case EExt(KENotNull(_)):
+								rewritten;
+							case _:
+								CoreAst.mkExpr(EExt(KENotNull(rewritten)), expr.ty, expr.span);
+						}
 				}
 			case EExt(KESafeCall(recv, member)):
 				CoreAst.mkExpr(EExt(KESafeCall(rewriteExpr(recv, guarded, localTypes, closureWritten, env), member)), expr.ty, expr.span);
