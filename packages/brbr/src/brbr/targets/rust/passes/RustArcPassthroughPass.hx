@@ -6,7 +6,8 @@ import brbr.targets.rust.ast.RustExt;
 private typedef ArcParamInfo = {
 	paramIdx:Int,
 	paramName:String,
-	elemTy:TType<RustTyExt>
+	elemTy:TType<RustTyExt>,
+	isPublic:Bool
 }
 
 /**
@@ -158,7 +159,7 @@ class RustArcPassthroughPass {
 
 	function inspectCtorFunc(structName:String, ctor:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Void {
 		if (ctor.body == null) return;
-		if (ctor.visibility == TVPublic) return;
+		var isPub = ctor.visibility == TVPublic;
 		var matched:Array<ArcParamInfo> = ctorParams.exists(structName) ? ctorParams.get(structName) : [];
 		if (matched == null) matched = [];
 		var byIdx = ctorParamByIdx.exists(structName) ? ctorParamByIdx.get(structName) : new Map<Int, ArcParamInfo>();
@@ -169,7 +170,7 @@ class RustArcPassthroughPass {
 			var elem = extractRefSliceElem(p.ty);
 			if (elem == null) continue;
 			if (isParamOnlyArcFrom(ctor.body, p.name)) {
-				var info:ArcParamInfo = {paramIdx: pi, paramName: p.name, elemTy: elem};
+				var info:ArcParamInfo = {paramIdx: pi, paramName: p.name, elemTy: elem, isPublic: isPub};
 				matched.push(info);
 				byIdx.set(pi, info);
 				lastRewrittenParams++;
@@ -332,6 +333,15 @@ class RustArcPassthroughPass {
 		var arcTy:TType<RustTyExt> = TTyArray(elemTy, true);
 		switch (arg.kind) {
 			case EExt(RERef(false, inner)):
+				switch (inner.kind) {
+					case EExt(REVecMacro(elems)):
+						var arrLit = CoreAst.mkExpr(EArrayLit(elems), null, inner.span);
+						return CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [arrLit])), arcTy, arg.span);
+					case EArrayLit(elems):
+						var arrLit = CoreAst.mkExpr(EArrayLit(elems), null, inner.span);
+						return CoreAst.mkExpr(EExt(REPathCall(["std", "sync", "Arc", "from"], [arrLit])), arcTy, arg.span);
+					case _:
+				}
 				var innerTy = resolveExprType(inner, locals);
 				if (isArcSliceType(innerTy)) {
 					return CoreAst.mkExpr(
@@ -468,6 +478,7 @@ class RustArcPassthroughPass {
 		isPromotedCtor:Bool
 	):TFunc<RustStmtExt, RustExprExt, RustTyExt> {
 		var stripSet:Null<Map<String, TType<RustTyExt>>> = null;
+		var intoBindings:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var newParams = fn.params;
 		if (isPromotedCtor && ctorParamByIdx.exists(curStruct)) {
 			var byIdx = ctorParamByIdx.get(curStruct);
@@ -478,11 +489,22 @@ class RustArcPassthroughPass {
 				if (byIdx != null && byIdx.exists(pi)) {
 					var info = byIdx.get(pi);
 					var arcTy:TType<RustTyExt> = TTyArray(info.elemTy, true);
+					var paramTy:TType<RustTyExt> = info.isPublic
+						? TTyNamed("impl Into", "impl Into", [arcTy])
+						: arcTy;
 					stripSet.set(p.name, arcTy);
+					if (info.isPublic) {
+						var intoCall = CoreAst.mkExpr(
+							ECall(TCTMethod(CoreAst.mkExpr(EIdent(p.name), null, p.span), "into"), []),
+							arcTy,
+							p.span
+						);
+						intoBindings.push(SLocal(p.name, arcTy, TMLet, intoCall, p.span));
+					}
 					newParams.push({
 						name: p.name,
 						label: p.label,
-						ty: arcTy,
+						ty: paramTy,
 						isMutable: p.isMutable,
 						isOptional: p.isOptional,
 						isInout: p.isInout,
@@ -496,9 +518,14 @@ class RustArcPassthroughPass {
 		}
 		var locals = new Map<String, TType<RustTyExt>>();
 		for (p in newParams) {
-			if (p.ty != null) locals.set(p.name, p.ty);
+			if (p.ty != null) locals.set(p.name, stripSet != null && stripSet.exists(p.name) ? stripSet.get(p.name) : p.ty);
 		}
-		var newBody = fn.body == null ? null : [for (s in fn.body) rewriteStmt(s, curStruct, locals, stripSet)];
+		var newBody:Null<Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>> = null;
+		if (fn.body != null) {
+			newBody = [];
+			for (b in intoBindings) newBody.push(b);
+			for (s in fn.body) newBody.push(rewriteStmt(s, curStruct, locals, stripSet));
+		}
 		return {
 			name: fn.name,
 			visibility: fn.visibility,

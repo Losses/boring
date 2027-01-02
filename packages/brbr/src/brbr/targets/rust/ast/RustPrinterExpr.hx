@@ -856,10 +856,14 @@ class RustPrinterExpr {
 							}
 						}
 					}
-					var needsCloneField = isKnownNonCopyTypeCtx(ctx, effFieldTy) || (isLazyStaticRecv && effFieldTy == null) || (isLazyStaticRecv && switch (effFieldTy) {
+					var isInlineRefCell = effFieldTy != null && switch (effFieldTy) {
+						case TTyNamed(_, "std::cell::RefCell", [_]): true;
+						case _: false;
+					};
+					var needsCloneField = !isInlineRefCell && (isKnownNonCopyTypeCtx(ctx, effFieldTy) || (isLazyStaticRecv && effFieldTy == null) || (isLazyStaticRecv && switch (effFieldTy) {
 						case TTyScalar(TSInt32 | TSInt64 | TSBool) | TTyFloat(_, _): false;
 						case _: true;
-					});
+					}));
 					(!ctx.inLValue && needsCloneField) ? fieldBase + ".clone()" : fieldBase;
 				}
 			case EIndex(recv, index):
