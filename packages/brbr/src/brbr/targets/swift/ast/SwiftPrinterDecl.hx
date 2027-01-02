@@ -1101,7 +1101,7 @@ class SwiftPrinterDecl {
 			case TTyArray(_, _): true;
 			case TTyNullable(TTyArray(_, _)): true;
 			case TTyScalar(TSString): !field.isStatic;
-			case TTyNamed(name, _, _) if (name == "StringBuf" || name == "haxe.io.Bytes" || name == "Bytes"): true;
+			case TTyNamed(name, _, _) if (name == "StringBuf" || name == "std.StringBuf" || name == "BoringStringBuf" || name == "haxe.io.Bytes" || name == "Bytes"): true;
 			case _: false;
 		};
 		var kw = switch (field.mutability) {

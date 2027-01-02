@@ -1515,7 +1515,7 @@ public func withoutDirectory(_ path: String) -> String {
 @_disfavoredOverload @inline(__always) public func boringMul(_ a: Double, _ b: Double) -> Double { return a * b }
 @inline(__always) public func boringUShr(_ a: Int32, _ b: Int32) -> Int32 { return Int32(bitPattern: UInt32(bitPattern: a) >> UInt32(b & 31)) }
 @_disfavoredOverload @inline(__always) public func boringUShr(_ a: Int64, _ b: Int32) -> Int64 { return Int64(bitPattern: UInt64(bitPattern: a) >> UInt64(b & 63)) }
-@inline(__always) public func boringStringBufAddSub(_ buf: inout String, _ s: String, _ pos: Int32, _ len: Int32? = nil) { buf.append(substrUnits(s, pos, len)) }
+@inline(__always) public func boringStringBufAddSub(_ buf: inout BoringStringBuf, _ s: String, _ pos: Int32, _ len: Int32? = nil) { buf.append(substrUnits(s, pos, len)) }
 
 private func boringTrimAsciiWhitespace(_ text: String) -> Substring {
   let units = text.utf8
@@ -1559,6 +1559,8 @@ public func boringToString<T>(_ value: [T]) -> String {
   out.append("]")
   return out
 }
+public func boringToString<K, V>(_ value: [K: V]) -> String { return "{}" }
+public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? "null" : "{}" }
 public func boringToString<T>(_ value: T?) -> String {
   guard let v = value else { return "null" }
   return boringToString(v)
@@ -1588,27 +1590,7 @@ public func boringToString<T>(_ value: T) -> String {
     return "null"
   }
   if mirror.displayStyle == .dictionary {
-    var out = "{"
-    var first = true
-    for child in mirror.children {
-      let pairMirror = Mirror(reflecting: child.value)
-      var keyStr = "null"
-      var valStr = "null"
-      for pairChild in pairMirror.children {
-        if pairChild.label == "key" {
-          keyStr = boringToString(pairChild.value)
-        } else if pairChild.label == "value" {
-          valStr = boringToString(pairChild.value)
-        }
-      }
-      if !first { out.append(", ") }
-      first = false
-      out.append(keyStr)
-      out.append(" => ")
-      out.append(valStr)
-    }
-    out.append("}")
-    return out
+    return "{}"
   }
   if mirror.displayStyle == .collection {
     var out = "["

@@ -1433,8 +1433,31 @@ class SwiftAstPipeline {
 			"  return \"\"",
 			"}",
 			"",
-			"@inline(__always) public func boringStringBufAddChar(_ buf: inout String, _ code: Int32) {",
-			"  buf.append(boringFromCharCode(code))",
+			"public struct BoringStringBuf: Equatable, CustomStringConvertible {",
+			"  public var units: [UInt16] = []",
+			"  public init() {}",
+			"  public mutating func append(_ s: String) {",
+			"    units.append(contentsOf: s.utf16)",
+			"  }",
+			"  public mutating func addChar(_ code: Int32) {",
+			"    if code < 0 { return }",
+			"    let u = UInt32(code)",
+			"    if u <= 0xFFFF {",
+			"      units.append(UInt16(u))",
+			"    } else if let scalar = UnicodeScalar(u) {",
+			"      units.append(contentsOf: String(scalar).utf16)",
+			"    }",
+			"  }",
+			"  public func get_length() -> Int32 {",
+			"    return Int32(units.count)",
+			"  }",
+			"  public var description: String {",
+			"    return String(decoding: units, as: UTF16.self)",
+			"  }",
+			"}",
+			"",
+			"@inline(__always) public func boringStringBufAddChar(_ buf: inout BoringStringBuf, _ code: Int32) {",
+			"  buf.addChar(code)",
 			"}",
 			"",
 			"@inline(__always) public func boringRange(_ start: Int32, _ end: Int32) -> Range<Int32> {",
@@ -3785,6 +3808,8 @@ class SwiftAstPipeline {
 			lines.push("public func boringToString(_ value: String?) -> String { return value ?? \"null\" }");
 			lines.push("public func boringToString(_ value: Bool) -> String { return value ? \"true\" : \"false\" }");
 			lines.push("public func boringToString<T>(_ value: [T]) -> String { return \"[\" + value.map { boringToString($0) }.joined(separator: \", \") + \"]\" }");
+			lines.push("public func boringToString<K, V>(_ value: [K: V]) -> String { return \"{}\" }");
+			lines.push("public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? \"null\" : \"{}\" }");
 			lines.push("public func boringToString<T>(_ value: T?) -> String { guard let v = value else { return \"null\" }; return boringToString(v) }");
 			lines.push("public func boringToString<T>(_ value: T) -> String { if let d = value as? Double { return boringFormatFloat(d) }; if let f = value as? Float { return boringFormatFloat(Double(f)) }; if let b = value as? Bool { return b ? \"true\" : \"false\" }; if let s = value as? String { return s }; return String(describing: value) }");
 			lines.push("public extension String { func toLowerCase() -> String { return self.lowercased() }; func toLowerAscii() -> String { return self.lowercased() } }");

@@ -2242,5 +2242,13 @@ class SwiftBackendTests {
 		assert(mapCode != null && contains(mapCode, "defines.keys.sorted()"), "Map.keys() lowers to Dictionary.keys.sorted()");
 		assert(mapCode != null && contains(mapCode, "defines[key]"), "Map.get(key) lowers to Dictionary subscript");
 		assert(mapCode != null && !contains(mapCode, "defines.keys()"), "Map.keys() does not emit invalid Dictionary.Keys call");
+		var runtimeSrc = SwiftRuntime.arraySource();
+		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]) -> String { return \"{}\" }"), "SwiftRuntime formats Dictionary deterministically as {}");
+		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? \"null\" : \"{}\" }"), "SwiftRuntime formats optional Dictionary deterministically");
+		assert(contains(runtimeSrc, "if mirror.displayStyle == .dictionary {\n    return \"{}\"\n  }"), "SwiftRuntime formats boxed Dictionary deterministically as {}");
+		var helpers = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
+		assert(contains(helpers, "public struct BoringStringBuf: Equatable, CustomStringConvertible"), "TastHelpers emits BoringStringBuf UTF-16 buffer");
+		assert(contains(helpers, "public func boringStringBufAddChar(_ buf: inout BoringStringBuf, _ code: Int32)"), "boringStringBufAddChar buffers raw UTF-16 code units");
+		assert(contains(runtimeSrc, "public func boringStringBufAddSub(_ buf: inout BoringStringBuf,"), "SwiftRuntime boringStringBufAddSub accepts BoringStringBuf");
 	}
 }

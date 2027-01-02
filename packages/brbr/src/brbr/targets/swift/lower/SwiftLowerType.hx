@@ -183,8 +183,10 @@ class SwiftLowerType {
 					: TTyNamed(fullName, "UnsafeRawPointer", []);
 			case "beep.Page", "Page":
 				TTyNamed(fullName, "Page", []);
-			case "String", "std.StringBuf", "StringBuf":
+			case "String":
 				CoreAst.stringType();
+			case "std.StringBuf", "StringBuf":
+				TTyNamed(fullName, "BoringStringBuf", []);
 			case "haxe.Exception", "Exception":
 				TTyNamed(fullName, "BoringException", []);
 			case "Array" if (params.length == 1):

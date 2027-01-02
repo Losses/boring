@@ -1030,10 +1030,7 @@ class SwiftLowerExpr {
 			return CoreAst.mkExpr(ECall(TCTNew("Dictionary", loweredParams), loweredArgs), outTy, span);
 		}
 		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
-			if (loweredArgs.length == 0) {
-				return CoreAst.mkExpr(ELit(TLString("")), outTy, span);
-			}
-			return CoreAst.mkExpr(ECall(TCTNew("StringBuf", []), loweredArgs), outTy, span);
+			return CoreAst.mkExpr(ECall(TCTNew("BoringStringBuf", []), loweredArgs), outTy, span);
 		}
 		if (classFullName == "haxe.io.BytesBuffer" || classFullName == "BytesBuffer" || classFullName == "std.BytesBuffer") {
 			return CoreAst.mkExpr(ECall(TCTNew("BytesBuffer", []), loweredArgs), outTy, span);
