@@ -557,6 +557,9 @@ class KotlinCompiler {
 		}
 
 		// Demand-driven runtime shim emission.
+		if (state.isShimUsed("std.UStringRT")) {
+			state.markShimUsed("std.Result");
+		}
 		emitShim(ctx, sink, "std.UStringRT", "UString.kt", KotlinRuntime.USTRING_SOURCE, "", false);
 		if (state.isShimUsed("std.Test")) {
 			state.markShimUsed("haxe.io.FPHelper");

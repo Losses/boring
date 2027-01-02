@@ -673,6 +673,8 @@ class RustRcStrPass {
 				res;
 			case DFunc(fn):
 				DFunc(rewriteFunc(fn));
+			case DExt(RDStaticLazyLock(name, ty, init, mode, harnessTestThreads)):
+				DExt(RDStaticLazyLock(name, ty, rewriteExpr(init, true), mode, harnessTestThreads));
 			case DExt(RDAttr(attr, inner)):
 				DExt(RDAttr(attr, rewriteDecl(inner)));
 			case _: decl;

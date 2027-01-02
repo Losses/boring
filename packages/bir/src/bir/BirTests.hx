@@ -307,6 +307,7 @@ class BirTests {
 
 		var bodyStmts:Array<IrExpr> = [
 			ex(EVar(accVar, ex(EConst(ICFloat("0.0")), TFloat(FRBits), 44, FRBits, UMNone)), TVoid, 44, FRNone, UMWrite),
+			ex(EVar(outVar, null), TVoid, 52, FRNone, UMWrite),
 			ex(ERangeFor(
 				loopVar,
 				ex(EConst(ICInt(0)), TInt(32), 45, FRNone, UMNone),
@@ -2671,15 +2672,20 @@ class BirTests {
 				span: sp(1)
 			};
 		};
-		final mkFunc = function(body:IrExpr, ?deferStack:IrDeferStackDesc, ?flowFrame:IrFlowFrameDesc):IrFunc {
-			return {
+		final mkFunc = function(body:IrExpr, deferStack:Null<IrDeferStackDesc>, flowFrame:Null<IrFlowFrameDesc>):IrFunc {
+			var fnObj:IrFunc = {
 				args: [],
 				retTy: voidTy,
 				body: body,
-				span: sp(1),
-				deferStack: deferStack,
-				flowFrame: flowFrame
+				span: sp(1)
 			};
+			if (deferStack != null) {
+				fnObj.deferStack = deferStack;
+			}
+			if (flowFrame != null) {
+				fnObj.flowFrame = flowFrame;
+			}
+			return fnObj;
 		};
 		final mkModWithFunc = function(fn:IrFunc):IrModule {
 			return mkMod("p2.TestCls", [IDClass(mkCls(1, "p2.TestCls", [], [mkMethod("run", TFn([], voidTy), fn, true, 0, 1)], 0))]);
@@ -2706,13 +2712,13 @@ class BirTests {
 		// 2. BirVerify deferStack checks
 		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, {
 			entries: [{id: -1, scopeDepth: 0, capturedVarIds: [], span: sp(2)}]
-		})))), "P2 BirVerify rejects negative defer entry id");
+		}, null)))), "P2 BirVerify rejects negative defer entry id");
 		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, {
 			entries: [{id: 0, scopeDepth: -1, capturedVarIds: [], span: sp(2)}]
-		})))), "P2 BirVerify rejects negative defer scopeDepth");
+		}, null)))), "P2 BirVerify rejects negative defer scopeDepth");
 		assertTrue(isErr(BirVerify.verifyModule(mkModWithFunc(mkFunc(emptyBody, {
 			entries: [{id: 0, scopeDepth: 0, capturedVarIds: [-5], span: sp(2)}]
-		})))), "P2 BirVerify rejects negative defer capturedVarId");
+		}, null)))), "P2 BirVerify rejects negative defer capturedVarId");
 
 		// 3. BirVerify enum ctor declOrder < 0
 		var badEnumMod = mkMod("p2.BadEnum", [IDEnum({

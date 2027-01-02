@@ -27,7 +27,7 @@ class DriverPlanTests {
 
     @:test("driver parses target configurations consistently")
     public static function parse():Void {
-        final project = Config.parse('{"outRoot":"out","baseline":"baseline","sourceRoots":["src"],"sourceSets":{"core":{"packages":["demo.core"],"types":["demo.Entry"]}},"haxeArgs":["-D","shared=1"],"bundles":[{"id":"baseline","target":"ts","precision":"f32","sourceSet":"core","haxeArgs":["-D","local=2"]},{"id":"header","target":"ts","test":false},{"id":"alternate","target":"ts","compare":false}]}', "boring.json", "/project");
+        final project = Config.parse('{"outRoot":"out","baseline":"baseline","sourceRoots":["src"],"sourceSets":{"core":{"packages":["demo.core"],"types":["demo.Entry"]}},"defines":{"shared":"1"},"bundles":[{"id":"baseline","target":"ts","precision":"f32","sourceSet":"core","defines":{"local":"2"}},{"id":"header","target":"ts","test":false},{"id":"alternate","target":"ts","compare":false}]}', "boring.json", "/project");
         if (project.bundles.length != 3 || project.bundles[0].id != "baseline" || project.bundles[0].sourceSet != "core" || project.sourceSets.length != 1 || !project.bundles[0].hasTests || project.bundles[1].hasTests || !project.bundles[2].hasTests || project.bundles[2].hasComparison) {
             throw new DriverException(InvalidConfig("driver configuration differs"));
         }
@@ -38,7 +38,7 @@ class DriverPlanTests {
 
     @:test("driver plans generation arguments consistently")
     public static function generation():Void {
-        final project = Config.parse('{"outRoot":"out","baseline":"baseline","sourceRoots":["src"],"sourceSets":{"core":{"packages":["demo.core"],"types":["demo.Entry"]}},"haxeArgs":["-D","shared=1"],"bundles":[{"id":"baseline","target":"ts","precision":"f32","sourceSet":"core","haxeArgs":["-D","local=2"]},{"id":"header","target":"ts","test":false}]}', "boring.json", "/project");
+        final project = Config.parse('{"outRoot":"out","baseline":"baseline","sourceRoots":["src"],"sourceSets":{"core":{"packages":["demo.core"],"types":["demo.Entry"]}},"defines":{"shared":"1"},"bundles":[{"id":"baseline","target":"ts","precision":"f32","sourceSet":"core","defines":{"local":"2"}},{"id":"header","target":"ts","test":false}]}', "boring.json", "/project");
         final args = Plan.genArgs(project, project.bundles[0], false, "/project/out/baseline/gen", "/project/out/baseline/gen-tests", null, null, []);
         final expected = ["-cp", "src", "-D", "ts-test-runner=bun", "-D", "shared=1", "-D", "local=2", "--macro", "haxe.macro.Compiler.include('demo.core', false, null, null, true)", "demo.Entry", "-D", "ts-output=/project/out/baseline/gen", "-D", "ts-test-output=/project/out/baseline/gen-tests", "-D", "float-precision=f32"];
         if (args.copy().join("\n") != expected.join("\n")) {
@@ -111,7 +111,7 @@ class DriverPlanTests {
             'boring.json: bundle "main": sourceSet must not be empty',
             'boring.json: duplicate source set "core"',
             'boring.json: source set "core": duplicate types entry "demo.Entry"',
-            'boring.json: source set "core" needs at least one package, type, or discover rule',
+            'boring.json: source set "core" needs at least one package, type, discover rule, or extends',
             'boring.json: source set "core": packages entry "demo.core;unsafe" must be a nonempty dotted Haxe path',
             'boring.json: source set "core": discover: root "../src" must be a nonempty project-relative directory',
             'boring.json: source set "core": discover: duplicate package "demo" for root "src" and suffix "Test"'
@@ -162,15 +162,15 @@ class DriverPlanTests {
                 + ";run|bun|/project/gen/test-main.js|/project|BORING_TEST_RESULTS=/project/results/haxe.jsonl",
             "ts:run|bun|test,/project/gen-tests|/project|BORING_TEST_RESULTS=/project/results/ts.jsonl",
             "kotlin:build library jar|kotlinc|-J-Xmx4g,library.kt,-include-runtime,-d,/project/build/library.jar|/project|"
-                + ";build tests jar|kotlinc|-J-Xmx4g,-cp,/project/build/library.jar,test.kt,-d,/project/build/tests.jar|/project|"
+                + ";build tests jar|kotlinc|-J-Xmx4g,-cp,/project/build/library.jar,-Xfriend-paths=/project/build/library.jar,test.kt,-d,/project/build/tests.jar|/project|"
                 + ";run|java|-cp,/project/build/library.jar:/project/build/tests.jar:/project/gen/resources,TestMainKt|/project|BORING_TEST_RESULTS=/project/results/kotlin.jsonl",
             "rust:build|cargo|test,--release,--no-run|/project/gen|"
                 + ";run|cargo|test,--release,--,--test-threads=1|/project/gen|BORING_TEST_RESULTS=/project/results/rust.jsonl",
-            "swift:build library|swiftc|-emit-library,-emit-module,-O,-wmo,library.kt,-module-name,Codec,-o,/project/build/libCodec.dylib|/project|"
-                + ";build test executable|swiftc|-O,-wmo,test.kt,-I,/project/build,-L,/project/build,-lCodec,-o,/project/build/test-runner|/project|"
+            "swift:build library|swiftc|-emit-library,-emit-module,-O,-j8,library.kt,-module-name,Codec,-o,/project/build/libCodec.dylib|/project|"
+                + ";build test executable|swiftc|-Onone,-j8,test.kt,-I,/project/build,-L,/project/build,-lCodec,-o,/project/build/test-runner|/project|"
                 + ";stage resources|sh|-c,if [ -d /project/gen/Resources ]; then mkdir -p /project/build/Contents/Resources && cp -r /project/gen/Resources/. /project/build/Contents/Resources/; fi|/project|"
                 + ";run|/project/build/test-runner||/project|BORING_TEST_RESULTS=/project/results/swift.jsonl,DYLD_LIBRARY_PATH=/project/build",
-            "dart:run|dart|/project/gen-tests/main.dart|/project/gen|BORING_TEST_RESULTS=/project/results/dart.jsonl"
+            "dart:run|dart|--packages=/project/gen/.dart_tool/package_config.json,/project/gen-tests/main.dart|/project/gen|BORING_TEST_RESULTS=/project/results/dart.jsonl"
         ];
         final actual:Array<String> = [];
         for (bundle in project.bundles) {
@@ -203,8 +203,8 @@ class DriverPlanTests {
             linuxActual.push(step.name + "|" + step.command + "|" + step.args.join(",") + "|" + step.cwd
                 + "|" + environment.join(","));
         }
-        final expectedLinux = "build library|swiftc|-emit-library,-emit-module,-O,-wmo,library.kt,-module-name,Codec,-o,/project/build/libCodec.so|/project|"
-            + ";build test executable|swiftc|-O,-wmo,test.kt,-I,/project/build,-L,/project/build,-lCodec,-Xlinker,-dynamic-linker,-Xlinker,/dev/loader,-o,/project/build/test-runner|/project|"
+        final expectedLinux = "build library|swiftc|-emit-library,-emit-module,-O,-j8,library.kt,-module-name,Codec,-o,/project/build/libCodec.so|/project|"
+            + ";build test executable|swiftc|-Onone,-j8,test.kt,-I,/project/build,-L,/project/build,-lCodec,-Xlinker,-dynamic-linker,-Xlinker,/dev/loader,-o,/project/build/test-runner|/project|"
             + ";stage resources|sh|-c,if [ -d /project/gen/Resources ]; then mkdir -p /project/build/Contents/Resources && cp -r /project/gen/Resources/. /project/build/Contents/Resources/; fi|/project|"
             + ";run|/project/build/test-runner||/project|BORING_TEST_RESULTS=/project/results/swift.jsonl,LD_LIBRARY_PATH=/project/build:/dev/libs";
         if (linuxActual.join(";") != expectedLinux) {

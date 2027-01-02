@@ -277,14 +277,14 @@ class PackageArtifacts {
 		final ver = version(ctx);
 		final parent = artifactDirectory(ctx.target.outDir);
 		final versionDir = haxe.io.Path.join([parent, "maven", StringTools.replace(groupId, ".", "/"), name, ver]);
-		final pomBytes = haxe.io.Bytes.ofString(renderPom(ctx, groupId, name, ver));
-		if (ctx.hasErrors()) {
-			return;
-		}
-		ensureDir(versionDir);
 		final stem = name + "-" + ver;
 		final pomPath = haxe.io.Path.join([versionDir, stem + ".pom"]);
 		if (!checkEnabled) {
+			final pomBytes = haxe.io.Bytes.ofString(renderPom(ctx, groupId, name, ver));
+			if (ctx.hasErrors()) {
+				return;
+			}
+			ensureDir(versionDir);
 			saveBytes(pomPath, pomBytes);
 			saveText(pomPath + ".sha1", haxe.crypto.Sha1.make(pomBytes).toHex());
 			return;
@@ -322,6 +322,14 @@ class PackageArtifacts {
 			deleteTree(srcStage);
 			return;
 		}
+
+		final pomBytes = haxe.io.Bytes.ofString(renderPom(ctx, groupId, name, ver));
+		if (ctx.hasErrors()) {
+			deleteTree(classes);
+			deleteTree(srcStage);
+			return;
+		}
+		ensureDir(versionDir);
 
 		final jarFiles:Array<PackageByteFile> = [];
 		final classPaths = walkFiles(classes);
@@ -1139,7 +1147,7 @@ class PackageArtifacts {
 	}
 
 	static function zipFromEntries(files:Array<PackageByteFile>):haxe.io.Bytes {
-		final fixedDate = Date.fromTime(1591012800000.0);
+		final fixedDate = new Date(2020, 5, 1, 12, 0, 0);
 		final list = new haxe.ds.List<haxe.zip.Entry>();
 		for (file in files) {
 			final zipEntry:haxe.zip.Entry = {

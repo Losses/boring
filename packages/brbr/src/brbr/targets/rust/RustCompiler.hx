@@ -1900,7 +1900,8 @@ path = "' + tmRel + '.rs"
 			defined = ctx.definedValue("package-name");
 		}
 		if (defined != null && defined.length > 0) {
-			return RustImports.toSnakeCase(StringTools.replace(defined, "-", "_"));
+			var snakeDef = RustImports.toSnakeCase(StringTools.replace(defined, "-", "_"));
+			return StringTools.startsWith(snakeDef, "r#") ? snakeDef.substr(2) : snakeDef;
 		}
 		var outDir = ctx.target.outDir;
 		if (outDir != null && outDir.length > 0) {
@@ -1908,7 +1909,8 @@ path = "' + tmRel + '.rs"
 			var idx = trimmed.lastIndexOf("/");
 			var base = idx >= 0 ? trimmed.substr(idx + 1) : trimmed;
 			if (base.length > 0) {
-				return RustImports.toSnakeCase(StringTools.replace(base, "-", "_"));
+				var snake = RustImports.toSnakeCase(StringTools.replace(base, "-", "_"));
+				return StringTools.startsWith(snake, "r#") ? snake.substr(2) : snake;
 			}
 		}
 		return "brbr_out";

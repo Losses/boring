@@ -543,9 +543,9 @@ class RustMutInferPass {
 							case PEnum("Option" | "", "Some", [PBind(bn, _)]):
 								someBind = bn;
 								someVal = a.value;
-							case PEnum("Option" | "", "None", []):
+							case PEnum("Option" | "", "None", []) | PWildcard:
 								switch (a.value.kind) {
-									case ECall(TCTFreeFunc("unreachable!", _), []) | EExt(REPathCall(["unreachable!"], [])):
+									case ECall(TCTFreeFunc("unreachable!" | "panic!", _), _) | EExt(REPathCall(["unreachable!" | "panic!"], _)):
 										hasNoneUnreach = true;
 									case _:
 								}

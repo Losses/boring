@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { filesUnder, installCrate } from "../support/crate-install";
 import { compileWithBrbr, type BrbrTarget } from "../support/brbr-compile";
-import { readProject, projectBundle } from "../support/project-args";
+import { readProject, projectBundle, resolveSourceSetTypes } from "../support/project-args";
 
 /**
  * Feature spec 25: behind `package-artifacts=emit` the compiler packs
@@ -51,6 +51,33 @@ function runBrbrBundle(
   const sourceRoots = doc.sourceRoots.map((r) => path.resolve(REPO_ROOT, r));
 
   const defines: string[] = [];
+  const tdef = doc.targetDefaults?.[target];
+  const pushKeyVal = (k: string, v: string | undefined) => {
+    if (v === undefined || v === "") return;
+    defines.push(`${k}=${v === "@boring/runtime" ? "./runtime" : v}`);
+  };
+  const rtImport = bundle.runtime?.import ?? tdef?.runtime?.import;
+  const rtEmit = bundle.runtime?.emit ?? tdef?.runtime?.emit;
+  pushKeyVal("runtime-import", rtImport);
+  pushKeyVal("runtime-emit", rtEmit);
+  const pkg = { ...(tdef?.package ?? {}), ...(bundle.package ?? {}) };
+  pushKeyVal("package-name", pkg.name);
+  pushKeyVal("package-artifact-stem", pkg.artifactStem);
+  pushKeyVal("package-version", pkg.version);
+  pushKeyVal("package-license", pkg.license);
+  const mergedDefines = { ...(tdef?.defines ?? {}), ...(bundle.defines ?? {}) };
+  for (const [k, v] of Object.entries(mergedDefines)) {
+    if (
+      k === "package-name" ||
+      k === "package-artifact-stem" ||
+      k === "package-version" ||
+      k === "package-license" ||
+      k === "runtime-emit" ||
+      k === "runtime-import"
+    ) {
+      pushKeyVal(k, v);
+    }
+  }
   if (bundle.haxeArgs) {
     for (let i = 0; i < bundle.haxeArgs.length; i++) {
       const arg = bundle.haxeArgs[i];
@@ -77,7 +104,7 @@ function runBrbrBundle(
   for (const line of extra) {
     defines.push(line.startsWith("-D ") ? line.slice(3) : line);
   }
-  const sourceSetTypes = bundle.sourceSet ? doc.sourceSets?.[bundle.sourceSet]?.types : undefined;
+  const sourceSetTypes = bundle.sourceSet ? resolveSourceSetTypes(doc, bundle.sourceSet) : undefined;
 
   const result = compileWithBrbr({
     sourceRoots,
@@ -142,7 +169,7 @@ describe("package artifact emission", () => {
       expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);
 
-      const artifact = path.join(root, "ts", "generated-0.1.0.tgz");
+      const artifact = path.join(root, "ts", "boring-codec-0.1.0.tgz");
       expect(fs.existsSync(artifact)).toBe(true);
       const entries = await tarList(artifact);
       // Archive order is the sorted entry order the spec fixes.
@@ -193,8 +220,8 @@ describe("package artifact emission", () => {
       expect(installErr).toBe("");
       expect(installCode).toBe(0);
       fs.writeFileSync(path.join(consumerRoot, "consumer.mjs"), [
-        'import { Fp32 } from "generated/boring/Fp32";',
-        'import { doubleToI64 } from "generated/runtime";',
+        'import { Fp32 } from "boring-codec/boring/Fp32";',
+        'import { doubleToI64 } from "boring-codec/runtime";',
         'if(Fp32.toBits(1.5) !== 0x3fc00000) { throw new Error("bad bits"); }',
         'if(doubleToI64(1.5).low !== 0) { throw new Error("bad runtime"); }',
         'console.log("tgz-consumer-ok");',
@@ -325,14 +352,14 @@ describe("package artifact emission", () => {
       expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);
 
-      const versionDir = path.join(root, "kotlin", "maven", "dev", "boring", "generated", "0.1.0");
-      const jar = path.join(versionDir, "generated-0.1.0.jar");
-      const pom = path.join(versionDir, "generated-0.1.0.pom");
+      const versionDir = path.join(root, "kotlin", "maven", "dev", "boring", "boring-codec", "0.1.0");
+      const jar = path.join(versionDir, "boring-codec-0.1.0.jar");
+      const pom = path.join(versionDir, "boring-codec-0.1.0.pom");
       expect(fs.existsSync(jar)).toBe(true);
       expect(fs.existsSync(pom)).toBe(true);
       const pomText = fs.readFileSync(pom, "utf8");
       expect(pomText).toContain("<groupId>dev.boring</groupId>");
-      expect(pomText).toContain("<artifactId>generated</artifactId>");
+      expect(pomText).toContain("<artifactId>boring-codec</artifactId>");
       expect(pomText).toContain("<version>0.1.0</version>");
       expect(pomText).toContain("<artifactId>kotlin-stdlib</artifactId>");
 
@@ -371,11 +398,11 @@ describe("package artifact emission", () => {
     const second = tempRoot("identity-b");
     try {
       const packages: PackageIdentity[] = [
-        {bundle: "ts", file: "ts/generated-0.1.0.tgz", extra: [`-D package-tsc=${TSC}`]},
+        {bundle: "ts", file: "ts/boring-codec-0.1.0.tgz", extra: [`-D package-tsc=${TSC}`]},
         {bundle: "rust", file: "rust/boring-codec-gen-0.1.0.crate", extra: []},
         {bundle: "swift", file: "swift/generated-0.1.0.zip", extra: []},
         {bundle: "dart", file: "dart/generated-0.1.0.tar.gz", extra: []},
-        {bundle: "kotlin", file: "kotlin/maven/generated/generated/0.1.0/generated-0.1.0.jar", extra: ["-D package-kotlinc=kotlinc"]},
+        {bundle: "kotlin", file: "kotlin/maven/boring-codec/boring-codec/0.1.0/boring-codec-0.1.0.jar", extra: ["-D package-kotlinc=kotlinc"]},
       ];
       for(const pkg of packages) {
         const a = runBrbrBundle(pkg.bundle, first, pkg.extra);

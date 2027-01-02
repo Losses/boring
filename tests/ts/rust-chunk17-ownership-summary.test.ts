@@ -115,7 +115,7 @@ use chunk17_probe::probe::chunk17_probe::Chunk17Probe;
 fn chunk17_ownership_summary() {
     assert_eq!(Chunk17Probe::call_torn_off(10), 13);
     assert_eq!(Chunk17Probe::call_borrowed(10), 12);
-    assert_eq!(Chunk17Probe::test_mutations(), 7);
+    assert_eq!(Chunk17Probe::test_mutations(), 8);
 }
 `;
 

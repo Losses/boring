@@ -978,7 +978,7 @@ class RustPrinterExpr {
 							|| name == "resize_with" || name == "sort" || name == "sort_by" || name == "reverse"
 							|| name == "truncate" || name == "retain" || name == "append" || name == "swap" || name == "shift" || name == "unshift");
 						var isReadOnlyPlaceMethod = (name == "is_some" || name == "is_none" || name == "len" || name == "is_empty"
-							|| name == "size" || name == "as_str" || name == "as_bytes" || name == "encode_utf16"
+							|| name == "size" || name == "as_str" || name == "as_ref" || name == "as_deref" || name == "as_bytes" || name == "encode_utf16"
 							|| name == "has" || name == "get" || name == "at" || name == "key_at"
 							|| name == "value_at" || name == "contains" || name == "contains_key"
 							|| name == "starts_with" || name == "ends_with" || name == "to_string");
@@ -994,7 +994,8 @@ class RustPrinterExpr {
 						ctx.inLValue = prevLV
 							|| (isMutatingPlaceMethod && (switch (effRecv.kind) { case EIndex(_, _): true; case _: false; }))
 							|| (isDirectPlaceExpr(effRecv) && !hasBoxedSelfField(ctx, effRecv))
-							|| (isReadOnlyPlaceMethod && isOptionUnwrapFieldPlace(ctx, effRecv));
+							|| (isReadOnlyPlaceMethod && isOptionUnwrapFieldPlace(ctx, effRecv))
+							|| ((name == "as_ref" || name == "as_deref") && switch (effRecv.kind) { case EField(_, _): !hasBoxedSelfField(ctx, effRecv); case _: false; });
 						if (isMutatingPlaceMethod) {
 							switch (effRecv.kind) {
 								case EIndex({kind: EExt(REBorrowCall(bInner, false)), ty: bTy, span: bSp}, idxExpr):
@@ -4208,6 +4209,9 @@ class RustPrinterExpr {
 						break;
 					}
 				} else if (b == root && ctx.borrowedMutParams.exists(root)) {
+					hasConflict = true;
+					break;
+				} else if (inner.indexOf("(") < 0 && b.indexOf(root + ".") >= 0 && b.indexOf("(") >= 0 && (root != "self" || !ctx.inImmutSelfMethod || ctx.borrowedMutParams.exists(root))) {
 					hasConflict = true;
 					break;
 				}

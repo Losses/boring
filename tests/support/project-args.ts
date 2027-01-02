@@ -19,12 +19,28 @@ import { join, resolve } from "node:path";
 
 export const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 
+export interface ProjectRuntimeSpec {
+  import?: string;
+  emit?: string;
+}
+
+export interface ProjectPackageSpec {
+  name?: string;
+  version?: string;
+  license?: string;
+  shell?: string;
+  artifactStem?: string;
+}
+
 export interface ProjectBundle {
   id: string;
   target: string;
   precision?: string;
   sourceSet?: string;
   haxeArgs?: string[];
+  runtime?: ProjectRuntimeSpec;
+  package?: ProjectPackageSpec;
+  defines?: Record<string, string>;
 }
 
 export interface ProjectDoc {
@@ -32,8 +48,22 @@ export interface ProjectDoc {
   resultsDir?: string;
   sourceRoots: string[];
   haxeArgs?: string[];
-  sourceSets?: Record<string, { types?: string[]; packages?: string[] }>;
+  targetDefaults?: Record<string, {
+    runtime?: ProjectRuntimeSpec;
+    package?: ProjectPackageSpec;
+    defines?: Record<string, string>;
+  }>;
+  sourceSets?: Record<string, { extends?: string; types?: string[]; packages?: string[] }>;
   bundles: ProjectBundle[];
+}
+
+export function resolveSourceSetTypes(doc: ProjectDoc, name: string, seen: Set<string> = new Set()): string[] {
+  if (seen.has(name)) return [];
+  seen.add(name);
+  const set = doc.sourceSets?.[name];
+  if (!set) return [];
+  const base = set.extends ? resolveSourceSetTypes(doc, set.extends, seen) : [];
+  return [...base, ...(set.types ?? [])];
 }
 
 /** JSONC: boring.json may carry whole-line // comments. */
@@ -73,8 +103,7 @@ export function genArgs(id: string, options: GenArgsOptions = {}): string[] {
   for(const arg of doc.haxeArgs ?? []) args.push(arg);
   for(const arg of bundle.haxeArgs ?? []) args.push(arg);
   if(bundle.sourceSet !== undefined) {
-    const set = doc.sourceSets === undefined ? undefined : doc.sourceSets[bundle.sourceSet];
-    for(const type of set?.types ?? []) args.push(type);
+    for(const type of resolveSourceSetTypes(doc, bundle.sourceSet)) args.push(type);
   }
   if(bundle.target !== "haxe") {
     args.push("-D", bundle.target + "-output=" + (options.output ?? join(REPO_ROOT, doc.outRoot, bundle.id, "gen")));
