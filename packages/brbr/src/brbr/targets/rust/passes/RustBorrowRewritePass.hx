@@ -2770,7 +2770,17 @@ class RustBorrowRewritePass {
 						case TCTClosure(c): visitExpr(c);
 						case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _):
 					}
-					for (a in args) visitExpr(a);
+					var hasByValFlags = switch (target) {
+						case TCTFreeFunc(_, _) | TCTStaticMethod(_, _): true;
+						case _: false;
+					};
+					for (a in args) {
+						if (!hasByValFlags && exprIsBareIdent(a)) {
+							unsafe = true;
+							return;
+						}
+						visitExpr(a);
+					}
 				case EUnary(_, op): visitExpr(op);
 				case EBinary(op, l, r):
 					if ((op == TBEq || op == TBNotEq) && (exprIsBareIdent(l) || exprIsBareIdent(r))) {
@@ -2815,8 +2825,13 @@ class RustBorrowRewritePass {
 								if (exprIsBareIdent(x)) { unsafe = true; return; }
 								visitExpr(x);
 							}
-						case REFormatMacro(_, args) | REPathCall(_, args):
+						case REFormatMacro(_, args):
 							for (a in args) visitExpr(a);
+						case REPathCall(_, args):
+							for (a in args) {
+								if (exprIsBareIdent(a)) { unsafe = true; return; }
+								visitExpr(a);
+							}
 						case REMatchArm(subj, arms):
 							visitExpr(subj);
 							for (a in arms) {
@@ -3752,6 +3767,127 @@ class RustBorrowRewritePass {
 		};
 	}
 
+	function lbHasStringBareCloneInStmts(
+		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
+		name:String
+	):Bool {
+		for (s in stmts) {
+			if (lbHasStringBareCloneInStmt(s, name)) return true;
+		}
+		return false;
+	}
+
+	function lbHasStringBareCloneInStmt(
+		s:TStmt<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (s) {
+			case SLocal(_, lhsTy, _, init, _):
+				if (init == null) return false;
+				var lhsIsStr = switch (lhsTy) {
+					case TTyScalar(TSString): true;
+					case TTyNamed(_, nm, []): nm == "String" || nm == "std::string::String";
+					case _: false;
+				};
+				if (lhsIsStr) {
+					switch (init.kind) {
+						case EIdent(n) if (n == name): return true;
+						case _:
+					}
+				}
+				lbHasStringBareCloneInExpr(init, name);
+			case SAssign(_, _, value, _):
+				lbHasStringBareCloneInExpr(value, name);
+			case SExpr(e, _):
+				lbHasStringBareCloneInExpr(e, name);
+			case SReturn(v, _):
+				v != null && lbHasStringBareCloneInExpr(v, name);
+			case SIf(c, tb, eb, _):
+				lbHasStringBareCloneInExpr(c, name)
+					|| lbHasStringBareCloneInStmts(tb, name)
+					|| (eb != null && lbHasStringBareCloneInStmts(eb, name));
+			case SWhile(c, b, _) | SDoWhile(b, c, _):
+				lbHasStringBareCloneInExpr(c, name) || lbHasStringBareCloneInStmts(b, name);
+			case SForIter(_, it, b, _):
+				lbHasStringBareCloneInExpr(it, name) || lbHasStringBareCloneInStmts(b, name);
+			case SForRange(_, st, en, _, b, _):
+				lbHasStringBareCloneInExpr(st, name) || lbHasStringBareCloneInExpr(en, name) || lbHasStringBareCloneInStmts(b, name);
+			case SBlock(b, _):
+				lbHasStringBareCloneInStmts(b, name);
+			case SSwitch(subj, arms, def, _):
+				if (lbHasStringBareCloneInExpr(subj, name)) return true;
+				for (a in arms) {
+					if (a.guard != null && lbHasStringBareCloneInExpr(a.guard, name)) return true;
+					if (lbHasStringBareCloneInStmts(a.body, name)) return true;
+				}
+				def != null && lbHasStringBareCloneInStmts(def, name);
+			case SExt(RSExprTail(e)): lbHasStringBareCloneInExpr(e, name);
+			case SExt(RSLoop(b)): lbHasStringBareCloneInStmts(b, name);
+			case SExt(RSLetElse(_, init, eb)):
+				lbHasStringBareCloneInExpr(init, name) || lbHasStringBareCloneInStmts(eb, name);
+			case SExt(RSMatchArmBlock(_, g, b)):
+				(g != null && lbHasStringBareCloneInExpr(g, name)) || lbHasStringBareCloneInStmts(b, name);
+			case SExt(RSMutAssign(_, v)): lbHasStringBareCloneInExpr(v, name);
+			case _: false;
+		};
+	}
+
+	function lbHasStringBareCloneInExpr(
+		e:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		name:String
+	):Bool {
+		return switch (e.kind) {
+			case EExt(RERef(false, _)): false;
+			case EExt(REClone(inner)):
+				switch (inner.kind) {
+					case EIdent(n) if (n == name): true;
+					case _: lbHasStringBareCloneInExpr(inner, name);
+				}
+			case EBlockExpr(stmts, tail):
+				lbHasStringBareCloneInStmts(stmts, name) || (tail != null && lbHasStringBareCloneInExpr(tail, name));
+			case EExt(REBlockUnit(stmts)):
+				lbHasStringBareCloneInStmts(stmts, name);
+			case EExt(REIfExpr(c, te, ee)):
+				lbHasStringBareCloneInExpr(c, name) || lbHasStringBareCloneInExpr(te, name) || lbHasStringBareCloneInExpr(ee, name);
+			case ECond(c, te, ee):
+				lbHasStringBareCloneInExpr(c, name) || lbHasStringBareCloneInExpr(te, name) || lbHasStringBareCloneInExpr(ee, name);
+			case ECall(t, args):
+				var hit = switch (t) {
+					case TCTMethod(r, m):
+						if (m == "clone" || m == "to_string" || m == "to_owned") {
+							switch (r.kind) {
+								case EIdent(n) if (n == name): true;
+								case _: lbHasStringBareCloneInExpr(r, name);
+							}
+						} else {
+							lbHasStringBareCloneInExpr(r, name);
+						}
+					case TCTClosure(c): lbHasStringBareCloneInExpr(c, name);
+					case _: false;
+				};
+				if (hit) return true;
+				for (a in args) if (lbHasStringBareCloneInExpr(a, name)) return true;
+				false;
+			case EExt(REMatchArm(subj, arms)):
+				if (lbHasStringBareCloneInExpr(subj, name)) return true;
+				for (a in arms) if (lbHasStringBareCloneInExpr(a.value, name)) return true;
+				false;
+			case EBinary(_, l, r):
+				lbHasStringBareCloneInExpr(l, name) || lbHasStringBareCloneInExpr(r, name);
+			case EUnary(_, o) | ECast(o, _, _) | EField(o, _):
+				lbHasStringBareCloneInExpr(o, name);
+			case EIndex(r, idx):
+				lbHasStringBareCloneInExpr(r, name) || lbHasStringBareCloneInExpr(idx, name);
+			case EExt(REPathCall(_, args)) | EExt(REFormatMacro(_, args)) | EExt(REVecMacro(args)) | EArrayLit(args) | ETupleLit(args):
+				for (a in args) if (lbHasStringBareCloneInExpr(a, name)) return true;
+				false;
+			case EExt(REStructLit(_, fields, spread)):
+				for (f in fields) if (lbHasStringBareCloneInExpr(f.value, name)) return true;
+				spread != null && lbHasStringBareCloneInExpr(spread, name);
+			case _: false;
+		};
+	}
+
 	function lbIsLocalDisqualifiedInStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
 		name:String
@@ -3943,7 +4079,13 @@ class RustBorrowRewritePass {
 						};
 						if (isPlaceShape) {
 							var rest = stmts.slice(i + 1);
-							if (!lbIsRootMutatedInStmts(rest, root) && !lbIsLocalDisqualifiedInStmts(rest, name)) {
+							var isStringTy = switch (ty) {
+								case TTyScalar(TSString): true;
+								case TTyNamed(_, nm, []): nm == "String" || nm == "std::string::String";
+								case _: false;
+							};
+							var strBlocked = isStringTy && lbHasStringBareCloneInStmts(rest, name);
+							if (!strBlocked && !lbIsRootMutatedInStmts(rest, root) && !lbIsLocalDisqualifiedInStmts(rest, name)) {
 								var refTy:TType<RustTyExt> = TTyExt(RTRef(false, null, ty));
 								var refInit:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
 									kind: EExt(RERef(false, place)),
@@ -4086,15 +4228,6 @@ class RustBorrowRewritePass {
 					newArms.push({ pat: a.pat, guard: a.guard, value: lbRewriteExpr(a.value, inScope) });
 				}
 				EExt(REMatchArm(lbRewriteExpr(subj, inScope), newArms));
-			case ECall(target, args):
-				var newTarget = switch (target) {
-					case TCTMethod(recv, name): TCTMethod(lbRewriteExpr(recv, inScope), name);
-					case TCTClosure(callee): TCTClosure(lbRewriteExpr(callee, inScope));
-					case _: target;
-				};
-				var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
-				for (a in args) newArgs.push(lbRewriteExpr(a, inScope));
-				ECall(newTarget, newArgs);
 			case _:
 				return e;
 		};

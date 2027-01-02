@@ -3319,7 +3319,7 @@ class RustPrinterExpr {
 					&& segments[1] == "boring_rt"
 					&& switch (segments[2]) {
 						case "bytes_of_string" | "parse_int" | "parse_float"
-							| "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt" | "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split"
+							| "str_utf16_len" | "str_char_at" | "str_char_at_view" | "str_char_code_at" | "str_char_code_at_opt" | "str_substring" | "str_substring_view" | "str_substr" | "str_substr_from" | "str_split"
 							| "str_last_index_of" | "str_last_index_of_from": true;
 						case _: false;
 					};
@@ -4864,6 +4864,28 @@ class RustPrinterExpr {
 			clonedStmts != null ? clonedStmts : stmts;
 		} else stmts;
 		RustPrinterStmt.printStmts(ctx, w, effStmts, tail == null);
+		var savedBlockBorrowedStrLocals:Array<{ name:String, hadPrev:Bool, prevVal:Bool }> = [];
+		if (tail != null) {
+			for (st in effStmts) {
+				switch (st) {
+					case SLocal(lName, lTy, _, _, _):
+						var isLocalBorrowedStr = lTy != null && switch (lTy) {
+							case TTyExt(RTRef(false, _, TTyScalar(TSString) | TTyNamed("str", _, []))): true;
+							case _: false;
+						};
+						var hadPrevBs = ctx.borrowedStrParams.exists(lName);
+						var prevBsVal = hadPrevBs ? ctx.borrowedStrParams.get(lName) : false;
+						if (isLocalBorrowedStr) {
+							savedBlockBorrowedStrLocals.push({ name: lName, hadPrev: hadPrevBs, prevVal: prevBsVal });
+							ctx.borrowedStrParams.set(lName, true);
+						} else if (hadPrevBs) {
+							savedBlockBorrowedStrLocals.push({ name: lName, hadPrev: true, prevVal: prevBsVal });
+							ctx.borrowedStrParams.remove(lName);
+						}
+					case _:
+				}
+			}
+		}
 		ctx.inReturnValue = prevInRetB;
 		if (tail != null) {
 			var effTail = tail;
@@ -4912,6 +4934,16 @@ class RustPrinterExpr {
 		}
 		for (lName in addedOptLocals) {
 			ctx.optionEnumRecordLocals.remove(lName);
+		}
+		var bbsi = savedBlockBorrowedStrLocals.length - 1;
+		while (bbsi >= 0) {
+			var bbe = savedBlockBorrowedStrLocals[bbsi];
+			if (bbe.hadPrev) {
+				ctx.borrowedStrParams.set(bbe.name, bbe.prevVal);
+			} else {
+				ctx.borrowedStrParams.remove(bbe.name);
+			}
+			bbsi = bbsi - 1;
 		}
 		var boi = savedBlockOptLocals.length - 1;
 		while (boi >= 0) {

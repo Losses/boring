@@ -13,6 +13,7 @@ class KotlinPrinterStmt {
 	static var declaredArrayElems:Map<String, String> = new Map();
 	static var smartCastNonNull:Map<String, Bool> = new Map();
 	static var finalLocalNames:Map<String, Bool> = new Map();
+	@:allow(brbr.targets.kotlin.KotlinBackendTests)
 	static var mutableLocalNames:Map<String, Bool> = new Map();
 
 	static function assertNonNullCondBranch(e:TExpr<KotlinStmtExt, KotlinExprExt, KotlinTyExt>, targetTy:String):String {
@@ -254,6 +255,8 @@ class KotlinPrinterStmt {
 		var touchedSmartCast:Array<String> = [];
 		var savedFinal = new Map<String, Bool>();
 		var touchedFinal:Array<String> = [];
+		var savedMutable = new Map<String, Bool>();
+		var touchedMutable:Array<String> = [];
 		for (s in stmts) {
 			var effectiveStmt = s;
 			for (k in activeShadowRenames.keys()) {
@@ -283,6 +286,10 @@ class KotlinPrinterStmt {
 					if (!savedFinal.exists(name)) {
 						savedFinal.set(name, finalLocalNames.exists(name) ? finalLocalNames.get(name) : false);
 						touchedFinal.push(name);
+					}
+					if (!savedMutable.exists(name)) {
+						savedMutable.set(name, mutableLocalNames.exists(name) ? mutableLocalNames.get(name) : false);
+						touchedMutable.push(name);
 					}
 					if (mutability != TMVar) {
 						finalLocalNames.set(name, true);
@@ -337,6 +344,13 @@ class KotlinPrinterStmt {
 				finalLocalNames.set(name, true);
 			} else {
 				finalLocalNames.remove(name);
+			}
+		}
+		for (name in touchedMutable) {
+			if (savedMutable.get(name) == true) {
+				mutableLocalNames.set(name, true);
+			} else {
+				mutableLocalNames.remove(name);
 			}
 		}
 	}

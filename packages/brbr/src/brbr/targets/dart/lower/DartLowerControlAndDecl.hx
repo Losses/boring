@@ -5444,7 +5444,9 @@ class DartLowerControlAndDecl {
 						body: [for (st in arm.body) rewriteExtTypeStmt(st, retTy, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]
 					});
 				}
-				var nextDef = def != null ? [for (st in def) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				var defVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) defVars.set(k, varTypes.get(k));
+				var nextDef = def != null ? [for (st in def) rewriteExtTypeStmt(st, retTy, defVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
 				SSwitch(rs, nextArms, nextDef, sp);
 			case SExt(DSSwitchPattern(subj, arms, def)):
 				var rs = rewriteExtTypeExpr(subj, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
@@ -5452,6 +5454,9 @@ class DartLowerControlAndDecl {
 				for (arm in arms) {
 					var armVars = new Map<String, TType<DartTyExt>>();
 					for (k in varTypes.keys()) armVars.set(k, varTypes.get(k));
+					var binds:Array<String> = [];
+					collectDartPatternBinds(arm.pattern, binds);
+					for (b in binds) armVars.remove(b);
 					switch [unwrapNullableExtType(subj.ty), arm.pattern] {
 						case [TTyResult(okTy, _), DPObject(_, "BoringOk", fields)]:
 							for (fld in fields) {
@@ -5475,7 +5480,9 @@ class DartLowerControlAndDecl {
 						body: [for (st in arm.body) rewriteExtTypeStmt(st, retTy, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)]
 					});
 				}
-				var nextDef = def != null ? [for (st in def) rewriteExtTypeStmt(st, retTy, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
+				var defVars = new Map<String, TType<DartTyExt>>();
+				for (k in varTypes.keys()) defVars.set(k, varTypes.get(k));
+				var nextDef = def != null ? [for (st in def) rewriteExtTypeStmt(st, retTy, defVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)] : null;
 				SExt(DSSwitchPattern(rs, nextArms, nextDef));
 			case _:
 				stmt;

@@ -1050,10 +1050,37 @@ class SwiftPrinterStmt {
 		return false;
 	}
 
+	static function identMentionsName(ident:String, name:String):Bool {
+		if (ident == name) return true;
+		if (ident.length <= name.length) return false;
+		var isWord = function(ch:Int):Bool {
+			return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+		};
+		var hasNonWord = false;
+		var k = 0;
+		while (k < ident.length) {
+			if (!isWord(ident.charCodeAt(k))) {
+				hasNonWord = true;
+				break;
+			}
+			k = k + 1;
+		}
+		if (!hasNonWord) return false;
+		var idx = ident.indexOf(name);
+		while (idx >= 0) {
+			var leftOk = idx == 0 || !isWord(ident.charCodeAt(idx - 1));
+			var end = idx + name.length;
+			var rightOk = end >= ident.length || !isWord(ident.charCodeAt(end));
+			if (leftOk && rightOk) return true;
+			idx = ident.indexOf(name, idx + 1);
+		}
+		return false;
+	}
+
 	static function exprMentionsIdent(expr:TExpr<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, name:String):Bool {
 		if (expr == null) return false;
 		return switch (expr.kind) {
-			case EIdent(n): n == name;
+			case EIdent(n): identMentionsName(n, name);
 			case ELit(_) | EQualifiedIdent(_, _): false;
 			case EField(r, _): exprMentionsIdent(r, name);
 			case EIndex(r, i): exprMentionsIdent(r, name) || exprMentionsIdent(i, name);

@@ -65,6 +65,7 @@ class SwiftBackendTests {
 		testCacheLValueAndMixedFloatCoercion();
 		testSwiftAstPassesAuditFixes();
 		testSwiftNilIdentRangeSwitchTry();
+		testSwiftCompositeIdentRangeAndAuditFixes();
 
 		HostIo.printLine("SwiftBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2244,8 +2245,8 @@ class SwiftBackendTests {
 		assert(mapCode != null && contains(mapCode, "defines[key]"), "Map.get(key) lowers to Dictionary subscript");
 		assert(mapCode != null && !contains(mapCode, "defines.keys()"), "Map.keys() does not emit invalid Dictionary.Keys call");
 		var runtimeSrc = SwiftRuntime.arraySource();
-		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]) -> String { return \"{}\" }"), "SwiftRuntime formats Dictionary deterministically as {}");
-		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? \"null\" : \"{}\" }"), "SwiftRuntime formats optional Dictionary deterministically");
+		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]) -> String {\n  let parts = value.map"), "SwiftRuntime formats Dictionary entries deterministically");
+		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]?) -> String {\n  guard let v = value else { return \"null\" }\n  return boringToString(v)\n}"), "SwiftRuntime formats optional Dictionary deterministically");
 		assert(contains(runtimeSrc, "if mirror.displayStyle == .dictionary {\n    return \"{}\"\n  }"), "SwiftRuntime formats boxed Dictionary deterministically as {}");
 		var helpers = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
 		assert(contains(helpers, "public struct BoringStringBuf: Equatable, CustomStringConvertible"), "TastHelpers emits BoringStringBuf UTF-16 buffer");
@@ -2294,5 +2295,47 @@ class SwiftBackendTests {
 		assert(contains(helperCheck, "public func boringEnvGet(_ key: String) -> String?"), "Swift runtime helpers define boringEnvGet");
 		assert(contains(helperCheck, "public func boringEnvSet(_ key: String, _ value: String)"), "Swift runtime helpers define boringEnvSet");
 		assert(contains(helperCheck, "public func boringEnvRemove(_ key: String)"), "Swift runtime helpers define boringEnvRemove");
+	}
+
+	static function testSwiftCompositeIdentRangeAndAuditFixes():Void {
+		// 1. Composite raw EIdent (e.g. chars[Int(i)]) keeps range loop var name and avoids emitting `_`.
+		var intTy = CoreAst.int32Type();
+		var rangeStmt:TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> = SForRange(
+			"i",
+			CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, null),
+			CoreAst.mkExpr(ELit(TLInt("3", 32, true)), intTy, null),
+			false,
+			[SExpr(CoreAst.mkExpr(EIdent("chars[Int(i)]"), intTy, null), null)],
+			null
+		);
+		var w = new brbr.printer.SourceWriter();
+		brbr.targets.swift.ast.SwiftPrinterStmt.printStmts(w, [rangeStmt]);
+		var loopOut = w.finish();
+		assert(contains(loopOut, "for i: Int32 in boringRange("), "composite EIdent preserves loop var i: " + loopOut);
+		assert(!contains(loopOut, "for _: Int32"), "composite EIdent must not discard loop var as _: " + loopOut);
+
+		// 2. HashMap.keys() with non-Comparable key type emits Array(keys) without calling .sorted().
+		var s:IrSpan = {fileIdx: 0, start: 0, end: 1, line: 1, col: 1};
+		var keyCls = mkClass("driver.OpaqueKey", "OpaqueKey", [], []);
+		var mapTy = IrType.TClass("std.HashMap", [IrType.TClass("driver.OpaqueKey", []), IrType.TInt(32)]);
+		var mapParam = mkVar(1, "m", mapTy);
+		var mapKeysCls = mkClass("driver.OpaqueMapHelper", "OpaqueMapHelper", [], [
+			SwiftBackendTests.mkField("getKeys", TFn([{name: "m", ty: mapTy, isOptional: false}], IrType.TClass("Array", [IrType.TClass("driver.OpaqueKey", [])])), IFKMethod({
+				args: [mapParam],
+				retTy: IrType.TClass("Array", [IrType.TClass("driver.OpaqueKey", [])]),
+				body: mkExpr(EBlock([
+					mkExpr(EReturn(mkExpr(ECall(
+						mkExpr(EField(mkExpr(ELocal(mapParam), mapTy), "keys", false), TFn([], IrType.TClass("Array", [IrType.TClass("driver.OpaqueKey", [])]))),
+						[]
+					), IrType.TClass("Array", [IrType.TClass("driver.OpaqueKey", [])]))), IrType.TClass("Array", [IrType.TClass("driver.OpaqueKey", [])]))
+				]), IrType.TClass("Array", [IrType.TClass("driver.OpaqueKey", [])])),
+				span: s
+			}), true, true)
+		]);
+		var opProg = mkProgram([mkMod("driver.OpaqueKey", [IDClass(keyCls)]), mkMod("driver.OpaqueMapHelper", [IDClass(mapKeysCls)])]);
+		var opEmitted = SwiftAstPipeline.emitProgram(opProg, null, "Codec", null);
+		var opCode = findFile(opEmitted, "driver/OpaqueMapHelper.swift");
+		assert(opCode != null && contains(opCode, "Array(m.keys)"), "non-Comparable HashMap.keys() emits Array(m.keys): " + Std.string(opCode));
+		assert(opCode != null && !contains(opCode, "m.keys.sorted()"), "non-Comparable HashMap.keys() must not emit .sorted(): " + Std.string(opCode));
 	}
 }

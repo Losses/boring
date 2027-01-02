@@ -1505,11 +1505,31 @@ class SwiftLowerExpr {
 				case "clear":
 					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "removeAll"), []), outTy, span);
 				case "keys":
-					CoreAst.mkExpr(
-						ECall(TCTMethod(CoreAst.mkExpr(EField(recvExpr, "keys"), outTy, span), "sorted"), []),
-						outTy,
-						span
-					);
+					var isComparableKey = false;
+					var keyTy:Null<TType<SwiftTyExt>> = switch (recvExpr.ty) {
+						case TTyNamed(_, "Dictionary" | "Map" | "HashMap", [kt, _]) | TTyNullable(TTyNamed(_, "Dictionary" | "Map" | "HashMap", [kt, _])): kt;
+						case _: null;
+					};
+					if (keyTy != null) {
+						isComparableKey = switch (keyTy) {
+							case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64 | TSString | TSChar | TSBool): true;
+							case TTyFloat(_): true;
+							case _: false;
+						};
+					}
+					if (isComparableKey) {
+						CoreAst.mkExpr(
+							ECall(TCTMethod(CoreAst.mkExpr(EField(recvExpr, "keys"), outTy, span), "sorted"), []),
+							outTy,
+							span
+						);
+					} else {
+						CoreAst.mkExpr(
+							ECall(TCTFreeFunc("Array", null), [CoreAst.mkExpr(EField(recvExpr, "keys"), outTy, span)]),
+							outTy,
+							span
+						);
+					}
 				case "values":
 					CoreAst.mkExpr(
 						ECall(TCTFreeFunc("Array", null), [CoreAst.mkExpr(EField(recvExpr, "values"), outTy, span)]),

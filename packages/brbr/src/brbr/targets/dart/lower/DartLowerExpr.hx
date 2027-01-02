@@ -2332,8 +2332,20 @@ class DartLowerExpr {
 		}
 		if (isStringBufIrType(recvTy)) {
 			return switch (methodName) {
-				case "add" | "addSub":
+				case "add":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "write"), dArgs), dTy, span);
+				case "addSub":
+					var subExpr = if (dArgs.length >= 3) {
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[1], dArgs[2]), dArgs[1].ty, span);
+						CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "substring"), [dArgs[1], endExpr]), dArgs[0].ty, span);
+					} else if (dArgs.length == 2) {
+						CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "substring"), [dArgs[1]]), dArgs[0].ty, span);
+					} else if (dArgs.length == 1) {
+						dArgs[0];
+					} else {
+						CoreAst.mkExpr(ELit(TLString("")), TTyScalar(TSString), span);
+					};
+					CoreAst.mkExpr(ECall(TCTMethod(recv, "write"), [subExpr]), dTy, span);
 				case "addChar":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "writeCharCode"), dArgs), dTy, span);
 				case "get_length":

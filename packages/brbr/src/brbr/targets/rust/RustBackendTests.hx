@@ -86,6 +86,9 @@ class RustBackendTests {
 		testStaticArrayBorrowNoClone();
 		testPerfCloneElision();
 		testClosureBorrowPass();
+		testStringBareCloneSkipsLocalBorrow();
+		testMutParamByValCallsSkipMutRef();
+		testBorrowedStrParamsScopedInBlocks();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -5307,5 +5310,133 @@ class RustBackendTests {
 		var isOfTypeSrc = RustPrinterExpr.printExpr(RustPrintContext.create(), isOfTypeCall);
 		assert(contains(isOfTypeSrc, "std::any::Any::type_id"), "Std.is_of_type on owned struct uses Any::type_id: " + isOfTypeSrc);
 		assert(!contains(isOfTypeSrc, ".borrow().__as_any()"), "Std.is_of_type on owned struct must not emit .borrow().__as_any(): " + isOfTypeSrc);
+	}
+
+	static function testStringBareCloneSkipsLocalBorrow():Void {
+		var strTy:TType<RustTyExt> = CoreAst.stringType();
+		var holderTy:TType<RustTyExt> = TTyNamed("demo.Holder", "Holder", []);
+		var holderText = CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("holder"), holderTy, null), "text"), strTy, null);
+		var toStr = CoreAst.mkExpr(ECall(TCTMethod(holderText, "to_string"), []), strTy, null);
+		var textIdent = CoreAst.mkExpr(EIdent("text"), strTy, null);
+		var cloneText = CoreAst.mkExpr(EExt(REClone(textIdent)), strTy, null);
+		var fnDecl:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "check_str_borrow",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "holder", label: null, ty: holderTy, isOptional: false, isMutable: false, isInout: false, defaultExpr: null, span: null}],
+			retType: strTy,
+			body: [
+				SLocal("text", strTy, TMConst, toStr, null),
+				SLocal("s", strTy, TMConst, cloneText, null),
+				SReturn(CoreAst.mkExpr(EIdent("s"), strTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.StrBorrow",
+				outputPath: "src/demo/str_borrow.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(fnDecl)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var outProg = brbr.targets.rust.passes.RustBorrowRewritePass.rewriteLocalBorrows(prog, null);
+		var outSrc = RustPrinterDecl.printFile(RustPrintContext.create(), outProg.files[0]);
+		assert(!contains(outSrc, "let text: &str"), "RustBorrowRewritePass skips String -> &str borrow when bare clone exists: " + outSrc);
+	}
+
+	static function testMutParamByValCallsSkipMutRef():Void {
+		var vecTy:TType<RustTyExt> = TTyArray(CoreAst.int32Type(), false);
+		var selfTy:TType<RustTyExt> = TTyNamed("demo.Box", "Box", []);
+		var pIdent = CoreAst.mkExpr(EIdent("items"), vecTy, null);
+		var methodCall = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("b"), selfTy, null), "consume"), [pIdent]), CoreAst.voidType(), null);
+		var pathCall = CoreAst.mkExpr(EExt(REPathCall(["demo", "wrap"], [pIdent])), CoreAst.voidType(), null);
+		var pushCall = CoreAst.mkExpr(ECall(TCTMethod(pIdent, "push"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null)]), CoreAst.voidType(), null);
+		var fnMethod:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "pass_to_method",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "b", label: null, ty: selfTy, isOptional: false, isMutable: false, isInout: false, defaultExpr: null, span: null},
+				{name: "items", label: null, ty: vecTy, isOptional: false, isMutable: true, isInout: false, defaultExpr: null, span: null}
+			],
+			retType: CoreAst.voidType(),
+			body: [SExpr(pushCall, null), SExpr(methodCall, null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var fnPath:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "pass_to_path",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "items", label: null, ty: vecTy, isOptional: false, isMutable: true, isInout: false, defaultExpr: null, span: null}
+			],
+			retType: CoreAst.voidType(),
+			body: [SExpr(pushCall, null), SExpr(pathCall, null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.MutParamSafety",
+				outputPath: "src/demo/mut_param_safety.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(fnMethod), DFunc(fnPath)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var outProg = brbr.targets.rust.passes.RustBorrowRewritePass.run(prog);
+		var outSrc = RustPrinterDecl.printFile(RustPrintContext.create(), outProg.files[0]);
+		assert(!contains(outSrc, "items: &mut Vec<i32>"), "isMutParamSafeForMutRef rejects bare param passed to method/REPathCall: " + outSrc);
+	}
+
+	static function testBorrowedStrParamsScopedInBlocks():Void {
+		var strTy:TType<RustTyExt> = CoreAst.stringType();
+		var refStrTy:TType<RustTyExt> = TTyExt(RTRef(false, null, strTy));
+		var ctx = RustPrintContext.create();
+		ctx.borrowedStrParams.set("outer_ref", true);
+		var w = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(ctx, w, [
+			SLocal("inner_ref", refStrTy, TMLet, CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EIdent("src"), strTy, null))), refStrTy, null), null),
+			SLocal("outer_ref", strTy, TMLet, CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("x")), strTy, null), "to_string"), []), strTy, null), null)
+		], false);
+		assert(!ctx.borrowedStrParams.exists("inner_ref"), "borrowedStrParams must not leak inner block local");
+		assert(ctx.borrowedStrParams.exists("outer_ref"), "borrowedStrParams must restore shadowed outer param");
+
+		// Verify str_utf16_len on a borrowed &str local does not emit .to_string()
+		var lenCtx = RustPrintContext.create();
+		lenCtx.borrowedStrParams.set("id", true);
+		var lenExpr = CoreAst.mkExpr(
+			EExt(REPathCall(["crate", "boring_rt", "str_utf16_len"], [CoreAst.mkExpr(EExt(REClone(CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent("id"), refStrTy, null))), strTy, null))), strTy, null)])),
+			CoreAst.int32Type(),
+			null
+		);
+		var lenSrc = RustPrinterExpr.printExpr(lenCtx, lenExpr);
+		assert(!contains(lenSrc, ".to_string()"), "str_utf16_len must not emit .to_string() on borrowed &str: " + lenSrc);
 	}
 }

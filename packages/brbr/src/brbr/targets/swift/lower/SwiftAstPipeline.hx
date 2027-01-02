@@ -1515,12 +1515,12 @@ class SwiftAstPipeline {
 			"  }",
 			"}",
 			"",
-			"@inline(__always) public func boringResultIsOk<T, E>(_ r: Result<T, E>) -> Bool {",
+			"@inline(__always) public func boringResultIsOk<T, E>(_ r: " + swiftResultTy + "<T, E>) -> Bool {",
 			"  if case .success = r { return true }",
 			"  return false",
 			"}",
 			"",
-			"@inline(__always) public func boringResultIsErr<T, E>(_ r: Result<T, E>) -> Bool {",
+			"@inline(__always) public func boringResultIsErr<T, E>(_ r: " + swiftResultTy + "<T, E>) -> Bool {",
 			"  if case .failure = r { return true }",
 			"  return false",
 			"}",
@@ -2757,6 +2757,11 @@ class SwiftAstPipeline {
 							}
 							fi = fi + 1;
 						}
+						var hasPrinterEq = !IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.VALUE_TYPE)
+							&& cls.superClass == null
+							&& cls.typeParams.length == 0
+							&& cls.name != "BoringException"
+							&& cls.name != "Test";
 						if (allOk && stored.length > 0) {
 							var eqParts:Array<String> = [];
 							var hashLines:Array<String> = [];
@@ -2767,11 +2772,14 @@ class SwiftAstPipeline {
 								hashLines.push("    hasher.combine(" + fn + ")");
 								si = si + 1;
 							}
-							out.push(
-								"extension " + cls.name + ": Hashable {\n"
-								+ "  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
+							var eqBlock = hasPrinterEq ? "" : (
+								"  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
 								+ "    return " + eqParts.join(" && ") + "\n"
 								+ "  }\n"
+							);
+							out.push(
+								"extension " + cls.name + ": Hashable {\n"
+								+ eqBlock
 								+ "  public func hash(into hasher: inout Hasher) {\n"
 								+ hashLines.join("\n") + "\n"
 								+ "  }\n"
@@ -2794,11 +2802,14 @@ class SwiftAstPipeline {
 							var eqExpr = (isDataCls && cls.superClass == null && cls.typeParams.length == 0 && hasToStringMethod)
 								? "lhs.toString() == rhs.toString()"
 								: "lhs === rhs";
-							out.push(
-								"extension " + cls.name + ": Hashable {\n"
-								+ "  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
+							var eqBlock = hasPrinterEq ? "" : (
+								"  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
 								+ "    return " + eqExpr + "\n"
 								+ "  }\n"
+							);
+							out.push(
+								"extension " + cls.name + ": Hashable {\n"
+								+ eqBlock
 								+ "  public func hash(into hasher: inout Hasher) {\n"
 								+ "    hasher.combine(" + hashExpr + ")\n"
 								+ "  }\n"
@@ -3841,8 +3852,8 @@ class SwiftAstPipeline {
 			lines.push("public func boringToString(_ value: String?) -> String { return value ?? \"null\" }");
 			lines.push("public func boringToString(_ value: Bool) -> String { return value ? \"true\" : \"false\" }");
 			lines.push("public func boringToString<T>(_ value: [T]) -> String { return \"[\" + value.map { boringToString($0) }.joined(separator: \", \") + \"]\" }");
-			lines.push("public func boringToString<K, V>(_ value: [K: V]) -> String { return \"{}\" }");
-			lines.push("public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? \"null\" : \"{}\" }");
+			lines.push("public func boringToString<K, V>(_ value: [K: V]) -> String { let parts = value.map { (k, v) in (boringToString(k), boringToString(v)) }.sorted { $0.0 < $1.0 }.map { \"\\($0.0)=\\($0.1)\" }; return \"{\" + parts.joined(separator: \", \") + \"}\" }");
+			lines.push("public func boringToString<K, V>(_ value: [K: V]?) -> String { guard let v = value else { return \"null\" }; return boringToString(v) }");
 			lines.push("public func boringToString<T>(_ value: T?) -> String { guard let v = value else { return \"null\" }; return boringToString(v) }");
 			lines.push("public func boringToString<T>(_ value: T) -> String { if let d = value as? Double { return boringFormatFloat(d) }; if let f = value as? Float { return boringFormatFloat(Double(f)) }; if let b = value as? Bool { return b ? \"true\" : \"false\" }; if let s = value as? String { return s }; return String(describing: value) }");
 			lines.push("public extension String { func toLowerCase() -> String { return self.lowercased() }; func toLowerAscii() -> String { return self.lowercased() } }");

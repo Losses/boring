@@ -562,10 +562,12 @@ class RustPrinterStmt {
 		var savedMutOptAliases:Array<{ name:String, prev:Null<String> }> = [];
 		var savedOptLocals:Array<{ name:String, hadPrev:Bool, prevVal:Bool }> = [];
 		var savedMutOptLocals:Array<{ name:String, hadPrev:Bool, prevVal:Bool }> = [];
+		var prevBorrowedStrParams = ctx.borrowedStrParams.copy();
 		var prevInFunctionBody = ctx.inFunctionBody;
 		ctx.inFunctionBody = true;
 		var restoreScope = function():Void {
 			ctx.inFunctionBody = prevInFunctionBody;
+			ctx.borrowedStrParams = prevBorrowedStrParams;
 			var mli = savedMutOptLocals.length - 1;
 			while (mli >= 0) {
 				var mle = savedMutOptLocals[mli];

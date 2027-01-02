@@ -116,6 +116,7 @@ class KotlinBackendTests {
 		testCrossModuleInternalTypeAliasDowngrade();
 		testNullableArraySliceAndNegIntMinLowering();
 		testKotlinEnumParamAuditFixes();
+		testKotlinMutableLocalNamesRestored();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3625,5 +3626,17 @@ class KotlinBackendTests {
 				"rewriteEnumParamCtorInExpr rewrites EEnumParameter inside " + sample.label
 			);
 		}
+	}
+
+	static function testKotlinMutableLocalNamesRestored():Void {
+		var saved = brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.exists("tmpM") ? brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.get("tmpM") : false;
+		brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.remove("tmpM");
+		var intTy = CoreAst.int32Type();
+		var w = new brbr.printer.SourceWriter();
+		brbr.targets.kotlin.ast.KotlinPrinterStmt.printStmts(w, [
+			SLocal("tmpM", intTy, TMVar, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), intTy, null), null)
+		]);
+		assert(!brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.exists("tmpM"), "printStmts restores mutableLocalNames after block exits");
+		if (saved) brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.set("tmpM", true);
 	}
 }

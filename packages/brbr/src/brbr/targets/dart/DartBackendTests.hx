@@ -68,6 +68,7 @@ class DartBackendTests {
 		testCollidingUnitEnumAndExtensionReceiverPrefixes();
 		testDartRuntimeAndScopingRegressionFixes();
 		testDartAuditRegressionFixes();
+		testDartAddSubAndSwitchScopeFixes();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2576,6 +2577,88 @@ class DartBackendTests {
 				contains(emitted, "boring_runtime.dart") || contains(emitted, "runtime.dart"),
 				"unqualified Int64 still imports runtime even when 'fixnum.Int64' string appears, got:\n" + emitted
 			);
+		}
+	}
+
+	static function testDartAddSubAndSwitchScopeFixes():Void {
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var strTy = IrType.TString;
+		var bufTy = IrType.TClass("std.StringBuf", []);
+		var bufVar = mkVar(10, "buf", bufTy);
+		var sVar = mkVar(11, "s", strTy);
+		var posVar = mkVar(12, "pos", intTy);
+		var lenVar = mkVar(13, "len", intTy);
+
+		var mkAddSub = function(args:Array<IrExpr>):IrExpr {
+			return mkExpr(ECall(
+				mkExpr(EField(mkExpr(ELocal(bufVar), bufTy, 1), "addSub", false), TFn([], IrType.TVoid), 1),
+				args
+			), IrType.TVoid, 1);
+		};
+		var cls:IrClassDecl = {
+			typeId: 202,
+			name: "AddSubProbe",
+			fullName: "app.AddSubProbe",
+			pack: ["app"],
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			meta: [],
+			metaFlags: 0,
+			capFlags: 0,
+			reprRole: RRPlainClass,
+			ctor: null,
+			fields: [],
+			statics: [{
+				name: "run",
+				meta: [],
+				isPublic: true,
+				isStatic: true,
+				isFinal: false,
+				isInline: false,
+				isOverride: false,
+				isExtern: false,
+				ty: TFn([
+					{name: "s", ty: strTy, isOptional: false},
+					{name: "pos", ty: intTy, isOptional: false},
+					{name: "len", ty: intTy, isOptional: false}
+				], strTy),
+				kind: IFKMethod({
+					args: [sVar, posVar, lenVar],
+					retTy: strTy,
+					body: mkExpr(EBlock([
+						mkExpr(EVar(bufVar, mkExpr(ENew("std.StringBuf", [], []), bufTy, 1)), IrType.TVoid, 1),
+						mkAddSub([mkExpr(ELocal(sVar), strTy, 1), mkExpr(ELocal(posVar), intTy, 1), mkExpr(ELocal(lenVar), intTy, 1)]),
+						mkAddSub([mkExpr(ELocal(sVar), strTy, 1), mkExpr(ELocal(posVar), intTy, 1)]),
+						mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(bufVar), bufTy, 1), "toString", false), TFn([], strTy), 1), []), strTy, 1)), strTy, 1)
+					]), strTy, 1),
+					span: sp
+				}),
+				init: null,
+				declOrder: 1,
+				span: sp
+			}],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "app.AddSubProbe",
+			filePath: "src/app/AddSubProbe.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/app/add_sub_probe.dart");
+		assert(emitted != null, "emits lib/app/add_sub_probe.dart");
+		if (emitted != null) {
+			assert(contains(emitted, ".write(") && contains(emitted, ".substring("), "StringBuf.addSub lowers to write(s.substring(...)): " + emitted);
+			assert(!contains(emitted, ".write(s, pos"), "StringBuf.addSub must not pass multiple args to write(): " + emitted);
 		}
 	}
 }

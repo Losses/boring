@@ -1566,8 +1566,16 @@ public func boringToString<T>(_ value: [T]) -> String {
   out.append("]")
   return out
 }
-public func boringToString<K, V>(_ value: [K: V]) -> String { return "{}" }
-public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? "null" : "{}" }
+public func boringToString<K, V>(_ value: [K: V]) -> String {
+  let parts = value.map { (k, v) in (boringToString(k), boringToString(v)) }
+    .sorted { $0.0 < $1.0 }
+    .map { "\\($0.0)=\\($0.1)" }
+  return "{" + parts.joined(separator: ", ") + "}"
+}
+public func boringToString<K, V>(_ value: [K: V]?) -> String {
+  guard let v = value else { return "null" }
+  return boringToString(v)
+}
 public func boringToString<T>(_ value: T?) -> String {
   guard let v = value else { return "null" }
   return boringToString(v)
