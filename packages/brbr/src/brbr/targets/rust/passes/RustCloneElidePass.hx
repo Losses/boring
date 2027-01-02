@@ -453,9 +453,14 @@ class RustCloneElidePass {
 			case SSwitch(subject, arms, defaultArm, span):
 				var branchLive = new Array<String>();
 				var newArms = new Array<TSwitchArm<RustStmtExt, RustExprExt, RustTyExt>>();
+				var ownedSubject = isOwnedMatchSubject(subject, ownedScope);
 				for (arm in arms) {
-					var armOwned = addPatternBindings(ownedScope, arm.pattern);
-					var armRetOwned = addPatternBindings(effectiveRetOwned, arm.pattern);
+					var armOwned = ownedSubject
+						? addPatternBindings(ownedScope, arm.pattern)
+						: removePatternBindings(ownedScope, arm.pattern);
+					var armRetOwned = ownedSubject
+						? addPatternBindings(effectiveRetOwned, arm.pattern)
+						: removePatternBindings(effectiveRetOwned, arm.pattern);
 					var bodyRes = transformStmts(arm.body, liveAfter, armOwned, armRetOwned);
 					var curLive = bodyRes.live;
 					var newGuard = arm.guard;
@@ -526,8 +531,8 @@ class RustCloneElidePass {
 				var initRes = transformExpr(init, setUnion(liveWithoutBinds, elseRes.live), ownedScope);
 				{stmt: SExt(RSLetElse(pattern, initRes.expr, elseRes.stmts)), live: initRes.live};
 			case RSMatchArmBlock(pattern, guard, body):
-				var armOwned = addPatternBindings(ownedScope, pattern);
-				var armRetOwned = addPatternBindings(effectiveRetOwned, pattern);
+				var armOwned = removePatternBindings(ownedScope, pattern);
+				var armRetOwned = removePatternBindings(effectiveRetOwned, pattern);
 				var bodyRes = transformStmts(body, liveAfter, armOwned, armRetOwned);
 				var curLive = bodyRes.live;
 				var newGuard = guard;
@@ -756,8 +761,11 @@ class RustCloneElidePass {
 			case REMatchArm(subject, arms):
 				var branchLive = new Array<String>();
 				var newArms = new Array<{pat:TPattern<RustStmtExt, RustExprExt, RustTyExt>, guard:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>, value:TExpr<RustStmtExt, RustExprExt, RustTyExt>}>();
+				var ownedSubject = isOwnedMatchSubject(subject, ownedScope);
 				for (arm in arms) {
-					var armOwned = addPatternBindings(ownedScope, arm.pat);
+					var armOwned = ownedSubject
+						? addPatternBindings(ownedScope, arm.pat)
+						: removePatternBindings(ownedScope, arm.pat);
 					var vRes = transformExpr(arm.value, liveAfter, armOwned);
 					var curLive = vRes.live;
 					var newGuard = arm.guard;
@@ -823,11 +831,14 @@ class RustCloneElidePass {
 			case REStructEnumMatch(subject, arms):
 				var branchLive = new Array<String>();
 				var newArms = new Array<RustStructEnumArm>();
+				var ownedSubject = isOwnedMatchSubject(subject, ownedScope);
 				for (arm in arms) {
 					var armOwned = setCopy(ownedScope);
 					for (f in arm.fields) {
 						if (f.bind != "_") {
-							armOwned = setAdd(armOwned, f.bind);
+							armOwned = ownedSubject
+								? setAdd(armOwned, f.bind)
+								: setRemove(armOwned, f.bind);
 						}
 					}
 					var vRes = transformExpr(arm.value, liveAfter, armOwned);
@@ -1115,6 +1126,39 @@ class RustCloneElidePass {
 					case REStaticMutexSet(_, value): collectExprReads(value);
 					case REBlockUnit(stmts): collectStmtsReads(stmts);
 				};
+		};
+	}
+
+	static function isRefTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) {
+			return false;
+		}
+		return switch (ty) {
+			case TTyExt(RTRef(_, _, _)): true;
+			case _: false;
+		};
+	}
+
+	static function isOwnedMatchSubject(
+		subject:TExpr<RustStmtExt, RustExprExt, RustTyExt>,
+		ownedScope:Array<String>
+	):Bool {
+		if (isRefTy(subject.ty)) {
+			return false;
+		}
+		return switch (subject.kind) {
+			case EExt(RERef(_, _)) | EExt(REBorrowCall(_, _)) | EExt(REDeref(_)) | EField(_, _) | EIndex(_, _):
+				false;
+			case EIdent(name):
+				setContains(ownedScope, name);
+			case EExt(REClone(_)) | EExt(REBoxNew(_)) | EExt(RERcRefCellNew(_)) | EExt(REStructLit(_, _, _)) | ERecordLit(_, _) | ETupleLit(_) | EArrayLit(_) | ELit(_):
+				true;
+			case ECall(TCTMethod(_, m), _) if (m == "as_ref" || m == "as_mut" || m == "borrow" || m == "borrow_mut" || m == "deref" || m == "deref_mut"):
+				false;
+			case ECall(TCTMethod(_, m), _) if (m == "clone" || m == "to_owned" || m == "to_string"):
+				true;
+			case _:
+				subject.ty != null && !isRefTy(subject.ty);
 		};
 	}
 

@@ -5061,5 +5061,197 @@ class RustBackendTests {
 		);
 		assert(contains(omNewStr, "BoringOrderedMap::new()"), "Map constructor lowers to BoringOrderedMap::new(): " + omNewStr);
 
+		// Regression 14: RustCloneElidePass keeps .clone() on pattern binding of borrowed scrutinee
+		var optStrTy = TTyNullable(strTy);
+		var refOptStrTy = TTyExt(RTRef(false, null, optStrTy));
+		var borrowedMatchFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "borrowed_match_clone",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "opt", label: null, ty: refOptStrTy, isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: strTy,
+			body: [
+				SReturn(CoreAst.mkExpr(EExt(REMatchArm(
+					CoreAst.mkExpr(EIdent("opt"), refOptStrTy, null),
+					[
+						{
+							pat: PEnum("", "Some", [PBind("v", false)]),
+							guard: null,
+							value: CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(EIdent("v"), strTy, null), "clone"), []), strTy, null)
+						},
+						{
+							pat: PEnum("", "None", []),
+							guard: null,
+							value: CoreAst.mkExpr(ELit(TLString("")), strTy, null)
+						}
+					]
+				)), strTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var bmProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.BorrowedMatch",
+				outputPath: "src/demo/borrowed_match.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(borrowedMatchFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var bmOutProg = brbr.targets.rust.passes.RustCloneElidePass.run(bmProg);
+		var bmOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), bmOutProg.files[0]);
+		assert(contains(bmOutSrc, "v.clone()"), "CloneElide keeps .clone() on borrowed match binding: " + bmOutSrc);
+
+		// Regression 15: RustLowerLitAndOp postfix ++ on Null<Int> binds Option<i32> and matches __prev
+		var irNullInt = TNull(TInt(32));
+		var irIdentN = mkExpr(ELocal(mkVar(999, "n", irNullInt, true)), irNullInt, 1);
+		var nullIncExpr = brbr.targets.rust.lower.RustLowerLitAndOp.lowerUnOp(
+			UOIncrement,
+			true,
+			irIdentN,
+			irNullInt,
+			null,
+			function(_) return CoreAst.mkExpr(EIdent("n"), TTyNullable(intTy), null),
+			function(_) return TTyNullable(intTy)
+		);
+		var nullIncSrc = RustPrinterExpr.printRootExpr(RustPrintContext.create(), nullIncExpr);
+		assert(contains(nullIncSrc, "let __prev: Option<i32> = n;"), "Null<Int> postfix ++ binds Option<i32>: " + nullIncSrc);
+		assert(contains(nullIncSrc, "match __prev"), "Null<Int> postfix ++ matches __prev: " + nullIncSrc);
+
+		// Regression 16: RustRcStrPass coerces &rc_field when passed to a &String callee
+		var takeRefStringFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "take_ref_string",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "s", label: null, ty: TTyExt(RTRef(false, null, strTy)), isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: boolTy,
+			body: [SReturn(CoreAst.mkExpr(ELit(TLBool(true)), boolTy, null), null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var callRefStringFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "call_ref_string",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "cell", label: null, ty: TTyNamed("demo.RcCell", "RcCell", []), isMutable: false, isOptional: false, isInout: false, span: null, defaultExpr: null}],
+			retType: boolTy,
+			body: [
+				SReturn(CoreAst.mkExpr(ECall(
+					TCTFreeFunc("take_ref_string", null),
+					[CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("cell"), TTyNamed("demo.RcCell", "RcCell", []), null), "label"), strTy, null))), TTyExt(RTRef(false, null, strTy)), null)]
+				), boolTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rcRefProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RcStrRef",
+				outputPath: "src/demo/rc_str_ref.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DExt(RDImmutableRcStruct(rcCellDecl, ["Clone", "Debug"], false)),
+					DFunc(takeRefStringFn),
+					DFunc(callRefStringFn),
+					DExt(RDConstDecl("FLAG", boolTy, CoreAst.mkExpr(ELit(TLBool(true)), boolTy, null), TVPublic))
+				]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rcRefOutProg = brbr.targets.rust.passes.RustRcStrPass.run(rcRefProg);
+		var rcRefOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rcRefOutProg.files[0]);
+		assert(contains(rcRefOutSrc, "&cell.label.to_string()"), "RcStrPass coerces &rc_field for &String callee: " + rcRefOutSrc);
+
+		// Regression 17: RustInlineRefCellPass disqualifies fields escaping through SThrow
+		var cellFieldTy = TTyExt(RTRcRefCell(intTy));
+		var escStruct:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.EscBox",
+			name: "EscBox",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: false,
+			isFinal: false,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [],
+				retType: TTyNamed("demo.EscBox", "EscBox", []),
+				body: [
+					SReturn(CoreAst.mkExpr(EExt(REStructLit("EscBoxData", [
+						{name: "count", value: CoreAst.mkExpr(EExt(RERcRefCellNew(CoreAst.mkExpr(ELit(TLInt("0", 32, true)), intTy, null))), cellFieldTy, null)}
+					], null)), TTyNamed("demo.EscBoxData", "EscBoxData", []), null), null)
+				],
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			},
+			fields: [{name: "count", ty: cellFieldTy, visibility: TVPrivate, mutability: TMLet, isStatic: false, init: null, span: null}],
+			methods: [{
+				name: "boom",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [],
+				retType: voidTy,
+				body: [
+					SThrow(CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("self"), TTyNamed("demo.EscBox", "EscBox", []), null), "count"), cellFieldTy, null), null)
+				],
+				isStatic: false,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			}],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var escProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.EscBox",
+				outputPath: "src/demo/esc_box.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DClass(escStruct)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var escOutProg = brbr.targets.rust.passes.RustInlineRefCellPass.run(escProg);
+		var escOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), escOutProg.files[0]);
+		assert(contains(escOutSrc, "Rc<RefCell<i32>>") || contains(escOutSrc, "std::rc::Rc<std::cell::RefCell<i32>>"), "InlineRefCellPass disqualifies SThrow-escaping field: " + escOutSrc);
+
 	}
 }

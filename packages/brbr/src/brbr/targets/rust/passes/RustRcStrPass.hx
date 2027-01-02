@@ -34,6 +34,8 @@ class RustRcStrPass {
 	var activeStructs:Map<String, TStructDecl<RustStmtExt, RustExprExt, RustTyExt>> = new Map();
 	var structUseArc:Map<String, Bool> = new Map();
 	var ctorParamByStruct:Map<String, Map<Int, RcStrFieldInfo>> = new Map();
+	var refStringParamsByMethod:Map<String, Map<Int, Bool>> = new Map();
+	var refStringParamsByFreeFunc:Map<String, Map<Int, Bool>> = new Map();
 	var curStruct:String = "";
 	var curCtorParams:Map<String, RcStrFieldInfo> = new Map();
 
@@ -317,32 +319,92 @@ class RustRcStrPass {
 				var prev = curStruct;
 				curStruct = sdecl.name;
 				if (sdecl.ctor != null) scanFuncDisqual(sdecl.ctor, true, disqualified);
-				for (m in sdecl.methods) scanFuncDisqual(m, false, disqualified);
-				for (m in sdecl.staticMethods) scanFuncDisqual(m, false, disqualified);
+				for (m in sdecl.methods) {
+					recordFuncRefStringParams(m, true);
+					scanFuncDisqual(m, false, disqualified);
+				}
+				for (m in sdecl.staticMethods) {
+					recordFuncRefStringParams(m, true);
+					scanFuncDisqual(m, false, disqualified);
+				}
 				curStruct = prev;
 			case DClass(sdecl):
 				var prev = curStruct;
 				curStruct = sdecl.name;
 				if (sdecl.ctor != null) scanFuncDisqual(sdecl.ctor, true, disqualified);
-				for (m in sdecl.methods) scanFuncDisqual(m, false, disqualified);
-				for (m in sdecl.staticMethods) scanFuncDisqual(m, false, disqualified);
+				for (m in sdecl.methods) {
+					recordFuncRefStringParams(m, true);
+					scanFuncDisqual(m, false, disqualified);
+				}
+				for (m in sdecl.staticMethods) {
+					recordFuncRefStringParams(m, true);
+					scanFuncDisqual(m, false, disqualified);
+				}
 				curStruct = prev;
 			case DExt(RDImplBlock(tn, _, methods, _)):
 				var prev = curStruct;
 				curStruct = shortTypeName(tn);
-				for (m in methods) scanFuncDisqual(m, m.name == "new", disqualified);
+				for (m in methods) {
+					recordFuncRefStringParams(m, true);
+					scanFuncDisqual(m, m.name == "new", disqualified);
+				}
 				curStruct = prev;
 			case DExt(RDTraitImpl(_, tn, _, methods)):
 				var prev = curStruct;
 				curStruct = shortTypeName(tn);
-				for (m in methods) scanFuncDisqual(m, false, disqualified);
+				for (m in methods) {
+					recordFuncRefStringParams(m, true);
+					scanFuncDisqual(m, false, disqualified);
+				}
 				curStruct = prev;
 			case DFunc(fn):
+				recordFuncRefStringParams(fn, false);
 				scanFuncDisqual(fn, false, disqualified);
+			case DTestSuite(_, helpers, staticHelpers, cases, _):
+				for (h in helpers) {
+					recordFuncRefStringParams(h, false);
+					scanFuncDisqual(h, false, disqualified);
+				}
+				for (h in staticHelpers) {
+					recordFuncRefStringParams(h, false);
+					scanFuncDisqual(h, false, disqualified);
+				}
+				for (tc in cases) {
+					scanStmtsDisqual(tc.body, disqualified);
+				}
+			case DExt(RDConstDecl(_, _, value, _)):
+				scanExprDisqual(value, disqualified);
+			case DExt(RDStaticLazyLock(_, _, init, _, _)):
+				scanExprDisqual(init, disqualified);
 			case DExt(RDAttr(_, inner)):
 				scanDeclDisqual(inner, disqualified);
 			case _:
 		}
+	}
+
+	function recordFuncRefStringParams(fn:TFunc<RustStmtExt, RustExprExt, RustTyExt>, isMethod:Bool):Void {
+		if (fn == null || fn.params == null) return;
+		var targetMap = isMethod ? refStringParamsByMethod : refStringParamsByFreeFunc;
+		var key = fn.name;
+		for (i in 0...fn.params.length) {
+			var p = fn.params[i];
+			if (isRefPlainStringTy(p.ty)) {
+				var pm = targetMap.get(key);
+				if (pm == null) {
+					pm = new Map();
+					targetMap.set(key, pm);
+				}
+				pm.set(i, true);
+			}
+		}
+	}
+
+	static function isRefPlainStringTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyExt(RTRef(false, _, inner)): isPlainStringTy(inner);
+			case _: false;
+		};
 	}
 
 	function scanFuncDisqual(
@@ -689,6 +751,22 @@ class RustRcStrPass {
 				res;
 			case DFunc(fn):
 				DFunc(rewriteFunc(fn));
+			case DTestSuite(name, helpers, staticHelpers, cases, span):
+				DTestSuite(
+					name,
+					[for (h in helpers) rewriteFunc(h)],
+					[for (h in staticHelpers) rewriteFunc(h)],
+					[for (tc in cases) {
+						name: tc.name,
+						suiteName: tc.suiteName,
+						returnsResult: tc.returnsResult,
+						body: [for (s in tc.body) rewriteStmt(s)],
+						span: tc.span
+					}],
+					span
+				);
+			case DExt(RDConstDecl(name, ty, value, visibility)):
+				DExt(RDConstDecl(name, ty, rewriteExpr(value, true), visibility));
 			case DExt(RDStaticLazyLock(name, ty, init, mode, harnessTestThreads)):
 				DExt(RDStaticLazyLock(name, ty, rewriteExpr(init, true), mode, harnessTestThreads));
 			case DExt(RDAttr(attr, inner)):
@@ -1072,13 +1150,25 @@ class RustRcStrPass {
 							true;
 						case _: false;
 					};
-					var coerceRefArgs = (mNameForRef == "put" || mNameForRef == "insert" || mNameForRef == "set");
-					ECall(nt, [for (a in args) switch (a.kind) {
-						case EExt(RERef(false, inner)) if (coerceRefArgs && fieldRcInfo(inner) != null):
-							{kind: EExt(RERef(false, toOwnedStringExpr(rewriteExpr(inner, false)))), ty: a.ty, span: a.span};
-						case _:
-							rewriteExpr(a, !isBorrowStrHelper);
-					}]);
+					var coerceAllRefArgs = (mNameForRef == "put" || mNameForRef == "insert" || mNameForRef == "set");
+					var refStringParamMap:Null<Map<Int, Bool>> = switch (target) {
+						case TCTMethod(_, nm): refStringParamsByMethod.get(nm);
+						case TCTStaticMethod(_, nm): refStringParamsByMethod.get(nm);
+						case TCTFreeFunc(fnName, _): refStringParamsByFreeFunc.get(shortTypeName(fnName));
+						case _: null;
+					};
+					var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					for (i in 0...args.length) {
+						var a = args[i];
+						var needCoerce = coerceAllRefArgs || (refStringParamMap != null && refStringParamMap.exists(i));
+						switch (a.kind) {
+							case EExt(RERef(false, inner)) if (needCoerce && fieldRcInfo(inner) != null):
+								newArgs.push({kind: EExt(RERef(false, toOwnedStringExpr(rewriteExpr(inner, false)))), ty: a.ty, span: a.span});
+							case _:
+								newArgs.push(rewriteExpr(a, !isBorrowStrHelper));
+						}
+					}
+					ECall(nt, newArgs);
 				}
 			case EExt(REPathCall(segs, args)):
 				var ctorCls:Null<String> = null;
@@ -1101,7 +1191,21 @@ class RustRcStrPass {
 				} else {
 					var lastSeg = segs.length > 0 ? segs[segs.length - 1] : "";
 					var isBorrowStrHelper = StringTools.startsWith(lastSeg, "str_") && segs.indexOf("boring_rt") >= 0;
-					EExt(REPathCall(segs, [for (a in args) rewriteExpr(a, !isBorrowStrHelper)]));
+					var refStringParamMap:Null<Map<Int, Bool>> = segs.length >= 2
+						? refStringParamsByMethod.get(lastSeg)
+						: refStringParamsByFreeFunc.get(lastSeg);
+					var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+					for (i in 0...args.length) {
+						var a = args[i];
+						var needCoerce = refStringParamMap != null && refStringParamMap.exists(i);
+						switch (a.kind) {
+							case EExt(RERef(false, inner)) if (needCoerce && fieldRcInfo(inner) != null):
+								newArgs.push({kind: EExt(RERef(false, toOwnedStringExpr(rewriteExpr(inner, false)))), ty: a.ty, span: a.span});
+							case _:
+								newArgs.push(rewriteExpr(a, !isBorrowStrHelper));
+						}
+					}
+					EExt(REPathCall(segs, newArgs));
 				}
 			case EBinary(op, l, r):
 				var isCmp = (op == TBEq || op == TBNotEq || op == TBLt || op == TBLtEq || op == TBGt || op == TBGtEq);

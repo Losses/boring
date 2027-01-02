@@ -159,7 +159,8 @@ class RustArcPassthroughPass {
 
 	function inspectCtorFunc(structName:String, ctor:TFunc<RustStmtExt, RustExprExt, RustTyExt>):Void {
 		if (ctor.body == null) return;
-		var isPub = ctor.visibility == TVPublic;
+		if (ctor.visibility == TVPublic) return;
+		var isPub = false;
 		var matched:Array<ArcParamInfo> = ctorParams.exists(structName) ? ctorParams.get(structName) : [];
 		if (matched == null) matched = [];
 		var byIdx = ctorParamByIdx.exists(structName) ? ctorParamByIdx.get(structName) : new Map<Int, ArcParamInfo>();

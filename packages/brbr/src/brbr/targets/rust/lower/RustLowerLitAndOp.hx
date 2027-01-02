@@ -138,18 +138,22 @@ class RustLowerLitAndOp {
 					var derefTarget = CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EIdent(refName), refTy, span))), lowered.ty != null ? lowered.ty : rTy, span);
 					if (isPostfix) {
 						var tmpName = "__prev";
-						var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), numTy, span);
+						var tmpTy = isNullableNum ? lowered.ty : numTy;
+						var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), tmpTy, span);
 						var assignStmt = if (isNullableNum) {
-							var nextVal = CoreAst.mkExpr(EBinary(binOp, tmpIdent, one), numTy, span);
-							SAssign(derefTarget, null, CoreAst.mkExpr(EExt(REPathCall(["Some"], [nextVal])), lowered.ty, span), span);
+							var curSome = CoreAst.mkExpr(EExt(REMatchArm(tmpIdent, [
+								{pat: PEnum("", "Some", [PBind("__v", false)]), guard: null, value: CoreAst.mkExpr(EBinary(binOp, CoreAst.mkExpr(EIdent("__v"), numTy, span), one), numTy, span)},
+								{pat: PEnum("", "None", []), guard: null, value: CoreAst.mkExpr(ECall(TCTFreeFunc("unreachable!", null), []), numTy, span)}
+							])), numTy, span);
+							SAssign(derefTarget, null, CoreAst.mkExpr(EExt(REPathCall(["Some"], [curSome])), lowered.ty, span), span);
 						} else {
 							SAssign(derefTarget, binOp, one, span);
 						};
 						CoreAst.mkExpr(EBlockExpr([
 							refStmt,
-							SLocal(tmpName, isNullableNum ? lowered.ty : numTy, TMLet, derefTarget, span),
+							SLocal(tmpName, tmpTy, TMLet, derefTarget, span),
 							assignStmt
-						], tmpIdent), isNullableNum ? lowered.ty : numTy, span);
+						], tmpIdent), tmpTy, span);
 					} else if (isNullableNum) {
 						var curSome = CoreAst.mkExpr(EExt(REMatchArm(derefTarget, [
 							{pat: PEnum("", "Some", [PBind("__v", false)]), guard: null, value: CoreAst.mkExpr(EBinary(binOp, CoreAst.mkExpr(EIdent("__v"), numTy, span), one), numTy, span)},
@@ -167,17 +171,21 @@ class RustLowerLitAndOp {
 					}
 				} else if (isPostfix) {
 					var tmpName = "__prev";
-					var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), isNullableNum ? numTy : rTy, span);
+					var tmpTy = isNullableNum ? lowered.ty : rTy;
+					var tmpIdent = CoreAst.mkExpr(EIdent(tmpName), tmpTy, span);
 					var assignStmt = if (isNullableNum) {
-						var nextVal = CoreAst.mkExpr(EBinary(binOp, tmpIdent, one), numTy, span);
-						SAssign(lowered, null, CoreAst.mkExpr(EExt(REPathCall(["Some"], [nextVal])), lowered.ty, span), span);
+						var curSome = CoreAst.mkExpr(EExt(REMatchArm(tmpIdent, [
+							{pat: PEnum("", "Some", [PBind("__v", false)]), guard: null, value: CoreAst.mkExpr(EBinary(binOp, CoreAst.mkExpr(EIdent("__v"), numTy, span), one), numTy, span)},
+							{pat: PEnum("", "None", []), guard: null, value: CoreAst.mkExpr(ECall(TCTFreeFunc("unreachable!", null), []), numTy, span)}
+						])), numTy, span);
+						SAssign(lowered, null, CoreAst.mkExpr(EExt(REPathCall(["Some"], [curSome])), lowered.ty, span), span);
 					} else {
 						SAssign(lowered, binOp, one, span);
 					};
 					CoreAst.mkExpr(EBlockExpr([
-						SLocal(tmpName, isNullableNum ? numTy : rTy, TMLet, lowered, span),
+						SLocal(tmpName, tmpTy, TMLet, lowered, span),
 						assignStmt
-					], tmpIdent), isNullableNum ? numTy : rTy, span);
+					], tmpIdent), tmpTy, span);
 				} else if (isNullableNum) {
 					var curSome = CoreAst.mkExpr(EExt(REMatchArm(lowered, [
 						{pat: PEnum("", "Some", [PBind("__v", false)]), guard: null, value: CoreAst.mkExpr(EBinary(binOp, CoreAst.mkExpr(EIdent("__v"), numTy, span), one), numTy, span)},

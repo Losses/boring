@@ -218,7 +218,9 @@ class RustInlineRefCellPass {
 				for (c in cs) scanStmts(c.body, curStruct);
 			case SExt(RSRecFn(_, _, _, b)):
 				scanStmts(b, curStruct);
-			case SBreak(_) | SContinue(_) | SThrow(_, _) | SComment(_) | SExt(_):
+			case SThrow(e, _):
+				scanExpr(e, curStruct, false);
+			case SBreak(_) | SContinue(_) | SComment(_) | SExt(_):
 		}
 	}
 
