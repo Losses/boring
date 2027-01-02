@@ -4750,5 +4750,72 @@ class RustBackendTests {
 		assert(!contains(selfCtorOutSrc, "&'static str"), "StaticStr skips promotion when only Self { ... } inside own ctor exists: " + selfCtorOutSrc);
 		assert(contains(selfCtorOutSrc, "pub tag: String"), "StaticStr keeps String field when struct has no external ctor calls: " + selfCtorOutSrc);
 
+		// Regression 7: RustRcStrPass keeps public ctor ABI compatible with String via impl Into<std::rc::Rc<str>>
+		var rcCellDecl:TStructDecl<RustStmtExt, RustExprExt, RustTyExt> = {
+			fullName: "demo.RcCell",
+			name: "RcCell",
+			visibility: TVPublic,
+			isValueType: false,
+			isDataClass: true,
+			isFinal: true,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			fields: [
+				{name: "value", ty: rvIntTy, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null},
+				{name: "label", ty: strTy, visibility: TVPublic, mutability: TMLet, isStatic: false, init: null, span: null}
+			],
+			ctor: {
+				name: "new",
+				visibility: TVPublic,
+				typeParams: [],
+				params: [
+					{name: "value", label: null, ty: rvIntTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null},
+					{name: "label", label: null, ty: strTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}
+				],
+				retType: TTyNamed("Self", "Self", []),
+				body: [
+					SReturn(CoreAst.mkExpr(EExt(REPathCall(["Self"], [
+						CoreAst.mkExpr(EExt(REPathCall(["std::rc::Rc::new"], [
+							CoreAst.mkExpr(EExt(REStructLit("RcCellData", [
+								{name: "value", value: CoreAst.mkExpr(EIdent("value"), rvIntTy, null)},
+								{name: "label", value: CoreAst.mkExpr(EIdent("label"), strTy, null)}
+							], null)), TTyNamed("RcCellData", "RcCellData", []), null)
+						])), TTyNamed("RcCellData", "RcCellData", []), null)
+					])), TTyNamed("Self", "Self", []), null), null)
+				],
+				isStatic: true,
+				isAsync: false,
+				isOverride: false,
+				span: null
+			},
+			methods: [],
+			statics: [],
+			staticMethods: [],
+			span: null
+		};
+		var rcStrProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RcStrCtorAbi",
+				outputPath: "src/demo/rc_str_ctor_abi.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DExt(RDImmutableRcStruct(rcCellDecl, ["Clone", "Debug"], false))]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rcStrOutProg = brbr.targets.rust.passes.RustRcStrPass.run(rcStrProg);
+		var rcStrOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rcStrOutProg.files[0]);
+		assert(contains(rcStrOutSrc, "pub label: std::rc::Rc<str>"), "RcStr promotes field to std::rc::Rc<str>: " + rcStrOutSrc);
+		assert(contains(rcStrOutSrc, "label: impl Into<std::rc::Rc<str>>"), "RcStr ctor accepts impl Into<std::rc::Rc<str>>: " + rcStrOutSrc);
+		assert(contains(rcStrOutSrc, "let label: std::rc::Rc<str> = label.into();"), "RcStr ctor converts param via .into(): " + rcStrOutSrc);
+
 	}
 }

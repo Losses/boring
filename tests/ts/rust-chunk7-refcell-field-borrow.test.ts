@@ -130,12 +130,12 @@ use chunk7_probe::probe::chunk7_ref_cell_field_borrow::{Chunk7RefCellFieldBorrow
 
 fn make_holder() -> Holder {
     let items = vec![
-        vec![Item::new(2, "a".to_string()), Item::new(5, "b".to_string())],
-        vec![Item::new(11, "c".to_string())],
+        vec![Item::new(2, "a"), Item::new(5, "b")],
+        vec![Item::new(11, "c")],
     ];
     let flat = vec![
-        Item::new(3, "x".to_string()),
-        Item::new(7, "y".to_string()),
+        Item::new(3, "x"),
+        Item::new(7, "y"),
     ];
     let tags = vec!["t1".to_string(), "t2".to_string(), "t3".to_string()];
     Holder::new(items, flat, tags)

@@ -173,6 +173,10 @@ class RustRcStrPass {
 		return TTyNamed(rcName, rcName, [TTyNamed("str", "str", [])]);
 	}
 
+	static function intoRcStrTy(useArc:Bool):TType<RustTyExt> {
+		return TTyNamed("impl Into", "impl Into", [rcStrTy(useArc)]);
+	}
+
 	static function optRcStrTy(useArc:Bool):TType<RustTyExt> {
 		return TTyNamed("Option", "Option", [rcStrTy(useArc)]);
 	}
@@ -590,17 +594,29 @@ class RustRcStrPass {
 					var prevParams = curCtorParams;
 					curCtorParams = new Map();
 					var newParams:Array<TParam<RustTyExt>> = [];
+					var intoBindings:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 					for (i in 0...newCtor.params.length) {
 						var p = newCtor.params[i];
 						var info = pm.get(i);
 						if (info != null) {
 							curCtorParams.set(p.name, info);
-							newParams.push({name: p.name, label: p.label, ty: info.paramIsOption ? optRcStrTy(info.useArc) : rcStrTy(info.useArc), isMutable: p.isMutable, isOptional: p.isOptional, isInout: p.isInout, span: p.span, defaultExpr: p.defaultExpr});
+							if (info.paramIsOption) {
+								newParams.push({name: p.name, label: p.label, ty: optRcStrTy(info.useArc), isMutable: p.isMutable, isOptional: p.isOptional, isInout: p.isInout, span: p.span, defaultExpr: p.defaultExpr});
+							} else {
+								var rcTy = rcStrTy(info.useArc);
+								newParams.push({name: p.name, label: p.label, ty: intoRcStrTy(info.useArc), isMutable: p.isMutable, isOptional: p.isOptional, isInout: p.isInout, span: p.span, defaultExpr: p.defaultExpr});
+								var identExpr:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: EIdent(p.name), ty: intoRcStrTy(info.useArc), span: p.span};
+								var intoCall:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {kind: ECall(TCTMethod(identExpr, "into"), []), ty: rcTy, span: p.span};
+								intoBindings.push(SLocal(p.name, rcTy, TMLet, intoCall, p.span));
+							}
 						} else {
 							newParams.push(p);
 						}
 					}
 					var newBody = newCtor.body == null ? null : rewriteCtorBody(sdecl.name, newCtor.body);
+					if (newBody != null && intoBindings.length > 0) {
+						newBody = intoBindings.concat(newBody);
+					}
 					newCtor = {
 						name: newCtor.name,
 						visibility: newCtor.visibility,

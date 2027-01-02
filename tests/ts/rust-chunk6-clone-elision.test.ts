@@ -131,8 +131,6 @@ class Chunk6CloneElision {
 
 const rustTest = `
 use chunk6_probe::probe::chunk6_clone_elision::{Bag, Cell, Chunk6CloneElision, Line, Plan};
-use std::cell::RefCell;
-use std::rc::Rc;
 
 #[test]
 fn chunk6_runtime_behavior() {
@@ -149,7 +147,7 @@ fn chunk6_runtime_behavior() {
     assert_eq!(pushed.len(), 1);
     assert_eq!(pushed[0], "x:y");
 
-    let ret = Chunk6CloneElision::generic_return_local(Rc::new(RefCell::new(|| "ok".to_string())));
+    let ret = Chunk6CloneElision::generic_return_local(&mut || "ok".to_string());
     assert_eq!(ret, "ok");
 
     let carried = Chunk6CloneElision::loop_carried_clone(3, "tag");
@@ -157,8 +155,8 @@ fn chunk6_runtime_behavior() {
     assert_eq!(carried[0], "tag!");
     assert_eq!(carried[2], "tag!");
 
-    let bags = vec![Bag::new(vec![1, 2]), Bag::new(vec![3])];
-    assert_eq!(Chunk6CloneElision::nested_field_push(&bags), 5);
+    let mut bags = vec![Bag::new(vec![1, 2]), Bag::new(vec![3])];
+    assert_eq!(Chunk6CloneElision::nested_field_push(&mut bags), 5);
 
     let mut bags2 = vec![Bag::new(vec![10, 20])];
     assert_eq!(Chunk6CloneElision::mutate_root_while_elem_live(&mut bags2), 2);
