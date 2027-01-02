@@ -214,17 +214,24 @@ class TsPrinterExpr {
 						case _:
 					}
 				}
-				var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
-				var rightText = printExprWithParent(effRight, parent, pop, PSRight, null, writer);
-				if (op == TBAdd) {
-					var folded = tryFoldStringConcat(effLeft, effRight);
-					if (folded != null) {
-						printLit(TLString(folded));
+				if ((op == TBShl || op == TBShr) && (isBigIntExpr(effLeft) || isBigIntExpr(expr))) {
+					var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
+					var rightText = printExprWithParent(right, parent, pop, PSRight, null, writer);
+					var rhsBig = isBigIntExpr(right) ? rightText : "BigInt(" + rightText + ")";
+					"BigInt.asIntN(64, " + leftText + " " + binOpText(op) + " (" + rhsBig + " & 63n))";
+				} else {
+					var leftText = printExprWithParent(effLeft, parent, pop, PSLeft, null, writer);
+					var rightText = printExprWithParent(effRight, parent, pop, PSRight, null, writer);
+					if (op == TBAdd) {
+						var folded = tryFoldStringConcat(effLeft, effRight);
+						if (folded != null) {
+							printLit(TLString(folded));
+						} else {
+							leftText + " " + binOpText(op) + " " + rightText;
+						}
 					} else {
 						leftText + " " + binOpText(op) + " " + rightText;
 					}
-				} else {
-					leftText + " " + binOpText(op) + " " + rightText;
 				}
 			case EArrayLit(elems):
 				"[" + joinExprs(elems, writer) + "]";

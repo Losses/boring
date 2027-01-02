@@ -414,6 +414,164 @@ class RustPrinterExpr {
 		};
 	}
 
+	static function exprConflictsWithRoot(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>, root:String):Bool {
+		return switch (e.kind) {
+			case EIdent(id): id == root;
+			case EField(recv, _): exprConflictsWithRoot(recv, root);
+			case EIndex(recv, idx): exprConflictsWithRoot(recv, root) || exprConflictsWithRoot(idx, root);
+			case ECall(target, args):
+				var tHit = switch (target) {
+					case TCTMethod(recv, _): exprConflictsWithRoot(recv, root);
+					case TCTClosure(callee): exprConflictsWithRoot(callee, root);
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): false;
+				};
+				if (tHit) return true;
+				for (a in args) {
+					if (exprConflictsWithRoot(a, root)) return true;
+				}
+				false;
+			case EUnary(_, op): exprConflictsWithRoot(op, root);
+			case EBinary(_, l, r): exprConflictsWithRoot(l, root) || exprConflictsWithRoot(r, root);
+			case ECond(c, t, el) | EExt(REIfExpr(c, t, el)):
+				exprConflictsWithRoot(c, root) || exprConflictsWithRoot(t, root) || exprConflictsWithRoot(el, root);
+			case ECast(inner, _, _): exprConflictsWithRoot(inner, root);
+			case EArrayLit(es) | ETupleLit(es) | EExt(REVecMacro(es)) | EExt(RESliceLit(es))
+				| EExt(REFormatMacro(_, es)) | EExt(REPathCall(_, es)):
+				for (el in es) {
+					if (exprConflictsWithRoot(el, root)) return true;
+				}
+				false;
+			case ERecordLit(_, fs):
+				for (f in fs) {
+					if (exprConflictsWithRoot(f.value, root)) return true;
+				}
+				false;
+			case EExt(REStructLit(_, fs, sp)):
+				if (sp != null && exprConflictsWithRoot(sp, root)) return true;
+				for (f in fs) {
+					if (exprConflictsWithRoot(f.value, root)) return true;
+				}
+				false;
+			case EExt(RERef(_, inner)) | EExt(REDeref(inner)) | EExt(REClone(inner))
+				| EExt(REBoxNew(inner)) | EExt(RETryOp(inner)) | EExt(RERcRefCellNew(inner))
+				| EExt(REBorrowCall(inner, _)) | EExt(REVecWithCapacity(inner))
+				| EExt(REStaticMutexSet(_, inner)):
+				exprConflictsWithRoot(inner, root);
+			case EExt(REMatchArm(subj, arms)):
+				if (exprConflictsWithRoot(subj, root)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprConflictsWithRoot(a.guard, root)) return true;
+					if (exprConflictsWithRoot(a.value, root)) return true;
+				}
+				false;
+			case EExt(REStructEnumMatch(subj, arms)):
+				if (exprConflictsWithRoot(subj, root)) return true;
+				for (a in arms) {
+					if (exprConflictsWithRoot(a.value, root)) return true;
+				}
+				false;
+			case EBlockExpr(stmts, tail):
+				for (s in stmts) {
+					if (stmtConflictsWithRoot(s, root)) return true;
+				}
+				tail != null && exprConflictsWithRoot(tail, root);
+			case EExt(REBlockUnit(stmts)) | EExt(REUnsafe(stmts)):
+				for (s in stmts) {
+					if (stmtConflictsWithRoot(s, root)) return true;
+				}
+				false;
+			case ELambda(ps, _, body):
+				for (p in ps) if (p.name == root) return false;
+				switch (body) {
+					case TLBExpr(b): exprConflictsWithRoot(b, root);
+					case TLBBlock(ss):
+						for (s in ss) if (stmtConflictsWithRoot(s, root)) return true;
+						false;
+				};
+			case EExt(REMoveClosure(ps, _, ss)) | EExt(REBorrowClosure(ps, _, ss)):
+				for (p in ps) if (p.name == root) return false;
+				for (s in ss) if (stmtConflictsWithRoot(s, root)) return true;
+				false;
+			case ELit(_) | EQualifiedIdent(_, _) | EExt(REStaticMutexGet(_)):
+				false;
+		};
+	}
+
+	static function stmtConflictsWithRoot(s:TStmt<RustStmtExt, RustExprExt, RustTyExt>, root:String):Bool {
+		return switch (s) {
+			case SLocal(_, _, _, init, _): init != null && exprConflictsWithRoot(init, root);
+			case SAssign(t, _, v, _): exprConflictsWithRoot(t, root) || exprConflictsWithRoot(v, root);
+			case SExpr(e, _): exprConflictsWithRoot(e, root);
+			case SReturn(v, _): v != null && exprConflictsWithRoot(v, root);
+			case SThrow(v, _): exprConflictsWithRoot(v, root);
+			case SIf(c, tb, eb, _):
+				if (exprConflictsWithRoot(c, root)) return true;
+				for (st in tb) if (stmtConflictsWithRoot(st, root)) return true;
+				if (eb != null) for (st in eb) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SWhile(c, b, _):
+				if (exprConflictsWithRoot(c, root)) return true;
+				for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SDoWhile(b, c, _):
+				if (exprConflictsWithRoot(c, root)) return true;
+				for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SForIter(_, it, b, _):
+				if (exprConflictsWithRoot(it, root)) return true;
+				for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SForRange(_, st0, en0, _, b, _):
+				if (exprConflictsWithRoot(st0, root) || exprConflictsWithRoot(en0, root)) return true;
+				for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SBlock(b, _):
+				for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SSwitch(subj, arms, def, _):
+				if (exprConflictsWithRoot(subj, root)) return true;
+				for (a in arms) {
+					if (a.guard != null && exprConflictsWithRoot(a.guard, root)) return true;
+					for (st in a.body) if (stmtConflictsWithRoot(st, root)) return true;
+				}
+				if (def != null) for (st in def) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case STryCatch(tb, _, _, cb, fb, _):
+				for (st in tb) if (stmtConflictsWithRoot(st, root)) return true;
+				for (st in cb) if (stmtConflictsWithRoot(st, root)) return true;
+				if (fb != null) for (st in fb) if (stmtConflictsWithRoot(st, root)) return true;
+				false;
+			case SBreak(_) | SContinue(_) | SComment(_): false;
+			case SExt(ext):
+				switch (ext) {
+					case RSExprTail(e) | RSThrowPanic(e): exprConflictsWithRoot(e, root);
+					case RSMutAssign(t, v): exprConflictsWithRoot(t, root) || exprConflictsWithRoot(v, root);
+					case RSLoop(b):
+						for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+						false;
+					case RSLetElse(_, init, eb):
+						if (exprConflictsWithRoot(init, root)) return true;
+						for (st in eb) if (stmtConflictsWithRoot(st, root)) return true;
+						false;
+					case RSMatchArmBlock(_, g, b):
+						if (g != null && exprConflictsWithRoot(g, root)) return true;
+						for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+						false;
+					case RSTryCatchPanic(tb, _, _, cb):
+						for (st in tb) if (stmtConflictsWithRoot(st, root)) return true;
+						for (st in cb) if (stmtConflictsWithRoot(st, root)) return true;
+						false;
+					case RSTryCatchMultiPanic(tb, catches):
+						for (st in tb) if (stmtConflictsWithRoot(st, root)) return true;
+						for (c in catches) for (st in c.body) if (stmtConflictsWithRoot(st, root)) return true;
+						false;
+					case RSRecFn(_, _, _, b):
+						for (st in b) if (stmtConflictsWithRoot(st, root)) return true;
+						false;
+				};
+		};
+	}
+
 	static function rootIdentOfPlace(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Null<String> {
 		return switch (e.kind) {
 			case EIdent(id): id;
@@ -914,7 +1072,9 @@ class RustPrinterExpr {
 				var borrowedIdxRecv = if (!prevLV) switch (effRecvMatch.kind) {
 					case EExt(REMatchArm(subj, arms)):
 						var optInfo = extractBorrowableOptionUnwrapSubj(ctx, subj);
-						if (optInfo != null && isOptionUnwrapMatch(arms)) {
+						var subjRoot = optInfo != null ? rootIdentOfPlace(optInfo.expr) : null;
+						var idxConflictsSubj = subjRoot != null && exprConflictsWithRoot(index, subjRoot);
+						if (optInfo != null && !idxConflictsSubj && isOptionUnwrapMatch(arms)) {
 							var savedLV = ctx.inLValue;
 							ctx.inLValue = true;
 							var subjStr = optInfo.useAsRef
@@ -1079,12 +1239,8 @@ class RustPrinterExpr {
 										var subjRoot = optInfo != null ? rootIdentOfPlace(optInfo.expr) : null;
 										var argConflictsSubj = false;
 										if (subjRoot != null) {
-											for (aStr in argStrs) {
-												if ((aStr.indexOf(subjRoot + ".") >= 0 && aStr.indexOf("(") >= 0)
-													|| aStr.indexOf("(" + subjRoot + ",") >= 0
-													|| aStr.indexOf("(" + subjRoot + ")") >= 0
-													|| aStr.indexOf(", " + subjRoot + ")") >= 0
-													|| aStr.indexOf("&mut " + subjRoot) >= 0) {
+											for (arg in args) {
+												if (exprConflictsWithRoot(arg, subjRoot)) {
 													argConflictsSubj = true;
 													break;
 												}
@@ -2090,14 +2246,14 @@ class RustPrinterExpr {
 			case EUnary(op, operand):
 				printUnOp(op) + printExpr(ctx, operand, PSOperand, POUnary, op);
 			case EBinary(TBBitOr, {kind: EBinary(aop, al, ar)}, {kind: ELit(TLInt("0", _))}) if (aop == TBAdd || aop == TBSub || aop == TBMul):
-				var isIntOpTy = function(t:Null<TType<RustTyExt>>):Bool {
+				var isInt32OpTy = function(t:Null<TType<RustTyExt>>):Bool {
 					if (t == null) return false;
 					return switch (t) {
-						case TTyScalar(TSInt8 | TSInt16 | TSInt32 | TSInt64 | TSUInt8 | TSUInt16 | TSUInt32 | TSUInt64): true;
+						case TTyScalar(TSInt32 | TSUInt32): true;
 						case _: false;
 					};
 				};
-				if (isIntOpTy(al.ty) && isIntOpTy(ar.ty)) {
+				if (isInt32OpTy(al.ty) && isInt32OpTy(ar.ty)) {
 					var wMethod = aop == TBAdd ? "wrapping_add" : (aop == TBSub ? "wrapping_sub" : "wrapping_mul");
 					var wl = printRootExpr(ctx, al);
 					var wr = printRootExpr(ctx, ar);
@@ -2728,13 +2884,14 @@ class RustPrinterExpr {
 				if (isMutBorrowIdx || (isDirectPlaceExpr(refTarget) && !hasBoxedSelfField(ctx, refTarget))) {
 					ctx.inLValue = true;
 				}
-				var printedTarget = printExpr(ctx, refTarget, PSOperand, POUnary, null);
-				var refStr = if (isMut && StringTools.startsWith(printedTarget, "(match ") && StringTools.endsWith(printedTarget, " => unreachable!() })") && printedTarget.indexOf(".clone() { ") > 0) {
-					var innerMatch = printedTarget.substr(1, printedTarget.length - 2);
-					var clonePos = innerMatch.indexOf(".clone() { ");
-					innerMatch.substr(0, clonePos) + ".as_mut()" + innerMatch.substr(clonePos + 8);
+				var mutOptUnwrap = isMut ? extractOptionUnwrapPlace(ctx, unwrapSameTypeCast(refTarget)) : null;
+				var refStr = if (mutOptUnwrap != null) {
+					var placeStr = printLValueExpr(ctx, mutOptUnwrap.place);
+					var ep = mutOptUnwrap.enumPrefix;
+					var bn = mutOptUnwrap.bindName;
+					"(match " + placeStr + ".as_mut() { " + ep + "Some(" + bn + ") => " + bn + ", " + ep + "None => unreachable!() })";
 				} else {
-					opStr + printedTarget;
+					opStr + printExpr(ctx, refTarget, PSOperand, POUnary, null);
 				};
 				ctx.inLValue = prevLV;
 				refStr;

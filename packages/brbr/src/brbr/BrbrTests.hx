@@ -86,6 +86,7 @@ class BrbrTests {
 		testRustPlaceBorrowThisMutationGuards();
 		testTsAdapterEnumDefaultFields();
 		testPackageArtifactsTarOctal();
+		testBeepVmAutoLinkRemapTypeParams();
 
 		HostIo.printLine("BrbrTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -974,6 +975,48 @@ class BrbrTests {
 			assert(brbr.PackageArtifacts.tarOctal(493, 7) == "0000755", "tarOctal formats POSIX mode 0755");
 			assert(brbr.PackageArtifacts.tarOctal(134217728, 11) == "01000000000", "tarOctal formats 2^27 without 32-bit decimal overflow");
 			assert(brbr.PackageArtifacts.tarOctal(0x7fffffff, 11) == "17777777777", "tarOctal formats INT32_MAX without overflow");
+		}
+	}
+
+	static function testBeepVmAutoLinkRemapTypeParams():Void {
+		@:privateAccess {
+			var tp:bir.IrTypes.IrTypeParamInfo = {
+				name: "T",
+				ownerId: 7,
+				constraints: [TAnon(12, [])]
+			};
+			var remapped = brbr.BeepVmAutoLink.remapType(TParam(tp), 100);
+			switch (remapped) {
+				case TParam(info):
+					assert(info.ownerId == 107, "remapType shifts TParam ownerId");
+					switch (info.constraints[0]) {
+						case TAnon(tid, _): assert(tid == 112, "remapType remaps TParam constraint typeId");
+						case _: assert(false, "remapType preserves TParam constraint kind");
+					}
+				case _:
+					assert(false, "remapType preserves TParam");
+			}
+			var cls:IrClassDecl = {
+				typeId: 7,
+				fullName: "lib.Box",
+				pack: ["lib"],
+				name: "Box",
+				meta: [],
+				metaFlags: DeclMetaFlags.NONE,
+				reprRole: RRPlainClass,
+				capFlags: CapFlags.NONE,
+				classKind: CKNormal,
+				typeParams: [tp],
+				superClass: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				statics: [],
+				declOrder: 0,
+				span: span(0, 1, 0, 1)
+			};
+			var remappedCls = brbr.BeepVmAutoLink.remapClassDecl(cls, 100);
+			assert(remappedCls.typeParams[0].ownerId == 107, "remapClassDecl shifts declaration typeParams ownerId");
 		}
 	}
 }

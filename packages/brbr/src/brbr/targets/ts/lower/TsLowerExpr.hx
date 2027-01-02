@@ -1122,8 +1122,13 @@ class TsLowerExpr {
 						case _: false;
 					}
 				};
-				if (op == BOUShr && isBigInt64) {
-					CoreAst.mkExpr(ECall(TCTStaticMethod("Int64", "ushr"), [nl, nr]), tsTy, span);
+				if (isBigInt64 && (op == BOShl || op == BOShr || op == BOUShr)) {
+					var helperName = switch (op) {
+						case BOShl: "shl";
+						case BOShr: "shr";
+						case _: "ushr";
+					};
+					CoreAst.mkExpr(ECall(TCTStaticMethod("Int64", helperName), [nl, nr]), tsTy, span);
 				} else {
 					CoreAst.mkExpr(EBinary(mapped != null ? mapped : TBAdd, nl, nr), tsTy, span);
 				}

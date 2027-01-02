@@ -1139,14 +1139,16 @@ class SwiftLowerControlAndDecl {
 							switch (bodyStmts[0]) {
 								case SLocal(itemName, _, _, null, _):
 									var loweredIter = ctx.lowerExpr(iterTarget);
-									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
+									var escItem = itemName == "_" ? "_" : SwiftNameEscape.escape(itemName);
+									return SForIter(escItem, loweredIter, bodyStmts.slice(1), span);
 								case _:
 							}
 						case EField(_, "keys" | "values", false) if (bodyStmts.length >= 1):
 							switch (bodyStmts[0]) {
 								case SLocal(itemName, _, _, null, _):
 									var loweredIter = ctx.lowerExpr(cond);
-									return SForIter(itemName, loweredIter, bodyStmts.slice(1), span);
+									var escItem = itemName == "_" ? "_" : SwiftNameEscape.escape(itemName);
+									return SForIter(escItem, loweredIter, bodyStmts.slice(1), span);
 								case _:
 							}
 						case _:
@@ -1169,8 +1171,9 @@ class SwiftLowerControlAndDecl {
 		span:IrSpan,
 		ctx:SwiftLowerCtx
 	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var escIter = iterVar.name == "_" ? "_" : SwiftNameEscape.escape(iterVar.name);
 		return SForRange(
-			iterVar.name,
+			escIter,
 			ctx.lowerExpr(startExpr),
 			ctx.lowerExpr(endExpr),
 			false,
@@ -1186,8 +1189,9 @@ class SwiftLowerControlAndDecl {
 		span:IrSpan,
 		ctx:SwiftLowerCtx
 	):TStmt<SwiftStmtExt, SwiftExprExt, SwiftTyExt> {
+		var escItem = itemName == "_" ? "_" : SwiftNameEscape.escape(itemName);
 		return SForIter(
-			itemName,
+			escItem,
 			ctx.lowerExpr(iterExpr),
 			lowerBlockStmts(body, ctx),
 			span
@@ -1247,21 +1251,23 @@ class SwiftLowerControlAndDecl {
 		if (catches.length == 1) {
 			var c = catches[0];
 			var catchTy:Null<TType<SwiftTyExt>> = isUntypedCatch(c.local.ty) ? null : ctx.lowerType(c.local.ty);
-			return STryCatch(tryStmts, c.local.name, catchTy, lowerBlockStmts(c.body, ctx), null, span);
+			var escErr = c.local.name == "_" ? "_" : SwiftNameEscape.escape(c.local.name);
+			return STryCatch(tryStmts, escErr, catchTy, lowerBlockStmts(c.body, ctx), null, span);
 		}
 		var clauses = new Array<SwiftCatchClause>();
 		var i = 0;
 		while (i < catches.length) {
 			var c = catches[i];
 			var bodyStmts = lowerBlockStmts(c.body, ctx);
+			var escErr = c.local.name == "_" ? "_" : SwiftNameEscape.escape(c.local.name);
 			if (isUntypedCatch(c.local.ty)) {
 				if (c.local.name == "_") {
 					clauses.push(SCCWildcard(bodyStmts));
 				} else {
-					clauses.push(SCCBind(c.local.name, bodyStmts));
+					clauses.push(SCCBind(escErr, bodyStmts));
 				}
 			} else {
-				clauses.push(SCCType(c.local.name, ctx.lowerType(c.local.ty), bodyStmts));
+				clauses.push(SCCType(escErr, ctx.lowerType(c.local.ty), bodyStmts));
 			}
 			i = i + 1;
 		}

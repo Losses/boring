@@ -166,13 +166,15 @@ export const Int64 = {
     const bb = typeof b === "bigint" ? b : BigInt.asIntN(64, (Number.isFinite(b) ? BigInt(Math.trunc(b)) : 0n));
     return BigInt.asIntN(64, ba ^ bb);
   },
-  shl(a: bigint | number, b: number): bigint {
+  shl(a: bigint | number, b: bigint | number): bigint {
     const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
-    return BigInt.asIntN(64, ba << BigInt(b & 63));
+    const sb = (typeof b === "bigint" ? b : BigInt(Math.trunc(b))) & 63n;
+    return BigInt.asIntN(64, ba << sb);
   },
-  shr(a: bigint | number, b: number): bigint {
+  shr(a: bigint | number, b: bigint | number): bigint {
     const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));
-    return BigInt.asIntN(64, ba >> BigInt(b & 63));
+    const sb = (typeof b === "bigint" ? b : BigInt(Math.trunc(b))) & 63n;
+    return BigInt.asIntN(64, ba >> sb);
   },
   ushr(a: bigint | number, b: number): bigint {
     const ba = typeof a === "bigint" ? a : BigInt.asIntN(64, (Number.isFinite(a) ? BigInt(Math.trunc(a)) : 0n));

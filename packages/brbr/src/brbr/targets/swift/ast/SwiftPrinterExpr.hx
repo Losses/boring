@@ -194,7 +194,18 @@ class SwiftPrinterExpr {
 				});
 				(isSwiftI8 && isBytesRecv) ? "Int8(bitPattern: " + idxRes + ")" : idxRes;
 			case ECall(TCTStaticMethod("StringTools", "hex"), args) if (args.length == 1 || args.length == 2):
-				var base = "String(UInt32(bitPattern: " + printRootExpr(args[0]) + "), radix: 16, uppercase: true)";
+				var argStr = printRootExpr(args[0]);
+				var argTy = args[0].ty != null ? SwiftPrinterType.printType(args[0].ty) : "Int32";
+				var unsignedVal = switch (argTy) {
+					case "Int64": "UInt64(bitPattern: " + argStr + ")";
+					case "UInt32", "UInt64": argStr;
+					case "UInt16", "UInt8": "UInt32(" + argStr + ")";
+					case "Int16", "Int8": "UInt32(bitPattern: Int32(" + argStr + "))";
+					case "Int": "UInt(bitPattern: " + argStr + ")";
+					case "UInt": argStr;
+					case _: "UInt32(bitPattern: " + argStr + ")";
+				};
+				var base = "String(" + unsignedVal + ", radix: 16, uppercase: true)";
 				if (args.length == 1) {
 					base;
 				} else {

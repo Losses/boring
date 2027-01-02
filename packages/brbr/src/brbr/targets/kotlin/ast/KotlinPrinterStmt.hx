@@ -558,13 +558,21 @@ class KotlinPrinterStmt {
 					w.writeln(lhs + " = " + rhs);
 				} else {
 					var rhs = KotlinPrinterExpr.printExprRoot(value);
-					var opStr = KotlinPrinterExpr.printBinOp(op);
+					var lhsTyStr = KotlinPrinterType.printType(target.ty);
+					var opStr = (op == TBUShr && (lhsTyStr == "UInt" || lhsTyStr == "ULong"))
+						? "shr"
+						: KotlinPrinterExpr.printBinOp(op);
 					KotlinEmitOrigin.flushPendingToLine(w.currentLine());
 					if (isCompoundAssignOp(op)) {
-						var lhsTyStr = KotlinPrinterType.printType(target.ty);
 						if (endsWithQuestion(lhsTyStr)) {
 							var zeroLit = switch (lhsTyStr) {
 								case "Long?": "0L";
+								case "UInt?": "0u";
+								case "ULong?": "0uL";
+								case "UShort?": "0u.toUShort()";
+								case "UByte?": "0u.toUByte()";
+								case "Short?": "0.toShort()";
+								case "Byte?": "0.toByte()";
 								case "Double?": "0.0";
 								case "Float?": "0.0f";
 								case _: "0";

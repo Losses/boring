@@ -855,6 +855,26 @@ class TsPrinterTests {
 		var ushrOut = wUShr.finish();
 		assertEq(c, Std.string(ushrOut.indexOf("4n") == -1), "true", "TBUShr does not coerce shift count literal to BigInt");
 
+		var wShl = new brbr.printer.SourceWriter();
+		var shlExpr = CoreAst.mkExpr(
+			EBinary(TBShl, CoreAst.mkExpr(EIdent("x"), i64, sp), CoreAst.mkExpr(EIdent("n"), i32, sp)),
+			i64,
+			sp
+		);
+		wShl.writeln(TsPrinterExpr.printExpr(shlExpr, wShl));
+		var shlOut = wShl.finish();
+		assertContains(c, shlOut, "BigInt.asIntN(64, x << (BigInt(n) & 63n))", "TBShl coerces number RHS, masks by 63n, and wraps to Int64");
+
+		var wShr = new brbr.printer.SourceWriter();
+		var shrExpr = CoreAst.mkExpr(
+			EBinary(TBShr, CoreAst.mkExpr(EIdent("x"), i64, sp), CoreAst.mkExpr(EIdent("m"), i64, sp)),
+			i64,
+			sp
+		);
+		wShr.writeln(TsPrinterExpr.printExpr(shrExpr, wShr));
+		var shrOut = wShr.finish();
+		assertContains(c, shrOut, "BigInt.asIntN(64, x >> (m & 63n))", "TBShr masks bigint RHS by 63n and wraps to Int64");
+
 		var objTy = TTyNamed("Obj", "Obj", []);
 		var fieldRecvCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getObj", null), []), objTy, sp);
 		var bareField = CoreAst.mkExpr(EField(fieldRecvCall, "x"), TTyNullable(i32), sp);

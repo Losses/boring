@@ -531,14 +531,29 @@ class KotlinPrinterDecl {
 				(e.name == "Option" && e.typeParams.length == 1 && e.typeParams[0].bounds.length == 0)
 				|| hasZeroArg
 			);
-			var tpHeader = if (useCovariantOut) {
-				var parts:Array<String> = [];
+			var outFlags:Array<Bool> = [];
+			var anyOut = false;
+			if (useCovariantOut) {
 				for (p in e.typeParams) {
-					if (p.bounds.length == 1) {
-						parts.push("out " + p.name + " : " + KotlinPrinterType.printType(p.bounds[0]));
-					} else {
-						parts.push("out " + p.name);
+					var isCov = isTypeParamCovariantInEnum(p.name, e.variants);
+					outFlags.push(isCov);
+					if (isCov) {
+						anyOut = true;
 					}
+				}
+			}
+			var tpHeader = if (anyOut) {
+				var parts:Array<String> = [];
+				var pi = 0;
+				while (pi < e.typeParams.length) {
+					var p = e.typeParams[pi];
+					var outPrefix = outFlags[pi] ? "out " : "";
+					if (p.bounds.length == 1) {
+						parts.push(outPrefix + p.name + " : " + KotlinPrinterType.printType(p.bounds[0]));
+					} else {
+						parts.push(outPrefix + p.name);
+					}
+					pi = pi + 1;
 				}
 				"<" + parts.join(", ") + ">";
 			} else {
@@ -594,6 +609,95 @@ class KotlinPrinterDecl {
 			i++;
 		}
 		return parts.join(", ");
+	}
+
+	static function isTypeParamCovariantInEnum(paramName:String, variants:Array<TEnumVariant<KotlinTyExt>>):Bool {
+		for (v in variants) {
+			for (f in v.fields) {
+				if (!isTypeParamValidInPosition(paramName, f.ty, 1)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	static function isTypeParamValidInPosition(paramName:String, ty:TType<KotlinTyExt>, pos:Int):Bool {
+		if (ty == null) {
+			return true;
+		}
+		return switch (ty) {
+			case TTyParam(name):
+				name != paramName || pos == 1;
+			case TTyScalar(_), TTyFloat(_, _):
+				true;
+			case TTyNullable(inner):
+				isTypeParamValidInPosition(paramName, inner, pos);
+			case TTyArray(elem, isReadOnly):
+				isTypeParamValidInPosition(paramName, elem, isReadOnly ? pos : 0);
+			case TTyTuple(elems):
+				var ok = true;
+				for (el in elems) {
+					if (!isTypeParamValidInPosition(paramName, el, pos)) {
+						ok = false;
+						break;
+					}
+				}
+				ok;
+			case TTyResult(okTy, errTy):
+				isTypeParamValidInPosition(paramName, okTy, pos) && isTypeParamValidInPosition(paramName, errTy, pos);
+			case TTyFn(params, ret):
+				var ok = true;
+				for (p in params) {
+					if (!isTypeParamValidInPosition(paramName, p.ty, -pos)) {
+						ok = false;
+						break;
+					}
+				}
+				ok && isTypeParamValidInPosition(paramName, ret, pos);
+			case TTyNamed(_, localName, typeArgs):
+				if (typeArgs.length == 0) {
+					true;
+				} else if (localName == "Map" && typeArgs.length == 2) {
+					isTypeParamValidInPosition(paramName, typeArgs[0], 0)
+						&& isTypeParamValidInPosition(paramName, typeArgs[1], pos);
+				} else {
+					var argPos = switch (localName) {
+						case "List", "Set", "Collection", "Iterable", "Sequence", "Iterator",
+							"Pair", "Triple", "Option", "Result", "BoringResult", "Map.Entry":
+							pos;
+						case _:
+							0;
+					};
+					var ok = true;
+					for (a in typeArgs) {
+						if (!isTypeParamValidInPosition(paramName, a, argPos)) {
+							ok = false;
+							break;
+						}
+					}
+					ok;
+				}
+			case TTyExt(_):
+				!typeTextMentionsIdent(KotlinPrinterType.printType(ty), paramName);
+		};
+	}
+
+	static function typeTextMentionsIdent(text:String, ident:String):Bool {
+		var isWord = function(ch:Int):Bool {
+			return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+		};
+		var idx = text.indexOf(ident);
+		while (idx >= 0) {
+			var leftOk = idx == 0 || !isWord(text.charCodeAt(idx - 1));
+			var end = idx + ident.length;
+			var rightOk = end >= text.length || !isWord(text.charCodeAt(end));
+			if (leftOk && rightOk) {
+				return true;
+			}
+			idx = text.indexOf(ident, idx + 1);
+		}
+		return false;
 	}
 
 	static function repeatStar(count:Int):String {

@@ -315,11 +315,23 @@ class SwiftPrinterStmt {
 								w.writeln("let " + rhsTmp + " = " + valueText);
 								w.writeln(cachedTarget + " = boringUShr(" + cachedTarget + ", " + rhsTmp + ")");
 							} else {
-								var recvTmp = freshTmp("__recv");
-								w.writeln("var " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
-								w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
-								w.writeln("let " + rhsTmp + " = " + valueText);
-								w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
+								switch (recv.kind) {
+									case EField(base, fieldName):
+										var baseTmp = freshTmp("__base");
+										var recvTmp = freshTmp("__recv");
+										w.writeln("let " + baseTmp + " = " + SwiftPrinterExpr.printRootExpr(base));
+										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+										w.writeln("let " + rhsTmp + " = " + valueText);
+										w.writeln("var " + recvTmp + " = " + baseTmp + "." + fieldName);
+										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
+										w.writeln(baseTmp + "." + fieldName + " = " + recvTmp);
+									case _:
+										var recvTmp = freshTmp("__recv");
+										w.writeln("var " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
+										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+										w.writeln("let " + rhsTmp + " = " + valueText);
+										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = boringUShr(__t, " + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
+								}
 							}
 						case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 							if (isPureLValueChain(recv)) {
@@ -378,11 +390,23 @@ class SwiftPrinterStmt {
 										w.writeln("let " + rhsTmp + " = " + rhsNullText);
 										w.writeln(cachedTarget + " = (" + cachedTarget + " ?? 0) " + binOp + " (" + rhsTmp + ")");
 									} else {
-										var recvTmp = freshTmp("__recv");
-										w.writeln("var " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
-										w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
-										w.writeln("let " + rhsTmp + " = " + rhsNullText);
-										w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
+										switch (recv.kind) {
+											case EField(base, fieldName):
+												var baseTmp = freshTmp("__base");
+												var recvTmp = freshTmp("__recv");
+												w.writeln("let " + baseTmp + " = " + SwiftPrinterExpr.printRootExpr(base));
+												w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+												w.writeln("let " + rhsTmp + " = " + rhsNullText);
+												w.writeln("var " + recvTmp + " = " + baseTmp + "." + fieldName);
+												w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
+												w.writeln(baseTmp + "." + fieldName + " = " + recvTmp);
+											case _:
+												var recvTmp = freshTmp("__recv");
+												w.writeln("var " + recvTmp + " = " + SwiftPrinterExpr.printRootExpr(recv));
+												w.writeln("let " + idxTmp + " = " + SwiftPrinterExpr.printRootExpr(idx));
+												w.writeln("let " + rhsTmp + " = " + rhsNullText);
+												w.writeln("({ (__t: inout " + SwiftPrinterType.printType(target.ty) + ") in __t = (__t ?? 0) " + binOp + " (" + rhsTmp + ") })(&" + recvTmp + "[" + idxTmp + "])");
+										}
 									}
 								case EField(recv, fieldName) if (switch (recv.kind) { case EIdent(_): false; case _: true; }):
 									if (isPureLValueChain(recv)) {
@@ -593,7 +617,7 @@ class SwiftPrinterStmt {
 			case SForIter(itemName, iter, body, _):
 				var label = allocateLoopLabel(w, body);
 				w.write("for ");
-				w.write(itemName);
+				w.write(itemName == "_" ? "_" : SwiftNameEscape.escape(itemName));
 				w.write(" in ");
 				w.write(SwiftPrinterExpr.printRootExpr(iter));
 				w.writeln(" {");
@@ -601,24 +625,54 @@ class SwiftPrinterStmt {
 				w.writeln("}");
 			case SForRange(itemName, start, end, inclusive, body, _):
 				var label = allocateLoopLabel(w, body);
-				var isI64 = (start.ty != null && SwiftPrinterType.printType(start.ty) == "Int64")
-					|| (end.ty != null && SwiftPrinterType.printType(end.ty) == "Int64");
-				var loopTyStr = isI64 ? ": Int64 in " : ": Int32 in ";
+				var startTy = start.ty != null ? SwiftPrinterType.printType(start.ty) : null;
+				var endTy = end.ty != null ? SwiftPrinterType.printType(end.ty) : null;
+				var loopTy = if (startTy == "Int64" || endTy == "Int64") {
+					"Int64";
+				} else if (startTy == "UInt64" || endTy == "UInt64") {
+					"UInt64";
+				} else if (startTy == "UInt32" || endTy == "UInt32") {
+					"UInt32";
+				} else if (startTy == "Int16" && (endTy == null || endTy == "Int16")) {
+					"Int16";
+				} else if (startTy == "Int8" && (endTy == null || endTy == "Int8")) {
+					"Int8";
+				} else {
+					"Int32";
+				};
+				var startStr = SwiftPrinterExpr.printRootExpr(start);
+				var endStr = SwiftPrinterExpr.printRootExpr(end);
+				var isStartLit = switch (start.kind) { case ELit(TLInt(_, _, _)): true; case _: false; };
+				var isEndLit = switch (end.kind) { case ELit(TLInt(_, _, _)): true; case _: false; };
+				if (startTy != null && startTy != loopTy && !isStartLit) {
+					startStr = loopTy + "(" + startStr + ")";
+				}
+				if (endTy != null && endTy != loopTy && !isEndLit) {
+					endStr = loopTy + "(" + endStr + ")";
+				}
+				var loopTyStr = ": " + loopTy + " in ";
 				var bodyUsed = itemName == "_" || body.length == 0 || bodyMentionsIdent(body, itemName);
+				var escItem = itemName == "_" ? "_" : SwiftNameEscape.escape(itemName);
 				w.write("for ");
-				w.write(bodyUsed ? itemName : "_");
+				w.write(bodyUsed ? escItem : "_");
 				if (inclusive) {
 					w.write(loopTyStr + "stride(from: ");
-					w.write(SwiftPrinterExpr.printRootExpr(start));
+					w.write(startStr);
 					w.write(", through: ");
-					w.write(SwiftPrinterExpr.printRootExpr(end));
+					w.write(endStr);
 					w.writeln(", by: 1) {");
-				} else {
+				} else if (loopTy == "Int32" || loopTy == "Int64") {
 					w.write(loopTyStr + "boringRange(");
-					w.write(SwiftPrinterExpr.printRootExpr(start));
+					w.write(startStr);
 					w.write(", ");
-					w.write(SwiftPrinterExpr.printRootExpr(end));
+					w.write(endStr);
 					w.writeln(") {");
+				} else {
+					w.write(loopTyStr + "stride(from: ");
+					w.write(startStr);
+					w.write(", to: ");
+					w.write(endStr);
+					w.writeln(", by: 1) {");
 				}
 				printLoopBody(w, body, label);
 				w.writeln("}");
@@ -682,14 +736,14 @@ class SwiftPrinterStmt {
 							w.write("} catch is ");
 						} else {
 							w.write("} catch let ");
-							w.write(errName);
+							w.write(SwiftNameEscape.escape(errName));
 							w.write(" as ");
 						}
 						w.write(SwiftPrinterType.printType(catchType));
 						w.writeln(" {");
 					} else {
 						w.write("} catch let ");
-						w.write(errName);
+						w.write(errName == "_" ? "_" : SwiftNameEscape.escape(errName));
 						w.writeln(" {");
 					}
 					w.withIndent(function() {
@@ -879,7 +933,7 @@ class SwiftPrinterStmt {
 				});
 			case SCCBind(errName, body):
 				w.write("} catch let ");
-				w.write(errName);
+				w.write(errName == "_" ? "_" : SwiftNameEscape.escape(errName));
 				w.writeln(" {");
 				w.withIndent(function() {
 					printStmts(w, body);
@@ -889,7 +943,7 @@ class SwiftPrinterStmt {
 					w.write("} catch is ");
 				} else {
 					w.write("} catch let ");
-					w.write(errName);
+					w.write(SwiftNameEscape.escape(errName));
 					w.write(" as ");
 				}
 				w.write(SwiftPrinterType.printType(errType));

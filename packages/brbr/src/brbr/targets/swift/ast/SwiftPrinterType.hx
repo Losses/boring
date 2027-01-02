@@ -185,7 +185,15 @@ class SwiftPrinterType {
 				out.add(", ");
 			}
 			var p = params[i];
-			out.add(printFnParamType(p.ty));
+			var pTy = printFnParamType(p.ty);
+			if (p.isOptional) {
+				pTy = switch (p.ty) {
+					case TTyNullable(_): pTy;
+					case TTyFn(_, _): "(" + pTy + ")?";
+					case _: pTy + "?";
+				};
+			}
+			out.add(pTy);
 			i = i + 1;
 		}
 		return out.toString();

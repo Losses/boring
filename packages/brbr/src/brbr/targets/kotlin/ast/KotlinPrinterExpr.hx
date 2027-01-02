@@ -388,8 +388,8 @@ class KotlinPrinterExpr {
 					case TUNeg:
 						var innerStr = printExpr(operand, unaryPrec, POUnary, PSOperand, TUNeg);
 						var isPosIntMinMag = switch (operand.kind) {
-							case ELit(TLInt("2147483648", _, _)): true;
-							case _: innerStr == "2147483648";
+							case ELit(TLInt("2147483648", 32, true)): true;
+							case _: false;
 						};
 						if (isPosIntMinMag) {
 							"Int.MIN_VALUE";

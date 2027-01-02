@@ -670,11 +670,34 @@ class BeepVmAutoLink {
 				TFn(outArgs, remapType(ret, offset));
 			case TNull(inner):
 				TNull(remapType(inner, offset));
+			case TParam(info):
+				TParam(remapTypeParamInfo(info, offset));
 			case TTypeRef(inner):
 				TTypeRef(remapType(inner, offset));
 			case _:
 				ty;
 		};
+	}
+
+	static function remapTypeParamInfo(info:bir.IrTypes.IrTypeParamInfo, offset:Int):bir.IrTypes.IrTypeParamInfo {
+		return {
+			name: info.name,
+			ownerId: shiftTid(info.ownerId, offset),
+			constraints: remapTypeArray(info.constraints, offset)
+		};
+	}
+
+	static function remapTypeParamInfoArray(list:Null<Array<bir.IrTypes.IrTypeParamInfo>>, offset:Int):Null<Array<bir.IrTypes.IrTypeParamInfo>> {
+		if (list == null) {
+			return null;
+		}
+		var out:Array<bir.IrTypes.IrTypeParamInfo> = [];
+		var i = 0;
+		while (i < list.length) {
+			out.push(remapTypeParamInfo(list[i], offset));
+			i = i + 1;
+		}
+		return out;
 	}
 
 	static function remapTypeArray(list:Null<Array<IrType>>, offset:Int):Null<Array<IrType>> {
@@ -881,7 +904,7 @@ class BeepVmAutoLink {
 			reprRole: cls.reprRole,
 			capFlags: cls.capFlags,
 			classKind: cls.classKind,
-			typeParams: cls.typeParams,
+			typeParams: remapTypeParamInfoArray(cls.typeParams, offset),
 			superClass: remapType(cls.superClass, offset),
 			interfaces: outIfs,
 			ctor: cls.ctor != null ? remapField(cls.ctor, offset) : null,
@@ -947,14 +970,14 @@ class BeepVmAutoLink {
 				case IDInterface(cls): IDInterface(remapClassDecl(cls, offset));
 				case IDEnum(en):
 					var outCtors = remapEnumCtors(en.ctors, offset);
-					var outTypeParams = en.typeParams;
+					var outTypeParams = remapTypeParamInfoArray(en.typeParams, offset);
 					var shiftedTid = shiftTid(en.typeId, offset);
 					if (en.fullName == "std.Result" && outCtors.length == 0) {
 						if (userResultDecl != null) {
 							outTypeParams = userResultDecl.typeParams;
 							outCtors = userResultDecl.ctors.copy();
 						} else if (libResultDecl != null) {
-							outTypeParams = libResultDecl.typeParams;
+							outTypeParams = remapTypeParamInfoArray(libResultDecl.typeParams, offset);
 							outCtors = remapEnumCtors(libResultDecl.ctors, offset);
 						} else {
 							return Err("BeepVmAutoLink: enum std.Result in module " + m.name + " has no constructors and no populated std.Result declaration was found in program or " + linkBirPath);
@@ -983,7 +1006,7 @@ class BeepVmAutoLink {
 						name: td.name,
 						meta: td.meta,
 						metaFlags: td.metaFlags,
-						typeParams: td.typeParams,
+						typeParams: remapTypeParamInfoArray(td.typeParams, offset),
 						target: remapType(td.target, offset),
 						declOrder: td.declOrder,
 						span: td.span
@@ -1011,7 +1034,7 @@ class BeepVmAutoLink {
 						metaFlags: ab.metaFlags,
 						reprRole: ab.reprRole,
 						capFlags: ab.capFlags,
-						typeParams: ab.typeParams,
+						typeParams: remapTypeParamInfoArray(ab.typeParams, offset),
 						underlying: remapType(ab.underlying, offset),
 						fromTypes: remapTypeArray(ab.fromTypes, offset),
 						toTypes: remapTypeArray(ab.toTypes, offset),

@@ -449,5 +449,71 @@ class KotlinPrinterTests {
 		assertContains(c, "kotlin-switch-shadow-arm-guard", shadowOut, "x > 0");
 		assertContains(c, "kotlin-switch-shadow-arm-body", shadowOut, "return x");
 		assertContains(c, "kotlin-switch-shadow-default", shadowOut, "return x_1");
+
+		// TBUShr on UInt/ULong emits shr (Kotlin unsigned shift)
+		var u32 = TTyScalar(TSUInt32);
+		var u64 = TTyScalar(TSUInt64);
+		var u16 = TTyScalar(TSUInt16);
+		var u8 = TTyScalar(TSUInt8);
+		var i16 = TTyScalar(TSInt16);
+		var i8 = TTyScalar(TSInt8);
+		var wUshr = new SourceWriter();
+		KotlinPrinterStmt.printStmt(wUshr, SAssign(CoreAst.mkExpr(EIdent("u"), u32, sp), TBUShr, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32, sp), sp));
+		assertContains(c, "kotlin-ushr-uint-uses-shr", wUshr.finish(), "u = u shr (1)");
+		var wUshrLong = new SourceWriter();
+		KotlinPrinterStmt.printStmt(wUshrLong, SAssign(CoreAst.mkExpr(EIdent("ul"), u64, sp), TBUShr, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32, sp), sp));
+		assertContains(c, "kotlin-ushr-ulong-uses-shr", wUshrLong.finish(), "ul = ul shr (1)");
+
+		// TUNeg only folds signed 32-bit 2147483648 to Int.MIN_VALUE
+		assertEq(c, "kotlin-neg-i32-min-fold", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(ELit(TLInt("2147483648", 32, true)), i32, sp)), i32, sp)), "Int.MIN_VALUE");
+		assertEq(c, "kotlin-neg-i64-no-i32-fold", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(ELit(TLInt("2147483648", 64, true)), TTyScalar(TSInt64), sp)), TTyScalar(TSInt64), sp)), "-2147483648L");
+
+		// Sealed enum variance: suppress `out` on invariant/contravariant type params
+		var mixedVarEnum:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "MixedVar",
+			outputPath: "MixedVar.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DEnum({
+					fullName: "MixedVar",
+					name: "MixedVar",
+					visibility: TVPublic,
+					typeParams: [
+						{name: "A", bounds: []},
+						{name: "B", bounds: []},
+						{name: "C", bounds: []}
+					],
+					isSealed: true,
+					isIndirect: false,
+					variants: [
+						{index: 0, name: "Empty", fields: [], span: sp},
+						{index: 1, name: "Hold", fields: [
+							{name: "a", ty: TTyParam("A")},
+							{name: "b", ty: TTyArray(TTyParam("B"), false)},
+							{name: "c", ty: TTyFn([{name: "x", ty: TTyParam("C"), isOptional: false}], TTyScalar(TSVoid))}
+						], span: sp}
+					],
+					span: sp
+				})
+			]
+		};
+		var mixedVarOut = KotlinPrinterDecl.printFile(mixedVarEnum);
+		assertContains(c, "kotlin-sealed-enum-mixed-variance", mixedVarOut, "sealed class MixedVar<out A, B, C>");
+
+		// Nullable compound assignment zero literals for unsigned & narrow integer types
+		var checkZeroLit = function(label:String, ty:TType<KotlinTyExt>, expectedZero:String) {
+			var wZ = new SourceWriter();
+			KotlinPrinterStmt.printStmt(wZ, SAssign(CoreAst.mkExpr(EIdent("x"), TTyNullable(ty), sp), TBAdd, CoreAst.mkExpr(EIdent("y"), ty, sp), sp));
+			assertContains(c, label, wZ.finish(), "(x ?: " + expectedZero + ") + (y)");
+		};
+		checkZeroLit("kotlin-null-add-uint", u32, "0u");
+		checkZeroLit("kotlin-null-add-ulong", u64, "0uL");
+		checkZeroLit("kotlin-null-add-ushort", u16, "0u.toUShort()");
+		checkZeroLit("kotlin-null-add-ubyte", u8, "0u.toUByte()");
+		checkZeroLit("kotlin-null-add-short", i16, "0.toShort()");
+		checkZeroLit("kotlin-null-add-byte", i8, "0.toByte()");
 	}
 }

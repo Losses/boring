@@ -2808,5 +2808,32 @@ class DartBackendTests {
 		DartCompiler.emit(new IrView(mkProgram([shadowMod])), mkCtx("out"), shadowSink);
 		var shadowEmitted = shadowSink.get("lib/app/shadow_probe.dart");
 		assert(shadowEmitted != null && contains(shadowEmitted, "return y;"), "ShadowProbe emits cleanly via DartCompiler.emit");
+
+		var bbMod:IrModule = {
+			name: "__beep_builtins__",
+			filePath: "src/beep_builtins.hx",
+			fileIdx: 2,
+			imports: [],
+			decls: [],
+			dataTables: [],
+			span: sp
+		};
+		var bbSink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([bbMod])), mkCtx("out"), bbSink);
+		var bbPath = "lib/" + DartImports.libraryPathOf("__beep_builtins__");
+		var bbEmitted = bbSink.get(bbPath);
+		assert(bbEmitted != null, "__beep_builtins__ emits " + bbPath);
+		if (bbEmitted != null) {
+			assert(contains(bbEmitted, "!RegExp(r'^\\d*$').hasMatch(ip) || !RegExp(r'^\\d*$').hasMatch(fp)"), "Decimal128.parse rejects malformed double-sign strings");
+			assert(contains(bbEmitted, "if (v < -2147483648 || v > 2147483647) throw RangeError('IntOps.from:"), "IntOps.from enforces Int32 bounds");
+			assert(contains(bbEmitted, "if (v is fixnum.Int64)"), "IntOps handles fixnum.Int64");
+			assert(contains(bbEmitted, "if (!RegExp(r'^-?\\d+$').hasMatch(t)) return null;"), "IntOps.parse validates strict decimal format");
+			assert(contains(bbEmitted, "fixnum.Int64.parseInt(t)"), "Int64Ops.parse parses validated Int64 string");
+			assert(contains(bbEmitted, "if (this == -2147483648 && other == -1) return runtime.BoringErr('Overflow');"), "Int32 checkedMod/checkedRem return Overflow on (MIN_VALUE, -1)");
+			assert(contains(bbEmitted, "if (this == fixnum.Int64.MIN_VALUE && o == -fixnum.Int64.ONE) return runtime.BoringErr('Overflow');"), "Int64 checkedMod/checkedRem return Overflow on (MIN_VALUE, -1)");
+		}
+		var dartRt = brbr.targets.dart.DartRuntime.SOURCE;
+		assert(contains(dartRt, "if (a is Map && b is Map)"), "DartRuntime Test._deepEquals handles Map");
+		assert(contains(dartRt, "if (a is Set && b is Set)"), "DartRuntime Test._deepEquals handles Set");
 	}
 }

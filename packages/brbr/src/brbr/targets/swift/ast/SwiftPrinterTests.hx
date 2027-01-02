@@ -541,5 +541,60 @@ class SwiftPrinterTests {
 		assertContains(c, "swift-qualified-enum-decl", colorOut, "enum Color");
 		assertContains(c, "swift-qualified-enum-compare-cast", colorOut, "other as? Color");
 		assertEq(c, "swift-qualified-enum-no-prefix-cast", colorOut.indexOf("other as? pkg.Color") < 0 ? "ok" : "bad", "ok");
+		assertContains(c, "swift-enum-compare-type-mismatch", colorOut, "String(reflecting: type(of: self))");
+
+		// Non-pure EField receiver writeback for TBUShr and nullable compound assign
+		var boxCall = CoreAst.mkExpr(ECall(TCTFreeFunc("getBox", null), []), TTyNamed("Box", "Box", []), sp);
+		var boxArr = CoreAst.mkExpr(EField(boxCall, "arr"), TTyArray(i32Ty, false), sp);
+		var wBoxUshr = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wBoxUshr, SAssign(CoreAst.mkExpr(EIndex(boxArr, idxZero), i32Ty, sp), TBUShr, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), i32Ty, sp), sp));
+		assertContains(c, "swift-ushr-efield-writeback", wBoxUshr.finish(), ".arr = __recv_");
+
+		var boxOptArr = CoreAst.mkExpr(EField(boxCall, "optArr"), TTyArray(optI32, false), sp);
+		var wBoxOpt = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wBoxOpt, SAssign(CoreAst.mkExpr(EIndex(boxOptArr, idxZero), optI32, sp), TBAdd, optRhs, sp));
+		assertContains(c, "swift-nullable-efield-writeback", wBoxOpt.finish(), ".optArr = __recv_");
+
+		// Escape reserved keywords in SForIter, SForRange, and STryCatch bindings (skip "_")
+		var wForIterKw = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wForIterKw, SForIter("in", CoreAst.mkExpr(EIdent("xs"), TTyArray(i32Ty, true), sp), [], sp));
+		assertContains(c, "swift-for-iter-escape-kw", wForIterKw.finish(), "for `in` in xs");
+
+		var wForRangeKw = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wForRangeKw, SForRange("where", CoreAst.mkExpr(ELit(TLInt("0", 32, true)), i32Ty, sp), CoreAst.mkExpr(ELit(TLInt("3", 32, true)), i32Ty, sp), false, [], sp));
+		assertContains(c, "swift-for-range-escape-kw", wForRangeKw.finish(), "for `where`: Int32 in boringRange(");
+
+		var wTryKw = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wTryKw, STryCatch([], "default", null, [], null, sp));
+		assertContains(c, "swift-try-catch-escape-kw", wTryKw.finish(), "} catch let `default` {");
+
+		// SForRange preserves non-Int32/Int64 integer types
+		var u32Ty = TTyScalar(TSUInt32);
+		var wForU32 = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wForU32, SForRange("i", CoreAst.mkExpr(EIdent("lo"), u32Ty, sp), CoreAst.mkExpr(EIdent("hi"), u32Ty, sp), true, [], sp));
+		assertContains(c, "swift-for-range-u32-inclusive", wForU32.finish(), "for i: UInt32 in stride(from: lo, through: hi, by: 1)");
+
+		var wForU32Excl = new brbr.printer.SourceWriter();
+		SwiftPrinterStmt.printStmt(wForU32Excl, SForRange("i", CoreAst.mkExpr(EIdent("lo"), u32Ty, sp), CoreAst.mkExpr(EIdent("hi"), u32Ty, sp), false, [], sp));
+		assertContains(c, "swift-for-range-u32-exclusive", wForU32Excl.finish(), "for i: UInt32 in stride(from: lo, to: hi, by: 1)");
+
+		// StringTools.hex handles non-Int32 integer widths
+		var i64Ty = TTyScalar(TSInt64);
+		var hexI64 = CoreAst.mkExpr(ECall(TCTStaticMethod("StringTools", "hex"), [
+			CoreAst.mkExpr(EIdent("n64"), i64Ty, sp)
+		]), CoreAst.stringType(), sp);
+		assertContains(c, "swift-hex-i64", SwiftPrinterExpr.printRootExpr(hexI64), "UInt64(bitPattern: n64)");
+
+		var hexU32 = CoreAst.mkExpr(ECall(TCTStaticMethod("StringTools", "hex"), [
+			CoreAst.mkExpr(EIdent("u32"), u32Ty, sp)
+		]), CoreAst.stringType(), sp);
+		assertContains(c, "swift-hex-u32", SwiftPrinterExpr.printRootExpr(hexU32), "String(u32, radix: 16, uppercase: true)");
+
+		// joinFnParams appends `?` for optional non-nullable parameters
+		var optFnTy = TTyFn([
+			{name: "a", ty: i32Ty, isOptional: true},
+			{name: "b", ty: optI32, isOptional: true}
+		], CoreAst.stringType());
+		assertEq(c, "swift-fn-param-optional", SwiftPrinterType.printType(optFnTy), "(Int32?, Int32?) -> String");
 	}
 }

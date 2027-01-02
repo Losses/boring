@@ -429,5 +429,56 @@ class RustPrinterTests {
 		lvCtx.inLValue = true;
 		var lvIdxOut = RustPrinterExpr.printRootExpr(lvCtx, idxExpr);
 		has(c, lvIdxOut, "match _g1.clone()", "Option unwrap match in lvalue EIndex does not borrow &_g1");
+
+		// Regression: (a + b) | 0 must NOT silently narrow i64/u64/i8 operands to i32.
+		var i64Ty = CoreAst.int64Type();
+		var u64Ty = CoreAst.uint64Type();
+		var i8Ty = TTyScalar(TSInt8);
+		var i64Wrap = CoreAst.mkExpr(EBinary(TBBitOr, CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("a"), i64Ty, CoreAst.emptySpan()), CoreAst.mkExpr(EIdent("b"), i64Ty, CoreAst.emptySpan())), i64Ty, CoreAst.emptySpan()), zeroInt), i64Ty, CoreAst.emptySpan());
+		var i64WrapOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), i64Wrap);
+		if (i64WrapOut.indexOf("as i32") >= 0 || i64WrapOut.indexOf("i32::") >= 0) throw "expected i64 (a + b) | 0 not to narrow to i32, got: " + i64WrapOut;
+		c.passed++;
+		var u64Wrap = CoreAst.mkExpr(EBinary(TBBitOr, CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("a"), u64Ty, CoreAst.emptySpan()), CoreAst.mkExpr(EIdent("b"), u64Ty, CoreAst.emptySpan())), u64Ty, CoreAst.emptySpan()), zeroInt), u64Ty, CoreAst.emptySpan());
+		var u64WrapOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), u64Wrap);
+		if (u64WrapOut.indexOf("as i32") >= 0 || u64WrapOut.indexOf("i32::") >= 0) throw "expected u64 (a + b) | 0 not to narrow to i32, got: " + u64WrapOut;
+		c.passed++;
+		var i8Wrap = CoreAst.mkExpr(EBinary(TBBitOr, CoreAst.mkExpr(EBinary(TBAdd, CoreAst.mkExpr(EIdent("a"), i8Ty, CoreAst.emptySpan()), CoreAst.mkExpr(EIdent("b"), i8Ty, CoreAst.emptySpan())), i8Ty, CoreAst.emptySpan()), zeroInt), i8Ty, CoreAst.emptySpan());
+		var i8WrapOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), i8Wrap);
+		if (i8WrapOut.indexOf("as i32") >= 0 || i8WrapOut.indexOf("i32::") >= 0) throw "expected i8 (a + b) | 0 not to narrow to i32, got: " + i8WrapOut;
+		c.passed++;
+
+		// Regression: EIndex Option-unwrap match must NOT borrow &_g1 when index references _g1.
+		var conflictIdx = CoreAst.mkExpr(ECall(TCTFreeFunc("helper", null), [CoreAst.mkExpr(EIdent("_g1"), optVecTy, CoreAst.emptySpan())]), i32Ty, CoreAst.emptySpan());
+		var conflictIdxExpr = CoreAst.mkExpr(EIndex(unwrapMatchLen, conflictIdx), i32Ty, CoreAst.emptySpan());
+		var conflictIdxOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), conflictIdxExpr);
+		if (conflictIdxOut.indexOf("match &_g1") >= 0) throw "expected conflicting EIndex not to borrow &_g1, got: " + conflictIdxOut;
+		c.passed++;
+
+		// Regression: TCTMethod Option-unwrap match must NOT borrow &_g1 when a middle argument references _g1.
+		var midArgCall = CoreAst.mkExpr(ECall(TCTMethod(unwrapMatchLen, "get"), [
+			CoreAst.mkExpr(EIdent("a"), i32Ty, CoreAst.emptySpan()),
+			CoreAst.mkExpr(EIdent("_g1"), optVecTy, CoreAst.emptySpan()),
+			CoreAst.mkExpr(EIdent("b"), i32Ty, CoreAst.emptySpan())
+		]), i32Ty, CoreAst.emptySpan());
+		var midArgOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), midArgCall);
+		if (midArgOut.indexOf("match &_g1") >= 0) throw "expected middle-arg conflicting method call not to borrow &_g1, got: " + midArgOut;
+		c.passed++;
+
+		// Regression: RERef(true, ...) must NOT rewrite a call/temporary match arm subject via string replacement.
+		var tempCallSubj = CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ECall(TCTFreeFunc("make_opt", null), []), optVecTy, CoreAst.emptySpan()), "clone"), []), optVecTy, CoreAst.emptySpan());
+		var tempUnwrapMatch = CoreAst.mkExpr(EExt(REMatchArm(tempCallSubj, [
+			{pat: PEnum("Option", "Some", [PBind("v", false)]), guard: null, value: CoreAst.mkExpr(EIdent("v"), vecTy, CoreAst.emptySpan())},
+			{pat: PEnum("Option", "None", []), guard: null, value: CoreAst.mkExpr(EExt(REPathCall(["unreachable!"], [])), vecTy, CoreAst.emptySpan())}
+		])), vecTy, CoreAst.emptySpan());
+		var tempMutRef = CoreAst.mkExpr(EExt(RERef(true, tempUnwrapMatch)), vecTy, CoreAst.emptySpan());
+		var tempMutRefOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), tempMutRef);
+		if (tempMutRefOut.indexOf(".as_mut()") >= 0) throw "expected call/temp RERef not to rewrite .clone() to .as_mut(), got: " + tempMutRefOut;
+		c.passed++;
+
+		// Genuine place Option-unwrap match under RERef(true, ...) still rewrites to .as_mut().
+		var placeMutRef = CoreAst.mkExpr(EExt(RERef(true, unwrapMatchLen)), vecTy, CoreAst.emptySpan());
+		var placeMutRefOut = RustPrinterExpr.printRootExpr(RustPrintContext.create(), placeMutRef);
+		has(c, placeMutRefOut, "_g1.as_mut()", "genuine place Option unwrap match under RERef(true) uses .as_mut()");
+
 	}
 }
