@@ -1197,7 +1197,13 @@ class RustPrinterExpr {
 								case TTyExt(RTRef(_, _, TTyArray(_, _))): true;
 								case _: false;
 							};
-							recvStr + (isRefVec ? ".iter().cloned().map(" : ".into_iter().map(") + argStrs[0] + ").collect()";
+							var mapArgStr = switch (args[0].kind) {
+								case EExt(RERcRefCellNew(inner = {kind: EExt(REMoveClosure(_, _, _) | REBorrowClosure(_, _, _)) | ELambda(_, _, _)})):
+									printExpr(ctx, inner, PSOperand, POAssign, null);
+								case _:
+									argStrs[0];
+							};
+							recvStr + (isRefVec ? ".iter().cloned().map(" : ".into_iter().map(") + mapArgStr + ").collect()";
 						} else if (name == "contains" && args.length == 1 && recv.ty != null && switch (recv.ty) {
 							case TTyArray(_, _): true;
 							case TTyExt(RTRef(_, _, TTyArray(_, _))): true;
@@ -1275,7 +1281,12 @@ class RustPrinterExpr {
 									}
 									newArgs[0] = "&(" + argStrs[0] + ".to_string())";
 								} else if (!isRef) {
-									newArgs[0] = "&(" + argStrs[0] + ")";
+									var unclonedKey = switch (a0.kind) {
+										case EExt(REClone(inner)) if ((name == "get" || name == "has" || name == "contains_key") && isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner)): inner;
+										case ECall(TCTMethod(inner, "clone"), []) if ((name == "get" || name == "has" || name == "contains_key") && isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner)): inner;
+										case _: null;
+									};
+									newArgs[0] = unclonedKey != null ? ("&" + printRootExpr(ctx, unclonedKey)) : ("&(" + argStrs[0] + ")");
 								}
 							} else if (!isRef) {
 								var innerA0Lit = switch (a0.kind) {
@@ -3316,6 +3327,33 @@ class RustPrinterExpr {
 					&& segments[0] == "crate"
 					&& segments[1] == "boring_rt"
 					&& (segments[2] == "str_last_index_of" || segments[2] == "str_last_index_of_from");
+				var isRcStrFrom = args.length == 1 && (function():Bool {
+					var joined = segments.join("::");
+					return joined == "std::rc::Rc::<str>::from"
+						|| joined == "std::sync::Arc::<str>::from"
+						|| joined == "Rc::<str>::from"
+						|| joined == "Arc::<str>::from";
+				})();
+				if (isRcStrFrom) {
+					var a0 = args[0];
+					switch (a0.kind) {
+						case ECall(TCTMethod(lit = {kind: ELit(TLString(_))}, "to_string"), []):
+							return segments.join("::") + "(" + printExpr(ctx, lit, PSOperand, POAssign, null) + ")";
+						case EExt(REClone(inner)) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner) && inner.ty != null && switch (inner.ty) {
+							case TTyScalar(TSString): true;
+							case TTyNamed(_, nm, []): nm == "String" || nm == "std::string::String";
+							case _: false;
+						}):
+							return segments.join("::") + "(" + printExpr(ctx, inner, PSOperand, POPostfix, null) + ".as_str())";
+						case ECall(TCTMethod(inner, "clone"), []) if (isDirectPlaceExpr(inner) && !hasBoxedSelfField(ctx, inner) && inner.ty != null && switch (inner.ty) {
+							case TTyScalar(TSString): true;
+							case TTyNamed(_, nm, []): nm == "String" || nm == "std::string::String";
+							case _: false;
+						}):
+							return segments.join("::") + "(" + printExpr(ctx, inner, PSOperand, POPostfix, null) + ".as_str())";
+						case _:
+					}
+				}
 				var parts:Array<String> = [];
 				for (ai in 0...args.length) {
 					var a = args[ai];

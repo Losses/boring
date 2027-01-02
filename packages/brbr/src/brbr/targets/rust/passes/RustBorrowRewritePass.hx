@@ -3584,6 +3584,7 @@ class RustBorrowRewritePass {
 					n;
 				}
 			case EField(recv, _): lbPurePlaceRoot(recv);
+			case EExt(REDeref(inner)): lbPurePlaceRoot(inner);
 			case EIndex(recv, idx):
 				var isSimpleIdx = switch (idx.kind) {
 					case EIdent(_) | ELit(_) | ECast(_, _, _) | EBinary(_, _, _) | EBlockExpr(_, _): true;
@@ -3937,7 +3938,7 @@ class RustBorrowRewritePass {
 					var canBorrow = root != null && root != name && curScope.exists(root);
 					if (canBorrow) {
 						var isPlaceShape = switch (place.kind) {
-							case EField(_, _) | EIndex(_, _) | EIdent(_): true;
+							case EField(_, _) | EIndex(_, _) | EIdent(_) | EExt(REDeref(_)): true;
 							case _: false;
 						};
 						if (isPlaceShape) {
@@ -4085,6 +4086,15 @@ class RustBorrowRewritePass {
 					newArms.push({ pat: a.pat, guard: a.guard, value: lbRewriteExpr(a.value, inScope) });
 				}
 				EExt(REMatchArm(lbRewriteExpr(subj, inScope), newArms));
+			case ECall(target, args):
+				var newTarget = switch (target) {
+					case TCTMethod(recv, name): TCTMethod(lbRewriteExpr(recv, inScope), name);
+					case TCTClosure(callee): TCTClosure(lbRewriteExpr(callee, inScope));
+					case _: target;
+				};
+				var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in args) newArgs.push(lbRewriteExpr(a, inScope));
+				ECall(newTarget, newArgs);
 			case _:
 				return e;
 		};

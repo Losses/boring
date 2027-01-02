@@ -712,6 +712,17 @@ class RustCloneElidePass {
 						{expr: CoreAst.mkExpr(EExt(REClone(r.expr)), outer.ty, outer.span), live: r.live};
 				}
 			case RERef(isMut, inner):
+				if (!isMut) {
+					var unwrappedRefClone:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (inner.kind) {
+						case EExt(REClone(cloned)) if (isSimpleBorrowPlace(cloned)): cloned;
+						case ECall(TCTMethod(cloned, "clone"), []) if (isSimpleBorrowPlace(cloned)): cloned;
+						case _: null;
+					};
+					if (unwrappedRefClone != null) {
+						var r = transformExpr(unwrappedRefClone, liveAfter, ownedScope);
+						return {expr: CoreAst.mkExpr(EExt(RERef(false, r.expr)), outer.ty, outer.span), live: r.live};
+					}
+				}
 				var r = transformExpr(inner, liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EExt(RERef(isMut, r.expr)), outer.ty, outer.span), live: r.live};
 			case REDeref(inner):
@@ -820,6 +831,34 @@ class RustCloneElidePass {
 						case _:
 					}
 				}
+				if (args.length == 1 && isRcOrArcStrFromSegments(segments)) {
+					switch (args[0].kind) {
+						case ECall(TCTMethod(lit = {kind: ELit(TLString(_))}, "to_string"), []):
+							return {
+								expr: CoreAst.mkExpr(
+									EExt(REPathCall(segments, [lit])),
+									outer.ty,
+									outer.span
+								),
+								live: liveAfter
+							};
+						case EExt(REClone(cloned)) if (isPlainStringTy(cloned.ty)):
+							var r = transformExpr(cloned, liveAfter, ownedScope);
+							var asStr = CoreAst.mkExpr(ECall(TCTMethod(r.expr, "as_str"), []), TTyExt(RTRef(false, "", TTyScalar(TSString))), cloned.span);
+							return {
+								expr: CoreAst.mkExpr(EExt(REPathCall(segments, [asStr])), outer.ty, outer.span),
+								live: r.live
+							};
+						case ECall(TCTMethod(cloned, "clone"), []) if (isPlainStringTy(cloned.ty)):
+							var r = transformExpr(cloned, liveAfter, ownedScope);
+							var asStr = CoreAst.mkExpr(ECall(TCTMethod(r.expr, "as_str"), []), TTyExt(RTRef(false, "", TTyScalar(TSString))), cloned.span);
+							return {
+								expr: CoreAst.mkExpr(EExt(REPathCall(segments, [asStr])), outer.ty, outer.span),
+								live: r.live
+							};
+						case _:
+					}
+				}
 				var r = transformExprArrayBackward(args, liveAfter, ownedScope);
 				{expr: CoreAst.mkExpr(EExt(REPathCall(segments, r.exprs)), outer.ty, outer.span), live: r.live};
 			case REUnsafe(body):
@@ -897,6 +936,31 @@ class RustCloneElidePass {
 			return true;
 		}
 		return false;
+	}
+
+	static function isRcOrArcStrFromSegments(segments:Array<String>):Bool {
+		var joined = segments.join("::");
+		return joined == "std::rc::Rc::<str>::from"
+			|| joined == "std::sync::Arc::<str>::from"
+			|| joined == "Rc::<str>::from"
+			|| joined == "Arc::<str>::from";
+	}
+
+	static function isPlainStringTy(ty:Null<TType<RustTyExt>>):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TTyScalar(TSString): true;
+			case TTyNamed(_, name, []): name == "String" || name == "std::string::String";
+			case _: false;
+		};
+	}
+
+	static function isSimpleBorrowPlace(e:TExpr<RustStmtExt, RustExprExt, RustTyExt>):Bool {
+		return switch (e.kind) {
+			case EIdent(_): true;
+			case EField(target, _): isSimpleBorrowPlace(target);
+			case _: false;
+		};
 	}
 
 	static function isOwnedVecTy(ty:Null<TType<RustTyExt>>):Bool {
