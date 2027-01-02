@@ -4644,13 +4644,13 @@ class TyperLowerSync {
 				if ((enFull == "Option" || enFull == "std.Option") && fieldName == "okOr") {
 					recordBuiltinIfNeeded("Result");
 					var okTy:IrType = enArgs.length > 0 ? enArgs[0] : TVoid;
-					var errParam:IrType = TParam({ name: "E", constraints: [] });
+					var errParam:IrType = TParam({ name: "E", ownerId: 0, constraints: [] });
 					TFn([{ name: "err", ty: errParam, isOptional: false }], TEnum("Result", [okTy, errParam]));
 				} else if ((enFull == "Result" || enFull == "std.Result") && fieldName == "mapErr") {
 					recordBuiltinIfNeeded("Result");
 					var okTy:IrType = enArgs.length > 0 ? enArgs[0] : TVoid;
-					var inErrTy:IrType = enArgs.length > 1 ? enArgs[1] : TParam({ name: "E", constraints: [] });
-					var outErrTy:IrType = TParam({ name: "F", constraints: [] });
+					var inErrTy:IrType = enArgs.length > 1 ? enArgs[1] : TParam({ name: "E", ownerId: 0, constraints: [] });
+					var outErrTy:IrType = TParam({ name: "F", ownerId: 0, constraints: [] });
 					TFn([{ name: "f", ty: TFn([{ name: "e", ty: inErrTy, isOptional: false }], outErrTy), isOptional: false }], TEnum("Result", [okTy, outErrTy]));
 				} else {
 					TVoid;
@@ -6298,7 +6298,7 @@ class TyperLowerSync {
 								case TEnum(rName, [okTy, TVoid | TParam(_)]):
 									var inErrTy:IrType = switch (recv.ty) {
 										case TEnum(_, [_, recvErrTy]): recvErrTy;
-										case _: TParam({ name: "E", constraints: [] });
+										case _: TParam({ name: "E", ownerId: 0, constraints: [] });
 									};
 									var newErrTy:IrType = switch (la[0].ty) {
 										case TFn(_, r): r;

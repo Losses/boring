@@ -2048,6 +2048,90 @@ class SwiftBackendTests {
 				decls: [
 					DTypeAlias("SourceSet", TVPublic, [], CoreAst.namedType("RawSourceSet", "RawSourceSet", []), s)
 				]
+			},
+			{
+				moduleName: "driver.Project",
+				outputPath: "driver/Project.swift",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DClass({
+						fullName: "driver.Project",
+						name: "Project",
+						visibility: TVPublic,
+						isValueType: false,
+						isDataClass: false,
+						isFinal: true,
+						typeParams: [],
+						superType: null,
+						interfaces: [],
+						fields: [
+							{
+								name: "sourceSets",
+								ty: TTyArray(CoreAst.namedType("SourceSet", "SourceSet", []), false),
+								visibility: TVPublic,
+								mutability: TMVar,
+								isStatic: false,
+								init: null,
+								span: s
+							}
+						],
+						statics: [],
+						ctor: {
+							name: "init",
+							visibility: TVPublic,
+							typeParams: [],
+							params: [
+								{
+									name: "sourceSets",
+									label: null,
+									ty: TTyArray(CoreAst.namedType("SourceSet", "SourceSet", []), false),
+									isMutable: false,
+									isOptional: false,
+									isInout: false,
+									span: s
+								}
+							],
+							retType: CoreAst.voidType(),
+							body: [],
+							isStatic: false,
+							isAsync: false,
+							isOverride: false,
+							span: s
+						},
+						methods: [
+							{
+								name: "getSets",
+								visibility: TVPublic,
+								typeParams: [],
+								params: [],
+								retType: TTyArray(CoreAst.namedType("SourceSet", "SourceSet", []), false),
+								body: [],
+								isStatic: false,
+								isAsync: false,
+								isOverride: false,
+								span: s
+							}
+						],
+						staticMethods: [
+							{
+								name: "parseSourceSets",
+								visibility: TVPublic,
+								typeParams: [],
+								params: [],
+								retType: TTyArray(CoreAst.namedType("SourceSet", "SourceSet", []), false),
+								body: [],
+								isStatic: true,
+								isAsync: false,
+								isOverride: false,
+								span: s
+							}
+						],
+						span: s
+					})
+				]
 			}
 		];
 		brbr.targets.swift.lower.SwiftLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases(crossModFiles);
@@ -2056,5 +2140,15 @@ class SwiftBackendTests {
 			case _: null;
 		};
 		assert(crossAliasVis == TVInternal, "cross-module public typealias referencing internal class downgrades to internal");
+		switch (crossModFiles[2].decls[0]) {
+			case DClass(proj):
+				assert(proj.visibility == TVPublic, "Project class itself stays public");
+				assert(proj.fields[0].visibility == TVInternal, "public field using downgraded alias becomes internal");
+				assert(proj.ctor != null && proj.ctor.visibility == TVInternal, "public init using downgraded alias becomes internal");
+				assert(proj.methods[0].visibility == TVInternal, "public method using downgraded alias becomes internal");
+				assert(proj.staticMethods[0].visibility == TVInternal, "public static method using downgraded alias becomes internal");
+			case _:
+				assert(false, "expected DClass for Project");
+		}
 	}
 }

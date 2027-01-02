@@ -87,6 +87,15 @@ class SwiftLowerControlAndDecl {
 			}
 			return false;
 		};
+		var funcUsesInternalType = function(fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>):Bool {
+			if (typeUsesPrivateType(fn.retType, isInternalOnly)) return true;
+			var pi = 0;
+			while (pi < fn.params.length) {
+				if (typeUsesPrivateType(fn.params[pi].ty, isInternalOnly)) return true;
+				pi = pi + 1;
+			}
+			return false;
+		};
 		var changed = true;
 		while (changed) {
 			changed = false;
@@ -99,6 +108,45 @@ class SwiftLowerControlAndDecl {
 								f.decls[i] = DTypeAlias(name, TVInternal, tps, target, span);
 								publicNames.remove(name);
 								internalNames.set(name, true);
+								changed = true;
+							}
+						case DClass(c):
+							for (fld in c.fields) {
+								if (fld.visibility == TVPublic && typeUsesPrivateType(fld.ty, isInternalOnly)) {
+									fld.visibility = TVInternal;
+									changed = true;
+								}
+							}
+							for (st in c.statics) {
+								if (st.visibility == TVPublic && typeUsesPrivateType(st.ty, isInternalOnly)) {
+									st.visibility = TVInternal;
+									changed = true;
+								}
+							}
+							if (c.ctor != null && c.ctor.visibility == TVPublic && funcUsesInternalType(c.ctor)) {
+								c.ctor.visibility = TVInternal;
+								changed = true;
+							}
+							for (m in c.methods) {
+								if (m.visibility == TVPublic && funcUsesInternalType(m)) {
+									m.visibility = TVInternal;
+									changed = true;
+								}
+							}
+							for (sm in c.staticMethods) {
+								if (sm.visibility == TVPublic && funcUsesInternalType(sm)) {
+									sm.visibility = TVInternal;
+									changed = true;
+								}
+							}
+						case DFunc(fn):
+							if (fn.visibility == TVPublic && funcUsesInternalType(fn)) {
+								fn.visibility = TVInternal;
+								changed = true;
+							}
+						case DConst(fld):
+							if (fld.visibility == TVPublic && typeUsesPrivateType(fld.ty, isInternalOnly)) {
+								fld.visibility = TVInternal;
 								changed = true;
 							}
 						case _:
