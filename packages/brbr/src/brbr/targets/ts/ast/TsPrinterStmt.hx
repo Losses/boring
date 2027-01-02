@@ -334,10 +334,13 @@ class TsPrinterStmt {
 				writer.indent();
 				printStmts(tryBody, writer);
 				writer.dedent();
-				writer.writeln("} catch (" + errName + ": any) {");
-				writer.indent();
-				printStmts(catchBody, writer);
-				writer.dedent();
+				var skipRedundantCatch = finallyBody != null && finallyBody.length > 0 && isTrivialRethrow(errName, catchBody);
+				if (!skipRedundantCatch) {
+					writer.writeln("} catch (" + errName + ": any) {");
+					writer.indent();
+					printStmts(catchBody, writer);
+					writer.dedent();
+				}
 				if (finallyBody != null && finallyBody.length > 0) {
 					writer.writeln("} finally {");
 					writer.indent();
@@ -1103,6 +1106,19 @@ class TsPrinterStmt {
 					case TSLabeledLoop(_, loop): stmtWritesIdent(loop, name);
 					case TSLabeledBreak(_): false;
 				}
+		};
+	}
+
+	static function isTrivialRethrow(errName:String, catchBody:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>>):Bool {
+		if (catchBody.length == 0) return true;
+		if (catchBody.length != 1) return false;
+		return switch (catchBody[0]) {
+			case SThrow(val, _):
+				switch (val.kind) {
+					case EIdent(name): name == errName;
+					case _: false;
+				}
+			case _: false;
 		};
 	}
 }
