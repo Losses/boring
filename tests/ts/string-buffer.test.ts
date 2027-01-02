@@ -63,11 +63,9 @@ describe("string buffer generated tree", () => {
       path.join(path.resolve(__dirname, "../../reference/swift/gen-tests"), "boring/StringBufOps.swift"),
       "utf8",
     );
-    // The buffer is the resident UTF-16 array (docs/specs/stdlib/08-string-buffer.md:132
-    // "The buffer is Array<UInt16>"), and a Haxe String argument is already
-    // that array on Swift (INTERFACE-REQUIREMENTS.md:235), so appends take the
-    // argument directly, with no conversion.
-    expect(content).toContain('var buf: String = ""');
+    // Swift buffers UTF-16 appends through BoringStringBuf so unpaired
+    // surrogates and code-unit appends preserve exact StringBuf semantics.
+    expect(content).toContain("var buf: BoringStringBuf = BoringStringBuf()");
     expect(content).toContain("buf.append(a)");
     expect(content).toContain("boringStringBufAddChar(&buf, codeA)");
     expect(content).toContain("return buf.description");

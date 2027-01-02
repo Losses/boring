@@ -989,6 +989,8 @@ class RustRcStrPass {
 							fnName.indexOf("boring_rt::str_") >= 0 || StringTools.startsWith(fnName, "str_");
 						case TCTStaticMethod(clsName, fnName):
 							clsName.indexOf("boring_rt") >= 0 && StringTools.startsWith(fnName, "str_");
+						case TCTMethod(_, "push_str"):
+							true;
 						case _: false;
 					};
 					var coerceRefArgs = (mNameForRef == "put" || mNameForRef == "insert" || mNameForRef == "set");

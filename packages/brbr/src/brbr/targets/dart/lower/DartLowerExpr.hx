@@ -1484,7 +1484,8 @@ class DartLowerExpr {
 					lowerStaticCall(typeName, fieldName, dArgs, args, dTy, span, lowerType, ownership, isSealedEnum, view);
 				} else {
 					var recv = lowerExpr(target);
-					var isNullableFnField = switch (callee.ty) {
+					var isBuiltinRecv = isArrayIrType(target.ty) || isStringIrType(target.ty) || isStringBufIrType(target.ty) || isHashMapIrType(target.ty);
+					var isNullableFnField = !isBuiltinRecv && switch (callee.ty) {
 						case TNull(TFn(_, _)): true;
 						case _: false;
 					};
@@ -2787,7 +2788,13 @@ class DartLowerExpr {
 			return false;
 		}
 		return switch (ty) {
-			case TClass("Array", _) | TClass("List", _): true;
+			case TClass("Array", _) | TClass("std.Array", _) | TClass("List", _)
+				| TClass("ReadOnlyArray", _) | TClass("std.ReadOnlyArray", _) | TClass("haxe.ds.ReadOnlyArray", _):
+				true;
+			case TAbstract("ReadOnlyArray" | "std.ReadOnlyArray" | "haxe.ds.ReadOnlyArray", _, _):
+				true;
+			case TAbstract(_, _, underlying):
+				isArrayIrType(underlying);
 			case TNull(inner): isArrayIrType(inner);
 			case TTypeRef(target): isArrayIrType(target);
 			case _: false;

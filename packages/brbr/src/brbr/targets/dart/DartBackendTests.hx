@@ -1647,6 +1647,13 @@ class DartBackendTests {
 			),
 			arrIntTy
 		);
+		var safeSliceCall = mkExpr(
+			ECall(
+				mkExpr(EField(mkExpr(ELocal(vArr), arrIntTy), "slice", false), TNull(TFn([{name: "pos", ty: intTy, isOptional: false}, {name: "end", ty: intTy, isOptional: true}], arrIntTy))),
+				[mkExpr(EConst(ICInt(1)), intTy), mkExpr(EConst(ICInt(3)), intTy)]
+			),
+			arrIntTy
+		);
 		var reverseCall = mkExpr(
 			ECall(
 				mkExpr(EField(mkExpr(ELocal(vArr), arrIntTy), "reverse", false), TFn([], arrIntTy)),
@@ -1745,6 +1752,7 @@ class DartBackendTests {
 						body: mkExpr(EBlock([
 							reverseCall,
 							mkExpr(EVar(mkVar(303, "sub", arrIntTy), sliceCall), TVoid),
+							mkExpr(EVar(mkVar(304, "safeSub", arrIntTy), safeSliceCall), TVoid),
 							mkExpr(EReturn(helperCall), boolTy)
 						]), boolTy),
 						span: sp
@@ -1777,6 +1785,7 @@ class DartBackendTests {
 			assert(contains(emitted, "int boringCompareTo(Object? other)"), "dataClass emits boringCompareTo, got:\n" + emitted);
 			assert(contains(emitted, "runtime.boringValueCompare(this.start, other.start)"), "boringCompareTo compares start field, got:\n" + emitted);
 			assert(contains(emitted, "runtime.listSlice("), "Array.slice lowers to runtime.listSlice, got:\n" + emitted);
+			assert(contains(emitted, "runtime.listSlice(xs, 1, 3)") && !contains(emitted, ".slice("), "Nullable safe-call Array.slice lowers to runtime.listSlice, got:\n" + emitted);
 			assert(contains(emitted, "runtime.listReverse("), "Array.reverse lowers to runtime.listReverse, got:\n" + emitted);
 			assert(contains(emitted, "flag ?? false"), "nullable arg for optional non-null param with default uses ??, got:\n" + emitted);
 			assert(!contains(emitted, "flag!"), "nullable arg for optional non-null param with default does not emit !, got:\n" + emitted);
