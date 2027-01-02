@@ -498,8 +498,8 @@ class DartCompiler {
 				];
 				if (body.indexOf("class FsError") < 0 && body.indexOf("enum FsError") < 0) {
 					bbExtra.push("class FsError { final String message; const FsError([this.message = '']); @override String toString() => message; }");
+					bbExtra.push("extension BeepFsReadExt on runtime.Fs { runtime.BoringResult<Bytes, FsError> read(Path path) { final r = runtime.Fs.read(path); return switch (r) { runtime.BoringOk(:final value) => runtime.BoringOk<Bytes, FsError>(value), runtime.BoringErr(:final error) => runtime.BoringErr<Bytes, FsError>(FsError(error.toString())) }; } }");
 				}
-				bbExtra.push("extension BeepFsReadExt on runtime.Fs { runtime.BoringResult<Bytes, FsError> read(Path path) { final r = runtime.Fs.read(path); return switch (r) { runtime.BoringOk(:final value) => runtime.BoringOk<Bytes, FsError>(value), runtime.BoringErr(:final error) => runtime.BoringErr<Bytes, FsError>(FsError(error)) }; } }");
 				if (body.indexOf("class VmError") < 0 && body.indexOf("enum VmError") < 0) {
 					bbExtra.push("class VmError { final String message; const VmError([this.message = '']); @override String toString() => message; }");
 				}

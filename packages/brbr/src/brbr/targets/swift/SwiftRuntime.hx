@@ -659,7 +659,7 @@ public enum UString {
         return .failure(.invalidCodePoint(code))
     }
 
-    public static func fromCodePoint(_ code: Int32) -> String {
+    public static func fromCodePointUnchecked(_ code: Int32) -> String {
         if let scalar = Unicode.Scalar(UInt32(code)) {
             return String(scalar)
         }

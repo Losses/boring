@@ -187,6 +187,15 @@ class ReadOnlyArrayIterPass {
 			case ENew(cls, tps, args):
 				return mkExpr(ENew(cls, tps, walkAll(args, symtab)), e.ty, e.span);
 			case EFunction(func):
+				if (func.args != null) {
+					var ai = 0;
+					while (ai < func.args.length) {
+						if (func.args[ai] != null && func.args[ai].defaultExpr != null) {
+							func.args[ai].defaultExpr = walk(func.args[ai].defaultExpr, symtab);
+						}
+						ai = ai + 1;
+					}
+				}
 				if (func.body != null) {
 					func.body = walk(func.body, symtab);
 				}

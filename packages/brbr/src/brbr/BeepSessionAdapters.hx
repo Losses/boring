@@ -625,6 +625,13 @@ class BeepSessionAdapters {
 			case EObjectDecl(_, fields):
 				for (f in fields) rewriteExprCalls(f.expr, program);
 			case EFunction(func):
+				if (func != null && func.args != null) {
+					for (arg in func.args) {
+						if (arg != null && arg.defaultExpr != null) {
+							rewriteExprCalls(arg.defaultExpr, program);
+						}
+					}
+				}
 				rewriteExprCalls(func.body, program);
 			case EVar(_, init):
 				rewriteExprCalls(init, program);
@@ -671,21 +678,66 @@ class BeepSessionAdapters {
 						if (decl.ctor != null) {
 							rewriteExprCalls(decl.ctor.init, program);
 							switch (decl.ctor.kind) {
-								case IFKMethod(fn): rewriteExprCalls(fn.body, program);
+								case IFKMethod(fn):
+									for (arg in fn.args) {
+										if (arg != null && arg.defaultExpr != null) {
+											rewriteExprCalls(arg.defaultExpr, program);
+										}
+									}
+									rewriteExprCalls(fn.body, program);
 								case _:
 							}
 						}
 						for (f in decl.fields) {
 							rewriteExprCalls(f.init, program);
 							switch (f.kind) {
-								case IFKMethod(fn): rewriteExprCalls(fn.body, program);
+								case IFKMethod(fn):
+									for (arg in fn.args) {
+										if (arg != null && arg.defaultExpr != null) {
+											rewriteExprCalls(arg.defaultExpr, program);
+										}
+									}
+									rewriteExprCalls(fn.body, program);
 								case _:
 							}
 						}
 						for (f in decl.statics) {
 							rewriteExprCalls(f.init, program);
 							switch (f.kind) {
-								case IFKMethod(fn): rewriteExprCalls(fn.body, program);
+								case IFKMethod(fn):
+									for (arg in fn.args) {
+										if (arg != null && arg.defaultExpr != null) {
+											rewriteExprCalls(arg.defaultExpr, program);
+										}
+									}
+									rewriteExprCalls(fn.body, program);
+								case _:
+							}
+						}
+					case IDAbstract(ab):
+						for (f in ab.fields) {
+							rewriteExprCalls(f.init, program);
+							switch (f.kind) {
+								case IFKMethod(fn):
+									for (arg in fn.args) {
+										if (arg != null && arg.defaultExpr != null) {
+											rewriteExprCalls(arg.defaultExpr, program);
+										}
+									}
+									rewriteExprCalls(fn.body, program);
+								case _:
+							}
+						}
+						for (f in ab.statics) {
+							rewriteExprCalls(f.init, program);
+							switch (f.kind) {
+								case IFKMethod(fn):
+									for (arg in fn.args) {
+										if (arg != null && arg.defaultExpr != null) {
+											rewriteExprCalls(arg.defaultExpr, program);
+										}
+									}
+									rewriteExprCalls(fn.body, program);
 								case _:
 							}
 						}
@@ -1493,6 +1545,13 @@ class BeepSessionAdapters {
 			case EObjectDecl(_, fields):
 				for (f in fields) collectFromExpr(f.expr, program, seen, out);
 			case EFunction(func):
+				if (func != null && func.args != null) {
+					for (arg in func.args) {
+						if (arg != null && arg.defaultExpr != null) {
+							collectFromExpr(arg.defaultExpr, program, seen, out);
+						}
+					}
+				}
 				collectFromExpr(func.body, program, seen, out);
 			case EVar(_, init):
 				collectFromExpr(init, program, seen, out);
@@ -1532,6 +1591,13 @@ class BeepSessionAdapters {
 		collectFromExpr(f.init, program, seen, out);
 		switch (f.kind) {
 			case IFKMethod(func):
+				if (func != null && func.args != null) {
+					for (arg in func.args) {
+						if (arg != null && arg.defaultExpr != null) {
+							collectFromExpr(arg.defaultExpr, program, seen, out);
+						}
+					}
+				}
 				collectFromExpr(func.body, program, seen, out);
 			case _:
 		}
@@ -1553,6 +1619,9 @@ class BeepSessionAdapters {
 						collectFromField(decl.ctor, program, seen, out);
 						for (f in decl.fields) collectFromField(f, program, seen, out);
 						for (f in decl.statics) collectFromField(f, program, seen, out);
+					case IDAbstract(ab):
+						for (f in ab.fields) collectFromField(f, program, seen, out);
+						for (f in ab.statics) collectFromField(f, program, seen, out);
 					case _:
 				}
 			}

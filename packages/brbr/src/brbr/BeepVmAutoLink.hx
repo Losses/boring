@@ -83,6 +83,9 @@ class BeepVmAutoLink {
 		var i = 0;
 		while (i < fn.args.length) {
 			collectTypeRefNames(fn.args[i].ty, out);
+			if (fn.args[i].defaultExpr != null) {
+				collectExprRefNames(fn.args[i].defaultExpr, out);
+			}
 			i = i + 1;
 		}
 		collectExprRefNames(fn.body, out);
@@ -107,6 +110,9 @@ class BeepVmAutoLink {
 		switch (e.kind) {
 			case ELocal(v):
 				collectTypeRefNames(v.ty, out);
+				if (v.defaultExpr != null) {
+					collectExprRefNames(v.defaultExpr, out);
+				}
 			case ETypeExpr(fullName):
 				if (fullName != null && fullName != "") {
 					out.push(fullName);
@@ -139,6 +145,9 @@ class BeepVmAutoLink {
 				collectFuncRefNames(func, out);
 			case EVar(v, init):
 				collectTypeRefNames(v.ty, out);
+				if (v.defaultExpr != null) {
+					collectExprRefNames(v.defaultExpr, out);
+				}
 				collectExprRefNames(init, out);
 			case EBlock(stmts):
 				collectExprListRefNames(stmts, out);
@@ -148,6 +157,9 @@ class BeepVmAutoLink {
 				collectExprRefNames(elseBranch, out);
 			case ERangeFor(iterVar, startExpr, endExpr, body):
 				collectTypeRefNames(iterVar.ty, out);
+				if (iterVar.defaultExpr != null) {
+					collectExprRefNames(iterVar.defaultExpr, out);
+				}
 				collectExprRefNames(startExpr, out);
 				collectExprRefNames(endExpr, out);
 				collectExprRefNames(body, out);
@@ -168,6 +180,9 @@ class BeepVmAutoLink {
 				var i = 0;
 				while (i < catches.length) {
 					collectTypeRefNames(catches[i].local.ty, out);
+					if (catches[i].local.defaultExpr != null) {
+						collectExprRefNames(catches[i].local.defaultExpr, out);
+					}
 					collectExprRefNames(catches[i].body, out);
 					i = i + 1;
 				}

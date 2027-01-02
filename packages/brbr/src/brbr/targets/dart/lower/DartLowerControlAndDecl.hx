@@ -2018,17 +2018,19 @@ class DartLowerControlAndDecl {
 		}
 		if (catches.length == 1) {
 			var c = catches[0];
+			var catchName = escapeDartIdent(c.local.name);
 			var catchTy:Null<TType<DartTyExt>> = isUntypedCatch(c.local.ty) ? null : ctx.lowerType(c.local.ty);
-			return STryCatch(tryStmts, c.local.name, catchTy, lowerBlockStmts(c.body, ctx), null, span);
+			return STryCatch(tryStmts, catchName, catchTy, lowerBlockStmts(c.body, ctx), null, span);
 		}
-		var errName = catches[0].local.name;
+		var errName = escapeDartIdent(catches[0].local.name);
 		var errRef = CoreAst.mkExpr(EIdent(errName), ctx.lowerType(catches[0].local.ty), span);
 		var chain:Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>> = [SThrow(errRef, span)];
 		var i = catches.length - 1;
 		while (i >= 0) {
 			var c = catches[i];
+			var cName = escapeDartIdent(c.local.name);
 			var bodyStmts = lowerBlockStmts(c.body, ctx);
-			if (c.local.name != errName) {
+			if (cName != errName) {
 				var boundInit = CoreAst.mkExpr(
 					EIdent(errName),
 					ctx.lowerType(c.local.ty),
@@ -2042,7 +2044,7 @@ class DartLowerControlAndDecl {
 					);
 				}
 				var withBind = new Array<TStmt<DartStmtExt, DartExprExt, DartTyExt>>();
-				withBind.push(SLocal(c.local.name, ctx.lowerType(c.local.ty), TMFinal, boundInit, c.span));
+				withBind.push(SLocal(cName, ctx.lowerType(c.local.ty), TMFinal, boundInit, c.span));
 				var bi = 0;
 				while (bi < bodyStmts.length) {
 					withBind.push(bodyStmts[bi]);
@@ -2488,6 +2490,26 @@ class DartLowerControlAndDecl {
 				CoreAst.mkExpr(ECond(rewriteStaticThisInExpr(c), rewriteStaticThisInExpr(t), rewriteStaticThisInExpr(e)), expr.ty, expr.span);
 			case EIndex(arr, idx):
 				CoreAst.mkExpr(EIndex(rewriteStaticThisInExpr(arr), rewriteStaticThisInExpr(idx)), expr.ty, expr.span);
+			case EArrayLit(elems):
+				var newElems = new Array<TExpr<DartStmtExt, DartExprExt, DartTyExt>>();
+				for (el in elems) {
+					newElems.push(rewriteStaticThisInExpr(el));
+				}
+				CoreAst.mkExpr(EArrayLit(newElems), expr.ty, expr.span);
+			case ECast(inner, targetTy, ck):
+				CoreAst.mkExpr(ECast(rewriteStaticThisInExpr(inner), targetTy, ck), expr.ty, expr.span);
+			case ELambda(params, ret, body):
+				var newBody = switch (body) {
+					case TLBExpr(be): TLBExpr(rewriteStaticThisInExpr(be));
+					case TLBBlock(bs): TLBBlock(rewriteStaticThisInStmts(bs));
+				};
+				CoreAst.mkExpr(ELambda(params, ret, newBody), expr.ty, expr.span);
+			case ERecordLit(typeName, fields):
+				var newFields = [];
+				for (rf in fields) {
+					newFields.push({name: rf.name, value: rewriteStaticThisInExpr(rf.value)});
+				}
+				CoreAst.mkExpr(ERecordLit(typeName, newFields), expr.ty, expr.span);
 			case EBlockExpr(stmts, tail):
 				CoreAst.mkExpr(EBlockExpr(rewriteStaticThisInStmts(stmts), tail != null ? rewriteStaticThisInExpr(tail) : null), expr.ty, expr.span);
 			case EExt(DENullAssert(inner)):
@@ -2508,6 +2530,8 @@ class DartLowerControlAndDecl {
 					SAssign(rewriteStaticThisInExpr(lhs), op, rewriteStaticThisInExpr(rhs), sp);
 				case SReturn(val, sp):
 					SReturn(val != null ? rewriteStaticThisInExpr(val) : null, sp);
+				case SThrow(val, sp):
+					SThrow(rewriteStaticThisInExpr(val), sp);
 				case SExpr(e, sp):
 					SExpr(rewriteStaticThisInExpr(e), sp);
 				case SIf(c, tb, eb, sp):
@@ -2519,6 +2543,50 @@ class DartLowerControlAndDecl {
 					);
 				case SWhile(c, b, sp):
 					SWhile(rewriteStaticThisInExpr(c), rewriteStaticThisInStmts(b), sp);
+				case SDoWhile(b, c, sp):
+					SDoWhile(rewriteStaticThisInStmts(b), rewriteStaticThisInExpr(c), sp);
+				case SForIter(it, iter, b, sp):
+					SForIter(it, rewriteStaticThisInExpr(iter), rewriteStaticThisInStmts(b), sp);
+				case SForRange(it, startE, endE, incl, b, sp):
+					SForRange(it, rewriteStaticThisInExpr(startE), rewriteStaticThisInExpr(endE), incl, rewriteStaticThisInStmts(b), sp);
+				case SSwitch(subj, arms, defArm, sp):
+					var nextArms = [];
+					for (a in arms) {
+						nextArms.push({
+							pattern: a.pattern,
+							guard: a.guard != null ? rewriteStaticThisInExpr(a.guard) : null,
+							body: rewriteStaticThisInStmts(a.body)
+						});
+					}
+					SSwitch(
+						rewriteStaticThisInExpr(subj),
+						nextArms,
+						defArm != null ? rewriteStaticThisInStmts(defArm) : null,
+						sp
+					);
+				case SExt(DSSwitchPattern(subj, arms, defArm)):
+					var nextArms = [];
+					for (a in arms) {
+						nextArms.push({
+							pattern: a.pattern,
+							guard: a.guard != null ? rewriteStaticThisInExpr(a.guard) : null,
+							body: rewriteStaticThisInStmts(a.body)
+						});
+					}
+					SExt(DSSwitchPattern(
+						rewriteStaticThisInExpr(subj),
+						nextArms,
+						defArm != null ? rewriteStaticThisInStmts(defArm) : null
+					));
+				case STryCatch(tb, en, et, cb, fb, sp):
+					STryCatch(
+						rewriteStaticThisInStmts(tb),
+						en,
+						et,
+						rewriteStaticThisInStmts(cb),
+						fb != null ? rewriteStaticThisInStmts(fb) : null,
+						sp
+					);
 				case SBlock(inner, sp):
 					SBlock(rewriteStaticThisInStmts(inner), sp);
 				case _: st;
@@ -3631,7 +3699,17 @@ class DartLowerControlAndDecl {
 				EArrayLit(next);
 			case ECall(target, args):
 				var nextArgs = [];
-				for (a in args) nextArgs.push(rewriteInoutParamsInExpr(a, inoutNames));
+				for (a in args) {
+					var keepSlot = switch (a.kind) {
+						case EIdent(name) if (inoutNames.indexOf(name) >= 0):
+							switch (a.ty) {
+								case TTyNamed(_, "BoringSlot", _) | TTyNamed("runtime.BoringSlot", _, _): true;
+								case _: false;
+							}
+						case _: false;
+					};
+					nextArgs.push(keepSlot ? a : rewriteInoutParamsInExpr(a, inoutNames));
+				}
 				var nextTarget = switch (target) {
 					case TCTMethod(recv, m): TCTMethod(rewriteInoutParamsInExpr(recv, inoutNames), m);
 					case TCTClosure(cl): TCTClosure(rewriteInoutParamsInExpr(cl, inoutNames));
@@ -5009,7 +5087,7 @@ class DartLowerControlAndDecl {
 				}
 			case _:
 		}
-		var actualTy = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes);
+		var actualTy = exprActualType(expr, varTypes, staticFieldTypes, callRetTypes, view);
 		if (isSameExtType(actualTy, info.fullName, info.shortName)) {
 			return expr;
 		}

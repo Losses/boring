@@ -330,15 +330,17 @@ class TsAstPipeline {
 					}
 					bi = bi + 1;
 				}
+				var seenExternal = 0;
 				bi = 0;
 				while (bi < bucket.length) {
 					var s = bucket[bi];
 					if (s.isValue && s.moduleName != selfModule) {
-						var hasCollision = selfCount > 0 || (selfPkgCount > 0 && s.pkgName != selfPkg);
+						var hasCollision = selfCount > 0 || (selfPkgCount > 0 && s.pkgName != selfPkg) || seenExternal > 0;
 						if (hasCollision) {
 							var alias = s.fullName.split(".").join("_");
 							out.push({fullName: s.fullName, alias: alias});
 						}
+						seenExternal = seenExternal + 1;
 					}
 					bi = bi + 1;
 				}
@@ -1306,11 +1308,24 @@ class TsAstPipeline {
 				if (isValue) {
 					existing.isValue = true;
 				}
-			} else if (isValue && !existing.isValue) {
-				existing.moduleName = moduleName;
-				existing.canonicalPath = canonicalPath;
-				existing.isValue = true;
+				return;
 			}
+			var baseAlias = moduleName.split(".").join("_") + "_" + name;
+			var disambigAlias = baseAlias;
+			var suffix = 2;
+			while (ictx.refMap.exists(name + "\x01" + disambigAlias)) {
+				disambigAlias = baseAlias + "_" + Std.string(suffix);
+				suffix = suffix + 1;
+			}
+			var disambigEntry:CollectedImportRef = {
+				moduleName: moduleName,
+				canonicalPath: canonicalPath,
+				name: name,
+				alias: disambigAlias,
+				isValue: isValue
+			};
+			ictx.refMap.set(name + "\x01" + disambigAlias, disambigEntry);
+			ictx.refs.push(disambigEntry);
 			return;
 		}
 		var entry:CollectedImportRef = {

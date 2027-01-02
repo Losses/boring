@@ -2286,5 +2286,13 @@ class SwiftBackendTests {
 		var code = findFile(emitted, "driver/NilRangeHelper.swift");
 		assert(code != null && contains(code, "func checkRange("), "emits checkRange Swift function");
 		assert(code != null && contains(code, "!= nil"), "preserves nil check in range start expression");
+		assert(contains(SwiftRuntime.USTRING_PRELUDE, "public static func fromCodePointUnchecked(_ code: Int32) -> String"), "Swift UString separates unchecked fromCodePointUnchecked overload");
+		var helperCheck = SwiftAstPipeline.emitTastHelpers(prog);
+		assert(contains(helperCheck, "public func boringEprintln("), "Swift runtime helpers define boringEprintln");
+		assert(contains(helperCheck, "public func boringResultIsOk<T, E>("), "Swift runtime helpers define boringResultIsOk");
+		assert(contains(helperCheck, "public func boringResultIsErr<T, E>("), "Swift runtime helpers define boringResultIsErr");
+		assert(contains(helperCheck, "public func boringEnvGet(_ key: String) -> String?"), "Swift runtime helpers define boringEnvGet");
+		assert(contains(helperCheck, "public func boringEnvSet(_ key: String, _ value: String)"), "Swift runtime helpers define boringEnvSet");
+		assert(contains(helperCheck, "public func boringEnvRemove(_ key: String)"), "Swift runtime helpers define boringEnvRemove");
 	}
 }

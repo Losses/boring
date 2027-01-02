@@ -3848,8 +3848,23 @@ class KotlinLowerExpr {
 			return switch (methodName) {
 				case "get_length":
 					CoreAst.mkExpr(EField(recv, "length"), CoreAst.int32Type(), span);
-				case "add" | "addSub":
+				case "add":
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "append"), kArgs), kTy, span);
+				case "addSub":
+					if (kArgs.length >= 3) {
+						var s = kArgs[0];
+						var pos = kArgs[1];
+						var len = kArgs[2];
+						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, pos, len), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "append"), [s, pos, endExpr]), kTy, span);
+					} else if (kArgs.length == 2) {
+						var s = kArgs[0];
+						var pos = kArgs[1];
+						var endExpr = CoreAst.mkExpr(EField(s, "length"), CoreAst.int32Type(), span);
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "append"), [s, pos, endExpr]), kTy, span);
+					} else {
+						CoreAst.mkExpr(ECall(TCTMethod(recv, "append"), kArgs), kTy, span);
+					}
 				case "addChar":
 					if (kArgs.length > 0) {
 						var ch = CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toChar"), []), CoreAst.charType(), span);
@@ -4125,7 +4140,15 @@ class KotlinLowerExpr {
 					};
 					var callExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", methodName), [fArg]), rTy, span);
 					switch (kTy) {
-						case TTyScalar(TSInt32) | TTyScalar(TSInt16) | TTyScalar(TSInt8) | TTyScalar(TSInt64):
+						case TTyScalar(TSInt64):
+							CoreAst.mkExpr(ECall(TCTMethod(callExpr, "toLong"), []), kTy, span);
+						case TTyScalar(TSInt16):
+							var asInt = CoreAst.mkExpr(ECall(TCTMethod(callExpr, "toInt"), []), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(asInt, "toShort"), []), kTy, span);
+						case TTyScalar(TSInt8):
+							var asInt = CoreAst.mkExpr(ECall(TCTMethod(callExpr, "toInt"), []), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(asInt, "toByte"), []), kTy, span);
+						case TTyScalar(TSInt32):
 							CoreAst.mkExpr(ECall(TCTMethod(callExpr, "toInt"), []), kTy, span);
 						case _:
 							callExpr;

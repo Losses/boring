@@ -269,16 +269,16 @@ class TsPrinterStmt {
 				writer.dedent();
 				writer.writeln("}");
 			case SSwitch(subject, arms, defaultArm, _):
-				var hasGuard = false;
+				var useIfChain = false;
 				var gi = 0;
 				while (gi < arms.length) {
-					if (arms[gi].guard != null) {
-						hasGuard = true;
+					if (arms[gi].guard != null || patternNeedsIfChain(arms[gi].pattern)) {
+						useIfChain = true;
 						break;
 					}
 					gi = gi + 1;
 				}
-				if (hasGuard) {
+				if (useIfChain) {
 					printSwitchAsIfChain(subject, arms, defaultArm, writer);
 				} else {
 					writer.writeln("switch (" + TsPrinterExpr.printExpr(subject, writer) + ") {");
@@ -768,19 +768,8 @@ class TsPrinterStmt {
 				TsPrinterExpr.printExpr(expr, writer);
 			case PEnum(_, variantName, _):
 				TsPrinterExpr.quoteString(variantName);
-			case PBind(name, _):
-				name;
-			case PWildcard:
-				"undefined";
-			case PRecord(fields):
-				var parts:Array<String> = [];
-				var i = 0;
-				while (i < fields.length) {
-					var f = fields[i];
-					parts.push(f.name + ": " + printPatternLabel(f.pattern, writer));
-					i = i + 1;
-				}
-				"{ " + parts.join(", ") + " }";
+			case PBind(_, _) | PWildcard | PRecord(_):
+				throw "Pattern kind cannot be printed as a switch case label";
 			case POr(patterns):
 				var parts:Array<String> = [];
 				var i = 0;
@@ -790,6 +779,29 @@ class TsPrinterStmt {
 				}
 				parts.join(" | ");
 		};
+	}
+
+	static function collectPatternBindings(
+		subj:String,
+		pat:TPattern<TsStmtExt, TsExprExt, TsTyExt>,
+		out:Array<String>
+	):Void {
+		switch (pat) {
+			case PBind(name, _):
+				if (name != null && name != "" && name != "_") {
+					out.push("const " + name + " = " + subj + ";");
+				}
+			case PRecord(fields):
+				var i = 0;
+				while (i < fields.length) {
+					var f = fields[i];
+					collectPatternBindings(subj + "." + f.name, f.pattern, out);
+					i = i + 1;
+				}
+			case POr(_):
+				// Or-patterns must not bind inconsistently across alternatives in JS/TS.
+			case _:
+		}
 	}
 
 	static function flattenOrPattern(
@@ -849,6 +861,20 @@ class TsPrinterStmt {
 		};
 	}
 
+	static function patternNeedsIfChain(pat:TPattern<TsStmtExt, TsExprExt, TsTyExt>):Bool {
+		return switch (pat) {
+			case PBind(_, _) | PRecord(_): true;
+			case POr(patterns):
+				var i = 0;
+				while (i < patterns.length) {
+					if (patternNeedsIfChain(patterns[i])) return true;
+					i = i + 1;
+				}
+				false;
+			case _: false;
+		};
+	}
+
 	static function printSwitchAsIfChain(
 		subject:TExpr<TsStmtExt, TsExprExt, TsTyExt>,
 		arms:Array<TSwitchArm<TsStmtExt, TsExprExt, TsTyExt>>,
@@ -871,13 +897,25 @@ class TsPrinterStmt {
 		while (i < arms.length) {
 			var arm = arms[i];
 			var cond = buildSwitchPatternCond(subjStr, arm.pattern, writer);
+			var bindings:Array<String> = [];
+			collectPatternBindings(subjStr, arm.pattern, bindings);
 			if (arm.guard != null) {
-				cond = "(" + cond + ") && (" + TsPrinterExpr.printExpr(arm.guard, writer) + ")";
+				var guardExpr = TsPrinterExpr.printExpr(arm.guard, writer);
+				if (bindings.length > 0) {
+					cond = "(" + cond + ") && (() => { " + bindings.join(" ") + " return (" + guardExpr + "); })()";
+				} else {
+					cond = "(" + cond + ") && (" + guardExpr + ")";
+				}
 			}
 			var prefix = first ? "if (" : "} else if (";
 			first = false;
 			writer.writeln(prefix + cond + ") {");
 			writer.indent();
+			var bi = 0;
+			while (bi < bindings.length) {
+				writer.writeln(bindings[bi]);
+				bi = bi + 1;
+			}
 			printStmts(stripTrailingBreak(arm.body), writer);
 			writer.dedent();
 			i = i + 1;

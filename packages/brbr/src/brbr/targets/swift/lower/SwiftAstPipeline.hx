@@ -1508,6 +1508,23 @@ class SwiftAstPipeline {
 			"  return arr.map { String(describing: $0) }.joined(separator: sep)",
 			"}",
 			"",
+			"@inline(__always) public func boringEprintln(_ value: Any) {",
+			"  let line = String(describing: value) + \"\\n\"",
+			"  if let data = line.data(using: .utf8) {",
+			"    FileHandle.standardError.write(data)",
+			"  }",
+			"}",
+			"",
+			"@inline(__always) public func boringResultIsOk<T, E>(_ r: Result<T, E>) -> Bool {",
+			"  if case .success = r { return true }",
+			"  return false",
+			"}",
+			"",
+			"@inline(__always) public func boringResultIsErr<T, E>(_ r: Result<T, E>) -> Bool {",
+			"  if case .failure = r { return true }",
+			"  return false",
+			"}",
+			"",
 			"@inline(__always) public func boringEnvGet(_ key: String) -> String? {",
 			"  #if canImport(Glibc) || canImport(Darwin)",
 			"  return key.withCString { k in",
@@ -2752,6 +2769,9 @@ class SwiftAstPipeline {
 							}
 							out.push(
 								"extension " + cls.name + ": Hashable {\n"
+								+ "  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
+								+ "    return " + eqParts.join(" && ") + "\n"
+								+ "  }\n"
 								+ "  public func hash(into hasher: inout Hasher) {\n"
 								+ hashLines.join("\n") + "\n"
 								+ "  }\n"
@@ -2771,8 +2791,14 @@ class SwiftAstPipeline {
 							var hashExpr = (isDataCls && cls.superClass == null && cls.typeParams.length == 0 && hasToStringMethod)
 								? "self.toString()"
 								: "ObjectIdentifier(self)";
+							var eqExpr = (isDataCls && cls.superClass == null && cls.typeParams.length == 0 && hasToStringMethod)
+								? "lhs.toString() == rhs.toString()"
+								: "lhs === rhs";
 							out.push(
 								"extension " + cls.name + ": Hashable {\n"
+								+ "  public static func == (lhs: " + cls.name + ", rhs: " + cls.name + ") -> Bool {\n"
+								+ "    return " + eqExpr + "\n"
+								+ "  }\n"
 								+ "  public func hash(into hasher: inout Hasher) {\n"
 								+ "    hasher.combine(" + hashExpr + ")\n"
 								+ "  }\n"

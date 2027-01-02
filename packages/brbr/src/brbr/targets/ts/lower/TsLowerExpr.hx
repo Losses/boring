@@ -1070,7 +1070,20 @@ class TsLowerExpr {
 			case BOAssignOp(innerOp):
 				var mappedInner = mapBinOp(innerOp);
 				var f32Assign = isFloat32(lhs.ty, floatRole) || isFloat32(ty, floatRole);
-				if (f32Assign && isFloatArithOp(innerOp)) {
+				var isBigInt64Assign = switch (lExpr.ty) {
+					case TTyScalar(TSInt64 | TSUInt64): true;
+					case _: switch (tsTy) {
+						case TTyScalar(TSInt64 | TSUInt64): true;
+						case _: false;
+					}
+				};
+				if (innerOp == BOUShr && isBigInt64Assign) {
+					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
+					var cachedLhs = cacheLvalueOnce(lExpr, cachePre, span);
+					var rhsVal = CoreAst.mkExpr(ECall(TCTStaticMethod("Int64", "ushr"), [cachedLhs, rExpr]), tsTy, span);
+					cachePre.push(SAssign(cachedLhs, null, rhsVal, span));
+					CoreAst.mkExpr(EBlockExpr(cachePre, cachedLhs), tsTy, span);
+				} else if (f32Assign && isFloatArithOp(innerOp)) {
 					var cachePre:Array<TStmt<TsStmtExt, TsExprExt, TsTyExt>> = [];
 					var cachedLhs = cacheLvalueOnce(lExpr, cachePre, span);
 					var rhsVal = maybeWrapFround(CoreAst.mkExpr(EBinary(mappedInner != null ? mappedInner : TBAdd, cachedLhs, rExpr), tsTy, span), tsTy, span);
