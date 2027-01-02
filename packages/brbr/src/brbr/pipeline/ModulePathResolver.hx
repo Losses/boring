@@ -135,7 +135,7 @@ class ModulePathResolver {
 
 		var fromDrive = extractDrivePrefix(normFrom);
 		var toDrive = extractDrivePrefix(normTo);
-		if (fromDrive != null && toDrive != null && !sameSegment(fromDrive, toDrive)) {
+		if ((fromDrive != null) != (toDrive != null) || (fromDrive != null && toDrive != null && !sameSegment(fromDrive, toDrive))) {
 			throw "output trees are on different drives: " + fromDir + " and " + toPath;
 		}
 

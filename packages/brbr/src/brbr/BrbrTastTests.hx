@@ -10,6 +10,7 @@ import brbr.passes.IntLitNormPass;
 import brbr.passes.ResultPropagatePass;
 import brbr.passes.TestLoweringPass;
 import brbr.passes.TopLevelQualPass;
+import brbr.pipeline.AssetExtractor;
 import brbr.pipeline.CompileContext;
 import brbr.pipeline.EmitPlan;
 import brbr.pipeline.ModulePathResolver;
@@ -328,6 +329,40 @@ class BrbrTastTests {
 			crossDriveThrew = true;
 		}
 		assert(crossDriveThrew, "Path Windows cross-drive throws");
+		var driveVsPosixThrew = false;
+		try {
+			ModulePathResolver.relativeFromTo("C:/proj/out", "/other/b.dart");
+		} catch (_:String) {
+			driveVsPosixThrew = true;
+		}
+		assert(driveVsPosixThrew, "Path Windows drive vs POSIX throws");
+		var posixVsDriveThrew = false;
+		try {
+			ModulePathResolver.relativeFromTo("/proj/out", "D:/other/b.dart");
+		} catch (_:String) {
+			posixVsDriveThrew = true;
+		}
+		assert(posixVsDriveThrew, "Path POSIX vs Windows drive throws");
+
+		// AssetExtractor escaping and missing-literal guard
+		var ctrlRaw = "a" + String.fromCharCode(0) + "b" + String.fromCharCode(7) + "c" + String.fromCharCode(11) + "d" + String.fromCharCode(27) + "e" + String.fromCharCode(31) + "f\n\t\"\\";
+		assertEqStr(
+			AssetExtractor.escapeForSourceLiteral(ctrlRaw),
+			'a\\u0000b\\u0007c\\u000bd\\u001be\\u001ff\\n\\t\\"\\\\',
+			"AssetExtractor escapes ASCII control chars 0x00-0x1F"
+		);
+		assertEqStr(
+			AssetExtractor.replaceLiteral('const x = "hello\\nworld";', "hello\nworld", "load()"),
+			"const x = load();",
+			"AssetExtractor replaces escaped literal"
+		);
+		var missingAssetThrew = false;
+		try {
+			AssetExtractor.replaceLiteral("const x = 1;", "absent", "load()");
+		} catch (_:String) {
+			missingAssetThrew = true;
+		}
+		assert(missingAssetThrew, "AssetExtractor throws when literal not found");
 
 		// F-08: applyTestUnitClosure gated by enableTestPartition
 		var deps = [

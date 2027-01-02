@@ -141,12 +141,21 @@ class AssetExtractor {
 		var i = 0;
 		while (i < raw.length) {
 			var c = raw.charCodeAt(i);
+			if (c == null) {
+				i = i + 1;
+				continue;
+			}
 			switch (c) {
 				case 92: buf.add("\\\\");
 				case 34: buf.add('\\"');
 				case 10: buf.add("\\n");
 				case 13: buf.add("\\r");
 				case 9: buf.add("\\t");
+				case _ if (c >= 0 && c < 32):
+					var hex = "0123456789abcdef";
+					buf.add("\\u00");
+					buf.add(hex.charAt((c >> 4) & 0xf));
+					buf.add(hex.charAt(c & 0xf));
 				case _: buf.addChar(c);
 			}
 			i = i + 1;
@@ -166,6 +175,6 @@ class AssetExtractor {
 		if (pos >= 0) {
 			return source.substr(0, pos) + replacement + source.substr(pos + rawQuoted.length);
 		}
-		return source;
+		throw "AssetExtractor: literal not found for replacement (length=" + rawContent.length + ")";
 	}
 }
