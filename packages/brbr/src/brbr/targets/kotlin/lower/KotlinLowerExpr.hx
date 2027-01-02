@@ -3962,7 +3962,12 @@ class KotlinLowerExpr {
 						case _: CoreAst.mkExpr(ECall(TCTMethod(kArgs[0], "toDouble"), []), CoreAst.floatType(64, FRValue), span);
 					};
 					var callExpr = CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", methodName), [fArg]), rTy, span);
-					callExpr;
+					switch (kTy) {
+						case TTyScalar(TSInt32) | TTyScalar(TSInt16) | TTyScalar(TSInt8) | TTyScalar(TSInt64):
+							CoreAst.mkExpr(ECall(TCTMethod(callExpr, "toInt"), []), kTy, span);
+						case _:
+							callExpr;
+					}
 				} else {
 					CoreAst.mkExpr(ECall(TCTStaticMethod("kotlin.math", methodName), kArgs), kTy, span);
 				}

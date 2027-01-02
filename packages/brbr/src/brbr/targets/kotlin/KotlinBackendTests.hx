@@ -113,6 +113,7 @@ class KotlinBackendTests {
 		testBytesMethodsSingleEvalAndOrder();
 		testValueClassScopeIsolation();
 		testWidenedNullableCtorFieldChecksReturnArgs();
+		testCrossModuleInternalTypeAliasDowngrade();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3355,5 +3356,133 @@ class KotlinBackendTests {
 			assert(contains(kt, "var a: RetArgBox?"), "widens exempt return receiver field a: " + kt);
 			assert(!contains(kt, "var b: RetArgBox?"), "does not widen arg-dereferenced field b: " + kt);
 		}
+	}
+
+	static function testCrossModuleInternalTypeAliasDowngrade():Void {
+		var s = CoreAst.emptySpan();
+		var rawTy = CoreAst.namedType("driver.RawSourceSet", "RawSourceSet", []);
+		var aliasTy = CoreAst.namedType("driver.SourceSet", "SourceSet", []);
+		var listAliasTy = CoreAst.namedType("MutableList", "MutableList", [aliasTy]);
+		var optAliasTy = CoreAst.nullableType(aliasTy);
+		var rawFile:TFile<brbr.targets.kotlin.ast.KotlinExt.KotlinDeclExt, brbr.targets.kotlin.ast.KotlinExt.KotlinStmtExt, brbr.targets.kotlin.ast.KotlinExt.KotlinExprExt, brbr.targets.kotlin.ast.KotlinExt.KotlinTyExt> = {
+			moduleName: "driver.Config",
+			outputPath: "driver/Config.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DClass({
+				fullName: "driver.RawSourceSet",
+				name: "RawSourceSet",
+				visibility: TVInternal,
+				isValueType: false,
+				isDataClass: true,
+				isFinal: true,
+				typeParams: [],
+				superType: null,
+				interfaces: [],
+				ctor: null,
+				fields: [],
+				methods: [],
+				statics: [],
+				staticMethods: [],
+				span: s
+			})]
+		};
+		var aliasFile:TFile<brbr.targets.kotlin.ast.KotlinExt.KotlinDeclExt, brbr.targets.kotlin.ast.KotlinExt.KotlinStmtExt, brbr.targets.kotlin.ast.KotlinExt.KotlinExprExt, brbr.targets.kotlin.ast.KotlinExt.KotlinTyExt> = {
+			moduleName: "driver.SourceSet",
+			outputPath: "driver/SourceSet.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DTypeAlias("SourceSet", TVPublic, [], rawTy, s)]
+		};
+		var projFile:TFile<brbr.targets.kotlin.ast.KotlinExt.KotlinDeclExt, brbr.targets.kotlin.ast.KotlinExt.KotlinStmtExt, brbr.targets.kotlin.ast.KotlinExt.KotlinExprExt, brbr.targets.kotlin.ast.KotlinExt.KotlinTyExt> = {
+			moduleName: "driver.Project",
+			outputPath: "driver/Project.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DClass({
+				fullName: "driver.Project",
+				name: "Project",
+				visibility: TVPublic,
+				isValueType: false,
+				isDataClass: false,
+				isFinal: false,
+				typeParams: [],
+				superType: null,
+				interfaces: [],
+				ctor: {
+					name: "new",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "sourceSets", label: null, ty: listAliasTy, defaultExpr: null, isOptional: false, isMutable: false, isInout: false, span: s}],
+					retType: CoreAst.unitType(),
+					body: [],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: s
+				},
+				fields: [{
+					name: "sourceSets",
+					ty: listAliasTy,
+					visibility: TVPublic,
+					mutability: TMFinal,
+					isStatic: false,
+					init: null,
+					span: s
+				}],
+				methods: [{
+					name: "findSourceSet",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [],
+					retType: optAliasTy,
+					body: [],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: s
+				}],
+				statics: [],
+				staticMethods: [{
+					name: "formatSourceSet",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [{name: "set", label: null, ty: aliasTy, defaultExpr: null, isOptional: false, isMutable: false, isInout: false, span: s}],
+					retType: CoreAst.stringType(),
+					body: [],
+					isStatic: true,
+					isAsync: false,
+					isOverride: false,
+					span: s
+				}],
+				span: s
+			})]
+		};
+		brbr.targets.kotlin.lower.KotlinLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases([rawFile, aliasFile, projFile]);
+		switch (aliasFile.decls[0]) {
+			case DTypeAlias(_, vis, _, _, _):
+				assert(vis == TVInternal, "cross-module public typealias referencing internal class downgrades to internal");
+			case _:
+				assert(false, "expected DTypeAlias");
+		}
+		switch (projFile.decls[0]) {
+			case DClass(proj):
+				assert(proj.fields[0].visibility == TVInternal, "public field using downgraded alias becomes internal");
+				assert(proj.ctor != null && proj.ctor.visibility == TVInternal, "public ctor using downgraded alias becomes internal");
+				assert(proj.methods[0].visibility == TVInternal, "public method using downgraded alias becomes internal");
+				assert(proj.staticMethods[0].visibility == TVInternal, "public static method using downgraded alias becomes internal");
+			case _:
+				assert(false, "expected DClass");
+		}
+		var printed = brbr.targets.kotlin.ast.KotlinPrinterDecl.printFile(projFile);
+		assert(contains(printed, "internal constructor("), "printed Project emits internal constructor: " + printed);
+		assert(contains(printed, "internal val sourceSets:"), "printed Project emits internal val sourceSets: " + printed);
+		assert(contains(printed, "internal fun copy("), "printed Project emits internal fun copy: " + printed);
 	}
 }

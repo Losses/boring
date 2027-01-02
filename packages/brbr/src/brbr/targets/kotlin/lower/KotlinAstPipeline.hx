@@ -40,6 +40,7 @@ class KotlinAstPipeline {
 			files.push(lowerModule(modules[i], view, ownership, plan, null, float32));
 			i = i + 1;
 		}
+		KotlinLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases(files, KotlinLowerControlAndDecl.collectProgramInternalTypes(view));
 		return {
 			target: TTKotlin,
 			files: files,
@@ -403,6 +404,7 @@ class KotlinAstPipeline {
 			lowerExpr: lowerExprFn,
 			ownership: ownership,
 			isSealedEnum: isSealedFn,
+			isPrivateType: KotlinLowerControlAndDecl.collectProgramInternalTypes(view),
 			view: view
 		};
 		return ctxRef;

@@ -285,7 +285,8 @@ class KotlinPrinterDecl {
 			}
 			header += "(" + ctorParts.join(", ") + ")";
 		} else if (s.ctor != null) {
-			header += "(" + formatParams(s.ctor.params) + ")";
+			var ctorVis = (s.ctor.visibility == TVPublic || s.visibility != TVPublic) ? "" : " " + printVisibility(s.ctor.visibility) + " constructor";
+			header += ctorVis + "(" + formatParams(s.ctor.params) + ")";
 			bodyFields = s.fields;
 		} else {
 			var ctorParts:Array<String> = [];
@@ -464,7 +465,16 @@ class KotlinPrinterDecl {
 						copyParams.push(p.name + ": " + pTy + " = this." + p.name);
 						copyArgs.push(p.name);
 					}
-					w.writeln("fun copy(" + copyParams.join(", ") + "): " + s.name + " = " + s.name + "(" + copyArgs.join(", ") + ")");
+					var copyVis:TVisibility = s.ctor.visibility;
+					for (p in s.ctor.params) {
+						for (bf in bodyFields) {
+							if (bf.name == p.name && bf.visibility != TVPublic && copyVis == TVPublic) {
+								copyVis = bf.visibility;
+							}
+						}
+					}
+					var copyPrefix = (copyVis == TVPublic || s.visibility != TVPublic) ? "" : printVisibility(copyVis) + " ";
+					w.writeln(copyPrefix + "fun copy(" + copyParams.join(", ") + "): " + s.name + " = " + s.name + "(" + copyArgs.join(", ") + ")");
 				}
 			}
 			if (s.statics.length > 0 || s.staticMethods.length > 0) {

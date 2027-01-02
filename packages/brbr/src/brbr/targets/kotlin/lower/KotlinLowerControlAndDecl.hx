@@ -61,6 +61,254 @@ class KotlinLowerControlAndDecl {
 		return prev;
 	}
 
+	static function irTypeUsesName(ty:Null<IrType>, isInternal:String->Bool):Bool {
+		if (ty == null) return false;
+		return switch (ty) {
+			case TClass(fullName, args) | TInterface(fullName, args) | TEnum(fullName, args):
+				if (isPrivateTypeName(fullName, isInternal)) return true;
+				for (a in args) if (irTypeUsesName(a, isInternal)) return true;
+				false;
+			case TTypedef(_, fullName, args, target):
+				if (isPrivateTypeName(fullName, isInternal)) return true;
+				for (a in args) if (irTypeUsesName(a, isInternal)) return true;
+				irTypeUsesName(target, isInternal);
+			case TAbstract(fullName, args, underlying):
+				if (isPrivateTypeName(fullName, isInternal)) return true;
+				for (a in args) if (irTypeUsesName(a, isInternal)) return true;
+				irTypeUsesName(underlying, isInternal);
+			case TNull(inner) | TTypeRef(inner):
+				irTypeUsesName(inner, isInternal);
+			case TFn(args, ret):
+				if (irTypeUsesName(ret, isInternal)) return true;
+				for (a in args) if (irTypeUsesName(a.ty, isInternal)) return true;
+				false;
+			case TAnon(_, fields):
+				for (f in fields) if (irTypeUsesName(f.ty, isInternal)) return true;
+				false;
+			case _:
+				false;
+		};
+	}
+
+	/**
+	 * Computes a predicate identifying every type across the program that is
+	 * private/internal (or a typedef/abstract transitively exposing one).
+	 */
+	public static function collectProgramInternalTypes(view:IrView):String->Bool {
+		var publicNames = new Map<String, Bool>();
+		var internalNames = new Map<String, Bool>();
+		var register = function(fullName:String, shortName:String, isPrivate:Bool):Void {
+			if (isPrivate) {
+				internalNames.set(fullName, true);
+				internalNames.set(shortName, true);
+			} else {
+				publicNames.set(fullName, true);
+				publicNames.set(shortName, true);
+			}
+		};
+		for (m in view.program.modules) {
+			for (d in m.decls) {
+				switch (d) {
+					case IDClass(cls):
+						register(cls.fullName, cls.name, IrTypeUtil.hasFlag(cls.metaFlags, DeclMetaFlags.PRIVATE));
+					case IDInterface(ifc):
+						register(ifc.fullName, ifc.name, IrTypeUtil.hasFlag(ifc.metaFlags, DeclMetaFlags.PRIVATE));
+					case IDEnum(en):
+						register(en.fullName, en.name, IrTypeUtil.hasFlag(en.metaFlags, DeclMetaFlags.PRIVATE));
+					case IDTypedef(def):
+						register(def.fullName, def.name, IrTypeUtil.hasFlag(def.metaFlags, DeclMetaFlags.PRIVATE));
+					case IDAbstract(abs):
+						register(abs.fullName, abs.name, IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE));
+				}
+			}
+		}
+		var isInternalOnly = function(fullName:String):Bool {
+			if (fullName == null || fullName == "") return false;
+			if (internalNames.exists(fullName) && !publicNames.exists(fullName)) return true;
+			var dot = fullName.lastIndexOf(".");
+			if (dot >= 0) {
+				var shortName = fullName.substr(dot + 1);
+				if (internalNames.exists(shortName) && !publicNames.exists(shortName)) return true;
+			}
+			return false;
+		};
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (m in view.program.modules) {
+				for (d in m.decls) {
+					switch (d) {
+						case IDTypedef(def) if (!IrTypeUtil.hasFlag(def.metaFlags, DeclMetaFlags.PRIVATE)):
+							if (!internalNames.exists(def.fullName) || publicNames.exists(def.fullName)) {
+								var aliasesInternal = irTypeUsesName(def.target, isInternalOnly);
+								if (!aliasesInternal && structTypedefLookup != null) {
+									switch (def.target) {
+										case TAnon(_, anonFields) if (anonFields.length > 0):
+											var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
+											var canonical = structTypedefLookup(sig);
+											if (canonical != null && canonical.name != def.name) {
+												aliasesInternal = isPrivateTypeName(canonical.module + "." + canonical.name, isInternalOnly)
+													|| isPrivateTypeName(canonical.name, isInternalOnly);
+											}
+										case _:
+									}
+								}
+								if (aliasesInternal) {
+									publicNames.remove(def.fullName);
+									publicNames.remove(def.name);
+									internalNames.set(def.fullName, true);
+									internalNames.set(def.name, true);
+									changed = true;
+								}
+							}
+						case IDAbstract(abs) if (!IrTypeUtil.hasFlag(abs.metaFlags, DeclMetaFlags.PRIVATE)):
+							if (!internalNames.exists(abs.fullName) || publicNames.exists(abs.fullName)) {
+								if (irTypeUsesName(abs.underlying, isInternalOnly)) {
+									publicNames.remove(abs.fullName);
+									publicNames.remove(abs.name);
+									internalNames.set(abs.fullName, true);
+									internalNames.set(abs.name, true);
+									changed = true;
+								}
+							}
+						case _:
+					}
+				}
+			}
+		}
+		return isInternalOnly;
+	}
+
+	/**
+	 * Downgrades public typealiases and public members/declarations that expose
+	 * internal/private types declared in the same or another module.
+	 */
+	public static function downgradeCrossModulePrivateTypeAliases(
+		files:Array<TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt>>,
+		?extraInternal:String->Bool
+	):Void {
+		var publicNames = new Map<String, Bool>();
+		var internalNames = new Map<String, Bool>();
+		for (f in files) {
+			for (d in f.decls) {
+				var name:Null<String> = null;
+				var vis:Null<TVisibility> = null;
+				switch (d) {
+					case DClass(c): name = c.name; vis = c.visibility;
+					case DExt(KDDataClass(c)): name = c.name; vis = c.visibility;
+					case DInterface(ifc): name = ifc.name; vis = ifc.visibility;
+					case DEnum(en): name = en.name; vis = en.visibility;
+					case DTypeAlias(an, av, _, _, _): name = an; vis = av;
+					case _:
+				}
+				if (name != null) {
+					if (vis == TVPublic) publicNames.set(name, true);
+					else internalNames.set(name, true);
+				}
+			}
+		}
+		var isInternalOnly = function(fullName:String):Bool {
+			if (fullName == null || fullName == "") return false;
+			if (internalNames.exists(fullName) && !publicNames.exists(fullName)) return true;
+			var dot = fullName.lastIndexOf(".");
+			if (dot >= 0) {
+				var shortName = fullName.substr(dot + 1);
+				if (internalNames.exists(shortName) && !publicNames.exists(shortName)) return true;
+			}
+			if (extraInternal != null && extraInternal(fullName)) return true;
+			return false;
+		};
+		var funcUsesInternalType = function(fn:TFunc<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+			if (typeUsesPrivateType(fn.retType, isInternalOnly)) return true;
+			var pi = 0;
+			while (pi < fn.params.length) {
+				if (typeUsesPrivateType(fn.params[pi].ty, isInternalOnly)) return true;
+				pi = pi + 1;
+			}
+			return false;
+		};
+		var downgradeStruct = function(c:TStructDecl<KotlinStmtExt, KotlinExprExt, KotlinTyExt>):Bool {
+			var didChange = false;
+			for (fld in c.fields) {
+				if (fld.visibility == TVPublic && typeUsesPrivateType(fld.ty, isInternalOnly)) {
+					fld.visibility = TVInternal;
+					didChange = true;
+				}
+			}
+			for (st in c.statics) {
+				if (st.visibility == TVPublic && typeUsesPrivateType(st.ty, isInternalOnly)) {
+					st.visibility = TVInternal;
+					didChange = true;
+				}
+			}
+			if (c.ctor != null && c.ctor.visibility == TVPublic && funcUsesInternalType(c.ctor)) {
+				c.ctor.visibility = TVInternal;
+				didChange = true;
+			}
+			for (m in c.methods) {
+				if (m.visibility == TVPublic && funcUsesInternalType(m)) {
+					m.visibility = TVInternal;
+					didChange = true;
+				}
+			}
+			for (sm in c.staticMethods) {
+				if (sm.visibility == TVPublic && funcUsesInternalType(sm)) {
+					sm.visibility = TVInternal;
+					didChange = true;
+				}
+			}
+			return didChange;
+		};
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (f in files) {
+				var i = 0;
+				while (i < f.decls.length) {
+					switch (f.decls[i]) {
+						case DTypeAlias(name, TVPublic, tps, target, span):
+							if (typeUsesPrivateType(target, isInternalOnly)) {
+								f.decls[i] = DTypeAlias(name, TVInternal, tps, target, span);
+								publicNames.remove(name);
+								internalNames.set(name, true);
+								changed = true;
+							}
+						case DClass(c):
+							if (downgradeStruct(c)) changed = true;
+						case DExt(KDDataClass(c)):
+							if (downgradeStruct(c)) changed = true;
+						case DExt(KDObjectDecl(_, _, objMethods)):
+							for (m in objMethods) {
+								if (m.visibility == TVPublic && funcUsesInternalType(m)) {
+									m.visibility = TVInternal;
+									changed = true;
+								}
+							}
+						case DInterface(ifc):
+							for (m in ifc.methods) {
+								if (m.visibility == TVPublic && funcUsesInternalType(m)) {
+									m.visibility = TVInternal;
+									changed = true;
+								}
+							}
+						case DFunc(fn):
+							if (fn.visibility == TVPublic && funcUsesInternalType(fn)) {
+								fn.visibility = TVInternal;
+								changed = true;
+							}
+						case DConst(fld):
+							if (fld.visibility == TVPublic && typeUsesPrivateType(fld.ty, isInternalOnly)) {
+								fld.visibility = TVInternal;
+								changed = true;
+							}
+						case _:
+					}
+					i = i + 1;
+				}
+			}
+		}
+	}
+
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -175,7 +423,7 @@ class KotlinLowerControlAndDecl {
 		}
 		wrapValueClassDecls(decls, mod, effectiveCtx);
 		KotlinLowerExpr.setBeepFloatRoleMode(prevBeepF32);
-		return {
+		var outFile:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
 			moduleName: mod.name,
 			outputPath: outputPath,
 			isTest: isTest,
@@ -184,6 +432,8 @@ class KotlinLowerControlAndDecl {
 			requiredHelpers: [],
 			decls: decls
 		};
+		downgradeCrossModulePrivateTypeAliases([outFile], effectiveCtx.isPrivateType);
+		return outFile;
 	}
 
 	public static function lowerModuleWithPlan(
@@ -1899,8 +2149,8 @@ class KotlinLowerControlAndDecl {
 	static function typeUsesPrivateType(ty:TType<KotlinTyExt>, isPrivateType:Null<String->Bool>):Bool {
 		if (ty == null || isPrivateType == null) return false;
 		return switch (ty) {
-			case TTyNamed(fullName, _, args):
-				if (isPrivateTypeName(fullName, isPrivateType)) return true;
+			case TTyNamed(fullName, shortName, args):
+				if (isPrivateTypeName(fullName, isPrivateType) || isPrivateTypeName(shortName, isPrivateType)) return true;
 				var found = false;
 				var i = 0;
 				while (i < args.length) {
