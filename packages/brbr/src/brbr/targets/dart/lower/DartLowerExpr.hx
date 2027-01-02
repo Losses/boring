@@ -1643,13 +1643,16 @@ class DartLowerExpr {
 				var isRes = enumName == "Result" || enumName == "std.Result" || enumName == "BoringResult" || enumName == "bir.IrTypes.BirResult";
 				var argName = (isRes && paramIndex == 0 && ctorName == "Err") ? "err0" : ("arg" + Std.string(paramIndex));
 				var needsNonNullAssert = false;
+				var needsFieldTypeCast = false;
 				if (!isRes && callbacks.view != null && enumName != null && ctorName != null) {
 					var en = callbacks.view.getEnum(enumName);
 					if (en != null) {
 						var rawFieldName:Null<String> = null;
+						var targetFieldTy:Null<TType<DartTyExt>> = null;
 						for (ct in en.ctors) {
 							if (ct.name == ctorName && paramIndex >= 0 && paramIndex < ct.args.length) {
 								var rawArgName = ct.args[paramIndex].name;
+								targetFieldTy = lType(ct.args[paramIndex].ty);
 								if (rawArgName != null && rawArgName.length > 0 && rawArgName.charAt(0) != "_") {
 									rawFieldName = rawArgName;
 									argName = escapeDartIdent(rawArgName);
@@ -1659,11 +1662,18 @@ class DartLowerExpr {
 						}
 						if (en.ctors.length > 1) {
 							var presentCount = 0;
+							var distinctTypeKey:Null<String> = null;
 							if (rawFieldName != null) {
 								for (ct in en.ctors) {
 									for (a in ct.args) {
 										if (a.name == rawFieldName) {
 											presentCount = presentCount + 1;
+											var tk = Std.string(lType(a.ty));
+											if (distinctTypeKey == null) {
+												distinctTypeKey = tk;
+											} else if (distinctTypeKey != tk) {
+												needsFieldTypeCast = true;
+											}
 											break;
 										}
 									}
@@ -1672,6 +1682,12 @@ class DartLowerExpr {
 								for (ct in en.ctors) {
 									if (paramIndex >= 0 && paramIndex < ct.args.length) {
 										presentCount = presentCount + 1;
+										var tk = Std.string(lType(ct.args[paramIndex].ty));
+										if (distinctTypeKey == null) {
+											distinctTypeKey = tk;
+										} else if (distinctTypeKey != tk) {
+											needsFieldTypeCast = true;
+										}
 									}
 								}
 							}
@@ -1681,10 +1697,14 @@ class DartLowerExpr {
 						}
 					}
 				}
-				var fieldAccess = CoreAst.mkExpr(EField(lExpr(inner), argName), lType(expr.ty), expr.span);
-				needsNonNullAssert
-					? CoreAst.mkExpr(EExt(DENullAssert(fieldAccess)), lType(expr.ty), expr.span)
+				var exprTy = lType(expr.ty);
+				var fieldAccess = CoreAst.mkExpr(EField(lExpr(inner), argName), exprTy, expr.span);
+				var unwrapped = needsNonNullAssert
+					? CoreAst.mkExpr(EExt(DENullAssert(fieldAccess)), exprTy, expr.span)
 					: fieldAccess;
+				needsFieldTypeCast
+					? CoreAst.mkExpr(ECast(unwrapped, exprTy, TCForceCast), exprTy, expr.span)
+					: unwrapped;
 			case _:
 				throw 'DartLowerExpr: unhandled IrExpr variant: ' + Std.string(expr.kind);
 		};

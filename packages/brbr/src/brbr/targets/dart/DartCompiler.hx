@@ -120,6 +120,7 @@ class DartCompiler {
 
 		packageDeps.reset();
 		packageDeps.load(ctx);
+		brbr.targets.dart.lower.DartLowerControlAndDecl.canonicalStructTypedefs = new Map();
 		var runTestTypes = new DartTestTypes(view, ctx);
 		this.testTypes = runTestTypes;
 
@@ -595,6 +596,16 @@ class DartCompiler {
 
 			var referencedMods:Array<String> = [];
 			collectModuleReferencedModules(mod, view, referencedMods);
+			for (miEntry in moduleImportsList) {
+				if (miEntry.modName == mod.name) {
+					for (lm in miEntry.imports.moduleNames()) {
+						if (referencedMods.indexOf(lm) < 0) {
+							referencedMods.push(lm);
+						}
+					}
+					break;
+				}
+			}
 			sortStrings(referencedMods);
 			var collidingNames = computeCollidingNamesForModule(mod, route, view, plan, packageDeps);
 			var importedDeclNames:Array<String> = [];
@@ -645,9 +656,9 @@ class DartCompiler {
 							}
 						}
 						var usedPrefixed = false;
-						if (impNames.length == 0) {
-							usedPrefixed = body.indexOf(impPrefix + ".") >= 0;
-						} else {
+						if (impPrefix != "" && body.indexOf(impPrefix + ".") >= 0) {
+							usedPrefixed = true;
+						} else if (impNames.length > 0) {
 							for (iname in impNames) {
 								if (containsWord(body, impPrefix + "." + iname)) {
 									usedPrefixed = true;

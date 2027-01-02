@@ -312,6 +312,17 @@ class DartImports {
 		return runtimeTestNames.length > 0;
 	}
 
+	/** Returns the names of all modules registered in this import table. */
+	public function moduleNames():Array<String> {
+		var out:Array<String> = [];
+		for (m in modules) {
+			if (out.indexOf(m.module) < 0) {
+				out.push(m.module);
+			}
+		}
+		return out;
+	}
+
 	/**
 	 * Records a cross-module business reference and returns the prefix
 	 * the reference renders under. A same-module reference returns the

@@ -5253,5 +5253,59 @@ class RustBackendTests {
 		var escOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), escOutProg.files[0]);
 		assert(contains(escOutSrc, "Rc<RefCell<i32>>") || contains(escOutSrc, "std::rc::Rc<std::cell::RefCell<i32>>"), "InlineRefCellPass disqualifies SThrow-escaping field: " + escOutSrc);
 
+		// Verify RustVecOptPass does not rewrite borrowed rhs in array_concat self-assign
+		var vecI32Ty:TType<RustTyExt> = TTyArray(intTy, false);
+		var borrowVecTy:TType<RustTyExt> = TTyExt(RTRef(false, null, vecI32Ty));
+		var aIdent = CoreAst.mkExpr(EIdent("a"), vecI32Ty, null);
+		var bBorrow = CoreAst.mkExpr(EIdent("b"), borrowVecTy, null);
+		var concatCall = CoreAst.mkExpr(ECall(TCTFreeFunc("array_concat", null), [aIdent, bBorrow]), vecI32Ty, null);
+		var vecFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "concat_borrowed",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "a", label: null, ty: vecI32Ty, isOptional: false, isMutable: true, isInout: false, defaultExpr: null, span: null},
+				{name: "b", label: null, ty: borrowVecTy, isOptional: false, isMutable: false, isInout: false, defaultExpr: null, span: null}
+			],
+			retType: vecI32Ty,
+			body: [
+				SAssign(aIdent, null, concatCall, null),
+				SReturn(aIdent, null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var vecProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.VecConcat",
+				outputPath: "src/demo/vec_concat.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(vecFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var vecOutProg = brbr.targets.rust.passes.RustVecOptPass.run(vecProg);
+		var vecOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), vecOutProg.files[0]);
+		assert(!contains(vecOutSrc, ".append(&mut"), "RustVecOptPass must not rewrite borrowed rhs to append: " + vecOutSrc);
+
+		// Verify Std.is_of_type on owned non-Rc struct uses TypeId and avoids .borrow().__as_any()
+		var ownedStructTy:TType<RustTyExt> = TTyNamed("demo.OwnedItem", "OwnedItem", []);
+		var isOfTypeCall = CoreAst.mkExpr(ECall(TCTStaticMethod("Std", "is_of_type"), [
+			CoreAst.mkExpr(EIdent("item"), ownedStructTy, null),
+			CoreAst.mkExpr(EIdent("OwnedItem"), ownedStructTy, null)
+		]), CoreAst.boolType(), null);
+		var isOfTypeSrc = RustPrinterExpr.printExpr(RustPrintContext.create(), isOfTypeCall);
+		assert(contains(isOfTypeSrc, "std::any::Any::type_id"), "Std.is_of_type on owned struct uses Any::type_id: " + isOfTypeSrc);
+		assert(!contains(isOfTypeSrc, ".borrow().__as_any()"), "Std.is_of_type on owned struct must not emit .borrow().__as_any(): " + isOfTypeSrc);
 	}
 }

@@ -24,6 +24,7 @@ class DartAstPipeline {
 		ownership:SymbolOwnershipTable,
 		plan:EmitPlan
 	):TProgram<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> {
+		DartLowerControlAndDecl.canonicalStructTypedefs = new Map();
 		var files = new Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>();
 		var i = 0;
 		while (i < view.program.modules.length) {

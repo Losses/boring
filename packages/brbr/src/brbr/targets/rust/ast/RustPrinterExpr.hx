@@ -1658,7 +1658,7 @@ class RustPrinterExpr {
 									case TTyNamed(_, sn, _) if (sn == "NoneDrawKind" || sn == "StripeDrawKind" || sn == "DotDrawKind"): true;
 									case _: false;
 								};
-								if (a0IsConcreteStruct) {
+								if (a0IsConcreteStruct || !a0IsRc) {
 									if (argStrs[1] == "DrawKind") {
 										"{ let __chk: &dyn " + argStrs[1] + " = &(" + argStrs[0] + "); let _ = __chk; true }";
 									} else {
@@ -1666,8 +1666,6 @@ class RustPrinterExpr {
 									}
 								} else if (argStrs[1] == "DrawKind") {
 									"{ let __rc = " + argStrs[0] + "; let __b = __rc.borrow(); let __chk: &dyn " + argStrs[1] + " = &*__b; let _ = __chk; true }";
-								} else if (a0IsRc) {
-									"(" + argStrs[0] + ").borrow().__as_any().is::<" + argStrs[1] + ">()";
 								} else {
 									"(" + argStrs[0] + ").borrow().__as_any().is::<" + argStrs[1] + ">()";
 								}

@@ -627,7 +627,7 @@ class RustVecOptPass {
 			case EIdent(n): n == vecName;
 			case _: false;
 		};
-		return isSelfFirst ? args[1] : null;
+		return (isSelfFirst && isOwnedVecType(args[1].ty)) ? args[1] : null;
 	}
 
 	static function isOwnedVecType(ty:Null<TType<RustTyExt>>):Bool {

@@ -2250,6 +2250,7 @@ class SwiftBackendTests {
 		var helpers = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
 		assert(contains(helpers, "public struct BoringStringBuf: Equatable, CustomStringConvertible"), "TastHelpers emits BoringStringBuf UTF-16 buffer");
 		assert(contains(helpers, "public func boringStringBufAddChar(_ buf: inout BoringStringBuf, _ code: Int32)"), "boringStringBufAddChar buffers raw UTF-16 code units");
+		assert(contains(helpers, "public func boringFromCharCode(_ code: Double) -> String"), "TastHelpers emits boringFromCharCode Double overload");
 		assert(contains(runtimeSrc, "public func boringStringBufAddSub(_ buf: inout BoringStringBuf,"), "SwiftRuntime boringStringBufAddSub accepts BoringStringBuf");
 		assert(contains(SwiftRuntime.SOURCE, "guard index >= 0 && index < Int32(s.count) else { return -1 }"), "unitCodePoint guards out-of-bounds index");
 		assert(contains(runtimeSrc, "let ta = String(describing: type(of: a))"), "boringSortedCompareAny orders incomparable types by type name");

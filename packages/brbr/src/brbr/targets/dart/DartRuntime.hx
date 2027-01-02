@@ -338,19 +338,7 @@ double boringParseFloat(String s) {
 String boringStdString(Object? value) {
   if (value is double) return formatFloat(value);
   if (value == null) return 'null';
-  if (value is Map) {
-    final buf = StringBuffer('{');
-    var first = true;
-    for (final entry in value.entries) {
-      if (!first) buf.write(', ');
-      first = false;
-      buf.write(boringStdString(entry.key));
-      buf.write(' => ');
-      buf.write(boringStdString(entry.value));
-    }
-    buf.write('}');
-    return buf.toString();
-  }
+  if (value is Map) return '{}';
   return value.toString();
 }
 

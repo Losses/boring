@@ -16,7 +16,7 @@ private typedef LocalBinding = {
  * 3. Top-level `DConst` scalar literal promotion (`TMLet`/`TMFinal` -> `TMConst`).
  */
 class DartAstPasses {
-	static var structFieldTypes:Array<{name:String, fields:Array<String>, types:Array<TType<DartTyExt>>}> = [];
+	static var structFieldTypes:Array<{name:String, moduleName:String, isDataClass:Bool, fields:Array<String>, types:Array<TType<DartTyExt>>}> = [];
 
 	public static function collectStructFieldTypesFromFiles(
 		files:Array<TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt>>
@@ -33,7 +33,7 @@ class DartAstPasses {
 							ftypes.push(f.ty);
 						}
 						if (fnames.length > 0) {
-							structFieldTypes.push({name: c.name, fields: fnames, types: ftypes});
+							structFieldTypes.push({name: c.name, moduleName: file.moduleName, isDataClass: c.isDataClass, fields: fnames, types: ftypes});
 						}
 					case _:
 				}
@@ -141,11 +141,13 @@ class DartAstPasses {
 		return false;
 	}
 
-	static function findBestRealClassForFields(fieldNames:Array<String>, requireNullableExtras:Bool = false, ?fieldTypes:Array<Null<TType<DartTyExt>>>):Null<String> {
+	static function findBestRealClassForFields(fieldNames:Array<String>, requireNullableExtras:Bool = false, ?fieldTypes:Array<Null<TType<DartTyExt>>>, ?onlyModule:String):Null<String> {
 		var bestName:Null<String> = null;
 		var bestExtra = 999999;
 		for (entry in structFieldTypes) {
 			if (StringTools.startsWith(entry.name, "AnonStruct_")) continue;
+			if (!entry.isDataClass) continue;
+			if (onlyModule != null && entry.moduleName != onlyModule) continue;
 			if (entry.fields.length < fieldNames.length) continue;
 			var allMatch = true;
 			for (fi in 0...fieldNames.length) {
@@ -323,7 +325,7 @@ class DartAstPasses {
 		for (entry in structFieldTypes) {
 			if (!StringTools.startsWith(entry.name, "AnonStruct_")) continue;
 			if (anonAliases.exists(entry.name)) continue;
-			var match = findBestRealClassForFields(entry.fields, true, entry.types);
+			var match = findBestRealClassForFields(entry.fields, true, entry.types, entry.moduleName);
 			if (match != null) {
 				anonAliases.set(entry.name, match);
 			}
@@ -1313,7 +1315,23 @@ class DartAstPasses {
 					addNonNullGuards(outCond, thenPromoted);
 					var elsePromoted = promoted.copy();
 					addNullGuards(outCond, elsePromoted);
-					ECond(outCond, transformExpr(thenExpr, scope, thenPromoted), transformExpr(elseExpr, scope, elsePromoted));
+					var outThen = transformExpr(thenExpr, scope, thenPromoted);
+					var containsKeyMap:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = null;
+					var containsKeyArg:Null<TExpr<DartStmtExt, DartExprExt, DartTyExt>> = null;
+					switch (outCond.kind) {
+						case ECall(TCTMethod(recv, "containsKey"), [keyArg]):
+							containsKeyMap = recv;
+							containsKeyArg = keyArg;
+						case _:
+					}
+					if (containsKeyMap != null && containsKeyArg != null) {
+						switch (outThen.kind) {
+							case EIndex(idxRecv, idxKey) if (Std.string(idxRecv.kind) == Std.string(containsKeyMap.kind) && Std.string(idxKey.kind) == Std.string(containsKeyArg.kind)):
+								outThen = CoreAst.mkExpr(EExt(DENullAssert(outThen)), outThen.ty, outThen.span);
+							case _:
+						}
+					}
+					ECond(outCond, outThen, transformExpr(elseExpr, scope, elsePromoted));
 				}
 			case ECast(inner, targetType, castKind):
 				ECast(transformExpr(inner, scope, promoted), targetType, castKind);

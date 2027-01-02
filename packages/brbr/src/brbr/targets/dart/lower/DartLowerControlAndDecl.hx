@@ -51,7 +51,7 @@ typedef DartLowerCtx = {
  * `TStmt` / `ELambda`). Performs zero string emission.
  */
 class DartLowerControlAndDecl {
-	public static var canonicalStructTypedefs:Map<String, String> = new Map();
+	public static var canonicalStructTypedefs:Map<String, {name:String, fullName:String, moduleName:String}> = new Map();
 	public static function lowerModule(
 		mod:IrModule,
 		outputPath:String,
@@ -427,18 +427,31 @@ class DartLowerControlAndDecl {
 		switch (def.target) {
 			case TAnon(_, anonFields) if (anonFields.length > 0):
 				var sig = brbr.policy.PolicyQueries.structureSignature(anonFields);
+				var defMod = DartImports.activeSelfModule != ""
+					? DartImports.activeSelfModule
+					: brbr.pipeline.SymbolOwnershipTable.moduleOf(def.fullName);
 				var existingCanon = canonicalStructTypedefs.get(sig);
-				if (existingCanon != null && existingCanon != def.name) {
-					return DTypeAlias(
-						def.name,
-						vis,
-						typeParams,
-						CoreAst.namedType(existingCanon, existingCanon, []),
-						def.span
-					);
+				if (existingCanon != null && existingCanon.fullName != def.fullName) {
+					var sameMod = existingCanon.moduleName == defMod || existingCanon.moduleName == DartImports.activeSelfModule;
+					if (sameMod || DartImports.activeImports != null) {
+						var aliasLocalName = existingCanon.name;
+						if (!sameMod) {
+							var pfx = DartImports.activePrefixOf(existingCanon.moduleName);
+							if (pfx != "") {
+								aliasLocalName = pfx + "." + existingCanon.name;
+							}
+						}
+						return DTypeAlias(
+							def.name,
+							vis,
+							typeParams,
+							CoreAst.namedType(existingCanon.fullName, aliasLocalName, []),
+							def.span
+						);
+					}
 				}
 				if (existingCanon == null) {
-					canonicalStructTypedefs.set(sig, def.name);
+					canonicalStructTypedefs.set(sig, {name: def.name, fullName: def.fullName, moduleName: defMod});
 				}
 				var fields = new Array<TField<DartStmtExt, DartExprExt, DartTyExt>>();
 				var i = 0;
