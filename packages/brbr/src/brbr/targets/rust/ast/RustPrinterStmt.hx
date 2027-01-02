@@ -1451,7 +1451,7 @@ class RustPrinterStmt {
 						case _:
 							if (lhsStr.indexOf(".borrow_mut()") >= 0) {
 								var readLhs = StringTools.replace(lhsStr, ".borrow_mut()", ".borrow()");
-								w.writeln("{ let __cur = " + readLhs + ".clone(); let __rhs = " + valStr + "; " + lhsStr + " = " + RustPrinterExpr.formatUShrExpr(target.ty, "__cur", "__rhs") + "; }");
+								w.writeln("{ let __cur = (" + readLhs + ").clone(); let __rhs = " + valStr + "; " + lhsStr + " = " + RustPrinterExpr.formatUShrExpr(target.ty, "__cur", "__rhs") + "; }");
 							} else {
 								w.writeln(lhsStr + " = " + RustPrinterExpr.formatUShrExpr(target.ty, lhsStr, valStr) + ";");
 							}
@@ -1556,7 +1556,7 @@ class RustPrinterStmt {
 					var wfn = op == TBAdd ? "wrapping_add" : (op == TBSub ? "wrapping_sub" : "wrapping_mul");
 					if (lhsStr.indexOf(".borrow_mut()") >= 0) {
 						var readLhs = StringTools.replace(lhsStr, ".borrow_mut()", ".borrow()");
-						w.writeln("{ let __cur = " + readLhs + ".clone(); let __rhs = " + valStr + "; " + lhsStr + " = " + wty + "::" + wfn + "(__cur, __rhs); }");
+						w.writeln("{ let __cur = (" + readLhs + ").clone(); let __rhs = " + valStr + "; " + lhsStr + " = " + wty + "::" + wfn + "(__cur, __rhs); }");
 					} else {
 						w.writeln(lhsStr + " = " + wty + "::" + wfn + "(" + lhsStr + ", " + valStr + ");");
 					}
@@ -1871,8 +1871,44 @@ class RustPrinterStmt {
 								}
 							}
 						}
+						var subjTagVals:Array<String> = [];
+						var subjIsExhaustiveEnumTag = switch (subject.kind) {
+							case EExt(REStructEnumMatch(_, eArms)) if (eArms.length > 0):
+								var allInt = true;
+								for (ea in eArms) {
+									if (ea.isWildcard) { allInt = false; break; }
+									switch (ea.value.kind) {
+										case ELit(TLInt(iv, _, _)): subjTagVals.push(iv);
+										case _: allInt = false; break;
+									}
+								}
+								allInt;
+							case _: false;
+						};
+						var coveredTagVals = new Map<String, Bool>();
+						if (subjIsExhaustiveEnumTag) {
+							var collectIntPat:TPattern<RustStmtExt, RustExprExt, RustTyExt>->Void = null;
+							collectIntPat = function(p:TPattern<RustStmtExt, RustExprExt, RustTyExt>):Void {
+								switch (p) {
+									case PLit({kind: ELit(TLInt(iv, _, _))}): coveredTagVals.set(iv, true);
+									case POr(ps): for (sp in ps) collectIntPat(sp);
+									case _:
+								}
+							};
+							for (arm in arms) {
+								if (arm.guard == null) collectIntPat(arm.pattern);
+							}
+							for (tv in subjTagVals) {
+								if (!coveredTagVals.exists(tv)) {
+									subjIsExhaustiveEnumTag = false;
+									break;
+								}
+							}
+						}
 						if (allArmsReturn) {
 							w.writeln('_ => panic!("unexpected match arm")');
+						} else if (subjIsExhaustiveEnumTag) {
+							w.writeln("_ => unreachable!()");
 						} else {
 							w.writeln("_ => {}");
 						}

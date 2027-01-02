@@ -638,13 +638,14 @@ class RustPrinterExpr {
 			elseStr = "Some(" + elseStr + ")";
 		} else if (elseStr == "None" && thenStr != "None" && !thenIsOpt && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ") && condStr.indexOf(thenStr + ".is_some()") < 0 && condStr.indexOf(thenStr + ".is_none()") < 0) {
 			thenStr = "Some(" + thenStr + ")";
-		} else if (thenIsOpt && !elseIsOpt && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ") && elseStr != "unreachable!()") {
-			if (condStr.indexOf(thenStr + ".is_some()") >= 0 && !StringTools.endsWith(thenStr, ".clone()")) {
+		} else if (thenIsOpt && !elseIsOpt && elseStr != "None" && !StringTools.startsWith(elseStr, "Some(") && !StringTools.startsWith(elseStr, "if ") && elseStr != "unreachable!()" && !StringTools.endsWith(thenStr, "Option::Some(__v) => __v, _ => unreachable!() }")) {
+			if ((condStr.indexOf(thenStr + ".is_some()") >= 0 && !StringTools.endsWith(thenStr, ".clone()"))
+				|| (condStr.indexOf(".contains_key(") >= 0 && StringTools.endsWith(thenStr, ".cloned()") && thenStr.indexOf(".get(") >= 0)) {
 				thenStr = "match " + thenStr + " { Option::Some(__v) => __v, _ => unreachable!() }";
 			} else {
 				elseStr = "Some(" + elseStr + ")";
 			}
-		} else if (elseIsOpt && !thenIsOpt && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ") && thenStr != "unreachable!()") {
+		} else if (elseIsOpt && !thenIsOpt && thenStr != "None" && !StringTools.startsWith(thenStr, "Some(") && !StringTools.startsWith(thenStr, "if ") && thenStr != "unreachable!()" && !StringTools.endsWith(elseStr, "Option::Some(__v) => __v, _ => unreachable!() }")) {
 			thenStr = "Some(" + thenStr + ")";
 		}
 		if (cond.ty != null && (switch (cond.ty) {
@@ -2355,12 +2356,16 @@ class RustPrinterExpr {
 					pParts.push(prefix + p.name + ": " + RustPrinterType.printType(p.ty));
 				}
 				var sig = "|" + pParts.join(", ") + "|";
-				switch (body) {
+				var prevRetTy = ctx.currentFnRetTy;
+				ctx.currentFnRetTy = retType;
+				var bodyStr = switch (body) {
 					case TLBExpr(bExpr):
 						sig + " " + printRootExpr(ctx, bExpr);
 					case TLBBlock(stmts):
 						sig + " -> " + RustPrinterType.printType(retType) + " " + printInlineBlock(ctx, stmts);
-				}
+				};
+				ctx.currentFnRetTy = prevRetTy;
+				bodyStr;
 			case EBlockExpr(stmts, tail):
 				printBlockExpr(ctx, stmts, tail, expr.ty);
 			case EExt(ext):
@@ -2644,7 +2649,11 @@ class RustPrinterExpr {
 				if (retType != null) {
 					sig += " -> " + RustPrinterType.printType(retType);
 				}
-				sig + " " + printInlineBlock(ctx, body);
+				var prevMoveRetTy = ctx.currentFnRetTy;
+				ctx.currentFnRetTy = retType;
+				var moveBodyStr = printInlineBlock(ctx, body);
+				ctx.currentFnRetTy = prevMoveRetTy;
+				sig + " " + moveBodyStr;
 			case REBorrowClosure(params, retType, body):
 				var pParts:Array<String> = [];
 				for (p in params) {
@@ -2659,7 +2668,11 @@ class RustPrinterExpr {
 				if (retType != null) {
 					sig += " -> " + RustPrinterType.printType(retType);
 				}
-				sig + " " + printInlineBlock(ctx, body);
+				var prevBorrowRetTy = ctx.currentFnRetTy;
+				ctx.currentFnRetTy = retType;
+				var borrowBodyStr = printInlineBlock(ctx, body);
+				ctx.currentFnRetTy = prevBorrowRetTy;
+				sig + " " + borrowBodyStr;
 			case RETryOp(inner):
 				printExpr(ctx, inner, PSReceiver, POPostfix, null) + "?";
 			case RERcRefCellNew(inner):

@@ -4817,5 +4817,219 @@ class RustBackendTests {
 		assert(contains(rcStrOutSrc, "label: impl Into<std::rc::Rc<str>>"), "RcStr ctor accepts impl Into<std::rc::Rc<str>>: " + rcStrOutSrc);
 		assert(contains(rcStrOutSrc, "let label: std::rc::Rc<str> = label.into();"), "RcStr ctor converts param via .into(): " + rcStrOutSrc);
 
+		// Regression 8: Borrowed wrapping compound assign parenthesizes *cell.borrow() before .clone()
+		var voidTy = CoreAst.voidType();
+		var boolTy = CoreAst.boolType();
+		var wrapBorrowFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "bump",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: voidTy,
+			body: [
+				SAssign(
+					CoreAst.mkExpr(EExt(REDeref(CoreAst.mkExpr(EExt(REBorrowCall(CoreAst.mkExpr(EIdent("count"), rvIntTy, null), true)), rvIntTy, null))), rvIntTy, null),
+					TBAdd,
+					CoreAst.mkExpr(ELit(TLInt("1", 32, true)), rvIntTy, null),
+					null
+				)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var wrapBorrowSrc = RustPrinterDecl.printFile(RustPrintContext.create(), {
+			moduleName: "demo.WrapBorrow",
+			outputPath: "src/demo/wrap_borrow.rs",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DFunc(wrapBorrowFn)]
+		});
+		assert(contains(wrapBorrowSrc, "let __cur = (*count.borrow()).clone();"), "wrapping compound assign parenthesizes borrow deref before clone: " + wrapBorrowSrc);
+
+		// Regression 9: Value-returning closure inside void fn keeps its own return type
+		var voidWithClosureFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "run_closure",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: voidTy,
+			body: [
+				SLocal("cb", null, TMLet, CoreAst.mkExpr(EExt(REMoveClosure(
+					[{name: "x", label: null, ty: rvIntTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}],
+					strTy,
+					[SReturn(CoreAst.mkExpr(ELit(TLString("ok")), strTy, null), null)]
+				)), null, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var closureRetSrc = RustPrinterDecl.printFile(RustPrintContext.create(), {
+			moduleName: "demo.ClosureRet",
+			outputPath: "src/demo/closure_ret.rs",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [DFunc(voidWithClosureFn)]
+		});
+		assert(contains(closureRetSrc, "return \"ok\";"), "REMoveClosure inside void fn preserves closure return type: " + closureRetSrc);
+		assert(!contains(closureRetSrc, "return;"), "REMoveClosure inside void fn does not emit void return: " + closureRetSrc);
+
+		// Regression 10: StaticStrPass strips .to_string() in promoted Vec<&'static str> and updates EIndex type
+		var vecStrLocalTy = TTyArray(strTy, false);
+		var vecStrFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "check_vec",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "actual", label: null, ty: strTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}],
+			retType: boolTy,
+			body: [
+				SLocal("names", vecStrLocalTy, TMLet, CoreAst.mkExpr(EExt(REVecMacro([
+					CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("a")), strTy, null), "to_string"), []), strTy, null),
+					CoreAst.mkExpr(ECall(TCTMethod(CoreAst.mkExpr(ELit(TLString("b")), strTy, null), "to_string"), []), strTy, null)
+				])), vecStrLocalTy, null), null),
+				SReturn(CoreAst.mkExpr(EBinary(
+					TBEq,
+					CoreAst.mkExpr(EIdent("actual"), strTy, null),
+					CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("names"), vecStrLocalTy, null), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null)), strTy, null)
+				), boolTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var vecStrProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.VecStr",
+				outputPath: "src/demo/vec_str.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(vecStrFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var vecStrOutProg = brbr.targets.rust.passes.RustStaticStrPass.run(vecStrProg);
+		var vecStrOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), vecStrOutProg.files[0]);
+		assert(contains(vecStrOutSrc, "vec![\"a\", \"b\"]"), "StaticStr strips .to_string() from promoted Vec<&'static str>: " + vecStrOutSrc);
+		assert(!contains(vecStrOutSrc, "names[0 as usize]).as_str()"), "StaticStr updates EIndex type so comparison skips .as_str(): " + vecStrOutSrc);
+
+		// Regression 11: StaticStrPass disqualifies Option<String> param compared against non-static Option<String>
+		var optStrTy = TTyNullable(strTy);
+		var optCmpFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "matches_opt",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "values", label: null, ty: TTyArray(optStrTy, false), isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null},
+				{name: "expected", label: null, ty: optStrTy, isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}
+			],
+			retType: boolTy,
+			body: [
+				SReturn(CoreAst.mkExpr(EBinary(
+					TBEq,
+					CoreAst.mkExpr(EIndex(CoreAst.mkExpr(EIdent("values"), TTyArray(optStrTy, false), null), CoreAst.mkExpr(ELit(TLInt("0", 32, true)), rvIntTy, null)), optStrTy, null),
+					CoreAst.mkExpr(EIdent("expected"), optStrTy, null)
+				), boolTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var optCmpProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.OptCmp",
+				outputPath: "src/demo/opt_cmp.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [
+					DFunc(optCmpFn),
+					DFunc({
+						name: "caller",
+						visibility: TVPublic,
+						typeParams: [],
+						params: [],
+						retType: boolTy,
+						body: [SReturn(CoreAst.mkExpr(ECall(TCTFreeFunc("matches_opt", null), [
+							CoreAst.mkExpr(EExt(REVecMacro([])), TTyArray(optStrTy, false), null),
+							CoreAst.mkExpr(ECall(TCTFreeFunc("Some", null), [CoreAst.mkExpr(ELit(TLString("a")), strTy, null)]), optStrTy, null)
+						]), boolTy, null), null)],
+						isStatic: true,
+						isAsync: false,
+						isOverride: false,
+						span: null
+					})
+				]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var optCmpOutProg = brbr.targets.rust.passes.RustStaticStrPass.run(optCmpProg);
+		var optCmpOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), optCmpOutProg.files[0]);
+		assert(contains(optCmpOutSrc, "expected: Option<String>"), "StaticStr disqualifies Option<String> param compared against Option<String>: " + optCmpOutSrc);
+
+		// Regression 12: RustRcStrPass uses .as_ref() when comparing &rc_field == other
+		var rcCmpFn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "has_label",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [
+				{name: "cell", label: null, ty: TTyNamed("RcCell", "RcCell", []), isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null},
+				{name: "key", label: null, ty: TTyExt(RTRef(false, "", TTyNamed("str", "str", []))), isMutable: false, isOptional: false, isInout: false, defaultExpr: null, span: null}
+			],
+			retType: boolTy,
+			body: [
+				SReturn(CoreAst.mkExpr(EBinary(
+					TBEq,
+					CoreAst.mkExpr(EExt(RERef(false, CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("cell"), TTyNamed("RcCell", "RcCell", []), null), "label"), strTy, null))), null, null),
+					CoreAst.mkExpr(EIdent("key"), TTyExt(RTRef(false, "", TTyNamed("str", "str", []))), null)
+				), boolTy, null), null)
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var rcCmpProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.RcStrCmp",
+				outputPath: "src/demo/rc_str_cmp.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DExt(RDImmutableRcStruct(rcCellDecl, ["Clone", "Debug"], false)), DFunc(rcCmpFn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var rcCmpOutProg = brbr.targets.rust.passes.RustRcStrPass.run(rcCmpProg);
+		var rcCmpOutSrc = RustPrinterDecl.printFile(RustPrintContext.create(), rcCmpOutProg.files[0]);
+		assert(contains(rcCmpOutSrc, "cell.label.as_ref() == key"), "RcStrPass compares &rc_field via .as_ref(): " + rcCmpOutSrc);
+
 	}
 }

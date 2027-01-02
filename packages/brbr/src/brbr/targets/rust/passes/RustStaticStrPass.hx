@@ -1071,6 +1071,16 @@ class RustStaticStrPass {
 						var ok = rf.kind == FSKPlain ? isStaticPlainStrExpr(l, localStaticStrs) : isStaticOptStrExpr(l, localStaticStrs);
 						if (!ok) toRemove.set(fieldKey(rf.structName, rf.fieldName), true);
 					}
+					var lp:Null<FieldStrKind> = switch (l.kind) { case EIdent(id) if (curFuncStaticParams.exists(id)): curFuncStaticParams.get(id); case _: null; };
+					var rp:Null<FieldStrKind> = switch (r.kind) { case EIdent(id) if (curFuncStaticParams.exists(id)): curFuncStaticParams.get(id); case _: null; };
+					if (lp != null) {
+						var ok = lp == FSKPlain ? isStaticPlainStrExpr(r, localStaticStrs) : isStaticOptStrExpr(r, localStaticStrs);
+						if (!ok) switch (l.kind) { case EIdent(id): disqualifyCurFuncParam(id, toRemoveParams); case _: }
+					}
+					if (rp != null) {
+						var ok = rp == FSKPlain ? isStaticPlainStrExpr(l, localStaticStrs) : isStaticOptStrExpr(l, localStaticStrs);
+						if (!ok) switch (r.kind) { case EIdent(id): disqualifyCurFuncParam(id, toRemoveParams); case _: }
+					}
 				}
 				checkExprForFieldDisqual(l, curStruct, inCtor, !isCmp, toRemove, toRemoveParams, localStaticStrs);
 				checkExprForFieldDisqual(r, curStruct, inCtor, !isCmp, toRemove, toRemoveParams, localStaticStrs);
@@ -2075,7 +2085,15 @@ class RustStaticStrPass {
 				if (strCands.exists(name) && init != null) {
 					SLocal(name, staticStrType(), mut, stripToStr(init, strCands), span);
 				} else if (vecCands.exists(name) && init != null) {
-					SLocal(name, vecStaticStrType(), mut, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
+					var rwInit = rewriteExpr(init, strCands, vecCands, curStruct, inCtor);
+					var strippedInit = switch (rwInit.kind) {
+						case EExt(REVecMacro(elems)):
+							{kind: EExt(REVecMacro([for (el in elems) stripToStr(el, strCands)])), ty: vecStaticStrType(), span: rwInit.span};
+						case EArrayLit(elems):
+							{kind: EArrayLit([for (el in elems) stripToStr(el, strCands)]), ty: vecStaticStrType(), span: rwInit.span};
+						case _: rwInit;
+					};
+					SLocal(name, vecStaticStrType(), mut, strippedInit, span);
 				} else if (vecRefAliases.exists(name) && init != null && isRefVecStringTy(ty) && (switch (init.kind) { case EExt(RERef(false, {kind: EIdent(tgt)})): vecCands.exists(tgt) && vecRefAliases.get(name) == tgt; case _: false; })) {
 					SLocal(name, TTyExt(RTRef(false, "", vecStaticStrType())), mut, rewriteExpr(init, strCands, vecCands, curStruct, inCtor), span);
 				} else {
@@ -2227,7 +2245,11 @@ class RustStaticStrPass {
 					case TCTFreeFunc(fn, _): fnKey = fn;
 					case TCTMethod(r, "as_str") if (args.length == 0):
 						var sf = isStaticFieldRead(r);
-						var isLocalStr = switch (r.kind) { case EIdent(id): strCands.exists(id) || curFuncStaticParams.get(id) == FSKPlain; case _: false; };
+						var isLocalStr = switch (r.kind) {
+							case EIdent(id): strCands.exists(id) || curFuncStaticParams.get(id) == FSKPlain;
+							case EIndex({kind: EIdent(id)}, _): vecCands.exists(id);
+							case _: false;
+						};
 						if ((sf != null && sf.kind == FSKPlain) || isLocalStr) {
 							return rewriteExpr(r, strCands, vecCands, curStruct, inCtor);
 						}
@@ -2362,7 +2384,14 @@ class RustStaticStrPass {
 				}
 				EExt(REStructLit(tn, nf, spread == null ? null : rewriteExpr(spread, strCands, vecCands, curStruct, inCtor)));
 			case EIndex(t, idx):
-				EIndex(rewriteExpr(t, strCands, vecCands, curStruct, inCtor), rewriteExpr(idx, strCands, vecCands, curStruct, inCtor));
+				var nt = rewriteExpr(t, strCands, vecCands, curStruct, inCtor);
+				var nidx = rewriteExpr(idx, strCands, vecCands, curStruct, inCtor);
+				switch (t.kind) {
+					case EIdent(id) if (vecCands.exists(id)):
+						return {kind: EIndex(nt, nidx), ty: staticStrType(), span: e.span};
+					case _:
+				}
+				EIndex(nt, nidx);
 			case EField(t, nm):
 				var nt = rewriteExpr(t, strCands, vecCands, curStruct, inCtor);
 				var sn = structNameOfType(nt.ty);

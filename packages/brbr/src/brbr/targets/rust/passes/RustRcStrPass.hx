@@ -1028,7 +1028,17 @@ class RustRcStrPass {
 				var nr = rewriteExpr(r, false);
 				if (isCmp) {
 					if (fieldRcInfo(l) != null) nl = asStrExpr(nl);
+					else switch (l.kind) {
+						case EExt(RERef(false, inner)) if (fieldRcInfo(inner) != null):
+							nl = asStrExpr(rewriteExpr(inner, false));
+						case _:
+					}
 					if (fieldRcInfo(r) != null) nr = asStrExpr(nr);
+					else switch (r.kind) {
+						case EExt(RERef(false, inner)) if (fieldRcInfo(inner) != null):
+							nr = asStrExpr(rewriteExpr(inner, false));
+						case _:
+					}
 				}
 				EBinary(op, nl, nr);
 			case EUnary(op, inner):
