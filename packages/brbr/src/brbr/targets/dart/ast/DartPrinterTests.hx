@@ -345,5 +345,150 @@ class DartPrinterTests {
 		var forOut = sw.finish();
 		assertContains(c, "forRangeHoistEndDecl", forOut, "final __for_end_i = computeEnd();");
 		assertContains(c, "forRangeHoistEndCond", forOut, "for (var i = 0; i < __for_end_i; i++)");
+
+		// Defect 1: field named `base` must emit `this.base_` in both default and explicit constructors.
+		var baseClassFile:TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> = {
+			moduleName: "base_field",
+			outputPath: "lib/base_field.dart",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DClass({
+					fullName: "BaseHolder",
+					name: "BaseHolder",
+					visibility: TVPublic,
+					isValueType: false,
+					isDataClass: false,
+					isFinal: false,
+					typeParams: [],
+					superType: null,
+					interfaces: [],
+					ctor: null,
+					fields: [
+						{name: "base", ty: CoreAst.int32Type(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span}
+					],
+					methods: [],
+					statics: [],
+					staticMethods: [],
+					span: span
+				}),
+				DClass({
+					fullName: "ExplicitBaseHolder",
+					name: "ExplicitBaseHolder",
+					visibility: TVPublic,
+					isValueType: false,
+					isDataClass: false,
+					isFinal: false,
+					typeParams: [],
+					superType: null,
+					interfaces: [],
+					ctor: {
+						name: "new",
+						visibility: TVPublic,
+						typeParams: [],
+						params: [{name: "base", ty: CoreAst.int32Type(), isOptional: false, defaultExpr: null, span: span}],
+						retType: CoreAst.voidType(),
+						body: [
+							SAssign(
+								CoreAst.mkExpr(EField(CoreAst.mkExpr(EIdent("this"), CoreAst.voidType(), span), "base"), CoreAst.int32Type(), span),
+								null,
+								CoreAst.mkExpr(EIdent("base"), CoreAst.int32Type(), span),
+								span
+							)
+						],
+						isStatic: false,
+						isAsync: false,
+						isOverride: false,
+						span: span
+					},
+					fields: [
+						{name: "base", ty: CoreAst.int32Type(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span}
+					],
+					methods: [],
+					statics: [],
+					staticMethods: [],
+					span: span
+				})
+			]
+		};
+		var baseOut = DartPrinterDecl.printFile(baseClassFile);
+		assertContains(c, "dartBaseFieldDecl", baseOut, "final int base_;");
+		assertContains(c, "dartBaseAutoCtor", baseOut, "BaseHolder(this.base_);");
+		assertContains(c, "dartBaseExplicitCtor", baseOut, "ExplicitBaseHolder(this.base_);");
+
+		// Defect 2: record named fields and function type parameter names escape Dart keywords.
+		assertEq(
+			c,
+			"dartRecordKeywordEscape",
+			DartPrinterType.printType(TTyExt(DTRecord([], [{name: "base", ty: CoreAst.int32Type()}]))),
+			"({int base_})"
+		);
+		assertEq(
+			c,
+			"dartFnTypeKeywordEscape",
+			DartPrinterType.printType(TTyExt(DTFunction([], [{name: "base", ty: CoreAst.int32Type(), required: true}], CoreAst.voidType()))),
+			"void Function({required int base_})"
+		);
+
+		// Defect 4: sealed class synthetic named-field getters infer common static type or Object?.
+		var sealedFile:TFile<DartDeclExt, DartStmtExt, DartExprExt, DartTyExt> = {
+			moduleName: "sealed_getters",
+			outputPath: "lib/sealed_getters.dart",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DExt(DDSealedClass("Shape", [], [
+					{
+						fullName: "Circle",
+						name: "Circle",
+						visibility: TVPublic,
+						isValueType: false,
+						isDataClass: false,
+						isFinal: true,
+						typeParams: [],
+						superType: TTyNamed("Shape", "Shape", []),
+						interfaces: [],
+						ctor: null,
+						fields: [
+							{name: "label", ty: CoreAst.stringType(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span},
+							{name: "size", ty: CoreAst.int32Type(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span}
+						],
+						methods: [],
+						statics: [],
+						staticMethods: [],
+						span: span
+					},
+					{
+						fullName: "Box",
+						name: "Box",
+						visibility: TVPublic,
+						isValueType: false,
+						isDataClass: false,
+						isFinal: true,
+						typeParams: [],
+						superType: TTyNamed("Shape", "Shape", []),
+						interfaces: [],
+						ctor: null,
+						fields: [
+							{name: "label", ty: CoreAst.stringType(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span},
+							{name: "size", ty: CoreAst.stringType(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span},
+							{name: "tag", ty: CoreAst.int32Type(), visibility: TVPublic, mutability: TMFinal, isStatic: false, init: null, span: span}
+						],
+						methods: [],
+						statics: [],
+						staticMethods: [],
+						span: span
+					}
+				]))
+			]
+		};
+		var sealedOut = DartPrinterDecl.printFile(sealedFile);
+		assertContains(c, "sealedGetterUniform", sealedOut, "String get label => switch (this) {");
+		assertContains(c, "sealedGetterMixed", sealedOut, "Object? get size => switch (this) {");
+		assertContains(c, "sealedGetterPartial", sealedOut, "int? get tag => switch (this) {");
 	}
 }

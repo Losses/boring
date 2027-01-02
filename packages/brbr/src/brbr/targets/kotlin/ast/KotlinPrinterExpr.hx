@@ -778,23 +778,12 @@ class KotlinPrinterExpr {
 	):String {
 		var w = new SourceWriter("    ");
 		w.writeln("run {");
-		var prevLabel = KotlinPrinterStmt.activeReturnLabel;
-		var prevInRun = KotlinPrinterStmt.inRunBlockExpr;
-		KotlinPrinterStmt.inRunBlockExpr = true;
-		if (tail == null && KotlinPrinterStmt.activeReturnType != null) {
-			var exprTyStr = KotlinPrinterType.printType(exprTy);
-			if (exprTyStr != "Unit" && exprTyStr != "Nothing" && exprTyStr != KotlinPrinterStmt.activeReturnType) {
-				KotlinPrinterStmt.activeReturnLabel = "run";
-			}
-		}
 		w.withIndent(function() {
 			KotlinPrinterStmt.printStmts(w, stmts);
 			if (tail != null) {
 				w.writeln(printExprRoot(tail));
 			}
 		});
-		KotlinPrinterStmt.activeReturnLabel = prevLabel;
-		KotlinPrinterStmt.inRunBlockExpr = prevInRun;
 		w.write("}");
 		return w.finish();
 	}

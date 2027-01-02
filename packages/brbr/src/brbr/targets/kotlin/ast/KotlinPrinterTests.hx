@@ -363,5 +363,46 @@ class KotlinPrinterTests {
 		assertEq(c, "tuneg-pos-int-min", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, posIntMin), CoreAst.int32Type(), CoreAst.emptySpan())), "Int.MIN_VALUE");
 		assertEq(c, "tuneg-neg-int-min-lit", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, negIntMin), CoreAst.int32Type(), CoreAst.emptySpan())), "-(-2147483648)");
 		assertEq(c, "tuneg-neg-int-min-unary", KotlinPrinterExpr.printExprRoot(CoreAst.mkExpr(EUnary(TUNeg, CoreAst.mkExpr(EUnary(TUNeg, posIntMin), CoreAst.int32Type(), CoreAst.emptySpan())), CoreAst.int32Type(), CoreAst.emptySpan())), "-(Int.MIN_VALUE)");
+
+		// SReturn inside a run { ... } block expression must emit an enclosing-function `return`.
+		var fnWithRunReturn:TFile<KotlinDeclExt, KotlinStmtExt, KotlinExprExt, KotlinTyExt> = {
+			moduleName: "sample.RunReturn",
+			outputPath: "sample/RunReturn.kt",
+			isTest: false,
+			headerComments: [],
+			imports: [],
+			requiredHelpers: [],
+			decls: [
+				DFunc({
+					name: "pick",
+					visibility: TVPublic,
+					typeParams: [],
+					params: [],
+					retType: CoreAst.int32Type(),
+					body: [
+						SReturn(
+							CoreAst.mkExpr(
+								EBlockExpr(
+									[SReturn(ex(ELit(TLInt("7", 32, true))), CoreAst.emptySpan())],
+									null
+								),
+								CoreAst.int32Type(),
+								CoreAst.emptySpan()
+							),
+							CoreAst.emptySpan()
+						)
+					],
+					isStatic: false,
+					isAsync: false,
+					isOverride: false,
+					span: CoreAst.emptySpan()
+				})
+			]
+		};
+		var runRetOut = KotlinPrinterDecl.printFile(fnWithRunReturn);
+		assertContains(c, "kotlin-run-sreturn-plain", runRetOut, "return 7");
+		if (runRetOut.indexOf("return@run") >= 0) {
+			throw "unexpected return@run in: " + runRetOut;
+		}
 	}
 }

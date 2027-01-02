@@ -10,7 +10,6 @@ import brbr.targets.kotlin.ast.KotlinPrinterType;
 class KotlinPrinterStmt {
 	public static var activeReturnLabel:Null<String> = null;
 	public static var activeReturnType:Null<String> = null;
-	public static var inRunBlockExpr:Bool = false;
 	static var declaredArrayElems:Map<String, String> = new Map();
 	static var smartCastNonNull:Map<String, Bool> = new Map();
 	static var finalLocalNames:Map<String, Bool> = new Map();
@@ -527,19 +526,6 @@ class KotlinPrinterStmt {
 				w.writeln("}");
 			case SReturn(value, _):
 				var kw = activeReturnLabel != null ? ("return@" + activeReturnLabel) : "return";
-				if (activeReturnLabel == null && inRunBlockExpr && value != null && activeReturnType == null) {
-					kw = "return@run";
-				} else if (activeReturnLabel == null && inRunBlockExpr && value != null && activeReturnType != null) {
-					var rvTy = KotlinPrinterType.printType(value.ty);
-					var retBase = activeReturnType;
-					var ltIdx = retBase.indexOf("<");
-					var retHead = ltIdx >= 0 ? retBase.substr(0, ltIdx) : retBase;
-					var rvLt = rvTy.indexOf("<");
-					var rvHead = rvLt >= 0 ? rvTy.substr(0, rvLt) : rvTy;
-					if (rvTy != activeReturnType && rvTy + "?" != activeReturnType && rvHead != retHead && rvHead != "BoringResult") {
-						kw = "return@run";
-					}
-				}
 				if (value != null) {
 					if (activeReturnLabel == null && activeReturnType != null) {
 						var retTyTrim = activeReturnType;

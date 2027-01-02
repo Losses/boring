@@ -101,7 +101,7 @@ class DartPrinterType {
 		if (named.length > 0) {
 			var namedParts = new Array<String>();
 			for (field in named) {
-				namedParts.push(printType(field.ty) + " " + field.name);
+				namedParts.push(printType(field.ty) + " " + escapeTypeIdent(field.name));
 			}
 			parts.push("{" + joinStrings(namedParts, ", ") + "}");
 		}
@@ -114,7 +114,7 @@ class DartPrinterType {
 		for (param in params) {
 			var rendered = printType(param.ty);
 			if (param.name != null && param.name != "") {
-				rendered = rendered + " " + param.name;
+				rendered = rendered + " " + escapeTypeIdent(param.name);
 			}
 			if (param.isOptional) {
 				optionalParts.push(rendered);
@@ -145,11 +145,26 @@ class DartPrinterType {
 			var namedParts = new Array<String>();
 			for (field in named) {
 				var prefix = field.required ? "required " : "";
-				namedParts.push(prefix + printType(field.ty) + " " + field.name);
+				namedParts.push(prefix + printType(field.ty) + " " + escapeTypeIdent(field.name));
 			}
 			parts.push("{" + joinStrings(namedParts, ", ") + "}");
 		}
 		return printType(ret) + " Function(" + joinStrings(parts, ", ") + ")";
+	}
+
+	static function escapeTypeIdent(name:String):String {
+		if (name == null || name == "") {
+			return "_";
+		}
+		return switch (name) {
+			case "abstract" | "as" | "assert" | "async" | "await" | "base" | "bool" | "const" | "covariant" | "deferred"
+				| "extension" | "external" | "factory" | "final" | "finally" | "hide" | "is" | "late" | "library"
+				| "mixin" | "on" | "operator" | "part" | "required" | "rethrow" | "sealed" | "set" | "show"
+				| "sync" | "this" | "typedef" | "when" | "with" | "yield":
+				name + "_";
+			case _:
+				name;
+		};
 	}
 
 	static function wrapNullable(rendered:String):String {

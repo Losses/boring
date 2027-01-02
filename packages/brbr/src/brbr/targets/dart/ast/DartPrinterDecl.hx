@@ -112,7 +112,7 @@ class DartPrinterDecl {
 		if (decl.isDataClass && !isSealedVariant) {
 			for (f in decl.fields) {
 				if (!f.isStatic) {
-					dataClassEqFields.push(f.name == "base" ? "base_" : f.name);
+					dataClassEqFields.push(escapeFieldName(f.name));
 				}
 			}
 		}
@@ -195,9 +195,9 @@ class DartPrinterDecl {
 							case TTyNullable(_): true;
 							case _: false;
 						};
-						uninitParams.push((isOpt ? "" : "required ") + "this." + f.name);
+						uninitParams.push((isOpt ? "" : "required ") + "this." + escapeFieldName(f.name));
 					} else {
-						uninitParams.push("this." + f.name);
+						uninitParams.push("this." + escapeFieldName(f.name));
 					}
 				}
 			}
@@ -548,7 +548,7 @@ class DartPrinterDecl {
 			case TMVar:
 		}
 		mods.push(DartPrinterType.printType(field.ty));
-		var fName = field.name == "base" ? "base_" : field.name;
+		var fName = escapeFieldName(field.name);
 		mods.push(fName);
 		var decl = joinStrings(mods, " ");
 		if (field.init != null) {
@@ -613,7 +613,7 @@ class DartPrinterDecl {
 		for (param in ctor.params) {
 			var isInitFormal = initFormals.indexOf(param.name) >= 0;
 			var rendered = isInitFormal
-				? "this." + param.name
+				? "this." + escapeFieldName(param.name)
 				: DartPrinterType.printType(param.ty) + " " + param.name;
 			if (param.isOptional) {
 				var checkTy = param.ty;
@@ -882,20 +882,32 @@ class DartPrinterDecl {
 					}
 					for (fn in fieldNames) {
 						var matching = new Array<String>();
+						var uniform = true;
+						var commonTy:Null<String> = null;
 						for (v in variants) {
 							for (f in v.fields) {
 								if (f.name == fn) {
 									matching.push(v.name);
+									var fty = DartPrinterType.printType(f.ty);
+									if (commonTy == null) {
+										commonTy = fty;
+									} else if (commonTy != fty) {
+										uniform = false;
+									}
 									break;
 								}
 							}
 						}
-						w.writeln("dynamic get " + fn + " => switch (this) {");
+						var hasMissing = matching.length < variants.length;
+						var getterTy = (uniform && commonTy != null && commonTy != "dynamic")
+							? ((hasMissing && !StringTools.endsWith(commonTy, "?")) ? (commonTy + "?") : commonTy)
+							: "Object?";
+						w.writeln(getterTy + " get " + fn + " => switch (this) {");
 						w.indent();
 						for (vn in matching) {
 							w.writeln(vn + tp + "(" + fn + ": final __v) => __v,");
 						}
-						if (matching.length < variants.length) {
+						if (hasMissing) {
 							w.writeln("_ => null,");
 						}
 						w.dedent();
@@ -1045,6 +1057,10 @@ class DartPrinterDecl {
 			}
 		}
 		return true;
+	}
+
+	static function escapeFieldName(name:String):String {
+		return name == "base" ? "base_" : name;
 	}
 
 	static function joinStrings(parts:Array<String>, sep:String):String {
