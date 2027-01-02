@@ -331,7 +331,7 @@ class RustLowerType {
 			case "String", "haxe.Exception", "Exception":
 				CoreAst.stringType();
 			case "std.StringBuf", "StringBuf":
-				CoreAst.stringType();
+				TTyNamed("crate.boring_rt.BoringStringBuf", "crate::boring_rt::BoringStringBuf", []);
 			case "Array" if (params.length == 1):
 				CoreAst.arrayType(lowerType(params[0], false), false);
 			case "std.ReadOnlyArray", "ReadOnlyArray" if (params.length == 1):

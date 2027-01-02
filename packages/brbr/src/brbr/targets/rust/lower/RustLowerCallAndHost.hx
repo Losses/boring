@@ -115,7 +115,7 @@ class RustLowerCallAndHost {
 		var outTy = lowerType(retTy);
 		var loweredArgs = lowerExprList(args, lowerExpr);
 		if (classFullName == "StringBuf" || classFullName == "std.StringBuf") {
-			return CoreAst.mkExpr(EExt(REPathCall(["String", "new"], [])), outTy, span);
+			return CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "BoringStringBuf", "new"], [])), outTy, span);
 		}
 		if (classFullName == "haxe.io.BytesBuffer" || classFullName == "BytesBuffer") {
 			return CoreAst.mkExpr(EExt(REVecMacro([])), outTy, span);
@@ -698,8 +698,7 @@ class RustLowerCallAndHost {
 			return switch (methodName) {
 				case "add": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "push_str"), args), outTy, span);
 				case "addChar" if (args.length == 1):
-					var mutBuf = CoreAst.mkExpr(EExt(RERef(true, recvExpr)), recvExpr.ty, span);
-					CoreAst.mkExpr(EExt(REPathCall(["crate", "boring_rt", "string_buf_add_char"], [mutBuf, args[0]])), outTy, span);
+					CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "add_char"), args), outTy, span);
 				case "toString": CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "to_string"), []), outTy, span);
 				case _: null;
 			};

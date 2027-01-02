@@ -2203,13 +2203,14 @@ class SwiftBackendTests {
 		var splitEmitted = SwiftAstPipeline.emitProgram(splitProg, null, "Codec", function(m:String):Bool {
 			return m == "driver.DriverTests";
 		});
+		var splitConfig = findFile(splitEmitted, "driver/Config.swift");
 		var splitSourceSet = findFile(splitEmitted, "driver/SourceSet.swift");
 		var splitProject = findFile(splitEmitted, "driver/Project.swift");
-		assert(splitSourceSet != null && contains(splitSourceSet, "internal typealias SourceSet = RawSourceSet"), "split-package SourceSet alias stays internal");
+		assert(splitConfig != null && contains(splitConfig, "public struct RawSourceSet"), "split-package promotes RawSourceSet referenced by public SourceSet alias");
+		assert(splitSourceSet != null && contains(splitSourceSet, "public typealias SourceSet = RawSourceSet"), "split-package SourceSet alias stays public");
 		assert(splitProject != null && contains(splitProject, "public final class Project"), "split-package Project class stays public");
-		assert(splitProject != null && contains(splitProject, "internal var sourceSets: [SourceSet]"), "split-package promotion keeps sourceSets internal");
-		assert(splitProject != null && !contains(splitProject, "public var sourceSets: [SourceSet]"), "split-package promotion does not emit public sourceSets");
-		assert(splitProject != null && contains(splitProject, "internal init("), "split-package promotion keeps Project.init internal");
-		assert(splitProject != null && contains(splitProject, "internal static func getSets()"), "split-package promotion keeps getSets internal");
+		assert(splitProject != null && contains(splitProject, "public var sourceSets: [SourceSet]"), "split-package promotion keeps sourceSets public");
+		assert(splitProject != null && contains(splitProject, "public init("), "split-package promotion keeps Project.init public");
+		assert(splitProject != null && contains(splitProject, "public static func getSets()"), "split-package promotion keeps getSets public");
 	}
 }

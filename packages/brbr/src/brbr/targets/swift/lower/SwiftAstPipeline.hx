@@ -238,7 +238,6 @@ class SwiftAstPipeline {
 		brbr.targets.swift.passes.SwiftAstPasses.activeTestImportModule = prevPassImport;
 		if (testImportModule != null && testImportModule.length > 0 && isTestModuleFn != null) {
 			promoteSplitPackageVisibility(optimized, isTestModuleFn);
-			SwiftLowerControlAndDecl.downgradeCrossModulePrivateTypeAliases(optimized.files);
 		}
 		SwiftPrinterDecl.computeEquatableTypes(optimized.files);
 		var out = new Array<EmittedFile>();
@@ -309,6 +308,105 @@ class SwiftAstPipeline {
 					case DExt(SDIndirectEnum(en)):
 						en.visibility = promoteVis(en.visibility);
 					case _:
+				}
+			}
+		}
+		// Fixed-point promotion: any module-private/internal type referenced
+		// directly or transitively by a public declaration or public member is
+		// promoted to public so split-package public APIs stay visible.
+		var collectTypeNames:TType<SwiftTyExt>->Map<String, Bool>->Void = null;
+		collectTypeNames = function(ty:Null<TType<SwiftTyExt>>, out:Map<String, Bool>):Void {
+			if (ty == null) return;
+			switch (ty) {
+				case TTyNamed(full, raw, args):
+					if (full != null && full.length > 0) {
+						out.set(full, true);
+						var dot = full.lastIndexOf(".");
+						if (dot >= 0) out.set(full.substr(dot + 1), true);
+					}
+					if (raw != null && raw.length > 0) {
+						out.set(raw, true);
+						var rdot = raw.lastIndexOf(".");
+						if (rdot >= 0) out.set(raw.substr(rdot + 1), true);
+					}
+					for (a in args) collectTypeNames(a, out);
+				case TTyNullable(inner) | TTyArray(inner, _):
+					collectTypeNames(inner, out);
+				case TTyResult(ok, err):
+					collectTypeNames(ok, out);
+					collectTypeNames(err, out);
+				case TTyTuple(items):
+					for (it in items) collectTypeNames(it, out);
+				case TTyFn(params, ret):
+					for (p in params) collectTypeNames(p.ty, out);
+					collectTypeNames(ret, out);
+				case _:
+			}
+		};
+		var collectFuncNames = function(fn:TFunc<SwiftStmtExt, SwiftExprExt, SwiftTyExt>, out:Map<String, Bool>):Void {
+			collectTypeNames(fn.retType, out);
+			for (p in fn.params) collectTypeNames(p.ty, out);
+		};
+		var required = new Map<String, Bool>();
+		var changed = true;
+		while (changed) {
+			changed = false;
+			for (f in prog.files) {
+				if (f.moduleName == "__extern__" || isTestModuleFn(f.moduleName)) continue;
+				for (decl in f.decls) {
+					switch (decl) {
+						case DTypeAlias(name, vis, _, target, _):
+							if (vis == TVPublic) collectTypeNames(target, required);
+						case DClass(c):
+							if (c.visibility == TVPublic) {
+								if (c.ctor != null && c.ctor.visibility == TVPublic) collectFuncNames(c.ctor, required);
+								for (fld in c.fields) if (fld.visibility == TVPublic) collectTypeNames(fld.ty, required);
+								for (st in c.statics) if (st.visibility == TVPublic) collectTypeNames(st.ty, required);
+								for (m in c.methods) if (m.visibility == TVPublic) collectFuncNames(m, required);
+								for (sm in c.staticMethods) if (sm.visibility == TVPublic) collectFuncNames(sm, required);
+							}
+						case DInterface(iface):
+							if (iface.visibility == TVPublic) {
+								for (m in iface.methods) if (m.visibility == TVPublic) collectFuncNames(m, required);
+							}
+						case DFunc(fn):
+							if (fn.visibility == TVPublic) collectFuncNames(fn, required);
+						case DConst(fld):
+							if (fld.visibility == TVPublic) collectTypeNames(fld.ty, required);
+						case _:
+					}
+				}
+			}
+			for (f in prog.files) {
+				if (f.moduleName == "__extern__" || isTestModuleFn(f.moduleName)) continue;
+				var i = 0;
+				while (i < f.decls.length) {
+					switch (f.decls[i]) {
+						case DTypeAlias(name, vis, tps, target, span) if (vis != TVPublic && required.exists(name)):
+							f.decls[i] = DTypeAlias(name, TVPublic, tps, target, span);
+							collectTypeNames(target, required);
+							changed = true;
+						case DClass(c) if (c.visibility != TVPublic && required.exists(c.name)):
+							c.visibility = TVPublic;
+							if (c.ctor != null) c.ctor.visibility = promoteVis(c.ctor.visibility);
+							for (fld in c.fields) fld.visibility = promoteVis(fld.visibility);
+							for (st in c.statics) st.visibility = promoteVis(st.visibility);
+							for (m in c.methods) m.visibility = promoteVis(m.visibility);
+							for (sm in c.staticMethods) sm.visibility = promoteVis(sm.visibility);
+							changed = true;
+						case DInterface(iface) if (iface.visibility != TVPublic && required.exists(iface.name)):
+							iface.visibility = TVPublic;
+							for (m in iface.methods) m.visibility = promoteVis(m.visibility);
+							changed = true;
+						case DEnum(en) if (en.visibility != TVPublic && required.exists(en.name)):
+							en.visibility = TVPublic;
+							changed = true;
+						case DExt(SDIndirectEnum(en)) if (en.visibility != TVPublic && required.exists(en.name)):
+							en.visibility = TVPublic;
+							changed = true;
+						case _:
+					}
+					i = i + 1;
 				}
 			}
 		}

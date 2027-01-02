@@ -2489,6 +2489,7 @@ class RustPrinterExpr {
 						case EExt(REMatchArm(subj, arms)):
 							var optInner:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = switch (subj.kind) {
 								case EExt(REClone(ci)) if (isDirectPlaceExpr(ci) && !hasBoxedSelfField(ctx, ci)): ci;
+								case ECall(TCTMethod(ci, "clone"), []) if (isDirectPlaceExpr(ci) && !hasBoxedSelfField(ctx, ci)): ci;
 								case _ if (isDirectPlaceExpr(subj) && !hasBoxedSelfField(ctx, subj)): subj;
 								case _: null;
 							};
@@ -2592,7 +2593,14 @@ class RustPrinterExpr {
 				if (isMutBorrowIdx || (isDirectPlaceExpr(refTarget) && !hasBoxedSelfField(ctx, refTarget))) {
 					ctx.inLValue = true;
 				}
-				var refStr = opStr + printExpr(ctx, refTarget, PSOperand, POUnary, null);
+				var printedTarget = printExpr(ctx, refTarget, PSOperand, POUnary, null);
+				var refStr = if (isMut && StringTools.startsWith(printedTarget, "(match ") && StringTools.endsWith(printedTarget, " => unreachable!() })") && printedTarget.indexOf(".clone() { ") > 0) {
+					var innerMatch = printedTarget.substr(1, printedTarget.length - 2);
+					var clonePos = innerMatch.indexOf(".clone() { ");
+					innerMatch.substr(0, clonePos) + ".as_mut()" + innerMatch.substr(clonePos + 8);
+				} else {
+					opStr + printedTarget;
+				};
 				ctx.inLValue = prevLV;
 				refStr;
 			case REDeref(inner):
