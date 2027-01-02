@@ -268,13 +268,7 @@ class KotlinPrinterStmt {
 			s = effectiveStmt;
 			switch (s) {
 				case SLocal(name, ty, mutability, init, sp):
-					if (declaredMutable.exists(name) && declaredMutable.get(name) == true) {
-						if (init != null) {
-							w.writeln(name + " = " + KotlinPrinterExpr.printExprRoot(init));
-						}
-						continue;
-					}
-					if (declaredMutable.exists(name) && declaredMutable.get(name) == false && mutability != TMVar) {
+					if (declaredMutable.exists(name)) {
 						var sc = shadowCounts.exists(name) ? shadowCounts.get(name) + 1 : 1;
 						shadowCounts.set(name, sc);
 						var newName = name + "_" + Std.string(sc);

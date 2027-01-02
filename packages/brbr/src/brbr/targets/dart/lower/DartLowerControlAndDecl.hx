@@ -3593,6 +3593,20 @@ class DartLowerControlAndDecl {
 		return out;
 	}
 
+	static function collectCorePatternBinds(pat:TPattern<DartStmtExt, DartExprExt, DartTyExt>, out:Array<String>):Void {
+		switch (pat) {
+			case PBind(name, _):
+				out.push(name);
+			case PEnum(_, _, args):
+				for (a in args) collectCorePatternBinds(a, out);
+			case PRecord(fields):
+				for (f in fields) collectCorePatternBinds(f.pattern, out);
+			case POr(patterns):
+				for (p in patterns) collectCorePatternBinds(p, out);
+			case PWildcard | PLit(_):
+		}
+	}
+
 	static function collectDartPatternBinds(pat:TDartPattern, out:Array<String>):Void {
 		switch (pat) {
 			case DPBind(name, _):
@@ -5222,7 +5236,7 @@ class DartLowerControlAndDecl {
 						if (pt == null && baseFn != fn) pt = callParamTypes.get(shortCls + "_Impl_." + baseFn);
 						pt;
 					case TCTMethod(recv, fn):
-						var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes));
+						var recvTy = unwrapNullableExtType(exprActualType(recv, varTypes, staticFieldTypes, callRetTypes, view));
 						switch (recvTy) {
 							case TTyNamed(_, shortCls, _):
 								var baseFn = StringTools.endsWith(fn, "_") ? fn.substr(0, fn.length - 1) : fn;
@@ -5365,12 +5379,12 @@ class DartLowerControlAndDecl {
 					if (ty != null) ri = adaptExtTypeExpr(ri, ty, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
 					ri;
 				};
-				if (ty != null) varTypes.set(name, ty);
+				if (ty != null) varTypes.set(name, ty) else varTypes.remove(name);
 				SLocal(name, ty, mut, nextInit, sp);
 			case SAssign(lhs, op, rhs, sp):
 				var rl = rewriteExtTypeExpr(lhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
 				var rr = rewriteExtTypeExpr(rhs, varTypes, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes);
-				var lhsTy = exprActualType(rl, varTypes, staticFieldTypes, callRetTypes);
+				var lhsTy = exprActualType(rl, varTypes, staticFieldTypes, callRetTypes, view);
 				if (lhsTy != null) rr = adaptExtTypeExpr(rr, lhsTy, varTypes, staticFieldTypes, callRetTypes, view, localExtTypes);
 				SAssign(rl, op, rr, sp);
 			case SExpr(e, sp):
@@ -5382,7 +5396,9 @@ class DartLowerControlAndDecl {
 				var tryVars = copyExtVarTypes(varTypes);
 				var nextTry = [for (st in tryBody) rewriteExtTypeStmt(st, retTy, tryVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
 				var catchVars = copyExtVarTypes(varTypes);
-				if (catchName != null && catchTy != null) catchVars.set(catchName, catchTy);
+				if (catchName != null) {
+					if (catchTy != null) catchVars.set(catchName, catchTy) else catchVars.remove(catchName);
+				}
 				var nextCatch = [for (st in catchBody) rewriteExtTypeStmt(st, retTy, catchVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes)];
 				var nextFinally = if (finallyBody != null) {
 					var finallyVars = copyExtVarTypes(varTypes);
@@ -5438,6 +5454,9 @@ class DartLowerControlAndDecl {
 				for (arm in arms) {
 					var armVars = new Map<String, TType<DartTyExt>>();
 					for (k in varTypes.keys()) armVars.set(k, varTypes.get(k));
+					var patBinds:Array<String> = [];
+					collectCorePatternBinds(arm.pattern, patBinds);
+					for (b in patBinds) armVars.remove(b);
 					nextArms.push({
 						pattern: arm.pattern,
 						guard: arm.guard != null ? rewriteExtTypeExpr(arm.guard, armVars, staticFieldTypes, callParamTypes, callRetTypes, view, localExtTypes) : null,
@@ -5458,14 +5477,14 @@ class DartLowerControlAndDecl {
 					collectDartPatternBinds(arm.pattern, binds);
 					for (b in binds) armVars.remove(b);
 					switch [unwrapNullableExtType(subj.ty), arm.pattern] {
-						case [TTyResult(okTy, _), DPObject(_, "BoringOk", fields)]:
+						case [TTyResult(okTy, _) | TTyNamed(_, "BoringResult" | "std.Result", [okTy, _]), DPObject(_, "BoringOk", fields)]:
 							for (fld in fields) {
 								switch (fld.pattern) {
 									case DPBind(bName, _): armVars.set(bName, okTy);
 									case _:
 								}
 							}
-						case [TTyResult(_, errTy), DPObject(_, "BoringErr", fields)]:
+						case [TTyResult(_, errTy) | TTyNamed(_, "BoringResult" | "std.Result", [_, errTy]), DPObject(_, "BoringErr", fields)]:
 							for (fld in fields) {
 								switch (fld.pattern) {
 									case DPBind(bName, _): armVars.set(bName, errTy);

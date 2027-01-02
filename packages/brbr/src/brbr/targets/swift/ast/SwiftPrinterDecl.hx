@@ -428,7 +428,7 @@ class SwiftPrinterDecl {
 					w.writeln(eqAccess + "func hash(into hasher: inout Hasher) {");
 					w.withIndent(function() {
 						for (hf in sortedCompareFields) {
-							w.writeln("if let d = (self." + hf + " as Any) as? Double { hasher.combine(d == 0.0 ? 0.0 : d) } else if let f = (self." + hf + " as Any) as? Float { hasher.combine(f == 0.0 ? 0.0 : f) } else { hasher.combine(String(describing: self." + hf + ")) }");
+							w.writeln("boringHashSortedValue(self." + hf + ", into: &hasher)");
 						}
 					});
 					w.writeln("}");

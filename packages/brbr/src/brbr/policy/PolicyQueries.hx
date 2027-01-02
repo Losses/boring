@@ -536,7 +536,16 @@ class PolicyQueries {
 			case EField(t, _, _): mentionsLocal(t, v);
 			case ECall(callee, args): mentionsLocal(callee, v) || anyMentionsLocal(args, v);
 			case ENew(_, _, args): anyMentionsLocal(args, v);
-			case EFunction(fn): fn.body != null && mentionsLocal(fn.body, v);
+			case EFunction(fn):
+				var hit = false;
+				var i = 0;
+				while (i < fn.args.length && !hit) {
+					if (fn.args[i].defaultExpr != null) {
+						hit = mentionsLocal(fn.args[i].defaultExpr, v);
+					}
+					i = i + 1;
+				}
+				hit || (fn.body != null && mentionsLocal(fn.body, v));
 			case EVar(_, init): init != null && mentionsLocal(init, v);
 			case EBlock(stmts): anyMentionsLocal(stmts, v);
 			case EIf(c, t, el): mentionsLocal(c, v) || mentionsLocal(t, v) || (el != null && mentionsLocal(el, v));

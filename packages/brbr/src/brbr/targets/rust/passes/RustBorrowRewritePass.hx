@@ -2818,7 +2818,13 @@ class RustBorrowRewritePass {
 							if (exprIsBareIdent(x)) { unsafe = true; return; }
 							visitExpr(x);
 						case REBorrowCall(x, _): visitExpr(x);
-						case REMoveClosure(_, _, _):
+						case REMoveClosure(params, _, ss):
+							var shadowed = false;
+							for (p in params) if (p.name == paramName) { shadowed = true; break; }
+							if (!shadowed && stmtsMentionIdent(ss, paramName)) {
+								unsafe = true;
+								return;
+							}
 						case REBorrowClosure(_, _, ss): visitStmts(ss);
 						case REVecMacro(es) | RESliceLit(es):
 							for (x in es) {
@@ -4058,7 +4064,8 @@ class RustBorrowRewritePass {
 
 	function lbRewriteStmts(
 		stmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>>,
-		inScope:Map<String, Bool>
+		inScope:Map<String, Bool>,
+		?tailBox:Null<{val:Null<TExpr<RustStmtExt, RustExprExt, RustTyExt>>}> = null
 	):Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> {
 		var out:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 		var curScope = new Map<String, Bool>();
@@ -4079,13 +4086,14 @@ class RustBorrowRewritePass {
 						};
 						if (isPlaceShape) {
 							var rest = stmts.slice(i + 1);
+							var tailExpr = tailBox == null ? null : tailBox.val;
 							var isStringTy = switch (ty) {
 								case TTyScalar(TSString): true;
 								case TTyNamed(_, nm, []): nm == "String" || nm == "std::string::String";
 								case _: false;
 							};
-							var strBlocked = isStringTy && lbHasStringBareCloneInStmts(rest, name);
-							if (!strBlocked && !lbIsRootMutatedInStmts(rest, root) && !lbIsLocalDisqualifiedInStmts(rest, name)) {
+							var strBlocked = isStringTy && (lbHasStringBareCloneInStmts(rest, name) || (tailExpr != null && lbHasStringBareCloneInExpr(tailExpr, name)));
+							if (!strBlocked && !lbIsRootMutatedInStmts(rest, root) && !lbIsLocalDisqualifiedInStmts(rest, name) && (tailExpr == null || (!lbIsRootMutatedInExpr(tailExpr, root) && !lbIsLocalDisqualifiedInStmts([SExpr(tailExpr, null)], name)))) {
 								var refTy:TType<RustTyExt> = TTyExt(RTRef(false, null, ty));
 								var refInit:TExpr<RustStmtExt, RustExprExt, RustTyExt> = {
 									kind: EExt(RERef(false, place)),
@@ -4096,7 +4104,10 @@ class RustBorrowRewritePass {
 								curScope.set(name, true);
 								lastLocalBorrowCount = lastLocalBorrowCount + 1;
 								var rewrittenRest = lbRewriteBorrowUsesInStmts(rest, name, refTy);
-								var recRest = lbRewriteStmts(rewrittenRest, curScope);
+								if (tailBox != null && tailBox.val != null) {
+									tailBox.val = lbRewriteBorrowUsesInExpr(tailBox.val, name, refTy);
+								}
+								var recRest = lbRewriteStmts(rewrittenRest, curScope, tailBox);
 								for (rs in recRest) out.push(rs);
 								return out;
 							}
@@ -4189,11 +4200,25 @@ class RustBorrowRewritePass {
 		inScope:Map<String, Bool>
 	):TExpr<RustStmtExt, RustExprExt, RustTyExt> {
 		var kind = switch (e.kind) {
+			case ECall(target, args):
+				var newTarget = switch (target) {
+					case TCTMethod(recv, m): TCTMethod(lbRewriteExpr(recv, inScope), m);
+					case TCTClosure(c): TCTClosure(lbRewriteExpr(c, inScope));
+					case _: target;
+				};
+				var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in args) newArgs.push(lbRewriteExpr(a, inScope));
+				ECall(newTarget, newArgs);
+			case EExt(REPathCall(path, args)):
+				var newArgs:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+				for (a in args) newArgs.push(lbRewriteExpr(a, inScope));
+				EExt(REPathCall(path, newArgs));
 			case EBlockExpr(stmts, tail):
 				var bs = new Map<String, Bool>();
 				for (k in inScope.keys()) bs.set(k, inScope.get(k));
-				var newStmts = lbRewriteStmts(stmts, bs);
-				var newTail = tail == null ? null : lbRewriteExpr(tail, bs);
+				var tailBox = {val: tail};
+				var newStmts = lbRewriteStmts(stmts, bs, tailBox);
+				var newTail = tailBox.val == null ? null : lbRewriteExpr(tailBox.val, bs);
 				EBlockExpr(newStmts, newTail);
 			case ELambda(params, retType, body):
 				var bs = new Map<String, Bool>();

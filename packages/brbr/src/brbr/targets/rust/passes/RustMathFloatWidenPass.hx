@@ -804,8 +804,51 @@ class RustMathFloatWidenPass {
 					out.push(SBlock(widenVarInList(b, name), span));
 				case STryCatch(tb, en, ct, cb, fb, span):
 					out.push(STryCatch(widenVarInList(tb, name), en, ct, en != name ? widenVarInList(cb, name) : cb, fb != null ? widenVarInList(fb, name) : null, span));
-				case SBreak(_) | SContinue(_) | SComment(_) | SExt(_):
+				case SBreak(_) | SContinue(_) | SComment(_):
 					out.push(s);
+				case SExt(ext):
+					var nextExt = switch (ext) {
+						case RSLetElse(pat, init, elseBody):
+							RSLetElse(pat, widenVarInExpr(init, name), widenVarInList(elseBody, name));
+						case RSMatchArmBlock(pat, guard, body):
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(pat, binds);
+							if (binds.indexOf(name) >= 0) {
+								ext;
+							} else {
+								RSMatchArmBlock(pat, guard != null ? widenVarInExpr(guard, name) : null, widenVarInList(body, name));
+							}
+						case RSMutAssign(target, value):
+							RSMutAssign(widenVarInExpr(target, name), widenVarInExpr(value, name));
+						case RSLoop(body):
+							RSLoop(widenVarInList(body, name));
+						case RSExprTail(expr):
+							RSExprTail(widenVarInExpr(expr, name));
+						case RSThrowPanic(value):
+							RSThrowPanic(widenVarInExpr(value, name));
+						case RSTryCatchPanic(tryBody, errName, catchType, catchBody):
+							RSTryCatchPanic(
+								widenVarInList(tryBody, name),
+								errName,
+								catchType,
+								errName != name ? widenVarInList(catchBody, name) : catchBody
+							);
+						case RSTryCatchMultiPanic(tryBody, catches):
+							var nc = [];
+							for (c in catches) {
+								nc.push({
+									errName: c.errName,
+									catchType: c.catchType,
+									body: c.errName != name ? widenVarInList(c.body, name) : c.body
+								});
+							}
+							RSTryCatchMultiPanic(widenVarInList(tryBody, name), nc);
+						case RSRecFn(fnName, params, retTy, body):
+							var shadowed = fnName == name;
+							if (!shadowed) for (p in params) if (p.name == name) { shadowed = true; break; }
+							shadowed ? ext : RSRecFn(fnName, params, retTy, widenVarInList(body, name));
+					};
+					out.push(SExt(nextExt));
 			}
 			i = i + 1;
 		}
@@ -900,8 +943,74 @@ class RustMathFloatWidenPass {
 					case RERef(isMut, i): RERef(isMut, widenVarInExpr(i, name));
 					case REDeref(i): REDeref(widenVarInExpr(i, name));
 					case REClone(i): REClone(widenVarInExpr(i, name));
+					case RETryOp(i): RETryOp(widenVarInExpr(i, name));
+					case REBoxNew(i): REBoxNew(widenVarInExpr(i, name));
+					case RERcRefCellNew(i): RERcRefCellNew(widenVarInExpr(i, name));
+					case REVecWithCapacity(i): REVecWithCapacity(widenVarInExpr(i, name));
+					case REStaticMutexSet(sn, i): REStaticMutexSet(sn, widenVarInExpr(i, name));
+					case REBorrowCall(recv, isMut): REBorrowCall(widenVarInExpr(recv, name), isMut);
 					case REIfExpr(c, t, f): REIfExpr(widenVarInExpr(c, name), widenVarInExpr(t, name), widenVarInExpr(f, name));
-					case _: ext;
+					case REMoveClosure(params, retTy, body):
+						var shadowed = false;
+						for (p in params) if (p.name == name) { shadowed = true; break; }
+						shadowed ? ext : REMoveClosure(params, retTy, widenVarInList(body, name));
+					case REBorrowClosure(params, retTy, body):
+						var shadowed = false;
+						for (p in params) if (p.name == name) { shadowed = true; break; }
+						shadowed ? ext : REBorrowClosure(params, retTy, widenVarInList(body, name));
+					case REVecMacro(elems):
+						var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (el in elems) ne.push(widenVarInExpr(el, name));
+						REVecMacro(ne);
+					case RESliceLit(elems):
+						var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (el in elems) ne.push(widenVarInExpr(el, name));
+						RESliceLit(ne);
+					case REFormatMacro(fmt, elems):
+						var ne:Array<TExpr<RustStmtExt, RustExprExt, RustTyExt>> = [];
+						for (el in elems) ne.push(widenVarInExpr(el, name));
+						REFormatMacro(fmt, ne);
+					case REMatchArm(subj, arms):
+						var na = [];
+						for (a in arms) {
+							var binds:Array<String> = [];
+							RustPatternUtil.collectPatternBindings(a.pat, binds);
+							if (binds.indexOf(name) >= 0) {
+								na.push(a);
+							} else {
+								na.push({
+									pat: a.pat,
+									guard: a.guard != null ? widenVarInExpr(a.guard, name) : null,
+									value: widenVarInExpr(a.value, name)
+								});
+							}
+						}
+						REMatchArm(widenVarInExpr(subj, name), na);
+					case REStructLit(sn, fields, spread):
+						var nf = [];
+						for (f in fields) nf.push({ name: f.name, value: widenVarInExpr(f.value, name) });
+						REStructLit(sn, nf, spread != null ? widenVarInExpr(spread, name) : null);
+					case REUnsafe(body): REUnsafe(widenVarInList(body, name));
+					case REBlockUnit(body): REBlockUnit(widenVarInList(body, name));
+					case REStructEnumMatch(subj, arms):
+						var na = [];
+						for (a in arms) {
+							var shadowed = false;
+							for (f in a.fields) if (f.bind == name) { shadowed = true; break; }
+							if (shadowed) {
+								na.push(a);
+							} else {
+								na.push({
+									enumName: a.enumName,
+									variantName: a.variantName,
+									fields: a.fields,
+									isWildcard: a.isWildcard,
+									value: widenVarInExpr(a.value, name)
+								});
+							}
+						}
+						REStructEnumMatch(widenVarInExpr(subj, name), na);
+					case REStaticMutexGet(_) | REPathCall(_, _): ext;
 				};
 				CoreAst.mkExpr(EExt(nextExt), e.ty, e.span);
 			case ELit(_) | EIdent(_) | EQualifiedIdent(_, _): e;

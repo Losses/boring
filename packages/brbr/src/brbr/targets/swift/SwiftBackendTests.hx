@@ -2245,8 +2245,8 @@ class SwiftBackendTests {
 		assert(mapCode != null && contains(mapCode, "defines[key]"), "Map.get(key) lowers to Dictionary subscript");
 		assert(mapCode != null && !contains(mapCode, "defines.keys()"), "Map.keys() does not emit invalid Dictionary.Keys call");
 		var runtimeSrc = SwiftRuntime.arraySource();
-		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]) -> String {\n  let parts = value.map"), "SwiftRuntime formats Dictionary entries deterministically");
-		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]?) -> String {\n  guard let v = value else { return \"null\" }\n  return boringToString(v)\n}"), "SwiftRuntime formats optional Dictionary deterministically");
+		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]) -> String { return \"{}\" }"), "SwiftRuntime formats Dictionary deterministically as {}");
+		assert(contains(runtimeSrc, "public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? \"null\" : \"{}\" }"), "SwiftRuntime formats optional Dictionary deterministically");
 		assert(contains(runtimeSrc, "if mirror.displayStyle == .dictionary {\n    return \"{}\"\n  }"), "SwiftRuntime formats boxed Dictionary deterministically as {}");
 		var helpers = SwiftAstPipeline.emitTastHelpers(mkProgram([]));
 		assert(contains(helpers, "public struct BoringStringBuf: Equatable, CustomStringConvertible"), "TastHelpers emits BoringStringBuf UTF-16 buffer");
@@ -2337,5 +2337,33 @@ class SwiftBackendTests {
 		var opCode = findFile(opEmitted, "driver/OpaqueMapHelper.swift");
 		assert(opCode != null && contains(opCode, "Array(m.keys)"), "non-Comparable HashMap.keys() emits Array(m.keys): " + Std.string(opCode));
 		assert(opCode != null && !contains(opCode, "m.keys.sorted()"), "non-Comparable HashMap.keys() must not emit .sorted(): " + Std.string(opCode));
+
+		// 3. Sorted comparable hash(into:) delegates to boringHashSortedValue for NaN/-0.0 and nested consistency.
+		var rtSrc = SwiftRuntime.arraySource();
+		assert(contains(rtSrc, "public func boringHashSortedValue(_ value: Any, into hasher: inout Hasher)"), "SwiftRuntime defines boringHashSortedValue");
+		assert(contains(rtSrc, "if x.isNaN { hasher.combine(UInt8(1)) } else { hasher.combine(UInt8(0)); hasher.combine(x == 0.0 ? 0.0 : x) }"), "boringHashSortedValue canonicalizes Double NaN and -0.0");
+		assert(contains(rtSrc, "if x.isNaN { hasher.combine(UInt8(1)) } else { hasher.combine(UInt8(0)); hasher.combine(x == 0.0 ? Float(0.0) : x) }"), "boringHashSortedValue canonicalizes Float NaN and -0.0");
+		var pipelineSrc = SwiftAstPipeline.emitBeepRuntimeSource(true);
+		assert(contains(pipelineSrc, "public func boringHashSortedValue(_ value: Any, into hasher: inout Hasher)"), "SwiftAstPipeline standalone prelude defines boringHashSortedValue");
+		var declW = new brbr.printer.SourceWriter();
+		brbr.targets.swift.ast.SwiftPrinterDecl.printStruct(declW, {
+			name: "HashKeyProbe",
+			fullName: "HashKeyProbe",
+			isValueType: false,
+			isFinal: true,
+			isDataClass: true,
+			visibility: TVPublic,
+			typeParams: [],
+			superType: null,
+			interfaces: [],
+			fields: [{name: "score", ty: TTyFloat(64, FRValue), isStatic: false, mutability: TMFinal, init: null, visibility: TVPublic, span: null}],
+			statics: [],
+			methods: [],
+			staticMethods: [],
+			ctor: null,
+			span: null
+		});
+		var declOut = declW.finish();
+		assert(contains(declOut, "boringHashSortedValue(self.score, into: &hasher)"), "addSortedComparable hash(into:) uses boringHashSortedValue: " + declOut);
 	}
 }

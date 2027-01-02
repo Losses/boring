@@ -108,6 +108,7 @@ class BrbrTsTests {
 		testBeepRuntimeHardening();
 		testTypedefComparatorSafetyAndRecursion();
 		testDottedNativeExternBinding();
+		testTsBytesImpureOffsetSingleEval();
 
 		HostIo.printLine("BrbrTsTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -5234,5 +5235,70 @@ class BrbrTsTests {
 		assert(contains(rendered, "export const Subtle = globalThis.crypto.subtle;"), "dotted @:native emits valid export const binding: " + rendered);
 		assert(!contains(rendered, "export const crypto.subtle"), "dotted @:native never emits illegal dotted identifier: " + rendered);
 		assert(contains(rendered, "export const MyMath = globalThis.MyMath;"), "plain @:native emits expected binding: " + rendered);
+	}
+
+	static function testTsBytesImpureOffsetSingleEval():Void {
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var bytesTy = IrType.TClass("std.Bytes", []);
+		var dstVar = mkVar(1, "dst", bytesTy);
+		var srcVar = mkVar(2, "src", bytesTy);
+		var mkNextOff = function(label:String):IrExpr {
+			return mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("app.BytesOff"), IrType.TClass("app.BytesOff", []), 1), label, true), TFn([], intTy), 1), []), intTy, 1);
+		};
+		var subCall = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(srcVar), bytesTy, 1), "sub", false), TFn([{name: "pos", ty: intTy, isOptional: false}, {name: "len", ty: intTy, isOptional: false}], bytesTy), 1), [mkNextOff("subOff"), mkExpr(EConst(ICInt(2)), intTy, 1)]), bytesTy, 1);
+		var blitCall = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(dstVar), bytesTy, 1), "blit", false), TFn([{name: "pos", ty: intTy, isOptional: false}, {name: "src", ty: bytesTy, isOptional: false}, {name: "srcpos", ty: intTy, isOptional: false}, {name: "len", ty: intTy, isOptional: false}], IrType.TVoid), 1), [mkExpr(EConst(ICInt(0)), intTy, 1), mkExpr(ELocal(srcVar), bytesTy, 1), mkNextOff("blitOff"), mkExpr(EConst(ICInt(2)), intTy, 1)]), IrType.TVoid, 1);
+		var fillCall = mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(dstVar), bytesTy, 1), "fill", false), TFn([{name: "pos", ty: intTy, isOptional: false}, {name: "len", ty: intTy, isOptional: false}, {name: "value", ty: intTy, isOptional: false}], IrType.TVoid), 1), [mkNextOff("fillOff"), mkExpr(EConst(ICInt(2)), intTy, 1), mkExpr(EConst(ICInt(7)), intTy, 1)]), IrType.TVoid, 1);
+		var cls:IrClassDecl = {
+			typeId: 888,
+			name: "BytesOff",
+			fullName: "app.BytesOff",
+			pack: ["app"],
+			classKind: CKNormal,
+			meta: [],
+			metaFlags: 0,
+			capFlags: 0,
+			reprRole: RRPlainClass,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			ctor: null,
+			fields: [],
+			statics: [
+				{name: "subOff", ty: TFn([], intTy), meta: [], isPublic: true, isStatic: true, isFinal: false, isInline: false, isOverride: false, isExtern: false, kind: IFKMethod({args: [], retTy: intTy, body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy, 1)), intTy, 1), span: sp}), init: null, declOrder: 0, span: sp},
+				{name: "blitOff", ty: TFn([], intTy), meta: [], isPublic: true, isStatic: true, isFinal: false, isInline: false, isOverride: false, isExtern: false, kind: IFKMethod({args: [], retTy: intTy, body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy, 1)), intTy, 1), span: sp}), init: null, declOrder: 1, span: sp},
+				{name: "fillOff", ty: TFn([], intTy), meta: [], isPublic: true, isStatic: true, isFinal: false, isInline: false, isOverride: false, isExtern: false, kind: IFKMethod({args: [], retTy: intTy, body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy, 1)), intTy, 1), span: sp}), init: null, declOrder: 2, span: sp},
+				{name: "run", ty: TFn([{name: "dst", ty: bytesTy, isOptional: false}, {name: "src", ty: bytesTy, isOptional: false}], bytesTy), meta: [], isPublic: true, isStatic: true, isFinal: false, isInline: false, isOverride: false, isExtern: false, kind: IFKMethod({
+					args: [dstVar, srcVar],
+					retTy: bytesTy,
+					body: mkExpr(EBlock([blitCall, fillCall, mkExpr(EReturn(subCall), bytesTy, 1)]), bytesTy, 1),
+					span: sp
+				}), init: null, declOrder: 3, span: sp}
+			],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "app.BytesOff",
+			filePath: "src/app/BytesOff.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		var ctx = new CompileContext({targetName: "ts", outDir: "out", sourceRoots: ["src"]}, []);
+		TsCompiler.emit(new IrView({formatVersion: 1, modules: [mod], mainModule: null, mainType: null}), ctx, sink);
+		var emitted = sink.get("app/BytesOff.ts");
+		assert(emitted != null, "emits app/BytesOff.ts");
+		if (emitted != null) {
+			for (fn in ["subOff()", "blitOff()", "fillOff()"]) {
+				var p1 = emitted.indexOf("BytesOff." + fn);
+				// Note: static definition is `static subOff():`, call is `BytesOff.subOff()`
+				var p2 = p1 >= 0 ? emitted.indexOf("BytesOff." + fn, p1 + 1) : -1;
+				assert(p1 >= 0 && p2 < 0, "TS Bytes evaluates impure offset " + fn + " once: " + emitted);
+			}
+		}
 	}
 }

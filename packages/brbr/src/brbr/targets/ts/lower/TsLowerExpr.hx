@@ -2593,23 +2593,54 @@ class TsLowerExpr {
 					}
 				case "sub":
 					if (args.length == 2) {
-						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, args[0], args[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "slice"), [args[0], endExpr]), outTy, span);
+						var isPure = switch (args[0].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, args[0], args[1]), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "slice"), [args[0], endExpr]), outTy, span);
+						} else {
+							var offName = "_bytes_off_" + Std.string(prevTmpCounter);
+							prevTmpCounter = prevTmpCounter + 1;
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, offRef, args[1]), CoreAst.int32Type(), span);
+							var callExpr = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "slice"), [offRef, endExpr]), outTy, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMConst, args[0], span)], callExpr), outTy, span);
+						}
 					} else {
 						null;
 					}
 				case "blit":
 					if (args.length == 4) {
-						var srcEnd = CoreAst.mkExpr(EBinary(TBAdd, args[2], args[3]), CoreAst.int32Type(), span);
-						var srcSlice = CoreAst.mkExpr(ECall(TCTMethod(args[1], "subarray"), [args[2], srcEnd]), outTy, span);
-						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "set"), [srcSlice, args[0]]), outTy, span);
+						var isPure = switch (args[2].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var srcEnd = CoreAst.mkExpr(EBinary(TBAdd, args[2], args[3]), CoreAst.int32Type(), span);
+							var srcSlice = CoreAst.mkExpr(ECall(TCTMethod(args[1], "subarray"), [args[2], srcEnd]), outTy, span);
+							CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "set"), [srcSlice, args[0]]), outTy, span);
+						} else {
+							var offName = "_bytes_off_" + Std.string(prevTmpCounter);
+							prevTmpCounter = prevTmpCounter + 1;
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var srcEnd = CoreAst.mkExpr(EBinary(TBAdd, offRef, args[3]), CoreAst.int32Type(), span);
+							var srcSlice = CoreAst.mkExpr(ECall(TCTMethod(args[1], "subarray"), [offRef, srcEnd]), outTy, span);
+							var callExpr = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "set"), [srcSlice, args[0]]), outTy, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMConst, args[2], span)], callExpr), outTy, span);
+						}
 					} else {
 						null;
 					}
 				case "fill":
 					if (args.length == 3) {
-						var fillEnd = CoreAst.mkExpr(EBinary(TBAdd, args[0], args[1]), CoreAst.int32Type(), span);
-						CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "fill"), [args[2], args[0], fillEnd]), outTy, span);
+						var isPure = switch (args[0].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var fillEnd = CoreAst.mkExpr(EBinary(TBAdd, args[0], args[1]), CoreAst.int32Type(), span);
+							CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "fill"), [args[2], args[0], fillEnd]), outTy, span);
+						} else {
+							var offName = "_bytes_off_" + Std.string(prevTmpCounter);
+							prevTmpCounter = prevTmpCounter + 1;
+							var offRef = CoreAst.mkExpr(EIdent(offName), CoreAst.int32Type(), span);
+							var fillEnd = CoreAst.mkExpr(EBinary(TBAdd, offRef, args[1]), CoreAst.int32Type(), span);
+							var callExpr = CoreAst.mkExpr(ECall(TCTMethod(recvExpr, "fill"), [args[2], offRef, fillEnd]), outTy, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, CoreAst.int32Type(), TMConst, args[0], span)], callExpr), outTy, span);
+						}
 					} else {
 						null;
 					}

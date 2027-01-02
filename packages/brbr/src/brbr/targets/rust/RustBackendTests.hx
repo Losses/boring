@@ -89,6 +89,10 @@ class RustBackendTests {
 		testStringBareCloneSkipsLocalBorrow();
 		testMutParamByValCallsSkipMutRef();
 		testBorrowedStrParamsScopedInBlocks();
+		testMutRefParamMoveClosureSafety();
+		testMathFloatWidenExtSymmetry();
+		testTryCatchPanicNonLocalControlFlow();
+		testCloneReusedStringArgsInInitComplete();
 
 		HostIo.printLine("RustBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -5438,5 +5442,187 @@ class RustBackendTests {
 		);
 		var lenSrc = RustPrinterExpr.printExpr(lenCtx, lenExpr);
 		assert(!contains(lenSrc, ".to_string()"), "str_utf16_len must not emit .to_string() on borrowed &str: " + lenSrc);
+	}
+
+	static function testMutRefParamMoveClosureSafety():Void {
+		var vecTy:TType<RustTyExt> = TTyNamed("", "Vec", [CoreAst.int32Type()]);
+		var refMutVecTy:TType<RustTyExt> = TTyExt(RTRef(true, null, vecTy));
+		var itemsIdent = CoreAst.mkExpr(EIdent("items"), vecTy, null);
+		var pushCall = CoreAst.mkExpr(
+			ECall(TCTMethod(itemsIdent, "push"), [CoreAst.mkExpr(ELit(TLInt("1", 32, true)), CoreAst.int32Type(), null)]),
+			CoreAst.voidType(),
+			null
+		);
+		var moveCl = CoreAst.mkExpr(
+			EExt(REMoveClosure([], null, [SExpr(pushCall, null)])),
+			CoreAst.voidType(),
+			null
+		);
+		var fnBorrow:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "move_cap",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "items", label: null, ty: vecTy, isOptional: false, isMutable: true, isInout: false, defaultExpr: null, span: null}],
+			retType: CoreAst.voidType(),
+			body: [SExpr(pushCall, null), SLocal("f", null, TMLet, moveCl, null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.MoveCapSafety",
+				outputPath: "src/demo/move_cap_safety.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(fnBorrow)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var borrowOut = brbr.targets.rust.passes.RustBorrowRewritePass.run(prog);
+		var borrowSrc = RustPrinterDecl.printFile(RustPrintContext.create(), borrowOut.files[0]);
+		assert(!contains(borrowSrc, "items: &mut Vec<i32>"), "isMutParamSafeForMutRef rejects param captured by REMoveClosure: " + borrowSrc);
+
+		// Also verify RustAutoClonePass does not emit `let mut items = items.clone();` for an already-&mut param in a loop
+		var fnAlreadyMut:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "already_mut_cap",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [{name: "items", label: null, ty: refMutVecTy, isOptional: false, isMutable: true, isInout: false, defaultExpr: null, span: null}],
+			retType: CoreAst.voidType(),
+			body: [SWhile(CoreAst.mkExpr(ELit(TLBool(false)), CoreAst.boolType(), null), [SLocal("f", null, TMLet, moveCl, null)], null)],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var mutProg:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.AlreadyMutCap",
+				outputPath: "src/demo/already_mut_cap.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(fnAlreadyMut)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var cloneOut = brbr.targets.rust.passes.RustAutoClonePass.run(mutProg);
+		var cloneSrc = RustPrinterDecl.printFile(RustPrintContext.create(), cloneOut.files[0]);
+		assert(!contains(cloneSrc, "let mut items = items.clone();"), "RustAutoClonePass must not clone &mut param in REMoveClosure preStmts: " + cloneSrc);
+	}
+
+	static function testMathFloatWidenExtSymmetry():Void {
+		var i32Ty:TType<RustTyExt> = CoreAst.int32Type();
+		var f64Ty:TType<RustTyExt> = CoreAst.floatType(64, FRValue);
+		var floorCall = CoreAst.mkExpr(
+			ECall(TCTMethod(CoreAst.mkExpr(ELit(TLFloat("1.5", 64)), f64Ty, null), "floor"), []),
+			f64Ty,
+			null
+		);
+		var init = CoreAst.mkExpr(ECast(floorCall, i32Ty, TCNumeric), i32Ty, null);
+		var xIdent = CoreAst.mkExpr(EIdent("x"), i32Ty, null);
+		var xFloat = CoreAst.mkExpr(ECast(xIdent, f64Ty, TCNumeric), f64Ty, null);
+		var fn:TFunc<RustStmtExt, RustExprExt, RustTyExt> = {
+			name: "widen_ext",
+			visibility: TVPublic,
+			typeParams: [],
+			params: [],
+			retType: i32Ty,
+			body: [
+				SLocal("x", i32Ty, TMLet, init, null),
+				SLocal("f", f64Ty, TMLet, xFloat, null),
+				SLocal("v", null, TMLet, CoreAst.mkExpr(EExt(REVecMacro([xIdent])), null, null), null),
+				SExt(RSExprTail(xIdent))
+			],
+			isStatic: true,
+			isAsync: false,
+			isOverride: false,
+			span: null
+		};
+		var prog:TProgram<RustDeclExt, RustStmtExt, RustExprExt, RustTyExt> = {
+			target: TTRust,
+			files: [{
+				moduleName: "demo.MathWidenExt",
+				outputPath: "src/demo/math_widen_ext.rs",
+				isTest: false,
+				headerComments: [],
+				imports: [],
+				requiredHelpers: [],
+				decls: [DFunc(fn)]
+			}],
+			entryPoint: null,
+			testEntries: [],
+			packageDeps: [],
+			accessGrants: [],
+			externBindings: []
+		};
+		var outProg = brbr.targets.rust.passes.RustMathFloatWidenPass.run(prog);
+		var outSrc = RustPrinterDecl.printFile(RustPrintContext.create(), outProg.files[0]);
+		assert(contains(outSrc, "let x: f64 ="), "MathFloatWiden widens x to f64: " + outSrc);
+		assert(contains(outSrc, "vec![x as i32]"), "MathFloatWiden casts widened x back to i32 inside REVecMacro: " + outSrc);
+		assert(contains(outSrc, "x as i32"), "MathFloatWiden casts widened x back to i32 inside RSExprTail: " + outSrc);
+	}
+
+	static function testTryCatchPanicNonLocalControlFlow():Void {
+		var i32Ty:TType<RustTyExt> = CoreAst.int32Type();
+		var ctx = RustPrintContext.create();
+		ctx.currentFnRetTy = i32Ty;
+		var innerSingle = SExt(RSTryCatchPanic(
+			[SReturn(CoreAst.mkExpr(ELit(TLInt("7", 32, true)), i32Ty, null), null)],
+			"e",
+			null,
+			[]
+		));
+		var w1 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(ctx, w1, [SExt(RSTryCatchPanic([innerSingle], "outer_e", null, []))], false);
+		var src1 = w1.finish();
+		assert(contains(src1, "return __TryCf::Return(7);"), "nested RSTryCatchPanic rewrites inner return to __TryCf::Return: " + src1);
+		assert(contains(src1, "Ok(__inner_cf) => return __inner_cf,"), "nested RSTryCatchPanic propagates __inner_cf: " + src1);
+
+		var innerMulti = SExt(RSTryCatchMultiPanic(
+			[SReturn(CoreAst.mkExpr(ELit(TLInt("9", 32, true)), i32Ty, null), null)],
+			[{errName: "e", catchType: null, body: [SReturn(CoreAst.mkExpr(ELit(TLInt("10", 32, true)), i32Ty, null), null)]}]
+		));
+		var w2 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(ctx, w2, [SExt(RSTryCatchPanic([innerMulti], "outer_e", null, []))], false);
+		var src2 = w2.finish();
+		assert(contains(src2, "return __TryCf::Return(9);"), "nested RSTryCatchMultiPanic rewrites try return to __TryCf::Return: " + src2);
+		assert(contains(src2, "return __TryCf::Return(10);"), "nested RSTryCatchMultiPanic rewrites catch return to __TryCf::Return: " + src2);
+	}
+
+	static function testCloneReusedStringArgsInInitComplete():Void {
+		var strTy:TType<RustTyExt> = CoreAst.stringType();
+		var sIdent = CoreAst.mkExpr(EIdent("s"), strTy, null);
+		var ctx = RustPrintContext.create();
+		var w1 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(ctx, w1, [
+			SLocal("r", CoreAst.int32Type(), TMLet, CoreAst.mkExpr(ECall(TCTFreeFunc("consume", null), [sIdent]), CoreAst.int32Type(), null), null),
+			SExpr(CoreAst.mkExpr(ECall(TCTMethod(sIdent, "len"), []), CoreAst.int32Type(), null), null)
+		], false);
+		var src1 = w1.finish();
+		assert(contains(src1, "consume(s.clone())"), "cloneReusedStringArgsInInit detects TCTMethod receiver reuse: " + src1);
+
+		var w2 = new brbr.printer.SourceWriter("    ");
+		RustPrinterStmt.printStmts(ctx, w2, [
+			SLocal("r", CoreAst.int32Type(), TMLet, CoreAst.mkExpr(ECall(TCTFreeFunc("consume", null), [sIdent]), CoreAst.int32Type(), null), null),
+			SLocal("msg", strTy, TMLet, CoreAst.mkExpr(EExt(REFormatMacro("{}", [sIdent])), strTy, null), null)
+		], false);
+		var src2 = w2.finish();
+		assert(contains(src2, "consume(s.clone())"), "cloneReusedStringArgsInInit detects EExt(REFormatMacro) reuse: " + src2);
 	}
 }

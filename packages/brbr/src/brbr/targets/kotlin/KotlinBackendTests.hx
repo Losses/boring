@@ -117,6 +117,7 @@ class KotlinBackendTests {
 		testNullableArraySliceAndNegIntMinLowering();
 		testKotlinEnumParamAuditFixes();
 		testKotlinMutableLocalNamesRestored();
+		testKotlinSameBlockShadowing();
 
 		HostIo.printLine("KotlinBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -3638,5 +3639,23 @@ class KotlinBackendTests {
 		]);
 		assert(!brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.exists("tmpM"), "printStmts restores mutableLocalNames after block exits");
 		if (saved) brbr.targets.kotlin.ast.KotlinPrinterStmt.mutableLocalNames.set("tmpM", true);
+	}
+
+	static function testKotlinSameBlockShadowing():Void {
+		var intTy = CoreAst.int32Type();
+		var w = new brbr.printer.SourceWriter();
+		brbr.targets.kotlin.ast.KotlinPrinterStmt.printStmts(w, [
+			SLocal("sx", intTy, TMVar, CoreAst.mkExpr(ELit(TLInt("1", 32, true)), intTy, null), null),
+			SLocal("sx", intTy, TMFinal, CoreAst.mkExpr(ELit(TLInt("2", 32, true)), intTy, null), null),
+			SLocal("sx", intTy, TMVar, null, null),
+			SLocal("sv", intTy, TMFinal, CoreAst.mkExpr(ELit(TLInt("3", 32, true)), intTy, null), null),
+			SLocal("sv", intTy, TMVar, CoreAst.mkExpr(ELit(TLInt("4", 32, true)), intTy, null), null)
+		]);
+		var out = w.finish();
+		assert(contains(out, "var sx: Int = 1"), "outer var sx emitted");
+		assert(contains(out, "val sx_1: Int = 2"), "val shadowing var renames to sx_1 instead of mutating outer var: " + out);
+		assert(contains(out, "var sx_2: Int"), "uninitialized var shadowing keeps declaration: " + out);
+		assert(contains(out, "val sv: Int = 3"), "outer val sv emitted");
+		assert(contains(out, "var sv_1: Int = 4"), "var shadowing val renames to sv_1 instead of conflicting: " + out);
 	}
 }

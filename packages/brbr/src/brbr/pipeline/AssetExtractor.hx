@@ -128,7 +128,13 @@ class AssetExtractor {
 				idx = collectExpr(modName, clsName, index, idx, out);
 			case EMeta(_, inner):
 				return collectExpr(modName, clsName, inner, idx, out);
-			case ECast(inner, _):
+			case ECast(inner, _, _):
+				return collectExpr(modName, clsName, inner, idx, out);
+			case EThrow(value):
+				return collectExpr(modName, clsName, value, idx, out);
+			case EEnumIndex(inner):
+				return collectExpr(modName, clsName, inner, idx, out);
+			case EEnumParameter(inner, _, _, _):
 				return collectExpr(modName, clsName, inner, idx, out);
 			case _:
 		}

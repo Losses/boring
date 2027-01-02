@@ -1084,6 +1084,63 @@ public func boringSortedCompare<K>(_ a: K, _ b: K) -> Int32 {
     return boringSortedCompareAny(a, b)
 }
 
+public func boringHashSortedValue(_ value: Any, into hasher: inout Hasher) {
+    if let x = value as? Int32 {
+        hasher.combine(UInt8(1)); hasher.combine(x); return
+    }
+    if let x = value as? Int64 {
+        hasher.combine(UInt8(2)); hasher.combine(x); return
+    }
+    if let x = value as? [UInt16] {
+        hasher.combine(UInt8(3)); hasher.combine(x); return
+    }
+    if let x = value as? String {
+        hasher.combine(UInt8(4)); hasher.combine(Array(x.utf16)); return
+    }
+    if let x = value as? Double {
+        hasher.combine(UInt8(5))
+        if x.isNaN { hasher.combine(UInt8(1)) } else { hasher.combine(UInt8(0)); hasher.combine(x == 0.0 ? 0.0 : x) }
+        return
+    }
+    if let x = value as? Float {
+        hasher.combine(UInt8(6))
+        if x.isNaN { hasher.combine(UInt8(1)) } else { hasher.combine(UInt8(0)); hasher.combine(x == 0.0 ? Float(0.0) : x) }
+        return
+    }
+    if let x = value as? Bool {
+        hasher.combine(UInt8(7)); hasher.combine(x); return
+    }
+    let m = Mirror(reflecting: value)
+    if m.displayStyle == .optional {
+        if let child = m.children.first {
+            hasher.combine(UInt8(8)); boringHashSortedValue(child.value, into: &hasher)
+        } else {
+            hasher.combine(UInt8(0))
+        }
+        return
+    }
+    if m.displayStyle == .collection || m.displayStyle == .tuple {
+        hasher.combine(m.displayStyle == .collection ? UInt8(9) : UInt8(10))
+        let elems = Array(m.children)
+        hasher.combine(elems.count)
+        for el in elems {
+            boringHashSortedValue(el.value, into: &hasher)
+        }
+        return
+    }
+    if value is BoringSortedComparable {
+        hasher.combine(UInt8(11))
+        let fields = Array(m.children)
+        hasher.combine(fields.count)
+        for fld in fields {
+            boringHashSortedValue(fld.value, into: &hasher)
+        }
+        return
+    }
+    hasher.combine(UInt8(12))
+    hasher.combine(String(describing: type(of: value)))
+}
+
 private func boringSortedCompareAny(_ a: Any, _ b: Any) -> Int32 {
     let ma = Mirror(reflecting: a)
     let mb = Mirror(reflecting: b)
@@ -1566,16 +1623,8 @@ public func boringToString<T>(_ value: [T]) -> String {
   out.append("]")
   return out
 }
-public func boringToString<K, V>(_ value: [K: V]) -> String {
-  let parts = value.map { (k, v) in (boringToString(k), boringToString(v)) }
-    .sorted { $0.0 < $1.0 }
-    .map { "\\($0.0)=\\($0.1)" }
-  return "{" + parts.joined(separator: ", ") + "}"
-}
-public func boringToString<K, V>(_ value: [K: V]?) -> String {
-  guard let v = value else { return "null" }
-  return boringToString(v)
-}
+public func boringToString<K, V>(_ value: [K: V]) -> String { return "{}" }
+public func boringToString<K, V>(_ value: [K: V]?) -> String { return value == nil ? "null" : "{}" }
 public func boringToString<T>(_ value: T?) -> String {
   guard let v = value else { return "null" }
   return boringToString(v)

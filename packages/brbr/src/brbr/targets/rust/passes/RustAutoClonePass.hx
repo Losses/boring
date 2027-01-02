@@ -16,6 +16,7 @@ class RustAutoClonePass {
 	var fnParamNames:Map<String, Bool> = new Map();
 	var mutRefParams:Map<String, Bool> = new Map();
 	var closureCaptures:Map<String, Array<String>> = new Map();
+	var curPreClonedCaptures:Null<Map<String, Bool>> = null;
 
 	function incDeclCount(name:String, counts:Map<String, Int>):Void {
 		if (name == "_") return;
@@ -1266,7 +1267,28 @@ class RustAutoClonePass {
 				outerBlockLive = cloneMap(live);
 				var blockNonCopy = cloneMap(nonCopy);
 				collectNonCopyLocals(stmts, blockNonCopy);
+				var prevPreCloned = curPreClonedCaptures;
+				var isClosureCapWrap = tail != null && switch (tail.kind) {
+					case EExt(REMoveClosure(_, _, _)): true;
+					case _: false;
+				};
+				if (isClosureCapWrap) {
+					var alreadyCloned = new Map<String, Bool>();
+					for (st in stmts) {
+						switch (st) {
+							case SLocal(sn, null, TMVar, {kind: EExt(REClone({kind: EIdent(sm)}))}, _) if (sn == sm):
+								alreadyCloned.set(sn, true);
+							case SLocal("__self_cap", null, TMVar, {kind: EExt(REClone({kind: EIdent("self")}))}, _):
+								alreadyCloned.set("self", true);
+							case _:
+						}
+					}
+					if (alreadyCloned.keys().hasNext()) {
+						curPreClonedCaptures = alreadyCloned;
+					}
+				}
 				var rTail = tail == null ? null : rewriteExpr(tail, blockNonCopy, live, inMovePos, inLoop);
+				curPreClonedCaptures = prevPreCloned;
 				var rStmts = rewriteStmts(stmts, blockNonCopy, live, inLoop);
 				outerBlockLive = prevOuterBlockLive;
 				unionInto(live, savedOuter);
@@ -1418,18 +1440,19 @@ class RustAutoClonePass {
 						var preStmts:Array<TStmt<RustStmtExt, RustExprExt, RustTyExt>> = [];
 						for (cap in captured.keys()) {
 							if (cap == "__fn_guard" || StringTools.startsWith(cap, "__arg")) continue;
+							if (curPreClonedCaptures != null && curPreClonedCaptures.exists(cap)) {
+								live.set(cap, true);
+								continue;
+							}
 							if (cap == "self") {
 								var selfExpr = CoreAst.mkExpr(EIdent("self"), null, e.span);
 								var selfClone = CoreAst.mkExpr(EExt(REClone(selfExpr)), null, e.span);
 								preStmts.push(SLocal("__self_cap", null, TMVar, selfClone, e.span));
 								rBody = substSelfInStmts(rBody, "__self_cap");
-							} else if ((nonCopy.exists(cap) || mutRefParams.exists(cap)) && (inLoop || live.exists(cap))) {
+							} else if (nonCopy.exists(cap) && !mutRefParams.exists(cap) && (inLoop || live.exists(cap))) {
 								var idExpr = CoreAst.mkExpr(EIdent(cap), null, e.span);
 								var cloneExpr = CoreAst.mkExpr(EExt(REClone(idExpr)), null, e.span);
 								preStmts.push(SLocal(cap, null, TMVar, cloneExpr, e.span));
-								if (mutRefParams.exists(cap)) {
-									rBody = reborrowMutRefArgInStmts(rBody, cap);
-								}
 							}
 							live.set(cap, true);
 						}

@@ -34,6 +34,7 @@ class VarFusionPlan {
 					var assignIdx = -1;
 					var rhs:Null<IrExpr> = null;
 					var blocked = false;
+					var hasInterveningRead = false;
 					var interveningDecls:Array<Int> = [];
 					var j = i + 1;
 					while (j < stmts.length) {
@@ -61,12 +62,18 @@ class VarFusionPlan {
 							blocked = true;
 							break;
 						}
+						if (!hasInterveningRead && stmtReadsStateOrThrows(cur, unwrap)) {
+							hasInterveningRead = true;
+						}
 						switch (cur.kind) {
 							case EVar(other, _):
 								interveningDecls.push(other.id);
 							case _:
 						}
 						j = j + 1;
+					}
+					if (!blocked && hasInterveningRead && rhs != null && exprBlocksFusion(rhs, v.id, unwrap)) {
+						blocked = true;
 					}
 					var mentionsIntervening = false;
 					if (!blocked && assignIdx != -1 && rhs != null) {
@@ -103,6 +110,49 @@ class VarFusionPlan {
 				false;
 			case _:
 				exprBlocksFusion(stmt, varId, unwrap);
+		};
+	}
+
+	static function stmtReadsStateOrThrows(stmt:IrExpr, unwrap:IrExpr->IrExpr):Bool {
+		return switch (unwrap(stmt).kind) {
+			case EVar(_, init):
+				init != null && exprReadsStateOrThrows(init, unwrap);
+			case _:
+				exprReadsStateOrThrows(stmt, unwrap);
+		};
+	}
+
+	static function exprReadsStateOrThrows(expr:IrExpr, unwrap:IrExpr->IrExpr):Bool {
+		if (expr == null) {
+			return false;
+		}
+		var e = unwrap(expr);
+		return switch (e.kind) {
+			case EConst(_) | ETypeExpr(_):
+				false;
+			case ELocal(v):
+				v.isCaptured;
+			case EField(_, _, _) | EArray(_, _) | EArrayDecl(_) | EObjectDecl(_, _)
+				| EEnumIndex(_) | EEnumParameter(_, _, _, _)
+				| ECall(_, _) | ENew(_, _, _) | EIf(_, _, _) | ESwitch(_, _, _, _)
+				| ETry(_, _) | EWhile(_, _, _) | ERangeFor(_, _, _, _)
+				| EReturn(_) | EThrow(_) | EBreak | EContinue
+				| EBinOp(BOAssign, _, _) | EBinOp(BOAssignOp(_), _, _)
+				| EBinOp(BODiv, _, _) | EBinOp(BOMod, _, _)
+				| EUnOp(UOIncrement, _, _) | EUnOp(UODecrement, _, _)
+				| EFunction(_):
+				true;
+			case EBinOp(_, l, r):
+				exprReadsStateOrThrows(l, unwrap) || exprReadsStateOrThrows(r, unwrap);
+			case EUnOp(_, _, operand):
+				exprReadsStateOrThrows(operand, unwrap);
+			case ECast(inner, _, _) | EMeta(_, inner):
+				exprReadsStateOrThrows(inner, unwrap);
+			case EBlock(stmts):
+				for (s in stmts) if (stmtReadsStateOrThrows(s, unwrap)) return true;
+				false;
+			case _:
+				true;
 		};
 	}
 

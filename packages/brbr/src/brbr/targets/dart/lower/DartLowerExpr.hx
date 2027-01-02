@@ -2336,8 +2336,17 @@ class DartLowerExpr {
 					CoreAst.mkExpr(ECall(TCTMethod(recv, "write"), dArgs), dTy, span);
 				case "addSub":
 					var subExpr = if (dArgs.length >= 3) {
-						var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[1], dArgs[2]), dArgs[1].ty, span);
-						CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "substring"), [dArgs[1], endExpr]), dArgs[0].ty, span);
+						var isPure = switch (dArgs[1].kind) { case ELit(_) | EIdent(_): true; case _: false; };
+						if (isPure) {
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, dArgs[1], dArgs[2]), dArgs[1].ty, span);
+							CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "substring"), [dArgs[1], endExpr]), dArgs[0].ty, span);
+						} else {
+							var offName = freshTmp("_off");
+							var offRef = CoreAst.mkExpr(EIdent(offName), dArgs[1].ty, span);
+							var endExpr = CoreAst.mkExpr(EBinary(TBAdd, offRef, dArgs[2]), dArgs[1].ty, span);
+							var subCall = CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "substring"), [offRef, endExpr]), dArgs[0].ty, span);
+							CoreAst.mkExpr(EBlockExpr([SLocal(offName, dArgs[1].ty, TMFinal, dArgs[1], span)], subCall), dArgs[0].ty, span);
+						}
 					} else if (dArgs.length == 2) {
 						CoreAst.mkExpr(ECall(TCTMethod(dArgs[0], "substring"), [dArgs[1]]), dArgs[0].ty, span);
 					} else if (dArgs.length == 1) {

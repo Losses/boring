@@ -69,6 +69,7 @@ class DartBackendTests {
 		testDartRuntimeAndScopingRegressionFixes();
 		testDartAuditRegressionFixes();
 		testDartAddSubAndSwitchScopeFixes();
+		testDartAddSubImpurePosAndExtShadowing();
 
 		HostIo.printLine("DartBackendTests: " + Std.string(passed) + " passed, " + Std.string(failed) + " failed");
 		if (failed > 0) {
@@ -2660,5 +2661,152 @@ class DartBackendTests {
 			assert(contains(emitted, ".write(") && contains(emitted, ".substring("), "StringBuf.addSub lowers to write(s.substring(...)): " + emitted);
 			assert(!contains(emitted, ".write(s, pos"), "StringBuf.addSub must not pass multiple args to write(): " + emitted);
 		}
+	}
+
+	static function testDartAddSubImpurePosAndExtShadowing():Void {
+		var sp = span(0, 1);
+		var intTy = IrType.TInt(32);
+		var strTy = IrType.TString;
+		var bufTy = IrType.TClass("std.StringBuf", []);
+		var bufVar = mkVar(1, "buf", bufTy);
+		var sVar = mkVar(2, "s", strTy);
+		var nextPosCall = mkExpr(ECall(mkExpr(EField(mkExpr(ETypeExpr("app.ImpurePos"), TFn([], intTy), 1), "nextPos", true), TFn([], intTy), 1), []), intTy, 1);
+		var addSubCall = mkExpr(ECall(
+			mkExpr(EField(mkExpr(ELocal(bufVar), bufTy, 1), "addSub", false), TFn([{name: "s", ty: strTy, isOptional: false}, {name: "pos", ty: intTy, isOptional: false}, {name: "len", ty: intTy, isOptional: true}], IrType.TVoid), 1),
+			[mkExpr(ELocal(sVar), strTy, 1), nextPosCall, mkExpr(EConst(ICInt(2)), intTy, 1)]
+		), IrType.TVoid, 1);
+		var cls:IrClassDecl = {
+			typeId: 299,
+			name: "ImpurePos",
+			fullName: "app.ImpurePos",
+			pack: ["app"],
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			meta: [],
+			metaFlags: 0,
+			capFlags: 0,
+			reprRole: RRPlainClass,
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "nextPos",
+					ty: TFn([], intTy),
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					kind: IFKMethod({args: [], retTy: intTy, body: mkExpr(EReturn(mkExpr(EConst(ICInt(1)), intTy, 1)), intTy, 1), span: sp}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				},
+				{
+					name: "run",
+					ty: TFn([{name: "s", ty: strTy, isOptional: false}], strTy),
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					kind: IFKMethod({
+						args: [sVar],
+						retTy: strTy,
+						body: mkExpr(EBlock([
+							mkExpr(EVar(bufVar, mkExpr(ENew("std.StringBuf", [], []), bufTy, 1)), IrType.TVoid, 1),
+							addSubCall,
+							mkExpr(EReturn(mkExpr(ECall(mkExpr(EField(mkExpr(ELocal(bufVar), bufTy, 1), "toString", false), TFn([], strTy), 1), []), strTy, 1)), strTy, 1)
+						]), strTy, 1),
+						span: sp
+					}),
+					init: null,
+					declOrder: 1,
+					span: sp
+				}
+			],
+			declOrder: 1,
+			span: sp
+		};
+		var mod:IrModule = {
+			name: "app.ImpurePos",
+			filePath: "src/app/ImpurePos.hx",
+			fileIdx: 0,
+			imports: [],
+			decls: [IDClass(cls)],
+			dataTables: [],
+			span: sp
+		};
+		var sink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([mod])), mkCtx("out"), sink);
+		var emitted = sink.get("lib/app/impure_pos.dart");
+		assert(emitted != null, "emits lib/app/impure_pos.dart");
+		if (emitted != null) {
+			var firstIdx = emitted.indexOf("ImpurePos.nextPos()");
+			var secondIdx = firstIdx >= 0 ? emitted.indexOf("ImpurePos.nextPos()", firstIdx + 1) : -1;
+			assert(firstIdx >= 0 && secondIdx < 0, "StringBuf.addSub evaluates impure pos once: " + emitted);
+		}
+		var shadowCls:IrClassDecl = {
+			typeId: 300,
+			name: "ShadowProbe",
+			fullName: "app.ShadowProbe",
+			pack: ["app"],
+			classKind: CKNormal,
+			typeParams: [],
+			superClass: null,
+			interfaces: [],
+			meta: [],
+			metaFlags: 0,
+			capFlags: 0,
+			reprRole: RRPlainClass,
+			ctor: null,
+			fields: [],
+			statics: [
+				{
+					name: "run",
+					ty: TFn([{name: "x", ty: intTy, isOptional: false}], intTy),
+					meta: [],
+					isPublic: true,
+					isStatic: true,
+					isFinal: false,
+					isInline: false,
+					isOverride: false,
+					isExtern: false,
+					kind: IFKMethod({
+						args: [mkVar(10, "x", intTy)],
+						retTy: intTy,
+						body: mkExpr(EBlock([
+							mkExpr(EVar(mkVar(11, "y", intTy), mkExpr(ELocal(mkVar(10, "x", intTy)), intTy, 1)), IrType.TVoid, 1),
+							mkExpr(EReturn(mkExpr(ELocal(mkVar(11, "y", intTy)), intTy, 1)), intTy, 1)
+						]), intTy, 1),
+						span: sp
+					}),
+					init: null,
+					declOrder: 0,
+					span: sp
+				}
+			],
+			declOrder: 1,
+			span: sp
+		};
+		var shadowMod:IrModule = {
+			name: "app.ShadowProbe",
+			filePath: "src/app/ShadowProbe.hx",
+			fileIdx: 1,
+			imports: [],
+			decls: [IDClass(shadowCls)],
+			dataTables: [],
+			span: sp
+		};
+		var shadowSink = new EmitSink();
+		DartCompiler.emit(new IrView(mkProgram([shadowMod])), mkCtx("out"), shadowSink);
+		var shadowEmitted = shadowSink.get("lib/app/shadow_probe.dart");
+		assert(shadowEmitted != null && contains(shadowEmitted, "return y;"), "ShadowProbe emits cleanly via DartCompiler.emit");
 	}
 }

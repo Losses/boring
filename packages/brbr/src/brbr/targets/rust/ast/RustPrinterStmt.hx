@@ -114,6 +114,14 @@ class RustPrinterStmt {
 				res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(catchB));
 				if (finallyB != null) res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(finallyB));
 				res;
+			case SExt(RSTryCatchPanic(tryB, _, _, catchB)):
+				mergeTryCfFlags(stmtsHaveNonLocalControlFlow(tryB), stmtsHaveNonLocalControlFlow(catchB));
+			case SExt(RSTryCatchMultiPanic(tryB, catches)):
+				var res = stmtsHaveNonLocalControlFlow(tryB);
+				for (c in catches) {
+					res = mergeTryCfFlags(res, stmtsHaveNonLocalControlFlow(c.body));
+				}
+				res;
 			case SExt(RSLetElse(_, _, elseB)):
 				stmtsHaveNonLocalControlFlow(elseB);
 			case SWhile(_, body, _) | SDoWhile(body, _, _) | SForIter(_, _, body, _) | SForRange(_, _, _, _, body, _) | SExt(RSLoop(body)):
@@ -229,6 +237,74 @@ class RustPrinterStmt {
 					if (finallyBody != null && finallyBody.length > 0) {
 						printTryBodyWithCf(ctx, w, finallyBody, inLoop);
 					}
+				case SExt(RSTryCatchPanic(innerTry, errName, catchType, catchBody)):
+					var errTyStr = catchType == null ? "String" : RustPrinterType.printType(catchType);
+					w.writeln("match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> __TryCf {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, innerTry, inLoop);
+					w.writeln("__TryCf::Next");
+					w.dedent();
+					w.writeln("})) {");
+					w.indent();
+					w.writeln("Ok(__TryCf::Next) => {}");
+					w.writeln("Ok(__inner_cf) => return __inner_cf,");
+					w.writeln("Err(__panic_payload) => {");
+					w.indent();
+					if (errTyStr == "String") {
+						w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<String>().cloned().or_else(|| __panic_payload.downcast_ref::<&'static str>().map(|s| (*s).to_string())) {");
+					} else {
+						w.writeln("if let Some(" + errName + ") = __panic_payload.downcast_ref::<" + errTyStr + ">().cloned() {");
+					}
+					w.indent();
+					printTryBodyWithCf(ctx, w, catchBody, inLoop);
+					w.dedent();
+					w.writeln("} else {");
+					w.indent();
+					w.writeln("std::panic::resume_unwind(__panic_payload);");
+					w.dedent();
+					w.writeln("}");
+					w.dedent();
+					w.writeln("}");
+					w.dedent();
+					w.writeln("}");
+				case SExt(RSTryCatchMultiPanic(innerTry, catches)):
+					w.writeln("match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> __TryCf {");
+					w.indent();
+					printTryBodyWithCf(ctx, w, innerTry, inLoop);
+					w.writeln("__TryCf::Next");
+					w.dedent();
+					w.writeln("})) {");
+					w.indent();
+					w.writeln("Ok(__TryCf::Next) => {}");
+					w.writeln("Ok(__inner_cf) => return __inner_cf,");
+					w.writeln("Err(__panic_payload) => {");
+					w.indent();
+					for (ci in 0...catches.length) {
+						var c = catches[ci];
+						var cTyStr = c.catchType == null ? "String" : RustPrinterType.printType(c.catchType);
+						var prefix = ci == 0 ? "if let Some(" : "} else if let Some(";
+						if (cTyStr == "String") {
+							w.writeln(prefix + c.errName + ") = __panic_payload.downcast_ref::<String>().cloned().or_else(|| __panic_payload.downcast_ref::<&'static str>().map(|s| (*s).to_string())) {");
+						} else {
+							w.writeln(prefix + c.errName + ") = __panic_payload.downcast_ref::<" + cTyStr + ">().cloned() {");
+						}
+						w.indent();
+						printTryBodyWithCf(ctx, w, c.body, inLoop);
+						w.dedent();
+					}
+					if (catches.length > 0) {
+						w.writeln("} else {");
+						w.indent();
+						w.writeln("std::panic::resume_unwind(__panic_payload);");
+						w.dedent();
+						w.writeln("}");
+					} else {
+						w.writeln("std::panic::resume_unwind(__panic_payload);");
+					}
+					w.dedent();
+					w.writeln("}");
+					w.dedent();
+					w.writeln("}");
 				case SWhile(cond, body, _) if (stmtsHaveNonLocalControlFlow(body).hasReturn):
 					w.writeln("while " + RustPrinterExpr.printCondExpr(ctx, cond) + " {");
 					w.indent();
@@ -1210,15 +1286,75 @@ class RustPrinterStmt {
 	static function exprUsesIdent(expr:TExpr<RustStmtExt, RustExprExt, RustTyExt>, id:String):Bool {
 		return switch (expr.kind) {
 			case EIdent(name): name == id;
-			case ECall(_, args):
-				var found = false;
-				for (a in args) if (exprUsesIdent(a, id)) found = true;
-				found;
+			case ECall(target, args):
+				var found = switch (target) {
+					case TCTMethod(recv, _): exprUsesIdent(recv, id);
+					case TCTClosure(c): exprUsesIdent(c, id);
+					case TCTFreeFunc(_, _) | TCTStaticMethod(_, _) | TCTNew(_, _): false;
+				};
+				if (found) return true;
+				for (a in args) if (exprUsesIdent(a, id)) return true;
+				false;
 			case EBinary(_, l, r): exprUsesIdent(l, id) || exprUsesIdent(r, id);
+			case EUnary(_, operand): exprUsesIdent(operand, id);
 			case EField(recv, _): exprUsesIdent(recv, id);
-			case EExt(REClone(inner)): exprUsesIdent(inner, id);
-			case EExt(RERef(_, inner)): exprUsesIdent(inner, id);
-			case _: false;
+			case EIndex(recv, idx): exprUsesIdent(recv, id) || exprUsesIdent(idx, id);
+			case ECond(c, t, f): exprUsesIdent(c, id) || exprUsesIdent(t, id) || exprUsesIdent(f, id);
+			case ECast(inner, _, _): exprUsesIdent(inner, id);
+			case EArrayLit(els) | ETupleLit(els):
+				for (el in els) if (exprUsesIdent(el, id)) return true;
+				false;
+			case ERecordLit(_, fields):
+				for (f in fields) if (exprUsesIdent(f.value, id)) return true;
+				false;
+			case EBlockExpr(stmts, tail):
+				stmtsUseIdent(stmts, id) || (tail != null && exprUsesIdent(tail, id));
+			case ELambda(params, _, body):
+				for (p in params) if (p.name == id) return false;
+				switch (body) {
+					case TLBExpr(be): exprUsesIdent(be, id);
+					case TLBBlock(bs): stmtsUseIdent(bs, id);
+				};
+			case EExt(ext):
+				switch (ext) {
+					case REClone(inner) | RERef(_, inner) | REDeref(inner) | RETryOp(inner)
+						| REBoxNew(inner) | RERcRefCellNew(inner) | REVecWithCapacity(inner)
+						| REStaticMutexSet(_, inner) | REBorrowCall(inner, _):
+						exprUsesIdent(inner, id);
+					case REIfExpr(c, t, f):
+						exprUsesIdent(c, id) || exprUsesIdent(t, id) || exprUsesIdent(f, id);
+					case REPathCall(_, args) | REVecMacro(args) | RESliceLit(args) | REFormatMacro(_, args):
+						for (a in args) if (exprUsesIdent(a, id)) return true;
+						false;
+					case REMatchArm(subj, arms):
+						if (exprUsesIdent(subj, id)) return true;
+						for (a in arms) {
+							var binds:Array<String> = [];
+							brbr.targets.rust.ast.RustPatternUtil.collectPatternBindings(a.pat, binds);
+							if (binds.indexOf(id) >= 0) continue;
+							if (a.guard != null && exprUsesIdent(a.guard, id)) return true;
+							if (exprUsesIdent(a.value, id)) return true;
+						}
+						false;
+					case REStructLit(_, fields, spread):
+						for (f in fields) if (exprUsesIdent(f.value, id)) return true;
+						spread != null && exprUsesIdent(spread, id);
+					case REMoveClosure(params, _, body) | REBorrowClosure(params, _, body):
+						for (p in params) if (p.name == id) return false;
+						stmtsUseIdent(body, id);
+					case REUnsafe(body) | REBlockUnit(body):
+						stmtsUseIdent(body, id);
+					case REStructEnumMatch(subj, arms):
+						if (exprUsesIdent(subj, id)) return true;
+						for (a in arms) {
+							var shadowed = false;
+							for (f in a.fields) if (f.bind == id) { shadowed = true; break; }
+							if (!shadowed && exprUsesIdent(a.value, id)) return true;
+						}
+						false;
+					case REStaticMutexGet(_): false;
+				};
+			case ELit(_) | EQualifiedIdent(_, _): false;
 		};
 	}
 
